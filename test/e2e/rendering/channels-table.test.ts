@@ -25,7 +25,7 @@ import { flushHealthStateNow, loadHealthState, markSignInNeedsLogin, markSignInV
 import { generateApiReferenceContent, generateHelpContent } from "../../../src/routes/root/content.ts";
 import { getResolvedChannel, getServiceGroup, getServiceMeta, getServiceTagForChannel, getSourceDomain, getSourceLabel, getTuneWalk, getUnlistedSources,
   resolveSourceIcon, setServiceOrder } from "../../../src/config/services.ts";
-import { ACTIONS } from "../../../src/routes/clientActions.ts";
+import { ACTIONS } from "../../../src/routes/clientActions.shared.ts";
 import { CONFIG } from "../../../src/config/index.ts";
 import { DOMAIN_CONFIG } from "../../../src/providers/index.ts";
 import type { Mock } from "node:test";

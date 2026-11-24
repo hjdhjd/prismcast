@@ -4,6 +4,7 @@
  */
 import type { Express, Request, Response } from "express";
 import { LOG, fetchLatestVersion, getPackageVersion, isRunningAsService, isVersionLessThan, normalizeVersion } from "../utils/index.ts";
+import type { UpgradeInfo, UpgradeOutcome } from "./upgrade.shared.ts";
 import { sendErrorResponse, sendSuccess, sendValidationError } from "./config/http/envelope.ts";
 import type { InstallInfo } from "../upgrade/detection.ts";
 import type { ResponseExitDeps } from "./responseExit.ts";
@@ -102,7 +103,7 @@ export function setupUpgradeEndpoint(app: Express, deps: UpgradeDeps = defaultUp
         updateAvailable,
         upgradeCommand: info.upgradeCommand,
         upgradeable: info.upgradeable
-      });
+      } satisfies UpgradeInfo);
     } catch(error) {
 
       sendErrorResponse(res, error, "get upgrade info");
@@ -137,8 +138,8 @@ export function setupUpgradeEndpoint(app: Express, deps: UpgradeDeps = defaultUp
          * user starts it again, and we cannot tell which case applies without probing Task Scheduler on every upgrade. willRestart is reported false for the
          * same reason: the client polls for the server to come back when it is true, and this upgrade takes far longer than that poll is willing to wait.
          */
-        sendSuccess(res, { data: { logPath: step.logPath, willRestart: false }, message: "The upgrade is running in the background. If PrismCast is " +
-          "registered as a Windows service, it will restart when the upgrade completes; otherwise, restart PrismCast manually." });
+        sendSuccess(res, { data: { logPath: step.logPath, willRestart: false } satisfies UpgradeOutcome, message: "The upgrade is running in the background. " +
+          "If PrismCast is registered as a Windows service, it will restart when the upgrade completes; otherwise, restart PrismCast manually." });
 
         deps.scheduleShutdown();
 
@@ -156,7 +157,7 @@ export function setupUpgradeEndpoint(app: Express, deps: UpgradeDeps = defaultUp
 
       const willRestart = deps.isRunningAsService();
 
-      sendSuccess(res, { data: { willRestart }, message: "Upgrade complete." });
+      sendSuccess(res, { data: { willRestart } satisfies UpgradeOutcome, message: "Upgrade complete." });
 
       // A service-managed process comes back on the new version once we exit, so we exit after the response has flushed. A manual install keeps running the old
       // version until the user restarts it, which is what the response tells them.

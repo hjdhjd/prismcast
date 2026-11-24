@@ -4,18 +4,19 @@
  * reads the running list, the form of its label and its accessible name, the short line under it, the How it works button and the full note it opens, the risk
  * line beside them and the description that names the short line and the risk line, and the lists that carry none. Each row renders a list over the builtin
  * catalog with no channel listed and reads it through a synthetic document, so a row reads the markup a page would; the rest of the panel is the DOM runtime's to
- * drive.
+ * drive. The words of the own-order count, which the Services tab's count card and the link above the channel table read, are read for each count.
  */
 import { afterEach, describe, test } from "node:test";
 import { generateServiceList, generateServicesPanel, generateUpgradePromptModal } from "./servicesPanel.ts";
 import { isAutomaticLoginSwitchOn, offersAutomaticLogin, setServiceOrder } from "../../../config/services.ts";
-import { ACTIONS } from "../../clientActions.ts";
+import { ACTIONS } from "../../clientActions.shared.ts";
 import { CONFIG } from "../../../config/index.ts";
 import type { Element } from "happy-dom";
 import type { Nullable } from "../../../types/index.ts";
 import { SIGN_INS } from "../../../providers/index.ts";
 import assert from "node:assert/strict";
 import { generateChannelsPanel } from "./table.ts";
+import { ownOrderLabel } from "./servicesPanel.shared.ts";
 import { withDocument } from "../../../testing.helpers.ts";
 
 // What a row's switch shows and says: its service, the switch's label, accessible name, data-label and state, the short line, the full note and the risk line
@@ -299,5 +300,22 @@ describe("the automatic login switches on the Services tab", () => {
     assert.ok(prompt.includes("class=\"service-row\"") && setup.includes("class=\"service-row\""), "precondition: each surface renders the list's rows");
     assert.ok(!prompt.includes("data-service-control=\"login\""), "the upgrade prompt's list renders no switch");
     assert.ok(!setup.slice(0, setup.indexOf("</ul>")).includes("data-service-control=\"login\""), "nor does Service Setup's");
+  });
+});
+
+describe("ownOrderLabel", () => {
+
+  test("words one channel in the singular, as the link's note and as the card's sentence", () => {
+
+    assert.deepEqual(ownOrderLabel(1), { note: "1 channel has its own order", sentence: "1 channel has its own order and does not follow this list." });
+  });
+
+  test("words any other count in the plural", () => {
+
+    for(const count of [ 0, 2, 37 ]) {
+
+      assert.deepEqual(ownOrderLabel(count), { note: String(count) + " channels have their own order",
+        sentence: String(count) + " channels have their own order and do not follow this list." });
+    }
   });
 });

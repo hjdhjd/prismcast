@@ -7,7 +7,7 @@ import { getAllStreams, getStreamCount, getTotalSegmentMemory } from "../streami
 import { getBrowserPages, getCaptureImpairment, getChromeVersion, isBrowserConnected } from "../browser/index.ts";
 import { getPackageVersion, getProcessUptime, isFFmpegAvailable } from "../utils/index.ts";
 import { CONFIG } from "../config/index.ts";
-import type { ClientType } from "../streaming/clients.ts";
+import type { ClientType } from "../streaming/clients.shared.ts";
 import type { HealthStatus } from "../types/index.ts";
 import { getClientSummary } from "../streaming/clients.ts";
 import { systemClock } from "homebridge-plugin-utils";

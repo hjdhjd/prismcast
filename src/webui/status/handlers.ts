@@ -1,0 +1,1334 @@
+/* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
+ *
+ * handlers.ts: The status display's handlers: the formatters and renderers of a stream's row, its details and the header's status, the handler of each event
+ * the status stream sends, and the header's controls, each a function over the display's context.
+ */
+import type { ChannelPatch, channelTable } from "../kit/channelTable.ts";
+import { HARDWARE_ACCELERATION_GLYPH, HARDWARE_ACCELERATION_TITLE, formatCaptureCodecLabel } from "../../streaming/codec.shared.ts";
+import type { LoginAlertView, LoginCheckView } from "../../routes/root/loginAlert.shared.ts";
+import type { RenderedSystemStatus, SourceAttemptStatus, StreamRemoval, StreamStatus } from "../../streaming/statusEmitter.shared.ts";
+import { captureSurfaceReasonLabels, clientTypeLabels, healthColorVars, healthLabels, resolutionLabels, rowTints } from "./labels.ts";
+import type { channelDisplayHtml, processServiceDisplays, serviceIconHtml } from "../kit/render.ts";
+import type { dismissToast, showToast } from "../kit/toast.ts";
+import { formatCaptureRate, formatMegabits } from "../../utils/rates.shared.ts";
+import { MAIN_TAB_GROUP } from "../../routes/root/tabGroups.shared.ts";
+import type { Nullable } from "../../types/common.shared.ts";
+import type { SnapshotEvent } from "../../routes/streams.shared.ts";
+import { TAB_ACTIVATED } from "../kit/tabActivated.ts";
+import type { TabActivated } from "../tabs/tabs.ts";
+import type { copyToClipboard } from "../kit/clipboard.ts";
+import type { dropdowns } from "../kit/dropdowns.ts";
+import { escapeHtml } from "../../utils/markup.shared.ts";
+import { generateBadge } from "../../routes/components.shared.ts";
+import type { updateBrowseLoginCard } from "../channels/browse.ts";
+import type { updateRestartDialogStatus } from "../system/restart.ts";
+
+/* Every handler is a function of its inputs and the display's context: the document it writes, the display's state, and the collaborators it reaches, the kit's
+ * drawing, menus, toasts and clipboard, the channel table, the Browse window's login card and the restart dialog. The status display's start-up builds one
+ * context and hands it to each handler as the stream's events arrive and the header's controls are pressed, and a row builds a context of its own with
+ * collaborators that record what each handler asks of them, so the handlers run alike under both.
+ */
+
+/**
+ * The fields of a stream's status the display falls back from when a status lacks them: the escalation level, the native bandwidth, the service and show names,
+ * the site's icon and the sources tried.
+ */
+type ToleratedStreamFields = "escalationLevel" | "nativeBandwidth" | "serviceName" | "showName" | "siteIcon" | "sourceAttempts";
+
+/**
+ * A stream as the status display reads it: the status the server sends for it, each field the display falls back from read as optional.
+ */
+export type StreamView = Omit<StreamStatus, ToleratedStreamFields> & Partial<Pick<StreamStatus, ToleratedStreamFields>>;
+
+/**
+ * The snapshot event as the status display reads it: its streams, and the system state the header renders, which the status dedupe compares, so a field the
+ * header starts rendering joins the dedupe's comparison by joining that type. The channel table's catch-up patch, which the channel table applies as it applies
+ * any patch, the login alert's view and the Checking views of the login checks in progress are each read as optional, and a snapshot without one leaves what it
+ * would have written as it stands.
+ */
+export type SnapshotView = Partial<Pick<SnapshotEvent, "loginAlert" | "loginChecks">> & {
+
+  readonly channelPatch?: ChannelPatch;
+  readonly streams: readonly StreamView[];
+  readonly system: RenderedSystemStatus;
+};
+
+/**
+ * The display's state, which the status display's start-up builds through createInitialState and every handler reads and writes through its context, each field
+ * written directly.
+ */
+export interface ClientState {
+
+  expandedStreams: Record<string, boolean>;
+  hiddenSince: number;
+  lastStatusEventTime: number;
+  loginCheckToasts: Map<string, HTMLElement>;
+  popoverRenderPending: boolean;
+  streamData: Record<string, StreamView>;
+  systemData: Nullable<RenderedSystemStatus>;
+  tableRenderPending: boolean;
+}
+
+/**
+ * The collaborators the handlers reach, each typed as the function or the part of the object the display calls, so a row records what a handler asks of each:
+ * the channel table's patch, the kit's channel display and service icon drawing, its pass that draws each service display span's icon, its menus' close and
+ * opener, its toasts, which hold and dismiss every pop-up, its clipboard, the Browse window's login card, which follows a login check, and the restart dialog,
+ * which a stream's removal advances. The shared escaper is an import rather than a collaborator, because it is a pure function no row stands in for and the pure
+ * formatters read it with no context.
+ */
+export interface ClientExternals {
+
+  readonly channelDisplayHtml: typeof channelDisplayHtml;
+  readonly channelTable: Pick<typeof channelTable, "applyPatch">;
+  readonly copyToClipboard: typeof copyToClipboard;
+  readonly dismissToast: typeof dismissToast;
+  readonly dropdowns: Pick<typeof dropdowns, "close" | "setOpener">;
+  readonly processServiceDisplays: typeof processServiceDisplays;
+  readonly serviceIconHtml: typeof serviceIconHtml;
+  readonly showToast: typeof showToast;
+  readonly updateBrowseLoginCard: typeof updateBrowseLoginCard;
+  readonly updateRestartDialogStatus: typeof updateRestartDialogStatus;
+}
+
+/**
+ * The context every handler takes: the document it writes, the display's state and its collaborators.
+ */
+export interface HandlerContext {
+
+  readonly document: Document;
+  readonly externals: ClientExternals;
+  readonly state: ClientState;
+}
+
+/**
+ * Builds the display's empty state: no streams, no system data, no details expanded, no login check pop-ups held, the page not hidden and the render gates open.
+ * The last event's time is zero, and the status display's start-up sets it as it opens the stream, so the staleness check measures from the stream's opening.
+ * @returns The state.
+ */
+export function createInitialState(): ClientState {
+
+  return {
+
+    expandedStreams: {},
+    hiddenSince: 0,
+    lastStatusEventTime: 0,
+    loginCheckToasts: new Map(),
+    popoverRenderPending: false,
+    streamData: {},
+    systemData: null,
+    tableRenderPending: false
+  };
+}
+
+// The IPv4 literal shape URL.hostname yields: exactly four dot-separated numeric groups.
+const IPV4_HOST = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+
+// Pure formatters. Free of DOM and free of state; only depend on their parameters. Tests call them directly with literal inputs.
+
+// Format a duration in seconds to a human-readable label. Threshold ladder: <60s -> seconds, <3600s -> minutes+seconds, otherwise hours+minutes.
+function formatDuration(seconds: number): string {
+
+  if(seconds < 60) {
+
+    return String(seconds) + "s";
+  }
+
+  if(seconds < 3600) {
+
+    return String(Math.floor(seconds / 60)) + "m " + String(seconds % 60) + "s";
+  }
+
+  const h = Math.floor(seconds / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+
+  return String(h) + "h " + String(m) + "m";
+}
+
+// Format a byte count to a human-readable label. KB/MB are 1024-based. Used for the per-stream segment-buffer memory line.
+function formatBytes(bytes: number): string {
+
+  if(bytes === 0) {
+
+    return "0 B";
+  }
+
+  if(bytes < 1024) {
+
+    return String(bytes) + " B";
+  }
+
+  if(bytes < 1048576) {
+
+    return (bytes / 1024).toFixed(1) + " KB";
+  }
+
+  return (bytes / 1048576).toFixed(1) + " MB";
+}
+
+// Format an absolute time (e.g., "6:54 AM" same-day, or "Jan 14, 6:54 AM" cross-day) on a 12-hour clock, with its seconds when asked (e.g., "6:54:02 AM"), as the
+// list of the sources a stream tried reads them, a few seconds apart.
+function formatTime(isoString: string, withSeconds = false): string {
+
+  const date = new Date(isoString);
+  const now = new Date();
+  let hours = date.getHours();
+  const minutes = date.getMinutes();
+  const seconds = date.getSeconds();
+  const ampm = hours >= 12 ? "PM" : "AM";
+
+  hours = hours % 12;
+  hours = hours ? hours : 12;
+
+  let timeStr = String(hours) + ":" + (minutes < 10 ? "0" : "") + String(minutes) + (withSeconds ? (":" + (seconds < 10 ? "0" : "") + String(seconds)) : "") + " " +
+    ampm;
+
+  if(date.toDateString() !== now.toDateString()) {
+
+    const months = [ "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" ];
+
+    timeStr = String(months[date.getMonth()]) + " " + String(date.getDate()) + ", " + timeStr;
+  }
+
+  return timeStr;
+}
+
+// Format a timestamp as "N {unit}s ago" relative to now.
+function formatTimeAgo(ts: number): string {
+
+  const seconds = Math.floor((Date.now() - ts) / 1000);
+
+  if(seconds < 60) {
+
+    return "just now";
+  }
+
+  const minutes = Math.floor(seconds / 60);
+
+  if(minutes < 60) {
+
+    return String(minutes) + (minutes === 1 ? " minute ago" : " minutes ago");
+  }
+
+  const hours = Math.floor(minutes / 60);
+
+  if(hours < 24) {
+
+    return String(hours) + (hours === 1 ? " hour ago" : " hours ago");
+  }
+
+  const days = Math.floor(hours / 24);
+
+  return String(days) + (days === 1 ? " day ago" : " days ago");
+}
+
+// Extract a concise display domain from a URL (last two hostname parts), returning an IP-literal host whole because an address has no registrable domain to
+// shorten. Mirrors the server-side extractDomain() in utils/format.ts so the popover label and the table fallback agree on what "the domain" means. Uses the static
+// URL.parse, which returns null on a malformed URL rather than throwing... this is the deliberate browser-side counterpart to the new URL() + try/catch shape used
+// server-side, and it requires the target browser runtime to support URL.parse. The IP test is a dotted-quad shape check rather than the server's node:net isIP,
+// which the browser has no access to; only the dotted-quad form needs it, since a bracketed IPv6 literal carries no dots and the part count already returns it
+// whole. No registrable domain ends in a numeric label, so the shape check cannot claim a real domain.
+function getDomain(url: string): string {
+
+  const parsed = URL.parse(url);
+
+  if(!parsed) {
+
+    return url;
+  }
+
+  if(IPV4_HOST.test(parsed.hostname)) {
+
+    return parsed.hostname;
+  }
+
+  const parts = parsed.hostname.split(".");
+
+  return (parts.length > 2) ? parts.slice(-2).join(".") : parts.join(".");
+}
+
+// The text a stream is labeled with: its channel name, else its service name, else the concise domain of its URL. The chain uses || (not ??) so an empty channel
+// or service name falls through to the domain, because the server emits an empty string while the channel is not yet identified. The stream-info cell and the
+// streams popover draw it, and the health handler compares it to decide whether an event changes what that cell draws.
+function streamChannelText(s: StreamView): string {
+
+  return (s.channel ?? "") || (s.serviceName ?? "") || getDomain(s.url);
+}
+
+// The source a channel stream plays from: the attempt that played, since a stream that moves off a source mid-stream settles that source's row as failed. An
+// ad-hoc stream tried no source, so it has none.
+function findPlayedSource(s: StreamView): SourceAttemptStatus | undefined {
+
+  return (s.sourceAttempts ?? []).find((attempt) => attempt.phrase === null);
+}
+
+// The words for the source a channel stream plays from: "via" its label, which the stream-info cell's source icon carries as its hover title and alternative
+// text. An ad-hoc stream has none, and the health handler compares this text, as it compares the channel text, to decide whether an event changes that cell.
+function streamSourceText(s: StreamView): string {
+
+  const played = findPlayedSource(s);
+
+  return played ? ("via " + played.label) : "";
+}
+
+// The fallback a channel stream's tune took, or the switch it made mid-stream, as its stream-info cell draws it. A stream that moved off a source mid-stream names
+// the latest source it switched from, and why, in place of the fallback line. Otherwise the cell names the first source that failed before the first one played,
+// and why: a failed row a failover walk began is marked, a candidate tried for a stream that played on, so it draws no line, and a stream that tuned its first
+// source draws none. The sources list keeps every row. The health handler compares this text beside the source line.
+function streamFallbackText(s: StreamView): string {
+
+  const attempts = s.sourceAttempts ?? [];
+  const switched = attempts.findLast((attempt) => attempt.failedMidStream === true);
+
+  if(switched && (switched.phrase !== null)) {
+
+    return "Switched from " + switched.label + ", which " + switched.phrase + ".";
+  }
+
+  for(const attempt of attempts) {
+
+    if(attempt.phrase === null) {
+
+      return "";
+    }
+
+    if(!attempt.failover) {
+
+      return "Fell back from " + attempt.label + ", which " + attempt.phrase + ".";
+    }
+  }
+
+  return "";
+}
+
+// Resolve the recovery-level label for a stream in the recovering state. Kept as a dedicated helper because the mapping is level-based, not string-based, so it
+// cannot fold into the same lookup map as the top-level health labels. The escalation ladder lives in streaming/recovery.ts (getRecoveryMethod and
+// computeNextRecoveryLevel): L1=play/unmute, L2=source reload, L3=page navigation. Only levels 1 and 2 reach the browser as "recovering", because
+// deriveStreamHealth reports level 3 and above as "error", and native streams, which have no ladder, send level 2 as a severity code for any recovering state.
+// The level 3 and level 4+ arms below never run for a stream the server reports as recovering; they label levels the server does not send in that state.
+function getRecoveringLabel(level: number): string {
+
+  switch(level) {
+
+    case 1: return "Resuming playback";
+
+    case 2: return "Syncing to live";
+
+    case 3: return "Reloading player";
+
+    default: return (level >= 4) ? "Reloading page" : "Recovering";
+  }
+}
+
+// Get health badge HTML using CSS variables for theme-aware colors.
+function getHealthBadge(health: string, level: number): string {
+
+  const label = (health === "recovering") ? getRecoveringLabel(level) : (healthLabels[health] ?? health);
+
+  return "<span class=\"status-dot\" style=\"color: " + (healthColorVars[health] ?? "var(--text-muted)") + ";\">&#9679;</span> " +
+    "<span style=\"color: var(--text-secondary);\">" + label + "</span>";
+}
+
+// Format the per-stream "last issue" line for the detail panel. Returns "None" for streams that have not yet hit a health event; otherwise an "{Issue} at {time}
+// ({status})" form where status is "(recovered)" if currently healthy or "(recovering)" otherwise.
+function formatLastIssue(s: StreamView): string {
+
+  if(!s.lastIssueType || !s.lastIssueTime) {
+
+    return "None";
+  }
+
+  const issueLabel = escapeHtml(s.lastIssueType.charAt(0).toUpperCase() + s.lastIssueType.slice(1));
+  const timeStr = formatTime(new Date(s.lastIssueTime).toISOString());
+  const status = (s.health === "healthy") ? " (recovered)" : " (recovering)";
+
+  return issueLabel + " at " + timeStr + status;
+}
+
+// Format the per-stream "auto-recovery" line for the detail panel. "N/A" when no attempts have happened; otherwise a count and an optional page-reload tail.
+function formatAutoRecovery(s: StreamView): string {
+
+  const attempts = s.recoveryAttempts;
+  const reloads = s.pageReloadsInWindow;
+
+  if(attempts === 0) {
+
+    return "N/A";
+  }
+
+  let str = String(attempts) + (attempts === 1 ? " attempt" : " attempts");
+
+  if(reloads > 0) {
+
+    str += ", " + String(reloads) + (reloads === 1 ? " page reload" : " page reloads");
+  }
+
+  return str;
+}
+
+// Format the client breakdown for the detail row. "None" when the stream has zero clients; otherwise "{count} {type}" entries joined by commas.
+function formatClients(s: StreamView): string {
+
+  if(s.clientCount === 0) {
+
+    return "None";
+  }
+
+  const parts: string[] = [];
+
+  for(const c of s.clients) {
+
+    parts.push(String(c.count) + " " + (clientTypeLabels[c.type] ?? escapeHtml(c.type)));
+  }
+
+  return parts.join(", ");
+}
+
+// Health cell HTML: client-count indicator (when clients > 0) followed by the health badge. Shared between the full-table render and the targeted-row update so
+// the two paths always produce identical health cells.
+function renderHealthCellContent(s: StreamView): string {
+
+  let clientIndicator = "";
+
+  if(s.clientCount > 0) {
+
+    const title = String(s.clientCount) + (s.clientCount !== 1 ? " clients" : " client");
+
+    clientIndicator = "<span class=\"client-count\" title=\"" + title + "\">&#9673; " + String(s.clientCount) + "</span> ";
+  }
+
+  return clientIndicator + getHealthBadge(s.health, s.escalationLevel ?? 0);
+}
+
+/* Detail panel codec line: "{Codec}{rate}{fps} ({Mode}){suffix}". A capture stream's rate follows its codec after a comma once the status carries its video
+ * bitrate and the mode its encoder resolved, composed as the log's "Streaming..." bracket composes them, and the frame rate its encoder settled on follows after
+ * another comma once the capture's measurement of the page's rate has settled, its tooltip naming the rate the page delivers. A native stream's suffix carries
+ * the variant's bandwidth and resolution, the rate formatted as the log's "Streaming..." line formats it so the page and the log read alike; a capture stream's
+ * carries the page video's own resolution beside the size capture encodes at and why it has that size, so an operator can see a 720p source being captured at
+ * 720p because the capture was fitted to it. Hardware-accelerated codecs prefix the lightning bolt; native HLS without a captureCodec fills "Native HLS" instead.
+ */
+function renderDetailCodec(s: StreamView): string {
+
+  const codec = s.captureCodec ? escapeHtml(s.captureCodec) : "";
+  const rateLabel = (s.captureBitrate && s.captureBitrateMode) ? (", " + formatCaptureRate(s.captureBitrate, s.captureBitrateMode)) : "";
+  const fpsText = s.captureFrameRate ? (String(s.captureFrameRate) + " fps") : "";
+  const fpsTitle = s.sourceFrameRate ? ("The page delivers " + String(s.sourceFrameRate) + " fps.") : "";
+  const fpsLabel = fpsText ? (", " + (fpsTitle ? ("<span title=\"" + fpsTitle + "\">" + fpsText + "</span>") : fpsText)) : "";
+  const codecLabel = s.captureCodec ? (formatCaptureCodecLabel(codec, s.hardwareAccelerated) + rateLabel + fpsLabel) :
+    (s.streamingMode === "native" ? "Native HLS" : "Unknown");
+  const modeLabel = s.streamingMode === "native" ? "Native HLS" : "Capture";
+
+  // The native and capture suffixes name a resolution the same way, and a size with no standard label reads as its escaped dimensions.
+  const labelFor = (resolution: string): string => resolutionLabels[resolution] ?? escapeHtml(resolution);
+
+  let qualitySuffix = "";
+
+  if(s.streamingMode === "native") {
+
+    const qParts: string[] = [];
+
+    if((s.nativeBandwidth ?? 0) > 0) {
+
+      qParts.push(formatMegabits(s.nativeBandwidth ?? 0));
+    }
+
+    if(s.nativeResolution) {
+
+      qParts.push(labelFor(s.nativeResolution));
+    }
+
+    if(qParts.length > 0) {
+
+      qualitySuffix = " - " + qParts.join(" ");
+    }
+  }
+
+  // A capture stream reports the source it is reading beside the surface it encodes to, and the reason the surface has its size when the status carries one. The
+  // capture half is conditional because the pair is only worth showing once the source half is known, and the source half is what the monitor fills in on its
+  // first reading with real dimensions. A reason with no label falls back to its escaped raw string, as an unlabeled resolution does.
+  if((s.streamingMode !== "native") && s.sourceResolution) {
+
+    const reasonLabel = s.captureSurfaceReason ? (captureSurfaceReasonLabels[s.captureSurfaceReason] ?? escapeHtml(s.captureSurfaceReason)) : null;
+    const captureHalf = s.captureResolution ? (", " + labelFor(s.captureResolution) + " capture" + (reasonLabel ? (" (" + reasonLabel + ")") : "")) : "";
+
+    qualitySuffix = " - " + labelFor(s.sourceResolution) + " source" + captureHalf;
+  }
+
+  return "<strong>Codec:</strong> " + codecLabel + " (" + modeLabel + ")" + qualitySuffix;
+}
+
+// Detail panel "Started:" line with an optional " &middot; N HLS, M MPEG-TS" client suffix (middot separator, comma-joined list, no parentheses) when clients > 0.
+function renderDetailStarted(s: StreamView): string {
+
+  const clientSuffix = s.clientCount > 0 ? " &middot; " + formatClients(s) : "";
+
+  return "<strong>Started:</strong> " + formatTime(s.startTime) + clientSuffix;
+}
+
+// DOM mutators. Each takes a HandlerContext (and any per-call inputs) and reads/writes ctx.document and ctx.state. Tests call them directly against happy-dom
+// or stub documents.
+
+/**
+ * A state of the browser health indicator as the display writes it.
+ */
+interface BrowserHealthView {
+
+  // The dot's color.
+  readonly color: string;
+
+  // The markup the indicator shows after the dot, empty when the dot stands alone.
+  readonly label: string;
+
+  // The state's name, which the health panel's state line shows.
+  readonly name: string;
+}
+
+// Write the browser health indicator and its panel's state line in the same turn, so the panel names the state the indicator shows. Every write of the
+// indicator goes through here, and a page without the indicator gets neither write.
+function writeBrowserHealth(view: BrowserHealthView, ctx: HandlerContext): void {
+
+  const healthEl = ctx.document.getElementById("system-health");
+
+  if(!healthEl) {
+
+    return;
+  }
+
+  healthEl.innerHTML = "<span class=\"status-dot\" style=\"color: " + view.color + ";\">&#9679;</span>" + view.label;
+
+  const stateEl = ctx.document.getElementById("health-popover-state");
+
+  if(stateEl) {
+
+    stateEl.textContent = view.name;
+  }
+}
+
+// Update the system-status display in the page header. The browser's indicator shows one state at a time, in precedence order: disconnected, which outranks
+// everything else and shows a red dot with "Browser offline"; connected but marked unable to start a capture, re-checked periodically and waiting to relaunch,
+// which shows the recovering-state dot and a "Browser relaunch pending" label whose tooltip explains why a tune is being refused and what ends it; and connected
+// and able to start captures, which shows the plain green dot, the panel naming it Ready. A stream count summary follows it.
+function updateSystemStatus(ctx: HandlerContext): void {
+
+  if(!ctx.state.systemData) {
+
+    return;
+  }
+
+  const healthEl = ctx.document.getElementById("system-health");
+  const streamEl = ctx.document.getElementById("stream-count");
+
+  if(!healthEl || !streamEl) {
+
+    return;
+  }
+
+  if(!ctx.state.systemData.browser.connected) {
+
+    writeBrowserHealth({ color: "var(--stream-error)", label: " Browser offline", name: "Browser offline" }, ctx);
+  } else if(ctx.state.systemData.browser.captureImpaired) {
+
+    writeBrowserHealth({
+
+      color: "var(--stream-recovering)",
+      label: " <span title=\"The browser could not start a capture. It is re-checked periodically and relaunches as soon as no stream is active, and new tunes " +
+        "are refused until it can start one.\">Browser relaunch pending</span>",
+      name: "Browser relaunch pending"
+    }, ctx);
+  } else {
+
+    writeBrowserHealth({ color: "var(--stream-healthy)", label: "", name: "Ready" }, ctx);
+  }
+
+  const active = ctx.state.systemData.streams.active;
+  const limit = ctx.state.systemData.streams.limit;
+
+  if(active === 0) {
+
+    streamEl.textContent = "0 streams";
+    streamEl.classList.remove("clickable");
+
+    const popMenu = ctx.document.getElementById("stream-popover-menu");
+
+    if(popMenu) {
+
+      popMenu.classList.remove("show");
+    }
+  } else {
+
+    streamEl.textContent = String(active) + "/" + String(limit) + " streams";
+    streamEl.classList.add("clickable");
+  }
+}
+
+// Build the stream popover content from streamData. Populates the supplied menu element with one row per active stream.
+function buildStreamPopoverContent(menu: Element, ctx: HandlerContext): void {
+
+  let html = "";
+  const now = Date.now();
+
+  for(const s of Object.values(ctx.state.streamData)) {
+
+    const color = healthColorVars[s.health] ?? "var(--text-muted)";
+    const name = streamChannelText(s);
+    const dur = Math.floor((now - new Date(s.startTime).getTime()) / 1000);
+    const hwBadge = s.hardwareAccelerated ? (" <span title=\"" + HARDWARE_ACCELERATION_TITLE + "\">" + HARDWARE_ACCELERATION_GLYPH + "</span>") : "";
+    const showSuffix = s.showName ? " <span class=\"stream-popover-show\">" + escapeHtml(s.showName) + "</span>" : "";
+
+    html += "<div class=\"stream-popover-row\">";
+    html += "<span class=\"status-dot\" style=\"color: " + color + ";\">&#9679;</span>";
+    html += ctx.externals.channelDisplayHtml({ logoClass: "stream-popover-logo", logoUrl: s.logoUrl, name, textClass: "stream-popover-channel" });
+    html += hwBadge + showSuffix;
+    html += "<span class=\"stream-popover-duration\">" + formatDuration(dur) + "</span>";
+    html += "</div>";
+  }
+
+  menu.innerHTML = html;
+}
+
+// Refresh an already-open stream popover with current data. No-op if the popover is closed or there are no streams (in which case it auto-closes).
+function updateStreamPopover(ctx: HandlerContext): void {
+
+  const menu = ctx.document.getElementById("stream-popover-menu");
+
+  if(!menu?.classList.contains("show")) {
+
+    return;
+  }
+
+  const ids = Object.keys(ctx.state.streamData);
+
+  if(ids.length === 0) {
+
+    menu.classList.remove("show");
+
+    return;
+  }
+
+  buildStreamPopoverContent(menu, ctx);
+}
+
+// Render scheduling. The DOM-writing render functions funnel through requestAnimationFrame gates so multiple SSE events arriving within the same frame produce a
+// single DOM write instead of redundant back-to-back rebuilds that destroy and recreate image elements.
+
+// Schedule a full-table render on the next animation frame. Safe to call repeatedly within the same frame - repeated calls collapse into one render.
+function scheduleTableRender(ctx: HandlerContext): void {
+
+  if(!ctx.state.tableRenderPending) {
+
+    ctx.state.tableRenderPending = true;
+    requestAnimationFrame(() => {
+
+      ctx.state.tableRenderPending = false;
+      renderStreamsTable(ctx);
+    });
+  }
+}
+
+// Schedule a popover refresh on the next animation frame. Safe to call repeatedly within the same frame.
+function schedulePopoverRender(ctx: HandlerContext): void {
+
+  if(!ctx.state.popoverRenderPending) {
+
+    ctx.state.popoverRenderPending = true;
+    requestAnimationFrame(() => {
+
+      ctx.state.popoverRenderPending = false;
+      updateStreamPopover(ctx);
+    });
+  }
+}
+
+// Render the full streams table. Used by the snapshot/streamAdded/streamRemoved handlers and as the fallback when updateStreamRow cannot find an existing row.
+function renderStreamsTable(ctx: HandlerContext): void {
+
+  const tbody = ctx.document.getElementById("streams-tbody");
+
+  if(!tbody) {
+
+    return;
+  }
+
+  const entries = Object.entries(ctx.state.streamData);
+
+  if(entries.length === 0) {
+
+    tbody.innerHTML = "<tr class=\"empty-row\"><td colspan=\"4\">No active streams</td></tr>";
+
+    return;
+  }
+
+  /* The write below replaces every row, so a stream's button holding the focus goes with it. The render reads which stream's button holds the focus, when the
+   * focus sits in the table's body, and hands the focus to that stream's new button once the rows are written. A focus anywhere else stays where it is, and the
+   * focus on a stream that has ended goes to the page's body, as it does from any removed control.
+   */
+  const active = ctx.document.activeElement;
+  const focusedStream = (active && tbody.contains(active)) ? active.closest(".stream-row")?.getAttribute("data-stream-id") : null;
+
+  let html = "";
+
+  for(const [ id, s ] of entries) {
+
+    const isExpanded = ctx.state.expandedStreams[id];
+    const chevron = isExpanded ? "&#9660;" : "&#9654;";
+    const rowTint = rowTints[s.health] ?? "transparent";
+    const channelDisplay = ctx.externals.channelDisplayHtml({ logoClass: "channel-logo", logoUrl: s.logoUrl, name: streamChannelText(s), textClass: "channel-text" });
+
+    // The row keeps its click for the mouse, and its chevron is a button the keyboard reaches. The button carries no action of its own, so the dispatcher resolves
+    // a press on it to the row's action once.
+    html += "<tr class=\"stream-row\" data-id=\"" + id + "\" data-click-action=\"toggle-stream-details\" data-stream-id=\"" + id +
+      "\" style=\"background-color: " + rowTint + ";\">";
+    html += "<td class=\"chevron\"><button type=\"button\" class=\"stream-details-toggle\" aria-expanded=\"" + String(Boolean(isExpanded)) + "\" aria-label=\"" +
+      escapeHtml("Details for " + streamChannelText(s)) + "\">" + chevron + "</button></td>";
+
+    let nativeBadge = "";
+
+    if(s.streamingMode === "native") {
+
+      nativeBadge = " " + generateBadge("Native", { title: "Native HLS", variant: "flag" });
+    } else if(s.hardwareAccelerated) {
+
+      nativeBadge = " " + generateBadge(formatCaptureCodecLabel(s.captureCodec ?? "", true), { title: HARDWARE_ACCELERATION_TITLE, variant: "flag" });
+    }
+
+    const durationSpan = "<span class=\"stream-duration\" id=\"duration-" + id + "\">· " + formatDuration(s.duration) + "</span>";
+
+    // A channel stream shows the source it plays from as that service's icon after its duration, the "via" words its hover title and alternative text, and names
+    // beneath its channel the source it switched from mid-stream, or else the source it fell back from when the first it tried failed. That line can outrun the
+    // cell, so its title carries the whole sentence. A stream opened by URL tried no source, so it shows its site's icon in the same place, but only when the site's
+    // entry declares one, because the icons a domain alone derives are guesses that log an error each time they fail.
+    const played = findPlayedSource(s);
+    const fallbackText = streamFallbackText(s);
+    const siteLabel = (s.serviceName ?? "") || getDomain(s.url);
+    const via = played ? { domain: played.icon.domain, iconUrl: played.icon.iconUrl ?? "", label: played.label } :
+      (s.siteIcon?.iconUrl ? { domain: s.siteIcon.domain, iconUrl: s.siteIcon.iconUrl, label: siteLabel } : null);
+    const sourceIcon = via ? ("<span class=\"stream-via\">" + ctx.externals.serviceIconHtml({ domain: via.domain, eager: true, iconClass: "provider-icon-sm",
+      iconUrl: via.iconUrl, label: "via " + via.label, name: via.label, textClass: "provider-icon-text-sm" }) + "</span>") : "";
+    const fallbackLine = fallbackText ? ("<div class=\"stream-fallback\" title=\"" + escapeHtml(fallbackText) + "\">" + escapeHtml(fallbackText) + "</div>") : "";
+
+    html += "<td class=\"stream-info\">" + channelDisplay + nativeBadge + " " + durationSpan + sourceIcon + fallbackLine + "</td>";
+
+    const showDisplay = escapeHtml(s.showName ?? "");
+
+    html += "<td class=\"stream-show\">" + showDisplay + "</td>";
+    html += "<td class=\"stream-health\">" + renderHealthCellContent(s) + "</td>";
+    html += "</tr>";
+
+    if(isExpanded) {
+
+      html += "<tr class=\"stream-details\" data-id=\"" + id + "\">";
+      html += "<td colspan=\"4\">";
+      html += "<div class=\"details-content\">";
+      html += "<div class=\"details-header\">";
+
+      // The source the stream plays from leads its URL in words, so a screen that cannot hover over the row's source icon still names it once the row opens.
+      html += "<div class=\"details-url\">" + (played ? "<strong>Source:</strong> " + escapeHtml(played.label) + " · " : "") + escapeHtml(s.url) + "</div>";
+      html += "<div class=\"details-started\">" + renderDetailStarted(s) + "</div>";
+      html += "</div>";
+      html += "<div class=\"details-metrics\">";
+      html += "<div class=\"details-codec\">" + renderDetailCodec(s) + "</div>";
+      html += "<div class=\"details-issue\"><strong>Last issue:</strong> " + formatLastIssue(s) + "</div>";
+      html += "<div class=\"details-recovery\"><strong>Recovery:</strong> " + formatAutoRecovery(s) + "</div>";
+      html += "<div class=\"details-memory\"><strong>Memory:</strong> " + formatBytes(s.memoryBytes) + "</div>";
+      html += "</div>";
+
+      // The sources tried, once more than one was: each attempt as it settled, the time with its seconds, the source's icon and label, and the phrase its failure
+      // reads or how long the one that played took to tune. A stream that tuned its first source has nothing to list beyond its source icon. The list is the
+      // stream's record of its attempts as each status carries it, which the targeted row update leaves alone, so it is redrawn by the full render a change of its
+      // source or fallback line brings.
+      const attempts = s.sourceAttempts ?? [];
+
+      if(attempts.length > 1) {
+
+        html += "<div class=\"details-sources\"><strong>Sources tried:</strong>";
+
+        for(const attempt of attempts) {
+
+          const outcome = attempt.phrase ?? ("tuned in " + formatDuration(Math.round((attempt.settledAt - attempt.startedAt) / 1000)));
+
+          html += "<div class=\"details-source\">" + formatTime(new Date(attempt.settledAt).toISOString(), true) + " " +
+            ctx.externals.serviceIconHtml({ domain: attempt.icon.domain, eager: true, iconClass: "provider-icon-sm", iconUrl: attempt.icon.iconUrl ?? "",
+              name: attempt.label, textClass: "provider-icon-text-sm" }) +
+            escapeHtml(attempt.label + " " + outcome + ".") + "</div>";
+        }
+
+        html += "</div>";
+      }
+
+      html += "</div>";
+      html += "</td></tr>";
+    }
+  }
+
+  tbody.innerHTML = html;
+
+  if(focusedStream) {
+
+    tbody.querySelector<HTMLElement>(".stream-row[data-stream-id=\"" + focusedStream + "\"] .stream-details-toggle")?.focus({ preventScroll: true });
+  }
+}
+
+// Targeted update for a single stream row. Updates only the cells that change between health ticks (health badge, show name, client count, row tint, and detail
+// panel metrics if expanded). Leaves the logo, channel name, and native/hardware badge in the stream-info cell untouched so image elements are never destroyed
+// and recreated. Falls back to a full table render if the row does not exist yet (e.g., race between streamAdded and streamHealthChanged).
+function updateStreamRow(s: StreamView, ctx: HandlerContext): void {
+
+  const row = ctx.document.querySelector<HTMLElement>(".stream-row[data-id=\"" + String(s.id) + "\"]");
+
+  if(!row) {
+
+    scheduleTableRender(ctx);
+
+    return;
+  }
+
+  row.style.backgroundColor = rowTints[s.health] ?? "transparent";
+
+  const healthCell = row.querySelector(".stream-health");
+
+  if(healthCell) {
+
+    healthCell.innerHTML = renderHealthCellContent(s);
+  }
+
+  const showCell = row.querySelector(".stream-show");
+
+  if(showCell) {
+
+    showCell.textContent = s.showName ?? "";
+  }
+
+  if(ctx.state.expandedStreams[s.id]) {
+
+    const detailRow = ctx.document.querySelector(".stream-details[data-id=\"" + String(s.id) + "\"]");
+
+    if(detailRow) {
+
+      const issueEl = detailRow.querySelector(".details-issue");
+
+      if(issueEl) {
+
+        issueEl.innerHTML = "<strong>Last issue:</strong> " + formatLastIssue(s);
+      }
+
+      const recoveryEl = detailRow.querySelector(".details-recovery");
+
+      if(recoveryEl) {
+
+        recoveryEl.innerHTML = "<strong>Recovery:</strong> " + formatAutoRecovery(s);
+      }
+
+      const memoryEl = detailRow.querySelector(".details-memory");
+
+      if(memoryEl) {
+
+        memoryEl.innerHTML = "<strong>Memory:</strong> " + formatBytes(s.memoryBytes);
+      }
+
+      const codecEl = detailRow.querySelector(".details-codec");
+
+      if(codecEl) {
+
+        codecEl.innerHTML = renderDetailCodec(s);
+      }
+
+      const startedEl = detailRow.querySelector(".details-started");
+
+      if(startedEl) {
+
+        startedEl.innerHTML = renderDetailStarted(s);
+      }
+    }
+  }
+}
+
+// Toggle the expanded/collapsed state of a stream's detail panel. Triggered by the project-wide action dispatcher via data-click-action on the table row.
+function toggleStreamDetails(id: number | string, ctx: HandlerContext): void {
+
+  ctx.state.expandedStreams[id] = !ctx.state.expandedStreams[id];
+  renderStreamsTable(ctx);
+}
+
+// Refresh all stream-duration cells. Computed from the immutable startTime so the displayed duration is always accurate regardless of any staleness in
+// server-sent updates. Also schedules a popover refresh so the popover's duration column ticks alongside the table.
+function updateDurations(ctx: HandlerContext): void {
+
+  const now = Date.now();
+
+  for(const [ id, s ] of Object.entries(ctx.state.streamData)) {
+
+    const durationSec = Math.floor((now - new Date(s.startTime).getTime()) / 1000);
+    const el = ctx.document.getElementById("duration-" + id);
+
+    if(el) {
+
+      el.textContent = "· " + formatDuration(durationSec);
+    }
+  }
+
+  schedulePopoverRender(ctx);
+}
+
+/* Write the login alert's view into its places: the header badge's text, the badge menu's rows, the Overview's lines and each Services tab row's login button,
+ * which the view carries for every sign-in record. Every string is the server's render, so nothing here composes a row, and the badge's container hides by CSS
+ * while the badge is empty, so nothing here toggles visibility. A view that empties the badge while the menu is open closes the dropdowns: the view empties on a
+ * login, a dismissal or a list change, and an emptied view must not leave the menu marked open, to reopen by itself when a later view names a service. Each
+ * service in the menu and the lines arrives as a service display span with no icon drawn yet, on every snapshot and every event alike, so the shared
+ * service-display pass runs once the strings are written and draws each icon as it draws the Sources cell's.
+ */
+function applyLoginAlert(view: LoginAlertView, ctx: HandlerContext): void {
+
+  const badge = ctx.document.getElementById("login-alert-badge");
+  const menu = ctx.document.getElementById("login-alert-menu");
+  const lines = ctx.document.getElementById("login-alert-lines");
+
+  if(!view.badge && menu?.classList.contains("show")) {
+
+    ctx.externals.dropdowns.close();
+  }
+
+  if(badge) {
+
+    badge.textContent = view.badge;
+  }
+
+  if(menu) {
+
+    menu.innerHTML = view.menu;
+  }
+
+  if(lines) {
+
+    lines.innerHTML = view.lines;
+  }
+
+  // Each Services tab row's login button takes its new render, and a button whose render is unchanged stays as it is. The render is parsed before it is
+  // compared, because the page writes markup back in its own form. A button that held the focus as its own login's change replaced it hands the focus to its
+  // replacement, as when the login box closes back onto the button that started it and the login then turns it green.
+  for(const place of Array.from(ctx.document.querySelectorAll("[data-service-login]"))) {
+
+    const render = view.serviceLogins[place.getAttribute("data-service-login") ?? ""];
+    const parsed = ctx.document.createElement("template");
+
+    parsed.innerHTML = render ?? "";
+
+    const next = parsed.content.firstElementChild;
+
+    if(next && (place.outerHTML !== next.outerHTML)) {
+
+      const focused = place.contains(ctx.document.activeElement);
+
+      place.replaceWith(next);
+
+      if(focused) {
+
+        next.querySelector<HTMLElement>("button")?.focus();
+      }
+    }
+  }
+
+  ctx.externals.processServiceDisplays();
+}
+
+// SSE handlers. Each takes an event's data, which the status display's start-up reads as its wire type, and the HandlerContext; the handlers themselves are
+// pure logic. Channel row state is owned by the server - every reactive update arrives as a channelUpdate patch and is applied via channelTable.applyPatch.
+
+// Snapshot handler. Replaces all client state with the snapshot's contents and re-renders everything, then applies the optional channel table patch and login
+// alert view, and reconciles the login check pop-ups through reconcileLoginChecks.
+function handleSnapshot(data: SnapshotView, ctx: HandlerContext): void {
+
+  ctx.state.systemData = data.system;
+  ctx.state.streamData = {};
+
+  for(const stream of data.streams) {
+
+    ctx.state.streamData[stream.id] = stream;
+  }
+
+  updateSystemStatus(ctx);
+  renderStreamsTable(ctx);
+  updateStreamPopover(ctx);
+
+  // Channel table catch-up. The server includes a patch covering any rows whose state may have changed during the SSE disconnect gap; routing it through the
+  // same applyPatch primitive as live channelUpdate events keeps presentation logic in one place.
+  if(data.channelPatch !== undefined) {
+
+    ctx.externals.channelTable.applyPatch(data.channelPatch);
+  }
+
+  // Login alert catch-up. The view is written whole, as a loginAlert event's is, so a page that reconnects shows the alert as it stands.
+  if(data.loginAlert !== undefined) {
+
+    applyLoginAlert(data.loginAlert, ctx);
+  }
+
+  // Login check catch-up. A loginCheck event sent while the page was away never reaches it, so its held pop-ups are reconciled against the checks still running.
+  if(data.loginChecks !== undefined) {
+
+    reconcileLoginChecks(data.loginChecks, ctx);
+  }
+}
+
+// streamAdded handler. Inserts the new stream into streamData and triggers a full table render plus popover refresh.
+function handleStreamAdded(data: StreamView, ctx: HandlerContext): void {
+
+  ctx.state.streamData[data.id] = data;
+  renderStreamsTable(ctx);
+  updateStreamPopover(ctx);
+}
+
+// streamRemoved handler. Drops the stream from streamData and expandedStreams, re-renders, and brings the restart dialog up to the streams still running, so a
+// restart waiting for the last stream to end starts once it has.
+function handleStreamRemoved(data: StreamRemoval, ctx: HandlerContext): void {
+
+  // Each record is keyed by the stream id, which it may or may not hold, so each delete tolerates either. A Map or a record of optional values would change the
+  // data shape or leave entries Object.values would still iterate.
+  // eslint-disable-next-line @typescript-eslint/no-dynamic-delete -- A stream id is a key the record may hold, and the delete tolerates one it does not.
+  delete ctx.state.streamData[data.id];
+  // eslint-disable-next-line @typescript-eslint/no-dynamic-delete -- The same id keys the details the page holds expanded.
+  delete ctx.state.expandedStreams[data.id];
+  renderStreamsTable(ctx);
+  updateStreamPopover(ctx);
+  ctx.externals.updateRestartDialogStatus();
+}
+
+// streamHealthChanged handler. Replaces the stream's record and chooses between a targeted row update (cheap, image-preserving) and a full table render
+// (structural change). Also schedules a popover refresh so the duration/badge columns tick.
+function handleStreamHealthChanged(data: StreamView, ctx: HandlerContext): void {
+
+  const prev = ctx.state.streamData[data.id];
+
+  if(!prev) {
+
+    return;
+  }
+
+  // The fields compared below are drawn in the stream-info cell (the channel text, the source and fallback lines, the logo, and the native or hardware badge with
+  // its codec label), which updateStreamRow's targeted-update path does not touch, so a change to any of them requires the full table rebuild rather than the cheap
+  // per-cell update. The channel text and the source lines are compared as drawn rather than field by field, so a URL change that resolves to the same text keeps
+  // the cheap path and the logo images, and so does an unchanged list of the sources tried, which every event carries as a fresh array.
+  const structuralChange = (streamChannelText(prev) !== streamChannelText(data)) || (streamSourceText(prev) !== streamSourceText(data)) ||
+    (streamFallbackText(prev) !== streamFallbackText(data)) || (prev.logoUrl !== data.logoUrl) ||
+    (prev.streamingMode !== data.streamingMode) || (prev.hardwareAccelerated !== data.hardwareAccelerated) || (prev.captureCodec !== data.captureCodec);
+
+  ctx.state.streamData[data.id] = data;
+
+  if(structuralChange) {
+
+    scheduleTableRender(ctx);
+  } else {
+
+    updateStreamRow(data, ctx);
+  }
+
+  schedulePopoverRender(ctx);
+}
+
+// systemStatusChanged handler. Replaces systemData and refreshes the header.
+function handleSystemStatusChanged(data: RenderedSystemStatus, ctx: HandlerContext): void {
+
+  ctx.state.systemData = data;
+  updateSystemStatus(ctx);
+}
+
+// channelUpdate handler. Forwards the patch to the kit's channel table, which applies whichever of its fields a patch carries.
+function handleChannelUpdate(data: ChannelPatch, ctx: HandlerContext): void {
+
+  ctx.externals.channelTable.applyPatch(data);
+}
+
+// loginAlert handler. Writes the view the server rendered for a change to the login alert into its places.
+function handleLoginAlert(data: LoginAlertView, ctx: HandlerContext): void {
+
+  applyLoginAlert(data, ctx);
+}
+
+/* loginCheck handler. Shows the pop-up the server rendered for a login check, reading the check's state and never the pop-up's type. Checking shows with no
+ * auto-dismiss and is held by its service, and whatever the service's next view is, a result or a second Checking, dismisses the held pop-up before showing its
+ * own, so a check's result replaces its Checking. A result shows at its type's own duration, and alone when no Checking is held: a check answered before it
+ * started, confirmed by a read made since its request, or unconfirmed because its request or its turn found no browser or an impaired one, and the re-attempt's
+ * result for a check that could not confirm its login. Only a service's newest check answers: once a newer check of the service is requested, an older one
+ * sends nothing more, so a Checking it left stays held until the newer check's next view dismisses it.
+ */
+function handleLoginCheck(data: LoginCheckView, ctx: HandlerContext): void {
+
+  const held = ctx.state.loginCheckToasts.get(data.service);
+
+  if(held) {
+
+    ctx.externals.dismissToast(held);
+    ctx.state.loginCheckToasts.delete(data.service);
+  }
+
+  if(data.state === "checking") {
+
+    const toast = ctx.externals.showToast(data.message, { duration: 0, type: data.type });
+
+    if(toast) {
+
+      ctx.state.loginCheckToasts.set(data.service, toast);
+    }
+  } else {
+
+    ctx.externals.showToast(data.message, { type: data.type });
+  }
+
+  // The Browse window's login card follows the check as well, handed every view once its pop-up is shown, so a Checking the reconcile shows reaches the card
+  // the same way a live one does.
+  ctx.externals.updateBrowseLoginCard(data);
+}
+
+/* Reconciles the login check pop-ups the client holds with the checks a connecting page's snapshot lists in progress. A held pop-up whose service the list
+ * leaves out belongs to a check that ended while the page was away, so it is dismissed, its hold dropped and the Browse window's login card told the check
+ * ended, and a listed check whose service holds nothing shows its Checking through handleLoginCheck, the one place a pop-up is shown and held. The reconcile
+ * reads the client's holds rather than the pop-ups on screen, so a Checking the user closed stays closed while its check runs.
+ */
+function reconcileLoginChecks(views: readonly LoginCheckView[], ctx: HandlerContext): void {
+
+  const listed = new Set(views.map((view) => view.service));
+
+  for(const [ service, toast ] of ctx.state.loginCheckToasts) {
+
+    if(!listed.has(service)) {
+
+      ctx.externals.dismissToast(toast);
+      ctx.state.loginCheckToasts.delete(service);
+
+      // The check's verdict never reached the page, so a login card showing the check's Checking would keep it, with neither of the card's buttons, until the
+      // user closed the window or went back. Told the check ended, the card reads its service again and shows the server's answer, and with the hold dropped
+      // this runs once per check.
+      ctx.externals.updateBrowseLoginCard({ service, state: "ended" });
+    }
+  }
+
+  for(const view of views) {
+
+    if(!ctx.state.loginCheckToasts.has(view.service)) {
+
+      handleLoginCheck(view, ctx);
+    }
+  }
+}
+
+// onerror handler for the EventSource. Replaces the system-health badge with a stalled-color dot and "Updates paused" label, and the health panel's state line
+// with the same state, so operators see the connection problem immediately.
+function handleSseError(ctx: HandlerContext): void {
+
+  writeBrowserHealth({ color: "var(--stream-stalled)", label: " Updates paused", name: "Updates paused" }, ctx);
+}
+
+// The header's controls, each the handler of an action the status display's start-up registers, and its lifecycle helpers, which the start-up calls.
+
+// Toggle the stream popover open/closed. Triggered by the project-wide action dispatcher via data-click-action on the header stream-count button.
+function toggleStreamPopover(ctx: HandlerContext): void {
+
+  const ids = Object.keys(ctx.state.streamData);
+
+  if(ids.length === 0) {
+
+    return;
+  }
+
+  const menu = ctx.document.getElementById("stream-popover-menu");
+
+  if(!menu) {
+
+    return;
+  }
+
+  const isOpen = menu.classList.contains("show");
+
+  ctx.externals.dropdowns.close();
+
+  if(!isOpen) {
+
+    buildStreamPopoverContent(menu, ctx);
+    menu.classList.add("show");
+  }
+}
+
+// Toggle the browser health panel open or closed. Triggered by the project-wide action dispatcher via data-click-action on the header's health indicator. The
+// panel always holds its state line and the colors' meaning, so it opens in every state; every other dropdown closes first, as the stream popover's toggle
+// closes them.
+function toggleHealthPopover(ctx: HandlerContext): void {
+
+  const menu = ctx.document.getElementById("health-popover-menu");
+
+  if(!menu) {
+
+    return;
+  }
+
+  const isOpen = menu.classList.contains("show");
+
+  ctx.externals.dropdowns.close();
+
+  if(!isOpen) {
+
+    menu.classList.add("show");
+  }
+}
+
+// Toggle the login alert's menu open or closed. Triggered by the project-wide action dispatcher via data-click-action on the header badge. An empty badge means
+// the alert names no service, so there is no menu to open; otherwise every other dropdown closes first, as the stream popover's toggle closes them. An open
+// records the badge as the menu's opener, so a close finding the focus in the menu, and the login box a row's Log in opens, give the focus back to the badge
+// rather than to a button the menu has hidden.
+function toggleLoginAlert(ctx: HandlerContext): void {
+
+  const badge = ctx.document.getElementById("login-alert-badge");
+  const menu = ctx.document.getElementById("login-alert-menu");
+
+  if(!badge?.textContent || !menu) {
+
+    return;
+  }
+
+  const isOpen = menu.classList.contains("show");
+
+  ctx.externals.dropdowns.close();
+
+  if(!isOpen) {
+
+    ctx.externals.dropdowns.setOpener(menu, () => badge);
+    menu.classList.add("show");
+  }
+}
+
+// Copy the Quick Start playlist URL to the clipboard. Triggered by the project-wide action dispatcher via data-click-action on the Copy button.
+function copyOverviewPlaylistUrl(ctx: HandlerContext): void {
+
+  const urlEl = ctx.document.getElementById("overview-playlist-url");
+
+  if(urlEl) {
+
+    void ctx.externals.copyToClipboard(urlEl.textContent, "Playlist URL copied to clipboard.");
+  }
+}
+
+// visibilitychange handler. When the page returns from being hidden for more than 30 seconds, reconnect the SSE stream and re-activate the current tab so the
+// logs stream reconnects naturally through its existing tabactivated listener. The reconnect callback is supplied by the status display's start-up, which owns
+// the EventSource.
+function handleVisibilityChange(ctx: HandlerContext, reconnect: () => void): void {
+
+  if(ctx.document.hidden) {
+
+    ctx.state.hiddenSince = Date.now();
+  } else if((ctx.state.hiddenSince > 0) && ((Date.now() - ctx.state.hiddenSince) > 30000)) {
+
+    ctx.state.hiddenSince = 0;
+    reconnect();
+
+    const activeTab = ctx.document.documentElement.getAttribute(MAIN_TAB_GROUP.attribute);
+
+    if(activeTab) {
+
+      ctx.document.dispatchEvent(new CustomEvent<TabActivated>(TAB_ACTIVATED, { detail: { category: activeTab } }));
+    }
+  } else {
+
+    ctx.state.hiddenSince = 0;
+  }
+}
+
+// Initialize hover-emulating tooltips for devices whose primary input cannot hover (iPadOS Safari). A single shared tooltip element is positioned via
+// getBoundingClientRect on hover and hidden on leave; immune to overflow containers and stacking contexts. The page's signal owns the document's listeners.
+function initIPadTooltips(ctx: HandlerContext, signal: AbortSignal): void {
+
+  if(!window.matchMedia("(hover: none)").matches) {
+
+    return;
+  }
+
+  const tip = ctx.document.createElement("div");
+
+  tip.className = "btn-icon-tooltip";
+  ctx.document.body.appendChild(tip);
+  ctx.document.addEventListener("mouseenter", (e: Event) => {
+
+    const target = e.target as Element | null;
+    const btn = target?.closest(".btn-icon[aria-label]");
+
+    if(!btn) {
+
+      return;
+    }
+
+    const label = btn.getAttribute("title") ?? btn.getAttribute("aria-label");
+
+    if(!label) {
+
+      return;
+    }
+
+    const rect = btn.getBoundingClientRect();
+
+    tip.textContent = label;
+    tip.classList.add("visible");
+    tip.style.top = String(rect.bottom + 6 + (window.scrollY || 0)) + "px";
+    tip.style.left = String(rect.left + (rect.width / 2) + (window.scrollX || 0)) + "px";
+    tip.style.transform = "translateX(-50%)";
+  }, { capture: true, signal });
+  ctx.document.addEventListener("mouseleave", (e: Event) => {
+
+    const target = e.target as Element | null;
+    const src = target?.closest(".btn-icon[aria-label]");
+
+    if(!src) {
+
+      return;
+    }
+
+    const related = (e as MouseEvent).relatedTarget as Element | null;
+    const dest = related?.closest(".btn-icon[aria-label]");
+
+    if(dest === src) {
+
+      return;
+    }
+
+    tip.classList.remove("visible");
+  }, { capture: true, signal });
+}
+
+// Each handler the status display's start-up wires, which the suite at test/e2e/dom-runtime/status-handlers-runtime.test.ts also calls over a context of its own.
+export {
+
+  applyLoginAlert,
+  buildStreamPopoverContent,
+  copyOverviewPlaylistUrl,
+  formatAutoRecovery,
+  formatBytes,
+  formatClients,
+  formatDuration,
+  formatLastIssue,
+  formatTime,
+  formatTimeAgo,
+  getDomain,
+  getHealthBadge,
+  getRecoveringLabel,
+  handleChannelUpdate,
+  handleLoginAlert,
+  handleLoginCheck,
+  handleSnapshot,
+  handleSseError,
+  handleStreamAdded,
+  handleStreamHealthChanged,
+  handleStreamRemoved,
+  handleSystemStatusChanged,
+  handleVisibilityChange,
+  initIPadTooltips,
+  reconcileLoginChecks,
+  renderDetailCodec,
+  renderDetailStarted,
+  renderHealthCellContent,
+  renderStreamsTable,
+  schedulePopoverRender,
+  scheduleTableRender,
+  toggleHealthPopover,
+  toggleLoginAlert,
+  toggleStreamDetails,
+  toggleStreamPopover,
+  updateDurations,
+  updateStreamPopover,
+  updateStreamRow,
+  updateSystemStatus
+};

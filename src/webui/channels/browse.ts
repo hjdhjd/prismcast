@@ -1,0 +1,836 @@
+/* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
+ *
+ * browse.ts: The Browse Channels window: a service picked from the list's services, its channels read from the server and drawn as boxes checked, indeterminate
+ * or empty, the login card of a service that needs a login, and the changes the boxes ask for applied in one request.
+ */
+import type { AnnotatedChannel, LineupState } from "../../routes/services.shared.ts";
+import type { BrowseGuideUrls, BrowseService } from "../../routes/config/channels/table.shared.ts";
+import { LOGIN_NEEDED, LOGIN_STATUS_HEADER } from "../../routes/services.shared.ts";
+import { attributeOf, pageElement } from "../kit/dom.ts";
+import { channelDisplayHtml, serviceIconHtml } from "../kit/render.ts";
+import { extractErrorMessage, readAnswer, readBody, thrownMessage } from "../kit/answers.ts";
+import { readSavedServiceOrder, showServiceOrderWarning } from "../services/saveQueue.ts";
+import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import type { BrowseLoginCardUpdate } from "../../routes/root/loginAlert.shared.ts";
+import type { ErrorEnvelope } from "../../routes/config/http/envelope.shared.ts";
+import type { Nullable } from "../../types/common.shared.ts";
+import type { WizardController } from "../kit/wizard.ts";
+import { channelTable } from "../kit/channelTable.ts";
+import { createWizardController } from "../kit/wizard.ts";
+import { escapeHtml } from "../../utils/markup.shared.ts";
+import { generateBadge } from "../../routes/components.shared.ts";
+import { modalDialog } from "../kit/modal.ts";
+import { normalizeChannelName } from "../../utils/channelName.shared.ts";
+import { plural } from "../kit/words.ts";
+import { readPageData } from "../kit/pageData.ts";
+import { registerAction } from "../kit/actionRegistry.ts";
+import { showToast } from "../kit/toast.ts";
+
+/* The window steps from the service picker to the picked service's channels, and the channels belong to the service picked, so going back forgets the second
+ * step and its marker waits for the next pick. A service the server answers as needing a login shows the login card in the list's place, recorded on the state
+ * by its service, so the service's login check reaches the card only while the window shows the card or its Checking, and every other drawing of the content
+ * clears it. A read's answer that lands after the user picked another service, or closed the window, is dropped.
+ *
+ * Each discovered channel carries the server's reading of it against the lineup, so the boxes need no matching of their own: a channel the lineup lacks is new and
+ * empty, one turned off is disabled and empty, one that uses this service is current and checked, and one that uses another service, or none it can tune, is a
+ * switch, drawn indeterminate. Apply sends the change each box asks for against the state it was drawn in.
+ */
+
+/**
+ * What the Browse window keeps while it is open: the services it offers, the service picked and its label, the service whose login card it shows, and whether an
+ * apply is out.
+ */
+interface BrowseState {
+
+  // Whether an apply is out, which holds the Apply button.
+  applying?: boolean;
+
+  // The services the picker offers.
+  readonly available: readonly BrowseService[];
+
+  // The picked service's label, null until a service is picked.
+  label: Nullable<string>;
+
+  // The service whose login card the window shows, null when it shows none.
+  loginCardSlug?: Nullable<string>;
+
+  // The picked service's slug, null until a service is picked.
+  slug: Nullable<string>;
+}
+
+/**
+ * A box's channel state, the reading of the channel against the lineup it was drawn in.
+ */
+type BrowseChannelState = "current" | "disabled" | "new" | "switch";
+
+/**
+ * One change Apply sends: what to do with the channel on the browsed service, and the channel as the service names it.
+ */
+interface BrowseEntry {
+
+  readonly action: "add" | "enable" | "remove" | "switch";
+  readonly canonicalKey: string;
+  readonly channelSelector: string;
+  readonly name: string;
+  readonly serviceSlug: Nullable<string> | undefined;
+  readonly stationId?: string;
+  readonly url: string;
+}
+
+// The badge a free channel's row carries, the server's own badge, so it is the one every other surface draws.
+const FREE_TIER_BADGE = generateBadge("Free", { variant: "flag" });
+
+// The services Browse offers and each one's guide page, as the page's data blocks carry them, read as the window starts.
+let browseServices: readonly BrowseService[] = [];
+let browseGuideUrls: BrowseGuideUrls = {};
+
+// The window's controller, once the window has started.
+let browseWizard: Nullable<WizardController<BrowseState>> = null;
+
+/**
+ * Reads the window's controller.
+ * @returns The controller.
+ * @throws An Error when the window has not started.
+ */
+function wizard(): WizardController<BrowseState> {
+
+  if(!browseWizard) {
+
+    throw new Error("The Browse window has not started.");
+  }
+
+  return browseWizard;
+}
+
+/**
+ * Reads the service the open window has picked.
+ * @returns The picked service's slug and label.
+ * @throws An Error when the window has picked no service.
+ */
+function pickedService(): { label: string; slug: string } {
+
+  const { label, slug } = wizard().state;
+
+  if((typeof label !== "string") || (typeof slug !== "string")) {
+
+    throw new Error("The Browse window holds no picked service.");
+  }
+
+  return { label, slug };
+}
+
+/**
+ * Reads the services the open window offers.
+ * @returns The services.
+ * @throws An Error when the window holds none, as when it is closed.
+ */
+function availableServices(): readonly BrowseService[] {
+
+  const { available } = wizard().state;
+
+  if(!available) {
+
+    throw new Error("The Browse window holds no services while it is closed.");
+  }
+
+  return available;
+}
+
+/**
+ * Reads the box's channel state it was drawn in.
+ * @param box - The box.
+ * @returns The state.
+ */
+function originalOf(box: Element): string {
+
+  return attributeOf(box, "data-original");
+}
+
+/**
+ * Sets one box and every box of its channel, because a channel the service lists under several selectors shows a row for each and the server applies a change to
+ * the whole channel. An unchecked box draws as the channel will stand: a switch goes back to indeterminate, a current channel shows indeterminate when it stays
+ * on another service and empty when the change deletes it, and a new or disabled one stays empty.
+ * @param box - The box.
+ * @param checked - Whether the channel is checked.
+ */
+function setBrowseChannel(box: HTMLInputElement, checked: boolean): void {
+
+  const canonical = box.getAttribute("data-canonical");
+  const boxes = canonical ?
+    Array.from(document.querySelectorAll<HTMLInputElement>(".browse-channel-cb")).filter((each) => each.getAttribute("data-canonical") === canonical) : [box];
+
+  for(const each of boxes) {
+
+    const original = originalOf(each);
+
+    each.checked = checked;
+    each.indeterminate = !checked && ((original === "switch") || ((original === "current") && (each.getAttribute("data-has-alternatives") === "true")));
+  }
+}
+
+/**
+ * Reads one box for each channel among the rows the filter leaves showing, because what a press counts and sends is a channel's change, which its rows share.
+ * @returns The boxes.
+ */
+function shownBrowseChannels(): HTMLInputElement[] {
+
+  const seen = new Set<string>();
+
+  return Array.from(document.querySelectorAll<HTMLInputElement>(".browse-channel-cb")).filter((box) => {
+
+    if(box.closest<HTMLElement>(".browse-channel-item")?.style.display === "none") {
+
+      return false;
+    }
+
+    const canonical = box.getAttribute("data-canonical");
+
+    if(!canonical) {
+
+      return true;
+    }
+
+    if(seen.has(canonical)) {
+
+      return false;
+    }
+
+    seen.add(canonical);
+
+    return true;
+  });
+}
+
+/**
+ * Writes the Apply button's count of the changes the boxes showing ask for, each kind named, and Select All as the boxes stand. An apply that is out holds the
+ * button, because a box or the filter refreshing the count would otherwise wake it and let the same changes go twice.
+ */
+function updateBrowseCount(): void {
+
+  if(wizard().state.applying) {
+
+    return;
+  }
+
+  const shown = shownBrowseChannels();
+  let addCount = 0;
+  let turnOnCount = 0;
+  let turnOffCount = 0;
+
+  for(const box of shown) {
+
+    const original = originalOf(box);
+
+    if(((original === "new") || (original === "disabled")) && box.checked) {
+
+      addCount++;
+    }
+
+    if((original === "switch") && box.checked && !box.indeterminate) {
+
+      turnOnCount++;
+    }
+
+    if((original === "current") && !box.checked) {
+
+      turnOffCount++;
+    }
+  }
+
+  const button = pageElement("#browse-add-btn", HTMLButtonElement);
+  const total = addCount + turnOnCount + turnOffCount;
+  const parts: string[] = [];
+
+  if(addCount > 0) {
+
+    parts.push("add " + String(addCount));
+  }
+
+  if(turnOnCount > 0) {
+
+    parts.push("turn on " + String(turnOnCount));
+  }
+
+  if(turnOffCount > 0) {
+
+    parts.push("turn off " + String(turnOffCount));
+  }
+
+  button.textContent = (total > 0) ? "Apply (" + parts.join(", ") + ")" : "Apply";
+  button.disabled = total === 0;
+
+  const selectAll = document.getElementById("browse-select-all-cb");
+
+  if(selectAll instanceof HTMLInputElement) {
+
+    selectAll.checked = (shown.length > 0) && shown.every((box) => box.checked);
+  }
+}
+
+/**
+ * Sets every channel showing. An uncheck that would turn this service off for a channel asks first, since one press reaches every row and a list scrolled past
+ * shows no sign of it; declining leaves the rows alone, and the count puts Select All back as they read.
+ * @param checked - Whether the channels are checked.
+ */
+function toggleBrowseSelectAll(checked: boolean): void {
+
+  const shown = shownBrowseChannels();
+
+  if(!checked) {
+
+    const turningOff = shown.filter((box) => (originalOf(box) === "current") && box.checked).length;
+
+    if((turningOff > 0) && !confirm("Turn this service off for " + plural(turningOff, "channel") + "?")) {
+
+      updateBrowseCount();
+
+      return;
+    }
+  }
+
+  for(const box of shown) {
+
+    setBrowseChannel(box, checked);
+  }
+
+  updateBrowseCount();
+}
+
+/**
+ * Shows only the rows whose channel name holds the filter's text, compared in the form every layer compares channel names in, and the count follows, because a
+ * hidden row is not sent.
+ */
+function filterBrowseChannels(): void {
+
+  const query = normalizeChannelName(pageElement("#browse-search", HTMLInputElement).value);
+
+  for(const row of document.querySelectorAll<HTMLElement>(".browse-channel-item")) {
+
+    row.style.display = (!query || attributeOf(row, "data-name").includes(query)) ? "" : "none";
+  }
+
+  updateBrowseCount();
+}
+
+/**
+ * Reads a discovered channel's state against the lineup it was drawn in, and the label its row shows: new with no lineup reading, disabled when turned off,
+ * current when it uses the browsed service, and a switch otherwise, labeled with the service it uses or as having none it can tune.
+ * @param lineup - The channel's lineup reading, absent for a channel the lineup lacks.
+ * @param slug - The browsed service's slug.
+ * @returns The state and its label.
+ */
+function channelStateOf(lineup: LineupState | undefined, slug: string): { label: string; state: BrowseChannelState } {
+
+  if(!lineup) {
+
+    return { label: "", state: "new" };
+  }
+
+  if(!lineup.enabled) {
+
+    return { label: "Disabled", state: "disabled" };
+  }
+
+  if(lineup.currentTag === slug) {
+
+    return { label: (lineup.source === "predefined") ? "Predefined" : "User channel", state: "current" };
+  }
+
+  return { label: lineup.currentService ? "via " + lineup.currentService : "No available sources", state: "switch" };
+}
+
+/**
+ * Draws a discovered channel's row: its box carrying what Apply sends and the state it was drawn in, its name with its logo and affiliate, the lineup's name
+ * where the lineup holds the channel, so the window names channels as the channel table does, and its state's label with its tier's badge.
+ * @param channel - The channel.
+ * @param slug - The browsed service's slug.
+ * @returns The row's markup.
+ */
+function channelRowHtml(channel: AnnotatedChannel, slug: string): string {
+
+  const lineup = channel.lineup;
+  const { label, state } = channelStateOf(lineup, slug);
+  // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty display name names nothing, so the discovery's name stands in as for none.
+  const channelName = lineup?.displayName || channel.name;
+  let html = "<label class=\"browse-channel-item browse-state-" + state + "\" data-name=\"" + escapeHtml(normalizeChannelName(channelName)) + "\">";
+
+  html += "<input type=\"checkbox\" class=\"browse-channel-cb\"";
+  html += " data-name=\"" + escapeHtml(channel.name) + "\"";
+  html += " data-selector=\"" + escapeHtml(channel.channelSelector) + "\"";
+  html += " data-original=\"" + state + "\"";
+
+  if(lineup) {
+
+    html += " data-canonical=\"" + escapeHtml(lineup.canonicalKey) + "\" data-has-alternatives=\"" + (lineup.hasAlternatives ? "true" : "false") + "\"";
+  }
+
+  if(channel.stationId) {
+
+    html += " data-station-id=\"" + escapeHtml(channel.stationId) + "\"";
+  }
+
+  html += ((state === "current") ? " checked" : "") + " data-change-action=\"" + ACTIONS.toggleBrowseChannel + "\">";
+  html += "<span class=\"browse-channel-name\">";
+  html += channelDisplayHtml({ logoClass: "browse-channel-logo", logoUrl: lineup?.logoUrl ?? "", mode: "both", name: channelName, textClass: "browse-channel-text" });
+
+  if(channel.affiliate) {
+
+    html += " <span class=\"browse-affiliate\">(" + escapeHtml(channel.affiliate) + ")</span>";
+  }
+
+  html += "</span>";
+  html += "<span class=\"browse-channel-meta\">";
+
+  if(label) {
+
+    html += "<span class=\"browse-state-label\">" + escapeHtml(label) + "</span>";
+  }
+
+  if(channel.tier === "free") {
+
+    html += FREE_TIER_BADGE;
+  }
+
+  return html + "</span></label>";
+}
+
+/**
+ * Draws the picked service's channels in the window, with the hint, Select All, the filter and the legend, each box carrying its action, and the Apply button
+ * shown with its count. An empty answer says to log in to the service. The list takes any login card's place, so the card's service is cleared first, and it
+ * draws once the read answers, outside the controller's render, so it places the focus the picked card or Check again took with it.
+ * @param channels - The service's channels.
+ * @param label - The service's label.
+ * @param slug - The service's slug.
+ */
+function renderBrowseChannelList(channels: readonly AnnotatedChannel[], label: string, slug: string): void {
+
+  const controller = wizard();
+  const content = pageElement("#browse-content", HTMLElement);
+  const modal = pageElement("#browse-modal", HTMLElement);
+
+  controller.state.loginCardSlug = null;
+
+  if(channels.length === 0) {
+
+    content.innerHTML = "<div class=\"wizard-empty\"><div class=\"wizard-empty-title\">No channels found.</div>Make sure you are logged in to " + escapeHtml(label) +
+      " in the browser.</div>";
+    modalDialog.focusContent(modal);
+
+    return;
+  }
+
+  content.innerHTML = "<p class=\"wizard-hint\">Check to add this service as a source. Uncheck to turn that source off. Changes take effect when you click Apply.</p>" +
+    "<div class=\"browse-toolbar\"><label class=\"browse-select-all\"><input type=\"checkbox\" id=\"browse-select-all-cb\" data-change-action=\"" +
+    ACTIONS.toggleBrowseSelectAll + "\">Select All</label>" +
+    "<input type=\"text\" class=\"browse-search\" id=\"browse-search\" placeholder=\"Filter channels...\"></div>" +
+    "<div class=\"browse-legend\"><span class=\"browse-legend-item\"><input type=\"checkbox\" disabled> New channel</span>" +
+    "<span class=\"browse-legend-item\"><input type=\"checkbox\" class=\"browse-legend-indeterminate\" disabled> On another service</span>" +
+    "<span class=\"browse-legend-item\"><input type=\"checkbox\" checked disabled> Uses this service</span></div>" +
+    "<div class=\"browse-channel-list\" id=\"browse-channel-list\">" + channels.map((channel) => channelRowHtml(channel, slug)).join("") + "</div>";
+
+  controller.setTitle("Browse Channels <span class=\"browse-header-count\">(" + escapeHtml(label) + " \u2014 " + String(channels.length) + " channels)</span>");
+
+  // A box's indeterminate state is a property alone, which no attribute sets, so each switch's box and the legend's take it once they stand in the page.
+  for(const box of document.querySelectorAll<HTMLInputElement>(".browse-channel-cb[data-original=\"switch\"], .browse-legend-indeterminate")) {
+
+    box.indeterminate = true;
+  }
+
+  // The filter's input, an event the dispatcher does not carry, lives and ends with the list, which the next drawing of the content replaces.
+  pageElement("#browse-search", HTMLInputElement).addEventListener("input", filterBrowseChannels);
+
+  controller.show("browse-add-btn");
+  updateBrowseCount();
+  modalDialog.focusContent(modal);
+}
+
+/**
+ * Draws the login card of a service the server answered as needing a login: Log in carries the login alert's own action and the service's slug, so the dispatcher
+ * opens the same login window the alert does, and Check again reads the guide anyway. The card's service is recorded on the state, which the close clears. The
+ * card draws outside the controller's render, so it places a lost focus itself, which leaves alone a login box served above the window.
+ * @param slug - The service's slug.
+ * @param label - The service's label.
+ */
+function renderBrowseLoginNeeded(slug: string, label: string): void {
+
+  wizard().state.loginCardSlug = slug;
+  pageElement("#browse-content", HTMLElement).innerHTML = "<div class=\"wizard-empty\"><div class=\"wizard-empty-title\">" + escapeHtml(label) +
+    " needs a login.</div><div class=\"wizard-step-centered-compact\"><button type=\"button\" class=\"btn btn-primary\" data-click-action=\"" +
+    ACTIONS.startServiceLogin + "\" data-service=\"" + escapeHtml(slug) + "\">Log in</button> <button type=\"button\" class=\"btn btn-secondary\" " +
+    "data-click-action=\"" + ACTIONS.checkBrowseAgain + "\">Check again</button></div></div>";
+  modalDialog.focusContent(pageElement("#browse-modal", HTMLElement));
+}
+
+/**
+ * Reads a service's channels into the second step, under a spinner. A refresh reads the guide whatever the server holds, which is how Check again reads a service
+ * the server answered as needing a login. An answer that lands after the user picked another service, or closed the window, is dropped; an empty answer carrying
+ * the login header draws the login card, and every other answer draws the list. The spinner and the error each replace any login card, so each clears the card's
+ * service, and a login check that answers while the read runs leaves the view to the read.
+ * @param slug - The service's slug.
+ * @param label - The service's label.
+ * @param refresh - Whether the read asks the server to read the guide again.
+ */
+async function loadBrowseChannels(slug: string, label: string, refresh: boolean): Promise<void> {
+
+  const content = pageElement("#browse-content", HTMLElement);
+
+  wizard().state.loginCardSlug = null;
+  content.innerHTML = "<div class=\"wizard-spinner\">Discovering channels from " + escapeHtml(label) + "...</div>";
+
+  try {
+
+    const response = await fetch("/services/" + encodeURIComponent(slug) + "/channels?lineup=true" + (refresh ? "&refresh=true" : ""));
+
+    if(!response.ok) {
+
+      throw new Error(extractErrorMessage(await readBody<ErrorEnvelope>(response), "Discovery failed."));
+    }
+
+    const channels = await readBody<readonly AnnotatedChannel[]>(response);
+
+    if(wizard().state.slug !== slug) {
+
+      return;
+    }
+
+    if((response.headers.get(LOGIN_STATUS_HEADER) === LOGIN_NEEDED) && (channels.length === 0)) {
+
+      renderBrowseLoginNeeded(slug, label);
+
+      return;
+    }
+
+    renderBrowseChannelList(channels, label, slug);
+  } catch(error) {
+
+    // eslint-disable-next-line no-console -- The window says the read failed, so the console alone carries the whole error.
+    console.error("Channel discovery request failed.", error);
+
+    if(wizard().state.slug !== slug) {
+
+      return;
+    }
+
+    wizard().state.loginCardSlug = null;
+    content.innerHTML = "<div class=\"wizard-empty\"><div class=\"wizard-empty-title\">Could not discover channels.</div>" +
+      escapeHtml(thrownMessage(error, "") || ("Check that the browser is running and you are logged in to " + label + ".")) + "</div>";
+  }
+}
+
+/**
+ * Follows the login check of the service whose login card the window shows, rather than the login box closing: every way a login ends runs that check, and its
+ * verdict is the one answer to whether the login worked. The status display hands the card each of the check's views, and word that a check whose Checking the
+ * page held ended while the page was away. An update for another service, or one that lands while the window shows neither the card nor its Checking, changes
+ * nothing. Checking replaces the card with the check's own text, a verdict other than confirmed puts the card back, and a confirmed login or an ended check reads
+ * the channels, so the server's answer, the list or the card, decides what the window shows. The read asks without a refresh: the server normally answers from
+ * the read the check just made, and reads the guide again only when the provider did not keep that read as a complete lineup, or the browser relaunched between
+ * the check and the read.
+ * @param update - The check's view, or word that the check ended.
+ */
+export function updateBrowseLoginCard(update: BrowseLoginCardUpdate): void {
+
+  if(update.service !== wizard().state.loginCardSlug) {
+
+    return;
+  }
+
+  switch(update.state) {
+
+    case "checking": {
+
+      pageElement("#browse-content", HTMLElement).innerHTML = "<div class=\"wizard-spinner\">" + escapeHtml(update.message) + "</div>";
+
+      break;
+    }
+
+    case "confirmed":
+    case "ended": {
+
+      void loadBrowseChannels(update.service, pickedService().label, false);
+
+      break;
+    }
+
+    default: {
+
+      renderBrowseLoginNeeded(update.service, pickedService().label);
+    }
+  }
+}
+
+/**
+ * Draws a step of the window. The first draws the service picker, each service a button whose press picks it, and clears the picked service and the login card's,
+ * so a step indicator never jumps to the second step with a stale service and no login check draws over the grid. The second reads the picked service's channels.
+ * @param step - The step.
+ */
+function renderBrowseStep(step: number): void {
+
+  const controller = wizard();
+  const available = availableServices();
+
+  if((step > 1) && (available.length > 1)) {
+
+    controller.show("browse-back");
+  } else {
+
+    controller.hide("browse-back");
+  }
+
+  controller.setTitle("Browse Channels");
+  controller.hide("browse-add-btn");
+
+  if(step !== 1) {
+
+    const { label, slug } = pickedService();
+
+    void loadBrowseChannels(slug, label, false);
+
+    return;
+  }
+
+  const content = pageElement("#browse-content", HTMLElement);
+
+  controller.state.slug = null;
+  controller.state.label = null;
+  controller.state.loginCardSlug = null;
+  // Each card is a button carrying its pick's action, so a key picks it as a press does.
+  content.innerHTML = "<p class=\"wizard-hint\">Select a service to see its available channels.</p><div class=\"wizard-provider-grid\">" +
+    available.map((service) => "<button type=\"button\" class=\"wizard-provider-card\" data-slug=\"" + escapeHtml(service.slug) + "\" data-label=\"" +
+      escapeHtml(service.label) + "\" data-click-action=\"" + ACTIONS.pickBrowseService + "\">" + serviceIconHtml({ domain: service.domain,
+      iconClass: "provider-icon", iconUrl: service.iconUrl ?? "", mode: "both", name: service.label, textClass: "provider-icon-text" }) + "</button>").join("") +
+    "</div>";
+}
+
+/**
+ * Picks the service a card names and moves the window to its channels.
+ * @param card - The card.
+ */
+function pickBrowseService(card: HTMLElement): void {
+
+  const controller = wizard();
+
+  controller.state.slug = attributeOf(card, "data-slug");
+  controller.state.label = attributeOf(card, "data-label");
+  void controller.next();
+}
+
+/**
+ * Opens the window over the services the saved list names, or every service Browse offers when the list names none of them. With one service to offer, the window
+ * opens on its channels, the picker skipped.
+ * @param opener - The control the window's close gives the focus back to.
+ */
+export function openBrowseModal(opener?: HTMLElement): void {
+
+  const controller = wizard();
+  const savedOrder = readSavedServiceOrder();
+  const listed = browseServices.filter((service) => savedOrder.includes(service.slug));
+  const available = (listed.length === 0) ? browseServices : listed;
+  const [only] = available;
+
+  if(only && (available.length === 1)) {
+
+    controller.state = { available, label: only.label, slug: only.slug };
+    controller.open({ highestStep: 2, opener, step: 2 });
+
+    return;
+  }
+
+  controller.state = { available, label: null, slug: null };
+  controller.open({ opener });
+}
+
+/**
+ * Reads the change a box asks for against the state it was drawn in: a new channel checked is added, a disabled one checked is turned on, a switch checked moves to
+ * this service, and a current one unchecked turns this service off.
+ * @param box - The box.
+ * @returns The change, or null when the box asks for none.
+ */
+function changeOf(box: HTMLInputElement): Nullable<BrowseEntry["action"]> {
+
+  switch(originalOf(box)) {
+
+    case "current": {
+
+      return box.checked ? null : "remove";
+    }
+
+    case "disabled": {
+
+      return box.checked ? "enable" : null;
+    }
+
+    case "new": {
+
+      return box.checked ? "add" : null;
+    }
+
+    case "switch": {
+
+      return (box.checked && !box.indeterminate) ? "switch" : null;
+    }
+
+    default: {
+
+      return null;
+    }
+  }
+}
+
+/**
+ * Applies the change each box showing asks for. The button holds while the request is out, and a request that does not go through gives it back with its count.
+ */
+export function submitBrowseChannels(): void {
+
+  const controller = wizard();
+  const slug = controller.state.slug;
+  const guideUrl = ((typeof slug === "string") ? browseGuideUrls[slug] : undefined) ?? "";
+  const entries: BrowseEntry[] = [];
+
+  for(const box of shownBrowseChannels()) {
+
+    const action = changeOf(box);
+
+    if(!action) {
+
+      continue;
+    }
+
+    const stationId = box.getAttribute("data-station-id");
+
+    entries.push({
+
+      action,
+      canonicalKey: box.getAttribute("data-canonical") ?? "",
+      channelSelector: attributeOf(box, "data-selector"),
+      name: attributeOf(box, "data-name"),
+      serviceSlug: slug,
+      url: guideUrl,
+      ...(stationId ? { stationId } : {})
+    });
+  }
+
+  if(entries.length === 0) {
+
+    return;
+  }
+
+  const button = pageElement("#browse-add-btn", HTMLButtonElement);
+
+  button.disabled = true;
+  button.textContent = "Applying...";
+  controller.state.applying = true;
+
+  const giveBack = (): void => {
+
+    wizard().state.applying = false;
+    updateBrowseCount();
+  };
+
+  void (async (): Promise<void> => {
+
+    try {
+
+      const response = await fetch("/config/channels/modify", { body: JSON.stringify({ channels: entries }), headers: { "Content-Type": "application/json" },
+        method: "POST" });
+      const answer = await readAnswer(response);
+
+      if(!answer.success) {
+
+        giveBack();
+
+        // The envelope composes a server exception's whole sentence, so a failure's answer shows as it stands and only a refusal takes the prefix.
+        const reason = extractErrorMessage(answer, "Unknown error.");
+
+        showToast((response.status === 500) ? reason : ("Failed to apply the changes: " + reason), { type: "error" });
+
+        return;
+      }
+
+      wizard().close();
+      // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty message says nothing, so the fallback stands in as it does for an absent one.
+      showToast(answer.message || "Channels updated.", { type: "success" });
+
+      if(answer.patch) {
+
+        channelTable.applyPatch(answer.patch);
+      }
+
+      if(answer.serviceWarning) {
+
+        showServiceOrderWarning(answer.serviceWarning);
+      }
+
+      if(answer.persistenceWarning) {
+
+        showToast(answer.persistenceWarning, { type: "warning" });
+      }
+    } catch(error) {
+
+      // eslint-disable-next-line no-console -- The toast says the changes failed, so the console alone carries why.
+      console.error("Browse channels request failed.", error);
+      giveBack();
+      showToast("Failed to apply the changes.", { type: "error" });
+    }
+  })();
+}
+
+/**
+ * Starts the Browse window: the services and guide pages its data blocks carry, its controller over its modal, and the actions of Browse Channels, a service's
+ * card, Check again, Select All, a channel's box and Apply.
+ * @param signal - The page's signal, which owns the window's Back, Next and close listeners.
+ */
+export function startBrowse(signal: AbortSignal): void {
+
+  browseServices = readPageData<readonly BrowseService[]>("browse-services-data");
+  browseGuideUrls = readPageData<BrowseGuideUrls>("browse-guide-urls-data");
+
+  // The window has no error display, so a press of Next with no service picked stays on the picker.
+  browseWizard = createWizardController<BrowseState>({
+
+    forgetsOnBack: true,
+    modalId: "browse-modal",
+    onRender: renderBrowseStep,
+    onValidate: (step) => ((step === 1) && !wizard().state.slug) ? "Select a service." : "",
+    signal,
+    titleId: "browse-title"
+  });
+
+  registerAction(ACTIONS.checkBrowseAgain, () => {
+
+    const { label, slug } = pickedService();
+
+    void loadBrowseChannels(slug, label, true);
+  });
+
+  registerAction(ACTIONS.openBrowseModal, (target) => {
+
+    openBrowseModal(target);
+  });
+
+  registerAction(ACTIONS.pickBrowseService, (target) => {
+
+    pickBrowseService(target);
+  });
+
+  registerAction(ACTIONS.submitBrowseChannels, () => {
+
+    submitBrowseChannels();
+  });
+
+  registerAction(ACTIONS.toggleBrowseChannel, (target) => {
+
+    if(target instanceof HTMLInputElement) {
+
+      setBrowseChannel(target, target.checked);
+      updateBrowseCount();
+    }
+  });
+
+  registerAction(ACTIONS.toggleBrowseSelectAll, (target) => {
+
+    if(target instanceof HTMLInputElement) {
+
+      toggleBrowseSelectAll(target.checked);
+    }
+  });
+}

@@ -1,17 +1,16 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * shared-runtime.test.ts: DOM-runtime coverage for the shared client-side utilities script (src/routes/root/scripts/shared.ts). The unit suite next to the
- * generator asserts the SHAPE of the emitted string ("the script contains window.channelTable"); this suite asserts the RUNTIME BEHAVIOR of that emitted string when
- * a synthetic browser parses and executes it ("when window.channelTable.removeRow runs against a real DOM, the row is gone").
+ * shared-runtime.test.ts: DOM-runtime coverage for the page's kit, the modules under src/webui/kit/ every feature of the landing page builds on: the action
+ * dispatcher, the toasts, the menus, the modal dialogs, the wizard controller, the channel table and the rest. This suite asserts the kit's RUNTIME BEHAVIOR
+ * against a real DOM ("when channelTable.removeRow runs against a real DOM, the row is gone").
  *
  * The bug class this tier catches is the one most likely to bite the operator-facing UI: a typo in a DOM operation, a wrong fetch shape, a stale closure in an
- * event handler, an off-by-one in row insertion, a missed branch in a switch over patch fields. These regressions ship past the unit suite (the string shape is
- * still right) and past the rendering suite (the static HTML is still right) but blow up the moment a user clicks the affected control. Asserting runtime behavior
- * is the only way to catch them before release.
+ * event handler, an off-by-one in row insertion, a missed branch in a switch over patch fields. These regressions ship past the compiler (the types still line
+ * up) and past the rendering suite (the static HTML is still right) but blow up the moment a user clicks the affected control. Asserting runtime behavior is the
+ * only way to catch them before release.
  *
- * The harness loads the full landing page through the production bootApp listener, then selectively executes the shared utilities script. Other scripts on the
- * page are NOT executed (status.ts opens an EventSource which happy-dom does not implement, and channels.ts/config.ts pull in their own DOM scans we do not want
- * polluting the namespace under test). Tests assert against window.* namespaces post-execution.
+ * Each row opens the full landing page through the landing loader (test/helpers/dom.helpers.ts § openLandingPage), which runs the page's real entry and every
+ * start-up it holds, as a browser loads it. Rows reach the kit through the page's exports, window.harnessExports, once the page has started.
  *
  * Pattern guidance for adding tests:
  *
@@ -20,11 +19,11 @@
  *   - Use evaluate(...) for one-shot expressions and DOM seeding; for complex setup, set ctx.document.body.innerHTML or insertAdjacentHTML in a single block.
  *   - For fetch-shape verification (persistDisplayPrefs, etc.), override window.fetch with a spy before triggering the operation. Asserting on persisted state
  *     is also acceptable but flushes timing concerns into the test - the spy is preferred.
- *   - When a test reveals a real bug in the production script's runtime behavior, assert current (buggy) behavior with a FIX-PENDING comment showing exactly
- *     which assertion to flip post-fix. Do NOT fix the production script in this suite - fixes are a separate authorized arc.
+ *   - When a test reveals a real bug in the production module's runtime behavior, assert current (buggy) behavior with a FIX-PENDING comment showing exactly
+ *     which assertion to flip post-fix. Do NOT fix the production module in this suite - fixes are a separate authorized arc.
  */
 import { describe, test } from "node:test";
-import type { ChannelTablePatch } from "../../../src/routes/config/channels/table.ts";
+import type { ChannelTablePatch } from "../../../src/routes/config/channels/table.shared.ts";
 import type { DisposableDomTestContext } from "../../helpers/dom.helpers.ts";
 import assert from "node:assert/strict";
 import { usePageTestCatalog } from "../../helpers/catalog.helpers.ts";
@@ -32,43 +31,14 @@ import { usePageTestCatalog } from "../../helpers/catalog.helpers.ts";
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
 usePageTestCatalog();
 
-const { ACTIONS } = await import("../../../src/routes/clientActions.ts");
+const { ACTIONS } = await import("../../../src/routes/clientActions.shared.ts");
 const { UNKNOWN_SORT_FIELD_MESSAGE } = await import("../../../src/config/channelSort.ts");
 const { UNKNOWN_COLUMN_MESSAGE } = await import("../../../src/routes/config/channels/endpoints/prefs.ts");
-const { checkThrowingSetupClosesPage, createDomTestContext } = await import("../../helpers/dom.helpers.ts");
+const { checkThrowingSetupClosesPage, openLandingPage } = await import("../../helpers/dom.helpers.ts");
 const { patchJson } = await import("../../helpers/integration.helpers.ts");
 const { buildChannelTablePatch } = await import("../../../src/routes/config/channels/table.ts");
 const { disablePredefinedChannels, enablePredefinedChannels, mutateChannels } = await import("../../../src/config/userChannels.ts");
 const { CONFIG } = await import("../../../src/config/index.ts");
-
-/**
- * Shared bootstrap for the suite. Boots a DOM context, executes only the shared utilities script (identified by the window.channelTable namespace, the SSOT
- * marker in shared.ts that no other script defines), and returns the context. Every test calls this so the setup is uniform - tests differ only in what they
- * seed and assert.
- * @param options - The page's options: beforeScripts is given the page just before the script runs, so a row can plant what the script meets as it runs.
- * @returns The page with the shared utilities script run.
- */
-async function setupSharedRuntime(options?: { readonly beforeScripts?: (ctx: DisposableDomTestContext) => void }): Promise<DisposableDomTestContext> {
-
-  // The page is held on this stack until it is handed back, so a script that throws during setup closes it rather than leaving its listener to keep the file's
-  // process from exiting. The return moves the page off the stack, and the caller's own binding disposes it from there.
-  await using stack = new AsyncDisposableStack();
-
-  const ctx = stack.use(await createDomTestContext());
-
-  options?.beforeScripts?.(ctx);
-
-  const ran = ctx.runScripts((s) => s.content.includes("window.channelTable"));
-
-  if(ran.length !== 1) {
-
-    throw new Error("setupSharedRuntime: expected exactly one shared utilities script; got " + String(ran.length));
-  }
-
-  stack.move();
-
-  return ctx;
-}
 
 /**
  * Answers the patch the booted server builds for one channel after an inline edit, the response a cell editor's save receives: each row entry is the server's own
@@ -95,14 +65,14 @@ async function fetchChannelPatch(ctx: DisposableDomTestContext, key: string, bod
  */
 function applyPatch(ctx: DisposableDomTestContext, patch: Partial<ChannelTablePatch>): void {
 
-  ctx.evaluate("window.channelTable.applyPatch(" + JSON.stringify(patch) + ");");
+  ctx.evaluate("window.harnessExports.channelTable.applyPatch(" + JSON.stringify(patch) + ");");
 }
 
 /**
- * Opens a channel's edit form as config.ts's showEditForm does in every part the hold reads: the form the booted server builds for the channel, fetched from
+ * Opens a channel's edit form as the channel editor's showEditForm does in every part the hold reads: the form the booted server builds for the channel, fetched from
  * the route the opener fetches it from, placed in the one shell through channelTable.placeEditForm, and the form's serialization recorded through
- * channelTable.recordEditForm. This suite runs shared.ts alone, so window.showEditForm, the global applyPatch asks to load an untouched form again, stands as a
- * recorder: each call's arguments land in window.harnessReloads, and the open form stays as it is.
+ * channelTable.recordEditForm. The channel editor's opener, which applyPatch asks to load an untouched form again, fetches the form from its route, so that
+ * request is doubled: each reload's channel lands in window.harnessReloads, and its answer never comes, so the open form stays as it is.
  * @param ctx - The DOM test context.
  * @param key - The channel key whose editor opens.
  */
@@ -115,22 +85,24 @@ async function openEditForm(ctx: DisposableDomTestContext, key: string): Promise
 
   ctx.evaluate(
     "window.harnessReloads ??= [];" +
-    "window.showEditForm = (...args) => { window.harnessReloads.push(args); };" +
-    "window.channelTable.placeEditForm('" + key + "', " + JSON.stringify(editor) + ");" +
-    "window.channelTable.recordEditForm('" + key + "');"
+    "if(!window.harnessReloadFetch) { const fetchPage = window.fetch; window.harnessReloadFetch = true; window.fetch = (url, options) => { " +
+    "const reload = /^\\/config\\/channels\\/([^/]+)\\/edit-form$/.exec(url); if(!reload) return fetchPage(url, options); " +
+    "window.harnessReloads.push([decodeURIComponent(reload[1])]); return new Promise(() => {}); }; }" +
+    "window.harnessExports.channelTable.placeEditForm('" + key + "', " + JSON.stringify(editor) + ");" +
+    "window.harnessExports.channelTable.recordEditForm('" + key + "');"
   );
 }
 
 /**
- * Closes a channel's edit form as config.ts's hideEditForm does: the edit form removed from the shell, and the row's held update released.
+ * Closes a channel's edit form as the channel editor's hideEditForm does: the edit form removed from the shell, and the row's held update released.
  * @param ctx - The DOM test context.
  * @param key - The channel key whose editor closes.
  */
 function closeEditForm(ctx: DisposableDomTestContext, key: string): void {
 
   ctx.evaluate(
-    "window.channelTable.removeEditForm('" + key + "');" +
-    "window.channelTable.releaseRow('" + key + "');"
+    "window.harnessExports.channelTable.removeEditForm('" + key + "');" +
+    "window.harnessExports.channelTable.releaseRow('" + key + "');"
   );
 }
 
@@ -210,7 +182,7 @@ function takeFocusCalls(ctx: DisposableDomTestContext): { id: string; preventScr
 function showMenu(ctx: DisposableDomTestContext): void {
 
   ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<button id=\"sm-btn\">Menu</button><div class=\"dropdown-menu\" id=\"sm-menu\"><button>Item</button>" +
-    "</div>'); window.toggleDropdown(document.getElementById('sm-btn'), { menu: document.getElementById('sm-menu') });");
+    "</div>'); window.harnessExports.toggleDropdown(document.getElementById('sm-btn'), { menu: document.getElementById('sm-menu') });");
 }
 
 /**
@@ -223,7 +195,7 @@ function plantedMenuShown(ctx: DisposableDomTestContext): boolean {
   return ctx.evaluate("document.getElementById('sm-menu').classList.contains('show')") as boolean;
 }
 
-describe("shared.ts: showToast", () => {
+describe("kit/toast: showToast", () => {
 
   test("appends a toast element to #toast-container with the message text and the type class", async () => {
 
@@ -231,9 +203,9 @@ describe("shared.ts: showToast", () => {
      * the element's textContent contains the message, and its className includes the supplied type. This asserts the basic DOM-mutation behavior - regressions
      * where the function silently no-ops (wrong selector, missing container handling) surface as zero children post-call.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
-    ctx.evaluate("window.showToast('Hello world', 'info', 0)");
+    ctx.evaluate("window.harnessExports.showToast('Hello world', { duration: 0, type: 'info' })");
 
     const container = ctx.document.getElementById("toast-container");
 
@@ -252,11 +224,11 @@ describe("shared.ts: showToast", () => {
     /* The role attribute drives accessibility-tree announcements. Errors and warnings should be assertive (role=alert); routine info/success should be polite
      * (role=status). The implementation routes both error and warning to alert; everything else falls through to status.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
-    ctx.evaluate("window.showToast('Bad', 'error', 0)");
-    ctx.evaluate("window.showToast('Heads up', 'warning', 0)");
-    ctx.evaluate("window.showToast('Done', 'success', 0)");
+    ctx.evaluate("window.harnessExports.showToast('Bad', { duration: 0, type: 'error' })");
+    ctx.evaluate("window.harnessExports.showToast('Heads up', { duration: 0, type: 'warning' })");
+    ctx.evaluate("window.harnessExports.showToast('Done', { duration: 0, type: 'success' })");
 
     const container = ctx.document.getElementById("toast-container");
     const toasts = container?.children ?? [];
@@ -272,9 +244,10 @@ describe("shared.ts: showToast", () => {
      * it both fires the supplied onclick AND dismisses the toast. We assert structural shape here; click-to-dismiss is hard to verify without forcing a
      * synthetic click, which we cover separately.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
-    ctx.evaluate("window.showToast('Saved', 'success', 0, { label: 'Undo', onclick: () => { window.harnessUndoFired = true; } })");
+    ctx.evaluate("window.harnessExports.showToast('Saved', { action: { label: 'Undo', onclick: () => { window.harnessUndoFired = true; } }, duration: 0, " +
+      "type: 'success' })");
 
     const container = ctx.document.getElementById("toast-container");
     const actionBtn = container?.querySelector(".toast-action");
@@ -286,14 +259,15 @@ describe("shared.ts: showToast", () => {
   test("returns the toast it shows, and null with no toast container", async () => {
 
     // A caller that holds a toast open, as the status display holds a login check's Checking pop-up, needs the element showToast made to dismiss it later.
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
-    assert.equal(ctx.evaluate("window.showToast('Held', 'info', 0) === document.querySelector('#toast-container .toast')"), true,
+    assert.equal(ctx.evaluate("window.harnessExports.showToast('Held', { duration: 0, type: 'info' }) === document.querySelector('#toast-container .toast')"), true,
       "the answer is the toast the container holds");
 
     ctx.evaluate("document.getElementById('toast-container').remove()");
 
-    assert.equal(ctx.evaluate("window.showToast('Nowhere', 'info', 0) === null"), true, "with no container there is no toast to answer");
+    assert.equal(ctx.evaluate("window.harnessExports.showToast('Nowhere', { duration: 0, " +
+      "type: 'info' }) === null"), true, "with no container there is no toast to answer");
   });
 
   test("window.dismissToast dismisses the toast it is handed, and leaves a toast its close button already dismissed as it is", async () => {
@@ -302,14 +276,14 @@ describe("shared.ts: showToast", () => {
      * close button already dismissed is left as it is: a second dismissal adds no second listener for the animation's end, which a counting addEventListener
      * on the toast reads.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
-    ctx.evaluate("window.harnessHeld = window.showToast('Held', 'info', 0); window.dismissToast(window.harnessHeld);");
+    ctx.evaluate("window.harnessHeld = window.harnessExports.showToast('Held', { duration: 0, type: 'info' }); window.harnessExports.dismissToast(window.harnessHeld);");
 
     assert.equal(ctx.evaluate("window.harnessHeld.classList.contains('toast-exit')"), true, "the handed toast is marked leaving");
 
     ctx.evaluate(
-      "window.harnessClosed = window.showToast('Closed', 'info', 0);" +
+      "window.harnessClosed = window.harnessExports.showToast('Closed', { duration: 0, type: 'info' });" +
       "window.harnessEnds = 0;" +
       "const add = window.harnessClosed.addEventListener.bind(window.harnessClosed);" +
       "window.harnessClosed.addEventListener = (type, listener) => { if(type === 'animationend') { window.harnessEnds++; } add(type, listener); };" +
@@ -318,13 +292,13 @@ describe("shared.ts: showToast", () => {
 
     assert.equal(ctx.evaluate("window.harnessEnds"), 1, "the close button dismisses the toast");
 
-    ctx.evaluate("window.dismissToast(window.harnessClosed)");
+    ctx.evaluate("window.harnessExports.dismissToast(window.harnessClosed)");
 
     assert.equal(ctx.evaluate("window.harnessEnds"), 1, "a second dismissal leaves the toast as it is");
   });
 });
 
-describe("shared.ts: extractErrorMessage", () => {
+describe("kit/answers: extractErrorMessage", () => {
 
   test("joins a field-error response's messages alone, a space between the sentences", async () => {
 
@@ -332,10 +306,11 @@ describe("shared.ts: extractErrorMessage", () => {
      * extractErrorMessage joins the messages alone. The exact join matters because a field-errors toast shows this string as it is - a key joined onto its
      * message would name the field twice, and a separator other than one space would run the sentences together or punctuate them twice.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     const out = ctx.evaluate(
-      "window.extractErrorMessage({ errors: { channelNumber: 'Channel number must be between 1 and 99999.', url: 'URL must use http or https protocol.' } }, " +
+      "window.harnessExports.extractErrorMessage({ errors: { channelNumber: 'Channel number must be between 1 and 99999.', " +
+      "url: 'URL must use http or https protocol.' } }, " +
       "'fallback')"
     );
 
@@ -347,27 +322,27 @@ describe("shared.ts: extractErrorMessage", () => {
     /* The non-form envelope is { error: "..." } or { message: "..." }. Both are observed in the codebase. extractErrorMessage tries error first, then message,
      * then the supplied fallback.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
-    assert.equal(ctx.evaluate("window.extractErrorMessage({ error: 'Conflict' }, 'fb')"), "Conflict");
-    assert.equal(ctx.evaluate("window.extractErrorMessage({ message: 'Down' }, 'fb')"), "Down");
-    assert.equal(ctx.evaluate("window.extractErrorMessage({}, 'last resort')"), "last resort");
-    assert.equal(ctx.evaluate("window.extractErrorMessage(null, 'last resort')"), "last resort");
+    assert.equal(ctx.evaluate("window.harnessExports.extractErrorMessage({ error: 'Conflict' }, 'fb')"), "Conflict");
+    assert.equal(ctx.evaluate("window.harnessExports.extractErrorMessage({ message: 'Down' }, 'fb')"), "Down");
+    assert.equal(ctx.evaluate("window.harnessExports.extractErrorMessage({}, 'last resort')"), "last resort");
+    assert.equal(ctx.evaluate("window.harnessExports.extractErrorMessage(null, 'last resort')"), "last resort");
   });
 });
 
-describe("shared.ts: window.dropdowns namespace", () => {
+describe("kit/dropdowns: the dropdowns object", () => {
 
   test("addHook deduplicates so the same callback registered twice fires once", async () => {
 
     /* The addHook implementation guards against double-registration via includes(). Without this guard, components that register a hook on every render would
      * accumulate duplicates and fire the same flush logic N times per close. We register the same callback twice and assert close fires it once.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate("window.harnessHookCalls = 0;");
-    ctx.evaluate("const h = () => { window.harnessHookCalls += 1; }; window.dropdowns.addHook(h); window.dropdowns.addHook(h);");
-    ctx.evaluate("window.dropdowns.close();");
+    ctx.evaluate("const h = () => { window.harnessHookCalls += 1; }; window.harnessExports.dropdowns.addHook(h); window.harnessExports.dropdowns.addHook(h);");
+    ctx.evaluate("window.harnessExports.dropdowns.close();");
 
     assert.equal(ctx.evaluate("window.harnessHookCalls"), 1, "duplicate addHook should result in a single hook call on close");
   });
@@ -377,12 +352,12 @@ describe("shared.ts: window.dropdowns namespace", () => {
     /* Multiple distinct hooks register independently (e.g., the inline tag editor and a hypothetical other component). close must fire every one. We register
      * three callbacks that each push into an array and assert all three pushed.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
-    ctx.evaluate("window.harnessHookOrder = []; window.dropdowns.addHook(() => window.harnessHookOrder.push('a'));");
-    ctx.evaluate("window.dropdowns.addHook(() => window.harnessHookOrder.push('b'));");
-    ctx.evaluate("window.dropdowns.addHook(() => window.harnessHookOrder.push('c'));");
-    ctx.evaluate("window.dropdowns.close();");
+    ctx.evaluate("window.harnessHookOrder = []; window.harnessExports.dropdowns.addHook(() => window.harnessHookOrder.push('a'));");
+    ctx.evaluate("window.harnessExports.dropdowns.addHook(() => window.harnessHookOrder.push('b'));");
+    ctx.evaluate("window.harnessExports.dropdowns.addHook(() => window.harnessHookOrder.push('c'));");
+    ctx.evaluate("window.harnessExports.dropdowns.close();");
 
     assert.deepEqual(ctx.evaluateJson("window.harnessHookOrder"), [ "a", "b", "c" ]);
   });
@@ -392,31 +367,31 @@ describe("shared.ts: window.dropdowns namespace", () => {
     /* The visible "open" state is encoded in the .show class on .dropdown-menu elements. close iterates every such element and strips the class. We seed two
      * open menus, call close, and confirm both lose .show.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "document.body.insertAdjacentHTML('beforeend', '<div class=\"dropdown-menu show\" id=\"m1\"></div><div class=\"dropdown-menu show\" id=\"m2\"></div>');"
     );
 
-    ctx.evaluate("window.dropdowns.close();");
+    ctx.evaluate("window.harnessExports.dropdowns.close();");
 
     assert.equal(ctx.document.getElementById("m1")?.classList.contains("show"), false);
     assert.equal(ctx.document.getElementById("m2")?.classList.contains("show"), false);
   });
 });
 
-describe("shared.ts: safe localStorage wrappers", () => {
+describe("kit/storage: safe localStorage wrappers", () => {
 
   test("set then get round-trips a string value", async () => {
 
     /* Round-trip is the basic contract. happy-dom provides a per-Window localStorage that's empty at construction time, so the set-then-get sequence is
      * deterministic.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
-    ctx.evaluate("window.safeStorageSet('harness-key', 'harness-value')");
+    ctx.evaluate("window.harnessExports.safeStorageSet('harness-key', 'harness-value')");
 
-    assert.equal(ctx.evaluate("window.safeStorageGet('harness-key')"), "harness-value");
+    assert.equal(ctx.evaluate("window.harnessExports.safeStorageGet('harness-key')"), "harness-value");
   });
 
   test("get of a missing key returns null", async () => {
@@ -424,26 +399,26 @@ describe("shared.ts: safe localStorage wrappers", () => {
     /* localStorage.getItem returns null for missing keys; the wrapper preserves this. Returning undefined or empty string would be a contract change that
      * breaks every call site that uses ?? for defaults.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
-    assert.equal(ctx.evaluate("window.safeStorageGet('nonexistent-key')"), null);
+    assert.equal(ctx.evaluate("window.harnessExports.safeStorageGet('nonexistent-key')"), null);
   });
 
   test("remove deletes a previously-set key", async () => {
 
     /* Lifecycle: set, verify, remove, verify-gone. Asserts all three operations in one test so a regression in any of them surfaces here.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
-    ctx.evaluate("window.safeStorageSet('to-remove', 'present')");
+    ctx.evaluate("window.harnessExports.safeStorageSet('to-remove', 'present')");
 
-    assert.equal(ctx.evaluate("window.safeStorageGet('to-remove')"), "present");
-    ctx.evaluate("window.safeStorageRemove('to-remove')");
-    assert.equal(ctx.evaluate("window.safeStorageGet('to-remove')"), null);
+    assert.equal(ctx.evaluate("window.harnessExports.safeStorageGet('to-remove')"), "present");
+    ctx.evaluate("window.harnessExports.safeStorageRemove('to-remove')");
+    assert.equal(ctx.evaluate("window.harnessExports.safeStorageGet('to-remove')"), null);
   });
 });
 
-describe("shared.ts: the theme choice", () => {
+describe("kit/theme: the theme choice", () => {
 
   /**
    * Reads the theme choice the page is on: the root's attribute, the stored choice, and the labels of the theme control's icons the stylesheet shows. happy-dom
@@ -462,7 +437,7 @@ describe("shared.ts: the theme choice", () => {
   test("a click on the theme control steps from Auto through Light and Dark and back to Auto, writing the root's attribute and the stored choice together", async () => {
 
     // Auto is the absence of the attribute and the stored choice, so the page follows the operating system, and the control shows the icon of each choice.
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     const click = (): unknown => ctx.evaluate("document.getElementById('theme-toggle').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, " +
       "detail: 1 }));");
@@ -483,7 +458,7 @@ describe("shared.ts: the theme choice", () => {
      * another tab's write would arrive. The page applies what storage holds rather than the value the event carries, so tabs that change the choice at once each
      * settle on the last one stored.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     const arrive = (write: string, event: string): unknown => ctx.evaluate(write + " window.dispatchEvent(new StorageEvent('storage', " + event + "));");
 
@@ -498,7 +473,7 @@ describe("shared.ts: the theme choice", () => {
   });
 });
 
-describe("shared.ts: persistDisplayPrefs", () => {
+describe("kit/displayPrefs: persistDisplayPrefs", () => {
 
   test("POSTs the supplied body as JSON to /config/channels/display-prefs", async () => {
 
@@ -506,7 +481,7 @@ describe("shared.ts: persistDisplayPrefs", () => {
      * operation, and assert all three pieces. Spy-based verification is preferred over checking persisted state because it's deterministic - no debounce or
      * flush timing concerns.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "window.harnessFetchCalls = []; " +
@@ -517,7 +492,7 @@ describe("shared.ts: persistDisplayPrefs", () => {
       "};"
     );
 
-    ctx.evaluate("window.persistDisplayPrefs({ sortDirection: 'asc', sortField: 'name' })");
+    ctx.evaluate("window.harnessExports.persistDisplayPrefs({ sortDirection: 'asc', sortField: 'name' })");
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as { body: string; contentType: string; method: string; url: string }[];
 
@@ -545,10 +520,10 @@ describe("shared.ts: persistDisplayPrefs", () => {
     test("a save " + name + " shows " + ((toasts.length > 0) ? "its refusal as an error toast" : "nothing") + " and resolves to '" + outcome + "'",
       async () => {
 
-        await using ctx = await setupSharedRuntime();
+        await using ctx = await openLandingPage();
 
         ctx.evaluate("window.fetch = () => " + answer + ";");
-        ctx.evaluate("window.persistDisplayPrefs({ visibleColumns: ['channelNumber'] }).then((outcome) => { window.harnessOutcome = outcome; });");
+        ctx.evaluate("window.harnessExports.persistDisplayPrefs({ visibleColumns: ['channelNumber'] }).then((outcome) => { window.harnessOutcome = outcome; });");
         await ctx.flushAsync();
 
         const shown = ctx.evaluateJson("Array.from(document.querySelectorAll('#toast-container .toast'), (toast) => ({ error: toast.classList.contains('error'), " +
@@ -560,14 +535,14 @@ describe("shared.ts: persistDisplayPrefs", () => {
   }
 });
 
-describe("shared.ts: createSubtabSwitcher", () => {
+describe("kit/subtabs: createSubtabSwitch", () => {
 
   test("returned switchFn records the subtab on the root element and moves aria-selected to its button", async () => {
 
     /* The factory returns a parameterized switch function. Calling it with a subtab name writes the group's root attribute, which the stylesheet reads to show
      * the panel and mark the button, and sets aria-selected on the matching button alone. No class carries the selection.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "document.body.insertAdjacentHTML('beforeend', " +
@@ -576,8 +551,8 @@ describe("shared.ts: createSubtabSwitcher", () => {
     );
 
     ctx.evaluate(
-      "window.harnessSwitchFn = window.createSubtabSwitcher({ " +
-      "  attribute: 'data-ht-subtab', btnSelector: '.htb', dataAttr: 'data-htsubtab', hashFn: (s) => '#h-' + s, storageKey: 'htkey' " +
+      "window.harnessSwitchFn = window.harnessExports.createSubtabSwitch({ " +
+      "  attribute: 'data-ht-subtab', buttonSelector: '.htb', buttonAttribute: 'data-htsubtab', addressOf: (s) => '#h-' + s, storageKey: 'htkey' " +
       "});"
     );
 
@@ -599,12 +574,13 @@ describe("shared.ts: createSubtabSwitcher", () => {
     /* The switcher's localStorage write uses safeStorageSet. The storageKey from the factory config is honored. Confirms cross-call behavior without testing
      * the implementation detail of safeStorage's try/catch.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<button class=\"st-btn\" data-st-tab=\"target\"></button>');");
 
     ctx.evaluate(
-      "const fn = window.createSubtabSwitcher({ attribute: 'data-st-subtab', btnSelector: '.st-btn', dataAttr: 'data-st-tab', hashFn: (s) => '#' + s, " +
+      "const fn = window.harnessExports.createSubtabSwitch({ attribute: 'data-st-subtab', buttonSelector: '.st-btn', buttonAttribute: 'data-st-tab', " +
+      "addressOf: (s) => '#' + s, " +
       "storageKey: 'harness-storage-key' }); fn('target', false);"
     );
 
@@ -613,46 +589,42 @@ describe("shared.ts: createSubtabSwitcher", () => {
 
   test("clicking a subtab button invokes switchFn with that button's data-attr", async () => {
 
-    /* The factory attaches a click handler to every matching button. A click on a button should switch to that subtab. We seed two buttons, click one
-     * synthetically, and verify the root element records the click target.
+    /* Each subtab bar's buttons carry their feature's action, which the dispatcher routes to the bar's switch with the subtab the pressed button names. A fresh
+     * visit selects the Settings subtab, so we click the Advanced button of the served Configuration bar and verify the root element records the click target.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
-    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', " +
-      "'<button class=\"clk-btn\" data-clk=\"x\"></button><button class=\"clk-btn\" data-clk=\"y\"></button>');");
+    // Click the Advanced button. The dispatcher should run the Configuration bar's switch with 'advanced'.
+    ctx.evaluate("document.querySelector('.subtab-btn[data-subtab=\"advanced\"]').click()");
 
-    ctx.evaluate(
-      "window.createSubtabSwitcher({ attribute: 'data-clk-subtab', btnSelector: '.clk-btn', dataAttr: 'data-clk', hashFn: (s) => '#' + s, storageKey: 'clk-key' });"
-    );
-
-    // Click the second button. The factory's click handler should fire switchFn('y').
-    ctx.evaluate("document.querySelector('.clk-btn[data-clk=\"y\"]').click()");
-
-    assert.equal(ctx.document.documentElement.getAttribute("data-clk-subtab"), "y", "clicking the y button should select the y subtab");
+    assert.equal(ctx.document.documentElement.getAttribute("data-active-config-subtab"), "advanced", "clicking the advanced button should select the advanced subtab");
   });
 
   test("the factory marks the button of the subtab the selection script chose, and resolves nothing itself", async () => {
 
-    /* The selection script records each group's subtab on the root element before the page draws, so a switcher created later only carries that choice to its
-     * button's aria-selected. It writes neither the root attribute, the saved choice, nor the address.
+    /* The page's tab selection records each group's subtab on the root element before the page draws, so a switcher created later only carries that choice to its
+     * button's aria-selected. It writes neither the root attribute, the saved choice, nor the address, which the page's own tabs wrote as it loaded.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
+
+    const address = ctx.evaluate("window.location.hash");
 
     ctx.evaluate(
       "document.documentElement.setAttribute('data-mk-subtab', 'second'); localStorage.setItem('mk-key', 'first');" +
       "document.body.insertAdjacentHTML('beforeend', '<button class=\"mk-btn\" data-mk=\"first\"></button><button class=\"mk-btn\" data-mk=\"second\"></button>');" +
-      "window.createSubtabSwitcher({ attribute: 'data-mk-subtab', btnSelector: '.mk-btn', dataAttr: 'data-mk', hashFn: (s) => '#mk-' + s, storageKey: 'mk-key' });"
+      "window.harnessExports.createSubtabSwitch({ attribute: 'data-mk-subtab', buttonSelector: '.mk-btn', buttonAttribute: 'data-mk', addressOf: (s) => '#mk-' + s, " +
+      "storageKey: 'mk-key' });"
     );
 
     assert.deepEqual(ctx.evaluateJson("Array.from(document.querySelectorAll('.mk-btn'), (btn) => btn.getAttribute('aria-selected'))"), [ "false", "true" ],
       "the chosen subtab's button alone is selected");
     assert.equal(ctx.document.documentElement.getAttribute("data-mk-subtab"), "second", "the root element keeps the selection script's choice");
     assert.equal(ctx.evaluate("localStorage.getItem('mk-key')"), "first", "the saved choice is untouched");
-    assert.equal(ctx.evaluate("window.location.hash"), "", "the address is untouched");
+    assert.equal(ctx.evaluate("window.location.hash"), address, "the address is untouched");
   });
 });
 
-describe("shared.ts: positionPortal", () => {
+describe("kit/portal: positionPortal", () => {
 
   test("writes top/left as pixel strings on the menu's inline style with scrollX/scrollY offsets", async () => {
 
@@ -660,14 +632,14 @@ describe("shared.ts: positionPortal", () => {
      * with scroll offsets baked in (so the menu stays attached as the page scrolls). We seed minimal fixtures with known dimensions and assert the inline style
      * lands as pixel strings in the expected shape.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "document.body.insertAdjacentHTML('beforeend', '<button id=\"pp-anchor\" style=\"position:absolute;top:50px;left:60px;width:80px;height:30px;\"></button>" +
       "<div id=\"pp-menu\" style=\"position:absolute;width:100px;height:50px;\"></div>');"
     );
 
-    ctx.evaluate("window.positionPortal(document.getElementById('pp-menu'), document.getElementById('pp-anchor'));");
+    ctx.evaluate("window.harnessExports.positionPortal(document.getElementById('pp-menu'), document.getElementById('pp-anchor'));");
 
     /* The exact computed values depend on happy-dom's layout (which is best-effort, not pixel-precise like a real browser), so we assert structural shape -
      * the style values are pixel strings - rather than specific numbers. The contract that matters is that positionPortal wrote SOMETHING to top/left in the
@@ -714,7 +686,7 @@ describe("shared.ts: positionPortal", () => {
       "Object.defineProperty(document.getElementById('pp-menu'), 'offsetHeight', { configurable: true, value: " + String(geometry.menuHeight) + " });" +
       "Object.defineProperty(window, 'innerHeight', { configurable: true, value: " + String(geometry.windowHeight) + " });" +
       "Object.defineProperty(window, 'scrollY', { configurable: true, value: " + String(geometry.scrollY) + " });" +
-      "window.positionPortal(document.getElementById('pp-menu'), document.getElementById('pp-anchor'));"
+      "window.harnessExports.positionPortal(document.getElementById('pp-menu'), document.getElementById('pp-anchor'));"
     );
 
     return ctx.evaluateJson("(() => { const style = document.getElementById('pp-menu').style; return { boxSizing: style.boxSizing ?? '', left: style.left, " +
@@ -724,7 +696,7 @@ describe("shared.ts: positionPortal", () => {
   test("a menu taller than the room below and above its anchor opens 4px inside the window's top, its whole box capped at the window less 4px at each edge, " +
     "and scrolls inside itself with its end contained", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     // The window is 600px and the menu 900px, so it fits neither below the anchor's bottom at 330 nor above its top at 300. The cap is the window less 8px for the
     // edges and 10px for the menu's padding and border, and the menu's own box model is left as the page draws it.
@@ -739,7 +711,7 @@ describe("shared.ts: positionPortal", () => {
 
   test("a menu that fits below its anchor opens just under it", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     const style = placeMenu(ctx, { menuHeight: 100, scrollY: 0, windowHeight: 600 });
 
@@ -748,7 +720,7 @@ describe("shared.ts: positionPortal", () => {
   });
 });
 
-describe("shared.ts: toggleDropdown", () => {
+describe("kit/dropdowns: toggleDropdown", () => {
 
   test("first call adds .show to the menu and registers scroll/resize listeners; second call closes it", async () => {
 
@@ -756,7 +728,7 @@ describe("shared.ts: toggleDropdown", () => {
      * + resize listeners that close the menu when the page moves. Second click: closeAllDropdowns runs (which strips .show and removes the listeners). We
      * assert the show-class transition; listener wire-up is harder to verify directly but is exercised by the dropdowns.close test elsewhere in this suite.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "document.body.insertAdjacentHTML('beforeend', " +
@@ -766,14 +738,14 @@ describe("shared.ts: toggleDropdown", () => {
 
     // First call - menu opens.
     ctx.evaluate(
-      "window.toggleDropdown(document.getElementById('td-btn'), { menu: document.getElementById('td-menu') });"
+      "window.harnessExports.toggleDropdown(document.getElementById('td-btn'), { menu: document.getElementById('td-menu') });"
     );
 
     assert.equal(ctx.document.getElementById("td-menu")?.classList.contains("show"), true, "first toggle should add .show to the menu");
 
     // Second call on the same trigger - menu closes (closeAllDropdowns strips the class before the early-return).
     ctx.evaluate(
-      "window.toggleDropdown(document.getElementById('td-btn'), { menu: document.getElementById('td-menu') });"
+      "window.harnessExports.toggleDropdown(document.getElementById('td-btn'), { menu: document.getElementById('td-menu') });"
     );
 
     assert.equal(ctx.document.getElementById("td-menu")?.classList.contains("show"), false, "second toggle should remove .show from the menu");
@@ -785,7 +757,7 @@ describe("shared.ts: toggleDropdown", () => {
      * receives the menu element AFTER show is added (so display:block is computed and measurement is possible) and BEFORE positionPortal runs (so the new
      * dimensions feed into clamping). We confirm the call shape via a captured argument.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "document.body.insertAdjacentHTML('beforeend', " +
@@ -795,25 +767,44 @@ describe("shared.ts: toggleDropdown", () => {
 
     ctx.evaluate(
       "window.harnessOnOpenSawShow = null;" +
-      "window.toggleDropdown(document.getElementById('td2-btn'), {" +
+      "window.harnessExports.toggleDropdown(document.getElementById('td2-btn'), {" +
       "  menu: document.getElementById('td2-menu')," +
       "  onOpen: (m) => { window.harnessOnOpenSawShow = m.classList.contains('show'); }" +
-      "});"
+      " });"
     );
 
     assert.equal(ctx.evaluate("window.harnessOnOpenSawShow"), true, "onOpen should observe the menu with .show already added");
   });
 
+  test("a closed menu leaves no window listener", async () => {
+
+    // A shown menu closes on a resize of the window through a listener its close ends. A before-close hook counts the closes, so a resize after the close that
+    // still reached a listener would run one more.
+    await using ctx = await openLandingPage();
+
+    ctx.evaluate("window.harnessCloses = 0; window.harnessExports.dropdowns.addHook(() => { window.harnessCloses++; });");
+    showMenu(ctx);
+    ctx.evaluate("window.harnessExports.dropdowns.close();");
+
+    const closes = ctx.evaluate("window.harnessCloses");
+
+    assert.ok(Number(closes) > 0, "precondition: the hook counts the closes");
+
+    ctx.evaluate("window.dispatchEvent(new Event('resize'));");
+
+    assert.equal(ctx.evaluate("window.harnessCloses"), closes, "a resize after the close runs no close");
+  });
+
   test("a scroll inside the shown menu leaves it open, and a scroll of the page or of another element closes it", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<button id=\"sc-btn\">trigger</button><div class=\"dropdown-menu\" id=\"sc-menu\">" +
       "<div id=\"sc-inner\"></div></div><div id=\"sc-other\"></div>');");
 
     const open = (): void => {
 
-      ctx.evaluate("window.toggleDropdown(document.getElementById('sc-btn'), { menu: document.getElementById('sc-menu') });");
+      ctx.evaluate("window.harnessExports.toggleDropdown(document.getElementById('sc-btn'), { menu: document.getElementById('sc-menu') });");
     };
     const shown = (): boolean => ctx.document.getElementById("sc-menu")?.classList.contains("show") ?? false;
 
@@ -867,7 +858,7 @@ describe("shared.ts: toggleDropdown", () => {
 
   test("a key's press opens the menu with the focus on its first enabled shown control, the page left unscrolled", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     plantKeyMenu(ctx);
     openByKey(ctx);
@@ -879,7 +870,7 @@ describe("shared.ts: toggleDropdown", () => {
 
   test("a mouse's open moves no focus", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     plantKeyMenu(ctx);
     ctx.evaluate("document.getElementById('km-out').focus();");
@@ -893,7 +884,7 @@ describe("shared.ts: toggleDropdown", () => {
 
   test("Escape on an item closes the menu onto its toggle, marked handled", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     plantKeyMenu(ctx);
     openByKey(ctx);
@@ -906,7 +897,7 @@ describe("shared.ts: toggleDropdown", () => {
 
   test("Escape with the focus on the page's body, as a Safari click leaves it, closes the menu onto its toggle", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     plantKeyMenu(ctx);
     ctx.evaluate("document.activeElement?.blur();");
@@ -919,7 +910,7 @@ describe("shared.ts: toggleDropdown", () => {
 
   test("an Escape already handled, or one an input method is composing, leaves the menu open", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     plantKeyMenu(ctx);
     openByMouse(ctx);
@@ -937,7 +928,7 @@ describe("shared.ts: toggleDropdown", () => {
 
   test("Tab on the menu's last stop and Shift+Tab on its first close it onto its toggle, marked handled", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     plantKeyMenu(ctx);
     openByKey(ctx);
@@ -956,7 +947,7 @@ describe("shared.ts: toggleDropdown", () => {
 
   test("a Tab between the menu's stops is the browser's, and the menu stays open", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     plantKeyMenu(ctx);
     openByKey(ctx);
@@ -969,21 +960,21 @@ describe("shared.ts: toggleDropdown", () => {
 
   test("dropdowns.close() hands the focus to the toggle when the menu held it, and leaves a focus outside the menu where it is", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     plantKeyMenu(ctx);
     openByKey(ctx);
 
     assert.equal(focusedId(ctx), "km-a", "precondition: the key's open put the focus in the menu");
 
-    ctx.evaluate("window.dropdowns.close();");
+    ctx.evaluate("window.harnessExports.dropdowns.close();");
 
     assert.equal(focusedId(ctx), "km-btn", "a focus the menu held goes to its toggle");
 
     ctx.evaluate("document.getElementById('km-out').focus();");
     openByMouse(ctx);
     takeFocusCalls(ctx);
-    ctx.evaluate("window.dropdowns.close();");
+    ctx.evaluate("window.harnessExports.dropdowns.close();");
 
     assert.equal(menuShown(ctx), false);
     assert.equal(focusedId(ctx), "km-out", "a focus outside the menu stays");
@@ -992,7 +983,7 @@ describe("shared.ts: toggleDropdown", () => {
 
   test("a key's open of a menu holding no control leaves the focus on its toggle", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<div class=\"dropdown\"><button id=\"em-btn\" data-click-action=\"" + ACTIONS.toggleDropdown +
       "\">Menu</button><div class=\"dropdown-menu\" id=\"em-menu\"><div class=\"dropdown-divider\"></div></div></div>');");
@@ -1004,7 +995,7 @@ describe("shared.ts: toggleDropdown", () => {
 
   test("Escape with the focus on a control outside the menu closes the menu and leaves the focus on that control", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     plantKeyMenu(ctx);
     ctx.evaluate("document.getElementById('km-out').focus();");
@@ -1028,7 +1019,7 @@ describe("shared.ts: toggleDropdown", () => {
 
   test("Down and Up step to the next and the previous stop, each marked handled", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     plantKeyMenu(ctx);
     openByKey(ctx);
@@ -1041,7 +1032,7 @@ describe("shared.ts: toggleDropdown", () => {
 
   test("Up on the first stop and Down on the last stay where they are, each still marked handled", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     plantKeyMenu(ctx);
     openByKey(ctx);
@@ -1055,7 +1046,7 @@ describe("shared.ts: toggleDropdown", () => {
 
   test("Home and End move to the first and the last stop, each marked handled", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     plantKeyMenu(ctx);
     openByKey(ctx);
@@ -1080,7 +1071,7 @@ describe("shared.ts: toggleDropdown", () => {
 
   test("a text input and a number input in a menu keep Down, Up, Home and End as their own, unhandled", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     openInputMenu(ctx);
 
@@ -1097,7 +1088,7 @@ describe("shared.ts: toggleDropdown", () => {
 
   test("a checkbox in a menu keeps no arrow: Down steps from it to the next stop, marked handled", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     openInputMenu(ctx);
     ctx.evaluate("document.getElementById('im-check').focus();");
@@ -1107,7 +1098,7 @@ describe("shared.ts: toggleDropdown", () => {
 
   test("from the menu's toggle, Down and Home enter the menu at its first stop and Up and End at its last, each marked handled", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     plantKeyMenu(ctx);
     ctx.evaluate("document.getElementById('km-btn').focus();");
@@ -1123,7 +1114,7 @@ describe("shared.ts: toggleDropdown", () => {
 
   test("from the page's body, as a Safari click leaves the focus, Down and Home enter the menu at its first stop and Up and End at its last", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     plantKeyMenu(ctx);
     ctx.evaluate("document.activeElement?.blur();");
@@ -1140,7 +1131,7 @@ describe("shared.ts: toggleDropdown", () => {
 
   test("a menu holding no stop takes Down, Up, Home and End, marked handled, and moves nothing", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<div class=\"dropdown\"><button id=\"em-btn\" data-click-action=\"" + ACTIONS.toggleDropdown +
       "\">Menu</button><div class=\"dropdown-menu\" id=\"em-menu\"><div class=\"dropdown-divider\"></div></div></div>');");
@@ -1154,7 +1145,7 @@ describe("shared.ts: toggleDropdown", () => {
 
   test("a key with Alt, Control or Meta held, one an input method is composing, one already handled, or one with the focus outside the menu is left alone", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     plantKeyMenu(ctx);
     openByKey(ctx);
@@ -1210,7 +1201,7 @@ describe("shared.ts: toggleDropdown", () => {
   test("Page Down and Page Up from a stop, a text input, the toggle and the page's body scroll the menu down and up by its height, each marked handled and " +
     "moving no focus", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     openFormMenu(ctx);
 
@@ -1229,7 +1220,7 @@ describe("shared.ts: toggleDropdown", () => {
 
   test("a textarea and a select in a menu keep Page Down and Page Up as their own, unhandled, and the menu's scroll stays", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     openFormMenu(ctx);
 
@@ -1246,7 +1237,7 @@ describe("shared.ts: toggleDropdown", () => {
 
   test("Space on the page's body is marked handled while a menu is open, moving nothing and leaving the menu open", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     openFormMenu(ctx);
     focusOn(ctx, "");
@@ -1257,7 +1248,7 @@ describe("shared.ts: toggleDropdown", () => {
 
   test("Space on a menu's button, checkbox and text input and on its toggle is the control's, unhandled", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     openFormMenu(ctx);
 
@@ -1272,7 +1263,7 @@ describe("shared.ts: toggleDropdown", () => {
   test("a paging key or Space with Alt, Control or Meta held, one an input method is composing, one already handled, one with the focus outside the menu, " +
     "or one with no menu shown is left alone", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     openFormMenu(ctx);
     focusOn(ctx, "");
@@ -1301,7 +1292,7 @@ describe("shared.ts: toggleDropdown", () => {
 
     assert.equal(formMenuShown(ctx), true, "precondition: the menu stays open through every key left alone");
 
-    ctx.evaluate("window.dropdowns.close();");
+    ctx.evaluate("window.harnessExports.dropdowns.close();");
     focusOn(ctx, "");
 
     for(const key of [ "PageDown", "PageUp", " " ]) {
@@ -1311,7 +1302,7 @@ describe("shared.ts: toggleDropdown", () => {
   });
 });
 
-describe("shared.ts: copyToClipboard", () => {
+describe("kit/clipboard: copyToClipboard", () => {
 
   test("uses navigator.clipboard.writeText when available and shows a success toast", async () => {
 
@@ -1321,7 +1312,7 @@ describe("shared.ts: copyToClipboard", () => {
      *
      * happy-dom provides a navigator.clipboard implementation; we override it to capture the call rather than depend on happy-dom's clipboard semantics.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "window.harnessClipboardWrite = null;" +
@@ -1330,7 +1321,7 @@ describe("shared.ts: copyToClipboard", () => {
       "});"
     );
 
-    ctx.evaluate("window.copyToClipboard('hello there', 'Copied!');");
+    ctx.evaluate("window.harnessExports.copyToClipboard('hello there', 'Copied!');");
     await ctx.flushAsync();
 
     assert.equal(ctx.evaluate("window.harnessClipboardWrite"), "hello there", "clipboard.writeText should have received the supplied text");
@@ -1346,7 +1337,7 @@ describe("shared.ts: copyToClipboard", () => {
     /* The HTTP-without-secure-context fallback path: copyToClipboard creates a hidden <textarea>, sets its value, calls .select() and document.execCommand
      * ('copy'), then removes the element. We override execCommand to capture invocation and verify the textarea was created (and removed) around the call.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "window.harnessExecCalls = [];" +
@@ -1354,7 +1345,7 @@ describe("shared.ts: copyToClipboard", () => {
       "document.execCommand = (cmd) => { window.harnessExecCalls.push(cmd); return true; };"
     );
 
-    ctx.evaluate("window.copyToClipboard('fallback text', 'Fallback OK!');");
+    ctx.evaluate("window.harnessExports.copyToClipboard('fallback text', 'Fallback OK!');");
     await ctx.flushAsync();
 
     assert.deepEqual(ctx.evaluateJson("window.harnessExecCalls"), ["copy"], "execCommand should be called with 'copy' once");
@@ -1364,7 +1355,7 @@ describe("shared.ts: copyToClipboard", () => {
   test("the fallback gives the focus back, unscrolled, to the control that held it before its textarea took it", async () => {
 
     // A browser focuses a textarea its select() selects, and the page's synthetic DOM does not, so the row wraps select() to focus first as a browser does.
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });" +
@@ -1374,7 +1365,7 @@ describe("shared.ts: copyToClipboard", () => {
       "document.body.insertAdjacentHTML('beforeend', '<button id=\"cp-held\">Copy</button>'); document.getElementById('cp-held').focus();"
     );
     recordFocusCalls(ctx);
-    ctx.evaluate("window.copyToClipboard('fallback text', 'Copied.');");
+    ctx.evaluate("window.harnessExports.copyToClipboard('fallback text', 'Copied.');");
     await ctx.flushAsync();
 
     assert.equal(ctx.evaluate("document.activeElement?.id"), "cp-held", "the control that held the focus holds it again");
@@ -1382,46 +1373,63 @@ describe("shared.ts: copyToClipboard", () => {
   });
 });
 
-describe("shared.ts: channelDisplayHtml and serviceIconHtml", () => {
+describe("kit/render: channelDisplayHtml and serviceIconHtml", () => {
 
   test("channelDisplayHtml mode='text' returns a span with the channel name and no <img>", async () => {
 
     /* Text mode is the no-logo fallback: span with the textClass and the name as textContent. No image element. We verify by parsing the returned HTML into
      * a temporary container and checking child structure.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
-    const html = ctx.evaluate("window.channelDisplayHtml('https://example.test/logo.png', 'CNN', 'logo-class', 'text-class', 'text')") as string;
+    const html = ctx.evaluate("window.harnessExports.channelDisplayHtml({ logoClass: 'logo-class', logoUrl: 'https://example.test/logo.png', mode: 'text', " +
+      "name: 'CNN', textClass: 'text-class' })") as string;
 
     assert.ok(!html.includes("<img"), "text mode should not include <img>");
     assert.match(html, /class="text-class"/);
     assert.match(html, /CNN/);
   });
 
-  test("channelDisplayHtml mode='logo' returns an <img> with onerror and a hidden text fallback span", async () => {
+  test("channelDisplayHtml mode='logo' returns an <img> with no handler attribute and a hidden text fallback span", async () => {
 
-    /* Logo mode (default): the image is the primary element with the text span hidden via inline style:display:none. The img carries onerror="imgFallback(this)",
-     * and since channelDisplayHtml emits no data-fallbacks attribute, a broken logo URL exhausts the (empty) fallback chain immediately and reveals the hidden
-     * text span. The data-fallbacks chain itself is a property of serviceIconHtml, exercised below in the "serviceIconHtml builds the apple-touch-icon and
-     * favicon fallback chain from the domain" test, not channelDisplayHtml.
+    /* Logo mode (default): the image is the primary element with the text span hidden via inline style:display:none. The img carries no handler attribute: the
+     * kit's one error listener runs it through the fallback, and since channelDisplayHtml emits no data-fallbacks attribute, a broken logo URL exhausts the
+     * (empty) fallback chain immediately and reveals the hidden text span. The data-fallbacks chain itself is a property of serviceIconHtml, exercised below in the
+     * "serviceIconHtml builds the apple-touch-icon and favicon fallback chain from the domain" test, not channelDisplayHtml.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
-    const html = ctx.evaluate("window.channelDisplayHtml('https://example.test/logo.png', 'CNN', 'logo-class', 'text-class', 'logo')") as string;
+    const html = ctx.evaluate("window.harnessExports.channelDisplayHtml({ logoClass: 'logo-class', logoUrl: 'https://example.test/logo.png', mode: 'logo', " +
+      "name: 'CNN', textClass: 'text-class' })") as string;
 
     assert.match(html, /<img[^>]+src="https:\/\/example\.test\/logo\.png"/);
-    assert.match(html, /onerror="imgFallback\(this\)"/);
+    assert.doesNotMatch(html, /onerror=/, "the image carries no handler attribute");
     assert.match(html, /style="display:none"/, "text fallback span should be hidden in logo mode");
   });
+
+  test("channelDisplayHtml's image carries the kit's fallback marker in the logo and the both modes, so a logo that fails to load gives way to the name",
+    async () => {
+
+      // The kit's one error listener runs an image through the fallback only where the image carries the marker, so a logo without it stays a broken image.
+      await using ctx = await openLandingPage();
+
+      for(const mode of [ "both", "logo" ]) {
+
+        const html = ctx.evaluate("window.harnessExports.channelDisplayHtml({ logoClass: 'logo-class', logoUrl: 'https://example.test/logo.png', mode: '" + mode +
+          "', name: 'CNN', textClass: 'text-class' })") as string;
+
+        assert.match(html, /<img[^>]+data-img-fallback/, mode + " mode's image carries the fallback marker");
+      }
+    });
 
   test("channelDisplayHtml falls back to text mode when logoUrl is empty even if mode='logo'", async () => {
 
     /* Defensive coding: an empty logoUrl with mode='logo' would otherwise produce an image with src="" which the browser fails to render. The implementation
      * folds empty logoUrl into text-mode rendering regardless of the mode parameter.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
-    const html = ctx.evaluate("window.channelDisplayHtml('', 'No Logo', 'lc', 'tc', 'logo')") as string;
+    const html = ctx.evaluate("window.harnessExports.channelDisplayHtml({ logoClass: 'lc', logoUrl: '', mode: 'logo', name: 'No Logo', textClass: 'tc' })") as string;
 
     assert.ok(!html.includes("<img"), "empty logoUrl should suppress the <img> regardless of mode");
     assert.match(html, /No Logo/);
@@ -1429,11 +1437,12 @@ describe("shared.ts: channelDisplayHtml and serviceIconHtml", () => {
 
   test("serviceIconHtml's image loads lazily in each mode, because a row Show disabled hides has no need of it yet", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     for(const mode of [ "both", "logo" ]) {
 
-      const html = ctx.evaluate("window.serviceIconHtml('cnn.com', 'CNN', 'icon-cl', 'text-cl', '" + mode + "', '')") as string;
+      const html = ctx.evaluate("window.harnessExports.serviceIconHtml({ domain: 'cnn.com', iconClass: 'icon-cl', iconUrl: '', mode: '" + mode + "', name: 'CNN', " +
+        "textClass: 'text-cl' })") as string;
 
       assert.match(html, /^<img loading="lazy" /, mode + " mode loads its image lazily");
     }
@@ -1442,11 +1451,12 @@ describe("shared.ts: channelDisplayHtml and serviceIconHtml", () => {
   test("serviceIconHtml builds the apple-touch-icon and favicon fallback chain from the domain", async () => {
 
     /* Service icons derive their URL chain from the domain: primary src is the supplied iconUrl (or apple-touch-icon when iconUrl is unset), fallbacks are
-     * apple-touch-icon and favicon.ico from the same domain. The data-fallbacks attribute is pipe-separated for imgFallback to consume.
+     * apple-touch-icon and favicon.ico from the same domain. The data-fallbacks attribute is pipe-separated for the image fallback to consume.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
-    const html = ctx.evaluate("window.serviceIconHtml('cnn.com', 'CNN', 'icon-cl', 'text-cl', 'logo', 'https://example.test/icon.png')") as string;
+    const html = ctx.evaluate("window.harnessExports.serviceIconHtml({ domain: 'cnn.com', iconClass: 'icon-cl', iconUrl: 'https://example.test/icon.png', " +
+      "mode: 'logo', name: 'CNN', textClass: 'text-cl' })") as string;
 
     assert.match(html, /src="https:\/\/example\.test\/icon\.png"/, "iconUrl wins as the primary src");
     assert.match(html, /data-fallbacks="https:\/\/cnn\.com\/apple-touch-icon\.png\|https:\/\/cnn\.com\/favicon\.ico"/);
@@ -1454,10 +1464,12 @@ describe("shared.ts: channelDisplayHtml and serviceIconHtml", () => {
 
   test("serviceIconHtml loads its image lazily unless the caller asks for it at once, and titles it by the label the caller gives", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
-    const lazy = ctx.evaluate("window.serviceIconHtml('cnn.com', 'CNN', 'icon-cl', 'text-cl', 'logo', '')") as string;
-    const eager = ctx.evaluate("window.serviceIconHtml('cnn.com', 'CNN', 'icon-cl', 'text-cl', 'logo', '', { eager: true, label: 'via CNN' })") as string;
+    const lazy = ctx.evaluate("window.harnessExports.serviceIconHtml({ domain: 'cnn.com', iconClass: 'icon-cl', iconUrl: '', mode: 'logo', name: 'CNN', " +
+      "textClass: 'text-cl' })") as string;
+    const eager = ctx.evaluate("window.harnessExports.serviceIconHtml({ domain: 'cnn.com', eager: true, iconClass: 'icon-cl', iconUrl: '', label: 'via CNN', " +
+      "mode: 'logo', name: 'CNN', textClass: 'text-cl' })") as string;
 
     assert.match(lazy, /<img loading="lazy" /, "an icon loads lazily by default");
     assert.doesNotMatch(eager, /loading=/, "and at once when the caller asks");
@@ -1466,10 +1478,11 @@ describe("shared.ts: channelDisplayHtml and serviceIconHtml", () => {
 
   test("serviceIconHtml's logo mode names the service in its icon's title and alt, and holds the name's initial in a hidden tile behind it", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
-    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<span id=\"logo-scope\">' + window.serviceIconHtml('cnn.com', 'Hulu & Co', 'icon-cl', 'text-cl', " +
-      "'logo', '') + '</span>');");
+    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<span id=\"logo-scope\">' + " +
+      "window.harnessExports.serviceIconHtml({ domain: 'cnn.com', iconClass: 'icon-cl', iconUrl: '', " +
+      "mode: 'logo', name: 'Hulu & Co', textClass: 'text-cl' }) + '</span>');");
 
     const drawn = ctx.evaluateJson("(() => { const scope = document.getElementById('logo-scope'); const img = scope.querySelector('img'); " +
       "const tile = img.nextElementSibling; return { alt: img.getAttribute('alt'), className: tile.className, display: tile.style.display, " +
@@ -1480,36 +1493,38 @@ describe("shared.ts: channelDisplayHtml and serviceIconHtml", () => {
 
   test("serviceIconHtml's logo mode draws a service with no domain as its initial in a tile titled with the name, where 'both' mode draws the name", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
-    assert.equal(ctx.evaluate("window.serviceIconHtml('', '&Co', 'icon-cl', 'text-cl', 'logo', '')"),
-      "<span class=\"provider-icon-tile\" title=\"&amp;Co\">&amp;</span>", "the initial and the title are escaped as the name is");
-    assert.equal(ctx.evaluate("window.serviceIconHtml('', 'Hulu', 'icon-cl', 'text-cl', 'both', '')"), "<span class=\"text-cl\">Hulu</span>");
+    assert.equal(ctx.evaluate("window.harnessExports.serviceIconHtml({ domain: '', iconClass: 'icon-cl', iconUrl: '', mode: 'logo', name: '&Co', " +
+      "textClass: 'text-cl' })"), "<span class=\"provider-icon-tile\" title=\"&amp;Co\">&amp;</span>", "the initial and the title are escaped as the name is");
+    assert.equal(ctx.evaluate("window.harnessExports.serviceIconHtml({ domain: '', iconClass: 'icon-cl', iconUrl: '', mode: 'both', name: 'Hulu', " +
+      "textClass: 'text-cl' })"), "<span class=\"text-cl\">Hulu</span>");
   });
 });
 
-describe("shared.ts: imgFallback", () => {
+describe("kit/render: the image fallback", () => {
 
   test("advances through the data-fallbacks chain on successive errors", async () => {
 
-    /* imgFallback reads the pipe-separated URL list from data-fallbacks, indexes by data-fb-idx, and rotates src + idx on each call. The first call swaps to
-     * fallback[0] and bumps idx to 1; the second swaps to fallback[1] and bumps idx to 2; etc.
+    /* The kit's one error listener runs a marked image that fails to load through the fallback, which reads the pipe-separated URL list from data-fallbacks,
+     * indexes by data-fb-idx, and rotates src + idx on each error. The first error swaps to fallback[0] and bumps idx to 1; the second swaps to fallback[1] and
+     * bumps idx to 2; etc. Each error is an error event dispatched on the image, as the browser dispatches one when a load fails.
      *
      * We assert on the literal stored src via getAttribute("src") rather than the .src property because happy-dom mirrors browsers in resolving .src to an
      * absolute URL against the document base. The DOM literal value is what the production code wrote.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
-      "document.body.insertAdjacentHTML('beforeend', '<img id=\"fb-img\" src=\"original.png\" data-fallbacks=\"a.png|b.png\">');"
+      "document.body.insertAdjacentHTML('beforeend', '<img id=\"fb-img\" src=\"original.png\" data-fallbacks=\"a.png|b.png\" data-img-fallback>');"
     );
 
-    ctx.evaluate("window.imgFallback(document.getElementById('fb-img'))");
+    ctx.evaluate("document.getElementById('fb-img').dispatchEvent(new Event('error'));");
 
-    assert.equal(ctx.document.getElementById("fb-img")?.getAttribute("src"), "a.png", "first imgFallback call should switch src to fallback[0]");
+    assert.equal(ctx.document.getElementById("fb-img")?.getAttribute("src"), "a.png", "the first error should switch src to fallback[0]");
     assert.equal(ctx.document.getElementById("fb-img")?.getAttribute("data-fb-idx"), "1");
 
-    ctx.evaluate("window.imgFallback(document.getElementById('fb-img'))");
+    ctx.evaluate("document.getElementById('fb-img').dispatchEvent(new Event('error'));");
 
     assert.equal(ctx.document.getElementById("fb-img")?.getAttribute("src"), "b.png");
     assert.equal(ctx.document.getElementById("fb-img")?.getAttribute("data-fb-idx"), "2");
@@ -1518,16 +1533,17 @@ describe("shared.ts: imgFallback", () => {
   test("hides the image and reveals the hidden sibling when the fallback chain is exhausted", async () => {
 
     /* End-of-chain behavior: image gets display:none, and the next sibling, which logo-mode rendering hid with display:none, is revealed by clearing its inline
-     * display, so it takes its own class's: a channel's text reads inline as a span does, and a service's tile keeps its icon box.
+     * display, so it takes its own class's: a channel's text reads inline as a span does, and a service's tile keeps its icon box. The error is an error event
+     * dispatched on the marked image.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
-      "document.body.insertAdjacentHTML('beforeend', '<span id=\"fb-wrap\"><img id=\"fb-img2\" src=\"orig.png\" data-fallbacks=\"\" data-fb-idx=\"0\">" +
-      "<span class=\"sib\" style=\"display:none\">name</span></span>');"
+      "document.body.insertAdjacentHTML('beforeend', '<span id=\"fb-wrap\"><img id=\"fb-img2\" src=\"orig.png\" data-fallbacks=\"\" data-fb-idx=\"0\" " +
+      "data-img-fallback><span class=\"sib\" style=\"display:none\">name</span></span>');"
     );
 
-    ctx.evaluate("window.imgFallback(document.getElementById('fb-img2'))");
+    ctx.evaluate("document.getElementById('fb-img2').dispatchEvent(new Event('error'));");
 
     assert.equal(ctx.evaluate("document.getElementById('fb-img2').style.display"), "none", "image should be hidden when fallbacks exhausted");
     assert.equal(ctx.evaluate("document.querySelector('#fb-wrap .sib').style.display"), "", "the hidden sibling's inline display should be cleared");
@@ -1535,25 +1551,50 @@ describe("shared.ts: imgFallback", () => {
 
   test("reveals a service icon's initial tile once every fallback fails, the tile keeping its own class's display", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<style>.provider-icon-tile { display: inline-flex; }</style><span id=\"tile-scope\">' + " +
-      "window.serviceIconHtml('cnn.com', 'Hulu', 'icon-cl', 'text-cl', 'logo', 'https://example.test/icon.png') + '</span>');");
+      "window.harnessExports.serviceIconHtml({ domain: 'cnn.com', iconClass: 'icon-cl', iconUrl: 'https://example.test/icon.png', mode: 'logo', name: 'Hulu', " +
+      "textClass: 'text-cl' }) + '</span>');");
 
-    // The icon URL is followed by the touch icon and the favicon, so the third failure exhausts the chain.
+    // The icon URL is followed by the touch icon and the favicon, so the third failure exhausts the chain. Each failure is an error event on the icon.
     for(let failure = 0; failure < 3; failure++) {
 
       assert.equal(ctx.evaluate("document.querySelector('#tile-scope .provider-icon-tile').style.display"), "none", "the tile stays hidden while a fallback remains");
-      ctx.evaluate("window.imgFallback(document.querySelector('#tile-scope img'))");
+      ctx.evaluate("document.querySelector('#tile-scope img').dispatchEvent(new Event('error'));");
     }
 
     assert.equal(ctx.evaluate("document.querySelector('#tile-scope img').style.display"), "none", "the icon hides");
     assert.equal(ctx.evaluate("document.querySelector('#tile-scope .provider-icon-tile').style.display"), "", "the tile's inline display is cleared");
     assert.equal(ctx.evaluate("getComputedStyle(document.querySelector('#tile-scope .provider-icon-tile')).display"), "inline-flex", "so it takes its class's box");
   });
+
+  test("an image the kit did not mark is left as the browser shows it when it fails to load", async () => {
+
+    /* The fallback runs only the images the kit draws, each carrying its marker, so an image the server renders unmarked, as the page's own logo is, keeps the
+     * browser's broken image. The unmarked image carries a fallback list and a hidden sibling, so a listener that ran every failing image would move the image and
+     * reveal its sibling, and a marked image beside it shows the listener is running.
+     */
+    await using ctx = await openLandingPage();
+
+    ctx.evaluate(
+      "document.body.insertAdjacentHTML('beforeend', '<span id=\"plain-wrap\"><img id=\"plain-img\" src=\"orig.png\" data-fallbacks=\"a.png\">" +
+      "<span class=\"sib\" style=\"display:none\">name</span></span><img id=\"marked-img\" src=\"orig.png\" data-fallbacks=\"a.png\" data-img-fallback>');"
+    );
+
+    ctx.evaluate("document.getElementById('marked-img').dispatchEvent(new Event('error'));");
+
+    assert.equal(ctx.document.getElementById("marked-img")?.getAttribute("src"), "a.png", "precondition: a marked image runs through its fallback");
+
+    ctx.evaluate("document.getElementById('plain-img').dispatchEvent(new Event('error'));");
+
+    assert.deepEqual(ctx.evaluateJson("(() => { const img = document.getElementById('plain-img'); return { display: img.style.display, " +
+      "index: img.getAttribute('data-fb-idx'), sibling: document.querySelector('#plain-wrap .sib').style.display, src: img.getAttribute('src') }; })()"),
+    { display: "", index: null, sibling: "none", src: "orig.png" }, "the unmarked image keeps its address, its display and its hidden sibling");
+  });
 });
 
-describe("shared.ts: processServiceDisplays", () => {
+describe("kit/render: processServiceDisplays", () => {
 
   test("renders every .provider-display element via serviceIconHtml and marks them processed", async () => {
 
@@ -1562,7 +1603,7 @@ describe("shared.ts: processServiceDisplays", () => {
      * .provider-display elements that already exist), run the processor, and confirm every one carries the post-process marker and an inserted <img> for the
      * service icon.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "document.body.insertAdjacentHTML('beforeend', " +
@@ -1573,7 +1614,7 @@ describe("shared.ts: processServiceDisplays", () => {
       "'</div>');"
     );
 
-    ctx.evaluate("window.processServiceDisplays();");
+    ctx.evaluate("window.harnessExports.processServiceDisplays();");
 
     const elems = ctx.document.querySelectorAll("#psd-scope .provider-display");
 
@@ -1592,14 +1633,14 @@ describe("shared.ts: processServiceDisplays", () => {
      * not skip elements already marked processed, repeated calls would re-render the entire list every time, bloating the DOM and clobbering any in-flight
      * image loads. We pre-mark one element processed and confirm it is left untouched.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "document.body.insertAdjacentHTML('beforeend', " +
       "'<span class=\"provider-display\" data-domain=\"x.com\" data-processed=\"1\">PRE-MARKED</span>');"
     );
 
-    ctx.evaluate("window.processServiceDisplays();");
+    ctx.evaluate("window.harnessExports.processServiceDisplays();");
 
     const elem = ctx.document.querySelector(".provider-display[data-domain=\"x.com\"]");
 
@@ -1609,7 +1650,7 @@ describe("shared.ts: processServiceDisplays", () => {
   });
 });
 
-describe("shared.ts: window.modalDialog", () => {
+describe("kit/modal: modalDialog", () => {
 
   /**
    * Inserts a modal of the shell's shape at the end of the body, its X counting the clicks that reach it, so a row can tell Escape reached the X.
@@ -1633,17 +1674,17 @@ describe("shared.ts: window.modalDialog", () => {
 
   test("open shows the modal with the scroll lock and the focus on its content; close hides it, releases the lock and gives the focus to the opener", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     seedModal(ctx, "m1", "<input id=\\\"m1-first\\\">");
     ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<button id=\"opener\">Open</button>');");
-    ctx.evaluate("window.modalDialog.open(document.getElementById('m1'), document.getElementById('opener'));");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('m1'), document.getElementById('opener'));");
 
     assert.equal(displayOf(ctx, "m1"), "flex");
     assert.equal(scrollLock(ctx), "hidden");
     assert.equal(activeId(ctx), "m1-first", "the first control in the content takes the focus ahead of the X");
 
-    ctx.evaluate("window.modalDialog.close(document.getElementById('m1'));");
+    ctx.evaluate("window.harnessExports.modalDialog.close(document.getElementById('m1'));");
 
     assert.equal(displayOf(ctx, "m1"), "none");
     assert.equal(scrollLock(ctx), "");
@@ -1652,43 +1693,43 @@ describe("shared.ts: window.modalDialog", () => {
 
   test("a modal with no control in its content focuses its first control", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     seedModal(ctx, "m1");
-    ctx.evaluate("window.modalDialog.open(document.getElementById('m1'));");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('m1'));");
 
     assert.equal(activeId(ctx), "m1-x");
   });
 
   test("a repeat open keeps the opener it has, and a close with none open changes nothing", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     seedModal(ctx, "m1", "<input id=\\\"m1-first\\\">");
     seedModal(ctx, "m2");
     ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<button id=\"opener-a\">A</button><button id=\"opener-b\">B</button>');");
-    ctx.evaluate("window.modalDialog.close(document.getElementById('m2'));");
+    ctx.evaluate("window.harnessExports.modalDialog.close(document.getElementById('m2'));");
 
     assert.equal(displayOf(ctx, "m2"), "none", "a close with none open leaves the modal as it was");
     assert.equal(scrollLock(ctx), "", "and no lock is touched");
 
-    ctx.evaluate("window.modalDialog.open(document.getElementById('m1'), document.getElementById('opener-a'));");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('m1'), document.getElementById('opener-a'));");
     ctx.evaluate("document.getElementById('m1-x').focus();");
-    ctx.evaluate("window.modalDialog.open(document.getElementById('m1'), document.getElementById('opener-b'));");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('m1'), document.getElementById('opener-b'));");
 
     assert.equal(activeId(ctx), "m1-x", "a repeat open moves no focus");
 
-    ctx.evaluate("window.modalDialog.close(document.getElementById('m2'));");
+    ctx.evaluate("window.harnessExports.modalDialog.close(document.getElementById('m2'));");
 
     assert.equal(displayOf(ctx, "m1"), "flex", "closing a modal that is not open leaves the open one");
     assert.equal(scrollLock(ctx), "hidden", "and its lock");
     assert.equal(activeId(ctx), "m1-x", "and the focus");
 
-    ctx.evaluate("window.modalDialog.close(document.getElementById('m1'));");
+    ctx.evaluate("window.harnessExports.modalDialog.close(document.getElementById('m1'));");
 
     assert.equal(activeId(ctx), "opener-a", "the first open's opener stands");
 
-    ctx.evaluate("window.modalDialog.close(document.getElementById('m1'));");
+    ctx.evaluate("window.harnessExports.modalDialog.close(document.getElementById('m1'));");
 
     assert.equal(activeId(ctx), "opener-a", "a second close changes nothing");
   });
@@ -1696,7 +1737,7 @@ describe("shared.ts: window.modalDialog", () => {
   test("a dialog a menu's item opens gives the focus on its close to that menu's toggle, because the menu has hidden the item", async () => {
 
     // The item closes its menu as its close modifier does and then opens the dialog from itself, the order the dispatcher runs a menu item's modifier and action in.
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     seedModal(ctx, "m1", "<input id=\\\"m1-first\\\">");
     ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<div class=\"dropdown\"><button id=\"dm-btn\" data-click-action=\"" + ACTIONS.toggleDropdown +
@@ -1705,21 +1746,21 @@ describe("shared.ts: window.modalDialog", () => {
 
     assert.equal(activeId(ctx), "dm-item", "precondition: a key opened the menu onto its item");
 
-    ctx.evaluate("window.dropdowns.close(); window.modalDialog.open(document.getElementById('m1'), document.getElementById('dm-item'));");
-    ctx.evaluate("window.modalDialog.close(document.getElementById('m1'));");
+    ctx.evaluate("window.harnessExports.dropdowns.close(); window.harnessExports.modalDialog.open(document.getElementById('m1'), document.getElementById('dm-item'));");
+    ctx.evaluate("window.harnessExports.modalDialog.close(document.getElementById('m1'));");
 
     assert.equal(activeId(ctx), "dm-btn", "the dialog's close lands on the menu's toggle");
   });
 
   test("an Escape after a menu has closed is the served dialog's, so it reaches the dialog's X", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     seedModal(ctx, "m1", "<input id=\\\"m1-first\\\">");
     ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<div class=\"dropdown\"><button id=\"de-btn\" data-click-action=\"" + ACTIONS.toggleDropdown +
       "\">Menu</button><div class=\"dropdown-menu\"><button id=\"de-item\">Open</button></div></div>');");
     ctx.evaluate("document.getElementById('de-btn').focus(); document.getElementById('de-btn').click();");
-    ctx.evaluate("window.dropdowns.close(); window.modalDialog.open(document.getElementById('m1'), document.getElementById('de-item'));");
+    ctx.evaluate("window.harnessExports.dropdowns.close(); window.harnessExports.modalDialog.open(document.getElementById('m1'), document.getElementById('de-item'));");
 
     assert.equal(activeId(ctx), "m1-first", "precondition: the dialog holds the focus");
 
@@ -1730,12 +1771,13 @@ describe("shared.ts: window.modalDialog", () => {
 
   test("an opener a rebuild took off the page gets no focus", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     seedModal(ctx, "m1");
     ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<button id=\"opener\">Open</button>');");
-    ctx.evaluate("window.harnessOpener = document.getElementById('opener'); window.modalDialog.open(document.getElementById('m1'), window.harnessOpener);");
-    ctx.evaluate("window.harnessOpener.remove(); window.modalDialog.close(document.getElementById('m1'));");
+    ctx.evaluate("window.harnessOpener = document.getElementById('opener'); " +
+      "window.harnessExports.modalDialog.open(document.getElementById('m1'), window.harnessOpener);");
+    ctx.evaluate("window.harnessOpener.remove(); window.harnessExports.modalDialog.close(document.getElementById('m1'));");
 
     assert.notEqual(activeId(ctx), "opener");
     assert.equal(displayOf(ctx, "m1"), "none", "the close still lands");
@@ -1743,13 +1785,13 @@ describe("shared.ts: window.modalDialog", () => {
 
   test("Tab and Shift+Tab wrap at the modal's ends, skip what Tab cannot reach, bring back a focus that left, and leave every other step to the browser", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     seedModal(ctx, "m1", "<input id=\\\"a\\\"><input type=\\\"hidden\\\" id=\\\"gone-hidden\\\"><button id=\\\"gone-disabled\\\" disabled>D</button>" +
       "<button id=\\\"gone-negative\\\" tabindex=\\\"-1\\\">N</button><div style=\\\"display: none;\\\"><button id=\\\"gone-shown\\\">S</button></div>" +
       "<button id=\\\"b\\\">B</button>");
     ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<button id=\"outside\">Outside</button>');");
-    ctx.evaluate("window.modalDialog.open(document.getElementById('m1'));");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('m1'));");
     ctx.evaluate("document.getElementById('b').focus();");
 
     assert.equal(press(ctx, "key: 'Tab'"), true, "Tab at the last stop is the namespace's");
@@ -1770,10 +1812,10 @@ describe("shared.ts: window.modalDialog", () => {
 
   test("Escape clicks the X, unless a control already handled it or an input method is composing, and a modal with no X keeps it to itself", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     seedModal(ctx, "m1", "<input id=\\\"a\\\">");
-    ctx.evaluate("window.modalDialog.open(document.getElementById('m1'));");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('m1'));");
 
     press(ctx, "key: 'Escape', isComposing: true");
 
@@ -1800,12 +1842,15 @@ describe("shared.ts: window.modalDialog", () => {
 
   test("a modal in a hidden tab holds no scroll lock, focus or keys until tabactivated finds it shown, and hiding it again lets go", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     const clicks = "document.querySelector('#setup-modal .wizard-close')";
 
-    ctx.evaluate("window.harnessX = 0; " + clicks + ".addEventListener('click', () => { window.harnessX++; });");
-    ctx.evaluate("window.modalDialog.open(document.getElementById('setup-modal'));");
+    // The X counts its clicks in place of the setup wizard's close, which the page's wizard wires to it as it starts, so the modal a press reaches stays open: a
+    // copy of the X, which carries none of the X's listeners, takes its place and counts each click.
+    ctx.evaluate("window.harnessX = 0; (() => { const copy = " + clicks + ".cloneNode(true); copy.onclick = () => { window.harnessX++; }; " + clicks +
+      ".replaceWith(copy); })();");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('setup-modal'));");
 
     assert.equal(displayOf(ctx, "setup-modal"), "flex", "the open stands");
     assert.equal(scrollLock(ctx), "", "the served page's Overview shows, so no lock");
@@ -1832,15 +1877,15 @@ describe("shared.ts: window.modalDialog", () => {
 
   test("a subtab switch re-reads the served modal, so a modal in a hidden subtab holds nothing", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate("document.documentElement.setAttribute('data-active-tab', 'channels');");
-    ctx.evaluate("window.modalDialog.open(document.getElementById('setup-modal'));");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('setup-modal'));");
 
     assert.equal(scrollLock(ctx), "hidden", "precondition: the Channels subtab shows the wizard");
 
-    ctx.evaluate("window.harnessSwitch = window.createSubtabSwitcher({ btnSelector: '.channels-subtab-btn', dataAttr: 'data-channels-subtab', " +
-      "hashFn: (s) => '#channels/' + s, storageKey: 'harness-subtab', attribute: 'data-active-channels-subtab' });");
+    ctx.evaluate("window.harnessSwitch = window.harnessExports.createSubtabSwitch({ buttonSelector: '.channels-subtab-btn', " +
+      "buttonAttribute: 'data-channels-subtab', addressOf: (s) => '#channels/' + s, storageKey: 'harness-subtab', attribute: 'data-active-channels-subtab' });");
     ctx.evaluate("window.harnessSwitch('custom-profiles', false);");
 
     assert.equal(scrollLock(ctx), "", "a hidden subtab's modal lets go of the lock");
@@ -1852,16 +1897,16 @@ describe("shared.ts: window.modalDialog", () => {
 
   test("the login box over Browse is the served modal: the keys are the box's, and closing it serves Browse again with the focus on the box's opener", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate("document.documentElement.setAttribute('data-active-tab', 'channels');");
     ctx.evaluate("document.getElementById('browse-content').innerHTML = '<button id=\"card-login\" type=\"button\">Log in</button>';");
     ctx.evaluate("window.harnessX = 0; document.querySelector('#browse-modal .wizard-close').addEventListener('click', () => { window.harnessX++; });");
-    ctx.evaluate("window.modalDialog.open(document.getElementById('browse-modal'));");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('browse-modal'));");
 
     assert.equal(activeId(ctx), "card-login", "Browse's content takes the first focus");
 
-    ctx.evaluate("window.modalDialog.open(document.getElementById('login-modal'), document.getElementById('card-login'));");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('login-modal'), document.getElementById('card-login'));");
 
     assert.equal(ctx.evaluate("document.getElementById('login-modal').contains(document.activeElement)"), true, "the box takes the focus");
     assert.equal(press(ctx, "key: 'Tab'"), true, "Done is the box's one stop, so Tab stays on it");
@@ -1869,7 +1914,7 @@ describe("shared.ts: window.modalDialog", () => {
     assert.equal(press(ctx, "key: 'Escape'"), false, "the box has no X, so Escape stays its own");
     assert.equal(ctx.evaluate("window.harnessX"), 0, "and it never reaches Browse's X beneath it");
 
-    ctx.evaluate("window.modalDialog.close(document.getElementById('login-modal'));");
+    ctx.evaluate("window.harnessExports.modalDialog.close(document.getElementById('login-modal'));");
 
     assert.equal(activeId(ctx), "card-login", "the focus returns to the card's Log in");
     assert.equal(scrollLock(ctx), "hidden", "Browse keeps the lock");
@@ -1879,17 +1924,17 @@ describe("shared.ts: window.modalDialog", () => {
 
   test("a modal closing beneath the served one takes no focus from it", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     seedModal(ctx, "low");
     seedModal(ctx, "high");
     ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<button id=\"opener\">Open</button>');");
-    ctx.evaluate("window.modalDialog.open(document.getElementById('low'), document.getElementById('opener'));");
-    ctx.evaluate("window.modalDialog.open(document.getElementById('high'));");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('low'), document.getElementById('opener'));");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('high'));");
 
     assert.equal(activeId(ctx), "high-x");
 
-    ctx.evaluate("window.modalDialog.close(document.getElementById('low'));");
+    ctx.evaluate("window.harnessExports.modalDialog.close(document.getElementById('low'));");
 
     assert.equal(activeId(ctx), "high-x", "the served modal keeps the focus");
     assert.equal(scrollLock(ctx), "hidden", "and the lock");
@@ -1897,22 +1942,22 @@ describe("shared.ts: window.modalDialog", () => {
 
   test("a dialog whose content holds no control opens on its X, ahead of a shown primary button in its footer", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     seedModal(ctx, "m1");
     ctx.evaluate("document.getElementById('m1').insertAdjacentHTML('beforeend', '<div class=\"wizard-buttons\">" +
       "<button class=\"btn btn-primary\" id=\"m1-go\">Go</button></div>');");
-    ctx.evaluate("window.modalDialog.open(document.getElementById('m1'));");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('m1'));");
 
     assert.equal(activeId(ctx), "m1-x");
   });
 
   test("a dialog served while the focus sits inside it on an element Tab cannot reach keeps the focus there", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     seedModal(ctx, "m1", "<input id=\\\"m1-first\\\"><div id=\\\"m1-region\\\" tabindex=\\\"-1\\\">Region</div>");
-    ctx.evaluate("document.getElementById('m1-region').focus(); window.modalDialog.open(document.getElementById('m1'));");
+    ctx.evaluate("document.getElementById('m1-region').focus(); window.harnessExports.modalDialog.open(document.getElementById('m1'));");
 
     assert.equal(activeId(ctx), "m1-region");
   });
@@ -1926,15 +1971,15 @@ describe("shared.ts: window.modalDialog", () => {
   function drawLate(ctx: DisposableDomTestContext, id: string, content: string): void {
 
     ctx.evaluate("document.querySelector('#" + id + " .wizard-content').innerHTML = '" + content + "'; " +
-      "window.modalDialog.focusContent(document.getElementById('" + id + "'));");
+      "window.harnessExports.modalDialog.focusContent(document.getElementById('" + id + "'));");
   }
 
   test("a dialog opened on content holding no control focuses its X, and a control its content draws once open takes the focus from it", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     seedModal(ctx, "m1", "<div class=\\\"wizard-spinner\\\">Loading.</div>");
-    ctx.evaluate("window.modalDialog.open(document.getElementById('m1'));");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('m1'));");
 
     assert.equal(activeId(ctx), "m1-x", "precondition: the first focus falls to the X");
 
@@ -1945,12 +1990,12 @@ describe("shared.ts: window.modalDialog", () => {
 
   test("a focus a person moves off the X before the content draws stays where they put it, and one brought back to the X after that draw stays too", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     seedModal(ctx, "m1");
     ctx.evaluate("document.getElementById('m1').insertAdjacentHTML('beforeend', '<div class=\"wizard-buttons\">" +
       "<button class=\"btn btn-secondary\" id=\"m1-cancel\">Cancel</button></div>');");
-    ctx.evaluate("window.modalDialog.open(document.getElementById('m1'));");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('m1'));");
     ctx.evaluate("document.getElementById('m1-cancel').focus();");
     drawLate(ctx, "m1", "<input id=\\\"m1-list\\\">");
 
@@ -1964,17 +2009,17 @@ describe("shared.ts: window.modalDialog", () => {
 
   test("a dialog closed and opened again on content holding a control takes its first focus there, and keeps a focus then moved to its X at a later draw", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     seedModal(ctx, "m1");
     ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<button id=\"opener\">Open</button>');");
-    ctx.evaluate("window.modalDialog.open(document.getElementById('m1'), document.getElementById('opener'));");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('m1'), document.getElementById('opener'));");
 
     assert.equal(activeId(ctx), "m1-x", "precondition: the first open falls back to the X");
 
-    ctx.evaluate("window.modalDialog.close(document.getElementById('m1'));");
+    ctx.evaluate("window.harnessExports.modalDialog.close(document.getElementById('m1'));");
     ctx.evaluate("document.querySelector('#m1 .wizard-content').innerHTML = '<input id=\"m1-list\">'; " +
-      "window.modalDialog.open(document.getElementById('m1'), document.getElementById('opener'));");
+      "window.harnessExports.modalDialog.open(document.getElementById('m1'), document.getElementById('opener'));");
 
     assert.equal(activeId(ctx), "m1-list", "the open again focuses its content's first control");
 
@@ -1986,15 +2031,15 @@ describe("shared.ts: window.modalDialog", () => {
 
   test("a dialog served above one whose first focus fell to its X never reads its own X as that fallback", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     seedModal(ctx, "low");
     seedModal(ctx, "high", "<input id=\\\"high-first\\\">");
-    ctx.evaluate("window.modalDialog.open(document.getElementById('low'));");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('low'));");
 
     assert.equal(activeId(ctx), "low-x", "precondition: the dialog beneath falls back to its X");
 
-    ctx.evaluate("window.modalDialog.open(document.getElementById('high'));");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('high'));");
     ctx.evaluate("document.getElementById('high-x').focus();");
     drawLate(ctx, "high", "<input id=\\\"high-first\\\">");
 
@@ -2004,12 +2049,12 @@ describe("shared.ts: window.modalDialog", () => {
   test("a person who tabs off the X and back before the content draws keeps the focus on the X", async () => {
 
     // The synthetic DOM moves no focus for a Tab, so the row sends the key the modal reads and then moves the focus as a browser would have.
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     seedModal(ctx, "m1");
     ctx.evaluate("document.getElementById('m1').insertAdjacentHTML('beforeend', '<div class=\"wizard-buttons\">" +
       "<button class=\"btn btn-secondary\" id=\"m1-cancel\">Cancel</button></div>');");
-    ctx.evaluate("window.modalDialog.open(document.getElementById('m1'));");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('m1'));");
 
     assert.equal(activeId(ctx), "m1-x", "precondition: the first focus falls to the X");
 
@@ -2024,12 +2069,12 @@ describe("shared.ts: window.modalDialog", () => {
 
   test("a fallback whose content still holds no control stays ahead of a shown primary button", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     seedModal(ctx, "m1");
     ctx.evaluate("document.getElementById('m1').insertAdjacentHTML('beforeend', '<div class=\"wizard-buttons\">" +
       "<button class=\"btn btn-primary\" id=\"m1-next\">Next</button></div>');");
-    ctx.evaluate("window.modalDialog.open(document.getElementById('m1'));");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('m1'));");
 
     assert.equal(activeId(ctx), "m1-x", "precondition: the first focus falls to the X, ahead of the primary button");
 
@@ -2040,10 +2085,10 @@ describe("shared.ts: window.modalDialog", () => {
 
   test("a fallback is forgotten once the content takes the focus from it, so a focus then brought back to the X stays at a later draw", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     seedModal(ctx, "m1");
-    ctx.evaluate("window.modalDialog.open(document.getElementById('m1'));");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('m1'));");
     drawLate(ctx, "m1", "<input id=\\\"m1-list\\\">");
 
     assert.equal(activeId(ctx), "m1-list", "precondition: the content takes the focus from the X");
@@ -2055,7 +2100,7 @@ describe("shared.ts: window.modalDialog", () => {
   });
 });
 
-describe("shared.ts: createWizardController", () => {
+describe("kit/wizard: createWizardController", () => {
 
   /**
    * Inserts a minimal wizard modal DOM into the page so the controller has elements to bind against. Mirrors the structural layout that generateWizardModal
@@ -2087,16 +2132,16 @@ describe("shared.ts: createWizardController", () => {
 
   test("open renders before it shows the modal, so the first focus lands on the rendered step", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     seedWizardDom(ctx, "wizF", 2);
 
     ctx.evaluate(
       "document.body.insertAdjacentHTML('beforeend', '<button id=\"wizF-opener\">Open</button>');" +
-      "window.harnessCtrl = window.createWizardController({" +
+      "window.harnessCtrl = window.harnessExports.createWizardController({" +
       "  contentId: 'wizF-content', errorId: 'wizF-error', modalId: 'wizF'," +
       "  onRender: (s) => { document.getElementById('wizF-content').innerHTML = '<input id=\"wizF-field-' + s + '\">'; }," +
-      "  onValidate: () => '' " +
+      "  onValidate: () => '', signal: window.harnessExports.pageController.signal " +
       "});"
     );
 
@@ -2119,15 +2164,15 @@ describe("shared.ts: createWizardController", () => {
      * next() and goToStep() are async (validateAndAdvance is wrapped in async even when onValidate is sync). We flushAsync after each transition so the
      * sandbox's microtask queue settles before the next assertion runs.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     seedWizardDom(ctx, "wizA", 3);
 
     ctx.evaluate(
-      "window.harnessRendered = []; window.harnessCtrl = window.createWizardController({" +
+      "window.harnessRendered = []; window.harnessCtrl = window.harnessExports.createWizardController({" +
       "  contentId: 'wizA-content', errorId: 'wizA-error', modalId: 'wizA'," +
       "  onRender: (s) => { window.harnessRendered.push(s); }," +
-      "  onValidate: () => '' " +
+      "  onValidate: () => '', signal: window.harnessExports.pageController.signal " +
       "});"
     );
 
@@ -2151,14 +2196,14 @@ describe("shared.ts: createWizardController", () => {
     /* Validation gate: returning a truthy string from onValidate should keep currentStep where it was and surface the error via setError. We attempt to
      * advance, confirm step stays at 1, and confirm the error display shows the validation message.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     seedWizardDom(ctx, "wizB", 2);
 
     ctx.evaluate(
-      "window.harnessCtrl = window.createWizardController({" +
+      "window.harnessCtrl = window.harnessExports.createWizardController({" +
       "  contentId: 'wizB-content', errorId: 'wizB-error', modalId: 'wizB'," +
-      "  onRender: () => {}, onValidate: () => 'Required field missing' " +
+      "  onRender: () => {}, onValidate: () => 'Required field missing', signal: window.harnessExports.pageController.signal " +
       "});"
     );
 
@@ -2179,15 +2224,15 @@ describe("shared.ts: createWizardController", () => {
     /* Close lifecycle: optional onClose runs first, modal display goes to none, ctrl.state is reset to a fresh empty object. The state reset matters because
      * tests that re-open the controller should not see leaked state from the previous session.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     seedWizardDom(ctx, "wizC", 2);
 
     ctx.evaluate(
-      "window.harnessClosed = false; window.harnessCtrl = window.createWizardController({" +
+      "window.harnessClosed = false; window.harnessCtrl = window.harnessExports.createWizardController({" +
       "  contentId: 'wizC-content', errorId: 'wizC-error', modalId: 'wizC'," +
       "  onRender: () => {}, onValidate: () => '', onClose: () => { window.harnessClosed = true; }" +
-      "});"
+      ", signal: window.harnessExports.pageController.signal });"
     );
 
     ctx.evaluate("window.harnessCtrl.open();");
@@ -2204,14 +2249,14 @@ describe("shared.ts: createWizardController", () => {
     /* Role-tagged buttons (data-wizard-role=back/next/close) have their click handlers attached at construction time by createWizardController, closing over the
      * per-controller ctrl instance. We confirm the wiring by clicking the role=next button and asserting that the controller advances the step.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     seedWizardDom(ctx, "wizD", 3);
 
     ctx.evaluate(
-      "window.harnessCtrl = window.createWizardController({" +
+      "window.harnessCtrl = window.harnessExports.createWizardController({" +
       "  contentId: 'wizD-content', errorId: 'wizD-error', modalId: 'wizD'," +
-      "  onRender: () => {}, onValidate: () => '' " +
+      "  onRender: () => {}, onValidate: () => '', signal: window.harnessExports.pageController.signal " +
       "});"
     );
 
@@ -2227,14 +2272,14 @@ describe("shared.ts: createWizardController", () => {
     /* goToStep semantics: jumping to a step beyond highestStep is a no-op (you can't skip ahead without going through Next first). Jumping backward to any
      * visited step is always allowed and bypasses validation.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     seedWizardDom(ctx, "wizE", 4);
 
     ctx.evaluate(
-      "window.harnessCtrl = window.createWizardController({" +
+      "window.harnessCtrl = window.harnessExports.createWizardController({" +
       "  contentId: 'wizE-content', errorId: 'wizE-error', modalId: 'wizE'," +
-      "  onRender: () => {}, onValidate: () => '' " +
+      "  onRender: () => {}, onValidate: () => '', signal: window.harnessExports.pageController.signal " +
       "});"
     );
 
@@ -2263,14 +2308,14 @@ describe("shared.ts: createWizardController", () => {
      * the last one without advancing or validating. The row walks the modal from its first step and reads where each next leaves it and how often a step was
      * validated on the way.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     seedWizardDom(ctx, "wizF", 4);
 
     ctx.evaluate(
-      "window.harnessValidated = 0; window.harnessCtrl = window.createWizardController({" +
+      "window.harnessValidated = 0; window.harnessCtrl = window.harnessExports.createWizardController({" +
       "  contentId: 'wizF-content', errorId: 'wizF-error', modalId: 'wizF'," +
-      "  onRender: () => {}, onValidate: () => { window.harnessValidated++; return ''; } " +
+      "  onRender: () => {}, onValidate: () => { window.harnessValidated++; return ''; }, signal: window.harnessExports.pageController.signal " +
       "});"
     );
 
@@ -2306,11 +2351,12 @@ describe("shared.ts: createWizardController", () => {
 
   test("a step marker takes a press only on a visited step other than the current one, which alone says it is current, through next, back and goToStep", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     seedWizardDom(ctx, "wizM", 3);
-    ctx.evaluate("window.harnessCtrl = window.createWizardController({ contentId: 'wizM-content', errorId: 'wizM-error', modalId: 'wizM', onRender: () => {}, " +
-      "onValidate: () => '' });");
+    ctx.evaluate("window.harnessCtrl = window.harnessExports.createWizardController({ contentId: 'wizM-content', errorId: 'wizM-error', modalId: 'wizM', " +
+      "onRender: () => {}, " +
+      "onValidate: () => '', signal: window.harnessExports.pageController.signal });");
     ctx.evaluate("window.harnessCtrl.open();");
 
     assert.deepEqual(markersOf(ctx, "wizM"), [ "disabled current", "disabled", "disabled" ], "the first step is current and none is visited");
@@ -2336,11 +2382,12 @@ describe("shared.ts: createWizardController", () => {
 
   test("a wizard that forgets on back draws its later marker unpressable after back and after goToStep, and a press on it leaves the first step", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     seedWizardDom(ctx, "wizG", 2);
-    ctx.evaluate("window.harnessCtrl = window.createWizardController({ contentId: 'wizG-content', errorId: 'wizG-error', forgetsOnBack: true, modalId: 'wizG', " +
-      "onRender: () => {}, onValidate: () => '' });");
+    ctx.evaluate("window.harnessCtrl = window.harnessExports.createWizardController({ contentId: 'wizG-content', errorId: 'wizG-error', forgetsOnBack: true, " +
+      "modalId: 'wizG', " +
+      "onRender: () => {}, onValidate: () => '', signal: window.harnessExports.pageController.signal });");
 
     // Each way back is followed by a forward goToStep, which a step the wizard forgot turns away at its guard.
     const goBack = async (way: string): Promise<void> => {
@@ -2365,11 +2412,12 @@ describe("shared.ts: createWizardController", () => {
 
   test("a wizard that keeps its steps on back keeps its later marker clickable, and a press on it goes there", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     seedWizardDom(ctx, "wizH", 2);
-    ctx.evaluate("window.harnessCtrl = window.createWizardController({ contentId: 'wizH-content', errorId: 'wizH-error', modalId: 'wizH', onRender: () => {}, " +
-      "onValidate: () => '' });");
+    ctx.evaluate("window.harnessCtrl = window.harnessExports.createWizardController({ contentId: 'wizH-content', errorId: 'wizH-error', modalId: 'wizH', " +
+      "onRender: () => {}, " +
+      "onValidate: () => '', signal: window.harnessExports.pageController.signal });");
     ctx.evaluate("window.harnessCtrl.open(); window.harnessCtrl.next();");
     await ctx.flushAsync();
     ctx.evaluate("window.harnessCtrl.back();");
@@ -2384,15 +2432,40 @@ describe("shared.ts: createWizardController", () => {
     assert.equal(ctx.evaluate("window.harnessCtrl.getStep()"), 2);
   });
 
+  test("a step marker pressed after several renders moves the wizard once", async () => {
+
+    /* A marker stays on the page while the step changes, so each render sets its press again. The row counts the controller's moves by wrapping its goToStep,
+     * renders at the open, at a Next and at a Back, then clicks the visited second marker once: one click is one move, however many renders came first.
+     */
+    await using ctx = await openLandingPage();
+
+    seedWizardDom(ctx, "wizR", 3);
+    ctx.evaluate("(() => { const ctrl = window.harnessExports.createWizardController({ contentId: 'wizR-content', errorId: 'wizR-error', modalId: 'wizR', " +
+      "onRender: () => {}, onValidate: () => '', signal: window.harnessExports.pageController.signal }); const goToStep = ctrl.goToStep; " +
+      "window.harnessMoves = []; ctrl.goToStep = (step) => { window.harnessMoves.push(step); return goToStep.call(ctrl, step); }; window.harnessCtrl = ctrl; })();");
+    ctx.evaluate("window.harnessCtrl.open(); window.harnessCtrl.next();");
+    await ctx.flushAsync();
+    ctx.evaluate("window.harnessCtrl.back();");
+
+    assert.equal(ctx.evaluate("window.harnessCtrl.getStep()"), 1, "precondition: the third render leaves the wizard on its first step");
+
+    ctx.evaluate("document.querySelector('#wizR-steps .wizard-step[data-step=\"2\"]').click();");
+    await ctx.flushAsync();
+
+    assert.deepEqual(ctx.evaluateJson("window.harnessMoves"), [2], "the click moves the wizard once");
+    assert.equal(ctx.evaluate("window.harnessCtrl.getStep()"), 2, "to the step its marker names");
+  });
+
   test("on a served wizard, Back onto a step that hides it and Next onto one that hides it each land on the step's first control, scrolled into view", async () => {
 
     // Back hides on the first step and Next on the last, as the Custom Profiles wizard's do, so each press leaves the focus on a control the step took away.
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     seedWizardDom(ctx, "wizS", 3);
-    ctx.evaluate("window.harnessCtrl = window.createWizardController({ contentId: 'wizS-content', errorId: 'wizS-error', modalId: 'wizS', " +
+    ctx.evaluate("window.harnessCtrl = window.harnessExports.createWizardController({ contentId: 'wizS-content', errorId: 'wizS-error', modalId: 'wizS', " +
       "onRender: (step) => { document.getElementById('wizS-content').innerHTML = '<input id=\"wizS-field-' + step + '\">'; " +
-      "window.harnessCtrl[(step > 1) ? 'show' : 'hide']('wizS-back'); window.harnessCtrl[(step < 3) ? 'show' : 'hide']('wizS-next'); }, onValidate: () => '' });");
+      "window.harnessCtrl[(step > 1) ? 'show' : 'hide']('wizS-back'); window.harnessCtrl[(step < 3) ? 'show' : 'hide']('wizS-next'); }, onValidate: () => '', " +
+      "signal: window.harnessExports.pageController.signal });");
     ctx.evaluate("window.harnessCtrl.open();");
     recordFocusCalls(ctx);
     ctx.evaluate("document.getElementById('wizS-next').focus(); document.getElementById('wizS-next').click();");
@@ -2415,14 +2488,15 @@ describe("shared.ts: createWizardController", () => {
 
   test("on a served wizard whose last step holds no control, Next onto it lands on the footer's shown primary button", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     seedWizardDom(ctx, "wizP", 2);
     ctx.evaluate("document.getElementById('wizP').insertAdjacentHTML('beforeend', '<button class=\"btn btn-primary\" id=\"wizP-finish\" style=\"display: none;\">Finish" +
       "</button>');");
-    ctx.evaluate("window.harnessCtrl = window.createWizardController({ contentId: 'wizP-content', errorId: 'wizP-error', modalId: 'wizP', " +
+    ctx.evaluate("window.harnessCtrl = window.harnessExports.createWizardController({ contentId: 'wizP-content', errorId: 'wizP-error', modalId: 'wizP', " +
       "onRender: (step) => { document.getElementById('wizP-content').innerHTML = (step === 1) ? '<input id=\"wizP-field\">' : '<p>Ready.</p>'; " +
-      "window.harnessCtrl[(step === 1) ? 'show' : 'hide']('wizP-next'); window.harnessCtrl[(step === 2) ? 'show' : 'hide']('wizP-finish'); }, onValidate: () => '' });");
+      "window.harnessCtrl[(step === 1) ? 'show' : 'hide']('wizP-next'); window.harnessCtrl[(step === 2) ? 'show' : 'hide']('wizP-finish'); }, " +
+      "onValidate: () => '', signal: window.harnessExports.pageController.signal });");
     ctx.evaluate("window.harnessCtrl.open(); document.getElementById('wizP-next').focus(); document.getElementById('wizP-next').click();");
     await ctx.flushAsync();
 
@@ -2430,7 +2504,7 @@ describe("shared.ts: createWizardController", () => {
   });
 });
 
-describe("shared.ts: window.channelTable namespace", () => {
+describe("kit/channelTable: the channelTable object", () => {
 
   /**
    * Plants display rows in the page's channel table in place of its own, each named by a letter, a row the tag filter takes out carrying the class the page's
@@ -2459,14 +2533,14 @@ describe("shared.ts: window.channelTable namespace", () => {
   // Calls focusRowControl on a planted row and reads the focus and scrollIntoView calls it made.
   const focusRowControl = (ctx: DisposableDomTestContext, letter: string): { focus: ReturnType<typeof takeFocusCalls>; scroll: ReturnType<typeof takeScrollCalls> } => {
 
-    ctx.evaluate("window.channelTable.focusRowControl('fr-" + letter + "', '.fr-control');");
+    ctx.evaluate("window.harnessExports.channelTable.focusRowControl('fr-" + letter + "', '.fr-control');");
 
     return { focus: takeFocusCalls(ctx), scroll: takeScrollCalls(ctx) };
   };
 
   test("focusRowControl gives a shown row's control the focus with no scroll of its own, then scrolls it into view at the nearest edge", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     plantRows(ctx, [ { control: true, filtered: false, letter: "a" }, { control: true, filtered: false, letter: "b" } ]);
 
@@ -2475,7 +2549,7 @@ describe("shared.ts: window.channelTable namespace", () => {
 
   test("focusRowControl hands a hidden row's focus to the nearest shown row after it holding the control, passing over a shown row with none", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     plantRows(ctx, [ { control: true, filtered: false, letter: "a" }, { control: true, filtered: true, letter: "b" }, { control: false, filtered: false, letter: "c" },
       { control: true, filtered: true, letter: "d" }, { control: true, filtered: false, letter: "e" } ]);
@@ -2485,7 +2559,7 @@ describe("shared.ts: window.channelTable namespace", () => {
 
   test("focusRowControl hands a hidden row's focus with no shown row after it holding the control to the nearest shown row before it holding one", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     plantRows(ctx, [ { control: true, filtered: false, letter: "a" }, { control: false, filtered: false, letter: "b" }, { control: true, filtered: true, letter: "c" },
       { control: false, filtered: false, letter: "d" }, { control: true, filtered: true, letter: "e" } ]);
@@ -2495,7 +2569,7 @@ describe("shared.ts: window.channelTable namespace", () => {
 
   test("focusRowControl moves nothing for a hidden row with no shown row holding the control around it, or for a row the page does not hold", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     plantRows(ctx, [ { control: true, filtered: true, letter: "a" }, { control: false, filtered: false, letter: "b" }, { control: true, filtered: true, letter: "c" } ]);
 
@@ -2505,7 +2579,7 @@ describe("shared.ts: window.channelTable namespace", () => {
 
   test("focusRowControl with a menu shown gives the control the focus and scrolls nothing, and a call once the menu has closed scrolls to its control", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     plantRows(ctx, [ { control: true, filtered: false, letter: "a" }, { control: true, filtered: false, letter: "b" } ]);
     showMenu(ctx);
@@ -2513,7 +2587,7 @@ describe("shared.ts: window.channelTable namespace", () => {
     assert.deepEqual(focusRowControl(ctx, "a"), { focus: [{ id: "fr-a-control", preventScroll: true }], scroll: [] }, "a shown menu holds the page still");
     assert.equal(plantedMenuShown(ctx), true, "and stays open");
 
-    ctx.evaluate("window.dropdowns.close();");
+    ctx.evaluate("window.harnessExports.dropdowns.close();");
 
     assert.deepEqual(focusRowControl(ctx, "b"), { focus: [{ id: "fr-b-control", preventScroll: true }], scroll: [{ block: "nearest", id: "fr-b-control" }] },
       "with the menu closed the page follows the control");
@@ -2525,7 +2599,7 @@ describe("shared.ts: window.channelTable namespace", () => {
      * its editor is open, so abc's editor opens first on the form the server builds for it, and we verify the display row and the form each vanish after a single
      * removeRow call, and that the toast says why the dialog closed.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
 
@@ -2533,7 +2607,7 @@ describe("shared.ts: window.channelTable namespace", () => {
     assert.ok(ctx.document.getElementById("display-row-abc"), "server-rendered abc display row should exist as the precondition");
     assert.ok(ctx.document.getElementById("edit-channel-form-abc"), "the open abc form should exist as the precondition");
 
-    ctx.evaluate("window.channelTable.removeRow('abc');");
+    ctx.evaluate("window.harnessExports.channelTable.removeRow('abc');");
 
     assert.ok(ctx.document.getElementById("display-row-abc") === null);
     assert.ok(ctx.document.getElementById("edit-channel-form-abc") === null);
@@ -2546,11 +2620,11 @@ describe("shared.ts: window.channelTable namespace", () => {
 
     /* applyPatch's row dispatch table: remove deletes by key. We confirm by patching with a remove action against a real predefined row.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     assert.ok(ctx.document.getElementById("display-row-abc"), "predefined abc row should exist before patch");
 
-    ctx.evaluate("window.channelTable.applyPatch({ rows: [ { action: 'remove', key: 'abc' } ] });");
+    ctx.evaluate("window.harnessExports.channelTable.applyPatch({ rows: [ { action: 'remove', key: 'abc' } ] });");
 
     assert.ok(ctx.document.getElementById("display-row-abc") === null, "row should be gone after applyPatch with remove action");
   });
@@ -2560,10 +2634,10 @@ describe("shared.ts: window.channelTable namespace", () => {
     /* counts dispatch: every #disabled-count, #enabled-count, #predefined-count, #total-count, and #user-count text content updates from the patch values.
      * The user count carries special formatting: an empty string when zero, comma-prefixed N when positive.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
-      "window.channelTable.applyPatch({ counts: { disabled: 5, enabled: 100, predefined: 80, total: 105, user: 25 } });"
+      "window.harnessExports.channelTable.applyPatch({ counts: { disabled: 5, enabled: 100, predefined: 80, total: 105, user: 25 } });"
     );
 
     assert.equal(ctx.document.getElementById("disabled-count")?.textContent, "5");
@@ -2578,10 +2652,10 @@ describe("shared.ts: window.channelTable namespace", () => {
     /* Edge case: when user channels are absent, the user-count span should be empty (not "0", not ", 0 user"). The formatting rule lives inline in the patch
      * loop; this test asserts it explicitly.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
-      "window.channelTable.applyPatch({ counts: { disabled: 0, enabled: 1, predefined: 1, total: 1, user: 0 } });"
+      "window.harnessExports.channelTable.applyPatch({ counts: { disabled: 0, enabled: 1, predefined: 1, total: 1, user: 0 } });"
     );
 
     assert.equal(ctx.document.getElementById("user-count")?.textContent, "");
@@ -2593,7 +2667,7 @@ describe("shared.ts: window.channelTable namespace", () => {
      * which shares the count's label as a served row's does, is drawn from them: checked when every channel of a nonzero total counts, indeterminate when some
      * do. The count span text is formatted as "{enabled} of {total} enabled".
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "document.body.insertAdjacentHTML('beforeend', " +
@@ -2601,7 +2675,7 @@ describe("shared.ts: window.channelTable namespace", () => {
       "'<span class=\"quick-action-count\" data-scope=\"east\"></span></label>');"
     );
 
-    ctx.evaluate("window.channelTable.applyPatch({ scopeCounts: { east: { enabled: 5, total: 10 } } });");
+    ctx.evaluate("window.harnessExports.channelTable.applyPatch({ scopeCounts: { east: { enabled: 5, total: 10 } } });");
 
     const cb = ctx.document.querySelector(".scope-toggle[data-scope=\"east\"]") as unknown as { checked: boolean; indeterminate: boolean };
     const span = ctx.document.querySelector(".quick-action-count[data-scope=\"east\"]");
@@ -2611,7 +2685,7 @@ describe("shared.ts: window.channelTable namespace", () => {
     assert.equal(span?.textContent, "5 of 10 enabled");
     assert.deepEqual([ span.getAttribute("data-enabled"), span.getAttribute("data-total") ], [ "5", "10" ], "the count carries its numbers");
 
-    ctx.evaluate("window.channelTable.applyPatch({ scopeCounts: { east: { enabled: 0, total: 0 } } });");
+    ctx.evaluate("window.harnessExports.channelTable.applyPatch({ scopeCounts: { east: { enabled: 0, total: 0 } } });");
 
     assert.deepEqual([ cb.checked, cb.indeterminate ], [ false, false ], "0 of 0 → unchecked");
   });
@@ -2621,7 +2695,7 @@ describe("shared.ts: window.channelTable namespace", () => {
     /* HDHR bulk toggle and count update from patch.hdhrCounts. Asserts the field-name and DOM-id mapping (hdhr-bulk-toggle / hdhr-bulk-count), with the count in
      * the box's label and carrying the quick-action-count class, as a served row's does, so the box is drawn from the count's numbers.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "document.body.insertAdjacentHTML('beforeend', " +
@@ -2629,7 +2703,7 @@ describe("shared.ts: window.channelTable namespace", () => {
       "'<span class=\"quick-action-count\" id=\"hdhr-bulk-count\"></span></label>');"
     );
 
-    ctx.evaluate("window.channelTable.applyPatch({ hdhrCounts: { enabled: 10, total: 10 } });");
+    ctx.evaluate("window.harnessExports.channelTable.applyPatch({ hdhrCounts: { enabled: 10, total: 10 } });");
 
     const cb = ctx.document.getElementById("hdhr-bulk-toggle") as unknown as { checked: boolean; indeterminate: boolean };
     const count = ctx.document.getElementById("hdhr-bulk-count");
@@ -2639,7 +2713,7 @@ describe("shared.ts: window.channelTable namespace", () => {
     assert.equal(count?.textContent, "10 of 10");
     assert.deepEqual([ count.getAttribute("data-enabled"), count.getAttribute("data-total") ], [ "10", "10" ], "the count carries its numbers");
 
-    ctx.evaluate("window.channelTable.applyPatch({ hdhrCounts: { enabled: 0, total: 0 } });");
+    ctx.evaluate("window.harnessExports.channelTable.applyPatch({ hdhrCounts: { enabled: 0, total: 0 } });");
 
     assert.deepEqual([ cb.checked, cb.indeterminate ], [ false, false ], "0 of 0 → unchecked");
   });
@@ -2650,7 +2724,7 @@ describe("shared.ts: window.channelTable namespace", () => {
      * numbers its count carries, the count sitting in the box's label with the quick-action-count class as a served row's does, and the count span shows
      * "{count} of {total}".
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "document.body.insertAdjacentHTML('beforeend', " +
@@ -2658,7 +2732,7 @@ describe("shared.ts: window.channelTable namespace", () => {
       "'<span class=\"quick-action-count\" data-tag-count=\"news\"></span></label>');"
     );
 
-    ctx.evaluate("window.channelTable.applyPatch({ tagCounts: { news: { count: 3, total: 8 } } });");
+    ctx.evaluate("window.harnessExports.channelTable.applyPatch({ tagCounts: { news: { count: 3, total: 8 } } });");
 
     const cb = ctx.document.querySelector(".tag-bulk-toggle[data-tag=\"news\"]") as unknown as { checked: boolean; indeterminate: boolean };
     const count = ctx.document.querySelector("[data-tag-count=\"news\"]");
@@ -2668,7 +2742,7 @@ describe("shared.ts: window.channelTable namespace", () => {
     assert.equal(count?.textContent, "3 of 8");
     assert.deepEqual([ count.getAttribute("data-enabled"), count.getAttribute("data-total") ], [ "3", "8" ], "the count carries its numbers");
 
-    ctx.evaluate("window.channelTable.applyPatch({ tagCounts: { news: { count: 0, total: 0 } } });");
+    ctx.evaluate("window.harnessExports.channelTable.applyPatch({ tagCounts: { news: { count: 0, total: 0 } } });");
 
     assert.deepEqual([ cb.checked, cb.indeterminate ], [ false, false ], "0 of 0 → unchecked");
   });
@@ -2680,14 +2754,14 @@ describe("shared.ts: window.channelTable namespace", () => {
      * a bare <tr> via insertAdjacentHTML on the production tbody is dropped by happy-dom's parser (the <tr> needs proper table context to be parsed). The
      * row id is what the patch handler queries, so location in document is irrelevant.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "document.body.insertAdjacentHTML('beforeend', " +
       "'<table><tbody><tr id=\"display-row-customlogo\"><td><span class=\"channel-name-cell\">Custom</span></td></tr></tbody></table>');"
     );
 
-    ctx.evaluate("window.channelTable.applyPatch({ logos: { customlogo: 'https://example.test/logo.png' } });");
+    ctx.evaluate("window.harnessExports.channelTable.applyPatch({ logos: { customlogo: 'https://example.test/logo.png' } });");
 
     const row = ctx.document.getElementById("display-row-customlogo");
     const td = row?.querySelector("td");
@@ -2700,16 +2774,16 @@ describe("shared.ts: window.channelTable namespace", () => {
     /* A row's availability is the server's: a patch carries each row whose walk moved, and the page applies the row as rendered. The namespace holds no method a row's
      * state could be recomputed through, so a page can never read apart from the server on which rows hide.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
-    assert.equal(ctx.evaluate("typeof window.channelTable.filter"), "undefined", "the namespace holds no filter pass");
-    assert.equal(ctx.evaluate("typeof window.channelTable.filterSelectOptions"), "undefined");
+    assert.equal(ctx.evaluate("typeof window.harnessExports.channelTable.filter"), "undefined", "the namespace holds no filter pass");
+    assert.equal(ctx.evaluate("typeof window.harnessExports.channelTable.filterSelectOptions"), "undefined");
 
     const row = (classes: string): string => "<tr id=\\\"display-row-abc\\\" class=\\\"" + classes + "\\\"><td data-sort-value=\\\"abc\\\">abc</td></tr>";
 
     for(const classes of [ "channel-unavailable", "channel-sources-off" ]) {
 
-      ctx.evaluate("window.channelTable.applyPatch({ rows: [ { action: 'update', displayRow: \"" + row(classes) + "\", key: 'abc' } ] });");
+      ctx.evaluate("window.harnessExports.channelTable.applyPatch({ rows: [ { action: 'update', displayRow: \"" + row(classes) + "\", key: 'abc' } ] });");
 
       assert.ok(ctx.document.getElementById("display-row-abc")?.classList.contains(classes), classes + " should land as the server rendered it");
     }
@@ -2717,20 +2791,22 @@ describe("shared.ts: window.channelTable namespace", () => {
 
   test("a patch whose rows land runs the icon pass once over them, so each rebuilt Sources cell draws its icon, and a patch with no row runs none", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
-    ctx.evaluate("(() => { const pass = window.processServiceDisplays; window.harnessIconPasses = 0;" +
-      " window.processServiceDisplays = () => { window.harnessIconPasses++; pass(); }; })();");
+    // The icon pass reads every service span it has not drawn through one query of the document, so a double of that query counts the passes the page runs.
+    ctx.evaluate("(() => { const query = document.querySelectorAll.bind(document); window.harnessIconPasses = 0;" +
+      " document.querySelectorAll = (selector) => { if(selector === '.provider-display:not([data-processed])') window.harnessIconPasses++; return query(selector); }; " +
+      "})();");
 
     const row = (key: string): string => "<tr id=\\\"display-row-" + key + "\\\"><td data-sort-value=\\\"" + key + "\\\">" + key + "</td><td></td>" +
       "<td><button type=\\\"button\\\" class=\\\"sources-cell\\\">" +
       "<span class=\\\"provider-display\\\" data-domain=\\\"example.test\\\">Example</span></button></td></tr>";
 
-    ctx.evaluate("window.channelTable.applyPatch({ logos: { abc: 'https://example.test/logo.png' } });");
+    ctx.evaluate("window.harnessExports.channelTable.applyPatch({ logos: { abc: 'https://example.test/logo.png' } });");
 
     assert.equal(ctx.evaluate("window.harnessIconPasses"), 0, "a patch with no row has no span to draw");
 
-    ctx.evaluate("window.channelTable.applyPatch({ rows: [ { action: 'update', displayRow: \"" + row("abc") + "\", key: 'abc' }, " +
+    ctx.evaluate("window.harnessExports.channelTable.applyPatch({ rows: [ { action: 'update', displayRow: \"" + row("abc") + "\", key: 'abc' }, " +
       "{ action: 'update', displayRow: \"" + row("abcnews") + "\", key: 'abcnews' } ] });");
 
     assert.equal(ctx.evaluate("window.harnessIconPasses"), 1, "the pass runs once however many rows land");
@@ -2746,14 +2822,14 @@ describe("shared.ts: window.channelTable namespace", () => {
 
   test("a row held for an open editor keeps its old class until the release, which then takes the server's", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
 
     assert.equal(ctx.document.getElementById("display-row-abc")?.classList.contains("channel-sources-off"), false, "precondition: the row is available");
 
-    ctx.evaluate("window.channelTable.applyPatch({ rows: [ { action: 'update', displayRow: " +
+    ctx.evaluate("window.harnessExports.channelTable.applyPatch({ rows: [ { action: 'update', displayRow: " +
       "\"<tr id=\\\"display-row-abc\\\" class=\\\"channel-sources-off\\\"><td data-sort-value=\\\"abc\\\">abc</td></tr>\", key: 'abc' } ] });");
 
     assert.equal(ctx.document.getElementById("display-row-abc")?.classList.contains("channel-sources-off"), false, "the held row keeps its old class behind the editor");
@@ -2769,7 +2845,7 @@ describe("shared.ts: window.channelTable namespace", () => {
      * (sort-field=other, sort-dir=asc) then click 'name' (different field -> asc) then click 'name' again (same field -> flips to desc). We override
      * window.fetch to capture the calls and confirm the persisted directions.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     // Assert a known starting state: a different sort field. That way the first click on 'name' is a field-change (asc), the second is a same-field toggle.
     ctx.evaluate("document.querySelector('.channel-table').setAttribute('data-sort-field', 'channelNumber');");
@@ -2782,8 +2858,8 @@ describe("shared.ts: window.channelTable namespace", () => {
       "};"
     );
 
-    ctx.evaluate("window.channelTable.sort('name');");
-    ctx.evaluate("window.channelTable.sort('name');");
+    ctx.evaluate("window.harnessExports.channelTable.sort('name');");
+    ctx.evaluate("window.harnessExports.channelTable.sort('name');");
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as { body: string; url: string }[];
 
@@ -2803,7 +2879,7 @@ describe("shared.ts: window.channelTable namespace", () => {
 
       // The press is the click a browser makes of Enter or Space on the focused button, through the page's dispatcher, and the header pressed is one the page was
       // not served sorted by, so the header that was loses its order.
-      await using ctx = await setupSharedRuntime();
+      await using ctx = await openLandingPage();
 
       const served = ctx.evaluate("document.querySelector('.channel-table th[aria-sort]')?.getAttribute('data-field') ?? null") as string | null;
       const field = (served === "name") ? "key" : "name";
@@ -2835,12 +2911,12 @@ describe("shared.ts: window.channelTable namespace", () => {
     /* The sort persists through persistDisplayPrefs, so a refusal shows as an error toast, carrying UNKNOWN_SORT_FIELD_MESSAGE, the sentence the route sends for
      * a field it does not sort by. The sort is the page's own state, so the table stays sorted as clicked rather than reordering its rows under the user again.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate("document.querySelector('.channel-table').setAttribute('data-sort-field', 'channelNumber');");
     ctx.evaluate("window.fetch = () => Promise.resolve({ json: () => Promise.resolve(" + JSON.stringify({ error: UNKNOWN_SORT_FIELD_MESSAGE, success: false }) +
       "), ok: false });");
-    ctx.evaluate("window.channelTable.sort('name');");
+    ctx.evaluate("window.harnessExports.channelTable.sort('name');");
     await ctx.flushAsync();
 
     const shown = ctx.evaluateJson("Array.from(document.querySelectorAll('#toast-container .toast'), (toast) => ({ error: toast.classList.contains('error'), " +
@@ -2857,14 +2933,14 @@ describe("shared.ts: window.channelTable namespace", () => {
      *
      * We use a body-level synthetic table (the tbody.insertAdjacentHTML('beforeend', '<tr>') path drops content in happy-dom for parser-context reasons).
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "document.body.insertAdjacentHTML('beforeend', " +
       "'<table><tbody><tr id=\"display-row-pl1\"><td data-logo=\"https://logo.test/a.png\"><span class=\"channel-name-cell\">PL1</span></td></tr></tbody></table>');"
     );
 
-    ctx.evaluate("window.channelTable.processLogos();");
+    ctx.evaluate("window.harnessExports.channelTable.processLogos();");
 
     const cell = ctx.document.querySelector("#display-row-pl1 td");
     const nameSpan = cell?.querySelector(".channel-name-cell");
@@ -2879,7 +2955,7 @@ describe("shared.ts: window.channelTable namespace", () => {
      * splices the new row before the first row whose sort value loses to it. We assert name-asc ordering by inserting "ban" between "abc" and "cnn"; the test
      * uses station IDs that the predefined channel list already orders.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     // Confirm the table sort attributes for the assertion that follows. The channel-table is rendered by the server with a server-stamped default sort.
     const table = ctx.document.querySelector(".channel-table");
@@ -2898,11 +2974,11 @@ describe("shared.ts: window.channelTable namespace", () => {
       "'<tr id=\"display-row-ccc\"><td></td><td data-sort-value=\"ccc\">C</td></tr>';"
     );
 
-    // insertRow's first _getSortValue call lazily builds the column-index cache from the still-server-rendered thead, mapping each field name to its column
+    // insertRow's first getSortValue call lazily builds the column-index cache from the still-server-rendered thead, mapping each field name to its column
     // position (key=0, name=1, provider=2, ...). The cache is never invalidated, but our replacement tbody preserves the same column layout, so the "name"
     // field still resolves to index 1; our fixture cells sit at index 1 to match, which lands the inserted row between the two existing rows.
     ctx.evaluate(
-      "window.channelTable.insertRow('<tr id=\"display-row-bbb\"><td></td><td data-sort-value=\"bbb\">B</td></tr>', 'bbb');"
+      "window.harnessExports.channelTable.insertRow('<tr id=\"display-row-bbb\"><td></td><td data-sort-value=\"bbb\">B</td></tr>', 'bbb');"
     );
 
     const tbody = ctx.document.querySelector(".channel-table tbody");
@@ -2917,7 +2993,7 @@ describe("shared.ts: window.channelTable namespace", () => {
     /* Edit pattern: when a row with key X already exists, insertRow(displayRow, X) removes the existing row and inserts the new one. This is the entry point for
      * row updates after CRUD operations.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "const t = document.querySelector('.channel-table'); " +
@@ -2927,7 +3003,7 @@ describe("shared.ts: window.channelTable namespace", () => {
     );
 
     ctx.evaluate(
-      "window.channelTable.insertRow('<tr id=\"display-row-keyed\"><td></td><td data-sort-value=\"new\">NewName</td></tr>', 'keyed');"
+      "window.harnessExports.channelTable.insertRow('<tr id=\"display-row-keyed\"><td></td><td data-sort-value=\"new\">NewName</td></tr>', 'keyed');"
     );
 
     const rows = ctx.document.querySelectorAll("#display-row-keyed");
@@ -2937,18 +3013,19 @@ describe("shared.ts: window.channelTable namespace", () => {
   });
 });
 
-describe("shared.ts: channelTable holds a row's update while its editor holds the user's changes", () => {
+describe("kit/channelTable: channelTable holds a row's update while its editor holds the user's changes", () => {
 
   /* These rows drive the hold through channelTable alone, against the abc rows the server renders into the page and patches the booted server builds for them,
-   * so every entry held and released is the server's own markup. The edit form is opened and closed the way config.ts does it (openEditForm, closeEditForm),
-   * because this suite runs shared.ts alone; config-runtime drives the same paths through config.ts's own editors, the loading of a form again among them. An
+   * so every entry held and released is the server's own markup. The edit form is opened and closed the way the channel editor does it (openEditForm, closeEditForm),
+   * so a row holds the kit's part apart from the editor's; config-runtime drives the same paths through the channel editor itself, the loading of a form
+   * again among them. An
    * element's absence is asserted through assert.ok, because a failing comparison of an element against null inspects the whole element for its message and
    * stalls the file instead of naming the row.
    */
 
   test("an update for a row with no editor open replaces its display row and places no edit form", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     applyPatch(ctx, await fetchChannelPatch(ctx, "abc", { stationId: "10101" }));
 
@@ -2959,7 +3036,7 @@ describe("shared.ts: channelTable holds a row's update while its editor holds th
 
   test("an update for a row whose edit form is open and untouched applies its display row behind the form and has showEditForm load the form again", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
 
@@ -2976,7 +3053,7 @@ describe("shared.ts: channelTable holds a row's update while its editor holds th
 
   test("an update for a row whose edit form holds a typed change is held, the typed value intact, while the patch's counts and another row apply", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     const original = renderedStationId(ctx, "abc");
 
@@ -2999,7 +3076,7 @@ describe("shared.ts: channelTable holds a row's update while its editor holds th
 
   test("a second update replaces the held one, and the release applies only the newest", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
@@ -3009,8 +3086,8 @@ describe("shared.ts: channelTable holds a row's update while its editor holds th
     // Count the row insertions the release makes, so a release that applied the older entry before the newer one would show two.
     ctx.evaluate(
       "window.harnessInserts = [];" +
-      "const harnessInsertRow = window.channelTable.insertRow;" +
-      "window.channelTable.insertRow = function(html, key) { window.harnessInserts.push(key); return harnessInsertRow.call(this, html, key); };"
+      "const harnessInsertRow = window.harnessExports.channelTable.insertRow;" +
+      "window.harnessExports.channelTable.insertRow = function(html, key) { window.harnessInserts.push(key); return harnessInsertRow.call(this, html, key); };"
     );
     closeEditForm(ctx, "abc");
 
@@ -3021,24 +3098,24 @@ describe("shared.ts: channelTable holds a row's update while its editor holds th
 
   test("a remove for a row with a changed editor removes its display row, closes the editor and drops the held entry", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
     applyPatch(ctx, await fetchChannelPatch(ctx, "abc", { stationId: "70707" }));
-    ctx.evaluate("window.channelTable.applyPatch({ rows: [ { action: 'remove', key: 'abc' } ] });");
+    ctx.evaluate("window.harnessExports.channelTable.applyPatch({ rows: [ { action: 'remove', key: 'abc' } ] });");
 
     assert.ok(!ctx.document.getElementById("display-row-abc"), "the remove should take the display row at once");
     assert.ok(!ctx.document.getElementById("edit-channel-form-abc"), "the remove should take the open form with it");
 
-    ctx.evaluate("window.channelTable.releaseRow('abc');");
+    ctx.evaluate("window.harnessExports.channelTable.releaseRow('abc');");
 
     assert.ok(!ctx.document.getElementById("display-row-abc"), "a release after the remove should find no held entry to bring the row back");
   });
 
   test("an update for a row with an open cell editor is held, the input's value intact", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     const original = renderedStationId(ctx, "abc");
 
@@ -3056,7 +3133,7 @@ describe("shared.ts: channelTable holds a row's update while its editor holds th
 
   test("a logo stamped during a hold, the held render carrying no logo, is on the row after the release", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
@@ -3080,9 +3157,9 @@ describe("shared.ts: channelTable holds a row's update while its editor holds th
 
   test("a release with nothing held, or with the editor still open, changes nothing", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
-    ctx.evaluate("window.harnessRow = document.getElementById('display-row-abc'); window.channelTable.releaseRow('abc');");
+    ctx.evaluate("window.harnessRow = document.getElementById('display-row-abc'); window.harnessExports.channelTable.releaseRow('abc');");
 
     assert.equal(ctx.evaluate("document.getElementById('display-row-abc') === window.harnessRow"), true, "a release with nothing held should leave the row");
 
@@ -3091,7 +3168,7 @@ describe("shared.ts: channelTable holds a row's update while its editor holds th
     await openEditForm(ctx, "abc");
     ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
     applyPatch(ctx, await fetchChannelPatch(ctx, "abc", { stationId: "12121" }));
-    ctx.evaluate("window.channelTable.releaseRow('abc');");
+    ctx.evaluate("window.harnessExports.channelTable.releaseRow('abc');");
 
     assert.ok(ctx.document.getElementById("edit-channel-form-abc"), "a release while the editor is open should leave it open");
     assert.equal(valueOf(ctx, "edit-name-abc"), "Typed Name", "a release while the editor is open should keep the typed value");
@@ -3103,7 +3180,7 @@ describe("shared.ts: channelTable holds a row's update while its editor holds th
   });
 });
 
-describe("shared.ts: channelTable applies each patch in the order the server rendered it", () => {
+describe("kit/channelTable: channelTable applies each patch in the order the server rendered it", () => {
 
   /* Every patch here is the booted server's own render, an inline edit's answer or the builder's patch of the state a row writes, applied through
    * channelTable.applyPatch in an order the row chooses, as an answer and a status event can arrive. A row that stages a restart gives a real patch another
@@ -3198,7 +3275,7 @@ describe("shared.ts: channelTable applies each patch in the order the server ren
 
   test("an older update arriving after a newer one leaves the row the newer one drew", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     const older = await fetchChannelPatch(ctx, "abc", { stationId: "11111" });
     const newer = await fetchChannelPatch(ctx, "abc", { stationId: "22222" });
@@ -3211,7 +3288,7 @@ describe("shared.ts: channelTable applies each patch in the order the server ren
 
   test("an older update arriving after a removal adds nothing, and a newer one adds the row", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     await writeOwnChannel("Zed");
 
@@ -3239,7 +3316,7 @@ describe("shared.ts: channelTable applies each patch in the order the server ren
 
   test("older counts arriving after newer ones leave every count", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     await withEveryCountMoved(ctx, (older, newer) => {
 
@@ -3256,7 +3333,7 @@ describe("shared.ts: channelTable applies each patch in the order the server ren
 
   test("older counts arriving after newer ones and a logos patch leave every count, because a patch with no render moves no record", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     await withEveryCountMoved(ctx, (older, newer) => {
 
@@ -3273,7 +3350,7 @@ describe("shared.ts: channelTable applies each patch in the order the server ren
 
   test("with an entry held, an older update arriving once the editor reads untouched applies the held entry in its place", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     const older = await fetchChannelPatch(ctx, "abc", { stationId: "33333" });
 
@@ -3285,7 +3362,7 @@ describe("shared.ts: channelTable applies each patch in the order the server ren
     applyPatch(ctx, await fetchChannelPatch(ctx, "abc", { stationId: "44444" }));
     ctx.evaluate("document.getElementById('edit-name-abc').value = " + JSON.stringify(openName) + ";");
 
-    assert.equal(ctx.evaluate("window.channelTable.editorState('abc')"), "untouched", "precondition: the form reads as it opened");
+    assert.equal(ctx.evaluate("window.harnessExports.channelTable.editorState('abc')"), "untouched", "precondition: the form reads as it opened");
 
     applyPatch(ctx, older);
 
@@ -3295,7 +3372,7 @@ describe("shared.ts: channelTable applies each patch in the order the server ren
 
   test("with an entry held, an older update arriving while the editor holds the user's changes leaves the held entry, which the release applies", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     const older = await fetchChannelPatch(ctx, "abc", { stationId: "45454" });
 
@@ -3310,7 +3387,7 @@ describe("shared.ts: channelTable applies each patch in the order the server ren
 
   test("with an entry held, an older removal leaves the row and its editor", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     await writeOwnChannel("Zed");
     applyPatch(ctx, buildChannelTablePatch([OWN_CHANNEL]));
@@ -3331,7 +3408,7 @@ describe("shared.ts: channelTable applies each patch in the order the server ren
 
   test("after a release, an older patch for the key changes nothing", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     const older = await fetchChannelPatch(ctx, "abc", { stationId: "55555" });
 
@@ -3350,7 +3427,7 @@ describe("shared.ts: channelTable applies each patch in the order the server ren
   test("after a new run's patch, a patch of the earlier run changes nothing the new run has written, a held entry of the earlier run included", async () => {
 
     // The new run's patches are real patches given another run's identifier, as a restart would name them.
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
@@ -3379,7 +3456,7 @@ describe("shared.ts: channelTable applies each patch in the order the server ren
 
     // The new run's patches are real patches given another run's identifier and the low orders a run that has just started counts, so only the run places them
     // above the earlier run's patches, whose orders are higher.
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
@@ -3416,7 +3493,7 @@ describe("shared.ts: channelTable applies each patch in the order the server ren
 
   test("a late patch of a run the page has left, older than what that run last wrote for a row the new run has not written, leaves that row", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     const older = await fetchChannelPatch(ctx, "abc", { stationId: "40001" });
     const newer = await fetchChannelPatch(ctx, "abc", { stationId: "40002" });
@@ -3430,7 +3507,7 @@ describe("shared.ts: channelTable applies each patch in the order the server ren
 
   test("a patch with no render applies as it arrives, whatever the page has applied before it (a parity row, passing at base)", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     const older = await fetchChannelPatch(ctx, "abc", { stationId: "77771" });
     const newer = await fetchChannelPatch(ctx, "abc", { stationId: "77772" });
@@ -3444,7 +3521,7 @@ describe("shared.ts: channelTable applies each patch in the order the server ren
 
   test("a newer render arriving after an older held one replaces it, and the release applies the newer (a parity row, passing at base)", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
@@ -3458,7 +3535,7 @@ describe("shared.ts: channelTable applies each patch in the order the server ren
   test("the first patch of a new run applies whatever its order (a parity row, passing at base)", async () => {
 
     // The new run's patch is a real patch given another run's identifier and the first order a run counts, as a restart would name it.
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     applyPatch(ctx, await fetchChannelPatch(ctx, "abc", { stationId: "88881" }));
 
@@ -3468,7 +3545,7 @@ describe("shared.ts: channelTable applies each patch in the order the server ren
   });
 });
 
-describe("shared.ts: channelTable.applyTagColumnFilter and the rows a patch rebuilds", () => {
+describe("kit/channelTable: channelTable.applyTagColumnFilter and the rows a patch rebuilds", () => {
 
   /* The tag column filter hides a row none of whose data-channel-tags is checked, and every row a patch rebuilds takes the filter again, because the server renders
    * no row with the tag-filtered class. Each row replaces the page's own tag filter checkboxes with seeded ones, because the filter reads every .tag-filter-checkbox
@@ -3481,7 +3558,7 @@ describe("shared.ts: channelTable.applyTagColumnFilter and the rows a patch rebu
      * carrying the class in a body-level table (avoiding the happy-dom tbody.insertAdjacentHTML parser-context drop), check every filter checkbox, run the
      * filter, and assert no row is filtered.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     /* Replace any production tag-filter-checkboxes the page may already render so we control the input set. The handler queries by class without a scope, so
      * we strip the existing checkboxes first.
@@ -3497,7 +3574,7 @@ describe("shared.ts: channelTable.applyTagColumnFilter and the rows a patch rebu
       "'</tbody></table>');"
     );
 
-    ctx.evaluate("window.channelTable.applyTagColumnFilter()");
+    ctx.evaluate("window.harnessExports.channelTable.applyTagColumnFilter()");
 
     assert.equal(ctx.document.getElementById("display-row-tcr1")?.classList.contains("tag-filtered"), false);
     assert.equal(ctx.document.getElementById("display-row-tcr2")?.classList.contains("tag-filtered"), false);
@@ -3508,7 +3585,7 @@ describe("shared.ts: channelTable.applyTagColumnFilter and the rows a patch rebu
     /* The filter intersection: a row is visible iff at least one of its data-channel-tags appears in the checked set. We seed rows with different tag sets and
      * check 'a' only.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate("document.querySelectorAll('.tag-filter-checkbox').forEach((el) => el.remove());");
     ctx.evaluate(
@@ -3522,7 +3599,7 @@ describe("shared.ts: channelTable.applyTagColumnFilter and the rows a patch rebu
       "'</tbody></table>');"
     );
 
-    ctx.evaluate("window.channelTable.applyTagColumnFilter()");
+    ctx.evaluate("window.harnessExports.channelTable.applyTagColumnFilter()");
 
     assert.equal(ctx.document.getElementById("display-row-mix1")?.classList.contains("tag-filtered"), false, "row with 'a' is visible");
     assert.equal(ctx.document.getElementById("display-row-mix2")?.classList.contains("tag-filtered"), true, "row with only 'b' (unchecked) is filtered out");
@@ -3531,7 +3608,7 @@ describe("shared.ts: channelTable.applyTagColumnFilter and the rows a patch rebu
 
   test("a patch while a tag is unchecked filters a rebuilt row holding only that tag and shows one holding a checked tag", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     // News is unchecked beside Local. The abc update leaves abc holding only News, and the ae update leaves ae holding Local and News.
     ctx.evaluate("document.querySelectorAll('.tag-filter-checkbox').forEach((el) => el.remove());");
@@ -3555,7 +3632,7 @@ describe("shared.ts: channelTable.applyTagColumnFilter and the rows a patch rebu
 
   test("a patch while every tag box is checked leaves its rebuilt rows unfiltered and runs no tag filter", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate("document.querySelectorAll('.tag-filter-checkbox').forEach((el) => el.remove());");
     ctx.evaluate(
@@ -3569,8 +3646,8 @@ describe("shared.ts: channelTable.applyTagColumnFilter and the rows a patch rebu
     // Count the filter's runs, so a patch that ran it with every box checked would show one.
     ctx.evaluate(
       "window.harnessFilterRuns = 0;" +
-      "const harnessFilter = window.channelTable.applyTagColumnFilter;" +
-      "window.channelTable.applyTagColumnFilter = function() { window.harnessFilterRuns++; return harnessFilter.call(this); };"
+      "const harnessFilter = window.harnessExports.channelTable.applyTagColumnFilter;" +
+      "window.harnessExports.channelTable.applyTagColumnFilter = function() { window.harnessFilterRuns++; return harnessFilter.call(this); };"
     );
     applyPatch(ctx, await fetchChannelPatch(ctx, "abc", { tags: ["News"] }));
 
@@ -3580,7 +3657,7 @@ describe("shared.ts: channelTable.applyTagColumnFilter and the rows a patch rebu
 
   test("placeEditForm places the server's form in the shell, in place of an open one, and opens the dialog, and removeEditForm compares the shell's key", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     // The dialog's tab shows, so the stack serves it, and the scroll lock tells an open dialog from a closed one.
     ctx.evaluate("document.documentElement.setAttribute('data-active-tab', 'channels');");
@@ -3591,18 +3668,18 @@ describe("shared.ts: channelTable.applyTagColumnFilter and the rows a patch rebu
     await openEditForm(ctx, "abc");
 
     assert.equal(ctx.document.querySelectorAll("form[id=\"edit-channel-form-abc\"]").length, 1, "a placed form should replace the open one");
-    assert.equal(ctx.evaluate("window.channelTable.editorKey()"), "abc", "the shell should name the channel it holds");
+    assert.equal(ctx.evaluate("window.harnessExports.channelTable.editorKey()"), "abc", "the shell should name the channel it holds");
     assert.equal(ctx.evaluate("document.getElementById('channel-editor-title').textContent"), "Edit ABC", "the header should take the form's title");
 
-    ctx.evaluate("window.channelTable.removeEditForm('ae');");
+    ctx.evaluate("window.harnessExports.channelTable.removeEditForm('ae');");
 
     assert.ok(ctx.document.getElementById("edit-channel-form-abc"), "removeEditForm for another channel should leave the form");
-    assert.equal(ctx.evaluate("window.channelTable.editorKey()"), "abc", "removeEditForm for another channel should leave the shell's key");
+    assert.equal(ctx.evaluate("window.harnessExports.channelTable.editorKey()"), "abc", "removeEditForm for another channel should leave the shell's key");
 
-    ctx.evaluate("window.channelTable.removeEditForm('abc');");
+    ctx.evaluate("window.harnessExports.channelTable.removeEditForm('abc');");
 
     assert.ok(!ctx.document.getElementById("edit-channel-form-abc"), "removeEditForm should take the form away");
-    assert.equal(ctx.evaluate("window.channelTable.editorKey()"), null, "the shell should name no channel");
+    assert.equal(ctx.evaluate("window.harnessExports.channelTable.editorKey()"), null, "the shell should name no channel");
     assert.equal(displayOf(ctx, "channel-editor"), "none", "removeEditForm should close the dialog");
     assert.equal(ctx.evaluate("document.body.style.overflow"), "", "the closed dialog should release the scroll lock");
     assert.ok(ctx.document.getElementById("display-row-abc"), "removeEditForm should leave the display row");
@@ -3610,8 +3687,8 @@ describe("shared.ts: channelTable.applyTagColumnFilter and the rows a patch rebu
 
   test("a change on a tag filter checkbox filters the rows through the action dispatcher", async () => {
 
-    // The shared script registers the checkbox's change action itself, so the change reaches the filter with no other script run.
-    await using ctx = await setupSharedRuntime();
+    // The kit registers the checkbox's change action itself, so the change reaches the filter with no script of the page's own.
+    await using ctx = await openLandingPage();
 
     ctx.evaluate("document.querySelectorAll('.tag-filter-checkbox').forEach((el) => el.remove());");
     ctx.evaluate(
@@ -3630,7 +3707,7 @@ describe("shared.ts: channelTable.applyTagColumnFilter and the rows a patch rebu
   });
 });
 
-describe("shared.ts: channelTable carries a focus through the row a patch rebuilds", () => {
+describe("kit/channelTable: channelTable carries a focus through the row a patch rebuilds", () => {
 
   /* Every patch here is the booted server's own render of the channels, or a removal, applied through channelTable.applyPatch. Each row focuses a control the
    * page serves, keeps that element as window.harnessHeld, and records every focus call from there on, and the controls a patch rebuilds are found anew in the
@@ -3664,7 +3741,7 @@ describe("shared.ts: channelTable carries a focus through the row a patch rebuil
   test("a patch rebuilding the row whose control holds the focus gives it, once, to the control of the same cell and action in the rebuilt row", async () => {
 
     // The station ID cell's button carries no action of its own, and a press on it reaches its cell's, the same action the channel number cell's button reaches.
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     holdFocus(ctx, rowControl("abc", STATION_BUTTON));
     applyPatch(ctx, await fetchChannelPatch(ctx, "abc", { stationId: "61616" }));
@@ -3678,7 +3755,7 @@ describe("shared.ts: channelTable carries a focus through the row a patch rebuil
     async () => {
 
       // The DOM lays nothing out, so the row places the held control's box by hand: inside the window, then far below it, as after a person scrolled away.
-      await using ctx = await setupSharedRuntime();
+      await using ctx = await openLandingPage();
 
       countScrolls(ctx);
 
@@ -3697,7 +3774,7 @@ describe("shared.ts: channelTable carries a focus through the row a patch rebuil
   test("a patch rebuilding the row of a focused control the window shows, a menu shown, lands the focus, scrolls nothing and leaves the menu open", async () => {
 
     // The DOM lays nothing out, so the row places the held control's box inside the window by hand, where with no menu shown the page would follow it.
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     countScrolls(ctx);
     holdFocus(ctx, rowControl("abc", EDIT_BUTTON));
@@ -3713,7 +3790,7 @@ describe("shared.ts: channelTable carries a focus through the row a patch rebuil
 
   test("a focus outside the row a patch rebuilds stays where it is, and nothing is focused", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     holdFocus(ctx, rowControl("cnn", EDIT_BUTTON));
     applyPatch(ctx, await fetchChannelPatch(ctx, "abc", { stationId: "62626" }));
@@ -3726,7 +3803,7 @@ describe("shared.ts: channelTable carries a focus through the row a patch rebuil
   test("a focused control whose action the rebuilt row's cell lacks moves nothing while the rebuilt row shows", async () => {
 
     // A disabled channel's row holds no login icon, and with disabled channels shown the rebuilt row stays in view.
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     try {
 
@@ -3746,7 +3823,7 @@ describe("shared.ts: channelTable carries a focus through the row a patch rebuil
 
   test("a rebuilt row the stylesheet hides hands the focus to the same cell's control of that action in the nearest shown row after it", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     try {
 
@@ -3765,7 +3842,7 @@ describe("shared.ts: channelTable carries a focus through the row a patch rebuil
 
   test("a removal of the row whose control holds the focus moves nothing", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     holdFocus(ctx, rowControl("abc", EDIT_BUTTON));
     applyPatch(ctx, { rows: [{ action: "remove", key: "abc" }] });
@@ -3778,7 +3855,7 @@ describe("shared.ts: channelTable carries a focus through the row a patch rebuil
 
     // The row places the focus on the station ID button by hand while the untouched editor stands, so the held entry's apply, nested in the older update's,
     // rebuilds the row holding it.
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     const older = await fetchChannelPatch(ctx, "abc", { stationId: "63636" });
 
@@ -3790,7 +3867,7 @@ describe("shared.ts: channelTable carries a focus through the row a patch rebuil
     applyPatch(ctx, await fetchChannelPatch(ctx, "abc", { stationId: "64646" }));
     ctx.evaluate("document.getElementById('edit-name-abc').value = " + JSON.stringify(openName) + ";");
 
-    assert.equal(ctx.evaluate("window.channelTable.editorState('abc')"), "untouched", "precondition: the form reads as it opened");
+    assert.equal(ctx.evaluate("window.harnessExports.channelTable.editorState('abc')"), "untouched", "precondition: the form reads as it opened");
 
     holdFocus(ctx, rowControl("abc", STATION_BUTTON));
     applyPatch(ctx, older);
@@ -3802,7 +3879,7 @@ describe("shared.ts: channelTable carries a focus through the row a patch rebuil
   });
 });
 
-describe("shared.ts: action dispatcher modifier scoping", () => {
+describe("kit/actions: action dispatcher modifier scoping", () => {
 
   /* This block guards the class of bug that escaped string-shape tests in the past: an event modifier on an ancestor element (e.g., a form's preventDefault
    * intended for its submit event) silently breaking unrelated events (e.g., keydown on input fields inside the form). The dispatcher uses event-type-prefixed
@@ -3816,7 +3893,7 @@ describe("shared.ts: action dispatcher modifier scoping", () => {
      * form must not suppress keydown on input fields inside that form, so typed characters still insert. We assert both halves directly: submit gets
      * defaultPrevented; keydown does not.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     // Seed a form with a submit-scoped prevent-default and an input inside it.
     ctx.evaluate(
@@ -3827,7 +3904,7 @@ describe("shared.ts: action dispatcher modifier scoping", () => {
     );
 
     // Register a no-op handler for the action so the dispatcher's typo warning doesn't fire.
-    ctx.evaluate("window.registerAction('test-submit', () => {});");
+    ctx.evaluate("window.harnessExports.registerAction('test-submit', () => {});");
 
     // Dispatch a submit event on the form. The modifier should fire (preventDefault called).
     const submitPrevented = ctx.evaluate(
@@ -3859,7 +3936,7 @@ describe("shared.ts: action dispatcher modifier scoping", () => {
     /* Symmetric coverage in the other direction: a click-scoped modifier must not leak to submit events. The modifier dispatch is event-type-scoped via the
      * attribute name, so a click modifier and a submit modifier on the same element are independent.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "document.body.insertAdjacentHTML('beforeend', " +
@@ -3868,7 +3945,7 @@ describe("shared.ts: action dispatcher modifier scoping", () => {
       "'</div>');"
     );
 
-    ctx.evaluate("window.registerAction('test-click', () => {});");
+    ctx.evaluate("window.harnessExports.registerAction('test-click', () => {});");
 
     const clickPrevented = ctx.evaluate(
       "(() => {" +
@@ -3898,7 +3975,7 @@ describe("shared.ts: action dispatcher modifier scoping", () => {
     /* Same scoping property for the close-dropdown modifier: a click-scoped close must not fire for a keydown travelling through the same element, so typing
      * in a field inside an open menu leaves that menu open. We seed an open .dropdown-menu next to the trigger and read its show class after each event.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "document.body.insertAdjacentHTML('beforeend', " +
@@ -3929,13 +4006,13 @@ describe("shared.ts: action dispatcher modifier scoping", () => {
   test("registerAction throws on a duplicate action name", async () => {
 
     // Collision detection catches duplicate action names before they silently overwrite each other and break dispatch in ways hard to localize.
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
-    ctx.evaluate("window.registerAction('test-collision-action', () => {});");
+    ctx.evaluate("window.harnessExports.registerAction('test-collision-action', () => {});");
 
     const result = ctx.evaluateJson(
       "(() => {" +
-      "  try { window.registerAction('test-collision-action', () => {}); return { threw: false }; }" +
+      "  try { window.harnessExports.registerAction('test-collision-action', () => {}); return { threw: false }; }" +
       "  catch(e) { return { threw: true, message: e.message }; }" +
       "})()"
     ) as { threw: boolean; message?: string };
@@ -3943,9 +4020,22 @@ describe("shared.ts: action dispatcher modifier scoping", () => {
     assert.equal(result.threw, true, "second registerAction call for the same name should throw");
     assert.match(result.message ?? "", /already registered/, "error message should name the collision");
   });
+
+  test("a trigger naming an action no feature registered logs a warning naming it", async () => {
+
+    // A misspelled action shows itself at its first press: the dispatcher finds no handler under the name and the console names the attribute and the action.
+    await using ctx = await openLandingPage();
+
+    ctx.evaluate("window.harnessWarnings = []; console.warn = (...args) => { window.harnessWarnings.push(args.join(' ')); }; " +
+      "document.body.insertAdjacentHTML('beforeend', '<button id=\"typo-trigger\" type=\"button\" data-click-action=\"no-such-action\"></button>'); " +
+      "document.getElementById('typo-trigger').click();");
+
+    assert.deepEqual(ctx.evaluateJson("window.harnessWarnings"), ["No handler registered for data-click-action=\"no-such-action\"."],
+      "the press logs one warning naming the attribute and the action");
+  });
 });
 
-describe("shared.ts: action dispatcher delegation", () => {
+describe("kit/actions: action dispatcher delegation", () => {
 
   /* These rows guard the delegation rules the dispatcher relies on instead of controlling propagation: dispatchAction resolves the CLOSEST trigger, so a
    * trigger nested inside another fires only its own action; and dispatch is registered in the bubble phase without stopping anything, so element-level
@@ -3955,7 +4045,7 @@ describe("shared.ts: action dispatcher delegation", () => {
 
   test("a click on a trigger nested inside another trigger fires only the nearest action", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "document.body.insertAdjacentHTML('beforeend', " +
@@ -3966,8 +4056,8 @@ describe("shared.ts: action dispatcher delegation", () => {
 
     // Both actions record into one probe so the assertion reads the full firing set rather than two independent booleans.
     ctx.evaluate("window.__probe = { fired: [] };");
-    ctx.evaluate("window.registerAction('outer-probe', () => { window.__probe.fired.push('outer'); });");
-    ctx.evaluate("window.registerAction('inner-probe', () => { window.__probe.fired.push('inner'); });");
+    ctx.evaluate("window.harnessExports.registerAction('outer-probe', () => { window.__probe.fired.push('outer'); });");
+    ctx.evaluate("window.harnessExports.registerAction('inner-probe', () => { window.__probe.fired.push('inner'); });");
 
     ctx.evaluate("document.getElementById('inner-trigger').click();");
 
@@ -3978,7 +4068,7 @@ describe("shared.ts: action dispatcher delegation", () => {
 
   test("an element-level click listener on an ancestor fires alongside the trigger's action", async () => {
 
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "document.body.insertAdjacentHTML('beforeend', " +
@@ -3988,7 +4078,7 @@ describe("shared.ts: action dispatcher delegation", () => {
     );
 
     ctx.evaluate("window.__probe = { fired: [] };");
-    ctx.evaluate("window.registerAction('listener-probe', () => { window.__probe.fired.push('action'); });");
+    ctx.evaluate("window.harnessExports.registerAction('listener-probe', () => { window.__probe.fired.push('action'); });");
     ctx.evaluate("document.getElementById('ancestor-listener').addEventListener('click', () => { window.__probe.fired.push('ancestor'); });");
 
     ctx.evaluate("document.getElementById('listener-trigger').click();");
@@ -4001,18 +4091,17 @@ describe("shared.ts: action dispatcher delegation", () => {
   });
 });
 
-describe("shared.ts: window.escapeHtml (client-escape SSOT) and the renderers that consume it", () => {
+describe("kit/render: escapeHtml and the renderers that consume it", () => {
 
   test("the shared utilities script installs window.escapeHtml and it encodes the special characters", async () => {
 
-    /* The shared utilities script emits the single client-escape SSOT (generateClientEscapeAssignment) near the top of its IIFE. This asserts that the emitted
-     * .toString()-serialized body actually parses and installs a working window.escapeHtml in a real DOM - the runtime counterpart to the byte-parity guard in
-     * clientEscape.test.ts, which checks the source function in isolation but cannot prove the emitted-and-executed form works.
+    /* The page reaches the one escaper the server shares through the page's own modules. This asserts that the escaper the page holds works in a real DOM, the
+     * runtime counterpart to the escaper's own rows in src/utils/markup.test.ts, which check the function in Node.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
-    assert.equal(ctx.evaluate("typeof window.escapeHtml"), "function", "the shared script must install window.escapeHtml");
-    assert.equal(ctx.evaluate("window.escapeHtml('<b>&\"')"), "&lt;b&gt;&amp;&quot;",
+    assert.equal(ctx.evaluate("typeof window.harnessExports.escapeHtml"), "function", "the shared script must install window.escapeHtml");
+    assert.equal(ctx.evaluate("window.harnessExports.escapeHtml('<b>&\"')"), "&lt;b&gt;&amp;&quot;",
       "window.escapeHtml must encode angle brackets, the ampersand, and the double quote");
   });
 
@@ -4022,10 +4111,10 @@ describe("shared.ts: window.escapeHtml (client-escape SSOT) and the renderers th
      * carrying a <b> tag must surface as entities with no live element. We inject the rendered HTML into the DOM and assert the span's decoded text equals the raw
      * name (round-trips through the entities) and that no <b> element was parsed out.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<div id=\"cdh-text\">' + " +
-      "window.channelDisplayHtml('', 'A & <b>C</b>', 'lc', 'tc', 'text') + '</div>')");
+      "window.harnessExports.channelDisplayHtml({ logoClass: 'lc', logoUrl: '', mode: 'text', name: 'A & <b>C</b>', textClass: 'tc' }) + '</div>')");
 
     assert.equal(ctx.evaluate("document.querySelector('#cdh-text b') !== null"), false, "no live <b> may be parsed out of the escaped name");
     assert.equal(ctx.evaluate("document.querySelector('#cdh-text span').textContent"), "A & <b>C</b>", "the span text must round-trip the raw name");
@@ -4037,10 +4126,11 @@ describe("shared.ts: window.escapeHtml (client-escape SSOT) and the renderers th
      * the title would close the attribute and allow injected attributes or markup. We assert the img's decoded title equals the raw name (so the " survived as an
      * entity and did not break the attribute) and that no injected <b> element parsed out.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<div id=\"cdh-both\">' + " +
-      "window.channelDisplayHtml('http://logo/x.png', 'A \"B\" & <b>C</b>', 'lc', 'tc', 'both') + '</div>')");
+      "window.harnessExports.channelDisplayHtml({ logoClass: 'lc', logoUrl: 'http://logo/x.png', mode: 'both', name: 'A \"B\" & <b>C</b>', " +
+      "textClass: 'tc' }) + '</div>')");
 
     assert.equal(ctx.evaluate("document.querySelector('#cdh-both b') !== null"), false, "no live <b> may be parsed out of the escaped name");
     assert.equal(ctx.evaluate("document.querySelector('#cdh-both img').getAttribute('title')"), "A \"B\" & <b>C</b>",
@@ -4053,10 +4143,11 @@ describe("shared.ts: window.escapeHtml (client-escape SSOT) and the renderers th
     /* serviceIconHtml mirrors channelDisplayHtml: callers pass raw service names and it is the single escape boundary. We assert the same attribute-breakout and
      * text-context guarantees - the double quote survives as an entity in the title, and an injected <i> tag does not parse out.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<div id=\"svc-both\">' + " +
-      "window.serviceIconHtml('example.com', 'S \"x\" & <i>y</i>', 'ic', 'tc', 'both', '') + '</div>')");
+      "window.harnessExports.serviceIconHtml({ domain: 'example.com', iconClass: 'ic', iconUrl: '', mode: 'both', name: 'S \"x\" & <i>y</i>', " +
+      "textClass: 'tc' }) + '</div>')");
 
     assert.equal(ctx.evaluate("document.querySelector('#svc-both i') !== null"), false, "no live <i> may be parsed out of the escaped service name");
     assert.equal(ctx.evaluate("document.querySelector('#svc-both img').getAttribute('title')"), "S \"x\" & <i>y</i>",
@@ -4065,30 +4156,30 @@ describe("shared.ts: window.escapeHtml (client-escape SSOT) and the renderers th
   });
 });
 
-describe("shared.ts: window.safeUrl (URL-safety SSOT) and renderer URL handling", () => {
+describe("kit: safeUrl and renderer URL handling", () => {
 
   test("the shared utilities script installs window.safeUrl and it gates schemes", async () => {
 
-    /* The shared utilities script emits the client URL-safety SSOT (generateClientSafeUrlAssignment) alongside the escaper. This asserts that the emitted, executed
-     * form works: http/https/relative pass through and a javascript: scheme collapses to the empty string.
+    /* The page's URL check is the kit's safeUrl, beside the escaper. This asserts that the check the page holds works in a real DOM: http/https/relative pass
+     * through and a javascript: scheme collapses to the empty string.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
-    assert.equal(ctx.evaluate("typeof window.safeUrl"), "function", "the shared script must install window.safeUrl");
-    assert.equal(ctx.evaluate("window.safeUrl('https://logo.example/x.png')"), "https://logo.example/x.png", "https URLs must pass through");
-    assert.equal(ctx.evaluate("window.safeUrl('/relative.png')"), "/relative.png", "relative URLs must pass through");
-    assert.equal(ctx.evaluate("window.safeUrl('javascript:alert(1)')"), "", "a javascript: URL must collapse to the empty string");
+    assert.equal(ctx.evaluate("typeof window.harnessExports.safeUrl"), "function", "the shared script must install window.safeUrl");
+    assert.equal(ctx.evaluate("window.harnessExports.safeUrl('https://logo.example/x.png')"), "https://logo.example/x.png", "https URLs must pass through");
+    assert.equal(ctx.evaluate("window.harnessExports.safeUrl('/relative.png')"), "/relative.png", "relative URLs must pass through");
+    assert.equal(ctx.evaluate("window.harnessExports.safeUrl('javascript:alert(1)')"), "", "a javascript: URL must collapse to the empty string");
   });
 
   test("channelDisplayHtml neutralizes a dangerous-scheme logo URL to an empty src", async () => {
 
-    /* A logo URL with a javascript: scheme must not survive into the img src. safeUrl collapses it to "", so the rendered src is empty (the onerror fallback then
+    /* A logo URL with a javascript: scheme must not survive into the img src. safeUrl collapses it to "", so the rendered src is empty (the image fallback then
      * reveals the text). We assert the src is empty and that the crafted scheme string does not appear anywhere in the rendered markup.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<div id=\"cdh-js\">' + " +
-      "window.channelDisplayHtml('javascript:alert(1)', 'NBC', 'lc', 'tc', 'both') + '</div>')");
+      "window.harnessExports.channelDisplayHtml({ logoClass: 'lc', logoUrl: 'javascript:alert(1)', mode: 'both', name: 'NBC', textClass: 'tc' }) + '</div>')");
 
     assert.equal(ctx.evaluate("document.querySelector('#cdh-js img').getAttribute('src')"), "", "a javascript: logo URL must render as an empty src");
     assert.equal(ctx.evaluate("document.querySelector('#cdh-js').innerHTML.indexOf('javascript:')"), -1, "the dangerous scheme must not appear in the markup");
@@ -4099,10 +4190,11 @@ describe("shared.ts: window.safeUrl (URL-safety SSOT) and renderer URL handling"
     /* Even a scheme-valid URL must be attribute-escaped: a double quote in an https URL would otherwise close the src attribute and inject markup. We assert the
      * img's decoded src round-trips the raw URL (so the quote survived as an entity) and that no injected element parsed out.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<div id=\"cdh-q\">' + " +
-      "window.channelDisplayHtml('https://logo.example/x.png?a=1\\\"><img id=pwned src=y>', 'NBC', 'lc', 'tc', 'both') + '</div>')");
+      "window.harnessExports.channelDisplayHtml({ logoClass: 'lc', logoUrl: 'https://logo.example/x.png?a=1\\\"><img id=pwned src=y>', mode: 'both', name: 'NBC', " +
+      "textClass: 'tc' }) + '</div>')");
 
     assert.ok(ctx.evaluate("document.querySelector('#cdh-q #pwned')") === null, "no injected element may parse out of the escaped src");
     assert.equal(ctx.evaluate("document.querySelector('#cdh-q img').getAttribute('src')"), "https://logo.example/x.png?a=1\"><img id=pwned src=y>",
@@ -4113,20 +4205,21 @@ describe("shared.ts: window.safeUrl (URL-safety SSOT) and renderer URL handling"
 
     /* serviceIconHtml accepts an explicit iconUrl that becomes the src; a javascript: value must be collapsed to "" by safeUrl just like channelDisplayHtml's logo.
      */
-    await using ctx = await setupSharedRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<div id=\"svc-js\">' + " +
-      "window.serviceIconHtml('example.com', 'Svc', 'ic', 'tc', 'both', 'javascript:alert(1)') + '</div>')");
+      "window.harnessExports.serviceIconHtml({ domain: 'example.com', iconClass: 'ic', iconUrl: 'javascript:alert(1)', mode: 'both', name: 'Svc', " +
+      "textClass: 'tc' }) + '</div>')");
 
     assert.equal(ctx.evaluate("document.querySelector('#svc-js img').getAttribute('src')"), "", "a javascript: icon URL must render as an empty src");
     assert.equal(ctx.evaluate("document.querySelector('#svc-js').innerHTML.indexOf('javascript:')"), -1, "the dangerous scheme must not appear in the markup");
   });
 });
 
-describe("setupSharedRuntime: a script that throws during setup", () => {
+describe("openLandingPage: a page that fails during its setup", () => {
 
   test("rejects the setup and closes its page", async () => {
 
-    await checkThrowingSetupClosesPage(setupSharedRuntime);
+    await checkThrowingSetupClosesPage(openLandingPage);
   });
 });

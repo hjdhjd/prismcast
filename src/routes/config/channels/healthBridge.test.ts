@@ -16,7 +16,7 @@ import { flushHealthStateNow, loadHealthState, markSignInVerified, markSourceFai
 import { getResolvedChannel, getSourceDomain, getSourceRows, getSourceSignInSubject, getUnlistedSources, mutateServiceOrder, readTuneWalk, setChannelSources,
   setServiceOrder } from "../../../config/services.ts";
 import { mkdtemp, rm } from "node:fs/promises";
-import type { ChannelTablePatch } from "./table.ts";
+import type { ChannelTablePatch } from "./table.shared.ts";
 import type { SignInSubject } from "../../../types/index.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";

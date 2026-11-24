@@ -6,30 +6,20 @@
  * whole catalog renders. This file never calls usePageTestCatalog(), so it imports PrismCast statically, every module it loads reads the whole catalog, and the
  * row check createDomTestContext runs passes its page.
  *
- * One page at / on a fresh data directory serves every row, so the file pays for one parse of the whole catalog, and each row drives the page the row before it
- * left. A recorder of the Window's error and unhandledrejection events and of console.error calls is in place before any script runs, and every row reads it
- * empty, together with a display row for every channel the server's listing holds, after the page settles.
+ * One page at / on a fresh data directory serves every row, opened through its real entry as a first visit finds it, so the setup wizard opens over every service
+ * the whole catalog offers as the page starts. The file pays for one parse of the whole catalog, and each row drives the page the row before it left. A recorder
+ * of the Window's error and unhandledrejection events and of console.error calls is in place before the entry runs, and every row reads it empty, together with a
+ * display row for every channel the server's listing holds, after the page settles.
  */
-import { EVENT_SOURCE_STUB, createDomTestContext } from "../../helpers/dom.helpers.ts";
 import { after, before, describe, test } from "node:test";
-import type { DisposableDomTestContext } from "../../helpers/dom.helpers.ts";
+import { ACTIONS } from "../../../src/routes/clientActions.shared.ts";
+import type { DisposableLandingPage } from "../../helpers/dom.helpers.ts";
 import type { Element } from "happy-dom";
 import { PAGE_TEST_CHANNEL_KEYS } from "../../helpers/catalog.helpers.ts";
 import { SERVICE_BOX_SELECTOR } from "./config-runtime/config-runtime.helpers.ts";
 import assert from "node:assert/strict";
 import { getChannelListing } from "../../../src/config/userChannels.ts";
-
-// The page's scripts the file runs, each named by a marker exactly one script carries: the scripts behind the channel table and the data scripts their own
-// suites run beside them.
-const PAGE_SCRIPTS: readonly { readonly marker: string; readonly name: string }[] = [
-
-  { marker: "window.channelTable = {", name: "shared" },
-  { marker: "var channelSelectorsByDomain", name: "channel selector data" },
-  { marker: "window.__wizardCategories = ", name: "wizard data" },
-  { marker: "window.openTagManager", name: "channels" },
-  { marker: "window.submitSettingsForm", name: "config" },
-  { marker: "window.toggleStreamPopover", name: "status" }
-];
+import { openLandingPage } from "../../helpers/dom.helpers.ts";
 
 // The recorder of everything the page reports as a failure, installed before any script runs.
 const FAILURE_RECORDER = [
@@ -48,11 +38,11 @@ const DISPLAY_ROWS = "tr[id^=\"display-row-\"]";
 
 describe("the page's scripts over the whole builtin channel catalog", () => {
 
-  let page: DisposableDomTestContext | undefined;
+  let page: DisposableLandingPage | undefined;
 
   before(async () => {
 
-    page = await createDomTestContext();
+    page = await openLandingPage({ beforeScripts: (ctx) => { ctx.evaluate(FAILURE_RECORDER); }, unseenWizard: true });
   });
 
   after(async () => {
@@ -64,7 +54,7 @@ describe("the page's scripts over the whole builtin channel catalog", () => {
    * Answers the file's one page.
    * @returns The page every row drives.
    */
-  function onePage(): DisposableDomTestContext {
+  function onePage(): DisposableLandingPage {
 
     assert.ok(page, "the file's page is created before its rows run");
 
@@ -106,30 +96,16 @@ describe("the page's scripts over the whole builtin channel catalog", () => {
     }
   }
 
-  test("the shared, status, channels and config scripts run with their data scripts, in document order, and initialize over every row", async () => {
+  test("the page's own start-up runs every script once, in the page's order, and initializes over every row", async () => {
 
-    /* status.ts opens its event stream as it runs, so the harness's EventSource stub stands in for the one class happy-dom lacks. It also arms its duration
-     * ticker and its reconnect watchdog as intervals, and an interval never ends, so the settle would wait on them forever: setInterval is a no-op for the
-     * page, as the login rows of the config suites make it, and every other timer the page arms runs as it would.
+    /* The file opened the page through its real entry, which runs each start-up once in the page's order, and each action id's handler is registered by the
+     * start-up of the feature that owns it, so an id with no handler in the registry is a start-up that did not run.
      */
     const ctx = onePage();
+    const unhandled = ctx.evaluateJson("(" + JSON.stringify(Object.values(ACTIONS)) + ").filter((id) => window.harnessExports.registeredHandler(id) === null)");
 
-    ctx.evaluate(FAILURE_RECORDER);
-    ctx.evaluate(EVENT_SOURCE_STUB);
-    ctx.evaluate("window.setInterval = () => 0;");
+    assert.deepEqual(unhandled, [], "every action id has its handler once the page's start-ups have run");
 
-    const indexes = PAGE_SCRIPTS.map(({ marker, name }) => {
-
-      const matches = ctx.scripts.filter((script) => script.content.includes(marker));
-
-      assert.equal(matches.length, 1, "exactly one script on the page is the " + name + " script");
-
-      return matches[0]?.index ?? -1;
-    });
-
-    const wanted = new Set(indexes);
-
-    assert.deepEqual(ctx.runScripts((script) => wanted.has(script.index)), indexes.toSorted((left, right) => left - right), "the scripts run in document order");
     assert.ok(getChannelListing().length > PAGE_TEST_CHANNEL_KEYS.length, "the page renders the whole catalog rather than the page-test catalog");
 
     await settleWhole("the scripts ran");
@@ -190,7 +166,7 @@ describe("the page's scripts over the whole builtin channel catalog", () => {
     const ctx = onePage();
     const keys = Array.from(ctx.document.querySelectorAll(DISPLAY_ROWS)).map((row) => row.id.slice("display-row-".length));
 
-    ctx.evaluate("window.channelTable.applyPatch(" + JSON.stringify({ logos: Object.fromEntries(keys.map((key) => [ key, LOGO_URL ])) }) + ");");
+    ctx.evaluate("window.harnessExports.channelTable.applyPatch(" + JSON.stringify({ logos: Object.fromEntries(keys.map((key) => [ key, LOGO_URL ])) }) + ");");
 
     await settleWhole("the logo pass");
 

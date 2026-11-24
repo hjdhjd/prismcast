@@ -6,7 +6,7 @@
  */
 import { describe, test } from "node:test";
 import { emitStreamHealthChanged, subscribeToStatus } from "../streaming/statusEmitter.ts";
-import type { StreamStatus } from "../streaming/statusEmitter.ts";
+import type { StreamStatus } from "../streaming/statusEmitter.shared.ts";
 import assert from "node:assert/strict";
 import { collectStreamStatuses } from "./status.helpers.ts";
 

@@ -3,10 +3,13 @@
  * logs.ts: Log viewing endpoint for PrismCast.
  */
 import type { Express, Request, Response } from "express";
+import type { LogLevelFilter, LogsResponse } from "./logs.shared.ts";
 import { isConsoleLogging, subscribeToLogs } from "../utils/index.ts";
 import { sendErrorResponse, sendValidationError } from "./config/http/envelope.ts";
 import { CONFIG } from "../config/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
+import { LOG_LEVEL_FILTERS } from "./logs.shared.ts";
+import type { LogEntry } from "../utils/index.ts";
 import type { Nullable } from "../types/index.ts";
 import fs from "node:fs";
 import { getLogFilePath } from "../config/paths.ts";
@@ -20,30 +23,11 @@ const { promises: fsPromises } = fs;
  * have no prefix.
  */
 
-interface LogEntry {
-
-  categoryTag?: string;
-  level: "debug" | "error" | "info" | "warn";
-  message: string;
-  timestamp: string;
-}
-
-interface LogsResponse {
-
-  entries: LogEntry[];
-  filtered: number;
-  mode: "console" | "file";
-  total: number;
-}
-
-/* The levels a caller may filter on. Debug is absent because debug entries are gated at the logging source through the PRISMCAST_DEBUG category filter (see
- * utils/debugFilter.ts) rather than through this query parameter, so asking for it here could never narrow anything. A level outside this set is answered as a
- * validation error rather than quietly ignored: a caller that misspells a level otherwise receives every entry and has no way to tell that its filter did
- * nothing.
+/* The levels a caller may filter on are the ones the log viewer offers (logs.shared.ts). A level outside them is answered as a validation error rather than
+ * quietly ignored: a caller that misspells a level otherwise receives every entry and has no way to tell that its filter did nothing. The answer lists the levels
+ * in alphabetical order.
  */
-const LOG_LEVEL_FILTERS = [ "error", "info", "warn" ] as const;
-
-type LogLevelFilter = (typeof LOG_LEVEL_FILTERS)[number];
+const VALID_LEVELS: readonly LogLevelFilter[] = LOG_LEVEL_FILTERS.map(({ level }) => level).toSorted();
 
 /**
  * Tests whether a raw query value names a level a caller may filter on. Express types a repeated query parameter as an array, so the string check rejects
@@ -53,7 +37,7 @@ type LogLevelFilter = (typeof LOG_LEVEL_FILTERS)[number];
  */
 function isLogLevelFilter(value: unknown): value is LogLevelFilter {
 
-  return (typeof value === "string") && (LOG_LEVEL_FILTERS as readonly string[]).includes(value);
+  return (typeof value === "string") && VALID_LEVELS.some((level) => level === value);
 }
 
 /**
@@ -71,7 +55,7 @@ function rejectUnrecognizedLevel(level: unknown, res: Response): boolean {
     return false;
   }
 
-  sendValidationError(res, { error: "The log level must be one the log viewer offers.", validLevels: [...LOG_LEVEL_FILTERS] });
+  sendValidationError(res, { error: "The log level must be one the log viewer offers.", validLevels: [...VALID_LEVELS] });
 
   return true;
 }

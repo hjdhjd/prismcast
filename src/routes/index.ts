@@ -18,6 +18,7 @@ import { setupPlaylistEndpoint } from "./playlist.ts";
 import { setupPrerollRoutes } from "../streaming/preroll.ts";
 import { setupRootEndpoint } from "./root/index.ts";
 import { setupServicesEndpoint } from "./services.ts";
+import { setupStaticEndpoint } from "./static.ts";
 import { setupStreamsEndpoint } from "./streams.ts";
 import { setupUpgradeEndpoint } from "./upgrade.ts";
 
@@ -45,6 +46,7 @@ export function setupRoutes(app: Express): void {
   setupPrerollRoutes(app);
   setupServicesEndpoint(app);
   setupRootEndpoint(app);
+  setupStaticEndpoint(app);
   setupStreamsEndpoint(app);
   setupUpgradeEndpoint(app);
 }

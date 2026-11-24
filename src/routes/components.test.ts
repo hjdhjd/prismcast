@@ -1,13 +1,14 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * components.test.ts: Unit tests for the reusable HTML component generators in components.ts. The exports are pure string-building functions (buttons,
- * badges, status indicators, service display spans, anchor toggles, text inputs, selects, sections, panel headers). Tests focus on output structure, attribute
- * presence/absence, HTML escaping of user-provided text, and the optional-flag fork in each generator. The wizard modal generator lives in
+ * badges, status indicators, service display spans, anchor toggles, text inputs, selects, sections, panel headers, data blocks). Tests focus on output structure,
+ * attribute presence/absence, HTML escaping of user-provided text, and the optional-flag fork in each generator. The wizard modal generator lives in
  * components.wizard.test.ts to keep each file under the per-file LOC cap.
  */
-import { BADGE_VARIANTS, generateAnchorToggle, generateBadge, generateButton, generatePanelHeader, generateSection, generateSelect, generateStatusIndicator,
-  generateTextInput, serviceDisplaySpan } from "./components.ts";
+import { BADGE_VARIANTS, generateBadge } from "./components.shared.ts";
 import { describe, test } from "node:test";
+import { generateAnchorToggle, generateButton, generateDataBlock, generatePanelHeader, generateSection, generateSelect, generateStatusIndicator, generateTextInput,
+  serviceDisplaySpan } from "./components.ts";
 import { ICON_ANCHOR } from "./icons.ts";
 import assert from "node:assert/strict";
 
@@ -19,6 +20,22 @@ describe("serviceDisplaySpan", () => {
     assert.equal(serviceDisplaySpan("A&B", "tv.example.test", "https://tv.example.test/icon.png?a=1&b=2", true),
       "<span class=\"provider-display\" data-domain=\"tv.example.test\" data-icon-url=\"https://tv.example.test/icon.png?a=1&amp;b=2\" data-sm>A&amp;B</span>");
     assert.equal(serviceDisplaySpan("Channel Website"), "<span class=\"provider-display\">Channel Website</span>", "a service with no domain carries its name alone");
+  });
+});
+
+describe("generateDataBlock", () => {
+
+  test("a value holding </script leaves its block whole and reads back equal", () => {
+
+    // A value can carry any text, so the writer escapes each "<" and the block holds no end tag but its own: a parser reads the whole block, and the page parses
+    // back the value it was given.
+    const data = { name: "</script><script>alert(1)</script>", notes: [ "</SCRIPT >", "a < b" ] };
+    const open = "<script type=\"application/json\" id=\"probe-data\">";
+    const block = generateDataBlock("probe-data", data);
+
+    assert.ok(block.startsWith(open), "the block opens with its JSON type and its id");
+    assert.equal(block.match(/<\/script/giu)?.length, 1, "the block holds one end tag, its own");
+    assert.deepEqual(JSON.parse(block.slice(open.length, -"</script>".length)), data, "the block's text parses back to the value it was given");
   });
 });
 
@@ -57,7 +74,8 @@ describe("generateButton", () => {
 
   test("emits data-click-action when an action is provided", () => {
 
-    // The action attribute is dispatched at runtime by the project-wide action dispatcher in shared.ts; the button itself carries no inline onclick handler.
+    // The action attribute is dispatched at runtime by the project-wide action dispatcher in src/webui/kit/actions.ts; the button itself carries no inline onclick
+    // handler.
     const html = generateButton("Save", { action: "submit-form", variant: "primary" });
 
     assert.match(html, /data-click-action="submit-form"/);

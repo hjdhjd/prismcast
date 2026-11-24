@@ -15,16 +15,17 @@
  * A route whose store write finds the record it names gone throws this module's not-found refusal from inside the write, which writes nothing and answers 404
  * through sendErrorResponse.
  */
+import type { ErrorBody, ErrorEnvelope, ErrorPayload, ServiceWarning, SuccessEnvelope } from "./envelope.shared.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { LOG, formatError, isPlainObject } from "../../../utils/index.ts";
 import type { NextFunction, Request, Response } from "express";
 import { buildChannelTablePatch, generateTagFilterContent, generateTagManagerBody } from "../channels/table.ts";
 import { getActiveTagVocabulary, getTagRegistry } from "../../../config/userChannels.ts";
-import type { ChannelTablePatch } from "../channels/table.ts";
+import type { ChannelTablePatch } from "../channels/table.shared.ts";
 import { ConfigurationRejectedError } from "../../../config/index.ts";
 import { FileStoreRefusalError } from "../../../config/persistence.ts";
 import type { Nullable } from "../../../types/index.ts";
-import { PLAYLIST_HINT } from "../channels/http/playlistHint.ts";
+import { PLAYLIST_HINT } from "../channels/http/playlistHint.shared.ts";
 
 // The sentence a route answers beside a success when a process write it made applies to the running configuration but the file refused it.
 export const UNSAVED_CHANGE_WARNING = "This change is in effect, but the configuration file could not be saved, so it will revert when PrismCast restarts.";
@@ -60,7 +61,7 @@ export interface SuccessPayload {
   playlistHint?: boolean;
 
   // Warning when a save leaves a channel on a service off the list. The client shows this as a toast with an Add X action.
-  serviceWarning?: { serviceLabel: string; serviceTag: string };
+  serviceWarning?: ServiceWarning;
 
   // When true, the response includes the tag UI bundle (active, filterContent, modalBody, registry) used by tag management endpoints to refresh the filter
   // dropdown and tag manager modal after a tag vocabulary change.
@@ -75,62 +76,30 @@ export interface SuccessPayload {
  */
 export function sendSuccess(res: Response, payload: SuccessPayload = {}): void {
 
-  // Start with data so reserved fields written below always win on collision. This protects the envelope contract from accidental overrides by caller-provided
-  // data keys that happen to collide with reserved names.
-  const body: Record<string, unknown> = (payload.data !== undefined) ? { ...payload.data } : {};
-
-  body["success"] = true;
-
-  if(payload.message !== undefined) {
-
-    body["message"] = payload.playlistHint ? (payload.message + PLAYLIST_HINT) : payload.message;
-  }
-
   // Patch derivation: an explicit patch wins; otherwise compute from affectedKeys. An empty or absent affectedKeys array produces no patch since there's nothing
   // to update (`?.length` is undefined for absent, 0 for empty - both falsy).
-  if(payload.patch !== undefined) {
-
-    body["patch"] = payload.patch;
-  } else if(payload.affectedKeys?.length) {
-
-    body["patch"] = buildChannelTablePatch(payload.affectedKeys);
-  }
+  const patch = payload.patch ?? (payload.affectedKeys?.length ? buildChannelTablePatch(payload.affectedKeys) : undefined);
 
   // The tag UI bundle is attached verbatim to match the existing tag-endpoint contract the client expects.
-  if(payload.tags) {
+  const tags = payload.tags ?
+    { active: getActiveTagVocabulary(), filterContent: generateTagFilterContent(), modalBody: generateTagManagerBody(), registry: getTagRegistry() } : {};
 
-    body["active"] = getActiveTagVocabulary();
-    body["filterContent"] = generateTagFilterContent();
-    body["modalBody"] = generateTagManagerBody();
-    body["registry"] = getTagRegistry();
-  }
+  /* The body is the shared envelope the page reads, so the compiler holds each reserved field the sender writes to the type the page reads it as. It starts with
+   * data so the reserved fields written after it always win on collision, which protects the envelope contract from accidental overrides by caller-provided data
+   * keys that happen to collide with reserved names. Each optional field is written only when the answer carries it.
+   */
+  const body: SuccessEnvelope = {
 
-  if(payload.serviceWarning !== undefined) {
-
-    body["serviceWarning"] = payload.serviceWarning;
-  }
-
-  if(payload.persistenceWarning !== undefined) {
-
-    body["persistenceWarning"] = payload.persistenceWarning;
-  }
+    ...payload.data,
+    success: true,
+    ...((payload.message !== undefined) ? { message: payload.playlistHint ? (payload.message + PLAYLIST_HINT) : payload.message } : {}),
+    ...((patch !== undefined) ? { patch } : {}),
+    ...tags,
+    ...((payload.serviceWarning !== undefined) ? { serviceWarning: payload.serviceWarning } : {}),
+    ...((payload.persistenceWarning !== undefined) ? { persistenceWarning: payload.persistenceWarning } : {})
+  };
 
   res.json(body);
-}
-
-/**
- * Rich error payload shape: a required `error` message plus arbitrary extension fields the endpoint wants to attach (e.g., `validTags`, `validFields`,
- * `entries`, etc.). The simple `{ error: string }` envelope is a special case of this shape when no extensions are present, so the polymorphic helpers below
- * unify both under one mental model. Wire format on the response is `{ ...payload, success: false }`, with the envelope marker always winning on collision so
- * a caller cannot accidentally override it.
- */
-export interface ErrorPayload {
-
-  readonly error: string;
-
-  // Extension fields the endpoint wants to attach. Any key other than `error` (and the reserved envelope marker `success`) is passed through verbatim. Reserved
-  // marker collisions are resolved in favor of the envelope - see sendError.
-  readonly [extension: string]: unknown;
 }
 
 /**
@@ -138,12 +107,6 @@ export interface ErrorPayload {
  * `{ error: input }`); an ErrorPayload is the rich case (extensions attached verbatim). The simple case is a true special case of the rich case under one helper.
  */
 export type ErrorInput = ErrorPayload | string;
-
-/**
- * Body shape accepted by sendError. Either a rich error payload (with optional extensions) for top-level errors, or a field-keyed `errors` map (for form
- * submissions that report multiple field errors at once). Every error response produced by this module uses one of these two shapes.
- */
-export type ErrorBody = ErrorPayload | { errors: Record<string, string> };
 
 /**
  * Sends an error response at the given status code with the given body. This is the single source of truth for non-success response shapes - every sendXError
@@ -155,7 +118,7 @@ export type ErrorBody = ErrorPayload | { errors: Record<string, string> };
  */
 export function sendError(res: Response, status: number, body: ErrorBody): void {
 
-  res.status(status).json({ ...body, success: false });
+  res.status(status).json({ ...body, success: false } satisfies ErrorEnvelope);
 }
 
 /**

@@ -21,7 +21,7 @@ import { bootApp, createIntegrationContext, initializePersistence, pathInDataDir
   writePersistedJson } from "../../helpers/integration.helpers.ts";
 import { getServiceOrder, isServiceTagEnabled, mutateServiceOrder, setServiceOrder } from "../../../src/config/services.ts";
 import type { IntegrationContext } from "../../helpers/integration.helpers.ts";
-import type { LogEntry } from "../../../src/utils/logEmitter.ts";
+import type { LogEntry } from "../../../src/utils/logEmitter.shared.ts";
 import type { SettingsSaveChanges } from "../../../src/routes/config/settings.ts";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";

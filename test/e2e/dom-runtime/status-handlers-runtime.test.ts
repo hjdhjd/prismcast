@@ -1,19 +1,17 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * status-handlers-runtime.test.ts: DOM-runtime coverage for the PrismCast status display script (src/routes/root/scripts/status.handlers.ts). The unit suite next
- * to status.ts asserts the SHAPE of the emitted string ("the script defines window.toggleStreamPopover"); this suite asserts the RUNTIME BEHAVIOR of every handler,
- * formatter, renderer, and DOM mutator the status display drives.
+ * status-handlers-runtime.test.ts: DOM-runtime coverage for the PrismCast status display's handlers (src/webui/status/handlers.ts): the RUNTIME BEHAVIOR of every
+ * handler, formatter, renderer, and DOM mutator the status display drives, and the display's words and colors (src/webui/status/labels.ts).
  *
  * The bug class this tier catches is the one most likely to bite the operator-facing UI: an off-by-one in formatDuration's threshold ladder, a wrong CSS-variable
  * token in renderHealthCellContent, a missed branch in updateStreamRow's structural-change classifier, a stale fallback in buildStreamPopoverContent, a typo in
- * the system-health element id. These regressions ship past the unit suite (the string shape is still right) and past the rendering suite (the static HTML shell
- * is still right) but blow up the moment a status event arrives and the operator stares at a wrong number, a missing badge, or an empty popover.
+ * the system-health element id. These regressions ship past the compiler and past the rendering suite (the static HTML shell is still right) but blow up the
+ * moment a status event arrives and the operator stares at a wrong number, a missing badge, or an empty popover.
  *
- * Architectural note: this suite is structurally different from the sibling DOM-runtime suites (shared/channels/config). Those scripts have their handler
- * logic tangled with their IIFE init code, so the only way to exercise their behavior is to execute the emitted script string in a synthetic DOM via runScripts.
- * status.handlers.ts exposes every handler, formatter, renderer, and DOM mutator as free-standing TypeScript functions over a HandlerContext literal. That makes
- * them directly importable as TS - this suite calls them with synthetic context literals instead of running the emitted script. Because the production module
- * separates the handlers from the IIFE, the tests call them directly rather than executing script strings.
+ * Architectural note: this suite is structurally different from the sibling DOM-runtime suites (shared/channels/config), which run the page's real entry and
+ * reach each feature through what its start-up wires. handlers.ts exposes every handler, formatter, renderer, and DOM mutator as free-standing TypeScript
+ * functions over a HandlerContext, which the status display's start-up builds once, so this suite calls them directly with synthetic context literals whose
+ * collaborators record what each handler asks of them.
  *
  * Harness usage: createDomTestContext is reused for the synthetic Document. The bootApp listener is incidental (we don't fetch from these handlers), but the page
  * HTML provides realistic structural fixtures (#streams-tbody, #system-health, #health-popover-menu, #health-popover-state, #stream-count, #stream-popover-menu,
@@ -31,22 +29,24 @@
  *   - When a runtime rule reveals a real bug, assert current (buggy) behavior with a FIX-PENDING comment showing exactly which assertion to flip post-fix.
  *     Do NOT fix the production module in this suite - fixes are a separate authorized arc.
  */
-import type { BrowseLoginCardUpdate, ClientExternals, ClientState, HandlerContext, SnapshotPayload,
-  StreamSummary } from "../../../src/routes/root/scripts/status.handlers.ts";
+import type { BrowseLoginCardUpdate, LoginAlertView } from "../../../src/routes/root/loginAlert.shared.ts";
+import type { ClientExternals, ClientState, HandlerContext, SnapshotView, StreamView } from "../../../src/webui/status/handlers.ts";
+import type { SourceAttemptStatus, StreamRemoval } from "../../../src/streaming/statusEmitter.shared.ts";
 import { after, before, describe, test } from "node:test";
+import type { ChannelPatch } from "../../../src/webui/kit/channelTable.ts";
 import type { DisposableDomTestContext } from "../../helpers/dom.helpers.ts";
-import type { LoginAlertView } from "../../../src/routes/root/loginAlert.ts";
 import assert from "node:assert/strict";
 import { usePageTestCatalog } from "../../helpers/catalog.helpers.ts";
 
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
 usePageTestCatalog();
 
-const handlers = await import("../../../src/routes/root/scripts/status.handlers.ts");
+const handlers = await import("../../../src/webui/status/handlers.ts");
+const labels = await import("../../../src/webui/status/labels.ts");
 const { renderLoginAlert, renderLoginCheck } = await import("../../../src/routes/root/loginAlert.ts");
-const { clientEscapeHtml } = await import("../../../src/routes/root/scripts/clientEscape.ts");
+const { escapeHtml } = await import("../../../src/utils/markup.shared.ts");
 const { createDomTestContext } = await import("../../helpers/dom.helpers.ts");
-const { generateBadge } = await import("../../../src/routes/components.ts");
+const { generateBadge } = await import("../../../src/routes/components.shared.ts");
 
 // The bits-per-second a native stream reports in the rows that assert how the codec detail line renders a native bitrate.
 const NATIVE_BANDWIDTH = 5000000;
@@ -55,7 +55,7 @@ const NATIVE_BANDWIDTH = 5000000;
 const EMPTY_LOGIN_ALERT: LoginAlertView = { badge: "", lines: "", menu: "", serviceLogins: {} };
 
 /**
- * Recorded invocation log for the stubbed externals. Tests inspect this to assert that handlers delegated to the right window.* surface with the right arguments.
+ * Recorded invocation log for the stubbed externals. Tests inspect this to assert that handlers delegated to the right collaborator with the right arguments.
  * Numeric counters track call counts for shapeless surfaces (close, updateRestartDialogStatus); arrays track argument tuples for surfaces whose shape matters.
  * updateBrowseLoginCardToasts records how many pop-ups had been shown and dismissed as each login card hook call landed, so a row can read that the hook ran
  * after its view's pop-up work.
@@ -67,7 +67,7 @@ interface ExternalsRecorder {
   copyToClipboardCalls: { message: string; text: string }[];
   dismissToastCalls: HTMLElement[];
   dropdownsCloseCount: number;
-  dropdownsOpeners: { menu: HTMLElement; opener: () => HTMLElement | null }[];
+  dropdownsOpeners: { menu: Element; opener: () => HTMLElement | null }[];
   processServiceDisplaysCalls: { lines: number; menu: number }[];
   showToastCalls: { duration: number | undefined; message: string; toast: HTMLElement; type: string }[];
   updateBrowseLoginCardCalls: BrowseLoginCardUpdate[];
@@ -87,13 +87,10 @@ interface HandlerContextHarness {
 /**
  * Builds a HandlerContext literal over the supplied document. Externals are stubbed with recording surfaces so tests can assert on invocation shape. State
  * defaults to handlers.createInitialState(); callers can supply a partial override (most commonly a pre-seeded streamData/systemData/expandedStreams) which is merged on
- * top of the defaults. The optional `updateRestartDialogStatusDefined` flag controls whether the optional config.ts trampoline is wired - set to false to assert
- * the streamRemoved-without-restart-dialog branch - and `updateBrowseLoginCardDefined` does the same for channels.ts's login card hook and the loginCheck handler.
+ * top of the defaults.
  */
 function makeHandlerContext(document: Document, options?: {
   readonly state?: Partial<ClientState>;
-  readonly updateBrowseLoginCardDefined?: boolean;
-  readonly updateRestartDialogStatusDefined?: boolean;
 }): HandlerContextHarness {
 
   const recorder: ExternalsRecorder = {
@@ -114,37 +111,37 @@ function makeHandlerContext(document: Document, options?: {
   // Production's channelDisplayHtml renders an <img> + <span> for the logo path and a bare <span> when the logo is missing. The test stub mirrors the bare-span
   // shape for both branches so assertions on rendered HTML can match against a deterministic, readable substring like "<span class=\"channel-text\">Foo</span>".
   // Tests that need to verify logo-vs-text branching read the channelDisplayCalls log instead of inspecting the HTML. The toast stub answers a fresh element for
-  // each pop-up, as shared.ts's showToast answers the toast it shows, so a row can read which pop-up a later dismissal names. The service-display stub records
+  // each pop-up, as the kit's showToast answers the toast it shows, so a row can read which pop-up a later dismissal names. The service-display stub records
   // how many service display spans the login alert's menu and lines hold at each call, so a row can read that the pass ran once those places were written.
   const externals: ClientExternals = {
 
-    channelDisplayHtml(logoUrl, name, logoClass, textClass): string {
+    channelDisplayHtml({ logoClass, logoUrl, name, textClass }): string {
 
       recorder.channelDisplayCalls.push({ logoClass, logoUrl, name, textClass });
 
       return "<span class=\"" + textClass + "\">" + name + "</span>";
     },
     channelTable: { applyPatch: (patch: unknown): void => { recorder.applyPatchCalls.push(patch); } },
-    copyToClipboard: (text: string, message: string): void => { recorder.copyToClipboardCalls.push({ message, text }); },
+    copyToClipboard: async (text: string, message: string): Promise<void> => { recorder.copyToClipboardCalls.push({ message, text }); await Promise.resolve(); },
     dismissToast: (toast: HTMLElement): void => { recorder.dismissToastCalls.push(toast); },
     dropdowns: {
 
       close: (): void => { recorder.dropdownsCloseCount++; },
-      setOpener: (menu: HTMLElement, opener: () => HTMLElement | null): void => { recorder.dropdownsOpeners.push({ menu, opener }); }
+      setOpener: (menu: Element, opener: () => HTMLElement | null): void => { recorder.dropdownsOpeners.push({ menu, opener }); }
     },
     processServiceDisplays(): void {
 
       recorder.processServiceDisplaysCalls.push({ lines: document.querySelectorAll("#login-alert-lines .provider-display").length,
         menu: document.querySelectorAll("#login-alert-menu .provider-display").length });
     },
-    serviceIconHtml(domain, name, iconClass, _textClass, _mode, iconUrl, options = {}): string {
+    serviceIconHtml({ domain, eager = false, iconClass, iconUrl = "", label, name }): string {
 
-      const safeLabel = clientEscapeHtml(options.label ?? name);
+      const safeLabel = escapeHtml(label ?? name);
 
-      return "<img " + (options.eager ? "" : "loading=\"lazy\" ") + "class=\"" + iconClass + "\" alt=\"" + safeLabel + "\" title=\"" + safeLabel + "\" data-domain=\"" +
-        clientEscapeHtml(domain) + "\" data-icon-url=\"" + clientEscapeHtml(iconUrl) + "\">";
+      return "<img " + (eager ? "" : "loading=\"lazy\" ") + "class=\"" + iconClass + "\" alt=\"" + safeLabel + "\" title=\"" + safeLabel + "\" data-domain=\"" +
+        escapeHtml(domain) + "\" data-icon-url=\"" + escapeHtml(iconUrl) + "\">";
     },
-    showToast(message, type, duration): HTMLElement {
+    showToast(message, { duration, type = "info" } = {}): HTMLElement {
 
       const toast = document.createElement("div");
 
@@ -152,12 +149,12 @@ function makeHandlerContext(document: Document, options?: {
 
       return toast;
     },
-    updateBrowseLoginCard: (options?.updateBrowseLoginCardDefined === false) ? undefined : (update): void => {
+    updateBrowseLoginCard: (update): void => {
 
       recorder.updateBrowseLoginCardCalls.push(update);
       recorder.updateBrowseLoginCardToasts.push({ dismissed: recorder.dismissToastCalls.length, shown: recorder.showToastCalls.length });
     },
-    updateRestartDialogStatus: (options?.updateRestartDialogStatusDefined === false) ? undefined : (): void => { recorder.updateRestartDialogStatusCount++; }
+    updateRestartDialogStatus: (): void => { recorder.updateRestartDialogStatusCount++; }
   };
 
   const state: ClientState = { ...handlers.createInitialState(), ...(options?.state ?? {}) };
@@ -170,10 +167,17 @@ function makeHandlerContext(document: Document, options?: {
 }
 
 /**
- * Minimal StreamSummary factory. Defaults reflect a fresh, healthy capture stream with no clients - tests override the fields they care about. Spread-merge keeps
- * the call site readable: makeStream({ id: "5", health: "stalled", clientCount: 3 }) reads as a positive description of the test scenario.
+ * The fields a row's stream gives, each by its name in the status the server sends. A row gives a field a value the wire never carries, as a stream id that
+ * reads in a failure or a reason with no label, to reach the display's handling of it, so each value is the row's own.
  */
-function makeStream(overrides?: Partial<StreamSummary>): StreamSummary {
+type StreamFixture = { readonly [Field in keyof StreamView]?: unknown };
+
+/**
+ * Minimal stream factory. Defaults reflect a fresh, healthy capture stream with no clients - tests override the fields they care about. Spread-merge keeps
+ * the call site readable: makeStream({ id: "5", health: "stalled", clientCount: 3 }) reads as a positive description of the test scenario. The stream is
+ * read as the display reads one, since the handlers read a field only as the server sends it or, for a row's own value, as its fallback handles it.
+ */
+function makeStream(overrides?: StreamFixture): StreamView {
 
   return {
 
@@ -188,24 +192,36 @@ function makeStream(overrides?: Partial<StreamSummary>): StreamSummary {
     startTime: new Date().toISOString(),
     url: "https://example.test/watch",
     ...(overrides ?? {})
-  };
+  } as StreamView;
 }
 
-/* Global stubs. The browser globals the handlers reference as free identifiers must be seeded on globalThis for the duration of this file:
- *
- *   - requestAnimationFrame: Node does not provide it; the schedulers in status.handlers.ts reference it as a free identifier. Synchronous-fire is the simplest
- *     model so the scheduled callback runs inline and the test's next assertion sees post-rAF state.
- *   - escapeHtml: the shared client-escape SSOT. Production installs window.escapeHtml via shared.ts and the handlers and pure formatters reference it as a bare
- *     global (it is intentionally not a context port - see the ClientExternals doc in status.handlers.ts). The suite provides the real clientEscapeHtml so the
- *     formatters escape exactly as they do in the browser.
- *
- * The before/after pair scopes both installs to this file; we restore the originals (typically undefined) on teardown so other test files are unaffected.
+/**
+ * Reads a row's channel patch as the patch the handlers forward. The handlers hand a patch to the channel table without reading it, so a row's patch carries
+ * only the fields its assertion names.
+ * @param patch - The row's patch.
+ * @returns The patch.
  */
-interface EscapeHtmlGlobal {
+function forwardedPatch(patch: object): ChannelPatch {
 
-  escapeHtml?: (value: string) => string;
+  return patch;
 }
 
+/**
+ * Builds a stream removal's payload for a row's stream, keyed as the row's fixture keys it.
+ * @param id - The stream's id, as the row's fixture gives it.
+ * @returns The payload.
+ */
+function removal(id: string): StreamRemoval {
+
+  const payload: Pick<StreamFixture, "id"> = { id };
+
+  return payload as StreamRemoval;
+}
+
+/* Global stub. The schedulers in handlers.ts reference requestAnimationFrame as a free identifier, which Node does not provide, so it is seeded on globalThis for the
+ * duration of this file. Synchronous-fire is the simplest model so the scheduled callback runs inline and the test's next assertion sees post-rAF state. The
+ * before/after pair scopes the install to this file; we restore the original (typically undefined) on teardown so other test files are unaffected.
+ */
 let originalRaf: typeof globalThis.requestAnimationFrame | undefined;
 
 before(() => {
@@ -218,8 +234,6 @@ before(() => {
 
     return 0;
   };
-
-  (globalThis as EscapeHtmlGlobal).escapeHtml = clientEscapeHtml;
 });
 
 after(() => {
@@ -231,15 +245,13 @@ after(() => {
 
     globalThis.requestAnimationFrame = originalRaf;
   }
-
-  delete (globalThis as EscapeHtmlGlobal).escapeHtml;
 });
 
 /**
  * Helper: cast the happy-dom Document to lib.dom Document. The structural compatibility is high enough that handler code runs cleanly against happy-dom's
  * Document, but the TS types diverge (happy-dom has its own Document class). The cast is unsafe-by-types and safe-by-runtime. It is specific to this suite because
  * we import the handlers as TypeScript and call them with a happy-dom Document directly; the sibling shared/channels/config runtime suites take a structurally
- * different approach (executing emitted script strings via runScripts) and so do not need this Document cast at all.
+ * different approach (running the page's real entry) and so do not need this Document cast at all.
  */
 function asDomDocument(ctx: DisposableDomTestContext): Document {
 
@@ -306,14 +318,12 @@ function heldToast(harness: HandlerContextHarness, service: string): number {
   return harness.recorder.showToastCalls.findIndex((call) => call.toast === held);
 }
 
-describe("status.handlers: createInitialState", () => {
+describe("status/handlers: createInitialState", () => {
 
   test("returns the canonical empty state with rAF gates open and watchdog timestamps zeroed", () => {
 
-    /* The IIFE in status.ts does NOT call createInitialState; it hand-mirrors this shape as the `const state` literal at the top of the IIFE in
-     * generateStatusScript, while the tests use createInitialState as the default for HandlerContext fixtures. The two are parallel definitions kept in sync by
-     * hand: any new field added here must also be added to the IIFE's literal in status.ts, and vice versa. This assertion fixes createInitialState's shape, so
-     * a regression that drops or renames any of its fields surfaces here...but nothing automated keeps status.ts's literal in step with it.
+    /* The status display's start-up builds its state through createInitialState, and the tests use it as the default for HandlerContext fixtures, so the page and
+     * the rows start from one state. This assertion fixes createInitialState's shape, so a regression that drops or renames any of its fields surfaces here.
      */
     const state = handlers.createInitialState();
 
@@ -346,40 +356,22 @@ describe("status.handlers: createInitialState", () => {
   });
 });
 
-describe("status.handlers: HANDLER_CONSTANTS registry", () => {
-
-  test("exposes the script-side constants in declaration order", () => {
-
-    /* HANDLER_CONSTANTS is the SSOT for the constants the emitted script needs. status.ts iterates it to emit `const NAME = <json>;` lines; tests iterate it to
-     * assert the names and values. A regression that adds a new constant must register it here so the emitted script can reference it; a regression that drops
-     * one must update the script bodies that referenced it. Either way, this assertion is the canary.
-     */
-    const names = handlers.HANDLER_CONSTANTS.map((c) => c.name);
-
-    assert.deepEqual(names, [ "BITRATE_MODE_LABELS", "BITS_PER_MEGABIT", "HARDWARE_ACCELERATION_GLYPH", "HARDWARE_ACCELERATION_TITLE", "MAIN_TAB_GROUP",
-      "captureSurfaceReasonLabels", "clientTypeLabels", "healthColorVars", "healthLabels", "resolutionLabels", "rowTints" ]);
-  });
+describe("status/labels: the display's tables", () => {
 
   test("captureSurfaceReasonLabels carries a label for every reason a capture surface can have", () => {
 
     // The forced reason reads as the capture-at-preset setting's own label, so the operator sees the setting that holds the capture at the preset.
-    const entry = handlers.HANDLER_CONSTANTS.find((c) => c.name === "captureSurfaceReasonLabels");
-
-    assert.deepEqual(entry?.value, { filled: "the channel fills the preset", fitted: "matched to the channel", floored: "below the smallest preset",
+    assert.deepEqual(labels.captureSurfaceReasonLabels, { filled: "the channel fills the preset", fitted: "matched to the channel", floored: "below the smallest preset",
       forced: "Always Capture at Preset is on", preset: "at the preset, no recorded size" });
   });
 
   test("healthColorVars carries CSS-variable tokens for every health tag the wire emits", () => {
 
-    /* The health-state values (healthy/buffering/recovering/stalled/error) are the StreamSummary.health union. Each must map to a `var(--*)` token so the badge dot
+    /* The health-state values (healthy/buffering/recovering/stalled/error) are the wire's stream health union. Each must map to a `var(--*)` token so the badge dot
      * picks up the theme color. We assert presence of every key plus the var() prefix so a refactor that swapped to literal hex codes (which would break theming)
      * surfaces here.
      */
-    const entry = handlers.HANDLER_CONSTANTS.find((c) => c.name === "healthColorVars");
-
-    assert.ok(entry, "healthColorVars constant must be registered");
-
-    const value = entry.value as Record<string, string>;
+    const value = labels.healthColorVars;
 
     for(const key of [ "buffering", "error", "healthy", "recovering", "stalled" ]) {
 
@@ -396,8 +388,7 @@ describe("status.handlers: HANDLER_CONSTANTS registry", () => {
      * express. The lookup-and-fallback pattern in getHealthBadge depends on healthLabels NOT carrying a 'recovering' entry - if it did, the static label would
      * win and the level-specific labels would never surface.
      */
-    const entry = handlers.HANDLER_CONSTANTS.find((c) => c.name === "healthLabels");
-    const value = entry?.value as Record<string, string>;
+    const value = labels.healthLabels;
 
     assert.ok(!Object.hasOwn(value, "recovering"),
       "healthLabels must NOT carry a 'recovering' key - getRecoveringLabel owns that dispatch");
@@ -408,8 +399,7 @@ describe("status.handlers: HANDLER_CONSTANTS registry", () => {
     /* The healthy row must have no tint so the table looks clean during normal operation; only problem states (buffering/recovering/stalled/error) get colored
      * backgrounds. The 'transparent' literal for healthy is the contract - a regression that mapped healthy to a var() token would visibly tint every healthy row.
      */
-    const entry = handlers.HANDLER_CONSTANTS.find((c) => c.name === "rowTints");
-    const value = entry?.value as Record<string, string>;
+    const value = labels.rowTints;
 
     assert.equal(value["healthy"], "transparent");
 
@@ -420,7 +410,7 @@ describe("status.handlers: HANDLER_CONSTANTS registry", () => {
   });
 });
 
-describe("status.handlers: formatDuration (pure)", () => {
+describe("status/handlers: formatDuration (pure)", () => {
 
   test("under 60 seconds renders as 'Ns'", () => {
 
@@ -452,7 +442,7 @@ describe("status.handlers: formatDuration (pure)", () => {
   });
 });
 
-describe("status.handlers: formatBytes (pure)", () => {
+describe("status/handlers: formatBytes (pure)", () => {
 
   test("0 bytes renders as the literal '0 B'", () => {
 
@@ -485,7 +475,7 @@ describe("status.handlers: formatBytes (pure)", () => {
   });
 });
 
-describe("status.handlers: formatTime (pure)", () => {
+describe("status/handlers: formatTime (pure)", () => {
 
   test("same-day timestamps render as '{H}:{MM} {AM|PM}' with a 12-hour clock", () => {
 
@@ -536,7 +526,7 @@ describe("status.handlers: formatTime (pure)", () => {
   });
 });
 
-describe("status.handlers: formatTimeAgo (pure)", () => {
+describe("status/handlers: formatTimeAgo (pure)", () => {
 
   test("less than 60 seconds renders as 'just now'", () => {
 
@@ -565,7 +555,7 @@ describe("status.handlers: formatTimeAgo (pure)", () => {
   });
 });
 
-describe("status.handlers: getDomain (pure)", () => {
+describe("status/handlers: getDomain (pure)", () => {
 
   test("returns the last two hostname parts for multi-segment hostnames", () => {
 
@@ -605,7 +595,7 @@ describe("status.handlers: getDomain (pure)", () => {
   });
 });
 
-describe("status.handlers: getRecoveringLabel (pure)", () => {
+describe("status/handlers: getRecoveringLabel (pure)", () => {
 
   test("dispatches level 1-3 to the named labels and level 4+ to 'Reloading page'", () => {
 
@@ -630,7 +620,7 @@ describe("status.handlers: getRecoveringLabel (pure)", () => {
   });
 });
 
-describe("status.handlers: getHealthBadge (pure)", () => {
+describe("status/handlers: getHealthBadge (pure)", () => {
 
   test("renders a status-dot span with the matching CSS-variable color and the label", () => {
 
@@ -664,7 +654,7 @@ describe("status.handlers: getHealthBadge (pure)", () => {
   });
 });
 
-describe("status.handlers: formatLastIssue (pure)", () => {
+describe("status/handlers: formatLastIssue (pure)", () => {
 
   test("'None' when the stream has not yet hit a health event", () => {
 
@@ -701,7 +691,7 @@ describe("status.handlers: formatLastIssue (pure)", () => {
   });
 });
 
-describe("status.handlers: formatAutoRecovery (pure)", () => {
+describe("status/handlers: formatAutoRecovery (pure)", () => {
 
   test("'N/A' when no recovery attempts have happened", () => {
 
@@ -728,7 +718,7 @@ describe("status.handlers: formatAutoRecovery (pure)", () => {
   });
 });
 
-describe("status.handlers: formatClients (pure)", () => {
+describe("status/handlers: formatClients (pure)", () => {
 
   test("'None' when clientCount is 0", () => {
 
@@ -772,7 +762,7 @@ describe("status.handlers: formatClients (pure)", () => {
   });
 });
 
-describe("status.handlers: renderHealthCellContent (pure)", () => {
+describe("status/handlers: renderHealthCellContent (pure)", () => {
 
   test("no client indicator when clientCount is 0; just the badge", () => {
 
@@ -811,7 +801,7 @@ describe("status.handlers: renderHealthCellContent (pure)", () => {
   });
 });
 
-describe("status.handlers: renderDetailCodec (pure)", () => {
+describe("status/handlers: renderDetailCodec (pure)", () => {
 
   test("capture mode without hardware acceleration renders 'Codec: {captureCodec} (Capture)'", () => {
 
@@ -1018,7 +1008,7 @@ describe("status.handlers: renderDetailCodec (pure)", () => {
   });
 });
 
-describe("status.handlers: renderDetailStarted (pure)", () => {
+describe("status/handlers: renderDetailStarted (pure)", () => {
 
   test("renders 'Started: {time}' when no clients are connected", () => {
 
@@ -1050,7 +1040,7 @@ describe("status.handlers: renderDetailStarted (pure)", () => {
   });
 });
 
-describe("status.handlers: updateSystemStatus (DOM mutator)", () => {
+describe("status/handlers: updateSystemStatus (DOM mutator)", () => {
 
   test("no-op when systemData is null (the pre-snapshot state)", () => {
 
@@ -1226,7 +1216,7 @@ describe("status.handlers: updateSystemStatus (DOM mutator)", () => {
   }
 });
 
-describe("status.handlers: buildStreamPopoverContent (DOM mutator)", () => {
+describe("status/handlers: buildStreamPopoverContent (DOM mutator)", () => {
 
   test("renders one popover row per stream with the channel name, duration, and color-coded dot", () => {
 
@@ -1335,8 +1325,8 @@ describe("status.handlers: buildStreamPopoverContent (DOM mutator)", () => {
      * break out of the text context and inject a live element. We seed a show name with a <b> tag plus an ampersand and apostrophe and assert the raw innerHTML
      * carries the angle brackets and ampersand as entities, with no live tag surviving. We inspect innerHTML (raw markup) rather than textContent, which would
      * decode the entities and mask a missing escape. Note: the DOM serializer round-trips a quote/apostrophe in text content back to the literal character (both
-     * are inert there), so this DOM-level test asserts the breakout-prevention guarantee; the byte-exact &quot;/&#39; entity contract is asserted in the clientEscape
-     * parity suite (clientEscape.test.ts).
+     * are inert there), so this DOM-level test asserts the breakout-prevention guarantee; the byte-exact &quot;/&#39; entity contract is asserted by the escaper's own
+     * rows (src/utils/markup.test.ts).
      */
     return (async (): Promise<void> => {
 
@@ -1360,7 +1350,7 @@ describe("status.handlers: buildStreamPopoverContent (DOM mutator)", () => {
   });
 });
 
-describe("status.handlers: updateStreamPopover (DOM mutator)", () => {
+describe("status/handlers: updateStreamPopover (DOM mutator)", () => {
 
   test("no-op when the popover is closed (the menu does not carry .show)", () => {
 
@@ -1417,7 +1407,7 @@ describe("status.handlers: updateStreamPopover (DOM mutator)", () => {
   });
 });
 
-describe("status.handlers: renderStreamsTable (DOM mutator)", () => {
+describe("status/handlers: renderStreamsTable (DOM mutator)", () => {
 
   test("renders the empty-row placeholder when streamData is empty", () => {
 
@@ -1518,7 +1508,7 @@ describe("status.handlers: renderStreamsTable (DOM mutator)", () => {
     return (async (): Promise<void> => {
 
       await using ctx = await createDomTestContext();
-      const streamData: Record<string, StreamSummary> = {};
+      const streamData: Record<string, StreamView> = {};
 
       streamData["zulu"] = makeStream({ channel: "Z", id: "zulu" });
       streamData["alpha"] = makeStream({ channel: "A", id: "alpha" });
@@ -1665,8 +1655,8 @@ describe("status.handlers: renderStreamsTable (DOM mutator)", () => {
 
     /* The show cell is built by concatenating the show name directly into the table innerHTML. External show-name data carrying < or > must be entity-encoded so
      * it cannot break out of the cell and inject a live element. We inspect the cell's innerHTML (raw markup) rather than textContent, which would decode the
-     * entities and hide a missing escape. The strict &quot;/&#39; entity contract is asserted in the clientEscape parity suite; here we assert the breakout-prevention
-     * guarantee that survives the DOM serializer's round-trip.
+     * entities and hide a missing escape. The strict &quot;/&#39; entity contract is asserted by the escaper's own rows; here we assert the
+     * breakout-prevention guarantee that survives the DOM serializer's round-trip.
      */
     return (async (): Promise<void> => {
 
@@ -1692,7 +1682,7 @@ describe("status.handlers: renderStreamsTable (DOM mutator)", () => {
     /* The expanded detail panel concatenates the stream URL directly into the .details-url innerHTML. Stream URLs routinely carry & in their query strings, and a
      * user-supplied channel URL could carry markup characters. The ampersand and any angle brackets must be entity-encoded. We seed a URL with an ampersand-laden
      * query string plus an injected angle-bracket payload and assert the raw innerHTML carries those as entities with no live element parsed out. The strict
-     * &quot;/&#39; entity contract is asserted in the clientEscape parity suite; here we assert the breakout-prevention guarantee that survives the DOM serializer.
+     * &quot;/&#39; entity contract is asserted by the escaper's own rows; here we assert the breakout-prevention guarantee that survives the DOM serializer.
      */
     return (async (): Promise<void> => {
 
@@ -1726,7 +1716,7 @@ const SOURCE_ICON = { domain: "source.test" } as const;
  * which played.
  * @returns The attempts, the one that played last.
  */
-function fellBackAttempts(): NonNullable<StreamSummary["sourceAttempts"]> {
+function fellBackAttempts(): SourceAttemptStatus[] {
 
   const now = new Date();
   const at = (hours: number, minutes: number, seconds: number): number => new Date(now.getFullYear(), now.getMonth(), now.getDate(), hours, minutes, seconds).getTime();
@@ -1737,7 +1727,7 @@ function fellBackAttempts(): NonNullable<StreamSummary["sourceAttempts"]> {
   ];
 }
 
-describe("status.handlers: the sources a stream tried (renderStreamsTable and handleStreamHealthChanged)", () => {
+describe("status/handlers: the sources a stream tried (renderStreamsTable and handleStreamHealthChanged)", () => {
 
   test("a channel stream names the source it plays from with \"via\", and a stream opened by URL shows its site's icon only where the site declares one", () => {
 
@@ -1956,7 +1946,7 @@ describe("status.handlers: the sources a stream tried (renderStreamsTable and ha
   });
 });
 
-describe("status.handlers: updateStreamRow (DOM mutator)", () => {
+describe("status/handlers: updateStreamRow (DOM mutator)", () => {
 
   test("falls back to scheduleTableRender when the row does not exist yet (race between streamAdded and streamHealthChanged)", () => {
 
@@ -2035,7 +2025,7 @@ describe("status.handlers: updateStreamRow (DOM mutator)", () => {
   });
 });
 
-describe("status.handlers: toggleStreamDetails (DOM mutator)", () => {
+describe("status/handlers: toggleStreamDetails (DOM mutator)", () => {
 
   test("flips expandedStreams[id] and re-renders the table", () => {
 
@@ -2098,7 +2088,7 @@ describe("status.handlers: toggleStreamDetails (DOM mutator)", () => {
 
       assert.equal(holdsFocus(ctx, "beta"), true, "another stream's start leaves the focus there");
 
-      handlers.handleStreamRemoved({ id: "alpha" }, harness.ctx);
+      handlers.handleStreamRemoved(removal("alpha"), harness.ctx);
 
       assert.equal(holdsFocus(ctx, "beta"), true, "and so does another stream's end");
     })();
@@ -2151,7 +2141,7 @@ describe("status.handlers: toggleStreamDetails (DOM mutator)", () => {
 
       handlers.renderStreamsTable(harness.ctx);
       ctx.evaluate(streamButton("beta") + ".focus();");
-      handlers.handleStreamRemoved({ id: "beta" }, harness.ctx);
+      handlers.handleStreamRemoved(removal("beta"), harness.ctx);
 
       assert.equal(ctx.evaluate("document.activeElement === document.body"), true, "no other stream's button takes the focus");
     })();
@@ -2177,7 +2167,7 @@ describe("status.handlers: toggleStreamDetails (DOM mutator)", () => {
   });
 });
 
-describe("status.handlers: updateDurations (DOM mutator)", () => {
+describe("status/handlers: updateDurations (DOM mutator)", () => {
 
   test("refreshes every #duration-{id} element from the live now-startTime delta", () => {
 
@@ -2230,7 +2220,7 @@ describe("status.handlers: updateDurations (DOM mutator)", () => {
   });
 });
 
-describe("status.handlers: applyLoginAlert (DOM mutator)", () => {
+describe("status/handlers: applyLoginAlert (DOM mutator)", () => {
 
   test("writes the badge's text and the menu's and lines' markup from the view", () => {
 
@@ -2378,7 +2368,7 @@ describe("status.handlers: applyLoginAlert (DOM mutator)", () => {
   });
 });
 
-describe("status.handlers: handleSnapshot (SSE handler)", () => {
+describe("status/handlers: handleSnapshot (SSE handler)", () => {
 
   test("replaces all client state with the snapshot's contents and re-renders the system status, table, and popover", () => {
 
@@ -2394,7 +2384,7 @@ describe("status.handlers: handleSnapshot (SSE handler)", () => {
         }
       });
 
-      const snapshot: SnapshotPayload = {
+      const snapshot: SnapshotView = {
 
         streams: [makeStream({ channel: "NBC", id: "1" })],
         system: { browser: { captureImpaired: false, connected: true }, streams: { active: 1, limit: 5 } }
@@ -2421,8 +2411,8 @@ describe("status.handlers: handleSnapshot (SSE handler)", () => {
 
       await using ctx = await createDomTestContext();
       const harness = makeHandlerContext(asDomDocument(ctx));
-      const channelPatch = { counts: { disabled: 0, enabled: 3, predefined: 3, total: 3, user: 0 }, rows: [{ action: "update", key: "nbc" }] };
-      const snapshot: SnapshotPayload = {
+      const channelPatch = forwardedPatch({ counts: { disabled: 0, enabled: 3, predefined: 3, total: 3, user: 0 }, rows: [{ action: "update", key: "nbc" }] });
+      const snapshot: SnapshotView = {
 
         channelPatch,
         streams: [],
@@ -2442,7 +2432,7 @@ describe("status.handlers: handleSnapshot (SSE handler)", () => {
 
       await using ctx = await createDomTestContext();
       const harness = makeHandlerContext(asDomDocument(ctx));
-      const snapshot: SnapshotPayload = {
+      const snapshot: SnapshotView = {
 
         streams: [],
         system: { browser: { captureImpaired: false, connected: true }, streams: { active: 0, limit: 5 } }
@@ -2572,7 +2562,7 @@ describe("status.handlers: handleSnapshot (SSE handler)", () => {
 
   test("leaves a Checking the user closed closed while its check runs", () => {
 
-    /* The pop-up's close button dismisses it through shared.ts's dismissToast, which marks it leaving and removes it once its animation ends, and the client
+    /* The pop-up's close button dismisses it through the kit's dismissToast, which marks it leaving and removes it once its animation ends, and the client
      * keeps its hold until the service's next view. The row marks the held pop-up as that dismissal does, so a reconcile that read the pop-ups on screen rather
      * than the client's holds would show it again.
      */
@@ -2592,7 +2582,7 @@ describe("status.handlers: handleSnapshot (SSE handler)", () => {
 
   test("tells the Browse window's login card that a held check the snapshot does not list has ended when the user closed its Checking", () => {
 
-    /* Closing the pop-up marks it leaving through shared.ts's dismissToast, and the client keeps its hold, so the reconcile still finds the check whose verdict
+    /* Closing the pop-up marks it leaving through the kit's dismissToast, and the client keeps its hold, so the reconcile still finds the check whose verdict
      * never reached the page. The row marks the held pop-up as that dismissal does, so a reconcile that told the card only of the pop-ups still on screen would
      * leave the card on the check's Checking.
      */
@@ -2629,7 +2619,7 @@ describe("status.handlers: handleSnapshot (SSE handler)", () => {
   });
 });
 
-describe("status.handlers: handleStreamAdded (SSE handler)", () => {
+describe("status/handlers: handleStreamAdded (SSE handler)", () => {
 
   test("inserts the new stream into streamData and re-renders the table", () => {
 
@@ -2646,7 +2636,7 @@ describe("status.handlers: handleStreamAdded (SSE handler)", () => {
   });
 });
 
-describe("status.handlers: handleStreamRemoved (SSE handler)", () => {
+describe("status/handlers: handleStreamRemoved (SSE handler)", () => {
 
   test("drops the stream from streamData AND from expandedStreams", () => {
 
@@ -2665,7 +2655,7 @@ describe("status.handlers: handleStreamRemoved (SSE handler)", () => {
         }
       });
 
-      handlers.handleStreamRemoved({ id: "gone" }, harness.ctx);
+      handlers.handleStreamRemoved(removal("gone"), harness.ctx);
 
       assert.ok(!Object.hasOwn(harness.ctx.state.streamData, "gone"),
         "streamData entry must be deleted");
@@ -2685,37 +2675,15 @@ describe("status.handlers: handleStreamRemoved (SSE handler)", () => {
         state: { streamData: { "x": makeStream({ id: "x" }) } }
       });
 
-      handlers.handleStreamRemoved({ id: "x" }, harness.ctx);
+      handlers.handleStreamRemoved(removal("x"), harness.ctx);
 
       assert.equal(harness.recorder.updateRestartDialogStatusCount, 1,
         "the restart-dialog trampoline must fire once per stream removal");
     })();
   });
-
-  test("does not throw when externals.updateRestartDialogStatus is undefined (config.ts not yet loaded)", () => {
-
-    /* The optional-chain ?.() guard is defensive: the handler must not throw if the trampoline is absent. The emission order prevents that today, since
-     * config.ts's script is emitted before status.ts's, but the guard keeps the handler safe if that order changes. We confirm the handler completes cleanly with
-     * the externals.updateRestartDialogStatus left as undefined.
-     */
-    return (async (): Promise<void> => {
-
-      await using ctx = await createDomTestContext();
-      const harness = makeHandlerContext(asDomDocument(ctx), {
-
-        state: { streamData: { "x": makeStream({ id: "x" }) } },
-        updateRestartDialogStatusDefined: false
-      });
-
-      // Must not throw.
-      handlers.handleStreamRemoved({ id: "x" }, harness.ctx);
-
-      assert.ok(!Object.hasOwn(harness.ctx.state.streamData, "x"));
-    })();
-  });
 });
 
-describe("status.handlers: handleStreamHealthChanged (SSE handler)", () => {
+describe("status/handlers: handleStreamHealthChanged (SSE handler)", () => {
 
   test("ignores events for unknown stream ids (the streamRemoved race)", () => {
 
@@ -2802,7 +2770,7 @@ describe("status.handlers: handleStreamHealthChanged (SSE handler)", () => {
   });
 });
 
-describe("status.handlers: handleSystemStatusChanged (SSE handler)", () => {
+describe("status/handlers: handleSystemStatusChanged (SSE handler)", () => {
 
   test("replaces systemData and re-renders the system status header", () => {
 
@@ -2820,7 +2788,7 @@ describe("status.handlers: handleSystemStatusChanged (SSE handler)", () => {
   });
 });
 
-describe("status.handlers: handleChannelUpdate (SSE handler)", () => {
+describe("status/handlers: handleChannelUpdate (SSE handler)", () => {
 
   test("forwards the patch to externals.channelTable.applyPatch verbatim", () => {
 
@@ -2828,7 +2796,7 @@ describe("status.handlers: handleChannelUpdate (SSE handler)", () => {
 
       await using ctx = await createDomTestContext();
       const harness = makeHandlerContext(asDomDocument(ctx));
-      const patch = { counts: { disabled: 0, enabled: 7, predefined: 5, total: 7, user: 2 }, rows: [] };
+      const patch = forwardedPatch({ counts: { disabled: 0, enabled: 7, predefined: 5, total: 7, user: 2 }, rows: [] });
 
       handlers.handleChannelUpdate(patch, harness.ctx);
 
@@ -2838,7 +2806,7 @@ describe("status.handlers: handleChannelUpdate (SSE handler)", () => {
   });
 });
 
-describe("status.handlers: handleLoginAlert (SSE handler)", () => {
+describe("status/handlers: handleLoginAlert (SSE handler)", () => {
 
   test("writes the event's view into the login alert's places", () => {
 
@@ -2857,7 +2825,7 @@ describe("status.handlers: handleLoginAlert (SSE handler)", () => {
   });
 });
 
-describe("status.handlers: handleLoginCheck (SSE handler)", () => {
+describe("status/handlers: handleLoginCheck (SSE handler)", () => {
 
   test("a checking view shows its pop-up with no auto-dismiss and holds it for its service", () => {
 
@@ -2964,8 +2932,8 @@ describe("status.handlers: handleLoginCheck (SSE handler)", () => {
     })();
   });
 
-  /* The Browse window's login card follows the check through channels.ts's hook, which the handler hands each view once, a checking view and a result alike.
-   * The hook is optional, so a page without the channels script still shows the check's pop-ups.
+  /* The Browse window's login card follows the check through the Browse module's updateBrowseLoginCard, which the handler hands each view once, a checking view
+   * and a result alike.
    */
   test("hands a checking view to the Browse window's login card hook once", () => {
 
@@ -3016,24 +2984,9 @@ describe("status.handlers: handleLoginCheck (SSE handler)", () => {
         "each call follows its view's pop-up work");
     })();
   });
-
-  test("does not throw when externals.updateBrowseLoginCard is undefined (channels.ts not loaded)", () => {
-
-    return (async (): Promise<void> => {
-
-      await using ctx = await createDomTestContext();
-      const harness = makeHandlerContext(asDomDocument(ctx), { updateBrowseLoginCardDefined: false });
-
-      // Must not throw.
-      handlers.handleLoginCheck(renderLoginCheck({ service: "fios", state: "checking" }), harness.ctx);
-      handlers.handleLoginCheck(renderLoginCheck({ service: "fios", state: "confirmed" }), harness.ctx);
-
-      assert.equal(shownToasts(harness).length, 2, "each view's pop-up still shows");
-    })();
-  });
 });
 
-describe("status.handlers: handleSseError (SSE handler)", () => {
+describe("status/handlers: handleSseError (SSE handler)", () => {
 
   test("replaces the system-health badge with the stalled color and 'Updates paused' label", () => {
 
@@ -3086,7 +3039,7 @@ describe("status.handlers: handleSseError (SSE handler)", () => {
   });
 });
 
-describe("status.handlers: toggleStreamPopover (window-bound trampoline)", () => {
+describe("status/handlers: toggleStreamPopover (action handler)", () => {
 
   test("does nothing when streamData is empty", () => {
 
@@ -3150,7 +3103,7 @@ describe("status.handlers: toggleStreamPopover (window-bound trampoline)", () =>
   });
 });
 
-describe("status.handlers: toggleHealthPopover (window-bound trampoline)", () => {
+describe("status/handlers: toggleHealthPopover (action handler)", () => {
 
   test("opens the panel when closed, after closing the stream popover with every other dropdown", () => {
 
@@ -3186,7 +3139,7 @@ describe("status.handlers: toggleHealthPopover (window-bound trampoline)", () =>
   });
 });
 
-describe("status.handlers: toggleLoginAlert (window-bound trampoline)", () => {
+describe("status/handlers: toggleLoginAlert (action handler)", () => {
 
   test("does nothing while the badge is empty", () => {
 
@@ -3257,7 +3210,7 @@ describe("status.handlers: toggleLoginAlert (window-bound trampoline)", () => {
   });
 });
 
-describe("status.handlers: copyOverviewPlaylistUrl (window-bound trampoline)", () => {
+describe("status/handlers: copyOverviewPlaylistUrl (action handler)", () => {
 
   test("delegates to externals.copyToClipboard with the textContent of #overview-playlist-url", () => {
 
@@ -3295,7 +3248,7 @@ describe("status.handlers: copyOverviewPlaylistUrl (window-bound trampoline)", (
   });
 });
 
-describe("status.handlers: handleVisibilityChange (lifecycle helper)", () => {
+describe("status/handlers: handleVisibilityChange (lifecycle helper)", () => {
 
   test("when document.hidden is true, stamps state.hiddenSince with Date.now() and does not reconnect", () => {
 
@@ -3370,7 +3323,7 @@ describe("status.handlers: handleVisibilityChange (lifecycle helper)", () => {
   });
 });
 
-describe("status.handlers: initIPadTooltips (lifecycle helper)", () => {
+describe("status/handlers: initIPadTooltips (lifecycle helper)", () => {
 
   test("no-op on devices that support hover (matchMedia('(hover: none)').matches === false)", () => {
 
@@ -3391,7 +3344,7 @@ describe("status.handlers: initIPadTooltips (lifecycle helper)", () => {
 
         const harness = makeHandlerContext(asDomDocument(ctx));
 
-        handlers.initIPadTooltips(harness.ctx);
+        handlers.initIPadTooltips(harness.ctx, new AbortController().signal);
 
         assert.ok(ctx.document.querySelector(".btn-icon-tooltip") === null, "desktop devices must NOT have a tooltip element appended");
       } finally {
@@ -3429,7 +3382,7 @@ describe("status.handlers: initIPadTooltips (lifecycle helper)", () => {
 
         const harness = makeHandlerContext(asDomDocument(ctx));
 
-        handlers.initIPadTooltips(harness.ctx);
+        handlers.initIPadTooltips(harness.ctx, new AbortController().signal);
 
         const tip = ctx.document.querySelector(".btn-icon-tooltip");
 
@@ -3448,7 +3401,7 @@ describe("status.handlers: initIPadTooltips (lifecycle helper)", () => {
   });
 });
 
-describe("status.handlers: render schedulers (rAF gates)", () => {
+describe("status/handlers: render schedulers (rAF gates)", () => {
 
   test("scheduleTableRender is a no-op on repeat within a frame: repeated calls before the rAF fires schedule only one render", async () => {
 
@@ -3526,7 +3479,7 @@ describe("status.handlers: render schedulers (rAF gates)", () => {
   });
 });
 
-describe("status.handlers: status-field render-boundary escaping", () => {
+describe("status/handlers: status-field render-boundary escaping", () => {
 
   /* These fields are server-provided and constrained (captureCodec is drawn from a small, closed set of recognized codecs, nativeResolution is regex-sanitized to
    * digits-x-digits at the probe, lastIssueType and client types are internal enums), so they carry no live attacker vector now. The render boundary escapes them
@@ -3590,19 +3543,16 @@ describe("status.handlers: status-field render-boundary escaping", () => {
   });
 });
 
-describe("status.handlers - module export inventory", () => {
+describe("status/handlers: module export inventory", () => {
 
-  /* The export {} block at the bottom of status.handlers.ts is the documented test surface - DOM-runtime suite imports it via `import * as handlers`, the
-   * production-emitted script consumes the same functions via Function.prototype.toString() in HANDLER_FUNCTIONS, and a regression that adds an export without
-   * adding it to either consumer would silently leak into the public surface. We assert the export set the same way icons.test.ts asserts the icon list - a closed
-   * set test that fails when an identifier is added or removed.
+  /* The export {} block at the bottom of handlers.ts is the documented surface - DOM-runtime suite imports it via `import * as handlers`, the status display's
+   * start-up imports the same functions, and a regression that adds an export without adding it to either consumer would silently leak into the public surface.
+   * We assert the export set the same way icons.test.ts asserts the icon list - a closed set test that fails when an identifier is added or removed.
    */
 
-  // The full set of value exports - functions and constants. TypeScript-only types and interfaces (StreamSummary, HandlerContext, etc.) are erased at runtime
+  // The full set of value exports - functions and constants. TypeScript-only types and interfaces (StreamView, HandlerContext, etc.) are erased at runtime
   // and do not appear in the namespace object's keys, so the list below is exclusively the runtime-observable surface.
   const EXPECTED_EXPORTS: readonly string[] = [
-    "HANDLER_CONSTANTS",
-    "HANDLER_FUNCTIONS",
     "applyLoginAlert",
     "buildStreamPopoverContent",
     "copyOverviewPlaylistUrl",
@@ -3653,20 +3603,5 @@ describe("status.handlers - module export inventory", () => {
     const expectedSorted = [...EXPECTED_EXPORTS].toSorted();
 
     assert.deepEqual(actualKeys, expectedSorted, "module exports should match the EXPECTED_EXPORTS list exactly");
-  });
-
-  test("HANDLER_FUNCTIONS includes every emittable function the production script body needs", () => {
-
-    // The HANDLER_FUNCTIONS array drives the emitted script body in generateStatusScript. Every function that needs to ship to the browser must be in this
-    // array - missing one means the runtime breaks at the call site. HANDLER_CONSTANTS is emitted as const declarations rather than function sources, and
-    // createInitialState is not emitted at all because only the tests use it, while the IIFE keeps its own state literal. The lower-bound check guards against
-    // an accidental drop without re-asserting the exact count on every additive change.
-    assert.ok(handlers.HANDLER_FUNCTIONS.length > 25, "HANDLER_FUNCTIONS contains the documented script-body functions");
-
-    for(const fn of handlers.HANDLER_FUNCTIONS) {
-
-      assert.equal(typeof fn, "function", "every HANDLER_FUNCTIONS entry is a function");
-      assert.ok(fn.name.length > 0, "every HANDLER_FUNCTIONS entry has a non-empty name (Function.prototype.toString relies on it)");
-    }
   });
 });

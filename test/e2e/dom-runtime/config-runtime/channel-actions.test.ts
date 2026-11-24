@@ -1,7 +1,7 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * channel-actions.test.ts: DOM-runtime coverage for the channel actions of the configuration-tab client-side script (src/routes/root/scripts/config.ts): the
- * channel and M3U imports, the channel form, the delete, the predefined channel toggles, the bulk HDHomeRun and tag toggles, the Quick Actions toggles as a
+ * channel-actions.test.ts: DOM-runtime coverage for the channel actions of the page's channel and settings modules (src/webui/channels/, src/webui/settings/):
+ * the channel and M3U imports, the channel form, the delete, the predefined channel toggles, the bulk HDHomeRun and tag toggles, the Quick Actions toggles as a
  * press, its settle and the page's load reach them, and the auto-numbering. The harness and the guidance for adding tests sit in config-runtime.helpers.ts.
  */
 import type { CapturedFetchCall, HeldRequest } from "./config-runtime.helpers.ts";
@@ -13,21 +13,22 @@ import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
 usePageTestCatalog();
 
-const { failHeld, getDisplay, holdRequests, installFetchSpy, isFocused, openEditForm, releaseHeld, routeFetch, setupConfigRuntime, setupPageScripts, valueOf } =
-  await import("./config-runtime.helpers.ts");
-const { ACTIONS } = await import("../../../../src/routes/clientActions.ts");
+const { clickRowAction, createUserChannel, editSelectorData, failHeld, getDisplay, holdRequests, installFetchSpy, isFocused, openEditForm, releaseHeld, routeFetch,
+  valueOf } = await import("./config-runtime.helpers.ts");
+const { openLandingPage } = await import("../../../helpers/dom.helpers.ts");
+const { ACTIONS } = await import("../../../../src/routes/clientActions.shared.ts");
 const { UNSAVED_CHANGE_WARNING } = await import("../../../../src/routes/config/http/envelope.ts");
 const { enablePredefinedChannels, mutateChannels } = await import("../../../../src/config/userChannels.ts");
 const { buildChannelTablePatch } = await import("../../../../src/routes/config/channels/table.ts");
 
-describe("config.ts: window.importChannels and importM3U", () => {
+describe("settings/backup: importChannels and importM3U", () => {
 
   test("importChannels POSTs /config/channels/import and applies the returned patch on success", async () => {
 
     /* importChannels parses JSON, confirms, POSTs, then on success calls channelTable.applyPatch. The patch lands in the rendered counts; we observe via the
      * #total-count and #enabled-count cells.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "window.harnessFetchCalls = [];" +
@@ -42,7 +43,7 @@ describe("config.ts: window.importChannels and importM3U", () => {
     ctx.evaluate("window.confirm = () => true;");
     ctx.evaluate(
       "const input = { files: [ new File(['{\\\"channels\\\":[]}'], 'c.json', { type: 'application/json' }) ], value: 'unset' };" +
-      "window.importChannels(input);"
+      "window.harnessExports.importChannels(input);"
     );
     await ctx.flushAsync();
 
@@ -61,7 +62,7 @@ describe("config.ts: window.importChannels and importM3U", () => {
 
     /* The conflictMode is read from the #m3u-replace-duplicates checkbox: checked -> 'replace', unchecked -> 'skip'. We toggle the checkbox and assert the body.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "const cb = document.getElementById('m3u-replace-duplicates');" +
@@ -71,7 +72,7 @@ describe("config.ts: window.importChannels and importM3U", () => {
     installFetchSpy(ctx, { errors: [], imported: 1, replaced: 0, skipped: 0, success: true });
     ctx.evaluate(
       "const input = { files: [ new File(['#EXTM3U'], 'p.m3u', { type: 'text/plain' }) ], value: 'unset' };" +
-      "window.importM3U(input);"
+      "window.harnessExports.importM3U(input);"
     );
     await ctx.flushAsync();
 
@@ -88,13 +89,13 @@ describe("config.ts: window.importChannels and importM3U", () => {
 
   test("importM3U sends conflictMode='skip' when the checkbox is absent or unchecked (default)", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate("const cb = document.getElementById('m3u-replace-duplicates'); if(cb) cb.checked = false;");
     installFetchSpy(ctx, { errors: [], imported: 1, replaced: 0, skipped: 0, success: true });
     ctx.evaluate(
       "const input = { files: [ new File(['#EXTM3U'], 'p.m3u', { type: 'text/plain' }) ], value: 'unset' };" +
-      "window.importM3U(input);"
+      "window.harnessExports.importM3U(input);"
     );
     await ctx.flushAsync();
 
@@ -104,13 +105,13 @@ describe("config.ts: window.importChannels and importM3U", () => {
   });
 });
 
-describe("config.ts: window.submitChannelForm", () => {
+describe("channels/editor: submitChannelForm", () => {
 
   test("action='add' POSTs /config/channels with the form data as the body", async () => {
 
     /* The split: add -> POST /config/channels; edit -> PUT /config/channels/:key. We synthesize a form with name+key, dispatch a submit-like call, and assert.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "document.body.insertAdjacentHTML('beforeend', " +
@@ -123,7 +124,7 @@ describe("config.ts: window.submitChannelForm", () => {
     installFetchSpy(ctx, { message: "Added.", success: true });
     ctx.evaluate(
       "const f = document.getElementById('harness-add-form');" +
-      "window.submitChannelForm({ preventDefault: () => {}, target: f }, 'add');"
+      "window.harnessExports.submitChannelForm({ preventDefault: () => {}, target: f }, 'add');"
     );
     await ctx.flushAsync();
 
@@ -141,7 +142,7 @@ describe("config.ts: window.submitChannelForm", () => {
 
   test("action='edit' PUTs /config/channels/:key with the URL-encoded key from the form's hidden 'key' input", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "document.body.insertAdjacentHTML('beforeend', " +
@@ -154,7 +155,7 @@ describe("config.ts: window.submitChannelForm", () => {
     installFetchSpy(ctx, { message: "Updated.", success: true });
     ctx.evaluate(
       "const f = document.getElementById('harness-edit-form');" +
-      "window.submitChannelForm({ preventDefault: () => {}, target: f }, 'edit');"
+      "window.harnessExports.submitChannelForm({ preventDefault: () => {}, target: f }, 'edit');"
     );
     await ctx.flushAsync();
 
@@ -169,11 +170,11 @@ describe("config.ts: window.submitChannelForm", () => {
     /* The save goes to the booted server, which refuses the over-long name in its field-errors map, so the toast is the channel validator's own sentence as
      * extractErrorMessage reads it. The toast's first text node is its message, ahead of its close button.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     ctx.evaluate("document.getElementById('edit-name-abc').value = 'N'.repeat(101);");
-    ctx.evaluate("window.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-abc') }, 'edit');");
+    ctx.evaluate("window.harnessExports.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-abc') }, 'edit');");
     await ctx.flushAsync();
 
     assert.equal(ctx.evaluate("document.querySelector('#toast-container .toast.error').firstChild.nodeValue"), "Channel name must be 100 characters or less.",
@@ -183,7 +184,7 @@ describe("config.ts: window.submitChannelForm", () => {
   test("Escape in the add form closes it as its Cancel does, keeping what it holds", async () => {
 
     // The form opens through the page's own Add Channel control, and the Escape bubbles from the field it was pressed in to the page's delegated dispatcher.
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate("document.querySelector('[data-click-action=\"" + ACTIONS.showAddChannelForm + "\"]').click();");
 
@@ -205,13 +206,13 @@ describe("config.ts: window.submitChannelForm", () => {
     { close: "document.getElementById('add-name').dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' }));",
       name: "Escape in the add form" },
     { close: cancel, name: "the add form's Cancel" },
-    { close: "window.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('add-channel-form-el') }, 'add');",
+    { close: "window.harnessExports.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('add-channel-form-el') }, 'add');",
       name: "a save that adds the add form's channel" }
   ]) {
 
     test(name + " gives the focus to the Manage Channels button", async () => {
 
-      await using ctx = await setupConfigRuntime();
+      await using ctx = await openLandingPage();
 
       ctx.evaluate("document.querySelector('[data-click-action=\"" + ACTIONS.showAddChannelForm + "\"]').click();");
       ctx.evaluate("document.getElementById('add-name').focus();");
@@ -226,7 +227,7 @@ describe("config.ts: window.submitChannelForm", () => {
 
   test("an add form close while the focus sits outside the form leaves the focus where it is", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate("document.querySelector('[data-click-action=\"" + ACTIONS.showAddChannelForm + "\"]').click();");
     ctx.evaluate("document.getElementById('show-disabled-toggle').focus();");
@@ -245,7 +246,7 @@ describe("config.ts: window.submitChannelForm", () => {
 
   test("Add Channel chosen by a key shows the add form with the focus on its first service, scrolled into view", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(openManageByKey);
 
@@ -261,7 +262,7 @@ describe("config.ts: window.submitChannelForm", () => {
 
   test("Add Channel chosen by a mouse shows the add form and leaves the focus where the menu's close put it", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(openManageByKey);
     ctx.evaluate("document.querySelector('[data-click-action=\"" + ACTIONS.showAddChannelForm + "\"]')" +
@@ -272,11 +273,11 @@ describe("config.ts: window.submitChannelForm", () => {
   });
 });
 
-describe("config.ts: the add form's hint for a URL on a predefined channel's site", () => {
+describe("channels/suggestions: the add form's hint for a URL on a predefined channel's site", () => {
 
   test("it names each channel with its count of sources and offers Browse, one channel and several in their own words, and hides on a site with none", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     const typeUrl = (url: string): void => {
 
@@ -285,7 +286,7 @@ describe("config.ts: the add form's hint for a URL on a predefined channel's sit
     };
     const hint = (): string => ctx.document.getElementById("add-predefined-hint")?.textContent ?? "";
 
-    ctx.evaluate("window.predefinedByDomain = { 'example.test': [{ name: 'Planted', serviceCount: 3 }], 'several.test': [ { name: 'One', serviceCount: 1 }, " +
+    editSelectorData(ctx, "data.predefinedByDomain = { 'example.test': [{ name: 'Planted', serviceCount: 3 }], 'several.test': [ { name: 'One', serviceCount: 1 }, " +
       "{ name: 'Two', serviceCount: 2 } ] };");
 
     typeUrl("https://www.example.test/live");
@@ -301,32 +302,32 @@ describe("config.ts: the add form's hint for a URL on a predefined channel's sit
 
   test("its Browse link carries the dispatcher's prevent-default, so a click opens Browse and leaves the address as it was", async () => {
 
-    // The configuration script runs here without the channels script, so the row registers the Browse action itself, recording each press that reaches it.
-    await using ctx = await setupConfigRuntime();
+    // Browse's start-up registers the Browse action, so the row watches the Browse window open from the press.
+    await using ctx = await openLandingPage();
 
-    ctx.evaluate("window.predefinedByDomain = { 'example.test': [{ name: 'Planted', serviceCount: 3 }] }; window.harnessBrowseOpens = 0; " +
-      "window.registerAction('" + ACTIONS.openBrowseModal + "', () => { window.harnessBrowseOpens++; });");
+    editSelectorData(ctx, "data.predefinedByDomain = { 'example.test': [{ name: 'Planted', serviceCount: 3 }] };");
     ctx.evaluate("(() => { const input = document.getElementById('add-url'); input.value = 'https://www.example.test/live'; " +
       "input.dispatchEvent(new Event('input', { bubbles: true })); })();");
 
     const link = "document.querySelector('#add-predefined-hint a')";
 
+    assert.notEqual(getDisplay(ctx, "browse-modal"), "flex", "precondition: the Browse window is closed");
     assert.equal(ctx.evaluate(link + ".hasAttribute('data-click-prevent-default')"), true, "the link carries the attribute");
     assert.equal(ctx.evaluate("(() => { const event = new MouseEvent('click', { bubbles: true, cancelable: true }); " + link + ".dispatchEvent(event); " +
       "return event.defaultPrevented; })()"), true, "a click on it is prevented");
-    assert.equal(ctx.evaluate("window.harnessBrowseOpens"), 1, "and opens Browse");
+    assert.equal(getDisplay(ctx, "browse-modal"), "flex", "and opens Browse");
   });
 });
 
-describe("config.ts: window.deleteChannel", () => {
+describe("channels/actions: deleteChannel", () => {
 
   test("aborts the request when confirm() returns false", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     installFetchSpy(ctx);
     ctx.evaluate("window.confirm = () => false;");
-    ctx.evaluate("window.deleteChannel('abc')");
+    ctx.evaluate("window.harnessExports.deleteChannel('abc')");
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
@@ -336,11 +337,11 @@ describe("config.ts: window.deleteChannel", () => {
 
   test("DELETEs /config/channels/<encoded-key> when confirmed", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     installFetchSpy(ctx, { message: "Deleted.", success: true });
     ctx.evaluate("window.confirm = () => true;");
-    ctx.evaluate("window.deleteChannel('my/key')");
+    ctx.evaluate("window.harnessExports.deleteChannel('my/key')");
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
@@ -349,16 +350,35 @@ describe("config.ts: window.deleteChannel", () => {
     assert.equal(calls[0]!.url, "/config/channels/my%2Fkey");
     assert.equal(calls[0]!.method, "DELETE");
   });
+
+  test("a press on a user channel's Delete, confirmed, sends one DELETE of that channel through the action the page registers", async () => {
+
+    // The page-test catalog serves no user channel, and Delete is served on a user channel's row alone, so the row first lands one through the create route's
+    // answered patch.
+    await using ctx = await openLandingPage();
+
+    const patch = await createUserChannel(ctx, { key: "press-delete", name: "Press Delete" });
+
+    ctx.evaluate("window.harnessExports.channelTable.applyPatch(" + JSON.stringify(patch) + ");");
+    installFetchSpy(ctx, { message: "Deleted.", success: true });
+    ctx.evaluate("window.confirm = () => true;");
+    clickRowAction(ctx, "display-row-press-delete", ACTIONS.deleteChannel);
+    await ctx.flushAsync();
+
+    const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
+
+    assert.deepEqual(calls.map(({ method, url }) => ({ method, url })), [{ method: "DELETE", url: "/config/channels/press-delete" }], "one DELETE of the channel");
+  });
 });
 
-describe("config.ts: window.togglePredefinedChannel and bulkTogglePredefined", () => {
+describe("channels/actions: togglePredefinedChannel and bulkTogglePredefined", () => {
 
   test("togglePredefinedChannel POSTs /config/channels/toggle-predefined with { key, enabled }", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     installFetchSpy(ctx, { message: "Done.", success: true });
-    ctx.evaluate("window.togglePredefinedChannel('nbc', true)");
+    ctx.evaluate("window.harnessExports.togglePredefinedChannel('nbc', true)");
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
@@ -373,10 +393,10 @@ describe("config.ts: window.togglePredefinedChannel and bulkTogglePredefined", (
 
   test("bulkTogglePredefined POSTs /config/channels/bulk-toggle-predefined with { enabled, scope }", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     installFetchSpy(ctx, { message: "Done.", success: true });
-    ctx.evaluate("window.bulkTogglePredefined(true, 'pacific')");
+    ctx.evaluate("window.harnessExports.bulkTogglePredefined(true, 'pacific')");
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
@@ -390,10 +410,10 @@ describe("config.ts: window.togglePredefinedChannel and bulkTogglePredefined", (
 
   test("togglePredefinedChannel shows the unsaved-change warning a success carries as a warning toast after its success toast", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     installFetchSpy(ctx, { persistenceWarning: UNSAVED_CHANGE_WARNING, success: true });
-    ctx.evaluate("window.togglePredefinedChannel('nbc', true)");
+    ctx.evaluate("window.harnessExports.togglePredefinedChannel('nbc', true)");
     await ctx.flushAsync();
 
     // The type is read as a class token, because a toast whose auto-dismiss fires during a slow run also carries the exit class.
@@ -417,7 +437,7 @@ describe("config.ts: window.togglePredefinedChannel and bulkTogglePredefined", (
 
   test("with disabled channels shown, a focused Disable lands on the Enable its rebuilt row holds, its focus asking no scroll of its own", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     try {
 
@@ -437,7 +457,7 @@ describe("config.ts: window.togglePredefinedChannel and bulkTogglePredefined", (
 
   test("with disabled channels hidden, a focused Disable lands on the toggle of the next shown row, and on the last row on the previous row's", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     try {
 
@@ -461,7 +481,7 @@ describe("config.ts: window.togglePredefinedChannel and bulkTogglePredefined", (
 
     // The row writes a user channel of its own, named to sort between abc and cnn, brings its display row onto the page through the builder's patch, and takes
     // the channel away as it ends.
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     const userChannel = "bay";
     const userRow = "document.getElementById('display-row-" + userChannel + "')";
@@ -473,7 +493,7 @@ describe("config.ts: window.togglePredefinedChannel and bulkTogglePredefined", (
 
     try {
 
-      ctx.evaluate("window.channelTable.applyPatch(" + JSON.stringify(buildChannelTablePatch([userChannel])) + ");");
+      ctx.evaluate("window.harnessExports.channelTable.applyPatch(" + JSON.stringify(buildChannelTablePatch([userChannel])) + ");");
 
       assert.equal(ctx.evaluate("document.getElementById('display-row-abc').nextElementSibling === " + userRow), true,
         "precondition: the user channel's row follows abc's");
@@ -496,7 +516,7 @@ describe("config.ts: window.togglePredefinedChannel and bulkTogglePredefined", (
 
   test("a toggle pressed with the focus elsewhere leaves the focus there", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     try {
 
@@ -513,7 +533,7 @@ describe("config.ts: window.togglePredefinedChannel and bulkTogglePredefined", (
 
   test("a toggle the server refuses makes no focus call", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     installFetchSpy(ctx, { error: "The channel could not be toggled.", success: false });
     ctx.evaluate(pressToggle("abc") + "window.harnessFocusCalls = [];");
@@ -524,15 +544,15 @@ describe("config.ts: window.togglePredefinedChannel and bulkTogglePredefined", (
   });
 });
 
-describe("config.ts: window.bulkToggleHdhr", () => {
+describe("channels/actions: bulkToggleHdhr", () => {
 
   test("aborts when confirm() returns false", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     installFetchSpy(ctx);
     ctx.evaluate("window.confirm = () => false;");
-    ctx.evaluate("window.bulkToggleHdhr(true)");
+    ctx.evaluate("window.harnessExports.bulkToggleHdhr(true)");
     await ctx.flushAsync();
 
     assert.equal((ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[]).length, 0);
@@ -542,11 +562,11 @@ describe("config.ts: window.bulkToggleHdhr", () => {
 
     test("POSTs /config/channels/hdhr-bulk with enable=" + String(enable) + " when given enable=" + String(enable), async () => {
 
-      await using ctx = await setupConfigRuntime();
+      await using ctx = await openLandingPage();
 
       installFetchSpy(ctx, { message: "Updated.", success: true });
       ctx.evaluate("window.confirm = () => true;");
-      ctx.evaluate("window.bulkToggleHdhr(" + String(enable) + ")");
+      ctx.evaluate("window.harnessExports.bulkToggleHdhr(" + String(enable) + ")");
       await ctx.flushAsync();
 
       const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
@@ -560,14 +580,14 @@ describe("config.ts: window.bulkToggleHdhr", () => {
   }
 });
 
-describe("config.ts: window.bulkToggleTag", () => {
+describe("channels/actions: bulkToggleTag", () => {
 
   test("POSTs /config/channels/bulk-tags with { action: 'add', tag } when add=true", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     installFetchSpy(ctx, { active: [], filterContent: "", modalBody: "", registry: {}, success: true });
-    ctx.evaluate("window.bulkToggleTag('news', true)");
+    ctx.evaluate("window.harnessExports.bulkToggleTag('news', true)");
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
@@ -581,10 +601,10 @@ describe("config.ts: window.bulkToggleTag", () => {
 
   test("POSTs action='remove' when add=false", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     installFetchSpy(ctx, { active: [], filterContent: "", modalBody: "", registry: {}, success: true });
-    ctx.evaluate("window.bulkToggleTag('sports', false)");
+    ctx.evaluate("window.harnessExports.bulkToggleTag('sports', false)");
     await ctx.flushAsync();
 
     const body = JSON.parse((ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[])[0]!.body ?? "{}") as { action: string };
@@ -593,7 +613,7 @@ describe("config.ts: window.bulkToggleTag", () => {
   });
 });
 
-describe("config.ts: the Quick Actions toggles", () => {
+describe("channels/actions: the Quick Actions toggles", () => {
 
   /* Each toggle is named by its box on the served page, with the request a press sends, the body each direction carries and the patch that plants its count. A
    * row plants the count, out of a total of TOTAL, through the page's own patch, which writes the count and draws the box from it as a status event's counts do.
@@ -632,7 +652,7 @@ describe("config.ts: the Quick Actions toggles", () => {
    */
   const plant = (ctx: DisposableDomTestContext, toggle: (typeof TOGGLES)[number], counted: number): void => {
 
-    ctx.evaluate("window.channelTable.applyPatch(" + JSON.stringify(toggle.counts(counted)) + ");");
+    ctx.evaluate("window.harnessExports.channelTable.applyPatch(" + JSON.stringify(toggle.counts(counted)) + ");");
   };
 
   /**
@@ -652,7 +672,7 @@ describe("config.ts: the Quick Actions toggles", () => {
 
         test("a press on " + name + " sends " + toggle.name + " toward all " + (state.on ? "on" : "off") + " from " + state.name, async () => {
 
-          await using ctx = await setupConfigRuntime();
+          await using ctx = await openLandingPage();
 
           plant(ctx, toggle, state.counted);
 
@@ -692,7 +712,7 @@ describe("config.ts: the Quick Actions toggles", () => {
 
         test(name + " leaves " + toggle.name + " drawn " + state.name + " from its count", async () => {
 
-          await using ctx = await setupConfigRuntime();
+          await using ctx = await openLandingPage();
 
           plant(ctx, toggle, state.counted);
           answer(ctx, toggle.url);
@@ -710,7 +730,7 @@ describe("config.ts: the Quick Actions toggles", () => {
 
     test("a declined question leaves " + HDHR_TOGGLE.name + " drawn " + state.name + " from its count and sends nothing", async () => {
 
-      await using ctx = await setupConfigRuntime();
+      await using ctx = await openLandingPage();
 
       plant(ctx, HDHR_TOGGLE, state.counted);
       installFetchSpy(ctx);
@@ -724,13 +744,13 @@ describe("config.ts: the Quick Actions toggles", () => {
   }
 
   /* A success's answer carries the patch that writes the new count, here partial where the press asked for all on, so the box reads the answer rather than the
-   * press. The page runs the channels script beside the configuration script, because a tag toggle's answer lands through the channels script's tag response.
+   * press. A tag toggle's answer lands through the tags module's tag response, which the page starts beside the channel actions.
    */
   for(const toggle of TOGGLES) {
 
     test("a success leaves " + toggle.name + " as its answer's patch draws it", async () => {
 
-      await using ctx = await setupPageScripts();
+      await using ctx = await openLandingPage();
 
       plant(ctx, toggle, 0);
       installFetchSpy(ctx, { patch: toggle.counts(TOTAL - 1), success: true });
@@ -773,7 +793,7 @@ describe("config.ts: the Quick Actions toggles", () => {
         test("a second press on " + name + " while " + toggle.name + " runs toward all " + (state.on ? "on" : "off") + " from " + state.name +
           " sends nothing and leaves its box on that direction", async () => {
 
-          await using ctx = await setupConfigRuntime();
+          await using ctx = await openLandingPage();
 
           await pressHeld(ctx, toggle, state.counted);
 
@@ -801,7 +821,7 @@ describe("config.ts: the Quick Actions toggles", () => {
 
     test("a second press on " + toggle.name + " after a status update drew its box mid-request sets the box to the direction requested and sends nothing", async () => {
 
-      await using ctx = await setupConfigRuntime();
+      await using ctx = await openLandingPage();
 
       await pressHeld(ctx, toggle, 2);
       plant(ctx, toggle, 2);
@@ -833,7 +853,7 @@ describe("config.ts: the Quick Actions toggles", () => {
 
       test("after " + name + ", the next press on " + toggle.name + " sends again", async () => {
 
-        await using ctx = await setupConfigRuntime();
+        await using ctx = await openLandingPage();
 
         await pressHeld(ctx, toggle, 2);
         await settle(ctx, holdOf(toggle));
@@ -849,7 +869,7 @@ describe("config.ts: the Quick Actions toggles", () => {
 
   test("after a declined question, the next press on " + HDHR_TOGGLE.name + " sends", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     plant(ctx, HDHR_TOGGLE, 2);
     installFetchSpy(ctx);
@@ -868,7 +888,7 @@ describe("config.ts: the Quick Actions toggles", () => {
   test("the page draws every toggle from its count as it loads, a partial count partial and a zero total unchecked", async () => {
 
     // The served page's counts come from the page-test catalog, which holds every kind of count: a full one, a partial one, an empty one and a zero total.
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     const toggles = ctx.evaluateJson("Array.from(document.querySelectorAll('.scope-toggle, #hdhr-bulk-toggle, .tag-bulk-toggle'), (box) => { " +
       "const count = box.closest('label').querySelector('.quick-action-count'); return { checked: box.checked, enabled: Number(count.dataset.enabled), " +
@@ -885,15 +905,15 @@ describe("config.ts: the Quick Actions toggles", () => {
   });
 });
 
-describe("config.ts: window.autoNumberChannels", () => {
+describe("channels/actions: autoNumberChannels", () => {
 
   test("aborts on cancelled confirm", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     installFetchSpy(ctx);
     ctx.evaluate("window.confirm = () => false;");
-    ctx.evaluate("window.autoNumberChannels()");
+    ctx.evaluate("window.harnessExports.autoNumberChannels()");
     await ctx.flushAsync();
 
     assert.equal((ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[]).length, 0);
@@ -904,7 +924,7 @@ describe("config.ts: window.autoNumberChannels", () => {
     /* The handler reads the start value from #auto-number-start, parses to int (clamped to 1 minimum), and reads sort field/direction from .channel-table data
      * attributes. The page already renders #auto-number-start with value='1'; we mutate the existing input rather than inserting a duplicate id.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "const inp = document.getElementById('auto-number-start');" +
@@ -917,7 +937,7 @@ describe("config.ts: window.autoNumberChannels", () => {
 
     installFetchSpy(ctx, { message: "Numbered.", success: true });
     ctx.evaluate("window.confirm = () => true;");
-    ctx.evaluate("window.autoNumberChannels()");
+    ctx.evaluate("window.harnessExports.autoNumberChannels()");
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
@@ -935,7 +955,7 @@ describe("config.ts: window.autoNumberChannels", () => {
 
     /* Empty input -> clear path -> start=0. We blank the production-rendered input rather than adding a duplicate id.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "const inp = document.getElementById('auto-number-start');" +
@@ -944,7 +964,7 @@ describe("config.ts: window.autoNumberChannels", () => {
 
     installFetchSpy(ctx, { message: "Cleared.", success: true });
     ctx.evaluate("window.confirm = () => true;");
-    ctx.evaluate("window.autoNumberChannels()");
+    ctx.evaluate("window.harnessExports.autoNumberChannels()");
     await ctx.flushAsync();
 
     const body = JSON.parse((ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[])[0]!.body ?? "{}") as { start: number };

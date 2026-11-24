@@ -18,10 +18,11 @@ import { CUSTOM_SOURCE_TOKEN, NEW_CUSTOM_SOURCE, PREDEFINED_SUFFIX, getCanonical
   isSameChoice, isServiceTagEnabled, listChannelSources, sourceEntry, wouldBeCustomSource } from "../../../../config/services.ts";
 import type { ChannelBindingValues, ChannelFormValues } from "../../../../config/channelForm.ts";
 import type { ChannelDelta, ResolvedChannel, StoredChannel } from "../../../../types/index.ts";
+import type { ChannelEditForm, ChannelSave } from "./crud.shared.ts";
 import type { ChannelsFileData, UserChannel } from "../../../../config/userChannels.ts";
 import type { Express, Request, Response } from "express";
 import { LOG, isPlainObject, ownEntry, readTextField, sanitizeString } from "../../../../utils/index.ts";
-import { M3U_FIELDS, PLAYLIST_HINT, playlistHintForChange, playlistHintForDelta, playlistHintForStored } from "../http/playlistHint.ts";
+import { M3U_FIELDS, playlistHintForChange, playlistHintForDelta, playlistHintForStored } from "../http/playlistHint.ts";
 import { NotFoundRefusalError, readRequestBody, sendFormErrors, sendNotFoundError, sendSuccess, sendValidationError } from "../../http/envelope.ts";
 import { applyChannelDelta, applySourceOrder, clearSourceOverrides, dropSourceNames, getPredefinedChannel, getUserChannels, hasChannelOverrides, inferTargetVariant,
   intersectBindingDeltas, isHeldChannel, isPredefinedChannel, isRemovableSource, isUserChannel, mutateChannels, normalizeTags, parseTagInput, promoteSource,
@@ -30,6 +31,7 @@ import { applyChannelDelta, applySourceOrder, clearSourceOverrides, dropSourceNa
 import { bindingMatches, channelMatches, computePredefinedDelta } from "../../../../config/channelForm.ts";
 import { pickBindingFields, pickIdentityFields } from "../../../../config/channelIdentity.ts";
 import { ConfigurationRejectedError } from "../../../../config/index.ts";
+import { PLAYLIST_HINT } from "../http/playlistHint.shared.ts";
 import { PREDEFINED_CHANNELS } from "../../../../channels/index.ts";
 import type { SourceEntry } from "../../../../config/services.ts";
 import { buildServiceOrderWarning } from "../http/serviceWarning.ts";
@@ -851,7 +853,7 @@ export function registerCrudRoutes(app: Express): void {
     sendSuccess(res, {
 
       affectedKeys: [key],
-      data: { isNew: true, key },
+      data: { isNew: true, key } satisfies ChannelSave,
       message: "Channel '" + key + "' added successfully.",
       playlistHint: true,
       serviceWarning: buildServiceOrderWarning(channel)
@@ -884,7 +886,7 @@ export function registerCrudRoutes(app: Express): void {
       return;
     }
 
-    sendSuccess(res, { data: { editor } });
+    sendSuccess(res, { data: { editor } satisfies ChannelEditForm });
   }));
 
   /* PUT /config/channels/:key - Save a channel: its identity fields at the top of the body, one row per source it writes under sources, and its order, switches and
@@ -1008,7 +1010,7 @@ export function registerCrudRoutes(app: Express): void {
 
     if(resolved && channelMatches(resolved, values, tags) && (changedRows.length === 0) && choiceStands && !customRow && (write.remove.length === 0)) {
 
-      sendSuccess(res, { data: { key }, message: "No changes to save." });
+      sendSuccess(res, { data: { key } satisfies ChannelSave, message: "No changes to save." });
 
       return;
     }
@@ -1042,7 +1044,7 @@ export function registerCrudRoutes(app: Express): void {
     sendSuccess(res, {
 
       affectedKeys: [key],
-      data: { key },
+      data: { key } satisfies ChannelSave,
       message: "Channel '" + key + "' updated successfully." + (fieldHint || ((getChannelAvailability(key) === availabilityBefore) ? "" : PLAYLIST_HINT)),
       serviceWarning: movedRows.filter((row) => !isServiceTagEnabled(sourceEntry(row.key, "", row, (row.key === key) && wouldBeCustomSource(key, row)).listTag))
         .map((row) => buildServiceOrderWarning(row)).find((warning) => warning !== undefined)
@@ -1087,7 +1089,7 @@ export function registerCrudRoutes(app: Express): void {
     sendSuccess(res, {
 
       affectedKeys: [key],
-      data: { key },
+      data: { key } satisfies ChannelSave,
       message: "Channel '" + key + "' deleted successfully.",
       playlistHint: true
     });
@@ -1134,7 +1136,7 @@ export function registerCrudRoutes(app: Express): void {
     sendSuccess(res, {
 
       affectedKeys: [key],
-      data: { key },
+      data: { key } satisfies ChannelSave,
       message: "Channel '" + key + "' reverted to defaults." + playlistHintForStored(clearedEntry)
     });
   }));
@@ -1239,7 +1241,7 @@ export function registerCrudRoutes(app: Express): void {
     sendSuccess(res, {
 
       affectedKeys: [key],
-      data: { key },
+      data: { key } satisfies ChannelSave,
       message: fieldLabel + " updated.",
       playlistHint: applyPlaylistHint
     });

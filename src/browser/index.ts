@@ -28,7 +28,7 @@ import type { Clock } from "homebridge-plugin-utils";
 import type { GpuCapabilities } from "./display.ts";
 import type { LaunchGovernorPolicy } from "./launchGovernor.ts";
 import type { SharedWindowTabDeps } from "./tabSelection.ts";
-import type { SystemStatus } from "../streaming/statusEmitter.ts";
+import type { SystemStatus } from "../streaming/statusEmitter.shared.ts";
 import { createBrowserSupervisor } from "./browserSupervisor.ts";
 import { createWindowVisibilitySync } from "./windowSync.ts";
 import { emitSystemStatusChanged } from "../streaming/statusEmitter.ts";

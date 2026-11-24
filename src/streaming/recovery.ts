@@ -7,7 +7,7 @@ import type { Frame, Page } from "puppeteer-core";
 import type { Nullable, PixelSize, VideoState } from "../types/index.ts";
 import { TimeLimitError, isProtocolTimeoutError, someInErrorChain } from "../utils/index.ts";
 import { CONFIG } from "../config/index.ts";
-import type { StreamHealthStatus } from "./statusEmitter.ts";
+import type { StreamHealthStatus } from "./statusEmitter.shared.ts";
 
 /* Recovery metrics are tracked throughout each stream's lifetime. The playback health monitor accumulates these counters during recovery attempts, and the
  * termination handler includes them in the stream-end log for analytics and troubleshooting.

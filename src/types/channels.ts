@@ -2,7 +2,7 @@
  *
  * channels.ts: Channel type definitions and the identity/service-binding partition for PrismCast.
  */
-import type { Nullable } from "./shared.ts";
+import type { Nullable } from "./common.shared.ts";
 
 /* The channel data model is partitioned into two independent concerns:
  *

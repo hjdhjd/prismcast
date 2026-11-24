@@ -5,9 +5,10 @@
  * stringifySorted is the SSOT for sorted-key JSON serialization across all persisted and exported files; an unverified change here would alter on-disk file
  * shape without warning, so it earns the heaviest boundary coverage.
  */
-import { capitalize, domainOfHostname, extractDomain, extractPathname, formatCaptureRate, formatDuration, formatMegabits, formatProseDuration,
-  formatResolution, formatResolutionLabel, formatTimeAgo, formatTimestamp, resolveUrl, stringifySorted } from "./format.ts";
+import { capitalize, domainOfHostname, extractDomain, extractPathname, formatDuration, formatProseDuration, formatResolution, formatResolutionLabel, formatTimeAgo,
+  formatTimestamp, resolveUrl, stringifySorted } from "./format.ts";
 import { describe, test } from "node:test";
+import { formatCaptureRate, formatMegabits } from "./rates.shared.ts";
 import assert from "node:assert/strict";
 
 // The reference instant every row in this file measures from, so a row's expected timestamps read as offsets rather than absolute epochs.

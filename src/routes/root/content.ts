@@ -2,13 +2,15 @@
  *
  * content.ts: Tab content HTML generators for the PrismCast landing page.
  */
-import { CHANNELS_SUBTABS, CONFIG_SUBTABS } from "./tabGroups.ts";
-import { REACTIVITY_BADGES, RESTART_TIMING, SAVE_SETTINGS_LABEL } from "../config/vocabulary.ts";
+import { CHANNELS_SUBTABS, CONFIG_SUBTABS } from "./tabGroups.shared.ts";
+import { REACTIVITY_BADGES, RESTART_TIMING } from "../config/vocabulary.ts";
 import { collectPendingSettings, generateAdvancedTabContent, generateChannelsPanel, generateCustomProfilesPanel, generateProfileWizardModal,
   generateServicesPanel, generateSettingsFormFooter, generateSettingsTabContent } from "../config/index.ts";
-import { ACTIONS } from "../clientActions.ts";
+import { ACTIONS } from "../clientActions.shared.ts";
 import { CONFIG } from "../../config/index.ts";
-import type { LoginAlertView } from "./loginAlert.ts";
+import { LOG_LEVEL_FILTERS } from "../logs.shared.ts";
+import type { LoginAlertView } from "./loginAlert.shared.ts";
+import { SAVE_SETTINGS_LABEL } from "../config/vocabulary.shared.ts";
 import { escapeHtml } from "../../utils/index.ts";
 import { getEnvOverrides } from "../../config/userConfig.ts";
 import { getProviderModuleInfo } from "../../browser/channelSelection.ts";
@@ -105,7 +107,7 @@ export function generateOverviewContent(baseUrl: string, loginAlert: LoginAlertV
 
   return [
 
-    // The login alert's lines first, one warning per service the alert names, above the active streams. The status script rewrites them as the view changes.
+    // The login alert's lines first, one warning per service the alert names, above the active streams. The status display rewrites them as the view changes.
     "<div id=\"login-alert-lines\">" + loginAlert.lines + "</div>",
 
     // Active streams table.
@@ -988,10 +990,11 @@ export function generateChannelsTabContent(): string {
   return [
 
     // Channels subtab bar. Uses scoped CSS classes to avoid collision with Configuration tab subtabs. Each button renders unselected, because the root element
-    // carries the selection, the stylesheet marks the selected button from it, and the subtab switcher sets aria-selected.
+    // carries the selection, the stylesheet marks the selected button from it, and the subtab switcher sets aria-selected. A press reaches the bar's switch
+    // through the action dispatcher.
     "<div class=\"channels-subtab-bar\" role=\"tablist\">",
     ...CHANNELS_SUBTABS.map((tab) => "<button type=\"button\" class=\"channels-subtab-btn\" data-channels-subtab=\"" + tab.id +
-      "\" role=\"tab\" aria-selected=\"false\">" + tab.label + "</button>"),
+      "\" role=\"tab\" aria-selected=\"false\" data-click-action=\"" + ACTIONS.switchChannelsSubtab + "\">" + tab.label + "</button>"),
     "</div>",
 
     // Channels subtab panel.
@@ -1034,7 +1037,8 @@ export function generateChannelsTabContent(): string {
 }
 
 /**
- * Generates the Logs tab content with the log viewer controls and display area. Uses Server-Sent Events for real-time log streaming instead of polling.
+ * Generates the Logs tab content: the level filter, which offers every level the logs route filters on, the reload control, the log stream's state, and the area
+ * the page's log viewer draws the log in, which it streams while the tab shows.
  * @returns HTML content for the Logs tab.
  */
 export function generateLogsContent(): string {
@@ -1046,9 +1050,7 @@ export function generateLogsContent(): string {
     "<label for=\"log-level\" style=\"margin-right: 5px;\">Level:</label>",
     "<select id=\"log-level\" data-change-action=\"" + ACTIONS.logLevelChange + "\">",
     "<option value=\"\">All</option>",
-    "<option value=\"error\">Errors</option>",
-    "<option value=\"warn\">Warnings</option>",
-    "<option value=\"info\">Info</option>",
+    ...LOG_LEVEL_FILTERS.map(({ label, level }) => "<option value=\"" + level + "\">" + label + "</option>"),
     "</select>",
     "</div>",
     "<button class=\"btn btn-primary btn-sm\" data-click-action=\"" + ACTIONS.reloadLogs + "\">Reload History</button>",
@@ -1057,161 +1059,7 @@ export function generateLogsContent(): string {
     "</div>",
     "<div id=\"log-container\" class=\"log-viewer\">",
     "<div class=\"log-connecting\">Connecting...</div>",
-    "</div>",
-
-    // Log viewer JavaScript with SSE support.
-    "<script>",
-    "var logContainer = document.getElementById('log-container');",
-    "var sseStatus = document.getElementById('sse-status');",
-    "var eventSource = null;",
-    "var isConsoleMode = false;",
-    "var currentLevel = '';",
-
-    // Load historical logs from the /logs endpoint.
-    "async function loadLogs() {",
-    "  var level = document.getElementById('log-level').value;",
-    "  var url = '/logs?lines=500';",
-    "  if(level) { url += '&level=' + level; }",
-    "  try {",
-    "    var res = await fetch(url);",
-    "    var data = await res.json();",
-    "    if(data.mode === 'console') {",
-    "      isConsoleMode = true;",
-    "      logContainer.innerHTML = '<div class=\"log-warn\">File logging is disabled. Logs are being written to the console.</div>';",
-    "      return;",
-    "    }",
-    "    isConsoleMode = false;",
-    "    if(data.entries.length === 0) {",
-    "      logContainer.innerHTML = '<div class=\"log-muted\">No log entries found.</div>';",
-    "    } else {",
-    "      renderHistoricalLogs(data.entries);",
-    "    }",
-    "  } catch(err) {",
-    "    logContainer.innerHTML = '<div class=\"log-error\">Error loading logs: ' + escapeHtml(err.message || '') + '</div>';",
-    "  }",
-    "}",
-
-    // Render historical log entries (replaces container content).
-    "function renderHistoricalLogs(entries) {",
-    "  var html = '';",
-    "  for (var i = 0; i < entries.length; i++) {",
-    "    html += formatLogEntry(entries[i]);",
-    "  }",
-    "  logContainer.innerHTML = html;",
-    "  logContainer.scrollTop = logContainer.scrollHeight;",
-    "}",
-
-    // Format a single log entry as HTML using CSS classes for theme-aware colors.
-    "function formatLogEntry(entry) {",
-    "  var cls = 'log-entry';",
-    "  if(entry.level === 'error') { cls += ' log-error'; }",
-    "  else if(entry.level === 'warn') { cls += ' log-warn'; }",
-    "  else if(entry.level === 'debug') { cls += ' log-debug'; }",
-    "  var levelBadge = '';",
-    "  if(entry.level !== 'info') {",
-    "    var tag = entry.categoryTag ? entry.level.toUpperCase() + ':' + entry.categoryTag : entry.level.toUpperCase();",
-    "    levelBadge = '[' + escapeHtml(tag) + '] ';",
-    "  }",
-    "  return '<div class=\"' + cls + '\">[' + escapeHtml(entry.timestamp) + '] ' + levelBadge + escapeHtml(entry.message) + '</div>';",
-    "}",
-
-    // Append a single log entry (for SSE streaming).
-    "function appendLogEntry(entry) {",
-    "  if (isConsoleMode) { return; }",
-    "  var level = document.getElementById('log-level').value;",
-    "  if (level && (entry.level !== level)) { return; }",
-    "  var wasAtBottom = (logContainer.scrollHeight - logContainer.scrollTop - logContainer.clientHeight) < 50;",
-    "  var entryHtml = formatLogEntry(entry);",
-    "  logContainer.insertAdjacentHTML('beforeend', entryHtml);",
-    "  if (wasAtBottom) { logContainer.scrollTop = logContainer.scrollHeight; }",
-    "}",
-
-    // The escapeHtml that formatLogEntry calls is the shared client-escape SSOT installed on window by the shared utilities script, which the page emits before this
-    // log-viewer script; there is no local copy here.
-
-    // Track the last time any SSE event was received from the logs stream. Used by the staleness checker below.
-    "var lastLogsEventTime = 0;",
-    "var logsStalenessInterval = null;",
-
-    // Connect to the SSE stream.
-    "function connectSSE() {",
-    "  if(eventSource) { eventSource.close(); }",
-    "  if(logsStalenessInterval) { clearInterval(logsStalenessInterval); }",
-    "  eventSource = new EventSource('/logs/stream');",
-    "  lastLogsEventTime = Date.now();",
-    "  sseStatus.innerHTML = '<span class=\"status-dot\" style=\"color: var(--stream-buffering);\">&#9679;</span> Connecting...';",
-
-    // Same on() wrapper pattern as the status stream. Updates the staleness timestamp on every data event so the 45-second checker stays
-    // satisfied as long as any data (heartbeats or log entries) is flowing. Lifecycle handlers (onopen, onerror) stay outside the wrapper.
-    "  function on(event, handler) {",
-    "    eventSource.addEventListener(event, function(e) {",
-    "      lastLogsEventTime = Date.now();",
-    "      if(handler) { handler(e); }",
-    "    });",
-    "  }",
-    "  on('heartbeat');",
-    "  on('message', function(e) {",
-    "    try {",
-    "      var entry = JSON.parse(e.data);",
-    "      appendLogEntry(entry);",
-    "    } catch(err) { /* Ignore parse errors. */ }",
-    "  });",
-    "  eventSource.onopen = function() {",
-    "    lastLogsEventTime = Date.now();",
-    "    sseStatus.innerHTML = '<span class=\"status-dot\" style=\"color: var(--stream-healthy);\">&#9679;</span> Live';",
-    "    loadLogs();",
-    "  };",
-    "  eventSource.onerror = function() {",
-    "    sseStatus.innerHTML = '<span class=\"status-dot\" style=\"color: var(--stream-error);\">&#9679;</span> Disconnected';",
-    "  };",
-
-    // The 45-second window is 1.5 times the server's 30-second heartbeat (HEARTBEAT_INTERVAL_MS in routes/sse.ts), so a heartbeat that arrives late still lands
-    // inside it and a quiet log stream does not reconnect. Slowing the heartbeat past this window makes every quiet stream reconnect forever, so the two values
-    // change together. The check itself runs every 45 seconds, so a dead stream is detected within about 90 seconds.
-    "  logsStalenessInterval = setInterval(function() {",
-    "    if((Date.now() - lastLogsEventTime) > 45000) { connectSSE(); }",
-    "  }, 45000);",
-    "}",
-
-    // Disconnect from the SSE stream.
-    "function disconnectSSE() {",
-    "  if(logsStalenessInterval) { clearInterval(logsStalenessInterval); logsStalenessInterval = null; }",
-    "  if (eventSource) {",
-    "    eventSource.close();",
-    "    eventSource = null;",
-    "  }",
-    "  sseStatus.innerHTML = '';",
-    "}",
-
-    // Handle level filter change (reload history with new filter, SSE filters client-side).
-    "function onLevelChange() {",
-    "  loadLogs();",
-    "}",
-
-    // Resize the log viewer to fill the remaining viewport height below its top edge, with a small bottom margin for breathing room.
-    "function resizeLogViewer() {",
-    "  var top = logContainer.getBoundingClientRect().top;",
-    "  var newHeight = window.innerHeight - top - 40;",
-    "  if(newHeight > 200) { logContainer.style.height = newHeight + 'px'; }",
-    "}",
-    "window.addEventListener('resize', resizeLogViewer);",
-
-    // Handle tab activation events for logs SSE connection. The onopen handler calls loadLogs() to ensure history is loaded on both initial
-    // connection and reconnection after a disconnect.
-    "document.addEventListener('tabactivated', function(e) {",
-    "  if (e.detail.category === 'logs') {",
-    "    connectSSE();",
-    "    resizeLogViewer();",
-    "  } else {",
-    "    disconnectSSE();",
-    "  }",
-    "});",
-
-    // Action registrations. The Reload History button and the level-filter select both dispatch via the project-wide action dispatcher.
-    "window.registerAction('" + ACTIONS.logLevelChange + "', () => onLevelChange());",
-    "window.registerAction('" + ACTIONS.reloadLogs + "', () => loadLogs());",
-
-    "</script>"
+    "</div>"
   ].join("\n");
 }
 
@@ -1240,13 +1088,13 @@ export function generateConfigContent(): string {
   }
 
   // Subtab bar: Settings tabs plus Backup. Each button renders unselected, because the root element carries the selection, the stylesheet marks the selected
-  // button from it, and the subtab switcher sets aria-selected.
+  // button from it, and the subtab switcher sets aria-selected. A press reaches the bar's switch through the action dispatcher.
   lines.push("<div class=\"subtab-bar\" role=\"tablist\">");
 
   for(const tab of CONFIG_SUBTABS) {
 
-    lines.push("<button type=\"button\" class=\"subtab-btn\" data-subtab=\"" + escapeHtml(tab.id) + "\" role=\"tab\" aria-selected=\"false\">" +
-      escapeHtml(tab.label) + "</button>");
+    lines.push("<button type=\"button\" class=\"subtab-btn\" data-subtab=\"" + escapeHtml(tab.id) + "\" role=\"tab\" aria-selected=\"false\" data-click-action=\"" +
+      ACTIONS.switchConfigSubtab + "\">" + escapeHtml(tab.label) + "</button>");
   }
 
   lines.push("</div>");

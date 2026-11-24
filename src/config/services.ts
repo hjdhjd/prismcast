@@ -4,18 +4,20 @@
  */
 import type { AskPage, BuiltinDomainConfig, Channel, ChannelMap, ChannelSourceChoice, Config, Nullable, ProfilePicker, ResolvedChannel, ServiceGroup,
   SignInSubject } from "../types/index.ts";
+import { CHANNEL_WEBSITE_TAG, placeAnchored } from "./services.shared.ts";
 import { CONFIG, writeProcessFields } from "./index.ts";
 import type { ChangeRejection, ConfigChange } from "./reactivity.ts";
 import { DOMAIN_CONFIG, getSignIn, getSignInSubject, getSignInSubjectForDomain } from "../providers/index.ts";
 import { LOG, domainOfHostname, extractDomain, ownEntry, tellObserver } from "../utils/index.ts";
 import { PREDEFINED_CHANNELS, hasSiteEntry } from "../channels/index.ts";
-import type { SourceBand, SourceDelivery, SourceRead } from "./health.ts";
+import type { SourceDelivery, SourceRead } from "./health.ts";
 import { anySignInNeedsLogin, getSignInState, readSourceBand, readSourceDelivery } from "./health.ts";
 import { getDomainConfig, resolveSiteIcon } from "./profiles.ts";
 import { getUserDomains, subscribeToProfileWrites } from "./userProfiles.ts";
 import { pickIdentity, tuningOf } from "./channelIdentity.ts";
 import { readDeclaredStreamLimit, readSourceFailure, readStreamLimit } from "./demotion.ts";
 import type { ProcessWriteResult } from "./index.ts";
+import type { SourceBand } from "./health.shared.ts";
 import type { StreamLimitReading } from "./demotion.ts";
 import { isDeepStrictEqual } from "node:util";
 import { pixelArea } from "../types/index.ts";
@@ -40,10 +42,6 @@ import { registerConfigChangeHandler } from "./reactivity.ts";
 // predefined ESPN channel when the user has created a custom "espn" entry. hasPredefinedSuffix is the one test for the suffix and stripPredefinedSuffix the one
 // strip, and the constant is exported for building a synthetic key.
 export const PREDEFINED_SUFFIX = ":predefined";
-
-// Channel Website's service tag: the tag of a source on a channel's own website, which every service list holds, and the one its switch is kept under in the
-// automatic login list.
-export const CHANNEL_WEBSITE_TAG = "direct";
 
 /* The row a save carries for a custom source being added. Its key sits outside the channel-key pattern, so it can never name a channel, and it lasts only as far as the
  * write, which maps it to the channel's own key. It ranks as a custom source does, and its service is unknown until the write reads its URL, so it sits under the one tag
@@ -1896,22 +1894,6 @@ function readRankInputs({ index, listTag, sourceKey }: RankSource): RankInputs {
 export function readRankedInputs(sources: readonly RankSource[]): RankInputs[] {
 
   return sources.map((source) => readRankInputs(source)).toSorted((a, b) => compareRankedSources(a, b).order);
-}
-
-/**
- * Places the ranked items around the anchored ones: each anchored item keeps its place in the order, and each place no anchor holds takes the next ranked item in
- * turn, a place the ranked items run short of keeping its own item. This is the one statement of where an anchored source stands, and its body is deliberately
- * self-contained, its parameters alone and no module-scope helper, so a page runs this same function shipped through Function.prototype.toString().
- * @param order - The items in the user's order.
- * @param ranked - The items no anchor holds, in the order automatic ranking puts them.
- * @param isAnchored - Whether an item keeps its place.
- * @returns The items as the placement leaves them.
- */
-export function placeAnchored<T>(order: readonly T[], ranked: readonly T[], isAnchored: (item: T) => boolean): T[] {
-
-  let next = 0;
-
-  return order.map((item) => (isAnchored(item) ? item : (ranked[next++] ?? item)));
 }
 
 /**

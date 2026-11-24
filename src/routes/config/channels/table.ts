@@ -2,27 +2,30 @@
  *
  * table.ts: Channel table rendering for the PrismCast configuration interface.
  */
+import type { BrowseGuideUrls, BrowseService, ChannelSelectorData, ChannelTableCounts, ChannelTablePatch, SelectorSuggestion, SetupService } from "./table.shared.ts";
 import { CHANNEL_KEY_PATTERN, TAG_NAME_MAX_LENGTH, TAG_NAME_PATTERN, getActiveTagVocabulary, getChannelEffectiveTags, getChannelListing,
   getChannelsParseErrorMessage, getEffectiveHdhrEnabled, getPredefinedScopeCounts, getTagRegistry, getUserChannelsFilePath, hasChannelsParseError,
   isPredefinedChannel, isPredefinedChannelDisabled, isUserChannel, isVisibleChannel, resolveChannelLogo, tagsMatch } from "../../../config/userChannels.ts";
-import { CHANNEL_WEBSITE_TAG, countOwnOrders, getAllServiceTags, getChannelAvailability, getChannelServiceLabel, getChannelSource, getPredefinedDomainMap, getServiceMeta,
-  getServiceTagForChannel, getSourceLabel, hasOwnOrder, listChannelSources, readTuneWalk, resolvePredefinedVariant, resolveSourceIcon,
-  resolveSourceRead } from "../../../config/services.ts";
 import type { ChannelAvailability, ServiceMeta } from "../../../config/services.ts";
 import type { ChannelListingEntry, ChannelSortField, Nullable, ResolvedChannel } from "../../../types/index.ts";
 import { ICON_ADD, ICON_BOLT, ICON_BROWSE, ICON_COPY, ICON_DELETE, ICON_DISABLE, ICON_EDIT, ICON_ENABLE, ICON_EXPORT, ICON_FILTER, ICON_HEALTH, ICON_IMPORT,
   ICON_LINK, ICON_LOGIN, ICON_MANAGE, ICON_REVERT, ICON_SETUP, ICON_TAG, ICON_TRANSFER } from "../../icons.ts";
 import { categorizeProfiles, getProfileForChannel, getProfiles } from "../../../config/profiles.ts";
+import { countOwnOrders, getAllServiceTags, getChannelAvailability, getChannelServiceLabel, getChannelSource, getPredefinedDomainMap, getServiceMeta,
+  getServiceTagForChannel, getSourceLabel, hasOwnOrder, listChannelSources, readTuneWalk, resolvePredefinedVariant, resolveSourceIcon,
+  resolveSourceRead } from "../../../config/services.ts";
 import { describeSourceLogin, generateServiceList, generateServicesLink, generateSourcePanelShell, offeredServiceOrder } from "./servicesPanel.ts";
 import { escapeHtml, formatTimeAgo, serializeAttrs } from "../../../utils/index.ts";
-import { generateBadge, generateWizardModal, loginStateClass, serviceDisplaySpan } from "../../components.ts";
+import { generateDataBlock, generateWizardModal, loginStateClass, serviceDisplaySpan } from "../../components.ts";
 import { getCachedProviderChannels, getProviderDomainMap, getProviderGuideUrls, getProviderModuleInfo } from "../../../browser/channelSelection.ts";
 import { getChannelSortKey, getSourcesSortKey, sortChannels } from "../../../config/channelSort.ts";
-import { ACTIONS } from "../../clientActions.ts";
+import { ACTIONS } from "../../clientActions.shared.ts";
+import { CHANNEL_WEBSITE_TAG } from "../../../config/services.shared.ts";
 import { CONFIG } from "../../../config/index.ts";
 import { PREDEFINED_CHANNELS } from "../../../channels/index.ts";
 import { PROFILE_CATEGORIES } from "../../../types/index.ts";
 import type { ProfileInfo } from "../../../config/profiles.ts";
+import { generateBadge } from "../../components.shared.ts";
 import { randomUUID } from "node:crypto";
 import { readChannelTune } from "../../../config/health.ts";
 
@@ -576,16 +579,15 @@ function generateAdvancedFields(idPrefix: string, options: AdvancedFieldOptions 
 }
 
 /**
- * Generates JavaScript variables for channel selector datalist population. Produces the datalist variables: `channelSelectorsByDomain` maps URL hostnames to known
- * channel selector values (from predefined channels and cached service discovery), `serviceByDomain` maps service guide URL hostnames to service slugs for
- * client-side async discovery, `serviceGuideUrl` maps service slugs to their guide URLs for URL correction hints, and `predefinedByDomain` maps domains to
- * predefined channel summaries so the manual add form can show inline hints without a server round-trip. Embedded as a `<script>` block in the channels panel.
- *
- * @returns JavaScript variable declarations ready to embed in a `<script>` tag.
+ * Builds the data the page suggests channel selectors from: `channelSelectorsByDomain` maps URL hostnames to known channel selector values (from predefined
+ * channels and cached service discovery), `serviceByDomain` maps service guide URL hostnames to service slugs for client-side async discovery, `serviceGuideUrl`
+ * maps service slugs to their guide URLs for URL correction hints, and `predefinedByDomain` maps domains to predefined channel summaries so the manual add form
+ * can show inline hints without a server round-trip. The channels panel carries it as a data block.
+ * @returns The selector data.
  */
-function generateChannelSelectorData(): string {
+function buildChannelSelectorData(): ChannelSelectorData {
 
-  const byDomain: Record<string, { label: string; stationId?: string; value: string }[]> = {};
+  const byDomain: Record<string, SelectorSuggestion[]> = {};
   const seen: Record<string, Set<string>> = {};
 
   for(const [ key, raw ] of Object.entries(PREDEFINED_CHANNELS)) {
@@ -648,10 +650,7 @@ function generateChannelSelectorData(): string {
     entries.sort((a, b) => a.label.localeCompare(b.label));
   }
 
-  return "var channelSelectorsByDomain = " + JSON.stringify(byDomain) + ";\n" +
-    "var serviceByDomain = " + JSON.stringify(serviceByDomain) + ";\n" +
-    "var serviceGuideUrl = " + JSON.stringify(serviceGuideUrl) + ";\n" +
-    "var predefinedByDomain = " + JSON.stringify(getPredefinedDomainMap()) + ";";
+  return { channelSelectorsByDomain: byDomain, predefinedByDomain: getPredefinedDomainMap(), serviceByDomain, serviceGuideUrl };
 }
 
 /**
@@ -760,8 +759,8 @@ function generateTagManagementModal(): string {
 function generateBrowseModal(): string {
 
   // Build the service info array from the provider module registry. The client uses this to render the service picker.
-  const providers = getProviderModuleInfo();
-  const guideUrls = getProviderGuideUrls();
+  const providers: readonly BrowseService[] = getProviderModuleInfo();
+  const guideUrls: BrowseGuideUrls = getProviderGuideUrls();
 
   return generateWizardModal({
 
@@ -771,10 +770,7 @@ function generateBrowseModal(): string {
       { action: ACTIONS.submitBrowseChannels, id: "browse-add-btn", label: "Apply", position: "right", variant: "primary", visible: false }
     ],
     contentId: "browse-content",
-    dataBlocks: [
-      "<script type=\"application/json\" id=\"browse-services-data\">" + JSON.stringify(providers) + "</script>",
-      "<script type=\"application/json\" id=\"browse-guide-urls-data\">" + JSON.stringify(guideUrls) + "</script>"
-    ],
+    dataBlocks: [ generateDataBlock("browse-services-data", providers), generateDataBlock("browse-guide-urls-data", guideUrls) ],
     description: "Choose which of a service's channels PrismCast may use. A check adds the service as a source for that channel. Unchecking turns that source off, and " +
       "deletes a channel you added on only this service.",
     id: "browse-modal",
@@ -794,7 +790,7 @@ function generateSetupWizardModal(): string {
 
   // getAllServiceTags is the single source of truth for service metadata (domain, iconUrl, displayName), which the login steps name each service by. Channel Website has
   // no login.
-  const tags = getAllServiceTags().filter((t) => t.tag !== CHANNEL_WEBSITE_TAG);
+  const tags: readonly SetupService[] = getAllServiceTags().filter((t) => t.tag !== CHANNEL_WEBSITE_TAG);
 
   return generateWizardModal({
 
@@ -808,9 +804,7 @@ function generateSetupWizardModal(): string {
     ],
     contentId: "setup-body",
     dataAttributes: { "setup-completed": CONFIG.channels.setupCompleted ? "true" : "false" },
-    dataBlocks: [
-      "<script type=\"application/json\" id=\"setup-services-data\">" + JSON.stringify(tags) + "</script>"
-    ],
+    dataBlocks: [generateDataBlock("setup-services-data", tags)],
     description: "Set up your streaming services: rank the services you have, log in, and choose your channels.",
     errorId: "setup-error",
     id: "setup-modal",
@@ -1236,62 +1230,6 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry,
 }
 
 // Channel table patch system.
-
-/**
- * Channel table state snapshot. Represents the complete set of summary counts for the channel header and scope toggles. Computed server-side as the single
- * source of truth - the client applies these values directly to DOM elements without recalculation.
- */
-export interface ChannelTableCounts {
-
-  // Number of channels that are disabled or unavailable by the service list (predefined or user).
-  disabled: number;
-
-  // Number of channels that are enabled and available by service list.
-  enabled: number;
-
-  // Number of channels holding an order of their own, which do not follow the service list.
-  ownOrders: number;
-
-  // Number of predefined channels (regardless of disabled state).
-  predefined: number;
-
-  // Total number of canonical channels in the listing (predefined + user, excluding service variants).
-  total: number;
-
-  // Number of user-defined channels (pure user + overrides of predefined).
-  user: number;
-}
-
-/**
- * Patch response structure for channel table mutations. Contains everything the client needs to update the UI without a page reload. Mutation endpoints return
- * this alongside their existing success/message fields. The client's channelTable.applyPatch function applies whichever fields are present.
- */
-export interface ChannelTablePatch {
-
-  // Summary counts for the channel header.
-  counts: ChannelTableCounts;
-
-  // HDHR bulk toggle counts (enabled channels vs total) for the Quick Actions tri-state checkbox.
-  hdhrCounts: { enabled: number; total: number };
-
-  // Channel logos keyed by channel key. Present when logos were resolved during the mutation.
-  logos?: Record<string, string>;
-
-  // Where this patch stands among the server's renders: the run of the process that built it, and its order among that run's patches, counted from one. The page
-  // applies a row, a removal or the counts only from a patch that stands above the last it holds for them.
-  render: { order: number; run: string };
-
-  // Affected rows: an update carries the channel's display row HTML, and a remove carries only its key. A patch carries no edit form, because a broadcast
-  // reaches every open page alike, and the server builds a channel's form on request when the user opens Edit.
-  rows: ({ action: "remove"; key: string } | { action: "update"; displayRow: string; key: string })[];
-
-  // Scope toggle counts for Quick Actions (all/east/pacific, each with total and enabled).
-  scopeCounts: { all: { enabled: number; total: number }; east: { enabled: number; total: number }; pacific: { enabled: number; total: number } };
-
-  // Tag bulk toggle counts for Quick Actions. Maps each active tag to how many enabled channels have it vs total enabled channels. Omitted when the tags column
-  // is hidden or the active tag vocabulary is empty (no tag toggles to update).
-  tagCounts?: Record<string, { count: number; total: number }>;
-}
 
 /**
  * Computes the complete channel table state - summary counts and scope toggle counts - from the current channel listing. This is the server-side single source
@@ -1950,9 +1888,9 @@ export function generateChannelsPanel(channelMessage?: string, channelError?: bo
   lines.push("</table>");
   lines.push("</div>");
 
-  // Embed channel selector data for datalist population. The client-side JavaScript uses this to offer known selector suggestions when the URL matches a
-  // multi-channel site like Disney+ or USA Network.
-  lines.push("<script>" + generateChannelSelectorData() + "</script>");
+  // Embed channel selector data for datalist population. The page uses this to offer known selector suggestions when the URL matches a multi-channel site
+  // like Disney+ or USA Network.
+  lines.push(generateDataBlock("channel-selector-data", buildChannelSelectorData()));
 
   // Browse Channels modal. The shell is server-rendered using wizard modal CSS classes. The content area (service picker, channel list) is rendered
   // client-side after fetching discovered channels from the services endpoint.

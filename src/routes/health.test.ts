@@ -27,11 +27,12 @@
  *      preserved verbatim from the prior fixture. Their assertions still hold against the mocked dependencies because mockState defaults reproduce the
  *      "browser disconnected, no streams" environment those tests previously assumed.
  */
-import type { ClientSummary, ClientType } from "../streaming/clients.ts";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { deriveHealthStatus, setupHealthEndpoint } from "./health.ts";
 import type { AddressInfo } from "node:net";
 import type { CaptureImpairment } from "../browser/index.ts";
+import type { ClientSummary } from "../streaming/clients.ts";
+import type { ClientType } from "../streaming/clients.shared.ts";
 import type { Express } from "express";
 import type { HealthDeps } from "./health.ts";
 import type { Nullable } from "../types/index.ts";

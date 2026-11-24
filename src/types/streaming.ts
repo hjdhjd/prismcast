@@ -2,7 +2,7 @@
  *
  * streaming.ts: Stream session and playback state type definitions for PrismCast.
  */
-import type { Nullable } from "./shared.ts";
+import type { Nullable } from "./common.shared.ts";
 
 /**
  * All recognized capture codec identifiers. H.264 is the universal baseline; additional codecs require GPU hardware encoding. This array is the single definition
@@ -133,12 +133,6 @@ export interface UrlValidationResult {
   // Whether the URL passed validation and is safe to navigate to.
   valid: boolean;
 }
-
-/**
- * Streaming mode for an active stream. "capture" records the tab through PrismCast's capture extension. "native" intercepts the service's HLS stream and consumes it
- * directly in Node, bypassing screen capture entirely.
- */
-export type StreamingMode = "capture" | "native";
 
 /**
  * Media container format of an upstream HLS source. "fmp4" sources (CMAF) carry their codec configuration in a separate initialization segment referenced by

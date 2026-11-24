@@ -12,10 +12,10 @@ import { FileStoreParseError, FileStoreReadError } from "../../../config/persist
 import { NotFoundRefusalError, UNSAVED_CHANGE_WARNING, handleClientRequestError, readRequestBody, recordEmptyRequestBody, sendConflictError, sendError,
   sendErrorResponse, sendFormErrors, sendNotFoundError, sendSuccess, sendValidationError } from "./envelope.ts";
 import { describe, mock, test } from "node:test";
-import type { ChannelTablePatch } from "../channels/table.ts";
+import type { ChannelTablePatch } from "../channels/table.shared.ts";
 import { ConfigurationRejectedError } from "../../../config/index.ts";
 import { LOG } from "../../../utils/index.ts";
-import { PLAYLIST_HINT } from "../channels/http/playlistHint.ts";
+import { PLAYLIST_HINT } from "../channels/http/playlistHint.shared.ts";
 import assert from "node:assert/strict";
 import { makeReqRes } from "../../express.helpers.ts";
 

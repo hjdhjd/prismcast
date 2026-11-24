@@ -39,7 +39,7 @@ import type { CaptureCodec } from "./codec.ts";
 import type { ConfigChange } from "../config/reactivity.ts";
 import type { Express } from "express";
 import type { PrerollVariantKey } from "./preroll.ts";
-import type { StreamHealthStatus } from "./statusEmitter.ts";
+import type { StreamHealthStatus } from "./statusEmitter.shared.ts";
 import type { StreamRegistryEntry } from "./registry.ts";
 import type { StreamSettings } from "../config/streamSettings.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";

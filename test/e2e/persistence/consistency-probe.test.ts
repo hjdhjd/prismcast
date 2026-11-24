@@ -10,7 +10,7 @@
  */
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { createIntegrationContext, initializePersistence } from "../../helpers/integration.helpers.ts";
-import type { LogEntry } from "../../../src/utils/logEmitter.ts";
+import type { LogEntry } from "../../../src/utils/logEmitter.shared.ts";
 import assert from "node:assert/strict";
 import { mutateChannels } from "../../../src/config/userChannels.ts";
 import { mutateProfiles } from "../../../src/config/userProfiles.ts";

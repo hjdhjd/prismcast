@@ -7,7 +7,7 @@
  * read health.json read it directly, the file store framework's own behavior is exercised in persistence.test.ts, and the schema migrations are exercised here
  * for the steps over the channel records, the source bindings and the sign-in state, and at the integration tier (test/e2e/persistence/health-state-persistence.test.ts).
  */
-import type { HealthEvent, MarkedTune, SourceBand, SourceOutcome, SourceRead } from "./health.ts";
+import type { HealthEvent, MarkedTune, SourceOutcome, SourceRead } from "./health.ts";
 import { LOGIN_ATTEMPT_ENDS, LOGIN_ATTEMPT_STOPS, TV_EVERYWHERE_LOGIN_ENDS, TV_EVERYWHERE_LOGIN_STOPS, anySignInNeedsLogin, clearLoginAttempt, clearSignInNeedsLogin,
   clearTvEverywhereLoginNotes, endLoginAttempt, endLoginAttemptTooSlow, endTvEverywhereLogin, flushHealthStateNow, getHealthSnapshot, getLearnedSize, getLinkEntry,
   getLoginAttemptEnd, getLoginAttemptSlowTries, getSignInState, getSignInsWithStoppedLoginAttempts, getSubjectsNeedingLogin, getSubjectsWithTvEverywhereLoginStops,
@@ -25,6 +25,7 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { CONFIG } from "./index.ts";
 import { LOG } from "../utils/index.ts";
 import { PREDEFINED_CHANNELS } from "../channels/index.ts";
+import type { SourceBand } from "./health.shared.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { buildServiceGroups } from "./services.ts";

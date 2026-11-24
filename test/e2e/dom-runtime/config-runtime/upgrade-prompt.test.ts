@@ -12,9 +12,9 @@ import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
 usePageTestCatalog();
 
-const { getDisplay, holdRequests, installFetchSpy, installHoldRig, pointerEvent, releaseHeld, routeFetch, rowTop, settled, setupConfigRuntime } =
-  await import("./config-runtime.helpers.ts");
-const { ACTIONS } = await import("../../../../src/routes/clientActions.ts");
+const { getDisplay, holdRequests, installFetchSpy, installHoldRig, pointerEvent, releaseHeld, routeFetch, rowTop, settled } = await import("./config-runtime.helpers.ts");
+const { openLandingPage } = await import("../../../helpers/dom.helpers.ts");
+const { ACTIONS } = await import("../../../../src/routes/clientActions.shared.ts");
 const { CONFIG } = await import("../../../../src/config/index.ts");
 const { generateUpgradePromptModal } = await import("../../../../src/routes/config/channels/servicesPanel.ts");
 const { setServiceOrder } = await import("../../../../src/config/services.ts");
@@ -45,7 +45,7 @@ Promise<void> {
 
   try {
 
-    await using ctx = await setupConfigRuntime({ beforeScripts: (page) => {
+    await using ctx = await openLandingPage({ beforeScripts: (page) => {
 
       page.evaluate("document.getElementById('setup-modal').setAttribute('data-setup-completed', 'true');");
       beforeScripts?.(page);
@@ -94,7 +94,7 @@ describe("the prompt's render", () => {
 
     CONFIG.channels.servicesUpgrade = "done";
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     assert.equal(ctx.document.getElementById(PROMPT) !== null, false);
   });
@@ -219,7 +219,7 @@ describe("the prompt's answers", () => {
       assert.ok((ctx.evaluate("document.getElementById('services-prompt-content').scrollTop") as number) > 0, "the row scrolls the modal's content");
       assert.equal(ctx.evaluate("document.scrollingElement.scrollTop"), 0, "and never the page");
 
-      ctx.evaluate("window.modalDialog.close(document.getElementById('" + PROMPT + "'));");
+      ctx.evaluate("window.harnessExports.modalDialog.close(document.getElementById('" + PROMPT + "'));");
       ctx.evaluate("window.harnessRunFrame();");
 
       assert.equal(ctx.evaluate("document.querySelectorAll('#" + PROMPT + " .service-row-lifted').length"), 0, "the hold is gone");
@@ -243,7 +243,7 @@ describe("the prompt's answers", () => {
       assert.equal(getDisplay(ctx, PROMPT), "none");
       assert.equal(ctx.evaluate("document.body.style.overflow"), "", "the scroll lock goes with it");
       assert.deepEqual(settled(ctx).toasts.map(({ text }) => text), ["Your order is saved."]);
-      assert.deepEqual(ctx.evaluateJson("window.readSavedServiceOrder()"), [ "direct", "cox", "hulu" ], "the record takes the list from the answer");
+      assert.deepEqual(ctx.evaluateJson("window.harnessExports.readSavedServiceOrder()"), [ "direct", "cox", "hulu" ], "the record takes the list from the answer");
       assert.deepEqual(ctx.evaluateJson("Array.from(document.querySelectorAll('#channels-subtab-services .service-list-ranked .service-row')).map((row) => " +
         "row.getAttribute('data-tag'))"), [ "direct", "cox", "hulu" ], "the Services tab shows it");
     });
@@ -313,7 +313,7 @@ describe("the prompt's answers", () => {
       assert.deepEqual((ctx.evaluateJson("window.harnessSent") as SentRequest[]).map(({ url }) => url), ["/config/channels/services-prompt-closed"]);
       assert.equal(getDisplay(ctx, PROMPT), "none");
       assert.equal(CONFIG.channels.servicesUpgrade, "done", "the route closed the prompt");
-      assert.deepEqual(ctx.evaluateJson("window.readSavedServiceOrder()"), LIST);
+      assert.deepEqual(ctx.evaluateJson("window.harnessExports.readSavedServiceOrder()"), LIST);
       assert.deepEqual(settled(ctx).toasts, []);
     });
   });

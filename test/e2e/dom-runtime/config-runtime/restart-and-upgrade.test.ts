@@ -1,8 +1,8 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * restart-and-upgrade.test.ts: DOM-runtime coverage for the restart and upgrade flows of the configuration-tab client-side script
- * (src/routes/root/scripts/config.ts): the changelog modal, the update check, the restart dialog, the upgrade, the toast a save or import outcome places from
- * the server's response, and how each restart path settles. The harness and the guidance for adding tests sit in config-runtime.helpers.ts.
+ * restart-and-upgrade.test.ts: DOM-runtime coverage for the restart and upgrade flows of the page's own modules (src/webui/system/): the changelog modal, the
+ * update check, the restart dialog, the upgrade, the toast a save or import outcome places from the server's response, and how each restart path settles. The
+ * harness and the guidance for adding tests sit in config-runtime.helpers.ts.
  */
 import { describe, test } from "node:test";
 import type { CapturedFetchCall } from "./config-runtime.helpers.ts";
@@ -12,24 +12,25 @@ import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
 usePageTestCatalog();
 
-const { appendFormField, drivePolls, getDisplay, installFetchSpy, routeFetch, saveResponse, sendThrough, settled, setupConfigRuntime,
-  stubReloadAndPoll } = await import("./config-runtime.helpers.ts");
+const { appendFormField, drivePolls, failStatusStart, getDisplay, installFetchSpy, routeFetch, saveResponse, sendThrough, setStreamCount, settled,
+  streamCountScript, stubReloadAndPoll } = await import("./config-runtime.helpers.ts");
+const { openLandingPage } = await import("../../../helpers/dom.helpers.ts");
 
-describe("config.ts: window.openChangelogModal and closeChangelogModal", () => {
+describe("system/changelog: openChangelogModal and closeChangelogModal", () => {
 
   test("openChangelogModal shows the modal and fetches /version/changelog, populating the title and content", async () => {
 
     /* The handler shows the modal, fetches the changelog, and populates: .changelog-title, .changelog-content (via innerHTML when items are present). We
      * stub the fetch to return a known shape and confirm both endpoints.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "window.fetch = () => Promise.resolve({ ok: true, json: () => Promise.resolve({" +
       "  displayVersion: '1.5.0', items: [ 'New feature: foo.', 'Fix: bar.' ], updateAvailable: false" +
       "}) });"
     );
-    ctx.evaluate("window.openChangelogModal()");
+    ctx.evaluate("window.harnessExports.openChangelogModal()");
     await ctx.flushAsync();
 
     assert.equal(getDisplay(ctx, "changelog-modal"), "flex", "openChangelogModal must show the modal");
@@ -46,10 +47,10 @@ describe("config.ts: window.openChangelogModal and closeChangelogModal", () => {
 
   test("closeChangelogModal hides the modal", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate("document.getElementById('changelog-modal').style.display = 'flex';");
-    ctx.evaluate("window.closeChangelogModal()");
+    ctx.evaluate("window.harnessExports.closeChangelogModal()");
 
     assert.equal(getDisplay(ctx, "changelog-modal"), "none");
   });
@@ -58,14 +59,14 @@ describe("config.ts: window.openChangelogModal and closeChangelogModal", () => {
 
     /* Empty items -> error visible. We confirm display:block on .changelog-error and display:none on .changelog-content.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "window.fetch = () => Promise.resolve({ ok: true, json: () => Promise.resolve({" +
       "  displayVersion: '1.5.0', items: [], updateAvailable: false" +
       "}) });"
     );
-    ctx.evaluate("window.openChangelogModal()");
+    ctx.evaluate("window.harnessExports.openChangelogModal()");
     await ctx.flushAsync();
 
     assert.equal(ctx.evaluate("document.querySelector('.changelog-error').style.display"), "block",
@@ -73,14 +74,14 @@ describe("config.ts: window.openChangelogModal and closeChangelogModal", () => {
   });
 });
 
-describe("config.ts: window.checkForUpdates", () => {
+describe("system/changelog: checkForUpdates", () => {
 
   test("POSTs /version/check; on update available, mutates the .version link to show old → new", async () => {
 
     /* The handler updates the .version anchor's text to "v<old> -> v<new>" and adds the .version-update class. We synthesize a clean version anchor (the page may
      * or may not render one depending on update state) and confirm the mutation.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     /* Replace any rendered version-container so we control the start state. The handler queries .version-container .version (anchor) and .version-check (button).
      */
@@ -91,7 +92,7 @@ describe("config.ts: window.checkForUpdates", () => {
     );
 
     installFetchSpy(ctx, { currentVersion: "1.0.0", latestVersion: "1.1.0", updateAvailable: true });
-    ctx.evaluate("window.checkForUpdates()");
+    ctx.evaluate("window.harnessExports.checkForUpdates()");
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
@@ -106,16 +107,16 @@ describe("config.ts: window.checkForUpdates", () => {
   });
 });
 
-describe("config.ts: restart-dialog cancel and force flows", () => {
+describe("system/restart: restart-dialog cancel and force flows", () => {
 
   test("cancelPendingRestart hides the restart-dialog after a deferred submit shows it", async () => {
 
     /* Drive through the public surface: do a deferred submit (showPendingRestartDialog runs internally), then cancelPendingRestart and assert the dialog hides.
      * Streams are seeded so updateRestartDialogStatus does NOT auto-collapse the dialog at submit time (count > 0 keeps pendingRestart pending).
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
-    ctx.evaluate("window.activeStreamCount = 2;");
+    setStreamCount(ctx, 2);
     ctx.evaluate("document.getElementById('settings-form').innerHTML = '';");
     appendFormField(ctx, "<input name=\"x\" type=\"text\" value=\"1\">");
 
@@ -124,11 +125,11 @@ describe("config.ts: restart-dialog cancel and force flows", () => {
       JSON.stringify(saveResponse({ activeStreams: 2, deferred: true, willRestart: true })) +
       ") });"
     );
-    ctx.evaluate("window.submitSettingsForm({ preventDefault: () => {} })");
+    ctx.evaluate("window.harnessExports.submitSettingsForm({ preventDefault: () => {} })");
     await ctx.flushAsync();
     assert.equal(getDisplay(ctx, "restart-dialog"), "flex");
 
-    ctx.evaluate("window.cancelPendingRestart()");
+    ctx.evaluate("window.harnessExports.cancelPendingRestart()");
 
     assert.equal(getDisplay(ctx, "restart-dialog"), "none", "cancelPendingRestart must hide the dialog");
 
@@ -140,9 +141,9 @@ describe("config.ts: restart-dialog cancel and force flows", () => {
 
   test("forceRestart hides the dialog and POSTs /config/restart-now", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
-    ctx.evaluate("window.activeStreamCount = 1;");
+    setStreamCount(ctx, 1);
     ctx.evaluate("document.getElementById('settings-form').innerHTML = '';");
     appendFormField(ctx, "<input name=\"x\" type=\"text\" value=\"1\">");
 
@@ -153,11 +154,11 @@ describe("config.ts: restart-dialog cancel and force flows", () => {
       JSON.stringify(saveResponse({ activeStreams: 1, deferred: true, willRestart: true })) +
       ") });"
     );
-    ctx.evaluate("window.submitSettingsForm({ preventDefault: () => {} })");
+    ctx.evaluate("window.harnessExports.submitSettingsForm({ preventDefault: () => {} })");
     await ctx.flushAsync();
 
     installFetchSpy(ctx, { success: true });
-    ctx.evaluate("window.forceRestart()");
+    ctx.evaluate("window.harnessExports.forceRestart()");
     await ctx.flushAsync();
 
     /* forceRestart fires POST /config/restart-now; on success it calls waitForServerRestart which sets up a 1s polling interval that may have ticked once or
@@ -178,25 +179,26 @@ describe("config.ts: restart-dialog cancel and force flows", () => {
      * POST fires. waitForServerRestart's polling interval may produce additional /health calls; we locate the restart POST among the calls rather than asserting
      * its position.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate("document.getElementById('settings-form').innerHTML = '';");
     appendFormField(ctx, "<input name=\"x\" type=\"text\" value=\"1\">");
 
-    ctx.evaluate("window.activeStreamCount = 1;");
+    setStreamCount(ctx, 1);
     ctx.evaluate(
       "window.fetch = () => Promise.resolve({ ok: true, json: () => Promise.resolve(" +
       JSON.stringify(saveResponse({ activeStreams: 1, deferred: true, willRestart: true })) +
       ") });"
     );
-    ctx.evaluate("window.submitSettingsForm({ preventDefault: () => {} })");
+    ctx.evaluate("window.harnessExports.submitSettingsForm({ preventDefault: () => {} })");
     await ctx.flushAsync();
 
-    /* Drop streams to zero and trigger the status update. updateRestartDialogStatus reads activeStreamCount by direct identifier resolution to the global object.
+    /* Drop streams to zero and trigger the status update. The last stream's removal reaches updateRestartDialogStatus as a real one does, and the row's own call
+     * after it finds no restart pending. updateRestartDialogStatus reads activeStreamCount by direct identifier resolution to the global object.
      */
-    ctx.evaluate("window.activeStreamCount = 0;");
     installFetchSpy(ctx, { success: true });
-    ctx.evaluate("window.updateRestartDialogStatus()");
+    setStreamCount(ctx, 0);
+    ctx.evaluate("window.harnessExports.updateRestartDialogStatus()");
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
@@ -207,50 +209,69 @@ describe("config.ts: restart-dialog cancel and force flows", () => {
     assert.equal(getDisplay(ctx, "restart-dialog"), "none", "the auto-restart path must hide the dialog");
   });
 
-  test("updateRestartDialogStatus triggers no restart when the stream-count channel is unavailable", async () => {
+  test("each stream's removal over the status stream advances a deferred restart, the last one starting it", async () => {
 
-    /* An absent channel means the count is unknown, and unknown must not read as zero: zero is the condition that fires the restart, so mistaking one for the
-     * other would interrupt live streams. We open the dialog with one stream, remove the channel entirely, and confirm the call is inert - no restart POST, and
-     * the dialog left open with its last displayed count so the operator can answer it manually.
-     */
-    await using ctx = await setupConfigRuntime();
+    // The status display hands each stream's removal to the restart dialog, so the dialog follows the streams the stream reports with no call of the row's own.
+    await using ctx = await openLandingPage();
 
     ctx.evaluate("document.getElementById('settings-form').innerHTML = '';");
     appendFormField(ctx, "<input name=\"x\" type=\"text\" value=\"1\">");
 
-    ctx.evaluate("window.activeStreamCount = 1;");
-    ctx.evaluate(
-      "window.fetch = () => Promise.resolve({ ok: true, json: () => Promise.resolve(" +
-      JSON.stringify(saveResponse({ activeStreams: 1, deferred: true, willRestart: true })) +
-      ") });"
-    );
-    ctx.evaluate("window.submitSettingsForm({ preventDefault: () => {} })");
+    setStreamCount(ctx, 2);
+    ctx.evaluate("window.fetch = () => Promise.resolve({ ok: true, json: () => Promise.resolve(" +
+      JSON.stringify(saveResponse({ activeStreams: 2, deferred: true, willRestart: true })) + ") });");
+    ctx.evaluate("window.harnessExports.submitSettingsForm({ preventDefault: () => {} })");
     await ctx.flushAsync();
 
-    assert.equal(getDisplay(ctx, "restart-dialog"), "flex", "the dialog must be open before the channel is removed");
+    assert.equal(getDisplay(ctx, "restart-dialog"), "flex", "precondition: the deferred restart waits in its dialog");
 
-    ctx.evaluate("delete window.activeStreamCount;");
     installFetchSpy(ctx, { success: true });
-    ctx.evaluate("window.updateRestartDialogStatus()");
+    setStreamCount(ctx, 1);
     await ctx.flushAsync();
 
-    const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
+    const restarts = (): number => (ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[]).filter((call) => call.url === "/config/restart-now").length;
 
-    assert.equal(calls.some((c) => c.url === "/config/restart-now"), false, "an unknown count must not fire the restart");
-    assert.equal(getDisplay(ctx, "restart-dialog"), "flex", "the dialog stays open pending a manual decision");
-    assert.equal(ctx.document.getElementById("restart-stream-count")?.textContent, "1",
-      "the last known count stays on screen rather than being overwritten with a guess");
+    assert.equal(ctx.document.getElementById("restart-stream-count")?.textContent, "1", "a removal moves the dialog's count");
+    assert.equal(restarts(), 0, "and starts nothing while a stream runs");
+
+    setStreamCount(ctx, 0);
+    await ctx.flushAsync();
+
+    assert.equal(restarts(), 1, "the last removal starts the restart");
+    assert.equal(getDisplay(ctx, "restart-dialog"), "none", "and hides the dialog");
+  });
+
+  test("with the status client failed to start, a deferred restart waits, and no failure toast shows for the save", async () => {
+
+    /* An unknown stream count never reads as zero, which would start the restart over running streams: the dialog opens with the server's count and starts nothing,
+     * so the restart waits for the user's own answer. The count's read throws as the save's outcome settles, outside the save's catch, so the throw reaches the save's
+     * caller once and the save that landed shows no failure sentence.
+     */
+    await using ctx = await openLandingPage({ beforeScripts: failStatusStart });
+
+    ctx.evaluate("document.getElementById('settings-form').innerHTML = '';");
+    appendFormField(ctx, "<input name=\"x\" type=\"text\" value=\"1\">");
+    installFetchSpy(ctx, saveResponse({ activeStreams: 2, deferred: true, willRestart: true }));
+    ctx.evaluate("window.harnessRejections = []; window.harnessExports.submitSettingsForm({ preventDefault: () => {} }).catch((error) => { " +
+      "window.harnessRejections.push(error.message); });");
+    await ctx.flushAsync();
+
+    assert.equal(getDisplay(ctx, "restart-dialog"), "flex", "the deferred restart waits in its dialog");
+    assert.equal(ctx.document.getElementById("restart-stream-count")?.textContent, "2", "which shows the server's count");
+    assert.deepEqual((ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[]).map(({ url }) => url), ["/config"], "and starts no restart");
+    assert.deepEqual(settled(ctx).toasts, [], "no toast shows, the save's failure sentence among them");
+    assert.deepEqual(ctx.evaluateJson("window.harnessRejections"), ["The page holds no stream count reader."], "the count's throw reaches the save's caller once");
   });
 });
 
-describe("config.ts: window.startUpgrade", () => {
+describe("system/upgrade: startUpgrade", () => {
 
   test("not-upgradeable response closes the changelog modal and surfaces an info toast", async () => {
 
     /* When info.upgradeable is false, the handler closes the changelog modal and shows a toast describing the alternative path (manual command or Docker
      * recreate). We confirm the modal closes.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate("document.getElementById('changelog-modal').style.display = 'flex';");
     ctx.evaluate(
@@ -258,7 +279,7 @@ describe("config.ts: window.startUpgrade", () => {
       "  upgradeable: false, method: 'docker', upgradeCommand: 'docker pull foo'" +
       "}) });"
     );
-    ctx.evaluate("window.startUpgrade()");
+    ctx.evaluate("window.harnessExports.startUpgrade()");
     await ctx.flushAsync();
 
     assert.equal(getDisplay(ctx, "changelog-modal"), "none", "non-upgradeable path must close the changelog modal");
@@ -274,9 +295,9 @@ describe("config.ts: window.startUpgrade", () => {
     /* When there are active streams, the handler asks confirm() and returns early on cancel. We seed a count of one, return upgradeable info, and have confirm()
      * return false. Only the /upgrade/info GET should appear; no /upgrade POST.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
-    ctx.evaluate("window.activeStreamCount = 1;");
+    setStreamCount(ctx, 1);
     ctx.evaluate("window.confirm = () => false;");
     ctx.evaluate(
       "window.harnessFetchCalls = [];" +
@@ -287,7 +308,7 @@ describe("config.ts: window.startUpgrade", () => {
       "  }) });" +
       "};"
     );
-    ctx.evaluate("window.startUpgrade()");
+    ctx.evaluate("window.harnessExports.startUpgrade()");
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as { method: string; url: string }[];
@@ -300,9 +321,9 @@ describe("config.ts: window.startUpgrade", () => {
 
     /* No streams, no confirm, just go: GET /upgrade/info -> POST /upgrade. We confirm both calls fire.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
-    ctx.evaluate("window.activeStreamCount = 0;");
+    setStreamCount(ctx, 0);
     ctx.evaluate(
       "window.harnessFetchCalls = [];" +
       "window.fetch = (url, opts) => {" +
@@ -312,7 +333,7 @@ describe("config.ts: window.startUpgrade", () => {
       "  return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });" +
       "};"
     );
-    ctx.evaluate("window.startUpgrade()");
+    ctx.evaluate("window.harnessExports.startUpgrade()");
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as { method: string; url: string }[];
@@ -324,12 +345,12 @@ describe("config.ts: window.startUpgrade", () => {
   test("an unavailable stream-count channel still prompts before upgrading, with a count-free warning", async () => {
 
     /* The upgrade flow fails toward caution in the opposite direction from the restart dialog: an unknown count must not silently skip the prompt, because that
-     * prompt is the only thing between the click and an interrupted recording. With the channel removed the handler must still ask, and the question it asks
-     * must not claim a number it does not have. Cancelling proves the prompt was reached and honored - only the info GET fires, never the upgrade POST.
+     * prompt is the only thing between the click and an interrupted recording. With the status display failed to start, the count stays unknown and the handler
+     * must still ask, and the question it asks must not claim a number it does not have. Cancelling proves the prompt was reached and honored - only the info GET
+     * fires, never the upgrade POST.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage({ beforeScripts: failStatusStart });
 
-    ctx.evaluate("delete window.activeStreamCount;");
     ctx.evaluate("window.harnessConfirmMessages = []; window.confirm = (m) => { window.harnessConfirmMessages.push(m); return false; };");
     ctx.evaluate(
       "window.harnessFetchCalls = [];" +
@@ -340,7 +361,7 @@ describe("config.ts: window.startUpgrade", () => {
       "  }) });" +
       "};"
     );
-    ctx.evaluate("window.startUpgrade()");
+    ctx.evaluate("window.harnessExports.startUpgrade()");
     await ctx.flushAsync();
 
     const messages = ctx.evaluateJson("window.harnessConfirmMessages") as string[];
@@ -352,13 +373,43 @@ describe("config.ts: window.startUpgrade", () => {
     assert.equal(calls.length, 1, "only the /upgrade/info GET must fire when the prompt is cancelled");
     assert.equal(calls[0]!.url, "/upgrade/info");
   });
+
+  test("the upgrade toast shows the server's wording, with the helper log's path and a longer duration for an upgrade a helper still runs", async () => {
+
+    /* The upgrade route owns the wording. An upgrade handed to a detached helper is still running when its answer lands and names the helper's log, which the toast
+     * appends and shows as an info that stays longer, while an upgrade that ran here is done and shows as a success. The row reads how long each toast stays from
+     * the delay its dismissal asks of setTimeout.
+     */
+    await using ctx = await openLandingPage();
+
+    setStreamCount(ctx, 0);
+    ctx.evaluate("window.harnessDelays = []; (() => { const set = window.setTimeout; window.setTimeout = (callback, delay, ...rest) => { " +
+      "window.harnessDelays.push(delay); return set(callback, delay, ...rest); }; })();");
+
+    const upgrade = async (answer: Record<string, unknown>): Promise<unknown> => {
+
+      ctx.evaluate("document.getElementById('toast-container').innerHTML = ''; window.harnessDelays = [];");
+      routeFetch(ctx, { "/upgrade": { body: answer }, "/upgrade/info": { body: { upgradeable: true } } });
+      ctx.evaluate("window.harnessExports.startUpgrade()");
+      await ctx.flushAsync();
+
+      return { delays: ctx.evaluateJson("window.harnessDelays"), toasts: settled(ctx).toasts };
+    };
+    const upgrading = { text: "Upgrading PrismCast...", type: "info" };
+
+    assert.deepEqual(await upgrade({ logPath: "upgrade-helper.log", message: "Running in the background.", success: true, willRestart: false }),
+      { delays: [12000], toasts: [ upgrading, { text: "Running in the background. Helper log: upgrade-helper.log", type: "info" } ] },
+      "a handed-off upgrade names its helper's log in an info that stays longer");
+    assert.deepEqual(await upgrade({ message: "Upgraded here.", success: true, willRestart: false }),
+      { delays: [8000], toasts: [ upgrading, { text: "Upgraded here.", type: "success" } ] }, "an upgrade that ran here shows the server's words as a success");
+  });
 });
 
-describe("config.ts: a save or import outcome placed from the server's response", () => {
+describe("system/outcome: a save or import outcome placed from the server's response", () => {
 
   test("a save rewrites every pending slot from the response: an entry fills and shows its slot, and a slot with no entry is emptied and hidden", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<div class=\"form-pending\" data-pending-path=\"a.one\">Earlier marker.</div>" +
       "<div class=\"form-pending\" data-pending-path=\"b.two\" hidden></div>');");
@@ -380,7 +431,7 @@ describe("config.ts: a save or import outcome placed from the server's response"
 
     test(title + " shows its message as a " + type + " toast", async () => {
 
-      await using ctx = await setupConfigRuntime();
+      await using ctx = await openLandingPage();
 
       stubReloadAndPoll(ctx);
       routeFetch(ctx, { "/config": { body: saveResponse({ ...members, message: "Saved here." }) } });
@@ -393,7 +444,7 @@ describe("config.ts: a save or import outcome placed from the server's response"
   test("a save scheduling an immediate restart starts the wait and shows no message toast, and one deferring it opens the dialog whose cancel toasts in place",
     async () => {
 
-      await using ctx = await setupConfigRuntime();
+      await using ctx = await openLandingPage();
 
       stubReloadAndPoll(ctx);
       routeFetch(ctx, { "/config": { body: saveResponse({ message: "Not shown.", willRestart: true }) } });
@@ -402,14 +453,14 @@ describe("config.ts: a save or import outcome placed from the server's response"
       assert.deepEqual(settled(ctx).toasts, [{ text: "Restarting server...", type: "info" }], "the wait began and the response's message is not toasted");
 
       ctx.evaluate("document.getElementById('toast-container').innerHTML = '';");
-      ctx.evaluate("window.activeStreamCount = 2;");
+      setStreamCount(ctx, 2);
       routeFetch(ctx, { "/config": { body: saveResponse({ activeStreams: 2, deferred: true, message: "Not shown.", willRestart: true }) } });
       await sendThrough(ctx, "save");
 
       assert.equal(getDisplay(ctx, "restart-dialog"), "flex", "the dialog opens");
       assert.deepEqual(settled(ctx).toasts, [], "the response's message is not toasted");
 
-      ctx.evaluate("window.cancelPendingRestart()");
+      ctx.evaluate("window.harnessExports.cancelPendingRestart()");
 
       assert.deepEqual(settled(ctx), { reloads: 0, stored: null,
         toasts: [{ text: "Restart cancelled. Settings marked Restart take effect after PrismCast restarts.", type: "info" }] }, "the cancel toasts in place");
@@ -426,7 +477,7 @@ describe("config.ts: a save or import outcome placed from the server's response"
 
     test(title + " stores its toast and reloads the page", async () => {
 
-      await using ctx = await setupConfigRuntime();
+      await using ctx = await openLandingPage();
 
       stubReloadAndPoll(ctx);
       routeFetch(ctx, { "/config/import": { body: saveResponse(members) } });
@@ -438,17 +489,17 @@ describe("config.ts: a save or import outcome placed from the server's response"
 
   test("an import opening the restart dialog stores nothing and reloads nothing until its cancel, which stores the cancel sentence and reloads", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     stubReloadAndPoll(ctx);
-    ctx.evaluate("window.activeStreamCount = 2;");
+    setStreamCount(ctx, 2);
     routeFetch(ctx, { "/config/import": { body: saveResponse({ activeStreams: 2, deferred: true, willRestart: true }) } });
     await sendThrough(ctx, "import");
 
     assert.equal(getDisplay(ctx, "restart-dialog"), "flex", "the dialog opens");
     assert.deepEqual(settled(ctx), { reloads: 0, stored: null, toasts: [] }, "nothing is stored and no reload is requested while the dialog is open");
 
-    ctx.evaluate("window.cancelPendingRestart()");
+    ctx.evaluate("window.harnessExports.cancelPendingRestart()");
 
     assert.deepEqual(settled(ctx), { reloads: 1, stored: { message: "Restart cancelled. Settings marked Restart take effect after PrismCast restarts.",
       type: "info" }, toasts: [] }, "the cancel stores its sentence and reloads");
@@ -456,7 +507,7 @@ describe("config.ts: a save or import outcome placed from the server's response"
 
   test("an import scheduling an immediate restart starts the wait with nothing stored and no reload", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     stubReloadAndPoll(ctx);
     routeFetch(ctx, { "/config/import": { body: saveResponse({ willRestart: true }) } });
@@ -466,14 +517,16 @@ describe("config.ts: a save or import outcome placed from the server's response"
   });
 });
 
-describe("config.ts: every restart path settles the way its opener would", () => {
+describe("system/restart: every restart path settles the way its opener would", () => {
 
   const failures = [
-    { act: "window.forceRestart()", route: { ok: false }, sentence: "Failed to restart: Restart failed", title: "a forced restart meeting a refused answer" },
-    { act: "window.forceRestart()", route: { throws: true }, sentence: "Failed to restart: The request failed.", title: "a forced restart meeting a throw" },
-    { act: "window.activeStreamCount = 0; window.updateRestartDialogStatus()", route: { throws: true },
+    { act: "window.harnessExports.forceRestart()", route: { ok: false }, sentence: "Failed to restart: Restart failed",
+      title: "a forced restart meeting a refused answer" },
+    { act: "window.harnessExports.forceRestart()", route: { throws: true }, sentence: "Failed to restart: The request failed.",
+      title: "a forced restart meeting a throw" },
+    { act: streamCountScript(0) + " window.harnessExports.updateRestartDialogStatus()", route: { throws: true },
       sentence: "Failed to trigger restart. Please restart manually.", title: "the auto-restart at zero streams meeting a throw" },
-    { act: "window.activeStreamCount = 0; window.updateRestartDialogStatus()", route: { ok: false },
+    { act: streamCountScript(0) + " window.harnessExports.updateRestartDialogStatus()", route: { ok: false },
       sentence: "Failed to trigger restart. Please restart manually.", title: "the auto-restart at zero streams meeting a refused answer" }
   ] as const;
 
@@ -483,10 +536,10 @@ describe("config.ts: every restart path settles the way its opener would", () =>
 
       test(failure.title + " after " + (flow === "import" ? "an import" : "a save") + " settles as that flow does", async () => {
 
-        await using ctx = await setupConfigRuntime();
+        await using ctx = await openLandingPage();
 
         stubReloadAndPoll(ctx);
-        ctx.evaluate("window.activeStreamCount = 2;");
+        setStreamCount(ctx, 2);
         routeFetch(ctx, { ["/config" + (flow === "import" ? "/import" : "")]: { body: saveResponse({ activeStreams: 2, deferred: true, willRestart: true }) },
           "/config/restart-now": failure.route });
         await sendThrough(ctx, flow);
@@ -503,7 +556,7 @@ describe("config.ts: every restart path settles the way its opener would", () =>
 
     test("a restart wait that times out after " + (flow === "import" ? "an import" : "a save") + " settles on the thirtieth failed poll", async () => {
 
-      await using ctx = await setupConfigRuntime();
+      await using ctx = await openLandingPage();
 
       stubReloadAndPoll(ctx);
       routeFetch(ctx, { ["/config" + (flow === "import" ? "/import" : "")]: { body: saveResponse({ willRestart: true }) }, "/health": { throws: true } });
@@ -525,12 +578,12 @@ describe("config.ts: every restart path settles the way its opener would", () =>
 
   test("an upgrade's restart wait that times out toasts in place on the thirtieth failed poll", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     stubReloadAndPoll(ctx);
-    ctx.evaluate("window.activeStreamCount = 0;");
+    setStreamCount(ctx, 0);
     routeFetch(ctx, { "/health": { throws: true }, "/upgrade": { body: { success: true, willRestart: true } }, "/upgrade/info": { body: { upgradeable: true } } });
-    ctx.evaluate("window.startUpgrade()");
+    ctx.evaluate("window.harnessExports.startUpgrade()");
     await ctx.flushAsync();
     await drivePolls(ctx, 29);
 

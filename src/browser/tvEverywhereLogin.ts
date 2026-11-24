@@ -4,8 +4,6 @@
  */
 import { ARM_DELAY_MS, ATTEMPT_CAP_MS, ATTEMPT_DEADLINE_MS, PAGE_WAIT_MS, REARM_DELAY_MS } from "./automaticLogin.ts";
 import type { BackgroundPageDeps, BackgroundPageSession } from "./precaching.ts";
-import { CHANNEL_WEBSITE_TAG, getProfilePicker, getServiceDisplayName, getServiceOrder, getSiteAskPages, isAutomaticLoginInEffect, isChannelWebsite,
-  resolveSignInSubject } from "../config/services.ts";
 import { CMP_REGISTRY, startOverlayHandling } from "./consent.ts";
 import { CONTAINER_SEARCH_DEPTH, LOGIN_WATCH_HOLD_MS, LOGIN_WATCH_INTERVAL_MS, hostMatchesPattern, landedPageOf } from "./blockedPage.ts";
 import type { Dialog, Page } from "puppeteer-core";
@@ -19,8 +17,11 @@ import { clearTvEverywhereLoginNotes, endTvEverywhereLogin, getLinkEntry, getSig
   noteTvEverywhereLoginProvider, recordTvEverywhereLoginStart, subscribeToHealth } from "../config/health.ts";
 import { createDiscoveryPage, emulateLayoutSurface, getCaptureImpairment, getCurrentBrowser, isBrowserConnected, isGracefulShutdown, isLoginOnScreen,
   registerManagedPage, syncWindowVisibility, unregisterManagedPage } from "./index.ts";
+import { getProfilePicker, getServiceDisplayName, getServiceOrder, getSiteAskPages, isAutomaticLoginInEffect, isChannelWebsite,
+  resolveSignInSubject } from "../config/services.ts";
 import { isBackgroundPageHeld, requestServiceReads, withBackgroundPage } from "./precaching.ts";
 import { isDomainStreaming, isSignInInUse } from "./channelSelection.ts";
+import { CHANNEL_WEBSITE_TAG } from "../config/services.shared.ts";
 import type { EndedLoginSession } from "./login.ts";
 import type { LinkWatch } from "./linkReading.ts";
 import { clickSelectorByCoordinate } from "./pointerClick.ts";

@@ -2,7 +2,8 @@
  *
  * config.ts: Application configuration type definitions for PrismCast.
  */
-import type { ChannelSortField, Nullable, SortDirection } from "./shared.ts";
+import type { ChannelSortField, Nullable, SortDirection } from "./common.shared.ts";
+import type { VIDEO_BITRATE_MODES } from "./config.shared.ts";
 
 /* These interfaces define the structure of the application configuration. The Config interface is the root configuration object, with nested interfaces for each
  * functional area. Most values can be supplied through a layered priority (CLI flags override environment variables, which override the config file, which overrides
@@ -270,12 +271,6 @@ export interface HdhrConfig {
  * valid values derive.
  */
 export const HTTP_LOG_LEVELS = [ "none", "errors", "filtered", "all" ] as const;
-
-/**
- * The video bitrate modes, in the order the settings form lists them. This array is the single definition from which the videoBitrateMode type and the setting's
- * valid values derive.
- */
-export const VIDEO_BITRATE_MODES = [ "variable", "constant" ] as const;
 
 /**
  * The limit Chrome's launch sets on every DevTools Protocol command PrismCast sends, in milliseconds. Puppeteer arms it on each send of the browser connection

@@ -13,7 +13,7 @@ import { LOG, getCurrentPattern, initDebugFilter, validateDeviceId } from "../ut
 import { SEEDED_DEVICE_ID, makeMemoryConfigStore } from "./index.helpers.ts";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import type { Config } from "../types/index.ts";
-import type { LogEntry } from "../utils/logEmitter.ts";
+import type { LogEntry } from "../utils/logEmitter.shared.ts";
 import type { MemoryConfigStore } from "./index.helpers.ts";
 import assert from "node:assert/strict";
 import { getPresetViewport } from "./presets.ts";

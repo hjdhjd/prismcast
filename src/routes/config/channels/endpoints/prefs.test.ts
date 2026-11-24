@@ -8,7 +8,7 @@ import type { Express, RequestHandler } from "express";
 import { UNKNOWN_COLUMN_MESSAGE, registerPrefsRoutes } from "./prefs.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
-import type { ChannelTablePatch } from "../table.ts";
+import type { ChannelTablePatch } from "../table.shared.ts";
 import { UNKNOWN_SORT_FIELD_MESSAGE } from "../../../../config/channelSort.ts";
 import { UNSAVED_CHANGE_WARNING } from "../../http/envelope.ts";
 import assert from "node:assert/strict";

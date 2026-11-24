@@ -2,6 +2,7 @@
  *
  * userConfig.ts: User configuration file management for PrismCast.
  */
+import { ADVANCED_TAB, SETTINGS_TAB } from "./uiTabs.shared.ts";
 import { CAPTURE_BASELINE_CODEC, HTTP_LOG_LEVELS, PAGE_WAIT_LIMIT_MS, RECOGNIZED_CODECS, VIDEO_BITRATE_MODES } from "../types/index.ts";
 import type { Config, Nullable, ProcessFieldReactivity, ReactivityClass, ServicesUpgradeState } from "../types/index.ts";
 import { DEFAULT_PRESET, getValidPresetIds } from "./presets.ts";
@@ -2319,16 +2320,14 @@ export function getUITabs(): UITab[] {
   return [
     {
 
+      ...SETTINGS_TAB,
       description: "Configure common server and streaming options.",
-      displayName: "Settings",
-      id: "settings",
       settings: settingsTabSettings
     },
     {
 
+      ...ADVANCED_TAB,
       description: "Expert tuning options. The defaults work well for most setups.",
-      displayName: "Advanced",
-      id: "advanced",
       settings: advancedSettings
     }
   ];

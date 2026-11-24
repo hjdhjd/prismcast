@@ -16,7 +16,7 @@ import { describe, test } from "node:test";
 import { getChannelListing, mutateChannels, promoteSource } from "../../../src/config/userChannels.ts";
 import { getChannelServiceLabel, getServiceGroup, getServiceMeta, getSourceDomain, mutateAutomaticRanking,
   mutateServiceOrder } from "../../../src/config/services.ts";
-import { ACTIONS } from "../../../src/routes/clientActions.ts";
+import { ACTIONS } from "../../../src/routes/clientActions.shared.ts";
 import assert from "node:assert/strict";
 import { generateChannelRowHtml } from "../../../src/routes/config/channels/table.ts";
 

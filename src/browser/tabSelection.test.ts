@@ -17,7 +17,7 @@ import { TestClock, advanceThroughSchedule, drainClock, settle } from "homebridg
 import { describe, test } from "node:test";
 import { formatProseDuration, getStreamId, initDebugFilter, registerAbortController, runWithStreamContext, unregisterAbortController } from "../utils/index.ts";
 import { EventEmitter } from "node:events";
-import type { LogEntry } from "../utils/logEmitter.ts";
+import type { LogEntry } from "../utils/logEmitter.shared.ts";
 import type { Nullable } from "../types/index.ts";
 import type { SharedWindowTabDeps } from "./tabSelection.ts";
 import assert from "node:assert/strict";

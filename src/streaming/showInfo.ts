@@ -9,6 +9,7 @@ import { LOG, formatError, formatProseDuration, normalizeClientAddress, timeoutS
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
 import { clearChannelLogos, getAllChannels, getChannelListing, getChannelLogo, getChannelStationId, resolveChannelLogo,
   setChannelLogo, setChannelLogos } from "../config/userChannels.ts";
+import type { ChannelLogosUpdate } from "../routes/config/channels/table.shared.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import { emitChannelUpdate } from "./statusEmitter.ts";
 import { getAllStreams } from "./registry.ts";
@@ -854,7 +855,7 @@ async function populateChannelLogos(host: string, port: number): Promise<void> {
 
   if(Object.keys(logos).length > 0) {
 
-    emitChannelUpdate({ logos });
+    emitChannelUpdate({ logos } satisfies ChannelLogosUpdate);
   }
 }
 

@@ -6,7 +6,7 @@
  */
 import { afterEach, describe, test } from "node:test";
 import { emitLogEntry, subscribeToLogs } from "./logEmitter.ts";
-import type { LogEntry } from "./logEmitter.ts";
+import type { LogEntry } from "./logEmitter.shared.ts";
 import assert from "node:assert/strict";
 
 // makeEntry builds a LogEntry literal with sensible defaults; the multiple cases below each construct a LogEntry, so a small inline factory

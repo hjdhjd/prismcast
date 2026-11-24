@@ -4,7 +4,7 @@
  */
 import type { AskPage } from "./signIn.ts";
 import type { ChannelMap } from "./channels.ts";
-import type { Nullable } from "./shared.ts";
+import type { Nullable } from "./common.shared.ts";
 
 /* For multi-channel streaming sites (like USA Network), we need to interact with the site's channel selector UI to switch to the desired channel. The channel
  * selection system uses a strategy pattern to support different site implementations. Each strategy encapsulates the logic for finding and clicking the correct

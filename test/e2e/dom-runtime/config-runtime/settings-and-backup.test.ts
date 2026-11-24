@@ -1,6 +1,6 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * settings-and-backup.test.ts: DOM-runtime coverage for the settings form of the configuration-tab client-side script (src/routes/root/scripts/config.ts):
+ * settings-and-backup.test.ts: DOM-runtime coverage for the settings form of the page's settings modules (src/webui/settings/):
  * its subtabs, resets, presets and save, its checkbox lists, input listeners and dependent fields, the pending toast on page load, and the configuration
  * export and import. The harness and the guidance for adding tests sit in config-runtime.helpers.ts.
  */
@@ -14,33 +14,24 @@ import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
 usePageTestCatalog();
 
-const { appendFormField, getDisplay, installFetchSpy, resetAllWithService, saveResponse, setupConfigRuntime,
-  stubReloadAndPoll } = await import("./config-runtime.helpers.ts");
+const { appendFormField, getDisplay, installFetchSpy, resetAllWithService, routeFetch, saveResponse, setStreamCount, settled, stubReloadAndPoll } =
+  await import("./config-runtime.helpers.ts");
+const { PLAYLIST_HINT } = await import("../../../../src/routes/config/channels/http/playlistHint.shared.ts");
 const { RESTART_SETTINGS_SENTENCE } = await import("../../../../src/routes/config/vocabulary.ts");
-const { createDomTestContext } = await import("../../../helpers/dom.helpers.ts");
+const { openLandingPage } = await import("../../../helpers/dom.helpers.ts");
 const { generateCollapsibleSection } = await import("../../../../src/routes/config/settings.ts");
 const { getAdvancedSections } = await import("../../../../src/config/userConfig.ts");
 
-describe("config.ts: subtab initialization", () => {
-
-  test("registers window.switchConfigSubtab as a function during IIFE init", async () => {
-
-    /* The IIFE wires createSubtabSwitcher with the config-specific config and assigns it to window.switchConfigSubtab. Other scripts reach the config-tab
-     * subtabs through this entry point (e.g., status.ts's hash navigation handler), so the namespace surface itself is the contract.
-     */
-    await using ctx = await setupConfigRuntime();
-
-    assert.equal(ctx.evaluate("typeof window.switchConfigSubtab"), "function", "switchConfigSubtab should be defined as a function after IIFE runs");
-  });
+describe("settings/subtab: subtab initialization", () => {
 
   test("persists subtab selection under the config-specific localStorage key when switchConfigSubtab fires", async () => {
 
     /* The factory's storageKey is the SSOT for the config subtab's localStorage namespace. We pick a subtab known to exist in the server-rendered page (backup,
      * advanced, settings) and call switchConfigSubtab to confirm the persistence wires through.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
-    ctx.evaluate("window.switchConfigSubtab('advanced', false)");
+    ctx.evaluate("window.harnessExports.switchConfigSubtab('advanced', false)");
 
     assert.equal(ctx.evaluate("localStorage.getItem('prismcast-config-subtab')"), "advanced",
       "switchConfigSubtab must persist under the config-specific storage key");
@@ -51,7 +42,7 @@ describe("config.ts: subtab initialization", () => {
     /* The stylesheet hides the row from the config subtab's root attribute: backup subtab is purely informational (no Save button), so the sticky button row
      * must hide. Every other subtab restores it. Assert both directions so a regression in either branch surfaces here.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     // happy-dom keeps an element's computed style until the element or its parent changes, where a browser restyles the page on a change to the root element, so
     // each read flips an attribute on the row first.
@@ -61,30 +52,41 @@ describe("config.ts: subtab initialization", () => {
     // Pre-condition: a fresh visit selects the settings subtab, where the row shows as the flex row its class makes it.
     assert.equal(display(), "flex", "settings-buttons should start visible");
 
-    ctx.evaluate("window.switchConfigSubtab('backup', false)");
+    ctx.evaluate("window.harnessExports.switchConfigSubtab('backup', false)");
     assert.equal(display(), "none", "backup subtab must hide the settings-buttons row");
 
-    ctx.evaluate("window.switchConfigSubtab('settings', false)");
+    ctx.evaluate("window.harnessExports.switchConfigSubtab('settings', false)");
     assert.equal(display(), "flex", "non-backup subtab must restore the settings-buttons row");
+  });
+
+  test("a press on a subtab's button switches the bar and writes the subtab's address, which names the Configuration tab and the subtab", async () => {
+
+    await using ctx = await openLandingPage();
+
+    const press = (subtab: string): unknown => {
+
+      ctx.evaluate("document.querySelector('.subtab-btn[data-subtab=\"" + subtab + "\"]').click();");
+
+      return ctx.evaluateJson("[ document.documentElement.getAttribute('data-active-config-subtab'), window.location.hash, " +
+        "document.querySelector('.subtab-btn[data-subtab=\"" + subtab + "\"]').getAttribute('aria-selected') ]");
+    };
+
+    assert.deepEqual(press("advanced"), [ "advanced", "#config/advanced", "true" ], "a subtab's address names its tab and the subtab");
+    assert.deepEqual(press("settings"), [ "settings", "#config/settings", "true" ], "the first subtab's among them");
   });
 });
 
-describe("config.ts: pending toast on page load", () => {
+describe("system/pendingToast: pending toast on page load", () => {
 
   test("a sessionStorage entry under 'pendingToast' surfaces as a toast immediately after IIFE init", async () => {
 
-    /* showToastAfterReload (closure-scoped) writes a pendingToast entry into sessionStorage, then reloads. On the next page load, the IIFE-tail consumes the
-     * entry and shows it via showToast. We seed the entry pre-script-execution and confirm both: a toast appears AND sessionStorage is cleared.
+    /* showToastAfterReload writes a pendingToast entry into sessionStorage, then reloads. On the next page load, the pending toast's start-up consumes the
+     * entry and shows it via showToast. We seed the entry before the page starts and confirm both: a toast appears AND sessionStorage is cleared.
      */
-    await using ctx = await createDomTestContext();
+    await using ctx = await openLandingPage({ beforeScripts: (page) => {
 
-    ctx.evaluate("window.activeStreamCount = 0;");
-    ctx.evaluate("sessionStorage.setItem('pendingToast', JSON.stringify({ message: 'Server restarted.', type: 'success' }));");
-
-    const ran = ctx.runScripts((s) => s.content.includes("window.channelTable = {") ||
-      s.content.includes("var channelSelectorsByDomain") || s.content.includes("window.submitSettingsForm"));
-
-    assert.equal(ran.length, 3);
+      page.evaluate("sessionStorage.setItem('pendingToast', JSON.stringify({ message: 'Server restarted.', type: 'success' }));");
+    } });
 
     const toast = ctx.document.querySelector("#toast-container .toast");
 
@@ -95,14 +97,14 @@ describe("config.ts: pending toast on page load", () => {
   });
 });
 
-describe("config.ts: window.resetSetting", () => {
+describe("settings/fields: resetSetting", () => {
 
   test("sets the input value to its data-default and dispatches both 'input' and 'change' events", async () => {
 
     /* resetSetting is the per-field reset entry. The contract: replace dots with hyphens to find the input id, set value to data-default, and dispatch both
      * input (so updateModifiedIndicator + validateInput re-run) and change (so cascade handlers like the preset dropdown's onPresetChange fire). We assert all three.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     appendFormField(ctx, "<input id=\"my-test-field\" name=\"my.test.field\" type=\"text\" value=\"changed\" data-default=\"original\">");
 
@@ -116,7 +118,7 @@ describe("config.ts: window.resetSetting", () => {
       "inp.addEventListener('change', () => window.harnessEvents.push('change'));"
     );
 
-    ctx.evaluate("window.resetSetting('my.test.field')");
+    ctx.evaluate("window.harnessExports.resetSetting('my.test.field')");
 
     assert.equal(ctx.evaluate("document.getElementById('my-test-field').value"), "original", "input value must equal data-default");
     assert.deepEqual(ctx.evaluateJson("window.harnessEvents"), [ "input", "change" ],
@@ -128,10 +130,10 @@ describe("config.ts: window.resetSetting", () => {
     /* Defensive guard: a stale reset binding on a removed field must not throw. We invoke the function for a path that maps to no element and confirm no error
      * propagates (the assertion is implicit in the absence of an exception).
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     // Wrap in a try/catch inside the sandbox so any throw is captured for inspection.
-    ctx.evaluate("window.harnessThrew = null; try { window.resetSetting('does.not.exist'); } catch(e) { window.harnessThrew = String(e); }");
+    ctx.evaluate("window.harnessThrew = null; try { window.harnessExports.resetSetting('does.not.exist'); } catch(e) { window.harnessThrew = String(e); }");
 
     assert.equal(ctx.evaluate("window.harnessThrew"), null, "resetSetting must not throw for a missing input id");
   });
@@ -141,30 +143,30 @@ describe("config.ts: window.resetSetting", () => {
     /* setInputValue routes checkbox inputs to .checked = (value === 'true'). The default attribute is a string ('true' or 'false'), so the coercion has to be
      * exact. We seed a checkbox with data-default='true' and confirm reset flips .checked to true.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     appendFormField(ctx, "<input id=\"my-cb\" name=\"my.cb\" type=\"checkbox\" data-default=\"true\">");
 
-    ctx.evaluate("window.resetSetting('my.cb')");
+    ctx.evaluate("window.harnessExports.resetSetting('my.cb')");
 
     assert.equal((ctx.document.getElementById("my-cb") as unknown as { checked: boolean }).checked, true,
       "data-default='true' must reset a checkbox to checked");
   });
 });
 
-describe("config.ts: window.resetAllToDefaults / resetTabToDefaults", () => {
+describe("settings/fields: resetAllToDefaults / resetTabToDefaults", () => {
 
   test("resetAllToDefaults early-returns when confirm() returns false", async () => {
 
     /* The handler gates on confirm() before mutating any input. We seed a modified field, install a confirm stub returning false, invoke the handler, and assert
      * the field's value is unchanged (no reset happened).
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     appendFormField(ctx, "<input id=\"untouched\" name=\"u\" type=\"text\" value=\"current\" data-default=\"orig\">");
 
     ctx.evaluate("window.confirm = () => false;");
-    ctx.evaluate("window.resetAllToDefaults()");
+    ctx.evaluate("window.harnessExports.resetAllToDefaults()");
 
     assert.equal(ctx.evaluate("document.getElementById('untouched').value"), "current",
       "cancelled confirm must not reset any input");
@@ -174,13 +176,13 @@ describe("config.ts: window.resetAllToDefaults / resetTabToDefaults", () => {
 
     /* Confirmed reset: every input with data-default in the form gets reset (skipping disabled inputs). We seed two new inputs and confirm both reset.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     appendFormField(ctx, "<input id=\"f1\" name=\"f.1\" type=\"text\" value=\"x\" data-default=\"a\">");
     appendFormField(ctx, "<input id=\"f2\" name=\"f.2\" type=\"text\" value=\"y\" data-default=\"b\">");
 
     ctx.evaluate("window.confirm = () => true;");
-    ctx.evaluate("window.resetAllToDefaults()");
+    ctx.evaluate("window.harnessExports.resetAllToDefaults()");
 
     assert.equal(ctx.evaluate("document.getElementById('f1').value"), "a");
     assert.equal(ctx.evaluate("document.getElementById('f2').value"), "b");
@@ -191,7 +193,7 @@ describe("config.ts: window.resetAllToDefaults / resetTabToDefaults", () => {
     /* The handler scopes the reset to #subtab-{tabId}'s descendants. An input outside that panel must NOT be reset. We seed a panel-scoped fixture and a
      * counter-fixture in the form root and confirm only the panel-scoped one resets.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     /* The settings panel is #subtab-settings. Append a fresh input inside it and another at form root so we can test the scope.
      */
@@ -202,7 +204,7 @@ describe("config.ts: window.resetAllToDefaults / resetTabToDefaults", () => {
     appendFormField(ctx, "<input id=\"out-of-panel\" name=\"out.panel\" type=\"text\" value=\"y\" data-default=\"OUT\">");
 
     ctx.evaluate("window.confirm = () => true;");
-    ctx.evaluate("window.resetTabToDefaults('settings')");
+    ctx.evaluate("window.harnessExports.resetTabToDefaults('settings')");
 
     assert.equal(ctx.evaluate("document.getElementById('in-panel').value"), "def", "in-panel input must reset");
     assert.equal(ctx.evaluate("document.getElementById('out-of-panel').value"), "y", "out-of-panel input must NOT reset");
@@ -224,7 +226,7 @@ describe("config.ts: window.resetAllToDefaults / resetTabToDefaults", () => {
   });
 });
 
-describe("config.ts: the Advanced tab's collapsible sections", () => {
+describe("settings/sections: the Advanced tab's collapsible sections", () => {
 
   /* Each row works on the page's first collapsible section, read from the page, and reads its header's aria-expanded, whether its content carries the open
    * class, and the section state the page stored, one boolean per section id.
@@ -240,7 +242,7 @@ describe("config.ts: the Advanced tab's collapsible sections", () => {
 
   test("a press on a section's header opens the section and a second closes it, its aria-expanded and the stored state following", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     const id = sectionId(ctx);
 
@@ -255,7 +257,7 @@ describe("config.ts: the Advanced tab's collapsible sections", () => {
 
   test("a press keeps the state the page stored for every other section", async () => {
 
-    await using ctx = await setupConfigRuntime({ beforeScripts: (page) => {
+    await using ctx = await openLandingPage({ beforeScripts: (page) => {
 
       page.evaluate("localStorage.setItem('prismcast-advanced-sections', JSON.stringify({ other: true }));");
     } });
@@ -269,7 +271,7 @@ describe("config.ts: the Advanced tab's collapsible sections", () => {
 
   test("a section stored open opens on load", async () => {
 
-    await using ctx = await setupConfigRuntime({ beforeScripts: (page) => storeState(page, true) });
+    await using ctx = await openLandingPage({ beforeScripts: (page) => storeState(page, true) });
 
     assert.deepEqual(ctx.evaluateJson(READ), { expanded: "true", open: true, stored: { [sectionId(ctx)]: true } });
   });
@@ -277,7 +279,7 @@ describe("config.ts: the Advanced tab's collapsible sections", () => {
   test("a section the server opens for a pending setting stays open on load under a stored closed state", async () => {
 
     // The section is planted as the server renders it for a context holding one of its settings pending, in the page's own section's place.
-    await using ctx = await setupConfigRuntime({ beforeScripts: (page) => {
+    await using ctx = await openLandingPage({ beforeScripts: (page) => {
 
       const section = getAdvancedSections().find((candidate) => candidate.id === sectionId(page));
       const path = section?.settings[0]?.path;
@@ -294,15 +296,16 @@ describe("config.ts: the Advanced tab's collapsible sections", () => {
   });
 });
 
-describe("config.ts: preset application (onPresetChange via streaming-qualityPreset change event)", () => {
+describe("settings/presets: preset application (onPresetChange via streaming-qualityPreset change event)", () => {
 
   test("changing the quality preset auto-fills bitrate (Mbps) and frame rate fields", async () => {
 
-    /* The preset table is keyed by preset id and emits {streaming-videoBitsPerSecond, streaming-frameRate}, with the bitrate converted to Mbps when the script
-     * is generated. The handler sets each input.value from the preset map. We select the first preset other than the current one and assert that at least one
-     * of the auto-filled fields changed...a test that depends on exact preset numbers should take its preset id from VIDEO_QUALITY_PRESETS.
+    /* The preset table is keyed by preset id and emits {streaming-videoBitsPerSecond, streaming-frameRate}, with the bitrate converted to Mbps when the page
+     * route writes the settings data block. The handler sets each input.value from the preset map. We select the first preset other than the current one and
+     * assert that at least one of the auto-filled fields changed...a test that depends on exact preset numbers should take its preset id from
+     * VIDEO_QUALITY_PRESETS.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     /* Capture the pre-change values so we can compare. The preset select renders one option per VIDEO_QUALITY_PRESETS entry; we pick the first non-current one.
      */
@@ -323,7 +326,7 @@ describe("config.ts: preset application (onPresetChange via streaming-qualityPre
 
     assert.ok(otherPresetId, "settings page must render at least two preset options for this test to be meaningful");
 
-    /* Trigger onPresetChange via the change event the IIFE attached at init. Setting .value alone does not fire change; dispatchEvent does.
+    /* Trigger onPresetChange via the change event the quality presets' start-up listens for. Setting .value alone does not fire change; dispatchEvent does.
      */
     ctx.evaluate(
       "const sel = document.getElementById('streaming-qualityPreset');" +
@@ -346,7 +349,7 @@ describe("config.ts: preset application (onPresetChange via streaming-qualityPre
     /* The handler reads presetValues[presetId] and short-circuits when the entry is undefined. We dispatch a change with a bogus id and confirm bitrate/fps
      * stay at their original values.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     const before = ctx.evaluate(
       "JSON.stringify({ b: document.getElementById('streaming-videoBitsPerSecond')?.value, f: document.getElementById('streaming-frameRate')?.value })"
@@ -366,14 +369,14 @@ describe("config.ts: preset application (onPresetChange via streaming-qualityPre
   });
 });
 
-describe("config.ts: window.submitSettingsForm", () => {
+describe("settings/form: submitSettingsForm", () => {
 
   test("builds a nested config object from FormData dot-paths and POSTs JSON to /config", async () => {
 
     /* The contract: each form input's name is treated as a dot-separated path; the handler walks the path and sets the leaf to the input's value. We seed three
      * inputs with paths foo.a, foo.b, and bar.c, submit, and assert the body shape matches the nested object the server expects.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     /* Strip every existing settings-form input so only our seeded fields are collected by FormData. submitSettingsForm walks every form input - leaving the
      * production-rendered fields in would dilute the test's assertion to "our fields are SOMEWHERE in the nested object". Strip-then-seed produces a clean shape.
@@ -389,7 +392,7 @@ describe("config.ts: window.submitSettingsForm", () => {
     /* We call window.submitSettingsForm directly with a stub event whose preventDefault does nothing, rather than going through the form's delegated
      * data-submit-action.
      */
-    ctx.evaluate("window.submitSettingsForm({ preventDefault: () => {} })");
+    ctx.evaluate("window.harnessExports.submitSettingsForm({ preventDefault: () => {} })");
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
@@ -408,18 +411,37 @@ describe("config.ts: window.submitSettingsForm", () => {
       "nested config object must reflect dot-path leaf assignments");
   });
 
+  test("a press on Save submits the settings form through the action the page registers, which posts the form once to /config", async () => {
+
+    /* happy-dom answers a click of a submit button with its form's requestSubmit, whose submit reaches the dispatcher. The dispatcher prevents the submit's
+     * default whatever the handler does, so the post is what shows the handler ran. happy-dom's step check reads a served number field whose value stands a
+     * whole number of fractional steps above its minimum as a mismatch, which Chrome does not, so the row has the form skip constraint validation and the
+     * submit goes out as it does in Chrome.
+     */
+    await using ctx = await openLandingPage();
+
+    installFetchSpy(ctx, saveResponse());
+    ctx.evaluate("document.getElementById('settings-form').noValidate = true;");
+    ctx.evaluate("document.getElementById('save-btn').click();");
+    await ctx.flushAsync();
+
+    const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
+
+    assert.deepEqual(calls.map(({ method, url }) => ({ method, url })), [{ method: "POST", url: "/config" }], "one POST of the form to /config");
+  });
+
   test("clears prior field errors before posting (.error and .form-error.dynamic stripped)", async () => {
 
     /* clearFieldErrors runs at the top of submitSettingsForm. We seed an input with .error and a sibling .form-error.dynamic, submit, and assert both are gone
      * post-submit. clearFieldErrors runs synchronously before the fetch is called, so checking the state after submit is enough.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate("document.getElementById('settings-form').innerHTML = '';");
     appendFormField(ctx, "<div class=\"form-group\"><input name=\"x\" type=\"text\" class=\"form-input error\"><div class=\"form-error dynamic\">Old</div></div>");
 
     installFetchSpy(ctx, saveResponse());
-    ctx.evaluate("window.submitSettingsForm({ preventDefault: () => {} })");
+    ctx.evaluate("window.harnessExports.submitSettingsForm({ preventDefault: () => {} })");
     await ctx.flushAsync();
 
     assert.ok(ctx.document.querySelector(".form-input.error") === null, ".error class must be stripped from inputs");
@@ -432,7 +454,7 @@ describe("config.ts: window.submitSettingsForm", () => {
      * to hyphens), adds .error, and appends a .form-error.dynamic to the input's .form-group. We seed a matching field, return the envelope from a stub fetch,
      * and confirm both the input class and the appended error div.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate("document.getElementById('settings-form').innerHTML = '';");
     appendFormField(ctx, "<div class=\"form-group\"><input id=\"streaming-frameRate\" name=\"streaming.frameRate\" type=\"text\" class=\"form-input\"></div>");
@@ -441,7 +463,7 @@ describe("config.ts: window.submitSettingsForm", () => {
       "window.fetch = () => Promise.resolve({ ok: false, json: () => Promise.resolve({ success: false, errors: { 'streaming.frameRate': 'Out of range' } }) });"
     );
 
-    ctx.evaluate("window.submitSettingsForm({ preventDefault: () => {} })");
+    ctx.evaluate("window.harnessExports.submitSettingsForm({ preventDefault: () => {} })");
     await ctx.flushAsync();
 
     const input = ctx.document.getElementById("streaming-frameRate");
@@ -465,13 +487,13 @@ describe("config.ts: window.submitSettingsForm", () => {
     /* The else branch of submitSettingsForm: response is not ok, no errors map, but a top-level error/message string. extractErrorMessage prefers .error then
      * .message then the fallback. We confirm the .error path lands in the toast.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate("document.getElementById('settings-form').innerHTML = '';");
     appendFormField(ctx, "<input name=\"x\" type=\"text\" value=\"1\">");
 
     ctx.evaluate("window.fetch = () => Promise.resolve({ ok: false, json: () => Promise.resolve({ success: false, error: 'Server explosion.' }) });");
-    ctx.evaluate("window.submitSettingsForm({ preventDefault: () => {} })");
+    ctx.evaluate("window.harnessExports.submitSettingsForm({ preventDefault: () => {} })");
     await ctx.flushAsync();
 
     const toast = ctx.document.querySelector("#toast-container .toast");
@@ -484,13 +506,13 @@ describe("config.ts: window.submitSettingsForm", () => {
 
     /* The catch branch catches network errors and toasts with the err.message appended. We override fetch to throw and assert the toast format.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate("document.getElementById('settings-form').innerHTML = '';");
     appendFormField(ctx, "<input name=\"x\" type=\"text\" value=\"1\">");
 
     ctx.evaluate("window.fetch = () => Promise.reject(new Error('Network down.'));");
-    ctx.evaluate("window.submitSettingsForm({ preventDefault: () => {} })");
+    ctx.evaluate("window.harnessExports.submitSettingsForm({ preventDefault: () => {} })");
     await ctx.flushAsync();
 
     const toast = ctx.document.querySelector("#toast-container .toast");
@@ -503,7 +525,7 @@ describe("config.ts: window.submitSettingsForm", () => {
 
     /* The simple success path: response.ok && data.success && !willRestart -> toast with data.message. We confirm the message lands.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate("document.getElementById('settings-form').innerHTML = '';");
     appendFormField(ctx, "<input name=\"x\" type=\"text\" value=\"1\">");
@@ -512,7 +534,7 @@ describe("config.ts: window.submitSettingsForm", () => {
       "window.harnessSave = " + JSON.stringify(saveResponse({ message: "Configuration saved." })) + ";" +
       "window.fetch = () => Promise.resolve({ ok: true, json: () => Promise.resolve(window.harnessSave) });"
     );
-    ctx.evaluate("window.submitSettingsForm({ preventDefault: () => {} })");
+    ctx.evaluate("window.harnessExports.submitSettingsForm({ preventDefault: () => {} })");
     await ctx.flushAsync();
 
     const toast = ctx.document.querySelector("#toast-container .toast");
@@ -529,9 +551,9 @@ describe("config.ts: window.submitSettingsForm", () => {
      * of streams, not the server's snapshot, and the two deliberately differ here. We seed a count of two so updateRestartDialogStatus does NOT collapse the
      * dialog (count > 0 keeps pendingRestart pending), then assert both visibility and the live count.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
-    ctx.evaluate("window.activeStreamCount = 2;");
+    setStreamCount(ctx, 2);
     ctx.evaluate("document.getElementById('settings-form').innerHTML = '';");
     appendFormField(ctx, "<input name=\"x\" type=\"text\" value=\"1\">");
 
@@ -540,7 +562,7 @@ describe("config.ts: window.submitSettingsForm", () => {
       JSON.stringify(saveResponse({ activeStreams: 3, deferred: true, willRestart: true })) +
       ") });"
     );
-    ctx.evaluate("window.submitSettingsForm({ preventDefault: () => {} })");
+    ctx.evaluate("window.harnessExports.submitSettingsForm({ preventDefault: () => {} })");
     await ctx.flushAsync();
 
     assert.equal(getDisplay(ctx, "restart-dialog"), "flex", "restart-dialog must be visible after deferred willRestart");
@@ -549,14 +571,14 @@ describe("config.ts: window.submitSettingsForm", () => {
   });
 });
 
-describe("config.ts: window.exportConfig / exportChannels", () => {
+describe("settings/backup: exportConfig / exportChannels", () => {
 
   test("exportConfig GETs /config/export and triggers a synthetic download anchor click", async () => {
 
     /* The export path constructs an <a download="prismcast-config.json"> via createObjectURL, appends, clicks, and removes. happy-dom's createObjectURL returns a
      * blob: URL string; we capture the constructed anchor's attributes by spying on appendChild.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "window.harnessFetchCalls = [];" +
@@ -574,7 +596,7 @@ describe("config.ts: window.exportConfig / exportChannels", () => {
       "};"
     );
 
-    ctx.evaluate("window.exportConfig()");
+    ctx.evaluate("window.harnessExports.exportConfig()");
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
@@ -592,7 +614,7 @@ describe("config.ts: window.exportConfig / exportChannels", () => {
 
   test("exportChannels GETs /config/channels/export with the channels-specific download filename", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "window.harnessFetchCalls = [];" +
@@ -608,7 +630,7 @@ describe("config.ts: window.exportConfig / exportChannels", () => {
       "};"
     );
 
-    ctx.evaluate("window.exportChannels()");
+    ctx.evaluate("window.harnessExports.exportChannels()");
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
@@ -624,10 +646,10 @@ describe("config.ts: window.exportConfig / exportChannels", () => {
 
     /* The catch branch surfaces err.message in a toast. We override fetch to throw and confirm.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate("window.fetch = () => Promise.reject(new Error('Disk full.'));");
-    ctx.evaluate("window.exportConfig()");
+    ctx.evaluate("window.harnessExports.exportConfig()");
     await ctx.flushAsync();
 
     const toast = ctx.document.querySelector("#toast-container .toast");
@@ -637,13 +659,13 @@ describe("config.ts: window.exportConfig / exportChannels", () => {
   });
 });
 
-describe("config.ts: window.importConfig", () => {
+describe("settings/backup: importConfig", () => {
 
   test("aborts the import when confirm() returns false", async () => {
 
     /* The handler reads the file, parses JSON, and gates the POST behind confirm(). We seed a valid file, return false from confirm, and assert no fetch.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     installFetchSpy(ctx, saveResponse());
     ctx.evaluate("window.confirm = () => false;");
@@ -653,7 +675,7 @@ describe("config.ts: window.importConfig", () => {
      */
     ctx.evaluate(
       "const input = { files: [ new File(['{ \"foo\": 1 }'], 'cfg.json', { type: 'application/json' }) ], value: 'unset' };" +
-      "window.importConfig(input);"
+      "window.harnessExports.importConfig(input);"
     );
     await ctx.flushAsync();
 
@@ -666,11 +688,11 @@ describe("config.ts: window.importConfig", () => {
 
     // The question names the settings that wait for a restart in the one sentence every restart promise on the page reads, so it reads that sentence rather
     // than words of its own.
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     installFetchSpy(ctx, saveResponse());
     ctx.evaluate("window.harnessAsked = []; window.confirm = (question) => { window.harnessAsked.push(question); return false; };");
-    ctx.evaluate("window.importConfig({ files: [ new File(['{}'], 'cfg.json', { type: 'application/json' }) ], value: 'unset' });");
+    ctx.evaluate("window.harnessExports.importConfig({ files: [ new File(['{}'], 'cfg.json', { type: 'application/json' }) ], value: 'unset' });");
     await ctx.flushAsync();
 
     assert.deepEqual(ctx.evaluateJson("window.harnessAsked"), ["Import this configuration? " + RESTART_SETTINGS_SENTENCE],
@@ -679,14 +701,14 @@ describe("config.ts: window.importConfig", () => {
 
   test("POSTs /config/import with the parsed JSON content when confirm() returns true", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     stubReloadAndPoll(ctx);
     installFetchSpy(ctx, saveResponse({ message: "Imported." }));
     ctx.evaluate("window.confirm = () => true;");
     ctx.evaluate(
       "const input = { files: [ new File(['{\\\"foo\\\":\\\"bar\\\"}'], 'cfg.json', { type: 'application/json' }) ], value: 'unset' };" +
-      "window.importConfig(input);"
+      "window.harnessExports.importConfig(input);"
     );
     await ctx.flushAsync();
 
@@ -706,14 +728,14 @@ describe("config.ts: window.importConfig", () => {
 
     /* Browsers do not re-fire change when the same file is reselected unless the input value is reset. The handler clears it post-read so the user can retry.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     stubReloadAndPoll(ctx);
     installFetchSpy(ctx, saveResponse());
     ctx.evaluate("window.confirm = () => true;");
     ctx.evaluate(
       "window.harnessFileInput = { files: [ new File(['{\\\"x\\\":1}'], 'a.json', { type: 'application/json' }) ], value: 'unset' };" +
-      "window.importConfig(window.harnessFileInput);"
+      "window.harnessExports.importConfig(window.harnessFileInput);"
     );
     await ctx.flushAsync();
 
@@ -721,7 +743,35 @@ describe("config.ts: window.importConfig", () => {
   });
 });
 
-describe("config.ts: window.updateCheckboxList", () => {
+describe("the channel imports' toasts", () => {
+
+  test("a playlist-changing change's toast carries the reload hint, and an M3U import that adds or replaces no channel carries none", async () => {
+
+    // A channel import replaces the user's channels and an M3U import that adds or replaces one changes the playlist, so each success toast closes on the hint to
+    // reload it in Channels DVR, and an M3U import that only passed channels over leaves the playlist as it was.
+    await using ctx = await openLandingPage();
+
+    const m3u = (imported: number): Record<string, unknown> => ({ conflicts: [], errors: [], imported, replaced: 0, skipped: 1, success: true });
+    const toasts = (): string[] => settled(ctx).toasts.map(({ text }) => text);
+
+    ctx.evaluate("window.confirm = () => true;");
+    routeFetch(ctx, { "/config/channels/import": { body: { message: "Channels imported.", success: true } }, "/config/channels/import-m3u": { body: m3u(2) } });
+    ctx.evaluate("window.harnessExports.importChannels({ files: [ new File(['{}'], 'channels.json', { type: 'application/json' }) ], value: 'unset' });");
+    await ctx.flushAsync();
+    ctx.evaluate("window.harnessExports.importM3U({ files: [ new File(['#EXTM3U'], 'playlist.m3u') ], value: 'unset' });");
+    await ctx.flushAsync();
+
+    assert.deepEqual(toasts().map((text) => text.endsWith(PLAYLIST_HINT)), [ true, true ], "the channel import's toast and the M3U import's close on the hint");
+
+    routeFetch(ctx, { "/config/channels/import-m3u": { body: m3u(0) } });
+    ctx.evaluate("window.harnessExports.importM3U({ files: [ new File(['#EXTM3U'], 'playlist.m3u') ], value: 'unset' });");
+    await ctx.flushAsync();
+
+    assert.equal(toasts().at(-1)?.includes(PLAYLIST_HINT), false, "an M3U import that changed no channel carries no hint");
+  });
+});
+
+describe("settings/fields: updateCheckboxList", () => {
 
   test("collects the checked .checkbox-list-grid checkboxes into the hidden input as a JSON array string", async () => {
 
@@ -731,7 +781,7 @@ describe("config.ts: window.updateCheckboxList", () => {
      * We also explicitly set .checked = true after parsing because happy-dom does not always reflect the `checked` attribute into the property for checkboxes
      * inserted via insertAdjacentHTML.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate("document.querySelectorAll('[data-checkbox-list]').forEach((el) => el.closest('.form-group')?.remove());");
     ctx.evaluate(
@@ -748,7 +798,7 @@ describe("config.ts: window.updateCheckboxList", () => {
       "document.getElementById('ucl-c').checked = true;"
     );
 
-    ctx.evaluate("window.updateCheckboxList(document.getElementById('ucl-a'))");
+    ctx.evaluate("window.harnessExports.updateCheckboxList(document.getElementById('ucl-a'))");
 
     const hiddenValue = ctx.evaluate(
       "document.getElementById('ucl-group').querySelector('input[type=\"hidden\"][data-checkbox-list]').value"
@@ -767,7 +817,7 @@ describe("config.ts: window.updateCheckboxList", () => {
      * unmodified reading has to clear the mark. Each default whose members differ must read modified: one of the same length with one member swapped for
      * another, one holding every member and one more, and one missing a member, so neither a length comparison nor a one-way containment passes.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "document.body.insertAdjacentHTML('beforeend', " +
@@ -788,7 +838,7 @@ describe("config.ts: window.updateCheckboxList", () => {
     const modifiedAgainst = (defaultMembers: readonly string[]): boolean => {
 
       ctx.evaluate("document.getElementById('lme-hidden').setAttribute('data-default', " + JSON.stringify(JSON.stringify(defaultMembers)) + ");");
-      ctx.evaluate("window.updateCheckboxList(document.getElementById('lme-a'))");
+      ctx.evaluate("window.harnessExports.updateCheckboxList(document.getElementById('lme-a'))");
 
       return ctx.evaluate("document.getElementById('lme-group').classList.contains('modified')") as boolean;
     };
@@ -802,16 +852,16 @@ describe("config.ts: window.updateCheckboxList", () => {
   });
 });
 
-describe("config.ts: form input listeners (validation + modified indicator wiring)", () => {
+describe("settings/fields: form input listeners (validation + modified indicator wiring)", () => {
 
   test("typing into a number input that exceeds its max adds the .error class via validateInput", async () => {
 
-    /* The IIFE-init wires every form input/select to fire validateInput + updateModifiedIndicator on input/change. validateInput adds .error when value is out
-     * of range. We find a server-rendered bounded number input, set it past its max, dispatch input, and assert the class.
+    /* The settings fields' start-up wires every form input/select to fire validateInput + updateModifiedIndicator on input/change. validateInput adds .error
+     * when value is out of range. We find a server-rendered bounded number input, set it past its max, dispatch input, and assert the class.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
-    /* The IIFE attached the validation listener to every server-rendered input when the page initialized, so we look up a bounded number input in
+    /* The settings fields' start-up attached the validation listener to every server-rendered input when the page started, so we look up a bounded number input in
      * #settings-form rather than injecting one, which would carry no listener. Production renders several in the streaming and HDHR sections.
      */
     const probe = ctx.evaluate(
@@ -847,7 +897,7 @@ describe("config.ts: form input listeners (validation + modified indicator wirin
     /* updateModifiedIndicator runs alongside validateInput. We pick a production-rendered text/number input that has data-default (every settings input does),
      * change its value to something not equal to the default, and confirm the form-group gains .modified and a .modified-dot.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     const probe = ctx.evaluate(
       "(() => {" +
@@ -880,17 +930,44 @@ describe("config.ts: form input listeners (validation + modified indicator wirin
 
     assert.equal(dot, true, ".modified-dot must be inserted into the form-group's label");
   });
+
+  test("a change of a box in a checkbox list at its default reports no error and leaves one reset button, which names the list's setting", async () => {
+
+    /* A checkbox list's grid boxes carry neither a name nor a default, so the list's hidden input, which carries the list's name and its default, takes the mark
+     * through the boxes' own action. The server renders Capture Codecs at its default on a fresh data directory, its baseline's box fixed and the HEVC box
+     * disabled while the GPU cannot capture HEVC, so the row enables that box as the server renders it on a GPU that can. The start-up met every box as the page
+     * started, and the recorder hears every error the page reports from the change on.
+     */
+    await using ctx = await openLandingPage();
+
+    const list = "document.getElementById('streaming-captureCodecs')";
+    const group = list + ".closest('.form-group')";
+    const standing = ctx.evaluateJson("[ " + list + ".value === " + list + ".getAttribute('data-default'), " + group + ".classList.contains('modified'), " +
+      group + ".querySelectorAll('.btn-reset').length, Boolean(" + group + ".querySelector('.checkbox-list-grid input[value=\"hevc\"]')) ]");
+
+    assert.deepEqual(standing, [ true, false, 0, true ], "precondition: the list stands at its default, unmarked, with a box for HEVC");
+
+    ctx.evaluate("window.harnessFailures = []; window.addEventListener('error', (event) => { window.harnessFailures.push(String(event.error ?? event.message)); }); " +
+      "console.error = (...args) => { window.harnessFailures.push(args.map(String).join(' ')); };");
+    ctx.evaluate("(() => { const box = " + group + ".querySelector('.checkbox-list-grid input[value=\"hevc\"]'); box.disabled = false; box.checked = !box.checked; " +
+      "box.dispatchEvent(new Event('change', { bubbles: true })); })();");
+    await ctx.flushAsync();
+
+    assert.deepEqual(ctx.evaluateJson("window.harnessFailures"), [], "the page reports no error");
+    assert.deepEqual(ctx.evaluateJson("Array.from(" + group + ".querySelectorAll('.btn-reset'), (button) => button.getAttribute('data-setting-path'))"),
+      ["streaming.captureCodecs"], "the list's one reset button names its setting");
+  });
 });
 
-describe("config.ts: dependent fields wiring (data-depends-on)", () => {
+describe("settings/fields: dependent fields wiring (data-depends-on)", () => {
 
   test("unchecking a parent checkbox adds .depends-disabled to elements with data-depends-on=<parent>", async () => {
 
-    /* updateDependentFields runs on parent checkbox change, through the listener config.ts attaches to each server-rendered checkbox when the page initializes.
+    /* updateDependentFields runs on parent checkbox change, through the listener the settings fields' start-up attaches to each server-rendered checkbox.
      * The settings page renders a parent with its dependents, so the row drives the production pair: the dependent starts enabled, gains .depends-disabled
      * when the parent unchecks, and loses it again when the parent re-checks. A page that renders no pair fails the row as a broken precondition.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     const productionParent = ctx.evaluate(
       "(() => {" +

@@ -7,7 +7,7 @@
 import type { Express, RequestHandler } from "express";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { PLAYLIST_HINT } from "../http/playlistHint.ts";
+import { PLAYLIST_HINT } from "../http/playlistHint.shared.ts";
 import { UNKNOWN_SORT_FIELD_MESSAGE } from "../../../../config/channelSort.ts";
 import assert from "node:assert/strict";
 import { initializeDataDir } from "../../../../config/paths.ts";

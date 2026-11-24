@@ -1,12 +1,14 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * playlistHint.ts: Single source of truth for the Channels DVR playlist reload hint appended to response messages.
+ * playlistHint.ts: The M3U fields whose change appends the Channels DVR playlist reload hint to response messages, the hint's sentence living in
+ * playlistHint.shared.ts.
  *
  * The hint is appended to user-facing messages whenever a mutation changes a field that appears in the generated M3U playlist. Channels DVR caches the playlist,
- * so the user needs to reload it to see downstream changes. Centralizing the field list and the hint text here ensures every call site agrees on what "relevant"
- * means and what prose to append.
+ * so the user needs to reload it to see downstream changes. Centralizing the field list here, beside the hint text in playlistHint.shared.ts, ensures every call
+ * site agrees on what "relevant" means and what prose to append.
  */
 import type { ChannelDelta, ResolvedChannel, StoredChannel } from "../../../../types/index.ts";
+import { PLAYLIST_HINT } from "./playlistHint.shared.ts";
 import { getChannelEffectiveTags } from "../../../../config/userChannels.ts";
 import { tagsEqual } from "../../../../config/channelForm.ts";
 
@@ -20,9 +22,6 @@ import { tagsEqual } from "../../../../config/channelForm.ts";
  * way the playlist renders it rather than by presence alone.
  */
 export const M3U_FIELDS = [ "channelNumber", "guideTitle", "logoUrl", "name", "stationId", "tags", "tvgShift" ] as const satisfies readonly (keyof ResolvedChannel)[];
-
-// Appended to success messages when an M3U-affecting field changed. Begins with a leading space so callers can concatenate directly onto their message.
-export const PLAYLIST_HINT = " Reload the playlist in Channels DVR to see this change.";
 
 /**
  * Returns PLAYLIST_HINT when a stored channel entry contains any M3U-affecting fields, otherwise an empty string. Used when reverting or removing an override to

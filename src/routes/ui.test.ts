@@ -1,26 +1,29 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * ui.test.ts: Unit tests for the shared UI building blocks in ui.ts. The exports include pure CSS/HTML/JS string generators (generateBaseStyles,
- * generateTabStyles, generateTabSelectionScript, generateTabScript, generateTabButton, generateTabPanel, generatePageWrapper) and a barrel re-export of
- * components.ts. The tests verify structural guarantees (key class names, balanced braces, hash navigation hooks), the selection script's choice of each group's
- * tab, the conditional fork inside generateTabScript that wires the optional hideElementOnTab feature, and the tab script's row step, read by pattern: the row
- * the address's third part names, located once the subtab is open and written back through history.replaceState. The page wrapper's head script is run against
- * stored theme choices, and the landing and debug pages are rendered through their routes, so every custom property each page reads is held to a definition.
+ * ui.test.ts: Unit tests for the shared UI building blocks in ui.ts. The exports include pure CSS and HTML string generators (generateBaseStyles,
+ * generateTabStyles, generateTabButton, generateTabPanel, generatePageWrapper) and a barrel re-export of components.ts. The tests verify structural guarantees
+ * (key class names, balanced braces). The page's tab selection and theme choice, which its modules apply before the first paint, are run against addresses and
+ * stored choices through a stand-in for the browser's local storage, and the landing and debug pages are rendered through their routes, so every custom property
+ * each page reads is held to a definition.
  */
 import { after, before, describe, test } from "node:test";
-import { generateBaseStyles, generatePageWrapper, generateTabButton, generateTabPanel, generateTabScript, generateTabSelectionScript, generateTabStyles,
-  selectedTabSelector } from "./ui.ts";
+import { generateBaseStyles, generatePageWrapper, generateTabButton, generateTabPanel, generateTabStyles, selectedTabSelector } from "./ui.ts";
 import type { AddressInfo } from "node:net";
+import type { Nullable } from "../types/index.ts";
 import type { Server } from "node:http";
-import type { TabGroup } from "./ui.ts";
+import { THEME_CHOICE } from "./theme.shared.ts";
+import type { TabGroup } from "./root/tabGroups.shared.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { closeServer } from "../testing.helpers.ts";
 import express from "express";
 import { generateThemeStyles } from "./theme.ts";
-import { runInNewContext } from "node:vm";
+import { readPageModules } from "../webui/browserModules.helpers.ts";
+import { safeStorageGet } from "../webui/kit/storage.ts";
+import { selectTabs } from "../webui/tabs/selection.ts";
 import { setupDebugEndpoint } from "./debug.ts";
 import { setupRootEndpoint } from "./root/index.ts";
+import { themeChoice } from "../webui/kit/theme.ts";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
 
 // A main group and a subtab group under its config tab, shaped as the landing page's groups are.
@@ -28,67 +31,64 @@ const MAIN_GROUP: TabGroup = { attribute: "data-active-tab", ids: [ "overview", 
 const SUBTAB_GROUP: TabGroup = { attribute: "data-active-config-subtab", ids: [ "settings", "advanced", "backup" ], parent: "config", storageKey: "test-subtab" };
 
 /**
- * Runs the selection script against an address and saved choices and returns the root attributes it set.
- * @param options - The address hash, and the saved choices by storage key, or null for storage that throws on every read.
- * @returns The root element's attributes after the script ran.
+ * Runs a read of the page's local storage against a stand-in holding the given choices, and puts the process's own storage back after it.
+ * @param saved - The saved choices by storage key, or null for storage that throws on every read.
+ * @param read - The read.
+ * @returns What the read returns.
  */
-function runSelection(options: { hash: string; saved: Record<string, string> | null }): Record<string, string> {
+function withStorage<T>(saved: Nullable<Readonly<Record<string, string>>>, read: () => T): T {
 
-  const attributes: Record<string, string> = {};
-  const script = generateTabSelectionScript([ MAIN_GROUP, SUBTAB_GROUP ]).replace(/^<script>/, "").replace(/<\/script>$/, "");
-  const localStorage = {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
 
-    getItem: (key: string): string | null => {
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
 
-      if(!options.saved) {
+    getItem: (key: string): Nullable<string> => {
+
+      if(!saved) {
 
         throw new Error("Storage is disabled.");
       }
 
-      return options.saved[key] ?? null;
+      return saved[key] ?? null;
     }
-  };
+  } });
 
-  runInNewContext(script, {
+  try {
 
-    document: { documentElement: { setAttribute: (name: string, value: string): void => { attributes[name] = value; } } },
-    localStorage,
-    window: { location: { hash: options.hash } }
-  });
+    return read();
+  } finally {
 
-  return attributes;
+    if(original) {
+
+      Object.defineProperty(globalThis, "localStorage", original);
+    } else {
+
+      Reflect.deleteProperty(globalThis, "localStorage");
+    }
+  }
 }
 
 /**
- * Runs the page wrapper's head script against a stored theme choice and returns the root attributes it set.
- * @param stored - The stored choice, null for none, or undefined for storage that throws on every read.
- * @returns The root element's attributes after the script ran.
+ * Runs the page's tab selection against an address and saved choices, each read through the page's guarded storage read, and returns the root attributes it
+ * records.
+ * @param options - The address hash, and the saved choices by storage key, or null for storage that throws on every read.
+ * @returns Each group's root attribute and the tab it selects.
  */
-function runThemeScript(stored: string | null | undefined): Record<string, string> {
+function runSelection(options: { hash: string; saved: Nullable<Record<string, string>> }): Record<string, string> {
 
-  const html = generatePageWrapper("T", "", "");
-  const head = html.slice(html.indexOf("<head>"), html.indexOf("<style>"));
-  const script = head.slice(head.indexOf("<script>") + "<script>".length, head.indexOf("</script>"));
-  const attributes: Record<string, string> = {};
+  return withStorage(options.saved, () => Object.fromEntries(selectTabs([ MAIN_GROUP, SUBTAB_GROUP ], options.hash, safeStorageGet)));
+}
 
-  runInNewContext(script, {
+/**
+ * Reads the mode the page's theme choice forces from a stored choice, read through the page's guarded storage read.
+ * @param stored - The stored choice, null for none, or undefined for storage that throws on every read.
+ * @returns The mode, or null for Auto.
+ */
+function storedTheme(stored: Nullable<string> | undefined): Nullable<string> {
 
-    document: { documentElement: { setAttribute: (name: string, value: string): void => { attributes[name] = value; } } },
-    localStorage: {
+  const saved: Nullable<Record<string, string>> = (stored === undefined) ? null : ((stored === null) ? {} : { [THEME_CHOICE.storageKey]: stored });
 
-      getItem: (key: string): string | null => {
-
-        if(stored === undefined) {
-
-          throw new Error("Storage is disabled.");
-        }
-
-        return (key === "prismcast-theme") ? stored : null;
-      }
-    }
-  });
-
-  return attributes;
+  return withStorage(saved, () => themeChoice(safeStorageGet(THEME_CHOICE.storageKey)));
 }
 
 describe("generateBaseStyles", () => {
@@ -235,7 +235,7 @@ describe("selectedTabSelector", () => {
   });
 });
 
-describe("generateTabSelectionScript", () => {
+describe("selectTabs", () => {
 
   test("takes each group's tab from the address first, a subtab only while the address names its parent tab", () => {
 
@@ -293,130 +293,6 @@ describe("generateTabStyles", () => {
     const closes = (css.match(/\}/g) ?? []).length;
 
     assert.equal(opens, closes);
-  });
-});
-
-describe("generateTabScript", () => {
-
-  test("wraps the script in <script> tags", () => {
-
-    const js = generateTabScript({ group: MAIN_GROUP });
-
-    assert.match(js, /^<script>/);
-    assert.match(js, /<\/script>$/);
-  });
-
-  test("writes the group's root attribute and persists the selection under the group's storage key", () => {
-
-    const js = generateTabScript({ group: MAIN_GROUP });
-
-    assert.match(js, /document\.documentElement\.setAttribute\('data-active-tab', category\);/);
-    assert.match(js, /localStorage\.setItem\('test-tab', category\);/);
-    assert.doesNotMatch(js, /classList/, "the selection lives on the root attribute, never in a class");
-  });
-
-  test("starts from the tab the selection script recorded on the root element", () => {
-
-    const js = generateTabScript({ group: MAIN_GROUP });
-
-    assert.match(js, /switchTab\(document\.documentElement\.getAttribute\('data-active-tab'\), !parseHash\(\)\.tab\);/);
-    assert.doesNotMatch(js, /localStorage\.getItem/, "the script never resolves the selection a second time");
-  });
-
-  test("includes hash parsing and tab switching logic", () => {
-
-    // The script must wire hash navigation, click handlers, and keyboard navigation. We sample identifiers from each section.
-    const js = generateTabScript({ group: MAIN_GROUP });
-
-    assert.match(js, /function parseHash/);
-    assert.match(js, /function switchTab/);
-    assert.match(js, /window\.switchMainTab = switchTab/);
-    assert.match(js, /addEventListener\('click'/);
-    assert.match(js, /addEventListener\('keydown'/);
-    assert.match(js, /window\.addEventListener\('hashchange'/);
-  });
-
-  test("carries a subtab id in the hash only when the switch stays on the same tab", () => {
-
-    // A subtab id in a parsed hash belongs to the tab it was parsed from, so a cross-tab switch must drop it rather than graft it onto the destination. The
-    // hash a tab switch writes takes its subtab from the carry expression, so asserting the same-tab expression and rejecting the tab-enumerating one
-    // covers both polarities.
-    const js = generateTabScript({ group: MAIN_GROUP });
-
-    assert.match(js, /var subtab = \(category === parsed\.tab\) \? parsed\.subtab : null;/, "same-tab switches carry the parsed subtab");
-    assert.doesNotMatch(js, /\(category === 'config'\) \|\| \(category === 'channels'\)/, "no tab-enumerating carry that grafts a subtab onto another tab");
-  });
-
-  test("omits hide-element logic by default", () => {
-
-    // Negative test: when hideElementOnTab is unset, the resulting script must not reference hideElement (which would otherwise produce undefined references).
-    const js = generateTabScript({ group: MAIN_GROUP });
-
-    assert.doesNotMatch(js, /var hideElement = document\.getElementById/);
-  });
-
-  test("includes hide-element logic when hideElementOnTab is provided", () => {
-
-    const js = generateTabScript({ group: MAIN_GROUP, hideElementOnTab: { elementId: "logo", tabName: "config" } });
-
-    assert.match(js, /var hideElement = document\.getElementById\('logo'\)/);
-    // The conditional must check against the configured tab name.
-    assert.match(js, /category === 'config'/);
-  });
-
-  test("dispatches the tabactivated custom event for subtab scripts to listen to", () => {
-
-    // The activated event is the documented integration point for subtabs (config and channels) - they listen for it to render their content.
-    const js = generateTabScript({ group: MAIN_GROUP });
-
-    assert.match(js, /CustomEvent\('tabactivated'/);
-  });
-
-  test("handles arrow key navigation between tabs", () => {
-
-    const js = generateTabScript({ group: MAIN_GROUP });
-
-    assert.match(js, /e\.key === 'ArrowRight'/);
-    assert.match(js, /e\.key === 'ArrowLeft'/);
-  });
-
-  test("reads a Services tab row from the address's third part", () => {
-
-    const js = generateTabScript({ group: MAIN_GROUP });
-
-    assert.match(js, /return \{ tab: parts\[0\] \|\| null, subtab: parts\[1\] \|\| null, row: parts\[2\] \|\| null \};/,
-      "the parse reads the row beside the tab and subtab");
-    assert.match(js, /if\(!hash\) return \{ tab: null, subtab: null, row: null \};/, "and reads none from an empty address");
-  });
-
-  test("runs the row step in the hashchange handler once the channels subtab has switched", () => {
-
-    const js = generateTabScript({ group: MAIN_GROUP });
-
-    assert.match(js, /window\.switchChannelsSubtab\(parsed\.subtab, false\);\n {6}\}\n {6}showAddressedRow\(\);/, "the step follows the channels subtab's switch");
-  });
-
-  test("writes the row address back less its row through history.replaceState, composed by the function updateHash also calls", () => {
-
-    // The write-back replaces the row address's own history entry, so Back never lands on it, and composes the address as every address the script writes is
-    // composed, so no literal repeats the composition.
-    const js = generateTabScript({ group: MAIN_GROUP });
-
-    assert.match(js, /var newHash = hashOf\(tab, subtab\);/, "updateHash composes its address through the one function");
-    assert.match(js, /history\.replaceState\(history\.state, '', hashOf\(parsed\.tab, parsed\.subtab\)\);/, "and so does the step's write-back");
-    assert.doesNotMatch(js, /function showAddressedRow\(\) \{[^}]*updateHash\(/, "which never goes through updateHash's pushed entry");
-    assert.doesNotMatch(js, /'#channels\/services'/, "and no literal address stands in the script");
-  });
-
-  test("adds the first load's row step as a DOMContentLoaded listener after the init line", () => {
-
-    const js = generateTabScript({ group: MAIN_GROUP });
-    const init = js.indexOf("switchTab(document.documentElement.getAttribute('data-active-tab'), !parseHash().tab);");
-    const listener = js.indexOf("document.addEventListener('DOMContentLoaded', showAddressedRow);");
-
-    assert.ok(init !== -1, "precondition: the init line stands");
-    assert.ok(listener > init, "the step listens for the page's DOMContentLoaded after the init line");
-    assert.doesNotMatch(js, /readyState/, "whatever the document's readyState");
   });
 });
 
@@ -509,24 +385,6 @@ describe("generatePageWrapper", () => {
     ]);
   });
 
-  test("runs the theme choice's script in the head, ahead of the styles, so the first paint draws the stored mode", () => {
-
-    const html = generatePageWrapper("T", "", "");
-    const head = html.slice(html.indexOf("<head>"), html.indexOf("</head>"));
-
-    assert.ok(head.includes("<script>"), "the head carries the script");
-    assert.ok(head.indexOf("<script>") < head.indexOf("<style>"), "ahead of the styles");
-  });
-
-  test("the head script forces the stored mode, and leaves the page on Auto for any other value or a storage read that throws", () => {
-
-    assert.deepEqual(runThemeScript("light"), { "data-theme": "light" }, "a stored Light forces light mode");
-    assert.deepEqual(runThemeScript("dark"), { "data-theme": "dark" }, "a stored Dark forces dark mode");
-    assert.deepEqual(runThemeScript(null), {}, "no stored choice is Auto");
-    assert.deepEqual(runThemeScript("sepia"), {}, "a stored value that names no mode is Auto");
-    assert.deepEqual(runThemeScript(undefined), {}, "storage that throws is Auto");
-  });
-
   test("includes the viewport meta tag for mobile rendering", () => {
 
     const html = generatePageWrapper("T", "", "");
@@ -568,31 +426,37 @@ describe("generatePageWrapper", () => {
     assert.match(html, /<body>\n<main>hello<\/main>/);
   });
 
-  test("includes optional scripts at the end of the body", () => {
+  test("places the head tags it is given in the head, ahead of the styles, and none in the body", () => {
 
-    const html = generatePageWrapper("T", "", "<p>x</p>", "<script>boot();</script>");
-    const bodyStart = html.indexOf("<body>");
-    const bodyEnd = html.indexOf("</body>");
-    const inside = html.slice(bodyStart, bodyEnd);
+    // The head tags are the page's entry and its preload links, which start the modules' fetch while the rest of the head parses.
+    const tags = "<link rel=\"modulepreload\" href=\"/static/t/webui/a.js\">\n<script blocking=\"render\" src=\"/static/t/webui/a.js\" type=\"module\"></script>";
+    const html = generatePageWrapper("T", "", "<p>x</p>", tags);
+    const head = html.slice(html.indexOf("<head>"), html.indexOf("</head>"));
+    const body = html.slice(html.indexOf("<body>"), html.indexOf("</body>"));
 
-    assert.match(inside, /<script>boot\(\);<\/script>/);
-
-    const pIdx = inside.indexOf("<p>x</p>");
-    const scriptIdx = inside.indexOf("<script>boot");
-
-    assert.ok(pIdx < scriptIdx, "scripts should appear after body content");
+    assert.ok(head.includes(tags), "the head carries the tags as given");
+    assert.ok(head.indexOf(tags) < head.indexOf("<style>"), "ahead of the styles");
+    assert.doesNotMatch(body, /<script|modulepreload/, "and the body carries none of them");
   });
 
   test("renders without scripts when none are provided (boundary)", () => {
 
+    // The default empty string writes no script tag anywhere in the document beyond what the body content holds.
     const html = generatePageWrapper("T", "", "<p>x</p>");
 
-    // The default empty string produces no <script> tag in the body section beyond what's in body content.
-    const bodyStart = html.indexOf("<body>");
-    const bodyEnd = html.indexOf("</body>");
-    const inside = html.slice(bodyStart, bodyEnd);
+    assert.doesNotMatch(html, /<script/);
+  });
+});
 
-    assert.doesNotMatch(inside, /<script/);
+describe("themeChoice", () => {
+
+  test("the head script forces the stored mode, and leaves the page on Auto for any other value or a storage read that throws", () => {
+
+    assert.equal(storedTheme("light"), "light", "a stored Light forces light mode");
+    assert.equal(storedTheme("dark"), "dark", "a stored Dark forces dark mode");
+    assert.equal(storedTheme(null), null, "no stored choice is Auto");
+    assert.equal(storedTheme("sepia"), null, "a stored value that names no mode is Auto");
+    assert.equal(storedTheme(undefined), null, "storage that throws is Auto");
   });
 });
 
@@ -630,21 +494,23 @@ describe("the custom properties the rendered pages read", () => {
   test("every var() each page reads, fallbacks included, is a token the theme declares for every mode or a custom property of the page's own", async () => {
 
     /* A var(--name) whose name is defined nowhere resolves to nothing, and the browser drops the declaration it sits in without a word, so a token lost from the
-     * theme would fail silently. Each page is read whole - its markup, its styles and its scripts - and every reference counts, a fallback's included. The theme's
-     * names are read from its :root block alone, because a token declared only under a forced mode would be undefined in the other. The page's own custom
-     * properties are the debug page's grid measures, which set no color.
+     * theme would fail silently. Each page is read whole - its markup, its styles and its scripts - with every module its entries load, and every reference
+     * counts, a fallback's included. The theme's names are read from its :root block alone, because a token declared
+     * only under a forced mode would be undefined in the other. The page's own custom properties are the debug page's grid measures, which set no color.
      */
     const themeCss = generateThemeStyles();
     const themeNames = new Set(Array.from(themeCss.slice(0, themeCss.indexOf("\n}")).matchAll(/(--[a-z0-9-]+)\s*:/g), ([ , name = "" ]) => name));
 
-    const pages = await Promise.all([ "/", "/debug" ].map(async (page) => ({ body: await (await fetch("http://127.0.0.1:" + String(port) + page)).text(), page })));
+    const pages = await Promise.all([ { entries: [ "webui/loadGuard.ts", "webui/landing.ts" ], page: "/" }, { entries: ["webui/debug.ts"], page: "/debug" } ]
+      .map(async ({ entries, page }) => ({ body: await (await fetch("http://127.0.0.1:" + String(port) + page)).text(),
+        modules: Array.from((await readPageModules(entries)).values()).join("\n"), page })));
 
-    for(const { body, page } of pages) {
+    for(const { body, modules, page } of pages) {
 
       assert.ok(body.includes(themeCss), page + " carries the theme's styles");
 
       const pageNames = new Set(Array.from(body.replace(themeCss, "").matchAll(/(--[a-z0-9-]+)\s*:/g), ([ , name = "" ]) => name));
-      const referenced = new Set(Array.from(body.matchAll(/var\(\s*(--[a-z0-9-]+)/g), ([ , name = "" ]) => name));
+      const referenced = new Set(Array.from((body + "\n" + modules).matchAll(/var\(\s*(--[a-z0-9-]+)/g), ([ , name = "" ]) => name));
 
       assert.ok(referenced.size > 20, page + " reads many custom properties; got " + String(referenced.size));
       assert.deepEqual(Array.from(pageNames).filter((name) => !name.startsWith("--debug-")), [],

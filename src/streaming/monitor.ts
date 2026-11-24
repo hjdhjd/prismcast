@@ -13,7 +13,7 @@ import { RECOVERY_METHODS, checkCircuitBreaker, classifyNativeSegmentHealth, cle
   deriveStreamHealth, describeResolutionOutcome, formatIssueType, formatRecoveryDuration, getIssueCategory, getIssueDescription, getRecoveryMethod,
   isResolutionDegraded, nextNativeIssueRecord, observeDeliveredSize, recordFailureStart, recordRecoveryAttempt, recordRecoveryProgress, recordRecoverySuccess,
   resetCircuitBreaker, resolutionAreaRatio, shouldTriggerRecovery, updateResolutionPeak } from "./recovery.ts";
-import type { StreamHealthStatus, StreamStatus } from "./statusEmitter.ts";
+import type { StreamHealthStatus, StreamStatus } from "./statusEmitter.shared.ts";
 import { applyNativeQualityRefresh, getCaptureBitrateMode, getCaptureSurface, getCaptureVideoRate, getStream, getStreamMemoryUsage, getStreamSegmenter,
   isCaptureIdentity, isHardwareAccelerated, makePendingCaptureIdentity } from "./registry.ts";
 import { applyVideoStyles, buildVideoSelectorType, checkVideoPresence, enforceVideoVolume, ensurePlayback, findVideoContext, getVideoState, tuneToChannel,

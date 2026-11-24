@@ -84,8 +84,8 @@ describe("generateWizardModal - shell HTML structure", () => {
 
   test("step indicator: server renders each step as a disabled button, step 1 alone active and current (client manages transitions)", async () => {
 
-    /* The server has no `activeStep` parameter on WizardModalOptions; it always emits step 1 active. The wizard controller in
-     * shared.ts is responsible for runtime step transitions - removing/adding `active` on data-step elements as the user clicks Next or Back. This test asserts the
+    /* The server has no `activeStep` parameter on WizardModalOptions; it always emits step 1 active. The wizard controller in src/webui/kit/wizard.ts
+     * is responsible for runtime step transitions - removing/adding `active` on data-step elements as the user clicks Next or Back. This test asserts the
      * server-side contract: regardless of which step the user is currently on, the initially-rendered HTML marks ONLY the first step active and current, and
      * renders every marker disabled, because no step is visited until the controller enables it.
      *
@@ -213,8 +213,8 @@ describe("generateWizardModal - button ownership rules", () => {
 
     /* The button-ownership rule: standard navigation buttons (Back, Next, Cancel, X close) are managed by the wizard controller via closure-scoped handlers
      * attached at construction time, identified through data-wizard-role. Custom action buttons (Save, Apply, Finish) declare their click intent via
-     * data-click-action; the project-wide action dispatcher (shared.ts) routes the click to the registered handler. Neither path emits an inline onclick
-     * attribute - all event mechanics flow through delegation.
+     * data-click-action; the project-wide action dispatcher (src/webui/kit/actions.ts) routes the click to the registered handler. Neither path emits an
+     * inline onclick attribute - all event mechanics flow through delegation.
      *
      * The renderer's structural assertion: a role-tagged button MUST emit data-wizard-role and MUST NOT emit data-click-action or onclick. A custom action button
      * MUST emit data-click-action and MUST NOT emit data-wizard-role or onclick. No button anywhere carries inline onclick.

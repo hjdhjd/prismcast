@@ -1,15 +1,16 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * theme.test.ts: Unit tests for the theme system in theme.ts. The exports are generateThemeStyles (the CSS string declaring every token once for light and dark mode),
- * THEME_COLORS (the model each color token derives from), THEME_CHOICE (the theme choice a browser keeps), getStreamHealthColorVars (map of health states to CSS
- * variable references), and getLogLevelColorVars (map of log levels to CSS variable references). The tests verify the structural guarantees - that every
- * documented token is present and declared once as a light-dark() pair, a tint or an alias, that a forced mode sets color-scheme alone, that each stream row tint
- * mixes its own health indicator, that each text pair reads at its contrast floor in each mode, and that the helper maps return the documented set of keys
- * mapping to var(--*) references that resolve at render time.
+ * theme.test.ts: Unit tests for the theme system in theme.ts and theme.shared.ts. The exports are generateThemeStyles (the CSS string declaring every token once
+ * for light and dark mode), THEME_COLORS (the model each color token derives from), THEME_CHOICE (the theme choice a browser keeps) and getStreamHealthColorVars
+ * (map of health states to CSS variable references). The tests verify the structural guarantees - that every documented token is present and declared once as a
+ * light-dark() pair, a tint or an alias, that a forced mode sets color-scheme alone, that each stream row tint mixes its own health indicator, that each text pair
+ * reads at its contrast floor in each mode, and that the health map returns the documented set of keys mapping to var(--*) references that resolve at render
+ * time.
  */
-import { THEME_CHOICE, THEME_COLORS, generateThemeStyles, getLogLevelColorVars, getStreamHealthColorVars } from "./theme.ts";
+import { THEME_CHOICE, getStreamHealthColorVars } from "./theme.shared.ts";
+import { THEME_COLORS, generateThemeStyles } from "./theme.ts";
 import { describe, test } from "node:test";
-import { BADGE_VARIANTS } from "./components.ts";
+import { BADGE_VARIANTS } from "./components.shared.ts";
 import type { OklchColor } from "./theme.ts";
 import assert from "node:assert/strict";
 
@@ -387,54 +388,5 @@ describe("getStreamHealthColorVars", () => {
     const b = getStreamHealthColorVars();
 
     assert.equal(b["healthy"], "var(--stream-healthy)", "mutating one return must not affect the next call");
-  });
-});
-
-describe("getLogLevelColorVars", () => {
-
-  test("returns the documented set of log levels plus a default fallback as keys", () => {
-
-    const vars = getLogLevelColorVars();
-    const keys = Object.keys(vars).sort();
-
-    assert.deepEqual(keys, [ "default", "error", "warn" ], "keys should be the three log levels");
-  });
-
-  test("each value is a var(--*) CSS reference", () => {
-
-    const vars = getLogLevelColorVars();
-
-    for(const [ key, value ] of Object.entries(vars)) {
-
-      assert.match(value, /^var\(--/, "value for " + key + " should start with var(--");
-      assert.match(value, /\)$/, "value for " + key + " should end with )");
-    }
-  });
-
-  test("default maps to the secondary text color so non-error/warn entries inherit the body color", () => {
-
-    // The default level routes to the secondary dark-text token because the logs panel renders against a dark surface in every mode.
-    const vars = getLogLevelColorVars();
-
-    assert.equal(vars["default"], "var(--dark-text-secondary)");
-  });
-
-  test("error and warn route to their dark-mode log color tokens", () => {
-
-    const vars = getLogLevelColorVars();
-
-    assert.equal(vars["error"], "var(--dark-text-error)");
-    assert.equal(vars["warn"], "var(--dark-text-warn)");
-  });
-
-  test("returns a fresh object on each call", () => {
-
-    const a = getLogLevelColorVars();
-
-    a["error"] = "MUTATED";
-
-    const b = getLogLevelColorVars();
-
-    assert.equal(b["error"], "var(--dark-text-error)", "mutating one return must not affect the next call");
   });
 });

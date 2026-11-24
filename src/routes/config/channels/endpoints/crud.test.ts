@@ -11,7 +11,7 @@ import { initializeUserChannels, mutateChannels, readChannels } from "../../../.
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import type { ChannelSourceChoice } from "../../../../types/index.ts";
 import { LOG } from "../../../../utils/index.ts";
-import { PLAYLIST_HINT } from "../http/playlistHint.ts";
+import { PLAYLIST_HINT } from "../http/playlistHint.shared.ts";
 import { PREDEFINED_CHANNELS } from "../../../../channels/index.ts";
 import assert from "node:assert/strict";
 import { initializeDataDir } from "../../../../config/paths.ts";

@@ -4,14 +4,14 @@
  * Reference, Channels, Logs, Configuration) plus several internal helpers. Each tab is a pure HTML-string generator with no DOM, so we lock in structural
  * properties (presence of the major sections, absence of template-literal artifacts) rather than running any real DOM logic. Configuration's footer reads
  * configuration state during generation (it needs the data directory initialized via getConfigFilePath), so we initialize a per-suite temp data directory
- * in before(); the Logs tab separately inlines client-side script blocks but does not read configuration state.
+ * in before(); the Logs tab does not read configuration state.
  */
 import { after, before, describe, test } from "node:test";
 import { generateApiReferenceContent, generateChannelsTabContent, generateConfigContent, generateHelpContent, generateLogsContent,
   generateOverviewContent } from "./content.ts";
 import { mkdtempSync, rmSync } from "node:fs";
 import { CONFIG } from "../../config/index.ts";
-import type { LoginAlertView } from "./loginAlert.ts";
+import type { LoginAlertView } from "./loginAlert.shared.ts";
 import assert from "node:assert/strict";
 import { escapeHtml } from "../../utils/index.ts";
 import { getProviderModuleInfo } from "../../browser/channelSelection.ts";
@@ -89,7 +89,7 @@ describe("generateOverviewContent", () => {
 
   test("includes the active streams section table", () => {
 
-    // generateActiveStreamsSection puts a #streams-container with a tbody#streams-tbody and an empty-row placeholder. The status SSE script populates this on
+    // generateActiveStreamsSection puts a #streams-container with a tbody#streams-tbody and an empty-row placeholder. The status display populates this on
     // load. The tab must render the placeholder so the SSE handler has a target.
     const html = generateOverviewContent("http://localhost:5589", NO_LOGIN_ALERT);
 
@@ -100,7 +100,7 @@ describe("generateOverviewContent", () => {
 
   test("opens with the login alert's lines, above the active streams", () => {
 
-    // The lines container is the tab's first element whatever the view holds, so the status script always has a target to write a change into, and a view
+    // The lines container is the tab's first element whatever the view holds, so the status display always has a target to write a change into, and a view
     // naming a service renders its lines inside it ahead of the streams.
     const view = renderLoginAlert([{ name: "Fios TV", tag: "fios" }]);
     const html = generateOverviewContent("http://localhost:5589", view);
@@ -596,8 +596,8 @@ describe("generateLogsContent", () => {
 
   test("returns HTML with the log viewer container and level filter dropdown", () => {
 
-    // The Logs tab has a #log-container that the SSE script populates and a #log-level select that filters by severity. Each level (All, error, warn, info) is
-    // rendered as an <option> element.
+    // The Logs tab has a #log-container that the page's log viewer populates and a #log-level select that filters by severity. Each level (All, error, warn,
+    // info) is rendered as an <option> element.
     const html = generateLogsContent();
 
     assert.match(html, /id="log-container"/);
@@ -606,26 +606,6 @@ describe("generateLogsContent", () => {
     assert.match(html, /<option value="error"/);
     assert.match(html, /<option value="warn"/);
     assert.match(html, /<option value="info"/);
-  });
-
-  test("inlines the SSE-handling client-side JavaScript", () => {
-
-    // The script block defines connectSSE, disconnectSSE, and the appendLogEntry/formatLogEntry helpers. We assert their presence by name.
-    const html = generateLogsContent();
-
-    assert.match(html, /<script>/);
-    assert.match(html, /function connectSSE\(/);
-    assert.match(html, /function disconnectSSE\(/);
-    assert.match(html, /function appendLogEntry\(/);
-    assert.match(html, /function formatLogEntry\(/);
-  });
-
-  test("registers the tabactivated listener for SSE lifecycle management", () => {
-
-    // The Logs tab connects to /logs/stream when activated and disconnects when deactivated. The listener is the binding point for this lifecycle.
-    const html = generateLogsContent();
-
-    assert.match(html, /document\.addEventListener\(['"]tabactivated['"]/);
   });
 
   test("does not produce template-literal artifacts", () => {

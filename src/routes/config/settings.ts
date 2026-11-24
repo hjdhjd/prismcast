@@ -2,6 +2,7 @@
  *
  * settings.ts: Settings UI and route handlers for the PrismCast configuration interface.
  */
+import { ADVANCED_TAB, SETTINGS_TAB } from "../../config/uiTabs.shared.ts";
 import type { AdvancedSection, SettingMetadata, UserConfig } from "../../config/userConfig.ts";
 import type { ApplyConfigurationResult, RestartResult } from "./save.ts";
 import type { ApplyResult, ChangeRejection, ConfigChange, ConfigChangePartition } from "../../config/reactivity.ts";
@@ -13,14 +14,16 @@ import { ConfigurationRejectedError, getCaptureCodecAllowlist, getConfigurationG
   validateNumber } from "../../config/index.ts";
 import type { Express, Request, Response } from "express";
 import { LOG, escapeHtml, isPlainObject, isRunningAsService, sanitizeString, serializeAttrs, stringifySorted } from "../../utils/index.ts";
-import { PENDING_PATH_ATTRIBUTE, REACTIVITY_BADGES, formatSettingCount } from "./vocabulary.ts";
+import type { PendingMarker, SettingsSave } from "./settings.shared.ts";
+import { REACTIVITY_BADGES, formatSettingCount } from "./vocabulary.ts";
 import { applyConfigurationChange, describeConfigurationOutcome, scheduleRestartExit } from "./save.ts";
 import { getEffectiveCaptureCodec, isCaptureCodecSupported, resolveVideoBitrateMode } from "../../streaming/codec.ts";
 import { readRequestBody, sendErrorResponse, sendFormErrors, sendSuccess, sendValidationError } from "./http/envelope.ts";
-import { ACTIONS } from "../clientActions.ts";
+import { ACTIONS } from "../clientActions.shared.ts";
+import { PENDING_PATH_ATTRIBUTE } from "./vocabulary.shared.ts";
 import { VIDEO_QUALITY_PRESETS } from "../../config/presets.ts";
 import { defaultServiceOrder } from "../../config/services.ts";
-import { generateBadge } from "../components.ts";
+import { generateBadge } from "../components.shared.ts";
 import { getConfigFilePath } from "../../config/paths.ts";
 
 /* The checkboxList setting type renders a grid of checkboxes backed by a hidden JSON array input. Each checkboxList field specifies a listItemsKey that identifies
@@ -330,18 +333,11 @@ function getFieldWidthClass(setting: SettingMetadata): string {
   return "field-wide";
 }
 
-export interface PendingSetting {
+export interface PendingSetting extends PendingMarker {
 
   // Why the running value differs from the saved one: a restart-class value waits for the restart, and a live or next-stream value a handler could not
   // realize waits for a later save to retry it.
   readonly kind: "restart" | "unrealized";
-
-  // The dot-separated path of the setting.
-  readonly path: string;
-
-  // The marker sentence, naming the running value in the units the form displays. The server composes it once, so the page and a save response carry the
-  // same words and the client places them as text.
-  readonly text: string;
 }
 
 export interface SettingsFormContext {
@@ -1068,14 +1064,14 @@ export function generateSettingsTabContent(context: SettingsFormContext): string
 
   const sections = getSettingsTabSections();
   const tabs = getUITabs();
-  const settingsTab = tabs.find((t) => t.id === "settings");
+  const settingsTab = tabs.find((t) => t.id === SETTINGS_TAB.id);
   const lines: string[] = [];
 
   // Panel header with description and reset button.
   lines.push("<div class=\"panel-header\">");
   lines.push("<p class=\"settings-panel-description\">" + escapeHtml(settingsTab?.description ?? "Configure common options.") + "</p>");
   lines.push("<a href=\"#\" class=\"panel-reset\" data-click-action=\"" + ACTIONS.resetTabToDefaults +
-    "\" data-tab=\"settings\" data-click-prevent-default>Reset to Defaults</a>");
+    "\" data-tab=\"" + SETTINGS_TAB.id + "\" data-click-prevent-default>Reset to Defaults</a>");
   lines.push("</div>");
 
   // Generate each section with a header.
@@ -1141,13 +1137,13 @@ export function generateAdvancedTabContent(context: SettingsFormContext): string
 
   const sections = getAdvancedSections();
   const tabs = getUITabs();
-  const advancedTab = tabs.find((t) => t.id === "advanced");
+  const advancedTab = tabs.find((t) => t.id === ADVANCED_TAB.id);
   const lines: string[] = [];
 
   // Panel header with description and reset button.
   lines.push("<div class=\"panel-header\">");
   lines.push("<p class=\"settings-panel-description\">" + escapeHtml(advancedTab?.description ?? "Expert tuning options.") + "</p>");
-  lines.push("<a href=\"#\" class=\"panel-reset\" data-click-action=\"" + ACTIONS.resetTabToDefaults + "\" data-tab=\"advanced\" " +
+  lines.push("<a href=\"#\" class=\"panel-reset\" data-click-action=\"" + ACTIONS.resetTabToDefaults + "\" data-tab=\"" + ADVANCED_TAB.id + "\" " +
     "data-click-prevent-default>Reset All to Defaults</a>");
   lines.push("</div>");
 
@@ -1332,7 +1328,7 @@ export function setupSettingsRoutes(app: Express): void {
         mergeConfigValues(existing, newConfig);
       });
 
-      sendSuccess(res, { data: buildSaveResponseData(outcome), message: describeConfigurationOutcome(outcome) });
+      sendSuccess(res, { data: buildSaveResponseData(outcome) satisfies SettingsSave, message: describeConfigurationOutcome(outcome) });
     } catch(error) {
 
       sendErrorResponse(res, error, "save configuration");
@@ -1507,7 +1503,7 @@ export function setupSettingsRoutes(app: Express): void {
         mergeConfigValues(existing, importedConfig);
       });
 
-      sendSuccess(res, { data: buildSaveResponseData(outcome), message: describeConfigurationOutcome(outcome) });
+      sendSuccess(res, { data: buildSaveResponseData(outcome) satisfies SettingsSave, message: describeConfigurationOutcome(outcome) });
     } catch(error) {
 
       sendErrorResponse(res, error, "import configuration");

@@ -24,8 +24,9 @@ export type ButtonSize = "md" | "sm";
  */
 export interface ButtonOptions {
 
-  // The click action dispatched via the project-wide action dispatcher (window.registerAction). The renderer emits this as a data-click-action attribute; the
-  // dispatcher in shared.ts looks up the registered handler and invokes it on click. Omit when the button has no click behavior (e.g., a disabled placeholder).
+  // The click action dispatched via the project-wide action dispatcher, under an id its feature's start-up registers through registerAction. The renderer emits
+  // this as a data-click-action attribute; the dispatcher in src/webui/kit/actions.ts looks up the registered handler and invokes it on click. Omit when the
+  // button has no click behavior (e.g., a disabled placeholder).
   action?: string;
 
   // Additional CSS classes.
@@ -45,6 +46,19 @@ export interface ButtonOptions {
 
   // Button style variant.
   variant: ButtonVariant;
+}
+
+/**
+ * Generates a JSON data block the page reads as it starts, every block the server writes into a page written here. The data is written as JSON with each "<" as
+ * its JSON Unicode escape, so no value can end the block early: a value holding "</script" would otherwise close the element the parser reads it in, and the
+ * escape reads back as the same character when the page parses the block.
+ * @param id - The block's id, which the page reads it by.
+ * @param data - The block's data, a wire type a shared file beside its writer declares.
+ * @returns HTML string for the data block.
+ */
+export function generateDataBlock(id: string, data: unknown): string {
+
+  return "<script type=\"application/json\" id=\"" + escapeHtml(id) + "\">" + JSON.stringify(data).replaceAll("<", "\\u003c") + "</script>";
 }
 
 /**
@@ -79,72 +93,6 @@ export function generateButton(label: string, options: ButtonOptions): string {
     id: id,
     type: type
   }) + ">" + escapeHtml(label) + "</button>";
-}
-
-/**
- * The badge styles. Every badge the page draws takes one of these styles, and each variant's stylesheet rule and its color tokens derive from this tuple, so a
- * variant added here is styled by the rule the stylesheet maps from it and owes its tokens in the theme.
- */
-export const BADGE_VARIANTS = [ "env", "flag", "next-stream", "restart", "tag" ] as const;
-
-/**
- * Badge variant for styling, derived from BADGE_VARIANTS.
- */
-export type BadgeVariant = typeof BADGE_VARIANTS[number];
-
-/**
- * Options for badge generation.
- */
-export interface BadgeOptions {
-
-  // The click action dispatched via the project-wide action dispatcher, emitted as a data-click-action attribute as ButtonOptions.action is. Omit when the badge
-  // has no click behavior.
-  action?: string;
-
-  // Additional CSS classes, emitted after the badge's own classes.
-  className?: string;
-
-  // Per-badge data-* attributes, keyed by attribute names without the "data-" prefix and emitted as given, as WizardModalOptions.dataAttributes is. A click
-  // handler reads them through the element's dataset.
-  dataAttributes?: Readonly<Record<string, string>>;
-
-  // The tooltip text.
-  title?: string;
-
-  // The badge style.
-  variant: BadgeVariant;
-}
-
-/**
- * Generates a badge HTML element. The attribute set is serialized through serializeAttrs, as generateButton's is, so escaping and the omission of an absent
- * attribute live in one place. The status script ships this function and serializeAttrs to the browser by their source, so the stream table draws its badge
- * through this same builder: its body references only its parameters, serializeAttrs, escapeHtml and browser built-ins, and calls no other helper, because any
- * other binding does not exist where the shipped copy runs.
- *
- * A badge carrying a click action is a button of type button, so the keyboard reaches it and a press runs its action, and one without is a span. The element
- * follows from the action alone, so the shipped copy reads no option beyond the ones it already passes.
- * @param label - The badge label text.
- * @param options - Badge configuration options.
- * @returns HTML string for the badge.
- */
-export function generateBadge(label: string, options: BadgeOptions): string {
-
-  const { action, className, dataAttributes = {}, title, variant } = options;
-  const element = action ? "button" : "span";
-  const attributes: Record<string, string | undefined> = {
-
-    "class": "badge badge-" + variant + (className ? (" " + className) : ""),
-    "data-click-action": action,
-    title: title,
-    type: action ? "button" : undefined
-  };
-
-  for(const [ name, value ] of Object.entries(dataAttributes)) {
-
-    attributes["data-" + name] = value;
-  }
-
-  return "<" + element + serializeAttrs(attributes) + ">" + escapeHtml(label) + "</" + element + ">";
 }
 
 /**
@@ -467,19 +415,19 @@ export interface WizardModalButton {
   label: string;
 
   // The click action dispatched via the project-wide action dispatcher when the button is clicked. Mutually exclusive with role: role-tagged buttons are
-  // managed by the client-side wizard controller (Back/Next/Close), action-tagged buttons are handled via window.registerAction. Custom buttons (Save, Apply,
-  // Finish) carry an action; standard navigation buttons carry a role instead.
+  // managed by the client-side wizard controller (Back/Next/Close), action-tagged buttons are handled by the handler a feature registers through
+  // registerAction. Custom buttons (Save, Apply, Finish) carry an action; standard navigation buttons carry a role instead.
   action?: string;
 
   // Optional per-instance data attributes carried alongside the action. Keys are emitted without the "data-" prefix; camelCase keys are converted to kebab-case
-  // attribute names (e.g., { withTest: "true" } emits data-with-test="true"). The action's registered handler reads these via target.dataset.* when it needs
+  // attribute names (e.g., { withTest: "true" } emits data-with-test="true"). The action's registered handler reads these through getAttribute when it needs
   // per-button data to decide what to do.
   data?: Record<string, string>;
 
   // Position in the footer. Left-positioned buttons sit on the leading edge (e.g., Back), right-positioned buttons sit on the trailing edge.
   position: "left" | "right";
 
-  // Standard navigation role. When set, the button emits a data-wizard-role attribute and the controller attaches its handler from inside the IIFE closure.
+  // Standard navigation role. When set, the button emits a data-wizard-role attribute and the wizard controller attaches its handler, once for each controller.
   // Mutually exclusive with action: role-tagged buttons are wizard-controller-managed, action-tagged buttons are action-dispatcher-managed.
   role?: "back" | "close" | "next";
 
@@ -516,7 +464,7 @@ export interface WizardModalOptions {
   // Arbitrary data-* attributes on the modal root element. Keys are attribute names without the "data-" prefix.
   dataAttributes?: Record<string, string>;
 
-  // JSON data blocks to embed after the modal. Each entry is a complete <script type="application/json"> element string.
+  // JSON data blocks to embed after the modal. Each entry is a complete <script type="application/json"> element string, as generateDataBlock writes it.
   dataBlocks?: string[];
 
   // The ID of an element in the dialog that says what it asks, which the root's aria-describedby names, for a dialog whose title leaves that to its body.
@@ -532,8 +480,7 @@ export interface WizardModalOptions {
   id: string;
 
   // The click action dispatched when the X close button is clicked. Required for non-controller modals (Import/Export) where the X needs an action to close
-  // the dialog. Optional for controller-managed modals: when omitted, the controller discovers the .wizard-close button and attaches its own handler from
-  // inside the IIFE closure.
+  // the dialog. Optional for controller-managed modals: when omitted, the controller discovers the .wizard-close button and attaches its own handler.
   closeAction?: string;
 
   // Step labels for the step indicator. When omitted, no step indicator is rendered (used for simple dialogs). The first step is marked active by default.
@@ -708,8 +655,8 @@ export function generateWizardModal(options: WizardModalOptions): string {
 }
 
 /**
- * Generates the grip of a ranked row, the button the shared reorder control in the page's script drags and moves with Up and Down. A service list and the channel
- * editor's source rows render this one button, so each surface offers the same control.
+ * Generates the grip of a ranked row, the button the kit's reorder control drags and moves with Up and Down. A service list and the channel editor's source rows
+ * render this one button, so each surface offers the same control.
  * @param name - The name of what the row ranks, for the button's label.
  * @param disabled - Whether the grip starts disabled, as one on a row out of its list does.
  * @returns The grip's HTML.

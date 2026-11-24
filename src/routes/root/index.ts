@@ -2,21 +2,27 @@
  *
  * index.ts: Landing page route for PrismCast.
  */
+import { BITS_PER_MEGABIT, checkForUpdates, escapeHtml, getChangelogItems, getPackageVersion, getVersionInfo } from "../../utils/index.ts";
+import type { Changelog, VersionCheck } from "./version.shared.ts";
 import type { Express, Request, Response } from "express";
 import { ICON_THEME_AUTO, ICON_THEME_DARK, ICON_THEME_LIGHT } from "../icons.ts";
-import { MAIN_TABS, MAIN_TAB_GROUP, TAB_GROUPS } from "./tabGroups.ts";
-import { checkForUpdates, escapeHtml, getChangelogItems, getPackageVersion, getVersionInfo } from "../../utils/index.ts";
+import { LOAD_NOTICE_CLASS, LOAD_PENDING_ATTRIBUTE } from "./loadNotice.shared.ts";
+import { MAIN_TABS, MAIN_TAB_GROUP } from "./tabGroups.shared.ts";
 import { collectLoginAlerts, renderLoginAlert } from "./loginAlert.ts";
+import { entryTags, moduleTag } from "../static.ts";
 import { generateApiReferenceContent, generateChannelsTabContent, generateConfigContent, generateHelpContent, generateLogsContent,
   generateOverviewContent } from "./content.ts";
-import { generateBaseStyles, generatePageWrapper, generateTabButton, generateTabPanel, generateTabScript, generateTabSelectionScript,
-  generateTabStyles } from "../ui.ts";
-import { generateChannelsSubtabScript, generateConfigSubtabScript, generateSharedUtilitiesScript, generateStatusScript } from "./scripts/index.ts";
-import { ACTIONS } from "../clientActions.ts";
-import type { LoginAlertView } from "./loginAlert.ts";
-import type { MainTabId } from "./tabGroups.ts";
+import { generateBaseStyles, generatePageWrapper, generateTabButton, generateTabPanel, generateTabStyles } from "../ui.ts";
+import { ACTIONS } from "../clientActions.shared.ts";
+import type { LoginAlertView } from "./loginAlert.shared.ts";
+import type { MainTabId } from "./tabGroups.shared.ts";
+import { RESTART_SETTINGS_SENTENCE } from "../config/vocabulary.ts";
+import type { SettingsData } from "./settingsData.shared.ts";
+import type { THEME_CHOICE } from "../theme.shared.ts";
+import { VIDEO_QUALITY_PRESETS } from "../../config/presets.ts";
 import type { VersionInfo } from "../../utils/index.ts";
-import { formatNewStreamsWarning } from "./loginVocabulary.ts";
+import { formatNewStreamsWarning } from "./loginVocabulary.shared.ts";
+import { generateDataBlock } from "../components.ts";
 import { generateLandingPageStyles } from "./styles.ts";
 import { generateUpgradePromptModal } from "../config/channels/servicesPanel.ts";
 import { resolveBaseUrl } from "../playlist.ts";
@@ -34,8 +40,9 @@ import { sendSuccess } from "../config/http/envelope.ts";
  *    limitations
  */
 
-// The theme control's choices in the order it steps through them, each with the icon it shows while the page is on that choice and the label that names it.
-const THEME_CONTROL_CHOICES = [
+// The theme control's choices in the order it steps through them, each with the icon it shows while the page is on that choice and the label that names it. A
+// choice is Auto or one of the modes the theme choice forces.
+const THEME_CONTROL_CHOICES: readonly { readonly choice: "auto" | (typeof THEME_CHOICE.modes)[number]; readonly icon: string; readonly label: string }[] = [
 
   { choice: "auto", icon: ICON_THEME_AUTO, label: "Theme: Auto" },
   { choice: "light", icon: ICON_THEME_LIGHT, label: "Theme: Light" },
@@ -61,7 +68,7 @@ function generateHeaderStatusHtml(view: LoginAlertView): string {
     "<div class=\"dropdown-menu\" id=\"login-alert-menu\">" + view.menu + "</div>",
     "</div>",
 
-    // The browser's health follows it, its indicator a button whose panel explains it: the state the indicator shows, which the status script writes into the
+    // The browser's health follows it, its indicator a button whose panel explains it: the state the indicator shows, which the status display writes into the
     // state line each time it writes the indicator, and what each of the indicator's colors means. The server renders the Connecting state in the indicator and
     // in the state line, and the panel opens on a tap or a click, since a touch screen shows no hover text, and on hover where the device has a pointer.
     "<div class=\"dropdown health-popover\">",
@@ -169,6 +176,20 @@ function generateChangelogModal(): string {
 }
 
 /**
+ * Generates the settings data block the settings features read as they start: each quality preset's frame rate and video bitrate, the bitrate in the megabits
+ * the form shows, and the sentence that says the settings marked Restart wait for the next restart.
+ * @returns The data block.
+ */
+function generateSettingsData(): string {
+
+  const presets = Object.fromEntries(VIDEO_QUALITY_PRESETS.map((preset) => [ preset.id, { frameRate: preset.values["streaming.frameRate"],
+    megabits: preset.values["streaming.videoBitsPerSecond"] / BITS_PER_MEGABIT } ]));
+  const data: SettingsData = { presets, restartSentence: RESTART_SETTINGS_SENTENCE };
+
+  return generateDataBlock("settings-data", data);
+}
+
+/**
  * Configures the root endpoint that serves as a landing page with a tabbed interface containing usage documentation, channel management, API reference, and a log viewer.
  * @param app - The Express application.
  */
@@ -183,7 +204,7 @@ export function setupRootEndpoint(app: Express): void {
 
     const versionInfo = getVersionInfo(currentVersion);
 
-    sendSuccess(res, { data: { currentVersion, latestVersion: versionInfo.latestVersion, updateAvailable: versionInfo.updateAvailable } });
+    sendSuccess(res, { data: { currentVersion, latestVersion: versionInfo.latestVersion, updateAvailable: versionInfo.updateAvailable } satisfies VersionCheck });
   });
 
   // Changelog fetch endpoint. Returns changelog items for the appropriate version (latest if update available, otherwise current). Falls back to current version's
@@ -210,10 +231,10 @@ export function setupRootEndpoint(app: Express): void {
       displayVersion,
       items,
       updateAvailable: versionInfo.updateAvailable
-    });
+    } satisfies Changelog);
   });
 
-  app.get("/", (req: Request, res: Response): void => {
+  app.get("/", async (req: Request, res: Response): Promise<void> => {
 
     const baseUrl = resolveBaseUrl(req);
 
@@ -231,8 +252,9 @@ export function setupRootEndpoint(app: Express): void {
       overview: generateOverviewContent(baseUrl, loginAlert)
     };
 
-    // Build the tab bar and the tab panels.
-    const tabBar = [ "<div class=\"tab-bar\" role=\"tablist\">", ...MAIN_TABS.map((tab) => generateTabButton(tab.id, tab.label)), "</div>" ].join("\n");
+    // Build the tab bar and the tab panels. The bar names the action its arrow keys run, and each button the action its press runs.
+    const tabBar = [ "<div class=\"tab-bar\" role=\"tablist\" data-keydown-action=\"" + ACTIONS.moveMainTab + "\">",
+      ...MAIN_TABS.map((tab) => generateTabButton(tab.id, tab.label)), "</div>" ].join("\n");
     const tabPanels = MAIN_TABS.map((tab) => generateTabPanel(tab.id, tabContent[tab.id])).join("\n");
 
     // Build the page header with logo, title, version, links ending in the theme control, and status bar.
@@ -290,26 +312,28 @@ export function setupRootEndpoint(app: Express): void {
       "</div>"
     ].join("\n");
 
-    /* Build the body content. The tab selection script comes first, so the root element carries every group's selected tab before anything in the body can draw
-     * and the first paint shows the selected tabs. The shared utilities script follows so the action dispatcher (and other window.* primitives like showToast,
-     * extractErrorMessage, dropdowns, safe storage, etc.) is installed before any inline script in the body content parses - this is what lets the
-     * log-viewer's inline registerAction calls in content.ts work correctly. All other tab-specific scripts are emitted in the trailing scripts block.
+    /* The notice the page shows when its module files fail to load, which would otherwise leave the header and the tab bar with nothing under them. It follows the
+     * tab bar, and the stylesheet shows it while the root element carries neither the main tab selection nor the load guard's pending attribute, so no script
+     * shows it: the tab selection removes it once it has recorded the main tab, and a healthy load never paints it, because the entry holds the first paint until
+     * it has run.
      */
-    const changelogModal = generateChangelogModal();
-    const bodyContent = [ generateTabSelectionScript(TAB_GROUPS), generateSharedUtilitiesScript(), header, tabBar, tabPanels, restartModal, loginModal,
-      generateUpgradePromptModal(), changelogModal, "<div id=\"toast-container\" class=\"toast-container\"></div>" ].join("\n");
+    const loadNotice = "<p class=\"" + LOAD_NOTICE_CLASS + "\" hidden>The PrismCast webUI didn't finish loading. Reload the page to try again.</p>";
 
-    // Generate scripts: tab switching, channels and config subtab handling, then status SSE for header updates.
-    const scripts = [
-      generateTabScript({ group: MAIN_TAB_GROUP }),
-      generateChannelsSubtabScript(),
-      generateConfigSubtabScript(),
-      generateStatusScript()
-    ].join("\n");
+    // The settings data block ends the body.
+    const bodyContent = [ header, tabBar, loadNotice, tabPanels, restartModal, loginModal, generateUpgradePromptModal(),
+      generateChangelogModal(), "<div id=\"toast-container\" class=\"toast-container\"></div>", generateSettingsData() ].join("\n");
 
-    // Build and send the complete page.
-    const html = generatePageWrapper("PrismCast", styles, bodyContent, scripts);
+    /* The head names the load guard ahead of the entry. The guard reloads the page once when the entry fails to run, and its tag names the attributes it reads and
+     * writes on the root element, the main tab selection and its pending attribute, each from the one declaration the stylesheet's rule reads too.
+     */
+    const headTags = [ await moduleTag("webui/loadGuard.js", { "data-pending-attribute": LOAD_PENDING_ATTRIBUTE, "data-ready-attribute": MAIN_TAB_GROUP.attribute }),
+      await entryTags("webui/landing.js") ].join("\n");
 
+    // Build and send the complete page. The page revalidates on every load, so a browser never holds a copy naming page module addresses the server has stopped
+    // serving.
+    const html = generatePageWrapper("PrismCast", styles, bodyContent, headTags);
+
+    res.setHeader("Cache-Control", "no-cache");
     res.send(html);
   });
 }

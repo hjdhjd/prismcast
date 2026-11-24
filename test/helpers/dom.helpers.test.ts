@@ -1,9 +1,10 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * dom.helpers.test.ts: Tests for the DOM-runtime test harness itself. As with integration.helpers.test.ts, every DOM-runtime suite depends on these guarantees
- * holding correctly. The tests assert the harness's contract surface: served HTML is loaded into a synthetic Window, inline
- * <script> bodies are extracted in document order, scripts only execute when the test explicitly opts in via runScripts(), arbitrary code can be evaluated in
- * the Window's global scope, and disposal closes the Window before the bootApp listener (LIFO) so happy-dom's async tasks settle before the listener tears down.
+ * holding correctly. The tests assert the harness's contract surface: served HTML is loaded into a synthetic Window, no page module runs until the row asks,
+ * the landing loader runs the page's real entry and hands the row every page module's exports, a stand-in the row names replaces its module, runEntryModules
+ * runs and reports the page's entries in page order and refuses a module tag naming no address under the static route, arbitrary code can be evaluated in the
+ * Window's global scope, and disposal closes the Window before the bootApp listener (LIFO) so happy-dom's async tasks settle before the listener tears down.
  *
  * The tests deliberately avoid asserting on the production scripts themselves; that is the dedicated suite in test/e2e/dom-runtime/. Here we only confirm the
  * harness's own primitives behave as advertised.
@@ -17,8 +18,18 @@ import { usePageTestCatalog } from "./catalog.helpers.ts";
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
 usePageTestCatalog();
 
-const { createDomTestContext } = await import("./dom.helpers.ts");
+const { createDomTestContext, openLandingPage } = await import("./dom.helpers.ts");
 const { mutateChannels } = await import("../../src/config/userChannels.ts");
+const { LOAD_PENDING_ATTRIBUTE } = await import("../../src/routes/root/loadNotice.shared.ts");
+const { MAIN_TAB_GROUP } = await import("../../src/routes/root/tabGroups.shared.ts");
+const { THEME_CHOICE } = await import("../../src/routes/theme.shared.ts");
+
+// The writes a stand-in for the page's storage module exports beside its read, each doing nothing, since the page's modules import every one.
+const STORAGE_WRITES = "export function safeStorageSet() {}\nexport function safeStorageRemove() {}\n";
+
+// A stand-in for the page's storage module that also exports a name the theme module exports, a value of its own under it.
+const DOUBLE_EXPORT = "export function safeStorageGet(key) { try { return localStorage.getItem(key); } catch { return null; } }\n" + STORAGE_WRITES +
+  "export const applyTheme = () => undefined;\n";
 
 describe("createDomTestContext - lifecycle and disposal", () => {
 
@@ -79,98 +90,90 @@ describe("createDomTestContext - lifecycle and disposal", () => {
   });
 });
 
-describe("createDomTestContext - HTML loading and script extraction", () => {
+describe("createDomTestContext - HTML loading and the page's entry", () => {
 
-  test("extracts inline <script> bodies in document order with sequential indices", async () => {
+  test("runs the page's entry and hands the row every page module's exports, failing the setup by name when two modules export one name", async () => {
 
-    /* The landing page emits several inline scripts (shared utilities, tab, channels subtab, config subtab, status, and the logs-tab log-viewer block). The
-     * harness must surface them in document order so a test that wants "the script before the channels subtab" can use index arithmetic. We assert only structural
-     * properties that are stable across re-orderings and additions: indices are 0..N-1 and contiguous, content is a string, length matches scripts array length.
+    /* The landing loader runs the page's real entry and hands the row the exports of every module the page loaded, in one object the Window also holds for a row
+     * written as a string. A shared file's export and a page module's re-export of it are one name, and two modules that each export a name of their own under one
+     * name fail the setup naming both, so no row reaches a function by a name that could mean either.
      */
-    await using ctx = await createDomTestContext();
+    {
 
-    assert.ok(ctx.scripts.length >= 2, "landing page should emit at least two inline scripts");
+      await using page = await openLandingPage();
 
-    for(let i = 0; i < ctx.scripts.length; i++) {
-
-      assert.equal(ctx.scripts[i]?.index, i, "scripts[" + String(i) + "] should carry index " + String(i));
-      assert.equal(typeof ctx.scripts[i]?.content, "string", "scripts[" + String(i) + "].content should be a string");
+      assert.equal(typeof page.exports["startTabSelection"], "function", "the row reaches the tab selection's start-up");
+      assert.equal(typeof page.exports["applyTheme"], "function", "and the theme's apply");
+      assert.equal(page.evaluate("window.harnessExports.dismissToast"), page.exports["dismissToast"], "the Window holds the same exports");
     }
+
+    // A setup that resolved where it should reject is disposed as the function ends, so its page never holds the file's process.
+    await assert.rejects(async () => {
+
+      await using _page = await openLandingPage({ standIns: { "webui/kit/storage.ts": DOUBLE_EXPORT } });
+    }, {
+
+      message: /^The page modules webui\/kit\/(?:storage|theme)\.ts and webui\/kit\/(?:storage|theme)\.ts each export applyTheme, which a page's exports name once\.$/
+    });
   });
 
-  test("does not auto-execute inline scripts (disableJavaScriptEvaluation guarantee)", async () => {
+  test("runs no page module before the row asks", async () => {
 
-    /* The harness disables happy-dom's automatic script evaluation so tests can opt in to which scripts run. We confirm by checking that none of the production
-     * scripts' window.* assignments leaked into the Window before runScripts is called. window.channelTable is the most reliable witness because it is the only
-     * shared.ts namespace that other scripts also might read; if it's already defined here, scripts ran when they shouldn't have.
+    /* No module runs as the page loads: the page holds its entry's tag, which happy-dom refuses, so nothing the entry does has happened until the row runs the
+     * entry. The root element carries no tab selection and no pending load, and no page code has defined a window name.
      */
     await using ctx = await createDomTestContext();
 
-    assert.equal(ctx.evaluate("typeof window.channelTable"), "undefined", "window.channelTable should not exist before runScripts");
-    assert.equal(ctx.evaluate("typeof window.showToast"), "undefined", "window.showToast should not exist before runScripts");
+    assert.equal(ctx.document.documentElement.hasAttribute(MAIN_TAB_GROUP.attribute), false, "no tab selection is recorded before the entry runs");
+    assert.equal(ctx.document.documentElement.hasAttribute(LOAD_PENDING_ATTRIBUTE), false, "and the load guard has not run");
+    assert.equal(ctx.evaluate("typeof window.channelTable"), "undefined", "window.channelTable should not exist before the entry runs");
+    assert.equal(ctx.evaluate("typeof window.showToast"), "undefined", "window.showToast should not exist before the entry runs");
   });
 
   test("loads a non-default path when options.path is supplied", async () => {
 
-    /* The harness defaults to "/" (the landing page) but accepts any path on the bootApp. /channels is a JSON listing endpoint with no inline scripts; we use
-     * it (rather than /health) because /health returns 503 when no browser is connected, which is always the case under integration tests. The harness rejects
-     * non-ok responses, so we need a route that is reliably 200.
+    /* The harness defaults to "/" (the landing page) but accepts any path on the bootApp. /channels is a JSON listing endpoint; we use it (rather than /health)
+     * because /health returns 503 when no browser is connected, which is always the case under integration tests. The harness rejects non-ok responses, so we
+     * need a route that is reliably 200.
      */
     await using ctx = await createDomTestContext({ path: "/channels" });
 
-    assert.equal(ctx.scripts.length, 0, "/channels should yield zero inline scripts");
     assert.match(ctx.html, /^\s*\{/, "the served body should be a JSON object (channel listing payload)");
   });
 });
 
 describe("createDomTestContext - script execution", () => {
 
-  test("runScripts executes only the scripts whose entry satisfies the predicate", async () => {
+  test("a stand-in module the row names replaces that module for every module of the page that imports it", async () => {
 
-    /* Predicate selectivity is the harness's central feature. We pick a marker that exists in exactly one script (the shared utilities IIFE references
-     * window.channelTable in its namespace SSOT) and confirm the selectivity: exactly one script ran, identifiable by its index.
+    /* A row names a module's path and the source the Window takes in its place, so the page runs without the behavior the module holds. The stand-in here reads
+     * the dark theme from storage that holds nothing, and the theme's start-up, which imports it, applies what it reads.
      */
-    await using ctx = await createDomTestContext();
+    await using page = await openLandingPage({ standIns: { "webui/kit/storage.ts": "export function safeStorageGet() { return \"dark\"; }\n" + STORAGE_WRITES } });
 
-    const ran = ctx.runScripts((s) => s.content.includes("window.channelTable"));
-
-    assert.equal(ran.length, 1, "exactly one script should match the channelTable marker");
-
-    // The matching script must be the shared utilities one - we verify by checking the namespace is defined post-execution.
-    assert.equal(ctx.evaluate("typeof window.channelTable"), "object");
+    assert.equal(page.document.documentElement.getAttribute(THEME_CHOICE.attribute), "dark", "the theme's start-up read the stand-in");
+    assert.equal(page.evaluate("localStorage.getItem(" + JSON.stringify(THEME_CHOICE.storageKey) + ")"), null, "with nothing stored");
   });
 
-  test("runScripts returns the indices of executed scripts so tests can assert the exact set", async () => {
+  test("runEntryModules returns the path of each entry it ran", async () => {
 
-    /* When tests need to confirm that NOTHING beyond the intended script ran (defense against a future change accidentally widening the predicate), the indices
-     * are the audit trail. We do not hardcode the shared-utilities script's position; instead the test discovers its index dynamically via findIndex and
-     * confirms the returned index list matches that single scripts array entry containing the marker.
-     */
-    await using ctx = await createDomTestContext();
+    // Each module tag's entry is imported from its source, and the row reads which entries ran by their paths under src/.
+    await using ctx = await createDomTestContext({ path: "/debug" });
 
-    const expectedIndex = ctx.scripts.findIndex((s) => s.content.includes("window.channelTable"));
-
-    assert.notEqual(expectedIndex, -1, "the shared utilities script must be discoverable in ctx.scripts");
-
-    const ran = ctx.runScripts((s) => s.content.includes("window.channelTable"));
-
-    assert.deepEqual(ran, [expectedIndex], "runScripts should return the exact index list of executed scripts");
+    assert.deepEqual(await ctx.runEntryModules(), ["webui/debug.ts"], "the debug page names its one entry");
   });
 
-  test("runScripts executes selected scripts in document order regardless of predicate iteration", async () => {
+  test("runEntryModules runs the page's entries in page order", async () => {
 
-    /* Document order matters because emitted scripts may build on each other (e.g., shared utilities defines window.channelTable; channels.ts may read it on
-     * load). Even if the predicate logic could short-circuit out of order, the harness must execute in source order. We pick the first two scripts
-     * unconditionally by their document-order index and confirm their ran-index list comes back ascending.
-     */
-    await using ctx = await createDomTestContext();
+    // The landing page names the load guard's tag ahead of its entry's, and stand-ins for each record the order they run in.
+    await using ctx = await createDomTestContext({ standIns: {
 
-    /* Pick the first two inline scripts unconditionally - they are guaranteed to be in document order in ctx.scripts, so their returned indices must be
-     * 0 then 1.
-     */
-    const ran = ctx.runScripts((s) => s.index < 2);
+      "webui/landing.ts": "window.harnessOrder.push(\"landing\");\nexport const pageController = new AbortController();\n",
+      "webui/loadGuard.ts": "window.harnessOrder = [\"loadGuard\"];\n"
+    } });
 
-    assert.deepEqual(ran, [ 0, 1 ], "runScripts should report executed indices in ascending document order");
+    assert.deepEqual(await ctx.runEntryModules(), [ "webui/loadGuard.ts", "webui/landing.ts" ], "the entries are named in page order");
+    assert.deepEqual(ctx.evaluateJson("window.harnessOrder"), [ "loadGuard", "landing" ], "and run in it");
   });
 
   test("evaluate runs arbitrary code in the Window's global scope and returns the completion value", async () => {
@@ -199,6 +202,18 @@ describe("createDomTestContext - script execution", () => {
     assert.deepEqual(ctx.evaluateJson("({ a: 1, b: [ 2, 3 ] })"), { a: 1, b: [ 2, 3 ] }, "object with nested array should round-trip");
     assert.equal(ctx.evaluateJson("'hello'"), "hello", "primitives round-trip via JSON unchanged");
     assert.equal(ctx.evaluateJson("undefined"), undefined, "undefined returns undefined (JSON.stringify drops it)");
+  });
+
+  test("runEntryModules rejects a module script tag naming no address under the static route, with a sentence naming the address", async () => {
+
+    /* runEntryModules imports each module tag's entry from the source the static route's address names under src/, so a tag naming any other address names no
+     * source the harness could import, and the rejection says which address it met.
+     */
+    await using ctx = await createDomTestContext();
+
+    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<script type=\"module\" src=\"/elsewhere.js\"></script>');");
+
+    await assert.rejects(ctx.runEntryModules(), { message: "The page names the entry module /elsewhere.js, which is no module under the static route." });
   });
 });
 
@@ -240,7 +255,7 @@ describe("createDomTestContext - integration with production state", () => {
 
   test("the Window's location URL points at the bootApp listener so relative fetch resolves correctly", async () => {
 
-    /* The harness sets the Window URL to the bootApp's origin. window.location.origin should match the bootApp's URL so emitted scripts that call
+    /* The harness sets the Window URL to the bootApp's origin. window.location.origin should match the bootApp's URL so page modules that call
      * fetch("/some/path") hit the real production listener. We assert that the origin matches the bootApp's own address.
      */
     await using ctx = await createDomTestContext();

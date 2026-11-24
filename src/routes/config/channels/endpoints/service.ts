@@ -9,9 +9,8 @@
  * save whose request failed, once the saves the server had begun have settled.
  */
 import { ANCHORS_MESSAGE, RANKING_CHOICE_MESSAGE, UNHELD_CHANNEL_MESSAGE, isAnchorRecord, isRankingChoice, refuseSourceNames } from "./crud.ts";
-import { CHANNEL_WEBSITE_TAG, choiceNames, choiceSources, getAllServiceTags, getCanonicalKey, getChannelAvailability, getChannelSource, getResolvedChannel,
-  getServiceMeta, getServiceOrder, hasOwnOrder, listChannelSources, mutateAutomaticLoginService, mutateAutomaticRanking, mutateServiceAnchor, mutateServiceOrder,
-  offersAutomaticLogin, readTuneWalk } from "../../../../config/services.ts";
+import type { AutomaticLoginSave, AutomaticRankingSave, LoginPanel, ServiceAnchorSave, ServiceOrderSave, ServicesPanelRead, SourceOrdersReset, SourceOrdersRestore }
+  from "./service.shared.ts";
 import type { ChannelAvailability, TuneWalk } from "../../../../config/services.ts";
 import { ConfigurationRejectedError, settleProcessWrites } from "../../../../config/index.ts";
 import type { Express, Request, Response } from "express";
@@ -20,8 +19,12 @@ import { NotFoundRefusalError, UNSAVED_CHANGE_WARNING, readRequestBody, sendErro
   sendValidationError } from "../../http/envelope.ts";
 import { applySourceOrder, getChannelListing, getUserChannels, isHeldChannel, mutateChannels, parseChannelSources } from "../../../../config/userChannels.ts";
 import { automaticLoginLabel, generateLoginPanel, generateServicesLink, generateServicesPanel } from "../servicesPanel.ts";
+import { choiceNames, choiceSources, getAllServiceTags, getCanonicalKey, getChannelAvailability, getChannelSource, getResolvedChannel, getServiceMeta, getServiceOrder,
+  hasOwnOrder, listChannelSources, mutateAutomaticLoginService, mutateAutomaticRanking, mutateServiceAnchor, mutateServiceOrder, offersAutomaticLogin,
+  readTuneWalk } from "../../../../config/services.ts";
+import { CHANNEL_WEBSITE_TAG } from "../../../../config/services.shared.ts";
 import type { ChannelSourceChoice } from "../../../../types/index.ts";
-import { PLAYLIST_HINT } from "../http/playlistHint.ts";
+import { PLAYLIST_HINT } from "../http/playlistHint.shared.ts";
 import { buildChannelTablePatch } from "../table.ts";
 import { isDeepStrictEqual } from "node:util";
 import { route } from "../http/handler.ts";
@@ -104,7 +107,7 @@ export function registerServiceRoutes(app: Express): void {
       return;
     }
 
-    sendSuccess(res, { data: { panelHtml: generateLoginPanel(canonicalKey) } });
+    sendSuccess(res, { data: { panelHtml: generateLoginPanel(canonicalKey) } satisfies LoginPanel });
   }));
 
   // PUT /config/channels/:key/sources - Save a channel's whole source order, its switches, its anchors and its automatic-ranking choice. A field the body leaves out
@@ -209,7 +212,7 @@ export function registerServiceRoutes(app: Express): void {
 
     // The answer carries the builder's patch even when no channel held an order of its own, so the page's counts are never older than the Services panel and
     // link beside them.
-    sendSuccess(res, { data: { count: before.size, linkHtml: generateServicesLink(), panelHtml: generateServicesPanel(), previous },
+    sendSuccess(res, { data: { count: before.size, linkHtml: generateServicesLink(), panelHtml: generateServicesPanel(), previous } satisfies SourceOrdersReset,
       message: followingMessage(before.size), patch: buildChannelTablePatch(Array.from(before.keys())), playlistHint: availabilityMoved(before) });
   }));
 
@@ -259,7 +262,8 @@ export function registerServiceRoutes(app: Express): void {
     LOG.info("The own orders of %d channels were restored.", before.size);
 
     // The answer carries the builder's patch even when nothing was restored, as the reset's does.
-    sendSuccess(res, { data: { count: before.size, linkHtml: generateServicesLink(), panelHtml: generateServicesPanel() }, message: ownOrderMessage(before.size),
+    sendSuccess(res, { data: { count: before.size, linkHtml: generateServicesLink(), panelHtml: generateServicesPanel() } satisfies SourceOrdersRestore,
+      message: ownOrderMessage(before.size),
       patch: buildChannelTablePatch(Array.from(before.keys())), playlistHint: availabilityMoved(before) });
   }));
 
@@ -310,7 +314,7 @@ export function registerServiceRoutes(app: Express): void {
 
     // Every row whose walk moved re-renders from the server, a source behind the head included, so the table follows the list. The answer carries the list as written,
     // which is the record the page keeps, and the Services panel and link that list renders.
-    sendSuccess(res, { data: { linkHtml: generateServicesLink(), panelHtml: generateServicesPanel(), services: tags },
+    sendSuccess(res, { data: { linkHtml: generateServicesLink(), panelHtml: generateServicesPanel(), services: tags } satisfies ServiceOrderSave,
       patch: buildChannelTablePatch(movedRowKeys(before)), persistenceWarning: persisted ? undefined : UNSAVED_CHANGE_WARNING });
   }));
 
@@ -346,7 +350,8 @@ export function registerServiceRoutes(app: Express): void {
     LOG.info("Automatic ranking was turned %s.", enabled ? "on" : "off");
 
     // Every row whose walk or badge the switch moved re-renders from the server, as a list save's do, and the Services panel and link take the switch's new state.
-    sendSuccess(res, { data: { enabled, linkHtml: generateServicesLink(), panelHtml: generateServicesPanel() }, patch: buildChannelTablePatch(movedRowKeys(before)),
+    sendSuccess(res, { data: { enabled, linkHtml: generateServicesLink(), panelHtml: generateServicesPanel() } satisfies AutomaticRankingSave,
+      patch: buildChannelTablePatch(movedRowKeys(before)),
       persistenceWarning: persisted ? undefined : UNSAVED_CHANGE_WARNING });
   }));
 
@@ -391,7 +396,8 @@ export function registerServiceRoutes(app: Express): void {
     LOG.info("Service anchors were saved.");
 
     // Every row whose walk or Own order badge the anchor moved re-renders from the server, as a switch save's do, and the Services panel and link take the anchor.
-    sendSuccess(res, { data: { anchored, linkHtml: generateServicesLink(), panelHtml: generateServicesPanel() }, patch: buildChannelTablePatch(movedRowKeys(before)),
+    sendSuccess(res, { data: { anchored, linkHtml: generateServicesLink(), panelHtml: generateServicesPanel() } satisfies ServiceAnchorSave,
+      patch: buildChannelTablePatch(movedRowKeys(before)),
       persistenceWarning: persisted ? undefined : UNSAVED_CHANGE_WARNING });
   }));
 
@@ -433,7 +439,8 @@ export function registerServiceRoutes(app: Express): void {
 
       // The answer carries the builder's patch however many rows moved, none here since no channel's walk reads the switch, as every answer carrying the
       // Services panel does, so the page's counts are never older than the panel beside them.
-      sendSuccess(res, { data: { enabled, panelHtml: generateServicesPanel(), service }, patch: buildChannelTablePatch([]),
+      sendSuccess(res, { data: { enabled, panelHtml: generateServicesPanel(), service } satisfies AutomaticLoginSave,
+        patch: buildChannelTablePatch([]),
         persistenceWarning: persisted ? undefined : UNSAVED_CHANGE_WARNING });
     } catch(error) {
 
@@ -454,6 +461,7 @@ export function registerServiceRoutes(app: Express): void {
 
     // The read cannot know which rows the failed save moved, so the answer's patch renders every listed row, and the page's rows and counts are never older than
     // the panel beside them.
-    sendSuccess(res, { data: { panelHtml: generateServicesPanel() }, patch: buildChannelTablePatch(getChannelListing().map((entry) => entry.key)) });
+    sendSuccess(res, { data: { panelHtml: generateServicesPanel() } satisfies ServicesPanelRead,
+      patch: buildChannelTablePatch(getChannelListing().map((entry) => entry.key)) });
   }));
 }

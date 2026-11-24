@@ -2,6 +2,8 @@
  *
  * debug.ts: Debug logging configuration endpoint for PrismCast.
  */
+import { ACTIONS_CLASS, ACTION_APPLY, ACTION_DESELECT_ALL, ACTION_SELECT_ALL, ATTR_ACTION, ATTR_CATEGORY, ATTR_GROUP, ATTR_INDETERMINATE, FORM_ID, FORM_PATTERN_ID,
+  LEAF_ID_PREFIX, PANE_CLASS, PATTERN_FIELD_ID, SECTION_ID_PREFIX } from "./debug.shared.ts";
 import { DEBUG_CATEGORIES, LOG, escapeHtml, formatError, getCurrentPattern, initDebugFilter, isCategoryEnabled, readTextField, serializeAttrs } from "../utils/index.ts";
 import type { Express, Request, Response } from "express";
 import { applyConfigurationChange, describeConfigurationOutcome } from "./config/save.ts";
@@ -9,6 +11,7 @@ import { generateBaseStyles, generatePageWrapper } from "./ui.ts";
 import { ConfigurationRejectedError } from "../config/index.ts";
 import type { DebugCategory } from "../utils/index.ts";
 import { FileStoreRefusalError } from "../config/persistence.ts";
+import { entryTags } from "./static.ts";
 import { getDebugEnv } from "../config/paths.ts";
 import { readRequestBody } from "./config/http/envelope.ts";
 
@@ -21,32 +24,12 @@ import { readRequestBody } from "./config/http/envelope.ts";
  * shared CSS Grid each cell occupies. ".debug-section" owns the grid template; ".debug-row" inherits the column tracks via subgrid, so the column geometry
  * exists in exactly one CSS rule and every row participates in the same coordinate system.
  *
- * Identifier conventions (ID prefixes, data-attribute names) are hoisted to module constants and templated into both the server-side HTML emission and the
- * client-side script string. Renaming any of them is a one-line change and the server and client stay in lockstep. The client uses delegated change-event
- * handling, so the rendered HTML carries no inline onchange handlers - the only function-name surface between the two sides is the constants themselves.
+ * The page's script is the page module src/webui/debug.ts, the page's entry, which the head names in one render-blocking <script type="module" src> at the
+ * address the static route serves its compiled form under, after a preload link for each module of its graph. The identifier conventions (ids, id prefixes,
+ * class names, data-attribute names, action values) live in debug.shared.ts, which this renderer and the page module each import, so renaming any of them is a
+ * one-line change and the markup and the script stay in lockstep. The page module handles every checkbox and button through delegated listeners, so the
+ * rendered HTML carries no inline handlers and names no function of the script.
  */
-
-// Identifier Conventions.
-
-/* ID prefixes, data-attribute names, and action values referenced by both the server-side renderer (when emitting markup) and the client-side script string
- * (when querying or matching against it). Both sides interpolate these constants rather than hard-coding the literals, so renaming any of them is a one-line
- * change and the server and client stay in lockstep.
- */
-
-// HTML id prefixes: leaves and section parent toggles.
-const LEAF_ID_PREFIX = "cat-";
-const SECTION_ID_PREFIX = "group-";
-
-// Data-attribute names carried by leaf and action elements.
-const ATTR_ACTION = "data-debug-action";
-const ATTR_CATEGORY = "data-category";
-const ATTR_GROUP = "data-group";
-const ATTR_INDETERMINATE = "data-indeterminate";
-
-// Action values for the data-debug-action attribute on the action-bar buttons.
-const ACTION_APPLY = "apply";
-const ACTION_DESELECT_ALL = "deselect-all";
-const ACTION_SELECT_ALL = "select-all";
 
 // Types.
 
@@ -167,7 +150,7 @@ function generateDebugStyles(): string {
 
     // Section cards. ".debug-section" is the grid container that owns the named-track column template; every row inside it inherits these tracks via subgrid,
     // so the column x-positions are computed once per card and shared across all of the card's rows.
-    ".debug-pane { display: flex; flex-direction: column; gap: 16px; margin-bottom: 24px; }",
+    "." + PANE_CLASS + " { display: flex; flex-direction: column; gap: 16px; margin-bottom: 24px; }",
     ".debug-section { background: var(--surface-elevated); border: 1px solid var(--border-default); border-radius: 8px; padding: 16px;",
     "  display: grid; column-gap: var(--debug-col-gap); row-gap: var(--debug-row-gap);",
     "  grid-template-columns: [indent] var(--debug-indent-col) [checkbox] var(--debug-checkbox-col) [label] var(--debug-label-col) [desc] 1fr; }",
@@ -193,8 +176,8 @@ function generateDebugStyles(): string {
     "input[type='checkbox'] { cursor: pointer; accent-color: var(--interactive-primary); position: relative; top: 2px; }",
 
     // Action bar.
-    ".debug-actions { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 24px; }",
-    ".debug-actions button { padding: 8px 20px; border-radius: 6px; border: 1px solid var(--border-default); cursor: pointer; font-size: 0.9rem;",
+    "." + ACTIONS_CLASS + " { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 24px; }",
+    "." + ACTIONS_CLASS + " button { padding: 8px 20px; border-radius: 6px; border: 1px solid var(--border-default); cursor: pointer; font-size: 0.9rem;",
     "  font-weight: 500; transition: background 0.15s, border-color 0.15s; }",
     ".debug-btn-apply { background: var(--interactive-primary); color: var(--text-inverse); }",
     ".debug-btn-apply:hover { background: var(--interactive-primary-hover); border-color: var(--interactive-primary-hover); }",
@@ -214,115 +197,6 @@ function generateDebugStyles(): string {
     "  margin-bottom: 24px; font-size: 0.85rem; color: var(--status-warning-text); line-height: 1.5; }",
     ".debug-env-warning code { font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', monospace; background: var(--surface-tint);",
     "  padding: 1px 5px; border-radius: 3px; font-size: 0.8rem; }"
-
-  ].join("\n");
-}
-
-/**
- * Generates the client-side JavaScript for checkbox and action-button behavior. Two delegated listeners cover the whole page: one "change" listener on
- * ".debug-pane" dispatches checkbox events by identity (id prefix vs. presence of the group data-attribute), and one "click" listener on ".debug-actions"
- * dispatches button clicks by the data-debug-action attribute. The rendered HTML therefore carries no inline event handlers, so the JS function names are
- * only referenced from inside this script. The ID prefixes, attribute names, and action values are templated in from the module constants above, so the
- * server-side renderer and the client-side script cannot drift.
- * @returns JavaScript string (without script tags).
- */
-function generateDebugScript(): string {
-
-  return [
-
-    // Initial state. The HTML "checked" attribute cannot express the indeterminate state, so we apply it from JS once the rows have rendered. Matches by
-    // attribute presence (no value), aligned with the HTML5 boolean-attribute form the renderer emits.
-    "for(const el of document.querySelectorAll('[" + ATTR_INDETERMINATE + "]')) el.indeterminate = true;",
-
-    "function updateParentState(prefix) {",
-    "  const parent = document.getElementById('" + SECTION_ID_PREFIX + "' + prefix);",
-    "  if(!parent) return;",
-    "  const children = document.querySelectorAll('input[" + ATTR_GROUP + "=\"' + prefix + '\"]');",
-    "  const checked = Array.from(children).filter((child) => child.checked).length;",
-    "  parent.checked = (checked === children.length);",
-    "  parent.indeterminate = (checked > 0) && (checked < children.length);",
-    "}",
-
-    "function selectAll(checked) {",
-    "  const boxes = document.querySelectorAll('input[type=\"checkbox\"]');",
-    "  for(const box of boxes) { box.checked = checked; box.indeterminate = false; }",
-    "  syncRawFromCheckboxes();",
-    "}",
-
-    "function syncRawFromCheckboxes() {",
-    "  const all = document.querySelectorAll('input[" + ATTR_CATEGORY + "]');",
-    "  const selected = Array.from(all).filter((cb) => cb.checked).map((cb) => cb.getAttribute('" + ATTR_CATEGORY + "'));",
-    "  const input = document.getElementById('raw-pattern');",
-    "  if(selected.length === all.length) { input.value = '*'; }",
-    "  else if(selected.length === 0) { input.value = ''; }",
-    "  else { input.value = selected.join(','); }",
-    "}",
-
-    "function syncCheckboxesFromRaw() {",
-    "  const raw = document.getElementById('raw-pattern').value.trim();",
-    "  const all = document.querySelectorAll('input[" + ATTR_CATEGORY + "]');",
-    "  if(raw === '') {",
-    "    for(const cb of all) cb.checked = false;",
-    "  } else {",
-    "    const rawParts = raw.split(',').map((p) => p.trim()).filter((p) => p.length > 0);",
-    "    const hasWildcard = rawParts.includes('*');",
-    "    const includes = rawParts.filter((p) => (p !== '*') && (p[0] !== '-'));",
-    "    const excludes = rawParts.filter((p) => p[0] === '-').map((p) => p.substring(1));",
-    "    for(const cb of all) {",
-    "      const cat = cb.getAttribute('" + ATTR_CATEGORY + "');",
-    "      const isExcluded = excludes.some((ex) => (cat === ex) || cat.startsWith(ex + ':'));",
-    "      if(isExcluded) { cb.checked = false; continue; }",
-    "      if(hasWildcard) { cb.checked = true; continue; }",
-    "      cb.checked = includes.some((inc) => (cat === inc) || cat.startsWith(inc + ':'));",
-    "    }",
-    "  }",
-    "  const prefixes = new Set();",
-    "  for(const cb of all) {",
-    "    const g = cb.getAttribute('" + ATTR_GROUP + "');",
-    "    if(g) prefixes.add(g);",
-    "  }",
-    "  for(const p of prefixes) updateParentState(p);",
-    "}",
-
-    "function applyPattern() {",
-    "  const input = document.getElementById('raw-pattern');",
-    "  document.getElementById('debug-form-pattern').value = input.value;",
-    "  document.getElementById('debug-form').submit();",
-    "}",
-
-    // Delegated change listener for every checkbox on the page. The handler dispatches on identity: id starting with the section prefix means a parent
-    // toggle, presence of the group data-attribute means a grouped child, neither means a standalone. Any change syncs the raw pattern input afterward.
-    "const pane = document.querySelector('.debug-pane');",
-    "pane.addEventListener('change', (e) => {",
-    "  const target = e.target;",
-    "  if((target.tagName !== 'INPUT') || (target.type !== 'checkbox')) return;",
-    "  if(target.id.startsWith('" + SECTION_ID_PREFIX + "')) {",
-    "    const prefix = target.id.substring(" + String(SECTION_ID_PREFIX.length) + ");",
-    "    const children = document.querySelectorAll('input[" + ATTR_GROUP + "=\"' + prefix + '\"]');",
-    "    for(const child of children) child.checked = target.checked;",
-    "    target.indeterminate = false;",
-    "  } else if(target.hasAttribute('" + ATTR_GROUP + "')) {",
-    "    updateParentState(target.getAttribute('" + ATTR_GROUP + "'));",
-    "  }",
-    "  syncRawFromCheckboxes();",
-    "});",
-
-    // Delegated click listener for the action bar. Buttons declare their intent via data-debug-action; the handler closest()-walks to find the nearest
-    // ancestor carrying the attribute, so clicks landing on child elements of a button still resolve correctly.
-    "const actions = document.querySelector('.debug-actions');",
-    "actions.addEventListener('click', (e) => {",
-    "  const button = e.target.closest('[" + ATTR_ACTION + "]');",
-    "  if(!button) return;",
-    "  switch(button.getAttribute('" + ATTR_ACTION + "')) {",
-    "    case '" + ACTION_APPLY + "': applyPattern(); break;",
-    "    case '" + ACTION_SELECT_ALL + "': selectAll(true); break;",
-    "    case '" + ACTION_DESELECT_ALL + "': selectAll(false); break;",
-    "  }",
-    "});",
-
-    "const rawPattern = document.getElementById('raw-pattern');",
-    "rawPattern.addEventListener('keydown', (e) => { if(e.key === 'Enter') { e.preventDefault(); applyPattern(); } });",
-    "rawPattern.addEventListener('input', syncCheckboxesFromRaw);"
 
   ].join("\n");
 }
@@ -366,7 +240,7 @@ function renderHeaderRow(prefix: string, allChecked: boolean, someChecked: boole
     inputAttrs: {
 
       // HTML5 boolean attribute form: emit a bare "data-indeterminate" (no value) when the row is partially checked, otherwise omit the attribute entirely.
-      // The init script in the script blob below matches on presence ([data-indeterminate]), so the "true" literal lives in exactly zero places.
+      // The page module matches on presence ([data-indeterminate]), so the "true" literal lives in exactly zero places.
       [ATTR_INDETERMINATE]: (!allChecked) && someChecked,
       checked: allChecked
     },
@@ -461,7 +335,7 @@ function generateDebugBody(): string {
   parts.push("</div>");
 
   // Action buttons. Each entry carries the semantic intent ("primary" vs. the default secondary visual treatment), the action identifier dispatched by the
-  // delegated click listener on ".debug-actions", and the display label. The "primary"-to-class-name mapping lives in exactly one place below, so changing
+  // delegated click listener on the ACTIONS_CLASS bar, and the display label. The "primary"-to-class-name mapping lives in exactly one place below, so changing
   // the CSS class scheme is a one-line edit rather than one per button. No inline onclick handlers, so the JS function names are not referenced from the HTML.
   const actionButtons: readonly { readonly action: string; readonly label: string; readonly primary?: boolean }[] = [
 
@@ -470,7 +344,7 @@ function generateDebugBody(): string {
     { action: ACTION_DESELECT_ALL, label: "Deselect All" }
   ];
 
-  parts.push("<div class=\"debug-actions\">");
+  parts.push("<div class=\"" + ACTIONS_CLASS + "\">");
 
   for(const button of actionButtons) {
 
@@ -489,8 +363,8 @@ function generateDebugBody(): string {
 
   // Raw pattern input.
   parts.push("<div class=\"debug-raw\">");
-  parts.push("<label for=\"raw-pattern\">PRISMCAST_DEBUG pattern</label>");
-  parts.push("<input type=\"text\" id=\"raw-pattern\" value=\"" + escapeHtml(currentPattern) + "\"");
+  parts.push("<label for=\"" + PATTERN_FIELD_ID + "\">PRISMCAST_DEBUG pattern</label>");
+  parts.push("<input type=\"text\" id=\"" + PATTERN_FIELD_ID + "\" value=\"" + escapeHtml(currentPattern) + "\"");
   parts.push(" placeholder=\"e.g. *,-streaming:ffmpeg or tuning:hulu,recovery\">");
   parts.push("<div class=\"debug-raw-hint\">Comma-separated. Use * for all, prefix with - to exclude.</div>");
   parts.push("</div>");
@@ -498,7 +372,7 @@ function generateDebugBody(): string {
   // Category sections. Every top-level CategoryNode produces one ".debug-section" card; sections expand into a header row plus one leaf row per child,
   // standalones into a single row. The renderer is an exhaustive switch over the discriminated union, so adding a new variant means adding a case here and
   // a small builder above - no branch in the HTML emission itself.
-  parts.push("<div class=\"debug-pane\">");
+  parts.push("<div class=\"" + PANE_CLASS + "\">");
 
   for(const node of nodes) {
 
@@ -535,13 +409,11 @@ function generateDebugBody(): string {
   parts.push("</div>");
 
   // Hidden form for POST submission.
-  parts.push("<form id=\"debug-form\" method=\"POST\" action=\"/debug\" style=\"display: none;\">");
-  parts.push("<input type=\"hidden\" id=\"debug-form-pattern\" name=\"pattern\" value=\"\">");
+  parts.push("<form id=\"" + FORM_ID + "\" method=\"POST\" action=\"/debug\" style=\"display: none;\">");
+  parts.push("<input type=\"hidden\" id=\"" + FORM_PATTERN_ID + "\" name=\"pattern\" value=\"\">");
   parts.push("</form>");
 
   parts.push("</div>");
-
-  parts.push("<script>" + generateDebugScript() + "</script>");
 
   return parts.join("\n");
 }
@@ -554,16 +426,14 @@ function generateDebugBody(): string {
  */
 export function setupDebugEndpoint(app: Express): void {
 
-  // GET /debug - Renders the debug category management page.
-  app.get("/debug", (_req: Request, res: Response): void => {
+  // GET /debug - Renders the debug category management page, which runs the page module the static route serves.
+  app.get("/debug", async (_req: Request, res: Response): Promise<void> => {
 
-    const html = generatePageWrapper(
-      "Debug Logging",
-      generateBaseStyles() + "\n" + generateDebugStyles(),
-      generateDebugBody()
-    );
+    const html = generatePageWrapper("Debug Logging", generateBaseStyles() + "\n" + generateDebugStyles(), generateDebugBody(), await entryTags("webui/debug.js"));
 
+    // The page revalidates on every load, so a browser never holds a copy naming page module addresses the server has stopped serving.
     res.setHeader("Content-Type", "text/html");
+    res.setHeader("Cache-Control", "no-cache");
     res.send(html);
   });
 

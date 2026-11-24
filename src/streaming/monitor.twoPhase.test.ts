@@ -28,7 +28,7 @@ import type { CaptureSessionDoubleOptions } from "../testing.helpers.ts";
 import type { NativeProxy } from "../native/proxy.ts";
 import type { Nullable } from "../types/index.ts";
 import type { StreamSettings } from "../config/streamSettings.ts";
-import type { StreamStatus } from "./statusEmitter.ts";
+import type { StreamStatus } from "./statusEmitter.shared.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";

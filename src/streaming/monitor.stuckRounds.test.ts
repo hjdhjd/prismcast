@@ -48,7 +48,7 @@ import type { Page } from "puppeteer-core";
 import type { PendingPageCall } from "../testing.helpers.ts";
 import { StreamLimitError } from "../browser/streamLimit.ts";
 import type { StreamRegistryEntry } from "./registry.ts";
-import type { StreamStatus } from "./statusEmitter.ts";
+import type { StreamStatus } from "./statusEmitter.shared.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";

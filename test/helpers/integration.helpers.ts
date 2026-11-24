@@ -30,6 +30,7 @@
  * call to initializeDataDir (which createIntegrationContext does at construction time) ensures stores read from and write to a fresh tree without needing to
  * reset module state - the deferred path resolvers built into the file-store framework pick up the new directory automatically.
  */
+import { flushHealthStateNow, loadHealthState } from "../../src/config/health.ts";
 import { getDataDir, initializeDataDir } from "../../src/config/paths.ts";
 import { getDefinedSourceKeys, initializeUserChannels } from "../../src/config/userChannels.ts";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -45,7 +46,6 @@ import express from "express";
 import { formatError } from "../../src/utils/errors.ts";
 import { initializeUserProfiles } from "../../src/config/userProfiles.ts";
 import { installRequestPipeline } from "../../src/routes/requestPipeline.ts";
-import { loadHealthState } from "../../src/config/health.ts";
 import { loadProviderLineups } from "../../src/config/providerLineups.ts";
 import os from "node:os";
 import path from "node:path";
@@ -155,6 +155,10 @@ export async function createIntegrationContext(): Promise<DisposableIntegrationC
           errors.push(err);
         }
       }
+
+      // The health store arms a debounced write on every change, and a write left armed would fire into the directory after its removal and recreate it, so the
+      // pending write is settled first, as the health store's own test helper settles it.
+      await flushHealthStateNow();
 
       // Remove the temp dir. We treat its failure the same as a cleanup failure - accumulate, surface alongside any other errors below.
       try {

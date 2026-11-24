@@ -4,7 +4,9 @@
  * drives the pages as the server serves them in the installed Google Chrome, which proves what no in-process DOM can: the browser's own cascade, focus and
  * keys, its first paint and its event streams.
  *
- * Each file launches one Chrome through launchChrome, headless, on a temporary profile, with a temporary home and a resolver rule:
+ * Before its first page, each file emits the build project into a temporary directory and points the static route at it, so the pages load their modules as the
+ * bytes that ship, compiled by the build's own project, and the route serves the default tree again once the file is done. Each file then launches one Chrome
+ * through launchChrome, headless, on a temporary profile, with a temporary home and a resolver rule:
  *
  *   - The temporary home is the folder macOS answers Chrome as the user's home (CFFIXED_USER_HOME), because Chrome writes its crash database under the home's
  *     own Chrome folder at every launch whatever its profile, and the user's own Chrome folder never takes that write.
@@ -17,8 +19,9 @@
  * those of the app's own origin, because a request to another host fails by design.
  *
  * Disposal is structural: a row's disposal closes its browser context, then its listener, then its data directory, and the file's after hook closes Chrome,
- * waits for its crash handler to exit and removes its temporary directories, after a failing row too. A launch that fails rejects with a sentence naming the
- * installed Google Chrome, so a machine without it fails the file rather than skipping it.
+ * waits for its crash handler to exit and removes its temporary directories, then restores the static route's default and removes the emitted tree, after a
+ * failing row too. A launch that fails rejects with a sentence naming the installed Google Chrome, so a machine without it fails the file rather than skipping
+ * it.
  */
 import type { Browser, Page } from "puppeteer-core";
 import { after, before } from "node:test";
@@ -26,12 +29,14 @@ import { bootApp, createIntegrationContext, initializePersistence, postJson } fr
 import { execFile, spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
 import { initializeConfiguration } from "../../src/config/index.ts";
 import { launch } from "puppeteer-core";
 import { once } from "node:events";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { setStaticRoot } from "../../src/routes/static.ts";
 
 /**
  * The oldest Chrome the web interface supports, which a clean load holds the installed browser to.
@@ -46,6 +51,10 @@ const HOST_RESOLVER_RULES = "MAP * ~NOTFOUND, EXCLUDE 127.0.0.1";
 
 // How long a disposal waits for Chrome's crash handler to exit once the browser has closed, which it does within a fraction of a second.
 const CRASH_HANDLER_EXIT_MS = 10000;
+
+// The repository the build project is emitted from, and the TypeScript compiler it carries.
+const REPOSITORY_ROOT = fileURLToPath(new URL("../../", import.meta.url));
+const TSC = path.join(REPOSITORY_ROOT, "node_modules", "typescript", "bin", "tsc");
 
 const execFileAsync = promisify(execFile);
 
@@ -116,14 +125,15 @@ export interface BrowserRow extends AsyncDisposable {
 /**
  * Reads the processes whose command line names a directory. For the temporary home that is Chrome's crash handler, which names its database there, and which is
  * no child of Chrome's: it runs under launchd in a process group of its own, so the browser's close neither waits for it nor ends it. A handler names the home
- * only where macOS reads the home Chrome launched with, so elsewhere the answer is none.
+ * only where macOS reads the home Chrome launched with, so elsewhere the answer is none. Chrome writes the path in a spelling of its own, /tmp where the
+ * temporary folder reads /private/tmp, so the processes are matched by the directory's own name, which mkdtemp made unique, rather than by its whole path.
  * @param directory - The directory.
  * @returns The ids of the processes naming it.
  */
 async function processesNaming(directory: string): Promise<number[]> {
 
   // pgrep exits 1 when no process matches, which is an answer rather than a fault.
-  const { stdout } = await execFileAsync("pgrep", [ "-f", directory.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") ]).catch((error: unknown) => {
+  const { stdout } = await execFileAsync("pgrep", [ "-f", path.basename(directory).replace(/[.*+?^${}()|[\]\\]/g, "\\$&") ]).catch((error: unknown) => {
 
     if((error instanceof Error) && ("code" in error) && (error.code === 1)) {
 
@@ -210,21 +220,58 @@ export async function launchChrome(): Promise<Chrome> {
 }
 
 /**
- * Launches the file's Chrome before its first row and disposes of it after its last, after a failing row too, through the file's own hooks.
+ * Emits the build project into a temporary directory, with the build's own project and no type check, and points the static route at it, so a page loads its
+ * modules as the bytes that ship. The directory is removed on an emit that fails, as it is at the disposal, which also points the route back at its default.
+ * @returns The emitted tree's disposal.
+ * @throws An Error saying the build project could not be emitted, its cause the compiler's own failure.
+ */
+async function emitPages(): Promise<AsyncDisposable> {
+
+  await using stack = new AsyncDisposableStack();
+
+  const tree = await mkdtemp(path.join(os.tmpdir(), TMPDIR_PREFIX + "emit-"));
+
+  stack.defer(async () => rm(tree, { force: true, recursive: true }));
+
+  await execFileAsync(process.execPath, [ TSC, "-p", "tsconfig.build.json", "--outDir", tree, "--noCheck" ], { cwd: REPOSITORY_ROOT }).catch((error: unknown) => {
+
+    throw new Error("The browser check could not emit the build project.", { cause: error });
+  });
+
+  setStaticRoot(tree);
+  stack.defer(() => { setStaticRoot(); });
+
+  const owned = stack.move();
+
+  return {
+
+    async [Symbol.asyncDispose](): Promise<void> {
+
+      await owned.disposeAsync();
+    }
+  };
+}
+
+/**
+ * Emits the pages and launches the file's Chrome before its first row, and disposes of them after its last, after a failing row too, through the file's own
+ * hooks.
  * @returns Reads the file's Chrome, which a row reads once the file's before hook has run.
  */
 export function useChrome(): () => Chrome {
 
+  // The file's emitted tree and its Chrome, held until the after hook disposes them, Chrome first, and made only as far as the before hook got.
+  const file = new AsyncDisposableStack();
   let chrome: Chrome | null = null;
 
   before(async () => {
 
-    chrome = await launchChrome();
+    file.use(await emitPages());
+    chrome = file.use(await launchChrome());
   });
 
   after(async () => {
 
-    await chrome?.[Symbol.asyncDispose]();
+    await file.disposeAsync();
   });
 
   return (): Chrome => {
@@ -249,12 +296,15 @@ export async function chromeMajorVersion(chrome: Chrome): Promise<number> {
 }
 
 /**
- * Opens a row: a fresh data directory with the configuration and the stores read from it, the app listening on loopback with the setup wizard recorded as seen,
- * and a page in a browser context of its own whose issues are collected from its creation. The page loads nothing until the row asks.
+ * Opens a row: a fresh data directory with the configuration and the stores read from it, the app listening on loopback with the setup wizard recorded as seen
+ * unless the row asks for a first visit, and a page in a browser context of its own whose issues are collected from its creation. The page loads nothing until
+ * the row asks.
  * @param chrome - The file's Chrome.
+ * @param options - The row's options.
+ * @param options.unseenWizard - When true, leaves the setup wizard unseen, as a first visit finds it, so the page opens the wizard as it loads. Defaults to false.
  * @returns The row, which the caller binds with `await using`.
  */
-export async function openRow(chrome: Chrome): Promise<BrowserRow> {
+export async function openRow(chrome: Chrome, { unseenWizard = false }: { readonly unseenWizard?: boolean } = {}): Promise<BrowserRow> {
 
   // The row's resources are held on this stack until it is handed back, so a failure on the way disposes them. The stack drains last in first out, so the
   // browser context closes before the listener and the data directory go.
@@ -267,11 +317,15 @@ export async function openRow(chrome: Chrome): Promise<BrowserRow> {
   await initializePersistence(ctx);
 
   const booted = await bootApp(ctx);
-  const seen = await postJson(booted, "/config/channels/setup-completed", {});
 
-  if(seen.status !== 200) {
+  if(!unseenWizard) {
 
-    throw new Error("The setup wizard could not be recorded as seen, which the route answered with status " + String(seen.status) + ".");
+    const seen = await postJson(booted, "/config/channels/setup-completed", {});
+
+    if(seen.status !== 200) {
+
+      throw new Error("The setup wizard could not be recorded as seen, which the route answered with status " + String(seen.status) + ".");
+    }
   }
 
   const context = await chrome.browser.createBrowserContext();

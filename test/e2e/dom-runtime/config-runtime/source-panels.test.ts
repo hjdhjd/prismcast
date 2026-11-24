@@ -12,10 +12,10 @@ import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
 usePageTestCatalog();
 
-const { clickRowAction, excludeFromHdhr, failHeld, getDisplay, holdRequests, installFetchSpy, openEditor, releaseHeld, routeFetch, settled, setupConfigRuntime,
-  showChannelsTab } =
+const { clickRowAction, excludeFromHdhr, failHeld, getDisplay, holdRequests, installFetchSpy, openEditor, releaseHeld, routeFetch, settled, showChannelsTab } =
   await import("./config-runtime.helpers.ts");
-const { ACTIONS } = await import("../../../../src/routes/clientActions.ts");
+const { openLandingPage } = await import("../../../helpers/dom.helpers.ts");
+const { ACTIONS } = await import("../../../../src/routes/clientActions.shared.ts");
 const { markSignInVerified } = await import("../../../../src/config/health.ts");
 const { setServiceOrder } = await import("../../../../src/config/services.ts");
 
@@ -106,7 +106,7 @@ describe("the login panel", () => {
 
   test("the icon opens the one portal on the body, listing each usable source with its state and button, and the icon pass runs over what landed", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
     using _services = listServices([ "direct", "hulu" ]);
 
     markSignInVerified({ id: "hulu", kind: "signIn" });
@@ -134,7 +134,7 @@ describe("the login panel", () => {
 
   test("a press on the same icon closes it, a press on another row's moves it, and a click inside it leaves it open while one outside closes it", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await pressIcon(ctx, "cnn", "login");
     await pressIcon(ctx, "cnn", "login");
@@ -158,7 +158,7 @@ describe("the login panel", () => {
 
   test("a patch rebuilding the row leaves the open panel open with what it fetched, and the rebuilt icon closes it", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await pressIcon(ctx, "cnn", "login");
 
@@ -179,7 +179,7 @@ describe("the login panel", () => {
 
   test("Escape closes it and gives the focus to the row's icon, the rebuilt one after a patch, and a keydown already handled leaves it open", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await pressIcon(ctx, "cnn", "login");
     ctx.evaluate("document.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, isComposing: true, key: 'Escape' }));");
@@ -201,7 +201,7 @@ describe("the login panel", () => {
 
   test("Escape with the focus on the page's body, where a click on the panel's text or a rebuilt icon leaves it, gives the focus to the row's icon", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await pressIcon(ctx, "cnn", "login");
     ctx.evaluate("document.activeElement.blur();");
@@ -216,7 +216,7 @@ describe("the login panel", () => {
 
   test("an answer for a panel since moved to another channel is dropped, whichever lands first", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     holdPanelAnswers(ctx);
     await pressIcon(ctx, "cnn", "login");
@@ -237,7 +237,7 @@ describe("the login panel", () => {
 
     test("a late " + name + " answer for a panel since moved to another channel leaves the newer panel open, and says nothing", async () => {
 
-      await using ctx = await setupConfigRuntime();
+      await using ctx = await openLandingPage();
 
       holdRequests(ctx, [OLDER_PANEL]);
       await pressIcon(ctx, "cnn", "login");
@@ -257,7 +257,7 @@ describe("the login panel", () => {
 
   test("an answer for a panel since closed fills nothing, and one for a panel reopened on the same channel gives way to the newer", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     holdPanelAnswers(ctx);
     await pressIcon(ctx, "cnn", "login");
@@ -269,7 +269,7 @@ describe("the login panel", () => {
 
     await pressIcon(ctx, "cnn", "login");
     ctx.evaluate("window.harnessFirst = window.harnessAnswers['/config/channels/cnn/login-panel'];");
-    ctx.evaluate("window.dropdowns.close();");
+    ctx.evaluate("window.harnessExports.dropdowns.close();");
     await pressIcon(ctx, "cnn", "login");
     await answerPanel(ctx, "cnn", "<div class=\"source-panel-heading\">Newer</div>");
     ctx.evaluate("window.harnessFirst('<div class=\"source-panel-heading\">Older</div>');");
@@ -281,23 +281,24 @@ describe("the login panel", () => {
   test("a landing places the panel against the box its icon had as it opened, in place, after a rebuild whose new icon answers another box, and after a rebuild " +
     "that leaves the row no login icon", async () => {
 
-    /* The DOM lays nothing out, so the row plants the box of the icon it presses, and each placement records the box its anchor answers. A rebuild is a copy of
+    /* The DOM lays nothing out, so the row plants the box of the icon it presses, and each landing's placement records the box its anchor answers. A rebuild is a copy of
      * the row put in its place, so each icon the copy holds is a new element standing where the row's stood. The landings are read together, so a reading shows
      * every case that differs.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage({ standIns: { "webui/kit/portal.ts": "export function positionPortal(menu, anchor) { if(!(anchor instanceof Element)) " +
+      "{ window.harnessBoxes.push(anchor.getBoundingClientRect()); } }\n" } });
 
     const openedBox = { bottom: 130, left: 40, right: 60, top: 110 };
     const movedBox = { bottom: 930, left: 40, right: 60, top: 910 };
     const landings: { boxes: unknown; open: boolean; text: string }[] = [];
 
     holdPanelAnswers(ctx);
-    ctx.evaluate("window.harnessBoxes = []; window.positionPortal = (menu, anchor) => { window.harnessBoxes.push(anchor.getBoundingClientRect()); };");
+    ctx.evaluate("window.harnessBoxes = [];");
 
     // Closes the panel, empties the placements, plants the box of a row's login icon, keeps the icon, and presses it.
     const open = async (key: string): Promise<void> => {
 
-      ctx.evaluate("window.dropdowns.close(); window.harnessBoxes = []; window.harnessOpener = " + iconOf(key, "login") + "; " +
+      ctx.evaluate("window.harnessExports.dropdowns.close(); window.harnessBoxes = []; window.harnessOpener = " + iconOf(key, "login") + "; " +
         "window.harnessOpener.getBoundingClientRect = () => (" + JSON.stringify(openedBox) + ");");
       await pressIcon(ctx, key, "login");
     };
@@ -341,7 +342,7 @@ describe("the login panel", () => {
 
   test("a refusal and a failed request close the panel and say so", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     routeFetch(ctx, {
 
@@ -364,7 +365,7 @@ describe("the login panel's Log in", () => {
 
   test("a website the channel tunes after another service posts its own URL, never the channel, and a provider's posts its service", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
     using _services = listServices([ "hulu", "direct" ]);
 
     await pressIcon(ctx, "cnn", "login");
@@ -379,7 +380,7 @@ describe("the login panel's Log in", () => {
     assert.equal(panelOpen(ctx), false, "the Log in closes the panel, so the login box is not left beneath it");
     assert.equal(getDisplay(ctx, "login-modal"), "flex", "and the box shows");
 
-    ctx.evaluate("window.login._hideModal();");
+    ctx.evaluate("window.harnessExports.modalDialog.close(document.getElementById('login-modal'));");
     ctx.evaluate(PANEL + ".querySelector('button[data-service=\"hulu\"]').click();");
     await ctx.flushAsync();
 
@@ -391,7 +392,7 @@ describe("the login panel's Log in", () => {
 
   test("hiding the box a panel's Log in opened gives the focus to the row's icon, because the panel has hidden the button that started it", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
     using _services = listServices([ "direct", "hulu" ]);
 
     await pressIcon(ctx, "cnn", "login");
@@ -401,7 +402,7 @@ describe("the login panel's Log in", () => {
     showChannelsTab(ctx);
     ctx.evaluate(PANEL + ".querySelector('button[data-service=\"hulu\"]').click();");
     await ctx.flushAsync();
-    ctx.evaluate("window.login._hideModal();");
+    ctx.evaluate("window.harnessExports.modalDialog.close(document.getElementById('login-modal'));");
 
     assert.equal(ctx.evaluate("document.activeElement === " + iconOf("cnn", "login")), true);
   });
@@ -411,7 +412,7 @@ describe("the health panel", () => {
 
   test("the icon opens the row's own sentence and Open Sources, which opens the channel's editor and closes the panel", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await pressIcon(ctx, "cnn", "health");
 
@@ -430,7 +431,7 @@ describe("the health panel", () => {
 
   test("the editor Open Sources opened gives the focus back to the row's Sources cell", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     showChannelsTab(ctx);
     await pressIcon(ctx, "cnn", "health");
@@ -447,7 +448,7 @@ describe("the health panel", () => {
 
   test("the views share the panel, each hiding what another placed", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await pressIcon(ctx, "cnn", "login");
     await pressIcon(ctx, "cnn", "health");
@@ -464,7 +465,7 @@ describe("the health panel", () => {
 
   test("Escape gives the focus back to the health icon", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await pressIcon(ctx, "cnn", "health");
     ctx.evaluate("document.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' }));");

@@ -19,7 +19,7 @@ import { buildChannelTablePatch, buildChannelTableState, generateChannelRowHtml,
 import { createIntegrationContext, initializePersistence } from "../../helpers/integration.helpers.ts";
 import { disablePredefinedChannels, enablePredefinedChannels, mutateChannels } from "../../../src/config/userChannels.ts";
 import { getServiceGroup, getServiceTagForChannel, setServiceOrder } from "../../../src/config/services.ts";
-import type { ChannelTablePatch } from "../../../src/routes/config/channels/table.ts";
+import type { ChannelTablePatch } from "../../../src/routes/config/channels/table.shared.ts";
 import assert from "node:assert/strict";
 import { firstOf } from "../../../src/testing.helpers.ts";
 

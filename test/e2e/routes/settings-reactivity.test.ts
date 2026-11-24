@@ -21,7 +21,7 @@
 import type { BootedApp, IntegrationContext } from "../../helpers/integration.helpers.ts";
 import { CONFIG, getConfigurationGap, initializeConfiguration } from "../../../src/config/index.ts";
 import type { SettingsSaveChanges, SettingsSaveData } from "../../../src/routes/config/settings.ts";
-import type { StatusEventType, SystemStatus } from "../../../src/streaming/statusEmitter.ts";
+import type { StatusEventType, SystemStatus } from "../../../src/streaming/statusEmitter.shared.ts";
 import { bootApp, createIntegrationContext, initializePersistence, pathInDataDir, postJson, readPersistedJson,
   stubDvrHostFetch } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";

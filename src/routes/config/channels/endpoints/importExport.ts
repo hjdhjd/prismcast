@@ -13,6 +13,7 @@ import { describeVariantRefusal, getDefinedChannelKeys, getUserChannels, mutateC
   validateChannelProfile, validateChannelUrl, validateImportedChannels } from "../../../../config/userChannels.ts";
 import { hasProfilesParseError, isKnownProfile } from "../../../../config/userProfiles.ts";
 import { readRequestBody, sendSuccess, sendValidationError } from "../../http/envelope.ts";
+import type { M3uImport } from "./importExport.shared.ts";
 import type { UserChannel } from "../../../../config/userChannels.ts";
 import { buildChannelTablePatch } from "../table.ts";
 import { currentProfileName } from "../../../../config/sites.ts";
@@ -279,7 +280,7 @@ export function registerImportExportRoutes(app: Express): void {
 
     sendSuccess(res, {
 
-      data: { conflicts, errors: [ ...parseResult.errors, ...importErrors ], imported, replaced, skipped },
+      data: { conflicts, errors: [ ...parseResult.errors, ...importErrors ], imported, replaced, skipped } satisfies M3uImport,
       patch
     });
   }));

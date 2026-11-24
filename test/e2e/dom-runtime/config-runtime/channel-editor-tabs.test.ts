@@ -13,9 +13,10 @@ import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
 usePageTestCatalog();
 
-const { EDIT_FORM_REQUEST, excludeFromHdhr, holdRequests, installFetchSpy, installHoldRig, isFocused, openEditForm, openEditor, pointerEvent, releaseHeld, routeFetch,
-  rowTop, settled, setupConfigRuntime, showChannelsTab, valueOf } = await import("./config-runtime.helpers.ts");
-const { ACTIONS } = await import("../../../../src/routes/clientActions.ts");
+const { EDIT_FORM_REQUEST, editSelectorData, excludeFromHdhr, holdRequests, installFetchSpy, installHoldRig, isFocused, openEditForm, openEditor, pointerEvent,
+  releaseHeld, routeFetch, rowTop, settled, showChannelsTab, valueOf } = await import("./config-runtime.helpers.ts");
+const { openLandingPage } = await import("../../../helpers/dom.helpers.ts");
+const { ACTIONS } = await import("../../../../src/routes/clientActions.shared.ts");
 const { mutateChannels } = await import("../../../../src/config/userChannels.ts");
 const { getChannelSource, getResolvedChannel, getSourceDomain, getSourceLabel, readTuneWalk, setServiceOrder } =
   await import("../../../../src/config/services.ts");
@@ -162,7 +163,7 @@ function sourcesWords(ctx: DisposableDomTestContext): { mode: string; nextTune: 
  */
 async function withList(list: readonly string[], body: (ctx: DisposableDomTestContext) => Promise<void>): Promise<void> {
 
-  await using ctx = await setupConfigRuntime();
+  await using ctx = await openLandingPage();
 
   setServiceOrder(list);
 
@@ -183,7 +184,7 @@ describe("the tabs", () => {
 
   test("typing on one tab stands after a switch to the other, because every panel stays in the document, and one Save posts all of it", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     recordPuts(ctx);
@@ -207,7 +208,7 @@ describe("the tabs", () => {
 
   test("the arrow keys, Home and End move the selection and the focus, wrapping at the ends", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
 
@@ -236,13 +237,14 @@ describe("the tabs", () => {
 
   test("each tab is a real button and a Tab stop in the render and after a switch, leaving Enter and Space to the browser and showing its panel on a press", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
 
     const tabs = [ "edit-tab-details", "edit-tab-sources" ];
     const readStops = (): { attributes: (null | string)[]; stops: string[] } => ctx.evaluateJson("({ attributes: " + JSON.stringify(tabs) +
-      ".map((id) => document.getElementById(id).getAttribute('tabindex')), stops: window.modalDialog._tabStops(document.getElementById('channel-editor'))" +
+      ".map((id) => document.getElementById(id).getAttribute('tabindex')), " +
+      "stops: window.harnessExports.modalDialog._tabStops(document.getElementById('channel-editor'))" +
       ".filter((control) => control.getAttribute('role') === 'tab').map((control) => control.id) })") as { attributes: (null | string)[]; stops: string[] };
     const keyStays = (id: string, key: string): boolean => ctx.evaluate("(() => { const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, " +
       "key: '" + key + "' }); document.getElementById('" + id + "').dispatchEvent(event); return !event.defaultPrevented; })()") as boolean;
@@ -284,7 +286,7 @@ describe("the tabs", () => {
 
   test("Reset shows on Sources alone and Revert on Details alone", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await mutateChannels((data) => {
 
@@ -314,7 +316,7 @@ describe("the tabs", () => {
 
   test("Open Sources opens on the Sources tab with the first row's box focused, and a plain open on Details with the name focused", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     showChannelsTab(ctx);
     ctx.evaluate("document.querySelector('#display-row-abc [data-click-action=\"" + ACTIONS.openChannelSources + "\"]').click();");
@@ -323,7 +325,7 @@ describe("the tabs", () => {
     assert.equal(shownTab(ctx), "sources");
     assert.equal(ctx.evaluate("document.activeElement === " + row(rowKeys(ctx)[0] ?? "") + ".querySelector('[name=\"on\"]')"), true);
 
-    ctx.evaluate("window.hideEditForm('abc');");
+    ctx.evaluate("window.harnessExports.hideEditForm('abc');");
     await openEditForm(ctx, "abc");
 
     assert.equal(shownTab(ctx), "details");
@@ -572,7 +574,7 @@ describe("the rows the tab derives from", () => {
       assert.deepEqual(rowKeys(ctx), [ "abc", "abc-hulu", "abc-cox" ], "the release moves nothing");
 
       pointerEvent(ctx, "pointerdown", rowTop(2), { target: grip("abc-cox") });
-      ctx.evaluate("window.modalDialog.close(document.getElementById('channel-editor'));");
+      ctx.evaluate("window.harnessExports.modalDialog.close(document.getElementById('channel-editor'));");
       ctx.evaluate("window.harnessRunFrame();");
 
       assert.equal(held(), 0, "the modal closing ends the hold");
@@ -659,7 +661,7 @@ describe("the rows the tab derives from", () => {
 
   test("with no list saved the walk names the head alone, because no list means no fallback, on a move and on a switch", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
 
@@ -1381,7 +1383,7 @@ describe("a control's error on a tab out of sight", () => {
 
   test("an empty name saved from Sources sends nothing, and shows Details with the name focused", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     recordPuts(ctx);
@@ -1396,7 +1398,7 @@ describe("a control's error on a tab out of sight", () => {
 
   test("an empty URL saved from Details sends nothing, and shows Sources with the row's Settings open and its URL focused", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     recordPuts(ctx);
@@ -1411,7 +1413,7 @@ describe("a control's error on a tab out of sight", () => {
 
   test("a refused row's error shows its row, and a refused identity field its tab, the toast saying why and the form staying open", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
 
@@ -1440,21 +1442,21 @@ describe("a save refused under the discard question", () => {
 
   test("closes the question first, so the error's focus stands in the open editor", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
     ctx.evaluate("document.getElementById('edit-url-abc').focus();");
-    ctx.evaluate("window.closeChannelEditor();");
+    ctx.evaluate("window.harnessExports.closeChannelEditor();");
 
-    assert.equal(ctx.evaluate("window.modalDialog._served.id"), "channel-discard", "precondition: the question stands over the editor");
+    assert.equal(ctx.evaluate("window.harnessExports.modalDialog._served.id"), "channel-discard", "precondition: the question stands over the editor");
 
     ctx.evaluate("window.fetch = () => Promise.resolve({ ok: false, json: () => Promise.resolve(" + JSON.stringify({ errors: { name: "Display name is required." },
       success: false }) + ") });");
     await pressSave(ctx);
 
     assert.equal(ctx.evaluate("document.getElementById('channel-discard').style.display"), "none", "the question closes");
-    assert.equal(ctx.evaluate("window.modalDialog._served.id"), "channel-editor", "the editor holds the keys");
+    assert.equal(ctx.evaluate("window.harnessExports.modalDialog._served.id"), "channel-editor", "the editor holds the keys");
     assert.equal(isFocused(ctx, "edit-name-abc"), true, "and the error's field the focus");
     assert.equal(openEditor(ctx), "abc", "the editor stays open");
   });
@@ -1464,7 +1466,7 @@ describe("the view across a reload", () => {
 
   test("an untouched form reloaded on a new render keeps its tab, its open Settings, its scroll and its focus, and its rows' icons draw", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     ctx.evaluate("document.getElementById('edit-tab-sources').click();");
@@ -1485,7 +1487,7 @@ describe("the view across a reload", () => {
 
   test("a switch of tab and a Settings opened during the reload's wait carry to the new form", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     holdRequests(ctx, [EDIT_FORM_REQUEST]);
@@ -1502,12 +1504,13 @@ describe("the view across a reload", () => {
 
 describe("a row's suggestions", () => {
 
-  // Plants what the page's data script holds for a domain, and answers the discovery route it asks with one more channel, counting the requests.
+  // Plants what the page's data block holds for a domain, and answers the discovery route it asks with one more channel, counting the requests.
   const plantSelectors = (ctx: DisposableDomTestContext): void => {
 
-    ctx.evaluate("window.channelSelectorsByDomain = { 'www.hulu.com': [{ label: 'Planted', value: 'planted' }] }; window.serviceByDomain = { 'www.hulu.com': 'hulu', " +
-      "'watch.sling.com': 'sling' }; window.serviceGuideUrl = { hulu: 'https://www.hulu.com/live', sling: 'https://watch.sling.com/dashboard/grid_guide' }; " +
-      "window.harnessDiscoveries = 0; (() => { const send = window.fetch; window.fetch = (url, opts) => { if(String(url).startsWith('/services/')) { " +
+    editSelectorData(ctx, "data.channelSelectorsByDomain = { 'www.hulu.com': [{ label: 'Planted', value: 'planted' }] }; data.serviceByDomain = { " +
+      "'www.hulu.com': 'hulu', 'watch.sling.com': 'sling' }; data.serviceGuideUrl = { hulu: 'https://www.hulu.com/live', " +
+      "sling: 'https://watch.sling.com/dashboard/grid_guide' };");
+    ctx.evaluate("window.harnessDiscoveries = 0; (() => { const send = window.fetch; window.fetch = (url, opts) => { if(String(url).startsWith('/services/')) { " +
       "window.harnessDiscoveries++; return Promise.resolve({ ok: true, json: () => Promise.resolve([{ channelSelector: 'discovered', name: 'Discovered' }]) }); } " +
       "return send(url, opts); }; })();");
   };
@@ -1516,7 +1519,7 @@ describe("a row's suggestions", () => {
 
   test("a row asks nothing until it first opens, fills its list then, and follows its URL's input with the hint for a near match", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     plantSelectors(ctx);
@@ -1546,9 +1549,77 @@ describe("a row's suggestions", () => {
       /^Did you mean https:\/\/watch\.sling\.com\/dashboard\/grid_guide\?$/, "a URL near a service's offers that service's guide");
   });
 
+  test("a press on the hint's guide page puts it in the URL, hides the hint and fills the list for it, leaving the page's address as it was", async () => {
+
+    /* The press goes through the dispatcher, whose prevent-default keeps the link's own address out of the page's. The guide page's domain holds a planted
+     * selector, so its URL matches exactly and shows no hint of its own, and the row empties the list before the press, so what the list holds after it is what
+     * the press filled.
+     */
+    await using ctx = await openLandingPage();
+
+    await openEditForm(ctx, "abc");
+    plantSelectors(ctx);
+    editSelectorData(ctx, "data.channelSelectorsByDomain['watch.sling.com'] = [{ label: 'Guide', value: 'guide' }];");
+    pressRow(ctx, "abc-hulu", "settings");
+    ctx.evaluate("(() => { const url = document.getElementById('edit-url-abc-hulu'); url.value = 'https://sling.com/near'; " +
+      "url.dispatchEvent(new Event('input', { bubbles: true })); })();");
+    await ctx.flushAsync();
+
+    const hint = "document.getElementById('edit-url-abc-hulu-url-hint')";
+
+    assert.match(ctx.evaluate(hint + ".textContent") as string, /^Did you mean https:\/\/watch\.sling\.com\/dashboard\/grid_guide\?$/,
+      "precondition: the near URL shows the guide page's hint");
+
+    const address = ctx.evaluate("location.href");
+    const discoveries = ctx.evaluate("window.harnessDiscoveries") as number;
+
+    ctx.evaluate("document.getElementById('edit-abc-hulu-selectorList').innerHTML = '';");
+
+    const followed = ctx.evaluate(hint + ".querySelector('a').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))");
+
+    await ctx.flushAsync();
+
+    assert.equal(followed, false, "the press's default is prevented");
+    assert.equal(ctx.evaluate("location.href"), address, "so the page's address stays as it was");
+    assert.equal(valueOf(ctx, "edit-url-abc-hulu"), "https://watch.sling.com/dashboard/grid_guide", "the URL takes the guide page");
+    assert.deepEqual(ctx.evaluateJson("[ " + hint + ".textContent, " + hint + ".style.display ]"), [ "", "none" ], "the hint empties and hides");
+    assert.deepEqual(options(ctx, "abc-hulu"), [ "guide", "discovered" ], "the list fills for the guide page");
+    assert.equal(ctx.evaluate("window.harnessDiscoveries"), discoveries + 1, "asking the discovery route once more");
+  });
+
+  test("a press on the hint's guide page under a custom source puts it in that source's URL and hides the hint, with no error reported", async () => {
+
+    /* A custom source's key opens with a +, which a selector reads as a combinator, so the press finds the source's URL and its hint without a selector built from
+     * the key. The recorder hears every error the page reports from the press on.
+     */
+    await using ctx = await openLandingPage();
+
+    await openEditForm(ctx, "abc");
+    plantSelectors(ctx);
+    editSelectorData(ctx, "data.channelSelectorsByDomain['watch.sling.com'] = [{ label: 'Guide', value: 'guide' }];");
+    ctx.evaluate(FORM + ".querySelector('[data-click-action=\"" + ACTIONS.addCustomSource + "\"]').click();");
+    ctx.evaluate("(() => { const url = document.getElementById('edit-url-+custom'); url.value = 'https://sling.com/near'; " +
+      "url.dispatchEvent(new Event('input', { bubbles: true })); })();");
+    await ctx.flushAsync();
+
+    const hint = "document.getElementById('edit-url-+custom-url-hint')";
+
+    assert.match(ctx.evaluate(hint + ".textContent") as string, /^Did you mean https:\/\/watch\.sling\.com\/dashboard\/grid_guide\?$/,
+      "precondition: the near URL shows the guide page's hint under the custom source");
+
+    ctx.evaluate("window.harnessFailures = []; window.addEventListener('error', (event) => { window.harnessFailures.push(String(event.error ?? event.message)); }); " +
+      "console.error = (...args) => { window.harnessFailures.push(args.map(String).join(' ')); };");
+    ctx.evaluate(hint + ".querySelector('a').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));");
+    await ctx.flushAsync();
+
+    assert.deepEqual(ctx.evaluateJson("window.harnessFailures"), [], "the page reports no error");
+    assert.equal(valueOf(ctx, "edit-url-+custom"), "https://watch.sling.com/dashboard/grid_guide", "the custom source's URL takes the guide page");
+    assert.deepEqual(ctx.evaluateJson("[ " + hint + ".textContent, " + hint + ".style.display ]"), [ "", "none" ], "the hint empties and hides");
+  });
+
   test("an input on another field asks nothing", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     plantSelectors(ctx);
@@ -1567,7 +1638,7 @@ describe("the profile reference in the dialog", () => {
 
   test("a row's link shows the reference beside itself, a press on the same link closes it, and another row's moves it", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     ctx.evaluate(link("abc") + ".click();");
@@ -1588,11 +1659,11 @@ describe("the profile reference in the dialog", () => {
 
   test("the reference goes home, closed, when the form closes and when it reloads, so the page keeps its one panel", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     ctx.evaluate(link("abc") + ".click();");
-    ctx.evaluate("window.hideEditForm('abc');");
+    ctx.evaluate("window.harnessExports.hideEditForm('abc');");
 
     assert.ok(ctx.document.getElementById("profile-reference"), "the panel survives the form");
     assert.equal(inDialog(ctx), false);
@@ -1781,6 +1852,49 @@ describe("a custom source on the page", () => {
     });
   });
 
+  test("Remove Source on a saved custom source, whose form offers no Add Custom Source, hides its row with no error reported until Save, which posts the removal",
+    async () => {
+
+      /* A custom URL saved on a predefined channel off the channel's own site is the channel's custom source, and a channel holds one, so its form renders no Add
+       * Custom Source for the removal to read. The recorder hears every error the page reports from the press on.
+       */
+      await withList([ "direct", "hulu", "cox" ], async (ctx) => {
+
+        await mutateChannels((data) => {
+
+          data.channels["abc"] = { url: "https://other.test/abc" };
+        });
+
+        try {
+
+          await openEditForm(ctx, "abc");
+          recordPuts(ctx);
+
+          assert.deepEqual(ctx.evaluateJson("[ " + FORM + ".querySelector('.source-add-custom') === null, Boolean(" + row("abc") +
+            ".querySelector('[data-click-action=\"" + ACTIONS.removeSourceRow + "\"]')) ]"), [ true, true ],
+          "precondition: the form offers no Add Custom Source, and the custom source's row offers Remove Source");
+
+          ctx.evaluate("window.harnessFailures = []; window.addEventListener('error', (event) => { window.harnessFailures.push(String(event.error ?? " +
+            "event.message)); }); console.error = (...args) => { window.harnessFailures.push(args.map(String).join(' ')); };");
+          ctx.evaluate(row("abc") + ".querySelector('[data-click-action=\"" + ACTIONS.removeSourceRow + "\"]').click();");
+
+          assert.deepEqual(ctx.evaluateJson("window.harnessFailures"), [], "the page reports no error");
+          assert.equal(ctx.evaluate(row("abc") + ".classList.contains('source-row-removed')"), true, "the row is marked removed");
+          assert.equal(ctx.evaluate("document.getElementById('edit-url-abc').disabled"), true, "with its inputs disabled");
+
+          const sent = await saveOnce(ctx);
+
+          assert.deepEqual(sent.remove, ["abc"], "the save posts the removal");
+        } finally {
+
+          await mutateChannels((data) => {
+
+            delete data.channels["abc"];
+          });
+        }
+      });
+    });
+
   test("Reset keeps an added row and a row marked for removal as they stand, because it never deletes a source", async () => {
 
     await withList([ "direct", "hulu", "cox" ], async (ctx) => {
@@ -1819,7 +1933,7 @@ describe("a save over the route", () => {
 
   test("a route refusing a body keeps what the form shows and says why", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     routeFetch(ctx, { "/config/channels/abc": { body: { error: "This channel's sources changed. Open its editor again.", success: false }, ok: false } });

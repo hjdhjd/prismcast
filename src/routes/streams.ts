@@ -8,10 +8,11 @@ import { getAllStreams, getStream, getStreamCount, getStreamMemoryUsage } from "
 import { getStatusSnapshot, getStreamStatus, subscribeToStatus } from "../streaming/statusEmitter.ts";
 import { sendNotFoundError, sendSuccess, sendValidationError } from "./config/http/envelope.ts";
 import { CONFIG } from "../config/index.ts";
-import type { ClientTypeCount } from "../streaming/clients.ts";
+import type { ClientTypeCount } from "../streaming/clients.shared.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Nullable } from "../types/index.ts";
-import type { StreamHealthStatus } from "../streaming/statusEmitter.ts";
+import type { SnapshotEvent } from "./streams.shared.ts";
+import type { StreamHealthStatus } from "../streaming/statusEmitter.shared.ts";
 import { buildSnapshotChannelPatch } from "./config/channels/healthBridge.ts";
 import { emitCurrentSystemStatus } from "../browser/index.ts";
 import { installSseStream } from "./sse.ts";
@@ -125,7 +126,7 @@ export function setupStreamsEndpoint(app: Express, clock: Clock = systemClock): 
      * ahead of this page's subscription, so a change it finds reaches the pages already open while this page receives its view once, in the snapshot.
      */
     sse.sendEvent("snapshot", { ...getStatusSnapshot(), channelPatch: buildSnapshotChannelPatch(), loginAlert: refreshLoginAlert(),
-      loginChecks: collectLoginChecks() });
+      loginChecks: collectLoginChecks() } satisfies SnapshotEvent);
 
     // Subscribe to status events and forward them to the client; the heartbeat is owned by installSseStream.
     const unsubscribe = subscribeToStatus((eventType, data) => { sse.sendEvent(eventType, data); });

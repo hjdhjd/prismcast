@@ -8,7 +8,7 @@
  */
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import type { LogEntry } from "../utils/logEmitter.ts";
+import type { LogEntry } from "../utils/logEmitter.shared.ts";
 import assert from "node:assert/strict";
 import { makeCaptureStreamDouble } from "../testing.helpers.ts";
 import { retireRawStream } from "./setup.ts";

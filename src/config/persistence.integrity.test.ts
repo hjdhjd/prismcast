@@ -19,7 +19,7 @@
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { makeMemoryStorageBackend, makeMemoryStore } from "./persistence.helpers.ts";
 import { FileStoreReadError } from "./persistence.ts";
-import type { LogEntry } from "../utils/logEmitter.ts";
+import type { LogEntry } from "../utils/logEmitter.shared.ts";
 import type { ValidationIssue } from "./persistence.ts";
 import assert from "node:assert/strict";
 import { subscribeToLogs } from "../utils/logEmitter.ts";

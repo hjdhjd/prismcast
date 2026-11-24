@@ -2,10 +2,11 @@
  *
  * styles.ts: Landing page CSS generator for PrismCast.
  */
-import { CHANNELS_SUBTAB_GROUP, CONFIG_SUBTAB_GROUP } from "./tabGroups.ts";
-import { ROW_LIFT_SHADOW, ROW_LOCATED_MS, ROW_SLIDE_EASING, ROW_SLIDE_MS } from "./scripts/rowLanding.ts";
+import { CHANNELS_SUBTAB_GROUP, CONFIG_SUBTAB_GROUP, MAIN_TAB_GROUP } from "./tabGroups.shared.ts";
+import { LOAD_NOTICE_CLASS, LOAD_PENDING_ATTRIBUTE } from "./loadNotice.shared.ts";
+import { ROW_LIFT_SHADOW, ROW_LOCATED_MS, ROW_SLIDE_EASING, ROW_SLIDE_MS } from "./rowLanding.shared.ts";
 import { OPTIONAL_COLUMNS } from "../config/index.ts";
-import { THEME_CHOICE } from "../theme.ts";
+import { THEME_CHOICE } from "../theme.shared.ts";
 import { selectedTabSelector } from "../ui.ts";
 
 /**
@@ -117,6 +118,10 @@ export function generateLandingPageStyles(): string {
       ".header-status { position: relative; } .header-status .login-alert, .header-status .health-popover, .header-status .stream-popover { position: static; } " +
       ".login-alert-row .login-alert-service span, .health-popover-row { white-space: normal; overflow-wrap: anywhere; } " +
       "#login-alert-lines .login-alert-row { flex-wrap: wrap; } }",
+
+    // The load notice shows while the root element carries neither the main tab selection nor the load guard's pending attribute, which is the page whose
+    // module files did not run, once the guard has spent its one reload. The rule outranks the hidden attribute's own rule, which is the browser's.
+    ":root:not([" + MAIN_TAB_GROUP.attribute + "]):not([" + LOAD_PENDING_ATTRIBUTE + "]) ." + LOAD_NOTICE_CLASS + " { display: block; padding: 25px; }",
 
     // Subtab styles for Configuration tab. The selected subtab's button and panel follow the group's root attribute, and the settings buttons, which belong to
     // the settings form, step aside on Backup.
@@ -923,7 +928,7 @@ export function generateLandingPageStyles(): string {
       ROW_SLIDE_EASING + "; } }",
 
     // The highlight of a row the login alert's link located: one keyframe animation of ROW_LOCATED_MS whatever the motion preference, so its end fires in each form
-    // and the configuration script takes the class off the row there. With motion the row's background fades from the highlight to its own; with reduced motion an
+    // and the Services tab's row locator takes the class off the row there. With motion the row's background fades from the highlight to its own; with reduced motion an
     // outline holds still for the same time, inside the row's box at the focus outlines' offset, so the ranked list's overflow clips it on neither its first row nor
     // its last.
     "@keyframes service-row-located-fade { from { background-color: var(--status-info-bg); } }",

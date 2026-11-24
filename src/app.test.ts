@@ -416,6 +416,12 @@ describe("skipInFilteredMode", () => {
     }
   });
 
+  test("skips a fast successful request for a page module under /static/", () => {
+
+    // A page load fetches each module its scripts import from the static route, so the module requests are suppressed while they succeed, as the icons are.
+    assert.equal(skipInFilteredMode({ elapsedMs: 2, statusCode: 200, url: "/static/0123456789abcdef/webui/debug.js" }), true);
+  });
+
   test("logs a fast request to a streaming or management endpoint", () => {
 
     // These endpoints mark what the server is doing, so they are logged regardless of speed.

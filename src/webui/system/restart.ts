@@ -1,0 +1,265 @@
+/* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
+ *
+ * restart.ts: The server's restart as the page follows it: the dialog a restart deferred for running streams waits in, the restart that dialog starts or forces,
+ * and the wait for the server to come back.
+ */
+import { readAnswer, thrownMessage } from "../kit/answers.ts";
+import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import type { FailureSentences } from "../kit/answers.ts";
+import type { Nullable } from "../../types/common.shared.ts";
+import type { ToastType } from "../kit/toast.ts";
+import { pageElement } from "../kit/dom.ts";
+import { registerAction } from "../kit/actionRegistry.ts";
+import { settingsData } from "../settings/data.ts";
+import { showToast } from "../kit/toast.ts";
+import { showToastAfterReload } from "./pendingToast.ts";
+
+/* A restart settles through its opener's step: a save's and an upgrade's in place, an import's by a reload carrying its toast, because an import can change every
+ * field, the grey-outs and the channel table at once. The dialog's pending restart, which is the opener's settle step while the dialog is open and null otherwise,
+ * and the restart wait's poll are state of their own, since they can stand at once. The dialog's cancel, its forced restart and the automatic restart
+ * at zero streams each end the pending restart before acting, so every way the dialog ends settles as its opener would.
+ *
+ * The stream count is the status display's, which the dialog and the upgrade read through the reader the status display registers here as its start-up ends,
+ * because the status display stands above them. Its read throws by name until the status display has started, so an unknown count never reads as zero: zero is
+ * the count that starts a deferred restart, and the throw leaves the restart waiting in its dialog for the user's own answer.
+ */
+
+/**
+ * The step that settles a restart's opener with a message and its kind.
+ */
+export type RestartSettle = (message: string, type: ToastType) => void;
+
+// How many polls the restart wait makes before it gives up, one a second.
+const RESTART_WAIT_TRIES = 30;
+
+// How often the restart wait polls the server's health, in milliseconds.
+const RESTART_POLL_MS = 1000;
+
+// The settle step of the restart the dialog holds, or null while the dialog is closed.
+let pendingRestart: Nullable<RestartSettle> = null;
+
+// The restart wait's poll, or null while no wait runs.
+let restartPoll: Nullable<number> = null;
+
+// The reader of the status display's stream count, or null until the page registers it.
+let streamCountReader: Nullable<() => number> = null;
+
+/**
+ * Registers the reader of the status display's stream count.
+ * @param read - The reader, which throws by name while the count is unknown.
+ */
+export function registerStreamCount(read: () => number): void {
+
+  streamCountReader = read;
+}
+
+/**
+ * Reads how many streams are running.
+ * @returns The stream count.
+ * @throws An Error naming the count when the page has registered no reader for it, and whatever the reader throws while the count is unknown.
+ */
+export function readStreamCount(): number {
+
+  if(!streamCountReader) {
+
+    throw new Error("The page holds no stream count reader.");
+  }
+
+  return streamCountReader();
+}
+
+/**
+ * Settles a restart's opener in place, with a toast.
+ * @param message - The toast's message.
+ * @param type - The toast's kind.
+ */
+export function settleInPlace(message: string, type: ToastType): void {
+
+  showToast(message, { type });
+}
+
+// Ends the dialog's pending restart: hides the dialog and hands back the opener's settle step, or null when no restart is pending.
+function endPendingRestart(): Nullable<RestartSettle> {
+
+  const settle = pendingRestart;
+
+  if(settle === null) {
+
+    return null;
+  }
+
+  pendingRestart = null;
+  pageElement("#restart-dialog", HTMLElement).style.display = "none";
+
+  return settle;
+}
+
+// Stops the restart wait's poll.
+function stopRestartPoll(): void {
+
+  if(restartPoll !== null) {
+
+    window.clearInterval(restartPoll);
+    restartPoll = null;
+  }
+}
+
+/**
+ * Waits for the server to come back by polling its health once a second, then reloads the page carrying a toast that says so. A wait that gives up settles through
+ * its opener's step, and a wait started while another polls replaces it.
+ * @param settle - The opener's settle step.
+ */
+export function waitForServerRestart(settle: RestartSettle): void {
+
+  let attempts = 0;
+
+  showToast("Restarting server...", { duration: 0, type: "info" });
+  stopRestartPoll();
+
+  const poll = async (): Promise<void> => {
+
+    attempts++;
+
+    try {
+
+      const response = await fetch("/health");
+
+      if(response.ok) {
+
+        stopRestartPoll();
+        showToastAfterReload("Server restarted.", "success");
+      }
+    } catch {
+
+      if(attempts >= RESTART_WAIT_TRIES) {
+
+        stopRestartPoll();
+        settle("Server did not restart within 30 seconds. Please check the server manually.", "error");
+      }
+    }
+  };
+
+  restartPoll = window.setInterval(() => {
+
+    void poll();
+  }, RESTART_POLL_MS);
+}
+
+// Starts the restart the dialog held once the last stream has ended. A refused request settles as a failed one does, so the user learns the restart did not happen.
+async function triggerRestart(settle: RestartSettle): Promise<void> {
+
+  try {
+
+    const response = await fetch("/config/restart-now", { method: "POST" });
+
+    if(!response.ok) {
+
+      throw new Error("The restart request was refused.");
+    }
+
+    waitForServerRestart(settle);
+  } catch(error) {
+
+    // eslint-disable-next-line no-console -- The settle step says the restart did not start, so the console alone carries why.
+    console.error("Restart request failed.", error);
+    settle("Failed to trigger restart. Please restart manually.", "error");
+  }
+}
+
+/**
+ * Brings the restart dialog up to the running streams: shows their count, and once none is left starts the restart it holds.
+ * @throws An Error naming the stream count while the count is unknown, which leaves the dialog waiting for the user's own answer.
+ */
+export function updateRestartDialogStatus(): void {
+
+  const count = readStreamCount();
+
+  pageElement("#restart-stream-count", HTMLElement).textContent = String(count);
+
+  if(count !== 0) {
+
+    return;
+  }
+
+  const settle = endPendingRestart();
+
+  if(settle) {
+
+    void triggerRestart(settle);
+  }
+}
+
+/**
+ * Opens the restart dialog for a restart the server deferred for running streams, holding the opener's settle step for whichever way the dialog ends.
+ * @param streamCount - The streams the server counted running.
+ * @param settle - The opener's settle step.
+ */
+export function showPendingRestartDialog(streamCount: number, settle: RestartSettle): void {
+
+  pendingRestart = settle;
+  pageElement("#restart-stream-count", HTMLElement).textContent = String(streamCount);
+  pageElement("#restart-dialog", HTMLElement).style.display = "flex";
+  updateRestartDialogStatus();
+}
+
+/**
+ * Cancels the pending restart. The settings marked Restart wait for the next restart, and the opener's settle step carries the sentence that says so.
+ */
+export function cancelPendingRestart(): void {
+
+  const settle = endPendingRestart();
+
+  if(settle) {
+
+    settle("Restart cancelled. " + settingsData().restartSentence, "info");
+  }
+}
+
+/**
+ * Restarts the server now, whatever streams are running, and waits for it to come back.
+ */
+export async function forceRestart(): Promise<void> {
+
+  const settle = endPendingRestart();
+
+  if(!settle) {
+
+    return;
+  }
+
+  try {
+
+    const response = await fetch("/config/restart-now", { method: "POST" });
+
+    if(!response.ok) {
+
+      const refusal: FailureSentences = await readAnswer(response);
+
+      // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty sentence is no sentence, so it falls through as an absent one does.
+      throw new Error(refusal.message || "Restart failed");
+    }
+
+    waitForServerRestart(settle);
+  } catch(error) {
+
+    // eslint-disable-next-line no-console -- The settle step says the restart failed, so the console alone carries what failed.
+    console.error("Forced restart request failed.", error);
+    settle("Failed to restart: " + thrownMessage(error), "error");
+  }
+}
+
+/**
+ * Starts the restart dialog: the actions of its Cancel and its Restart Now.
+ */
+export function startRestartDialog(): void {
+
+  registerAction(ACTIONS.cancelPendingRestart, () => {
+
+    cancelPendingRestart();
+  });
+
+  registerAction(ACTIONS.forceRestart, () => {
+
+    void forceRestart();
+  });
+}

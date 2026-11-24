@@ -16,6 +16,7 @@ import { pickBindingFields, pickIdentity, pickIdentityFields, tuningOf } from ".
 import type { ProcessFieldPath } from "./userConfig.ts";
 import type { ProcessWriteResult } from "./index.ts";
 import type { SourceEntry } from "./services.ts";
+import type { TagRegistry } from "./userChannels.shared.ts";
 import { createFileStore } from "./persistence.ts";
 import fs from "node:fs";
 import { getChannelsFilePath } from "./paths.ts";
@@ -48,21 +49,6 @@ export type UserChannel = Channel;
  * Map of channel keys to stored channel data (full definitions or deltas). This is the raw file format for channels.json.
  */
 export type UserChannelMap = StoredChannelMap;
-
-/**
- * Tag registry state persisted in channels.json alongside channel data. Tracks user-created tags and user-deleted predefined tags. The runtime tag vocabulary
- * is computed as: (PREDEFINED_TAGS - deletedTags) + tags, sorted alphabetically.
- */
-export interface TagRegistry {
-
-  // Predefined tags the user has deleted from their vocabulary. These tags still exist on predefined channel definitions but are hidden from the UI,
-  // unassignable, and excluded from ?tag= query validation. Restoring a deleted tag removes it from this list.
-  deletedTags: string[];
-
-  // User-created tags added via the tag management editor. These extend the predefined vocabulary with custom organizational categories. Tags are stored
-  // with their original casing as entered by the user. Comparisons throughout the system are case-insensitive.
-  tags: string[];
-}
 
 /**
  * Result of loading user channels from the file.

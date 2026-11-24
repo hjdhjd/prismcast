@@ -7,70 +7,23 @@ import type { Express, Request, Response } from "express";
 import { ICON_ADD, ICON_DELETE, ICON_EDIT, ICON_EXPORT, ICON_IMPORT } from "../icons.ts";
 import { LOG, escapeHtml, evaluateWithAbort, formatError, isPlainObject, readTextField, sanitizeString, sanitizeStringFields,
   stringifySorted } from "../../utils/index.ts";
+import type { PackImport, ProfileTestEnd,ProfileWizardData, ProfileWrite, SelectorCheck, WizardFieldDescriptor, WizardStrategy } from "./services.shared.ts";
 import { categorizeProfiles, getProfiles } from "../../config/profiles.ts";
 import { deleteUserProfile, dropRetiredProfileFlags, getUserDomains, getUserProfiles, isKnownProfile, isUserProfile, mutateProfiles, validateDomain,
   validateProfile, validateProfileKey } from "../../config/userProfiles.ts";
 import { endLoginMode, getLoginPage, startLoginMode } from "../../browser/index.ts";
 import { exportServicePack, importServicePack, parseServicePack } from "../../config/servicePacks.ts";
+import { generateDataBlock, generateWizardModal } from "../components.ts";
 import { generateServicesLink, generateServicesPanel } from "./channels/servicesPanel.ts";
 import { getChannelListing, validateChannelUrl } from "../../config/userChannels.ts";
 import { readRequestBody, sendConflictError, sendErrorResponse, sendNotFoundError, sendSuccess, sendValidationError } from "./http/envelope.ts";
-import { ACTIONS } from "../clientActions.ts";
+import { ACTIONS } from "../clientActions.shared.ts";
 import { FileStoreRefusalError } from "../../config/persistence.ts";
 import { PROFILE_CATEGORIES } from "../../types/index.ts";
 import type { ProfileInfo } from "../../config/profiles.ts";
-import { generateWizardModal } from "../components.ts";
 
 // A profile or a domain mapping can change any channel's service tag and label, so the answer to a write re-renders every row, and the panels those tags feed follow it.
 const everyListedChannel = (): string[] => getChannelListing().map((entry) => entry.key);
-
-/**
- * One field the profile wizard renders and round-trips. The same descriptor shape types both the per-strategy field lists (WIZARD_STRATEGIES) and the flat
- * profile-field registry (WIZARD_FIELDS), so the client renders either from one data-driven convention: a "boolean" field is a checkbox described by its description,
- * a "text" field is an input described by its hint. placeholder is a text-arm convention (a boolean field never carries one). required is honored only by the
- * strategy fields' step-2 validation.
- */
-interface WizardFieldDescriptor {
-
-  // Longer explanatory text shown beneath a boolean field's checkbox.
-  readonly description?: string;
-
-  // Short hint shown beneath a text field's input.
-  readonly hint?: string;
-
-  // The profile (or channelSelection sub-field) key this descriptor reads and writes.
-  readonly id: string;
-
-  // The field's visible label.
-  readonly label: string;
-
-  // Placeholder text for a text field's input.
-  readonly placeholder?: string;
-
-  // Whether step-2 validation requires a strategy text field to be non-empty.
-  readonly required?: boolean;
-
-  // Whether the field is a checkbox ("boolean") or a text input ("text").
-  readonly type: "boolean" | "text";
-}
-
-/**
- * One user-configurable channel-selection strategy in the wizard: its id, display name, description, and the fields it exposes.
- */
-interface WizardStrategy {
-
-  // Short description of when to use the strategy.
-  readonly description: string;
-
-  // The strategy's configurable fields, rendered in step 2.
-  readonly fields: readonly WizardFieldDescriptor[];
-
-  // The strategy identifier persisted as channelSelection.strategy.
-  readonly id: string;
-
-  // The strategy's display name.
-  readonly name: string;
-}
 
 /**
  * Counts channels per user profile key by scanning the channel listing. Returns a record mapping profile key to channel count.
@@ -285,7 +238,7 @@ export function generateCustomProfilesPanel(): string {
 
 /**
  * Generates the profile builder's multi-step wizard modal. Configures the shared wizard modal shell with profile-specific steps (Base, Strategy, Flags, Domain,
- * Save), navigation buttons, and embedded JSON data registries (profiles, strategies, flags) for the client-side wizard controller.
+ * Save), navigation buttons, and the data block of its registries (categories, profiles, strategies, fields) for the page's wizard.
  * @returns HTML string for the wizard modal.
  */
 export function generateProfileWizardModal(): string {
@@ -298,7 +251,7 @@ export function generateProfileWizardModal(): string {
   // getProfiles(). User-defined profiles are also excluded because chained extensions (custom B extends custom A extends builtin X) are not supported.
   const include = (p: ProfileInfo): boolean => (p.source === "builtin");
 
-  // Serialize profile groups as JSON for the wizard JavaScript. Each entry has name, description, and summary.
+  // The profile groups the wizard offers. Each entry has name, description, and summary.
   const profileData = {
 
     custom: groups.custom.filter(include).map((p) => ({ description: p.description, name: p.name, summary: p.summary })),
@@ -310,7 +263,7 @@ export function generateProfileWizardModal(): string {
 
   // Server-side registries for the wizard. Strategies define user-configurable channel selection approaches (service-specific strategies like foxGrid, slingGrid,
   // etc. are builtin only and never appear in the wizard). WIZARD_FIELDS defines the profile-level fields exposed in step 3 - boolean flags plus text selectors -
-  // rendered by type. Both are serialized as JSON so the wizard client code is fully data-driven: adding a new strategy field or profile field only requires
+  // rendered by type. Both travel in the wizard's data block so the page's wizard is fully data-driven: adding a new strategy field or profile field only requires
   // updating these arrays. Every WIZARD_FIELDS id must be a valid SiteProfile field so the save round-trips through validateProfile.
   const WIZARD_STRATEGIES: readonly WizardStrategy[] = [
     {
@@ -361,6 +314,9 @@ export function generateProfileWizardModal(): string {
       "logged warning.", id: "dismissSelector", label: "Dismiss Selector (CSS)", placeholder: "e.g., .watch-live-modal", type: "text" }
   ];
 
+  // The wizard's registries, which its data block carries.
+  const wizardData: ProfileWizardData = { categories: PROFILE_CATEGORIES, fields: WIZARD_FIELDS, profiles: profileData, strategies: WIZARD_STRATEGIES };
+
   return generateWizardModal({
 
     buttons: [
@@ -372,10 +328,7 @@ export function generateProfileWizardModal(): string {
         variant: "primary", visible: false }
     ],
     contentId: "wizard-content",
-    dataBlocks: [
-      "<script>window.__wizardCategories = " + JSON.stringify(PROFILE_CATEGORIES) + ";window.__wizardProfiles = " + JSON.stringify(profileData) +
-        ";window.__wizardStrategies = " + JSON.stringify(WIZARD_STRATEGIES) + ";window.__wizardFields = " + JSON.stringify(WIZARD_FIELDS) + ";</script>"
-    ],
+    dataBlocks: [generateDataBlock("profile-wizard-data", wizardData)],
     errorId: "wizard-error",
     id: "wizard-modal",
     steps: [ "Base", "Strategy", "Flags", "Domain", "Save" ],
@@ -607,7 +560,7 @@ export function setupProfileRoutes(app: Express): void {
       sendSuccess(res, {
 
         affectedKeys: everyListedChannel(),
-        data: { key, linkHtml: generateServicesLink(), panelHtml: generateCustomProfilesPanel(), servicesPanelHtml: generateServicesPanel() },
+        data: { key, linkHtml: generateServicesLink(), panelHtml: generateCustomProfilesPanel(), servicesPanelHtml: generateServicesPanel() } satisfies ProfileWrite,
         message: "Profile '" + key + "' " + actionLabel + " successfully."
       });
     } catch(error) {
@@ -643,7 +596,7 @@ export function setupProfileRoutes(app: Express): void {
       sendSuccess(res, {
 
         affectedKeys: everyListedChannel(),
-        data: { key, linkHtml: generateServicesLink(), panelHtml: generateCustomProfilesPanel(), servicesPanelHtml: generateServicesPanel() },
+        data: { key, linkHtml: generateServicesLink(), panelHtml: generateCustomProfilesPanel(), servicesPanelHtml: generateServicesPanel() } satisfies ProfileWrite,
         message: "Profile '" + key + "' deleted successfully."
       });
     } catch(error) {
@@ -736,7 +689,7 @@ export function setupProfileRoutes(app: Express): void {
 
         affectedKeys: everyListedChannel(),
         data: { linkHtml: generateServicesLink(), panelHtml: generateCustomProfilesPanel(), servicesPanelHtml: generateServicesPanel(), summary: importResult,
-          warnings: importResult.warnings },
+          warnings: importResult.warnings } satisfies PackImport,
         message: summary
       });
     } catch(error) {
@@ -893,7 +846,7 @@ export function setupProfileRoutes(app: Express): void {
         results[name] = { count: Math.max(count, 0), valid: count >= 0 };
       }
 
-      sendSuccess(res, { data: { results } });
+      sendSuccess(res, { data: { results } satisfies SelectorCheck });
     } catch(error) {
 
       sendErrorResponse(res, error, "check selectors");
@@ -907,7 +860,7 @@ export function setupProfileRoutes(app: Express): void {
 
       await endLoginMode();
 
-      sendSuccess(res, { data: { panelHtml: generateCustomProfilesPanel() }, message: "Test flow ended." });
+      sendSuccess(res, { data: { panelHtml: generateCustomProfilesPanel() } satisfies ProfileTestEnd, message: "Test flow ended." });
     } catch(error) {
 
       sendErrorResponse(res, error, "end test");

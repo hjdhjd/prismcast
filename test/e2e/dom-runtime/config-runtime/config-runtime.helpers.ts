@@ -1,25 +1,21 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * config-runtime.helpers.ts: The shared harness of the config-runtime suites in this folder, one suite per subject, which together are the DOM-runtime
- * coverage for the configuration-tab client-side script (src/routes/root/scripts/config.ts). The unit suite next to the generator asserts the SHAPE of the
- * emitted string ("the script defines window.submitSettingsForm"); these suites assert the RUNTIME BEHAVIOR of that emitted string when a synthetic browser
- * parses and executes it ("when window.submitSettingsForm runs against a real DOM, it POSTs the right body and toggles the right controls").
+ * coverage for the Configuration tab and the page's own flows: the settings form, the presets, the imports and exports, the channel table's controls and the
+ * channel editor, the Services tab, the restart dialog, the changelog and the login (src/webui/settings/, src/webui/system/, src/webui/channels/ and
+ * src/webui/services/). These suites assert what the page's modules do when a synthetic browser runs them ("when submitSettingsForm runs against a real DOM, it
+ * POSTs the right body and toggles the right controls").
  *
  * The bug class this tier catches is the one most likely to bite the operator-facing UI: a typo in a fetch URL, a stale closure capturing the wrong field key,
- * a wrong dot-path-to-id substitution in field-error rendering, a missed branch in willRestart vs deferred restart routing. These regressions ship past the unit
- * suite (the string shape is still right) and past the rendering suite (the static HTML is still right) but blow up the moment a user clicks Save Settings or
- * imports a config file. config.ts owns the entire configuration tab - settings form, presets, import/export, channel CRUD, service list, restart dialog,
- * changelog modal, login mode - so these suites' coverage is the structural complement to channels.ts: between the two, almost every interactive control on the
- * page is exercised end-to-end at the runtime layer.
+ * a wrong dot-path-to-id substitution in field-error rendering, a missed branch in willRestart vs deferred restart routing. These regressions ship past the
+ * compiler and past the rendering suite (the static HTML is still right) but blow up the moment a user clicks Save Settings or imports a config file, so these
+ * suites' coverage is the structural complement to the channel and profile modules' suite: between the two, almost every interactive control on the page is
+ * exercised end-to-end at the runtime layer.
  *
- * The harness loads the full landing page through the production bootApp listener, then selectively executes shared.ts (because config.ts depends on its
- * window.* utilities like channelTable, showToast, dropdowns, createSubtabSwitcher, copyToClipboard, persistDisplayPrefs), the channelSelectorsByDomain data
- * script (so updateSelectorSuggestions resolves real provider entries instead of degrading to its no-suggestions fallback; the lookup is typeof-guarded, so this
- * block aids fidelity rather than averting a throw), and config.ts itself. status.ts is NOT executed because happy-dom
- * does not implement EventSource; channels.ts is also skipped to keep the namespace under test focused on config.ts. config.ts's restart dialog and upgrade flow
- * read the active stream count from `activeStreamCount`, the channel status.ts publishes onto window over its own live stream state, so we seed
- * window.activeStreamCount BEFORE running scripts to stand in for the absent producer. Both reads are guarded, so the seed establishes a known count rather
- * than averting a throw, and a test that wants the unavailable case deletes the property instead.
+ * Each row opens the full landing page through the landing loader (test/helpers/dom.helpers.ts § openLandingPage), which runs the page's real entry and every
+ * start-up it holds, as a browser loads it, so the modules a suite covers run beside the kit, the data blocks' readers, the channel and profile modules and the
+ * status display. The status display's stream count is the page's own, so a row that needs streams running
+ * sends the page the stream events a real stream sends, through the EventSource double the loader plants.
  *
  * Pattern guidance for adding tests:
  *
@@ -30,11 +26,14 @@
  *     state via the bootApp listener is also acceptable but couples the test to the server response shape - the spy is preferred when only the call shape matters.
  *   - When a runtime guarantee one of these suites asserts reveals a real bug, assert current (buggy) behavior with a FIX-PENDING comment showing exactly which
  *     assertion to flip post-fix.
- *     Do NOT fix the production script in these suites - fixes are a separate authorized arc.
+ *     Do NOT fix the production module in these suites - fixes are a separate authorized arc.
  */
-import type { DisposableDomTestContext, DomTestContextOptions } from "../../../helpers/dom.helpers.ts";
+import type { DisposableDomTestContext } from "../../../helpers/dom.helpers.ts";
+import { ORDER_SETTLE_MS } from "../../../../src/webui/services/saveQueue.ts";
 import type { SettingsSaveData } from "../../../../src/routes/config/settings.ts";
-import { createDomTestContext } from "../../../helpers/dom.helpers.ts";
+import assert from "node:assert/strict";
+import { openLandingPage } from "../../../helpers/dom.helpers.ts";
+import { postJson } from "../../../helpers/integration.helpers.ts";
 
 /**
  * The selector of the Services tab's service boxes: every box but Channel Website's own, which the server renders checked and disabled.
@@ -47,52 +46,52 @@ export const SERVICE_BOX_SELECTOR = "#channels-subtab-services .service-box:not(
 export const SERVICE_BOXES = JSON.stringify(SERVICE_BOX_SELECTOR);
 
 /**
- * Shared bootstrap for the config-runtime suites in this folder. Boots a DOM context, seeds the active stream count (config.ts reads it as a free identifier
- * expecting status.ts to have published it), runs shared.ts (config.ts depends on its window.* utilities), the channelSelectorsByDomain data script (so
- * updateSelectorSuggestions resolves real provider entries instead of degrading to its no-suggestions fallback; the lookup is typeof-guarded, so this block aids
- * fidelity rather than averting a throw), and config.ts. Tests differ only in what they seed and assert post-init.
- * @param options - The DOM context options, plus beforeScripts, which is given the page just before the scripts run, so a row can plant what a script meets as
- *   it runs.
- * @returns The page with its scripts run.
+ * Writes the script that moves the count of streams the page's status display tracks to a number, as the server's stream events move it: a stream added for each
+ * one the count is short of, and the last one added removed for each one it is over, each delivered through the EventSource double the landing loader plants. A
+ * removal reaches the restart dialog's status as a real one does.
+ * @param count - The number of streams the display ends tracking.
+ * @returns The script, for a row that runs it as one step of its own.
  */
-export async function setupConfigRuntime(options?: DomTestContextOptions & {
-  readonly beforeScripts?: (ctx: DisposableDomTestContext) => void;
-}): Promise<DisposableDomTestContext> {
+export function streamCountScript(count: number): string {
 
-  // The page is held on this stack until it is handed back, so a script that throws during setup closes it rather than leaving its listener to keep the file's
-  // process from exiting. The return moves the page off the stack, and the caller's own binding disposes it from there.
-  await using stack = new AsyncDisposableStack();
+  return "(() => { const ids = (window.harnessStreamIds ??= []); while(ids.length < " + String(count) + ") { const id = 'harness-stream-' + String(ids.length + 1); " +
+    "ids.push(id); window.harnessDispatch('streamAdded', { clientCount: 0, clients: [], duration: 0, health: 'healthy', id, memoryBytes: 0, " +
+    "pageReloadsInWindow: 0, recoveryAttempts: 0, startTime: new Date().toISOString(), url: 'https://example.test/watch' }); } " +
+    "while(ids.length > " + String(count) + ") { window.harnessDispatch('streamRemoved', { id: ids.pop() }); } })();";
+}
 
-  const ctx = stack.use(await createDomTestContext(options));
+/**
+ * Has the page's status display fail to start, its status stream refused as the display opens it, so the stream count the restart dialog and the upgrade read
+ * stays unknown. The page reports the throw and starts on, so the plant hears each report in window.harnessReports in place of the landing loader, which would
+ * fail the setup on it. A row hands this to the landing loader as its beforeScripts.
+ * @param page - The page, before its entry runs.
+ */
+export function failStatusStart(page: DisposableDomTestContext): void {
 
-  // status.ts publishes activeStreamCount in production and is not executed here, so the suite plays that part. Seeding at window level before scripts run means
-  // the unqualified read inside config.ts resolves up the scope chain to the global object exactly as it does on a real page. Tests drive restart and upgrade
-  // counts by re-seeding this value rather than through the SSE stream-add handler.
-  ctx.evaluate("window.activeStreamCount = 0;");
+  page.evaluate("window.harnessReports = []; window.reportError = (error) => { window.harnessReports.push(String(error.message)); };");
+  page.evaluate("window.EventSource = function() { throw new Error('The planted status display failed.'); };");
+}
 
-  options?.beforeScripts?.(ctx);
+/**
+ * Rewrites the channel selector data block the page reads its suggestions from, as the server would have written it, by statements over its parsed data, for a
+ * row that plants what a site offers before the page first reads the block.
+ * @param ctx - The page.
+ * @param statements - The statements, which read and write the parsed block as data.
+ */
+export function editSelectorData(ctx: DisposableDomTestContext, statements: string): void {
 
-  /* Three scripts are loaded together:
-   *   1. shared.ts (marker: "window.channelTable = {") - the namespace and utilities config.ts depends on (channelTable, showToast, dropdowns, etc.).
-   *   2. The provider data block (marker: "var channelSelectorsByDomain") - planted by generateChannelSelectorData so updateSelectorSuggestions resolves real
-   *      provider entries instead of degrading to its no-suggestions fallback. The lookup is typeof-guarded, so the script does not throw without it; like the
-   *      stream-count seed above, this block is loaded for behavioral fidelity rather than to avert an exception.
-   *   3. config.ts (marker: "window.submitSettingsForm") - the script under test.
-   *
-   * The runScripts harness executes selected scripts in their source order regardless of predicate iteration, so shared.ts -> provider-data -> config.ts is the
-   * established document order.
-   */
-  const ran = ctx.runScripts((s) => s.content.includes("window.channelTable = {") ||
-    s.content.includes("var channelSelectorsByDomain") || s.content.includes("window.submitSettingsForm"));
+  ctx.evaluate("(() => { const block = document.getElementById('channel-selector-data'); const data = JSON.parse(block.textContent); " + statements +
+    " block.textContent = JSON.stringify(data); })();");
+}
 
-  if(ran.length !== 3) {
+/**
+ * Moves the count of streams the page's status display tracks to a number, through the stream events streamCountScript delivers.
+ * @param ctx - The page.
+ * @param count - The number of streams the display ends tracking.
+ */
+export function setStreamCount(ctx: DisposableDomTestContext, count: number): void {
 
-    throw new Error("setupConfigRuntime: expected exactly three scripts (shared.ts + provider-data + config.ts); got " + String(ran.length));
-  }
-
-  stack.move();
-
-  return ctx;
+  ctx.evaluate(streamCountScript(count));
 }
 
 /**
@@ -105,50 +104,6 @@ export function answerListSaves(ctx: DisposableDomTestContext): void {
   ctx.evaluate("(() => { const stub = window.fetch; window.fetch = (url, options) => (url === '/config/service-order') ? stub(url, options).then((answer) => " +
     "answer.json()" +
     ".then((body) => ({ ok: answer.ok, json: () => Promise.resolve({ ...body, services: JSON.parse(options.body).services }) }))) : stub(url, options); })();");
-}
-
-/**
- * Boots the page with the channels script running beside the configuration script, each with the shared and data scripts it reads, in the page's own order,
- * for the rows where an action of the channels script lands in the service list. The Setup Wizard is marked complete first, so it does not open as the
- * channels script loads, and the active stream count is seeded as setupConfigRuntime seeds it.
- * @param options - The page's options, each off by default.
- * @param options.beforeScripts - Given the page just before the scripts run, so a row can plant what a script meets as it runs.
- * @param options.hash - The address hash the page is built at, which createDomTestContext hands to the Window.
- * @param options.tabScript - Whether the tab script runs too, in the page's order ahead of the channels and configuration scripts, with DOMContentLoaded then
- *   dispatched on the document in the parser's place, since the harness writes the page before any script runs and a listener a script adds hears no load of
- *   its own.
- * @returns The page with its scripts run.
- */
-export async function setupPageScripts(options?: { readonly beforeScripts?: (ctx: DisposableDomTestContext) => void; readonly hash?: string;
-  readonly tabScript?: boolean; }): Promise<DisposableDomTestContext> {
-
-  // The page is held on this stack until it is handed back, so a script that throws during setup closes it rather than leaving its listener to keep the file's
-  // process from exiting. The return moves the page off the stack, and the caller's own binding disposes it from there.
-  await using stack = new AsyncDisposableStack();
-
-  const ctx = stack.use(await createDomTestContext({ hash: options?.hash }));
-  const markers = [ "window.channelTable = {", "var channelSelectorsByDomain", "window.__wizardStrategies", "window.openTagManager", "window.submitSettingsForm",
-    ...(options?.tabScript ? ["window.switchMainTab = switchTab"] : []) ];
-
-  ctx.evaluate("window.activeStreamCount = 0; document.getElementById('setup-modal').setAttribute('data-setup-completed', 'true');");
-
-  options?.beforeScripts?.(ctx);
-
-  const ran = ctx.runScripts((script) => markers.some((marker) => script.content.includes(marker)));
-
-  if(ran.length !== markers.length) {
-
-    throw new Error("setupPageScripts: expected the shared, data, channels and configuration scripts, and the tab script when asked for; got " + String(ran.length));
-  }
-
-  if(options?.tabScript) {
-
-    ctx.evaluate("document.dispatchEvent(new Event('DOMContentLoaded'));");
-  }
-
-  stack.move();
-
-  return ctx;
 }
 
 /**
@@ -202,6 +157,27 @@ export function readSheets(ctx: DisposableDomTestContext): string {
 }
 
 /**
+ * Creates a user channel through the booted server's create route, which the add form's save posts to, and answers the patch the route answers with, which carries
+ * the server's render of the channel's row for a row to land through channelTable.applyPatch.
+ * @param ctx - The DOM test context.
+ * @param channel - The channel.
+ * @param channel.channelNumber - The channel's number, none by default.
+ * @param channel.key - The channel's key, which its address on the test domain also names.
+ * @param channel.name - The channel's name.
+ * @returns The answered patch.
+ */
+export async function createUserChannel(ctx: DisposableDomTestContext, { channelNumber = "", key, name }: { readonly channelNumber?: string; readonly key: string;
+  readonly name: string; }): Promise<unknown> {
+
+  const { body: { patch } } = await postJson(ctx, "/config/channels", { channelNumber, channelSelector: "", guideTitle: "", hdhrEnabled: "true", key, logoUrl: "",
+    name, profile: "", stationId: "", tags: "", url: "https://example.test/" + key });
+
+  assert.ok(patch, "precondition: the create of " + key + " answers a patch");
+
+  return patch;
+}
+
+/**
  * Turns a channel's HDHomeRun inclusion off through its row's own checkbox, which PATCHes the booted server and applies the answered patch through
  * channelTable.applyPatch: an update for the row from outside its editors, as a bulk action or an SSE update delivers one. The server's render after it carries
  * the HDHomeRun box unchecked, on the display row and in the edit form built from it, which tells that render from the one before it.
@@ -210,7 +186,7 @@ export function readSheets(ctx: DisposableDomTestContext): string {
  */
 export function excludeFromHdhr(ctx: DisposableDomTestContext, key: string): void {
 
-  ctx.evaluate("(() => { const cb = document.querySelector('#display-row-" + key + " .col-hdhr input'); cb.checked = false; window.toggleHdhr(cb); })();");
+  ctx.evaluate("(() => { const cb = document.querySelector('#display-row-" + key + " .col-hdhr input'); cb.checked = false; window.harnessExports.toggleHdhr(cb); })();");
 }
 
 /**
@@ -243,7 +219,7 @@ export function rowHdhrRendered(ctx: DisposableDomTestContext, key: string): boo
 export function showChannelsTab(ctx: DisposableDomTestContext): void {
 
   ctx.evaluate("document.documentElement.setAttribute('data-active-tab', 'channels'); " +
-    "window.modalDialog.refresh();");
+    "window.harnessExports.modalDialog.refresh();");
 }
 
 /**
@@ -255,7 +231,7 @@ export function showChannelsTab(ctx: DisposableDomTestContext): void {
 export async function openEditForm(ctx: DisposableDomTestContext, key: string): Promise<void> {
 
   showChannelsTab(ctx);
-  ctx.evaluate("window.showEditForm('" + key + "');");
+  ctx.evaluate("window.harnessExports.showEditForm('" + key + "');");
   await ctx.flushAsync();
 }
 
@@ -600,11 +576,11 @@ export async function sendThrough(ctx: DisposableDomTestContext, flow: "import" 
 
     ctx.evaluate("document.getElementById('settings-form').innerHTML = '';");
     appendFormField(ctx, "<input name=\"x\" type=\"text\" value=\"1\">");
-    ctx.evaluate("window.submitSettingsForm({ preventDefault: () => {} })");
+    ctx.evaluate("window.harnessExports.submitSettingsForm({ preventDefault: () => {} })");
   } else {
 
     ctx.evaluate("window.confirm = () => true;");
-    ctx.evaluate("window.importConfig({ files: [ new File(['{}'], 'cfg.json', { type: 'application/json' }) ], value: 'unset' });");
+    ctx.evaluate("window.harnessExports.importConfig({ files: [ new File(['{}'], 'cfg.json', { type: 'application/json' }) ], value: 'unset' });");
   }
 
   await ctx.flushAsync();
@@ -635,10 +611,10 @@ export async function resetAllWithService(service: string | undefined): Promise<
 
   try {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate("window.harnessAsked = []; window.confirm = (question) => { window.harnessAsked.push(question); return true; };");
-    ctx.evaluate("window.resetAllToDefaults()");
+    ctx.evaluate("window.harnessExports.resetAllToDefaults()");
 
     return { asked: ctx.evaluateJson("window.harnessAsked") as string[], toasts: settled(ctx).toasts };
   } finally {
@@ -703,9 +679,6 @@ export function installHoldRig(ctx: DisposableDomTestContext): void {
     "   }" +
     " }; })();");
 }
-
-// How long the Services tab's list stands unchanged before it saves, as the page's script names it.
-const ORDER_SETTLE_MS = 750;
 
 /**
  * Plants the timer of the Services tab's settling list, as installHoldRig plants frames, so a row runs the delay out itself. A page's every other timeout stays the

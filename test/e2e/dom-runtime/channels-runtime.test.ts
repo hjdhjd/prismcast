@@ -1,18 +1,17 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * channels-runtime.test.ts: DOM-runtime coverage for the Channels subtab client-side script (src/routes/root/scripts/channels.ts). The unit suite next to the
- * generator asserts the SHAPE of the emitted string ("the script defines window.openTagManager"); this suite asserts the RUNTIME BEHAVIOR of that emitted string when
- * a synthetic browser parses and executes it ("when window.createTag runs against a real DOM, it POSTs the right body and updates the modal").
+ * channels-runtime.test.ts: DOM-runtime coverage for the Channels tab's page modules (src/webui/channels/ and src/webui/profiles/): the profile wizard and its
+ * test, the service packs, Browse Channels, the Setup Wizard and the tags. It asserts their runtime behavior in a synthetic browser ("when createTag runs against a
+ * real DOM, it POSTs the right body and updates the modal").
  *
  * The bug class this tier catches is the one most likely to bite the operator-facing UI: a typo in a fetch URL, a stale closure capturing the wrong service slug,
  * a wrong action label in a browse entry, a missed branch when toggling a select-all checkbox. These regressions ship past the unit suite (the string shape is
- * still right) and past the rendering suite (the static HTML is still right) but blow up the moment a user clicks the affected control. channels.ts is the
- * highest-leverage script in the page - it owns the profile wizard, the Browse Channels modal, the Tag Manager, and the Setup Wizard - so this suite is where the
+ * still right) and past the rendering suite (the static HTML is still right) but blow up the moment a user clicks the affected control. These modules are the
+ * highest-leverage code in the page - they own the profile wizard, the Browse Channels modal, the Tag Manager, and the Setup Wizard - so this suite is where the
  * Fox/FoxOne-class bugs (variant resolution, service-order interaction, identity-vs-binding edits) would surface first.
  *
- * The harness loads the full landing page through the production bootApp listener, then selectively executes both shared.ts (because channels.ts depends on its
- * window.* utilities like createWizardController, channelTable, processServiceDisplays, createSubtabSwitcher, showToast) and channels.ts itself. status.ts is NOT
- * executed because happy-dom does not implement EventSource; config.ts is also skipped to keep the namespace under test focused on channels.ts.
+ * Each row opens the full landing page through the landing loader (test/helpers/dom.helpers.ts § openLandingPage), which runs the page's real entry and every
+ * start-up it holds, as a browser loads it, so these modules run beside the kit and the Services tab they call.
  *
  * Pattern guidance for adding tests:
  *
@@ -22,86 +21,58 @@
  *   - For fetch-shape verification (POST bodies, URL paths, methods), override window.fetch with a spy before triggering the operation. Asserting on persisted
  *     state via the bootApp listener is also acceptable but couples the test to the server response shape - the spy is preferred when only the call shape matters.
  *   - When a test reveals a real bug, assert current (buggy) behavior with a FIX-PENDING comment showing exactly which assertion to flip post-fix.
- *     Fix the production script in its own change, never in this suite.
+ *     Fix the production module in its own change, never in this suite.
  *
- * Auto-open guard: the channels.ts IIFE auto-opens the Setup Wizard when the setup-modal carries data-setup-completed='false', which is the default for a fresh
- * data directory. setupChannelsRuntime() flips the attribute to 'true' BEFORE running the scripts so the wizard does not show during normal tests. The dedicated
+ * Auto-open guard: the Setup Wizard's start-up opens the wizard when the setup-modal carries data-setup-completed='false', which is the default for a fresh
+ * data directory. The landing loader flips the attribute to 'true' BEFORE the page starts so the wizard does not show during normal tests. The dedicated
  * "auto-opens setup wizard" test keeps the attribute at its default to assert the auto-open path explicitly.
  */
-import type { DisposableDomTestContext, DomTestContextOptions } from "../../helpers/dom.helpers.ts";
+import type { DisposableDomTestContext, DisposableLandingPage } from "../../helpers/dom.helpers.ts";
 import { describe, test } from "node:test";
-import type { BrowseLoginCardUpdate } from "../../../src/routes/root/scripts/status.handlers.ts";
+import type { BrowseLoginCardUpdate } from "../../../src/routes/root/loginAlert.shared.ts";
 import assert from "node:assert/strict";
 import { usePageTestCatalog } from "../../helpers/catalog.helpers.ts";
 
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
 usePageTestCatalog();
 
-const { ACTIONS } = await import("../../../src/routes/clientActions.ts");
+const { ACTIONS } = await import("../../../src/routes/clientActions.shared.ts");
+const { PLAYLIST_HINT } = await import("../../../src/routes/config/channels/http/playlistHint.shared.ts");
 const { UNKNOWN_SERVICE_MESSAGE } = await import("../../../src/routes/config/channels/endpoints/service.ts");
-const { checkThrowingSetupClosesPage, createDomTestContext } = await import("../../helpers/dom.helpers.ts");
+const { checkThrowingSetupClosesPage, openLandingPage } = await import("../../helpers/dom.helpers.ts");
 const { installHoldRig, pointerEvent, rowTop } = await import("./config-runtime/config-runtime.helpers.ts");
-const { generateBadge } = await import("../../../src/routes/components.ts");
-const { escapeHtml } = await import("../../../src/utils/markup.ts");
+const { generateBadge } = await import("../../../src/routes/components.shared.ts");
+const { escapeHtml } = await import("../../../src/utils/markup.shared.ts");
 const { renderLoginCheck } = await import("../../../src/routes/root/loginAlert.ts");
 
 /**
- * Shared bootstrap for the suite. Boots a DOM context, flips the setup-modal's data-setup-completed attribute to 'true' so the channels.ts IIFE does not auto-open
- * the Setup Wizard during normal tests, then runs both shared.ts (channels.ts depends on its window.* utilities) and channels.ts. Tests that need the auto-open
- * behavior pass leaveSetupIncomplete: true, which leaves the attribute at its rendered default. Returns the context with both scripts loaded and the channels
- * namespace populated.
- * @param options - The DOM context options, plus beforeScripts, which is given the page just before the scripts run, so a row can plant what a script meets as
- *   it runs, leaveSetupIncomplete, which skips the attribute flip so the Setup Wizard's auto-open path runs, and setupServices, which replaces the entries of
- *   the Setup Wizard's embedded service data before the scripts run, so a test controls the services it offers.
- * @returns The page with the shared utilities and channels scripts run.
+ * Shared bootstrap for the suite: the landing page opened through the landing loader, which marks the Setup Wizard as seen, so it does not open during normal
+ * tests, and runs the page's real entry. Tests that need the auto-open behavior pass leaveSetupIncomplete: true, which leaves the wizard unseen.
+ * @param options - The page's options: beforeScripts, which is given the page just before its entry runs, so a row can plant what the page meets as it starts,
+ *   leaveSetupIncomplete, which leaves the wizard unseen so the Setup Wizard's auto-open path runs, and setupServices, which replaces the entries of the Setup
+ *   Wizard's embedded service data before the page starts, so a test controls the services it offers.
+ * @returns The page with its entry run.
  */
-async function setupChannelsRuntime(options?: DomTestContextOptions & {
+async function setupChannelsRuntime(options?: {
   readonly beforeScripts?: (ctx: DisposableDomTestContext) => void;
   readonly leaveSetupIncomplete?: boolean;
   readonly setupServices?: readonly Readonly<Record<string, unknown>>[];
-}): Promise<DisposableDomTestContext> {
+}): Promise<DisposableLandingPage> {
 
-  // The page is held on this stack until it is handed back, so a script that throws during setup closes it rather than leaving its listener to keep the file's
-  // process from exiting. The return moves the page off the stack, and the caller's own binding disposes it from there.
-  await using stack = new AsyncDisposableStack();
+  return openLandingPage({
 
-  const ctx = stack.use(await createDomTestContext(options));
+    beforeScripts: (ctx) => {
 
-  if(!options?.leaveSetupIncomplete) {
+      // The Setup Wizard reads the service data block once, as it starts, so the replacement lands before the page starts.
+      if(options?.setupServices) {
 
-    // The IIFE-tail block reads getAttribute('data-setup-completed') === 'false'. Flipping it to 'true' here suppresses the auto-open without touching production.
-    ctx.evaluate("const m = document.getElementById('setup-modal'); if(m) m.setAttribute('data-setup-completed', 'true');");
-  }
+        ctx.evaluate("document.getElementById('setup-services-data').textContent = " + JSON.stringify(JSON.stringify(options.setupServices)) + ";");
+      }
 
-  // channels.ts parses the service data block once, when it runs, so the replacement lands before the scripts do.
-  if(options?.setupServices) {
-
-    ctx.evaluate("document.getElementById('setup-services-data').textContent = " + JSON.stringify(JSON.stringify(options.setupServices)) + ";");
-  }
-
-  options?.beforeScripts?.(ctx);
-
-  /* Three scripts are loaded together:
-   *   1. shared.ts (marker: "window.channelTable = {") - the namespace and wizard controller channels.ts depends on.
-   *   2. The profile-wizard data block (marker: "window.__wizardStrategies") - one-line <script> emitted by generateProfileWizardModal that planted the data
-   *      registries (window.__wizardProfiles / window.__wizardStrategies / window.__wizardFields). channels.ts's editUserProfile / saveProfile / startProfileTest
-   *      handlers all read these registries; without them the handlers throw on .find().
-   *   3. channels.ts (marker: "window.openTagManager") - the script under test.
-   *
-   * The runScripts harness executes selected scripts in their source order regardless of predicate iteration, so shared.ts -> wizard-data -> channels.ts is the
-   * established document order.
-   */
-  const ran = ctx.runScripts((s) => s.content.includes("window.channelTable = {") ||
-    s.content.includes("window.__wizardStrategies") || s.content.includes("window.openTagManager"));
-
-  if(ran.length !== 3) {
-
-    throw new Error("setupChannelsRuntime: expected exactly three scripts (shared.ts + wizard-data + channels.ts); got " + String(ran.length));
-  }
-
-  stack.move();
-
-  return ctx;
+      options?.beforeScripts?.(ctx);
+    },
+    unseenWizard: options?.leaveSetupIncomplete
+  });
 }
 
 /**
@@ -143,8 +114,8 @@ function getDisplay(ctx: DisposableDomTestContext, id: string): string {
 }
 
 /**
- * Shows the Channels tab's panel, which a fresh visit leaves hidden behind the Overview, so a modal inside it reads as rendered. The tab script does not run in this
- * suite, so the row sets the root attribute switchTab sets.
+ * Shows the Channels tab's panel, which a fresh visit leaves hidden behind the Overview, so a modal inside it reads as rendered. The row sets the root attribute a
+ * main tab switch sets and nothing else, so no address is written and no tab is announced.
  * @param ctx - The DOM test context.
  */
 function showChannelsPanel(ctx: DisposableDomTestContext): void {
@@ -173,8 +144,8 @@ function plantOpener(ctx: DisposableDomTestContext, action: string): void {
 }
 
 /**
- * Seeds the profile wizard via editUserProfile with a synthetic /config/profiles response. The wizard's internal controller (profileWizard) is closure-scoped in
- * the channels.ts IIFE and cannot be referenced from outside; this helper is the supported way to plant a known state shape so subsequent saveProfile /
+ * Seeds the profile wizard via editUserProfile with a synthetic /config/profiles response. The wizard's controller (profileWizard) is private to the profile
+ * wizard's module and cannot be referenced from outside; this helper is the supported way to plant a known state shape so subsequent saveProfile /
  * startProfileTest tests have something to operate on. The wizard ends up at step 1 in edit mode with the supplied profile loaded.
  *
  * @param ctx - The DOM test context.
@@ -225,7 +196,7 @@ async function seedProfileWizardEdit(ctx: DisposableDomTestContext, spec: {
   });
 
   ctx.evaluate("window.fetch = () => Promise.resolve({ ok: true, json: () => Promise.resolve(" + payload + ") });");
-  ctx.evaluate("window.editUserProfile('" + spec.key + "')");
+  ctx.evaluate("window.harnessExports.editUserProfile('" + spec.key + "')");
   await ctx.flushAsync();
 }
 
@@ -266,7 +237,7 @@ async function openBrowseAndSelectFirstService(ctx: DisposableDomTestContext, di
     "};"
   );
 
-  ctx.evaluate("window.openBrowseModal()");
+  ctx.evaluate("window.harnessExports.openBrowseModal()");
 
   /* Capture the slug we are about to click in the same evaluate call so the read happens before the click replaces the DOM. If openBrowseModal short-circuited
    * to step 2, no .wizard-provider-card exists and the captured slug stays empty - tests that require a slug must check window.__harnessClickedSlug.
@@ -350,7 +321,7 @@ function onServiceStep(ctx: DisposableDomTestContext): boolean {
  */
 async function openSetupLoginStep(ctx: DisposableDomTestContext, responseBody: Record<string, unknown> = { success: true }): Promise<void> {
 
-  ctx.evaluate("window.openSetupWizard()");
+  ctx.evaluate("window.harnessExports.openSetupWizard()");
   checkSetupServices(ctx);
   installFetchSpy(ctx);
   clickWizardNext(ctx, "setup-modal");
@@ -418,7 +389,7 @@ function tagControl(action: string, tag: string): string {
 function openTagManagerWith(ctx: DisposableDomTestContext, tags: readonly string[]): void {
 
   showChannelsPanel(ctx);
-  ctx.evaluate("document.getElementById('tag-manager-modal-content').innerHTML = " + JSON.stringify(tagManagerBody(tags)) + "; window.openTagManager();");
+  ctx.evaluate("document.getElementById('tag-manager-modal-content').innerHTML = " + JSON.stringify(tagManagerBody(tags)) + "; window.harnessExports.openTagManager();");
 }
 
 /**
@@ -431,17 +402,7 @@ function recordFocusCalls(ctx: DisposableDomTestContext): void {
     "window.harnessFocusCalls.push(options?.preventScroll ?? null); return focus.call(this, options); }; })();");
 }
 
-describe("channels.ts: subtab initialization", () => {
-
-  test("registers window.switchChannelsSubtab as a function during IIFE init", async () => {
-
-    /* The first thing the channels.ts IIFE does is wire createSubtabSwitcher with the channels-specific config and assign it to window.switchChannelsSubtab so
-     * the tab script's hashchange routing (generateTabScript in src/routes/ui.ts) can switch to a channels subtab from outside this script.
-     */
-    await using ctx = await setupChannelsRuntime();
-
-    assert.equal(ctx.evaluate("typeof window.switchChannelsSubtab"), "function", "switchChannelsSubtab should be defined as a function after IIFE runs");
-  });
+describe("channels/subtab: subtab initialization", () => {
 
   test("persists subtab selection under the channels-specific localStorage key when switchChannelsSubtab fires", async () => {
 
@@ -453,14 +414,30 @@ describe("channels.ts: subtab initialization", () => {
     /* The production page already renders channels-subtab-btn buttons and channels-subtab-* panels for each subtab. We pick a subtab known to exist in the
      * server-rendered page (manage) and call switchChannelsSubtab to confirm the persistence wires through.
      */
-    ctx.evaluate("window.switchChannelsSubtab('manage', false)");
+    ctx.evaluate("window.harnessExports.switchChannelsSubtab('manage', false)");
 
     assert.equal(ctx.evaluate("localStorage.getItem('prismcast-channels-subtab')"), "manage",
       "switchChannelsSubtab must persist under the channels-specific storage key");
   });
+
+  test("a press on a subtab's button switches the bar and writes the subtab's address, the Channels subtab's as its tab alone", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    const press = (subtab: string): unknown => {
+
+      ctx.evaluate("document.querySelector('.channels-subtab-btn[data-channels-subtab=\"" + subtab + "\"]').click();");
+
+      return ctx.evaluateJson("[ document.documentElement.getAttribute('data-active-channels-subtab'), window.location.hash, " +
+        "document.querySelector('.channels-subtab-btn[data-channels-subtab=\"" + subtab + "\"]').getAttribute('aria-selected') ]");
+    };
+
+    assert.deepEqual(press("services"), [ "services", "#channels/services", "true" ], "a subtab's address names its tab and the subtab");
+    assert.deepEqual(press("channels"), [ "channels", "#channels", "true" ], "and the Channels subtab's names its tab alone");
+  });
 });
 
-describe("channels.ts: window.deleteUserProfile", () => {
+describe("profiles/panel: deleteUserProfile", () => {
 
   test("aborts the delete request when confirm() returns false", async () => {
 
@@ -471,7 +448,7 @@ describe("channels.ts: window.deleteUserProfile", () => {
 
     installFetchSpy(ctx);
     ctx.evaluate("window.confirm = () => false;");
-    ctx.evaluate("window.deleteUserProfile('myProfile')");
+    ctx.evaluate("window.harnessExports.deleteUserProfile('myProfile')");
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
@@ -488,7 +465,7 @@ describe("channels.ts: window.deleteUserProfile", () => {
 
     installFetchSpy(ctx, { message: "Deleted.", success: true });
     ctx.evaluate("window.confirm = () => true;");
-    ctx.evaluate("window.deleteUserProfile('my/profile')");
+    ctx.evaluate("window.harnessExports.deleteUserProfile('my/profile')");
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
@@ -500,22 +477,9 @@ describe("channels.ts: window.deleteUserProfile", () => {
     assert.equal(call.url, "/config/profiles/my%2Fprofile", "key must be URL-encoded so route matching is deterministic");
     assert.equal(call.method, "DELETE");
   });
-
-  test("with no configuration script on the page, reads an answer carrying no success of true as a refusal, as the save queue reads one", async () => {
-
-    // An answer that is no envelope at all carries no success of true, so it is a refusal, said in the delete's own words, and nothing of it lands.
-    await using ctx = await setupChannelsRuntime();
-
-    ctx.evaluate("window.confirm = () => true; window.fetch = () => Promise.resolve({ ok: true, json: () => Promise.resolve(null) });");
-    ctx.evaluate("window.deleteUserProfile('myProfile')");
-    await ctx.flushAsync();
-
-    assert.deepEqual(ctx.evaluateJson("Array.from(document.querySelectorAll('#toast-container .toast'), (toast) => toast.firstChild.textContent)"),
-      ["Failed to delete profile: Unknown error."]);
-  });
 });
 
-describe("channels.ts: window.editUserProfile", () => {
+describe("profiles/wizard: editUserProfile", () => {
 
   test("loads /config/profiles, opens the wizard in edit mode with the profile name pre-populated and locked readonly", async () => {
 
@@ -542,7 +506,7 @@ describe("channels.ts: window.editUserProfile", () => {
       "}) });"
     );
 
-    ctx.evaluate("window.editUserProfile('myProfile')");
+    ctx.evaluate("window.harnessExports.editUserProfile('myProfile')");
     await ctx.flushAsync();
 
     assert.equal(getDisplay(ctx, "wizard-modal"), "flex", "wizard modal should be open after editUserProfile resolves");
@@ -562,7 +526,7 @@ describe("channels.ts: window.editUserProfile", () => {
     await using ctx = await setupChannelsRuntime();
 
     ctx.evaluate("window.fetch = () => Promise.resolve({ ok: true, json: () => Promise.resolve({ success: false, error: 'Read failed.' }) });");
-    ctx.evaluate("window.editUserProfile('any')");
+    ctx.evaluate("window.harnessExports.editUserProfile('any')");
     await ctx.flushAsync();
 
     assert.equal(getDisplay(ctx, "wizard-modal"), "none",
@@ -574,7 +538,7 @@ describe("channels.ts: window.editUserProfile", () => {
   });
 });
 
-describe("channels.ts: window.openWizard (create mode)", () => {
+describe("profiles/wizard: openWizard (create mode)", () => {
 
   test("opens the wizard at step 1 with empty profile name input and no readonly attribute", async () => {
 
@@ -591,13 +555,13 @@ describe("channels.ts: window.openWizard (create mode)", () => {
       "  profiles: [{ key: 'stale', profile: { extends: 'default' }, domains: [] }]" +
       "}) });"
     );
-    ctx.evaluate("window.editUserProfile('stale')");
+    ctx.evaluate("window.harnessExports.editUserProfile('stale')");
     await ctx.flushAsync();
 
     assert.equal(ctx.evaluate("document.getElementById('wizard-profile-name').value"), "stale", "edit-mode pre-condition: input shows 'stale'");
     assert.equal(ctx.evaluate("document.getElementById('wizard-profile-name').hasAttribute('readonly')"), true, "edit-mode pre-condition: readonly is set");
 
-    ctx.evaluate("window.openWizard()");
+    ctx.evaluate("window.harnessExports.openWizard()");
 
     assert.equal(getDisplay(ctx, "wizard-modal"), "flex", "wizard should be visible after openWizard");
     assert.equal(ctx.evaluate("document.getElementById('wizard-profile-name').value"), "", "profile name input must be cleared");
@@ -606,7 +570,7 @@ describe("channels.ts: window.openWizard (create mode)", () => {
   });
 });
 
-describe("channels.ts: window.saveProfile", () => {
+describe("profiles/wizard: saveProfile", () => {
 
   test("POSTs /config/profiles with the canonical body shape (key + profile + domains)", async () => {
 
@@ -630,7 +594,7 @@ describe("channels.ts: window.saveProfile", () => {
 
     installFetchSpy(ctx, { message: "Saved.", success: true });
 
-    ctx.evaluate("window.saveProfile(false)");
+    ctx.evaluate("window.harnessExports.saveProfile(false)");
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
@@ -686,7 +650,7 @@ describe("channels.ts: window.saveProfile", () => {
     });
 
     installFetchSpy(ctx, { success: true });
-    ctx.evaluate("window.saveProfile(false)");
+    ctx.evaluate("window.harnessExports.saveProfile(false)");
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
@@ -714,7 +678,7 @@ describe("channels.ts: window.saveProfile", () => {
     });
 
     ctx.evaluate("window.fetch = () => Promise.resolve({ ok: true, json: () => Promise.resolve({ success: false, error: 'Conflict.' }) });");
-    ctx.evaluate("window.saveProfile(false)");
+    ctx.evaluate("window.harnessExports.saveProfile(false)");
     await ctx.flushAsync();
 
     assert.equal(getDisplay(ctx, "wizard-modal"), "flex", "wizard must remain open on save failure");
@@ -749,7 +713,7 @@ describe("channels.ts: window.saveProfile", () => {
       ctx.evaluate("const ii = document.querySelector('.wizard-domain-row .icon-url-input'); ii.value = " + JSON.stringify(value) +
         "; ii.dispatchEvent(new Event('input', { bubbles: true }));");
       installFetchSpy(ctx, { success: true });
-      ctx.evaluate("window.saveProfile(false)");
+      ctx.evaluate("window.harnessExports.saveProfile(false)");
       await ctx.flushAsync();
 
       const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
@@ -762,6 +726,46 @@ describe("channels.ts: window.saveProfile", () => {
       "the domain step shows the saved address");
     assert.equal(await saveWithIcon(" https://icon.test/new.png "), "https://icon.test/new.png", "the address typed there is saved, trimmed");
     assert.equal(await saveWithIcon(""), undefined, "and a cleared field saves no address");
+  });
+
+  test("the domain step's service tag field says what the identifier names", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    await seedProfileWizardEdit(ctx, { domains: [{ domain: "keyed.test", service: "Keyed", serviceTag: "keyed" }], key: "keyed", profile: { extends: "default" } });
+
+    for(let step = 1; step < 4; step++) {
+
+      clickWizardNext(ctx, "wizard-modal");
+      // eslint-disable-next-line no-await-in-loop -- Each step validates and advances before the next press.
+      await ctx.flushAsync();
+    }
+
+    assert.equal(ctx.evaluate("document.querySelector('.wizard-domain-row .provider-tag-input').closest('.field-group').querySelector('.field-hint').textContent"),
+      "Identifier for the service on your list. Auto-generated from the service name.");
+  });
+
+  test("a landed save places the Services link its answer carries", async () => {
+
+    /* A profile's domains name the services the Services link shows, so a save's answer carries the link beside the panels, and the page places it where the
+     * server renders it. The row empties the link's place first, so the link standing after the save is the answer's.
+     */
+    const { generateServicesLink } = await import("../../../src/routes/config/channels/servicesPanel.ts");
+
+    await using ctx = await setupChannelsRuntime();
+
+    const link = generateServicesLink();
+
+    await seedProfileWizardEdit(ctx, { domains: [{ domain: "linked.test", service: "Linked", serviceTag: "linked" }], key: "linked", profile: { extends: "default" } });
+    ctx.evaluate("document.getElementById('services-link-row').replaceChildren();");
+    installFetchSpy(ctx, { key: "linked", linkHtml: link, success: true });
+    ctx.evaluate("window.harnessExports.saveProfile(false)");
+    await ctx.flushAsync();
+
+    // The link is compared as the page parses it, which writes a bare attribute with an empty value.
+    assert.equal(getDisplay(ctx, "wizard-modal"), "none", "precondition: the save landed and closed the wizard");
+    assert.equal(ctx.document.getElementById("services-link-row")?.innerHTML, ctx.evaluate("(() => { const parsed = document.createElement('div'); " +
+      "parsed.innerHTML = " + JSON.stringify(link) + "; return parsed.innerHTML; })()"), "the answer's link stands in its place");
   });
 
   test("round-trips unrendered profile, channelSelection, and domain fields while a cleared rendered field is deleted", async () => {
@@ -793,7 +797,7 @@ describe("channels.ts: window.saveProfile", () => {
     ctx.evaluate("const hi = document.getElementById('wizard-field-hideSelector'); hi.value = ''; hi.dispatchEvent(new Event('input', { bubbles: true }));");
 
     installFetchSpy(ctx, { success: true });
-    ctx.evaluate("window.saveProfile(false)");
+    ctx.evaluate("window.harnessExports.saveProfile(false)");
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
@@ -838,7 +842,7 @@ describe("channels.ts: window.saveProfile", () => {
     });
 
     installFetchSpy(ctx, { success: true });
-    ctx.evaluate("window.saveProfile(false)");
+    ctx.evaluate("window.harnessExports.saveProfile(false)");
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
@@ -870,7 +874,7 @@ describe("channels.ts: window.saveProfile", () => {
       "if(ps) { ps.value = ''; ps.dispatchEvent(new Event('input', { bubbles: true })); }");
 
     installFetchSpy(ctx, { success: true });
-    ctx.evaluate("window.saveProfile(false)");
+    ctx.evaluate("window.harnessExports.saveProfile(false)");
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
@@ -903,7 +907,7 @@ describe("channels.ts: window.saveProfile", () => {
   const saveBody = async (ctx: DisposableDomTestContext): Promise<{ domains: Record<string, Record<string, unknown>>; profile: Record<string, unknown> }> => {
 
     installFetchSpy(ctx, { success: true });
-    ctx.evaluate("window.saveProfile(false)");
+    ctx.evaluate("window.harnessExports.saveProfile(false)");
     await ctx.flushAsync();
 
     return JSON.parse((ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[]).at(-1)?.body ?? "{}") as
@@ -1005,7 +1009,7 @@ describe("channels.ts: window.saveProfile", () => {
   });
 });
 
-describe("channels.ts: profile wizard attribute round-trip", () => {
+describe("profiles/wizard: profile wizard attribute round-trip", () => {
 
   test("a stored strategy field carrying entity text renders back byte-faithfully on the first render and across a re-render", async () => {
 
@@ -1044,7 +1048,7 @@ describe("channels.ts: profile wizard attribute round-trip", () => {
   });
 });
 
-describe("channels.ts: profile wizard validation gates (driven via clickWizardNext)", () => {
+describe("profiles/wizard: profile wizard validation gates (driven via clickWizardNext)", () => {
 
   /* Validation is what gates the wizard's next() advance. We drive each test by triggering the role=next button click (the controller binds it to ctrl.next at
    * construction) and observing the rendered #wizard-error message. Tests cannot inspect the closure-scoped controller's currentStep directly; they instead
@@ -1058,7 +1062,7 @@ describe("channels.ts: profile wizard validation gates (driven via clickWizardNe
     /* Open the wizard fresh in create mode (openWizard resets state to a blank shape with profileName = ''). The Next click triggers validateProfileStep(1)
      * which fails immediately because s.profileName.trim() is falsy.
      */
-    ctx.evaluate("window.openWizard()");
+    ctx.evaluate("window.harnessExports.openWizard()");
 
     clickWizardNext(ctx, "wizard-modal");
     await ctx.flushAsync();
@@ -1074,7 +1078,7 @@ describe("channels.ts: profile wizard validation gates (driven via clickWizardNe
      */
     await using ctx = await setupChannelsRuntime();
 
-    ctx.evaluate("window.openWizard()");
+    ctx.evaluate("window.harnessExports.openWizard()");
     ctx.evaluate(
       "const inp = document.getElementById('wizard-profile-name');" +
       "inp.value = 'my_profile';" +
@@ -1142,7 +1146,7 @@ describe("channels.ts: profile wizard validation gates (driven via clickWizardNe
   });
 });
 
-describe("channels.ts: profile test flow handlers", () => {
+describe("profiles: profile test flow handlers", () => {
 
   test("startProfileTest prefixes 'https://' when the URL has no scheme and POSTs /config/profiles/test", async () => {
 
@@ -1158,7 +1162,7 @@ describe("channels.ts: profile test flow handlers", () => {
 
     installFetchSpy(ctx, { success: true });
 
-    ctx.evaluate("window.startProfileTest('example.test')");
+    ctx.evaluate("window.harnessExports.startProfileTest('example.test')");
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
@@ -1183,7 +1187,7 @@ describe("channels.ts: profile test flow handlers", () => {
 
     installFetchSpy(ctx, { success: true });
 
-    ctx.evaluate("window.startProfileTest('http://internal.example/path')");
+    ctx.evaluate("window.harnessExports.startProfileTest('http://internal.example/path')");
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
@@ -1198,7 +1202,7 @@ describe("channels.ts: profile test flow handlers", () => {
   test("checkSelectors POSTs the testSelectors map to /config/profiles/test/check", async () => {
 
     /* checkSelectors uses the closure-scoped testSelectors variable that startProfileTest populates. We seed the profileWizard with a 'tileClick' strategy
-     * (a strategy the wizard registry exposes - editUserProfile filters strategy fields against window.__wizardStrategies, so unknown strategies leave
+     * (a strategy the wizard data offers - editUserProfile filters strategy fields against the wizard data's strategies, so unknown strategies leave
      * strategyFields empty and the selectors never reach testSelectors). After seeding, startProfileTest copies the relevant selectors into the closure-scoped
      * testSelectors; checkSelectors then ships them. We assert the second fetch call carries the full selector map.
      */
@@ -1216,10 +1220,10 @@ describe("channels.ts: profile test flow handlers", () => {
     });
 
     installFetchSpy(ctx, { success: true });
-    ctx.evaluate("window.startProfileTest('example.test')");
+    ctx.evaluate("window.harnessExports.startProfileTest('example.test')");
     await ctx.flushAsync();
 
-    ctx.evaluate("window.checkSelectors()");
+    ctx.evaluate("window.harnessExports.checkSelectors()");
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
@@ -1255,10 +1259,10 @@ describe("channels.ts: profile test flow handlers", () => {
     });
 
     installFetchSpy(ctx, { success: true });
-    ctx.evaluate("window.startProfileTest('example.test')");
+    ctx.evaluate("window.harnessExports.startProfileTest('example.test')");
     await ctx.flushAsync();
 
-    ctx.evaluate("window.checkSelectors()");
+    ctx.evaluate("window.harnessExports.checkSelectors()");
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
@@ -1276,10 +1280,10 @@ describe("channels.ts: profile test flow handlers", () => {
 
     await using ctx = await setupChannelsRuntime();
 
-    ctx.evaluate("window.modalDialog.open(document.getElementById('test-modal'));");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('test-modal'));");
 
     installFetchSpy(ctx, { success: true });
-    ctx.evaluate("window.endProfileTest()");
+    ctx.evaluate("window.harnessExports.endProfileTest()");
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
@@ -1294,7 +1298,7 @@ describe("channels.ts: profile test flow handlers", () => {
   });
 });
 
-describe("channels.ts: import/export modal handlers", () => {
+describe("profiles/packs: import/export modal handlers", () => {
 
   test("closeImportModal hides the import-modal element and clears the pending import data", async () => {
 
@@ -1307,15 +1311,15 @@ describe("channels.ts: import/export modal handlers", () => {
     await using ctx = await setupChannelsRuntime();
 
     // Show the modal first so we can assert it's hidden after close.
-    ctx.evaluate("window.modalDialog.open(document.getElementById('import-modal'));");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('import-modal'));");
 
-    ctx.evaluate("window.closeImportModal()");
+    ctx.evaluate("window.harnessExports.closeImportModal()");
 
     assert.equal(getDisplay(ctx, "import-modal"), "none");
 
     // Cross-check by attempting executeImport - with pendingImportData null, it must early-return without firing fetch.
     installFetchSpy(ctx);
-    ctx.evaluate("window.executeImport()");
+    ctx.evaluate("window.harnessExports.executeImport()");
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
@@ -1332,13 +1336,69 @@ describe("channels.ts: import/export modal handlers", () => {
     await using ctx = await setupChannelsRuntime();
 
     ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<div id=\"export-modal\" style=\"display:none;\"></div>');");
-    ctx.evaluate("window.modalDialog.open(document.getElementById('export-modal'));");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('export-modal'));");
 
     assert.equal(getDisplay(ctx, "export-modal"), "flex", "precondition: the modal is open");
 
-    ctx.evaluate("window.closeExportModal()");
+    ctx.evaluate("window.harnessExports.closeExportModal()");
 
     assert.equal(getDisplay(ctx, "export-modal"), "none");
+  });
+
+  test("Export opens its dialog over the custom profiles, each checked with its service and counts, Select all only for more than one, channels left out", async () => {
+
+    /* The Export control and its dialog are the server's render of the Custom Profiles panel, which holds them once a custom profile exists, so each page seeds its
+     * profiles through the profile store on its booted server's data directory, where they leave with that directory, and places the panel where a profile write's
+     * answer places it. The dialog is left as a last export left it, Select all off and the channels on, so the open shows it set afresh. The press goes through
+     * the dispatcher, and the dialog lists what the profiles route answers.
+     */
+    const { mutateProfiles } = await import("../../../src/config/userProfiles.ts");
+    const { generateCustomProfilesPanel } = await import("../../../src/routes/config/services.ts");
+
+    // Opens a page holding the profiles named, the Alpha TV domain mapped to the first, and presses Export. A setup that fails closes the page it opened.
+    const openExport = async (profiles: readonly string[]): Promise<DisposableLandingPage> => {
+
+      await using stack = new AsyncDisposableStack();
+
+      const page = stack.use(await setupChannelsRuntime());
+
+      await mutateProfiles((data) => {
+
+        for(const profile of profiles) {
+
+          data.profiles[profile] = { extends: "default" };
+        }
+
+        data.domains["alpha.example.test"] = { profile: "exportAlpha", service: "Alpha TV", serviceTag: "alphatv" };
+      });
+
+      page.evaluate("document.querySelector('#channels-subtab-custom-profiles .section').innerHTML = " + JSON.stringify(generateCustomProfilesPanel()) + "; " +
+        "document.getElementById('export-select-all').checked = false; document.getElementById('export-include-channels').checked = true; " +
+        "document.querySelector('[data-click-action=\"" + ACTIONS.startServiceExport + "\"]').click();");
+      await page.flushAsync();
+      stack.move();
+
+      return page;
+    };
+
+    {
+
+      await using ctx = await openExport([ "exportAlpha", "exportBeta" ]);
+
+      assert.equal(getDisplay(ctx, "export-modal"), "flex", "the dialog opens");
+      assert.deepEqual(ctx.evaluateJson("Array.from(document.querySelectorAll('#export-profile-list .export-profile-item'), (item) => [ " +
+        "item.querySelector('.export-profile-cb').value, item.querySelector('.export-profile-cb').checked, item.querySelector('.export-profile-name').textContent, " +
+        "item.querySelector('.export-profile-meta').textContent ])"), [ [ "exportAlpha", true, "exportAlpha", "Alpha TV · 1 domain · 0 channels" ],
+        [ "exportBeta", true, "exportBeta", "0 domains · 0 channels" ] ], "each profile is listed checked, with its service and its counts");
+      assert.equal(ctx.evaluate("document.getElementById('export-select-all').checked"), true, "Select all is on");
+      assert.equal(getDisplay(ctx, "export-select-all-row"), "", "and shown for more than one profile");
+      assert.equal(ctx.evaluate("document.getElementById('export-include-channels').checked"), false, "and the channels are left out");
+    }
+
+    await using ctx = await openExport(["exportAlpha"]);
+
+    assert.equal(getDisplay(ctx, "export-modal"), "flex", "precondition: the dialog opens for one profile");
+    assert.equal(getDisplay(ctx, "export-select-all-row"), "none", "which hides Select all");
   });
 
   test("toggleExportAll cascades the master checkbox state to every .export-profile-cb", async () => {
@@ -1356,13 +1416,13 @@ describe("channels.ts: import/export modal handlers", () => {
       "'<input type=\"checkbox\" id=\"epc-master\">');"
     );
 
-    ctx.evaluate("const m = document.getElementById('epc-master'); m.checked = true; window.toggleExportAll(m);");
+    ctx.evaluate("const m = document.getElementById('epc-master'); m.checked = true; window.harnessExports.toggleExportAll(m);");
 
     assert.equal((ctx.document.getElementById("epc-1") as unknown as { checked: boolean }).checked, true);
     assert.equal((ctx.document.getElementById("epc-2") as unknown as { checked: boolean }).checked, true);
     assert.equal((ctx.document.getElementById("epc-3") as unknown as { checked: boolean }).checked, true);
 
-    ctx.evaluate("const m2 = document.getElementById('epc-master'); m2.checked = false; window.toggleExportAll(m2);");
+    ctx.evaluate("const m2 = document.getElementById('epc-master'); m2.checked = false; window.harnessExports.toggleExportAll(m2);");
 
     assert.equal((ctx.document.getElementById("epc-1") as unknown as { checked: boolean }).checked, false);
     assert.equal((ctx.document.getElementById("epc-2") as unknown as { checked: boolean }).checked, false);
@@ -1391,7 +1451,7 @@ describe("channels.ts: import/export modal handlers", () => {
      */
     const before = ctx.evaluate("window.location.href") as string;
 
-    ctx.evaluate("window.executeExport()");
+    ctx.evaluate("window.harnessExports.executeExport()");
     await ctx.flushAsync();
 
     assert.equal(ctx.evaluate("window.location.href"), before, "executeExport must not navigate when no profiles are checked");
@@ -1403,17 +1463,17 @@ describe("channels.ts: import/export modal handlers", () => {
   });
 });
 
-describe("channels.ts: openBrowseModal", () => {
+describe("channels/browse: openBrowseModal", () => {
 
   test("opens the browse-modal and renders content (either a service grid for multi-service or the discovery spinner for single-service)", async () => {
 
-    /* openBrowseModal reads embedded service data from the #browse-services-data script tag, applies the service list the configuration script records, which
-     * this harness runs without and so reads as the empty list, and opens the wizard. We confirm the modal is visible and that browse-content is non-empty. We
-     * do not assert specific service tags or grid count because the embedded data depends on the production provider registry which evolves over time.
+    /* openBrowseModal reads embedded service data from the #browse-services-data script tag, applies the service list the Services tab records, and opens the
+     * wizard. We confirm the modal is visible and that browse-content is non-empty. We do not assert specific service tags or grid count because the embedded
+     * data depends on the production provider registry which evolves over time.
      */
     await using ctx = await setupChannelsRuntime();
 
-    ctx.evaluate("window.openBrowseModal()");
+    ctx.evaluate("window.harnessExports.openBrowseModal()");
 
     assert.equal(getDisplay(ctx, "browse-modal"), "flex");
     assert.notEqual(ctx.evaluate("(document.getElementById('browse-content').innerHTML || '').length"), 0,
@@ -1422,7 +1482,7 @@ describe("channels.ts: openBrowseModal", () => {
 
   test("draws the server builder's free badge once, on the free channel's metadata, and none on a channel without a tier", async () => {
 
-    /* The browse view renders in the browser from the provider's discovery, so the free badge the server's builder drew reaches it as a constant in the script.
+    /* The browse view renders in the browser from the provider's discovery, so the free badge reaches it from the server's builder, which the Browse module imports.
      * The discovery stub answers one free channel and one with no tier, and the rendered list must carry the builder's badge exactly once, inside the free
      * channel's metadata span.
      */
@@ -1471,7 +1531,7 @@ describe("channels.ts: openBrowseModal", () => {
     await using ctx = await setupChannelsRuntime({ beforeScripts: keepTwoBrowseServices });
 
     showChannelsPanel(ctx);
-    ctx.evaluate("window.openBrowseModal();");
+    ctx.evaluate("window.harnessExports.openBrowseModal();");
 
     assert.deepEqual(ctx.evaluateJson("Array.from(document.querySelectorAll('#browse-content .wizard-provider-card')).map((card) => card.tagName + ' ' + card.type)"),
       [ "BUTTON button", "BUTTON button" ], "each card is a button of type button");
@@ -1545,11 +1605,11 @@ describe("channels.ts: openBrowseModal", () => {
 
     showChannelsPanel(ctx);
     await openBrowseAndSelectFirstService(ctx, [], { "X-PrismCast-Login": "needed" });
-    ctx.evaluate("window.modalDialog.open(document.getElementById('login-modal'), document.querySelector('#browse-content .btn-primary'));");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('login-modal'), document.querySelector('#browse-content .btn-primary'));");
 
     assert.equal(ctx.evaluate("document.getElementById('login-modal').contains(document.activeElement)"), true, "precondition: the box holds the focus");
 
-    ctx.evaluate("window.updateBrowseLoginCard(" + JSON.stringify(renderLoginCheck({ service: ctx.evaluate("window.__harnessClickedSlug") as string,
+    ctx.evaluate("window.harnessExports.updateBrowseLoginCard(" + JSON.stringify(renderLoginCheck({ service: ctx.evaluate("window.__harnessClickedSlug") as string,
       state: "loggedOut" })) + ");");
 
     assert.match(ctx.evaluate("document.querySelector('#browse-content .wizard-empty-title').textContent") as string, / needs a login\.$/,
@@ -1563,14 +1623,14 @@ describe("channels.ts: openBrowseModal", () => {
  * that reads the guide anyway. An empty answer without the header keeps the "No channels found." text. Each row reads the service the stub was asked for off
  * the URL it recorded, and the service's label off the browse view's embedded service data.
  *
- * While the card shows, the service's login check drives it through window.updateBrowseLoginCard, the hook the status script's loginCheck handler hands each
+ * While the card shows, the service's login check drives it through updateBrowseLoginCard, the hook the status display's loginCheck handler hands each
  * view to, and its snapshot reconcile word that a check whose Checking the page held ended while the page was away: Checking replaces the card with the
  * check's own text, a confirmed login or an ended check reads the channels without a refresh, and any other verdict puts the card back. The rows hand the hook
  * the server's own renders of the check's views, as that handler does, and an update for another service, or one after the window closed or went back to the
  * service picker, changes nothing. Every render of the window's content but the card and its Checking clears the card's record, so a read that answers after
  * another read drew the card leaves the service's next Checking off what it drew.
  */
-describe("channels.ts: the browse view's login card", () => {
+describe("channels/browse: the browse view's login card", () => {
 
   /**
    * Reads the service the first discovery request asked for, and that service's label as the browse view's embedded data names it.
@@ -1614,13 +1674,13 @@ describe("channels.ts: the browse view's login card", () => {
   }
 
   /**
-   * Hands the browse view an update of a login check through the hook the status script calls.
+   * Hands the browse view an update of a login check through the hook the status display calls.
    * @param ctx - The DOM context.
    * @param update - One of the check's views, or word that the check ended.
    */
   function sendLoginCheck(ctx: DisposableDomTestContext, update: BrowseLoginCardUpdate): void {
 
-    ctx.evaluate("window.updateBrowseLoginCard(" + JSON.stringify(update) + ");");
+    ctx.evaluate("window.harnessExports.updateBrowseLoginCard(" + JSON.stringify(update) + ");");
   }
 
   /**
@@ -1664,7 +1724,7 @@ describe("channels.ts: the browse view's login card", () => {
     for(const update of options.updates) {
 
       assert.doesNotThrow(() => sendLoginCheck(ctx, update), "the " + update.state + " update reaches nothing that throws");
-      // eslint-disable-next-line no-await-in-loop -- each update settles before the window is read, as the status script hands them over one at a time.
+      // eslint-disable-next-line no-await-in-loop -- each update settles before the window is read, as the status display hands them over one at a time.
       await ctx.flushAsync();
 
       assert.equal(browseContent(ctx), options.content, options.what + " stands as it was after the " + update.state + " update");
@@ -1735,6 +1795,18 @@ describe("channels.ts: the browse view's login card", () => {
     assert.ok(content.includes("No channels found."), "the empty-list text is shown");
     assert.ok(!content.includes("needs a login."), "and no login card");
     assert.equal(ctx.document.querySelector("#browse-content [data-click-action=\"" + ACTIONS.checkBrowseAgain + "\"]") !== null, false, "with no Check again button");
+  });
+
+  test("a login check arriving over the status stream reaches the card, its Checking replacing the card with the check's text", async () => {
+
+    // The page's status display hands each login check view the stream delivers to the card's hook, so the row sends the view as the server's stream event.
+    await using ctx = await setupChannelsRuntime();
+    const { slug } = await openLoginCard(ctx);
+    const checking = renderLoginCheck({ service: slug, state: "checking" });
+
+    ctx.evaluate("window.harnessDispatch('loginCheck', " + JSON.stringify(checking) + ");");
+
+    assert.equal(ctx.evaluate("document.querySelector('#browse-content .wizard-spinner')?.textContent"), checking.message, "the spinner holds the check's text");
   });
 
   test("a Checking view for the card's service replaces the card with the check's text, with no Log in or Check again button", async () => {
@@ -1905,7 +1977,7 @@ describe("channels.ts: the browse view's login card", () => {
       await using ctx = await setupChannelsRuntime();
 
       ctx.evaluate("window.harnessReads = []; window.fetch = () => { const read = Promise.withResolvers(); window.harnessReads.push(read); return read.promise; };");
-      ctx.evaluate("window.openBrowseModal()");
+      ctx.evaluate("window.harnessExports.openBrowseModal()");
 
       const slug = ctx.evaluate("document.querySelector('#browse-content .wizard-provider-card').getAttribute('data-slug')") as string;
 
@@ -1945,7 +2017,7 @@ describe("channels.ts: the browse view's login card", () => {
     await using ctx = await setupChannelsRuntime();
 
     ctx.evaluate("window.harnessReads = []; window.fetch = () => { const read = Promise.withResolvers(); window.harnessReads.push(read); return read.promise; };");
-    ctx.evaluate("window.openBrowseModal()");
+    ctx.evaluate("window.harnessExports.openBrowseModal()");
 
     const [ first, second ] = ctx.evaluateJson("Array.from(document.querySelectorAll('#browse-content .wizard-provider-card'), " +
       "(card) => card.getAttribute('data-slug'))") as string[];
@@ -1981,7 +2053,7 @@ describe("channels.ts: the browse view's login card", () => {
   });
 });
 
-describe("channels.ts: the browse view's service switch", () => {
+describe("channels/browse: the browse view's service switch", () => {
 
   test("an answer that lands after another service was picked is dropped, so the view shows the answer for the service picked last", async () => {
 
@@ -2003,7 +2075,7 @@ describe("channels.ts: the browse view's service switch", () => {
       "  return held.promise; " +
       "};"
     );
-    ctx.evaluate("window.openBrowseModal()");
+    ctx.evaluate("window.harnessExports.openBrowseModal()");
 
     const [ first, second ] = ctx.evaluateJson("Array.from(document.querySelectorAll('#browse-content .wizard-provider-card'), " +
       "(card) => card.getAttribute('data-slug'))") as string[];
@@ -2028,7 +2100,7 @@ describe("channels.ts: the browse view's service switch", () => {
   });
 });
 
-describe("channels.ts: submitBrowseChannels", () => {
+describe("channels/browse: submitBrowseChannels", () => {
 
   test("collects 'add' entries from new+checked checkboxes and POSTs to /config/channels/modify with the right serviceSlug", async () => {
 
@@ -2053,7 +2125,7 @@ describe("channels.ts: submitBrowseChannels", () => {
 
     installFetchSpy(ctx, { message: "Added.", success: true });
 
-    ctx.evaluate("window.submitBrowseChannels()");
+    ctx.evaluate("window.harnessExports.submitBrowseChannels()");
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
@@ -2102,7 +2174,7 @@ describe("channels.ts: submitBrowseChannels", () => {
     );
 
     installFetchSpy(ctx, { success: true });
-    ctx.evaluate("window.submitBrowseChannels()");
+    ctx.evaluate("window.harnessExports.submitBrowseChannels()");
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
@@ -2127,7 +2199,7 @@ describe("channels.ts: submitBrowseChannels", () => {
     );
 
     installFetchSpy(ctx, { success: true });
-    ctx.evaluate("window.submitBrowseChannels()");
+    ctx.evaluate("window.harnessExports.submitBrowseChannels()");
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
@@ -2161,7 +2233,7 @@ describe("channels.ts: submitBrowseChannels", () => {
     );
 
     installFetchSpy(ctx, { success: true });
-    ctx.evaluate("window.submitBrowseChannels()");
+    ctx.evaluate("window.harnessExports.submitBrowseChannels()");
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
@@ -2170,7 +2242,7 @@ describe("channels.ts: submitBrowseChannels", () => {
   });
 });
 
-describe("channels.ts: Browse's words, counts and Select All", () => {
+describe("channels/browse: Browse's words, counts and Select All", () => {
 
   // A lineup field as the server annotates one, on another service unless a row says otherwise.
   const lineupOf = (canonicalKey: string, fields: Readonly<Record<string, unknown>> = {}): Readonly<Record<string, unknown>> => {
@@ -2284,7 +2356,7 @@ describe("channels.ts: Browse's words, counts and Select All", () => {
     assert.equal(ctx.evaluate(selectAll + ".checked"), true, "Select All reads the rows showing");
 
     installFetchSpy(ctx, { success: true });
-    ctx.evaluate("window.submitBrowseChannels()");
+    ctx.evaluate("window.harnessExports.submitBrowseChannels()");
     await ctx.flushAsync();
 
     assert.deepEqual(sentEntries(ctx).map(({ action, canonicalKey }) => [ action, canonicalKey ]), [[ "switch", "elsewhere" ]]);
@@ -2390,7 +2462,7 @@ describe("channels.ts: Browse's words, counts and Select All", () => {
 
     ctx.evaluate(box("OTHER-A") + ".click();");
     installFetchSpy(ctx, { success: true });
-    ctx.evaluate("window.submitBrowseChannels()");
+    ctx.evaluate("window.harnessExports.submitBrowseChannels()");
     await ctx.flushAsync();
 
     assert.deepEqual(sentEntries(ctx).map(({ action, canonicalKey }) => [ action, canonicalKey ]), [ [ "remove", "two" ], [ "switch", "otherkey" ] ],
@@ -2404,7 +2476,7 @@ describe("channels.ts: Browse's words, counts and Select All", () => {
     await openBrowseAndSelectFirstService(ctx, everyState(browsedSlug(ctx)));
     ctx.evaluate(box("NEW") + ".click();");
     ctx.evaluate("window.harnessPosts = 0; window.fetch = () => { window.harnessPosts++; return new Promise((resolve) => { window.harnessAnswer = resolve; }); };");
-    ctx.evaluate("window.submitBrowseChannels()");
+    ctx.evaluate("window.harnessExports.submitBrowseChannels()");
 
     const held = (): boolean => ctx.evaluate("document.getElementById('browse-add-btn').disabled") as boolean;
 
@@ -2438,7 +2510,7 @@ describe("channels.ts: Browse's words, counts and Select All", () => {
 
     await open();
     installFetchSpy(ctx, { message: "Added 1 channel.", success: true });
-    ctx.evaluate("window.submitBrowseChannels()");
+    ctx.evaluate("window.harnessExports.submitBrowseChannels()");
     await ctx.flushAsync();
 
     assert.deepEqual(toasts(ctx), ["Added 1 channel."]);
@@ -2446,7 +2518,7 @@ describe("channels.ts: Browse's words, counts and Select All", () => {
     ctx.evaluate("document.getElementById('toast-container').innerHTML = '';");
     await open();
     installFetchSpy(ctx, { success: true });
-    ctx.evaluate("window.submitBrowseChannels()");
+    ctx.evaluate("window.harnessExports.submitBrowseChannels()");
     await ctx.flushAsync();
 
     assert.deepEqual(toasts(ctx), ["Channels updated."]);
@@ -2454,14 +2526,14 @@ describe("channels.ts: Browse's words, counts and Select All", () => {
     ctx.evaluate("document.getElementById('toast-container').innerHTML = '';");
     await open();
     installFetchSpy(ctx, { error: "No channels provided.", success: false });
-    ctx.evaluate("window.submitBrowseChannels()");
+    ctx.evaluate("window.harnessExports.submitBrowseChannels()");
     await ctx.flushAsync();
 
     assert.deepEqual(toasts(ctx), ["Failed to apply the changes: No channels provided."]);
     assert.equal(apply(ctx), "Apply (add 1)", "the box stands, so a press can answer again");
 
     ctx.evaluate("document.getElementById('toast-container').innerHTML = ''; window.fetch = () => Promise.reject(new Error('The request failed.'));");
-    ctx.evaluate("window.submitBrowseChannels()");
+    ctx.evaluate("window.harnessExports.submitBrowseChannels()");
     await ctx.flushAsync();
 
     assert.deepEqual(toasts(ctx), ["Failed to apply the changes."]);
@@ -2475,7 +2547,7 @@ describe("channels.ts: Browse's words, counts and Select All", () => {
 
       ctx.evaluate("document.getElementById('toast-container').innerHTML = ''; window.fetch = () => Promise.resolve({ json: () => Promise.resolve({ error: " +
         JSON.stringify(error) + ", success: false }), ok: false, status: " + String(status) + " });");
-      ctx.evaluate("window.submitBrowseChannels()");
+      ctx.evaluate("window.harnessExports.submitBrowseChannels()");
     };
 
     await openBrowseAndSelectFirstService(ctx, [{ channelSelector: "NEW", name: "New One" }]);
@@ -2494,7 +2566,7 @@ describe("channels.ts: Browse's words, counts and Select All", () => {
   });
 });
 
-describe("channels.ts: tag manager modal lifecycle", () => {
+describe("channels/tags: tag manager modal lifecycle", () => {
 
   test("openTagManager shows the tag-manager-modal element", async () => {
 
@@ -2505,7 +2577,7 @@ describe("channels.ts: tag manager modal lifecycle", () => {
      */
     assert.equal(getDisplay(ctx, "tag-manager-modal"), "none", "modal starts hidden");
 
-    ctx.evaluate("window.openTagManager()");
+    ctx.evaluate("window.harnessExports.openTagManager()");
 
     assert.equal(getDisplay(ctx, "tag-manager-modal"), "flex");
   });
@@ -2514,15 +2586,15 @@ describe("channels.ts: tag manager modal lifecycle", () => {
 
     await using ctx = await setupChannelsRuntime();
 
-    ctx.evaluate("window.modalDialog.open(document.getElementById('tag-manager-modal'));");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('tag-manager-modal'));");
 
-    ctx.evaluate("window.closeTagManager()");
+    ctx.evaluate("window.harnessExports.closeTagManager()");
 
     assert.equal(getDisplay(ctx, "tag-manager-modal"), "none");
   });
 });
 
-describe("channels.ts: the modals on the page's modal stack", () => {
+describe("kit/modal: the modals on the page's modal stack", () => {
 
   test("the Tag Manager opens over the channels panel with the scroll lock, and Escape closes it and gives the focus back to its opener", async () => {
 
@@ -2589,7 +2661,7 @@ describe("channels.ts: the modals on the page's modal stack", () => {
 
     showChannelsPanel(ctx);
     ctx.evaluate("document.documentElement.setAttribute('data-active-channels-subtab', 'custom-profiles');");
-    ctx.evaluate("window.modalDialog.open(document.getElementById('test-modal'));");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('test-modal'));");
 
     pressKey(ctx, "Escape");
 
@@ -2597,7 +2669,7 @@ describe("channels.ts: the modals on the page's modal stack", () => {
     assert.equal(ctx.evaluate("document.body.style.overflow"), "hidden", "the box holds the scroll lock");
 
     installFetchSpy(ctx, { success: true });
-    ctx.evaluate("window.endProfileTest()");
+    ctx.evaluate("window.harnessExports.endProfileTest()");
     await ctx.flushAsync();
 
     assert.equal(getDisplay(ctx, "test-modal"), "none", "Done closes it");
@@ -2605,7 +2677,7 @@ describe("channels.ts: the modals on the page's modal stack", () => {
   });
 });
 
-describe("channels.ts: window.createTag", () => {
+describe("channels/tags: createTag", () => {
 
   test("early-returns without firing fetch when the input is empty", async () => {
 
@@ -2617,7 +2689,7 @@ describe("channels.ts: window.createTag", () => {
      * present (it's inside the rendered modal) and starts with empty value.
      */
     installFetchSpy(ctx);
-    ctx.evaluate("window.createTag()");
+    ctx.evaluate("window.harnessExports.createTag()");
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
@@ -2632,7 +2704,7 @@ describe("channels.ts: window.createTag", () => {
     ctx.evaluate("document.getElementById('tag-manager-input').value = 'sports';");
 
     installFetchSpy(ctx, { active: [], filterContent: "", modalBody: "", registry: {}, success: true });
-    ctx.evaluate("window.createTag()");
+    ctx.evaluate("window.harnessExports.createTag()");
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
@@ -2661,7 +2733,7 @@ describe("channels.ts: window.createTag", () => {
 
     ctx.evaluate("window.fetch = () => Promise.resolve({ ok: true, json: () => Promise.resolve({ success: false, error: 'Already exists.' }) });");
 
-    ctx.evaluate("window.createTag()");
+    ctx.evaluate("window.harnessExports.createTag()");
     await ctx.flushAsync();
 
     const errorDiv = ctx.document.getElementById("tag-manager-error");
@@ -2672,7 +2744,7 @@ describe("channels.ts: window.createTag", () => {
   });
 });
 
-describe("channels.ts: window.deleteTag and window.restoreTag", () => {
+describe("channels/tags: deleteTag and restoreTag", () => {
 
   test("deleteTag DELETEs /config/tags/<encoded-tag>", async () => {
 
@@ -2680,7 +2752,7 @@ describe("channels.ts: window.deleteTag and window.restoreTag", () => {
 
     installFetchSpy(ctx, { active: [], filterContent: "", modalBody: "", registry: {}, success: true });
 
-    ctx.evaluate("window.deleteTag('news/sports')");
+    ctx.evaluate("window.harnessExports.deleteTag('news/sports')");
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
@@ -2699,7 +2771,7 @@ describe("channels.ts: window.deleteTag and window.restoreTag", () => {
 
     installFetchSpy(ctx, { active: [], filterContent: "", modalBody: "", registry: {}, success: true });
 
-    ctx.evaluate("window.restoreTag('news')");
+    ctx.evaluate("window.harnessExports.restoreTag('news')");
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
@@ -2717,7 +2789,7 @@ describe("channels.ts: window.deleteTag and window.restoreTag", () => {
   });
 });
 
-describe("channels.ts: window.startTagRename", () => {
+describe("channels/tags: startTagRename", () => {
 
   test("replaces the supplied span with an input pre-populated with the old tag value", async () => {
 
@@ -2730,7 +2802,7 @@ describe("channels.ts: window.startTagRename", () => {
       "document.body.insertAdjacentHTML('beforeend', '<span id=\"trn-host\"><span id=\"trn-pill\">news</span></span>');"
     );
 
-    ctx.evaluate("window.startTagRename(document.getElementById('trn-pill'), 'news')");
+    ctx.evaluate("window.harnessExports.startTagRename(document.getElementById('trn-pill'), 'news')");
 
     const host = ctx.document.getElementById("trn-host");
     const input = host?.querySelector("input.tag-rename-input") as unknown as { value: string } | null;
@@ -2752,7 +2824,7 @@ describe("channels.ts: window.startTagRename", () => {
     );
 
     installFetchSpy(ctx);
-    ctx.evaluate("window.startTagRename(document.getElementById('trn-pill2'), 'old')");
+    ctx.evaluate("window.harnessExports.startTagRename(document.getElementById('trn-pill2'), 'old')");
 
     /* We construct and dispatch a synthetic keydown to mirror how a real Escape press arrives. Production assigns inp.onkeydown, and happy-dom's dispatchEvent
      * reaches that property handler through the element's property-listener map, so this dispatch is the real Escape trigger and restores the pill.
@@ -2791,7 +2863,7 @@ describe("channels.ts: window.startTagRename", () => {
     );
 
     installFetchSpy(ctx, { active: [], filterContent: "", modalBody: "", registry: {}, success: true });
-    ctx.evaluate("window.startTagRename(document.getElementById('trn-pill3'), 'old')");
+    ctx.evaluate("window.harnessExports.startTagRename(document.getElementById('trn-pill3'), 'old')");
 
     /* Set the new value, then invoke onkeydown with Enter. The submit() function inside startTagRename does the POST.
      */
@@ -2829,7 +2901,7 @@ describe("channels.ts: window.startTagRename", () => {
     );
 
     installFetchSpy(ctx);
-    ctx.evaluate("window.startTagRename(document.getElementById('trn-pill4'), 'same')");
+    ctx.evaluate("window.harnessExports.startTagRename(document.getElementById('trn-pill4'), 'same')");
 
     ctx.evaluate(
       "const inp4 = document.querySelector('#trn-host4 input.tag-rename-input');" +
@@ -2905,7 +2977,7 @@ describe("channels.ts: window.startTagRename", () => {
   });
 });
 
-describe("channels.ts: window.toggleTagColumnFilter", () => {
+describe("channels/tags: toggleTagColumnFilter", () => {
 
   test("toggleTagColumnFilter inverts the all-checked state to all-unchecked and vice versa", async () => {
 
@@ -2921,20 +2993,20 @@ describe("channels.ts: window.toggleTagColumnFilter", () => {
     );
 
     // From all-checked, toggle should uncheck both.
-    ctx.evaluate("window.toggleTagColumnFilter()");
+    ctx.evaluate("window.harnessExports.toggleTagColumnFilter()");
 
     assert.equal((ctx.document.getElementById("tg-cb-a") as unknown as { checked: boolean }).checked, false);
     assert.equal((ctx.document.getElementById("tg-cb-b") as unknown as { checked: boolean }).checked, false);
 
     // From any-unchecked, toggle should check all.
-    ctx.evaluate("window.toggleTagColumnFilter()");
+    ctx.evaluate("window.harnessExports.toggleTagColumnFilter()");
 
     assert.equal((ctx.document.getElementById("tg-cb-a") as unknown as { checked: boolean }).checked, true);
     assert.equal((ctx.document.getElementById("tg-cb-b") as unknown as { checked: boolean }).checked, true);
   });
 });
 
-describe("channels.ts: playlist hint dropdown", () => {
+describe("channels/tags: playlist hint dropdown", () => {
 
   test("showPlaylistHint constructs the playlist URL using the include form when fewer tags are checked than unchecked", async () => {
 
@@ -2961,7 +3033,7 @@ describe("channels.ts: playlist hint dropdown", () => {
      * by passing { menu: ... } - but production calls toggleDropdown(btn, { onOpen }) without a menu option, so toggleDropdown finds the menu via DOM convention.
      * For this test, the most reliable surface is to call showPlaylistHint and then read the popover content from any rendered .playlist-hint-content node.
      */
-    ctx.evaluate("window.showPlaylistHint(document.getElementById('plh-btn'))");
+    ctx.evaluate("window.harnessExports.showPlaylistHint(document.getElementById('plh-btn'))");
 
     const content = ctx.document.querySelector(".playlist-hint-content");
 
@@ -2991,7 +3063,7 @@ describe("channels.ts: playlist hint dropdown", () => {
       "'<div class=\"dropdown-menu\" id=\"plh-menu2\"></div>');"
     );
 
-    ctx.evaluate("window.showPlaylistHint(document.getElementById('plh-btn2'))");
+    ctx.evaluate("window.harnessExports.showPlaylistHint(document.getElementById('plh-btn2'))");
 
     const codeEl = ctx.document.querySelector(".playlist-hint-content code");
 
@@ -3016,7 +3088,7 @@ describe("channels.ts: playlist hint dropdown", () => {
       "});"
     );
 
-    ctx.evaluate("window.copyPlaylistHintUrl()");
+    ctx.evaluate("window.harnessExports.copyPlaylistHintUrl()");
     await ctx.flushAsync();
 
     assert.equal(ctx.evaluate("window.harnessClipboardWrite"), "http://example.test/playlist?tag=a,b");
@@ -3029,7 +3101,7 @@ describe("channels.ts: playlist hint dropdown", () => {
    */
   function narrowFilter(ctx: DisposableDomTestContext): void {
 
-    ctx.evaluate("document.querySelector('.tag-filter-checkbox').checked = false; channelTable.applyTagColumnFilter();" +
+    ctx.evaluate("document.querySelector('.tag-filter-checkbox').checked = false; harnessExports.channelTable.applyTagColumnFilter();" +
       "(() => { window.harnessFocusCalls = []; const focus = HTMLElement.prototype.focus; HTMLElement.prototype.focus = function(options) { " +
       "window.harnessFocusCalls.push({ copy: this.closest('.playlist-hint-content') !== null, preventScroll: options?.preventScroll ?? null }); " +
       "return focus.call(this, options); }; })();");
@@ -3061,11 +3133,11 @@ describe("channels.ts: playlist hint dropdown", () => {
   });
 });
 
-describe("channels.ts: the tag filter controls respond to clicks", () => {
+describe("channels/tags: the tag filter controls respond to clicks", () => {
 
-  /* The rows above drive the tag filter through its window.* entry points. The rows here drive it the way an operator does - a click on the rendered control -
-   * so they cover the whole path from the emitted markup through the document-level dispatcher into the handler. A trigger whose markup cancels its own
-   * dispatch passes every window.* row and fails these.
+  /* The rows above drive the tag filter through its functions. The rows here drive it the way an operator does - a click on the rendered control - so they
+   * cover the whole path from the emitted markup through the document-level dispatcher into the handler. A trigger whose markup cancels its own dispatch passes
+   * every row that calls a function and fails these.
    */
 
   test("a click on the tag filter funnel opens the tag filter menu", async () => {
@@ -3117,13 +3189,13 @@ describe("channels.ts: the tag filter controls respond to clicks", () => {
   });
 });
 
-describe("channels.ts: setup wizard handlers", () => {
+describe("channels/setup: setup wizard handlers", () => {
 
   test("openSetupWizard opens the setup-modal on the first step: its words and the ranked list, by its grips, with Channel Website on it", async () => {
 
     await using ctx = await setupChannelsRuntime();
 
-    ctx.evaluate("window.openSetupWizard()");
+    ctx.evaluate("window.harnessExports.openSetupWizard()");
 
     assert.equal(getDisplay(ctx, "setup-modal"), "flex", "setup-modal must be visible after openSetupWizard");
     assert.equal(ctx.document.querySelector("#setup-content .wizard-hint")?.textContent,
@@ -3141,7 +3213,7 @@ describe("channels.ts: setup wizard handlers", () => {
 
     await using ctx = await setupChannelsRuntime({ setupServices: LOGIN_STEP_SERVICES });
 
-    ctx.evaluate("window.openSetupWizard()");
+    ctx.evaluate("window.harnessExports.openSetupWizard()");
     installFetchSpy(ctx, { success: true });
     checkSetupServices(ctx);
     installHoldRig(ctx);
@@ -3174,7 +3246,7 @@ describe("channels.ts: setup wizard handlers", () => {
 
     await using ctx = await setupChannelsRuntime({ setupServices: LOGIN_STEP_SERVICES });
 
-    ctx.evaluate("window.openSetupWizard()");
+    ctx.evaluate("window.harnessExports.openSetupWizard()");
     installFetchSpy(ctx, { success: true });
     checkSetupServices(ctx);
     pressSetupGrip(ctx, "hulu", "ArrowUp");
@@ -3197,7 +3269,7 @@ describe("channels.ts: setup wizard handlers", () => {
 
     await using ctx = await setupChannelsRuntime({ setupServices: LOGIN_STEP_SERVICES });
 
-    ctx.evaluate("window.openSetupWizard()");
+    ctx.evaluate("window.harnessExports.openSetupWizard()");
     installFetchSpy(ctx, { success: true });
     clickWizardNext(ctx, "setup-modal");
     await ctx.flushAsync();
@@ -3211,7 +3283,7 @@ describe("channels.ts: setup wizard handlers", () => {
 
     await using ctx = await setupChannelsRuntime({ setupServices: LOGIN_STEP_SERVICES });
 
-    ctx.evaluate("window.openSetupWizard()");
+    ctx.evaluate("window.harnessExports.openSetupWizard()");
     checkSetupServices(ctx);
     installFetchSpy(ctx, { success: true });
     pressSetupGrip(ctx, "hulu", "ArrowUp");
@@ -3234,10 +3306,10 @@ describe("channels.ts: setup wizard handlers", () => {
     /* Open the wizard via the public entry point so the closure-scoped controller is in the open state when we call skipSetup. Without the open call, the
      * close from skipSetup would still execute (closing twice is a no-op) but we want to assert the open->closed transition.
      */
-    ctx.evaluate("window.openSetupWizard()");
+    ctx.evaluate("window.harnessExports.openSetupWizard()");
 
     installFetchSpy(ctx, { success: true });
-    ctx.evaluate("window.skipSetup()");
+    ctx.evaluate("window.harnessExports.skipSetup()");
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
@@ -3259,7 +3331,7 @@ describe("channels.ts: setup wizard handlers", () => {
      */
     await using ctx = await setupChannelsRuntime();
 
-    ctx.evaluate("window.openSetupWizard()");
+    ctx.evaluate("window.harnessExports.openSetupWizard()");
     ctx.evaluate(
       "window.fetch = () => Promise.resolve({ ok: true, json: () => Promise.resolve({" +
       "  success: true," +
@@ -3267,7 +3339,7 @@ describe("channels.ts: setup wizard handlers", () => {
       "}) });"
     );
 
-    ctx.evaluate("window.finishSetup()");
+    ctx.evaluate("window.harnessExports.finishSetup()");
     await ctx.flushAsync();
 
     assert.equal(getDisplay(ctx, "setup-modal"), "none");
@@ -3280,7 +3352,7 @@ describe("channels.ts: setup wizard handlers", () => {
     // The list's save answers 400 with its refusal, so the step's validation resolves to the server's reason rather than advancing to the login step.
     await using ctx = await setupChannelsRuntime({ setupServices: LOGIN_STEP_SERVICES });
 
-    ctx.evaluate("window.openSetupWizard()");
+    ctx.evaluate("window.harnessExports.openSetupWizard()");
     checkSetupServices(ctx);
     ctx.evaluate("window.fetch = () => Promise.resolve({ ok: false, json: () => Promise.resolve(" + JSON.stringify({ error: UNKNOWN_SERVICE_MESSAGE, success: false }) +
       ") });");
@@ -3297,7 +3369,7 @@ describe("channels.ts: setup wizard handlers", () => {
     // The list's save answers with a refusal that carries no reason, so the step's validation resolves to the refusal path's own fallback sentence.
     await using ctx = await setupChannelsRuntime({ setupServices: LOGIN_STEP_SERVICES });
 
-    ctx.evaluate("window.openSetupWizard()");
+    ctx.evaluate("window.harnessExports.openSetupWizard()");
     checkSetupServices(ctx);
     ctx.evaluate("window.fetch = () => Promise.resolve({ ok: false, json: () => Promise.resolve({ success: false }) });");
     clickWizardNext(ctx, "setup-modal");
@@ -3313,7 +3385,7 @@ describe("channels.ts: setup wizard handlers", () => {
     // The list's save rejects before any answer arrives, so the step's validation resolves to its own fallback sentence rather than advancing.
     await using ctx = await setupChannelsRuntime({ setupServices: LOGIN_STEP_SERVICES });
 
-    ctx.evaluate("window.openSetupWizard()");
+    ctx.evaluate("window.harnessExports.openSetupWizard()");
     checkSetupServices(ctx);
     ctx.evaluate("window.fetch = () => Promise.reject(new Error('Network down.'));");
     clickWizardNext(ctx, "setup-modal");
@@ -3328,7 +3400,7 @@ describe("channels.ts: setup wizard handlers", () => {
 
     await using ctx = await setupChannelsRuntime({ setupServices: LOGIN_STEP_SERVICES });
 
-    ctx.evaluate("window.openSetupWizard()");
+    ctx.evaluate("window.harnessExports.openSetupWizard()");
     checkSetupServices(ctx);
     installFetchSpy(ctx, { persistenceWarning: "The service selection could not be saved to disk.", success: true });
     clickWizardNext(ctx, "setup-modal");
@@ -3399,7 +3471,7 @@ describe("channels.ts: setup wizard handlers", () => {
   });
 });
 
-describe("channels.ts: the Setup Wizard's login step", () => {
+describe("channels/setup: the Setup Wizard's login step", () => {
 
   test("Log in posts /auth/login with the service tag alone and renders the waiting state on success", async () => {
 
@@ -3516,7 +3588,7 @@ describe("channels.ts: the Setup Wizard's login step", () => {
     // renders for a list naming it, which this one is made from.
     await using ctx = await setupChannelsRuntime({ setupServices: [ { displayName: "customtag", tag: "customtag" }, ...LOGIN_STEP_SERVICES ] });
 
-    ctx.evaluate("window.openSetupWizard()");
+    ctx.evaluate("window.harnessExports.openSetupWizard()");
     ctx.evaluate("(() => { const row = document.querySelector('#setup-service-list .service-row[data-tag=\"hulu\"]').cloneNode(true); " +
       "row.setAttribute('data-tag', 'customtag'); document.querySelector('#setup-service-list .service-list-other').prepend(row); })();");
     checkSetupServices(ctx, [ "customtag", "fios", "hulu" ]);
@@ -3535,19 +3607,19 @@ describe("channels.ts: the Setup Wizard's login step", () => {
   });
 });
 
-describe("channels.ts: window.applyTagResponse", () => {
+describe("channels/tags: applyTagResponse", () => {
 
   test("updates the tag-manager-modal-content innerHTML and the tag-filter-menu innerHTML, then applies the patch", async () => {
 
-    /* applyTagResponse is the cross-script helper used by both channels.ts (createTag, deleteTag, restoreTag, startTagRename) and config.ts (bulkToggleTag). It
-     * has these side effects: modalBody -> #tag-manager-modal-content innerHTML; filterContent -> #tag-filter-menu innerHTML, the user's unchecked tags
-     * unchecked again, followed by channelTable.applyTagColumnFilter; patch -> channelTable.applyPatch; and a toast carrying the server's message or the
-     * caller's fallback. We assert the modal body, the filter menu, the patch and the toast.
+    /* applyTagResponse is the helper used by both the tag manager (createTag, deleteTag, restoreTag, startTagRename) and the channel actions
+     * (bulkToggleTag). It has these side effects: modalBody -> #tag-manager-modal-content innerHTML; filterContent -> #tag-filter-menu innerHTML, the user's
+     * unchecked tags unchecked again, followed by channelTable.applyTagColumnFilter; patch -> channelTable.applyPatch; and a toast carrying the server's message
+     * or the caller's fallback. We assert the modal body, the filter menu, the patch and the toast.
      */
     await using ctx = await setupChannelsRuntime();
 
     ctx.evaluate(
-      "window.applyTagResponse({" +
+      "window.harnessExports.applyTagResponse({" +
       "  modalBody: '<div id=\"tmb-witness\">replaced modal</div>'," +
       "  filterContent: '<div id=\"tfm-witness\">replaced filter</div>'," +
       "  patch: { counts: { disabled: 0, enabled: 99, predefined: 50, total: 99, user: 1 } }" +
@@ -3562,6 +3634,23 @@ describe("channels.ts: window.applyTagResponse", () => {
 
     assert.ok(toast, "toast message must surface");
     assert.match(toast.textContent, /Tag updated\./);
+  });
+
+  test("the server's message wins over the caller's in a tag response's toast, and an empty one leaves the caller's", async () => {
+
+    // A tag change's answer can carry the server's own sentence, the playlist's reload hint among it, which the toast shows in place of the caller's.
+    await using ctx = await setupChannelsRuntime();
+
+    const toastAfter = (message: string): unknown => {
+
+      ctx.evaluate("document.getElementById('toast-container').replaceChildren(); window.harnessExports.applyTagResponse({ message: " + JSON.stringify(message) +
+        ", success: true }, 'Tag updated.');");
+
+      return ctx.evaluate("document.querySelector('#toast-container .toast').firstChild.textContent");
+    };
+
+    assert.equal(toastAfter("Tag created: News." + PLAYLIST_HINT), "Tag created: News." + PLAYLIST_HINT, "the server's message shows");
+    assert.equal(toastAfter(""), "Tag updated.", "and an empty one leaves the caller's");
   });
 
   test("a response's menu keeps the tags the user unchecked, starts a new tag checked, drops a deleted one and filters by the kept selection", async () => {
@@ -3582,7 +3671,7 @@ describe("channels.ts: window.applyTagResponse", () => {
       "'<tr id=\"display-row-tgr2\" data-channel-tags=\"Fresh\"><td></td></tr>' + " +
       "'</tbody></table>');"
     );
-    ctx.evaluate("window.applyTagResponse({ filterContent: " + JSON.stringify(tagFilterContent([ "Fresh", "Kept" ])) + " }, 'Tag deleted: Gone');");
+    ctx.evaluate("window.harnessExports.applyTagResponse({ filterContent: " + JSON.stringify(tagFilterContent([ "Fresh", "Kept" ])) + " }, 'Tag deleted: Gone');");
 
     assert.equal(ctx.evaluate("document.querySelector('.tag-filter-checkbox[data-tag=\"Kept\"]').checked"), false, "the tag the user unchecked should stay unchecked");
     assert.equal(ctx.evaluate("document.querySelector('.tag-filter-checkbox[data-tag=\"Fresh\"]').checked"), true, "a new tag should start checked");
@@ -3607,7 +3696,7 @@ describe("channels.ts: window.applyTagResponse", () => {
       "'<table><tbody><tr id=\"display-row-trf1\" data-channel-tags=\"Renamed\"><td></td></tr></tbody></table>');"
     );
     installFetchSpy(ctx, { filterContent: tagFilterContent([ "Other", "Renamed" ]), success: true });
-    ctx.evaluate("window.startTagRename(document.getElementById('trf-pill'), 'Old')");
+    ctx.evaluate("window.harnessExports.startTagRename(document.getElementById('trf-pill'), 'Old')");
     ctx.evaluate(
       "const trfInput = document.querySelector('#trf-host input.tag-rename-input');" +
       "trfInput.value = 'Renamed';" +
@@ -3686,7 +3775,7 @@ describe("channels.ts: window.applyTagResponse", () => {
 
     openTagManagerWith(ctx, [ "Alpha", "Beta" ]);
     installFetchSpy(ctx, { modalBody: tagManagerBody(["Alpha"]), success: true });
-    ctx.evaluate("document.querySelector('#tag-manager-modal .wizard-buttons .btn-primary').focus(); window.deleteTag('Beta');");
+    ctx.evaluate("document.querySelector('#tag-manager-modal .wizard-buttons .btn-primary').focus(); window.harnessExports.deleteTag('Beta');");
     await ctx.flushAsync();
 
     assert.equal(ctx.evaluate("document.activeElement === document.querySelector('#tag-manager-modal .wizard-buttons .btn-primary')"), true, "Done keeps the focus");
@@ -3730,13 +3819,13 @@ describe("channels.ts: window.applyTagResponse", () => {
   });
 });
 
-describe("channels.ts: auto-open of the Setup Wizard on first visit", () => {
+describe("channels/setup: auto-open of the Setup Wizard on first visit", () => {
 
   test("opens the setup-modal on IIFE init when data-setup-completed='false' (default state)", async () => {
 
-    /* The setup-modal carries data-setup-completed='false' when CONFIG.channels.setupCompleted is false (the fresh-install default). The channels.ts IIFE-tail
-     * code reads this attribute and calls openSetupWizard() automatically. We confirm by NOT flipping the attribute (via the leaveSetupIncomplete option) and
-     * asserting the modal is visible after the script runs.
+    /* The setup-modal carries data-setup-completed='false' when CONFIG.channels.setupCompleted is false (the fresh-install default). The Setup Wizard's
+     * start-up reads this attribute and calls openSetupWizard() as its last act. We confirm by NOT flipping the attribute (via the leaveSetupIncomplete option)
+     * and asserting the modal is visible after the page starts.
      */
     await using ctx = await setupChannelsRuntime({ leaveSetupIncomplete: true });
 
@@ -3746,13 +3835,36 @@ describe("channels.ts: auto-open of the Setup Wizard on first visit", () => {
 
   test("does NOT open the setup-modal on IIFE init when data-setup-completed='true'", async () => {
 
-    /* The negative case: setupChannelsRuntime() flips the attribute to 'true' before running the scripts, so the auto-open branch is skipped and the modal
+    /* The negative case: setupChannelsRuntime() flips the attribute to 'true' before the page starts, so the auto-open branch is skipped and the modal
      * stays hidden.
      */
     await using ctx = await setupChannelsRuntime();
 
     assert.equal(getDisplay(ctx, "setup-modal"), "none",
       "setup-modal must NOT auto-open when setupCompleted is true");
+  });
+
+  test("a first visit's wizard shows the offered order though a list is saved", async () => {
+
+    /* The load opens the wizard ahead of the Services tab's start-up, handing it the rows the server offered, so the open reads no saved list. The row plants a
+     * saved list on the Services panel, which the Services tab reads as the list the server last accepted, ranking services of Other Services ahead of Channel
+     * Website, so a wizard that read it would rank them.
+     */
+    await using ctx = await setupChannelsRuntime({ beforeScripts: (page) => {
+
+      page.evaluate("(() => { const tags = (rows) => Array.from(document.querySelectorAll('#setup-service-list ' + rows + ' .service-row'), " +
+        "(row) => row.getAttribute('data-tag')); window.harnessOffered = tags('.service-list-ranked'); " +
+        "window.harnessSaved = [ ...tags('.service-list-other').slice(0, 2), 'direct' ]; " +
+        "document.querySelector('#channels-subtab-services [data-service-order]').setAttribute('data-service-order', JSON.stringify(window.harnessSaved)); })();");
+    }, leaveSetupIncomplete: true });
+
+    const saved = ctx.evaluateJson("window.harnessSaved") as string[];
+
+    assert.equal(saved.length, 3, "precondition: the saved list ranks services of Other Services ahead of Channel Website");
+    assert.deepEqual(ctx.evaluateJson("window.harnessExports.readSavedServiceOrder()"), saved, "precondition: the Services tab reads the planted list as the saved one");
+    assert.equal(getDisplay(ctx, "setup-modal"), "flex", "precondition: the load opened the wizard");
+    assert.deepEqual(ctx.evaluateJson("Array.from(document.querySelectorAll('#setup-service-list .service-list-ranked .service-row'), " +
+      "(row) => row.getAttribute('data-tag'))"), ctx.evaluateJson("window.harnessOffered"), "the wizard ranks the rows the server offered");
   });
 });
 

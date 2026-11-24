@@ -10,7 +10,7 @@ import { getChannelAvailability, getChannelSource, getEffectiveOrder, getResolve
   mutateServiceOrder } from "../../../src/config/services.ts";
 import type { BootedApp } from "../../helpers/integration.helpers.ts";
 import type { ChannelSourceChoice } from "../../../src/types/index.ts";
-import { PLAYLIST_HINT } from "../../../src/routes/config/channels/http/playlistHint.ts";
+import { PLAYLIST_HINT } from "../../../src/routes/config/channels/http/playlistHint.shared.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { markSourcePlayed } from "../../../src/config/health.ts";

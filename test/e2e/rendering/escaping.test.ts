@@ -1,7 +1,7 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * escaping.test.ts: Integration coverage for the guarantee that every server-rendered surface (HTML rows, tag manager, M3U playlist) safely handles
- * user-supplied strings. The escapeHtml helper at src/utils/markup.ts maps {<, >, &, ", '} to HTML entities; the table renderer
+ * user-supplied strings. The escapeHtml helper at src/utils/markup.shared.ts maps {<, >, &, ", '} to HTML entities; the table renderer
  * uses it on every user-content position; the M3U generator at src/routes/playlist.ts uses escapeM3uAttribute (src/utils/m3u.ts) to backslash-escape the
  * structural characters of an M3U quoted-string (`"` and `\`) and to collapse forbidden line breaks into a single space. Each test below asserts the contract
  * that surface is supposed to honor, and the tests use one fixture string with every dangerous character so a regression in any single replacement path
@@ -23,7 +23,7 @@ import { describe, test } from "node:test";
 import { generateChannelRowHtml, generateTagManagerBody } from "../../../src/routes/config/channels/table.ts";
 import { mutateChannels, setTagRegistry } from "../../../src/config/userChannels.ts";
 import assert from "node:assert/strict";
-import { escapeHtml } from "../../../src/utils/markup.ts";
+import { escapeHtml } from "../../../src/utils/markup.shared.ts";
 import { escapeM3uAttribute } from "../../../src/utils/m3u.ts";
 import { generateChannelEditor } from "../../../src/routes/config/channels/editor.ts";
 import { getProfiles } from "../../../src/config/profiles.ts";

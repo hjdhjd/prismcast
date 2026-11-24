@@ -3,17 +3,19 @@
  * loginAlert.ts: The login alert and the login check's pop-ups for PrismCast: the enabled services and the listed sites whose login lapsed, and where each check
  * of a login stands, rendered on the server for the status stream and the page.
  */
-import { CHANNEL_WEBSITE_TAG, getAllServiceTags, getServiceDisplayName, isAutomaticLoginInEffect, isChannelWebsite, isServiceTagEnabled, linksThroughTvProvider,
-  offersAutomaticLogin } from "../../config/services.ts";
 import { LOGIN_STATE_WORDS, loginStateClass, serviceDisplaySpan } from "../components.ts";
+import type { LoginAlertView, LoginCheckView } from "./loginAlert.shared.ts";
 import type { LoginAttemptStop, TvEverywhereLoginStop } from "../../config/health.ts";
 import type { Nullable, ServiceAsk, SignInSubject } from "../../types/index.ts";
 import { SIGN_INS, TV_PROVIDERS, getSignIn, getSignInName } from "../../providers/index.ts";
 import { assertNever, escapeHtml, serializeAttrs } from "../../utils/index.ts";
 import { emitLoginAlert, emitLoginCheck } from "../../streaming/statusEmitter.ts";
+import { getAllServiceTags, getServiceDisplayName, isAutomaticLoginInEffect, isChannelWebsite, isServiceTagEnabled, linksThroughTvProvider,
+  offersAutomaticLogin } from "../../config/services.ts";
 import { getLinkEntry, getLoginAttemptEnd, getSignInState, getSignInsWithStoppedLoginAttempts, getSubjectsNeedingLogin, getSubjectsWithTvEverywhereLoginStops,
   isLoginAttemptStop, subscribeToHealth } from "../../config/health.ts";
-import { ACTIONS } from "../clientActions.ts";
+import { ACTIONS } from "../clientActions.shared.ts";
+import { CHANNEL_WEBSITE_TAG } from "../../config/services.shared.ts";
 import { ICON_LOGIN } from "../icons.ts";
 import type { ListedSubjectChannels } from "../../config/userChannels.ts";
 import type { LoginCheck } from "../../browser/precaching.ts";
@@ -143,45 +145,6 @@ export type LoginAlertEntry = ServiceDisplay & {
   // The site's domain, the one its needs-login flag is kept under, which names it and draws its icon, and which its Log in opens and its Dismiss carries.
   readonly domain: string;
 });
-
-/**
- * The login alert as the page shows it: strings the server renders, the alert's each empty while the alert names no service, and the Services tab's login
- * buttons, which every view carries. The badge is text with no surrounding whitespace, so the element holding it is empty exactly when the badge is; the menu,
- * the lines and the buttons are HTML.
- */
-export interface LoginAlertView {
-
-  // The header badge's text: the count of services that need login, in words. The stylesheet draws the badge's dot, so the text carries no sign of its own.
-  readonly badge: string;
-
-  // The Overview's lines, one warning per service with its buttons: a Log in, and a Dismiss unless a sign-in record's entry carries a stop.
-  readonly lines: string;
-
-  // The badge menu's rows, one per service with the same buttons as its line.
-  readonly menu: string;
-
-  // Each service's login button for its Services tab row, keyed by the service's tag, which the page writes into the row's place in place of the one it holds.
-  readonly serviceLogins: Readonly<Record<string, string>>;
-}
-
-/**
- * A login check as the page shows it: one pop-up's text and kind, the server's render, with the service and the check's state the page reads to hold a Checking
- * pop-up until that service's result replaces it.
- */
-export interface LoginCheckView {
-
-  // The pop-up's text.
-  readonly message: string;
-
-  // The id of the checked service's sign-in record, which the page holds a Checking pop-up by.
-  readonly service: string;
-
-  // Checking once the check has started, and then the check's verdict.
-  readonly state: LoginCheck["state"];
-
-  // The pop-up's kind, which sets how it looks and how long it shows.
-  readonly type: "info" | "success" | "warning";
-}
 
 // The words an Overview line adds after the service's name. The space keeps the sentence whole for a screen reader, and the row's flex layout sets what the eye sees.
 const LINE_WORDS = " <span class=\"login-alert-words\">needs you to log in.</span>";
@@ -436,7 +399,7 @@ function renderServiceRow({ closesDropdown, entry, link, words }: { closesDropdo
 /**
  * Renders an Overview line's link to the automatic login switch its subject could use: an anchor to the switch's row on the Services tab, its words in the form
  * linksThroughTvProvider places for the switch. The tag is escaped for the attribute and never URI-encoded, because every tag a switch serves, direct or a sign-in
- * record's id, is lowercase letters an address carries as written, so the tab script reads the row as the tag reads.
+ * record's id, is lowercase letters an address carries as written, so the page's tabs read the row as the tag reads.
  * @param entry - The subject.
  * @returns The link's HTML, or an empty string when the entry names no switch.
  */

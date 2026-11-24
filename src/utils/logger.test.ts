@@ -7,7 +7,7 @@
  */
 import { LOG, displayLine, isConsoleLogging, isDebugLogging, setConsoleLogging, setDebugLogging } from "./logger.ts";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
-import type { LogEntry } from "./logEmitter.ts";
+import type { LogEntry } from "./logEmitter.shared.ts";
 import assert from "node:assert/strict";
 import { initDebugFilter } from "./debugFilter.ts";
 import { runWithStreamContext } from "./streamContext.ts";

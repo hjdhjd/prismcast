@@ -16,6 +16,7 @@ import { makeExpressStub, makeReqRes } from "../express.helpers.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import type { ChannelSelectionConfig } from "../../types/index.ts";
 import { PROFILE_CATEGORIES } from "../../types/index.ts";
+import type { ProfileWizardData } from "./services.shared.ts";
 import { URL_REQUIRED_MESSAGE } from "../../config/userChannels.ts";
 import assert from "node:assert/strict";
 import { initializeDataDir } from "../../config/paths.ts";
@@ -23,22 +24,21 @@ import os from "node:os";
 import path from "node:path";
 import { resolveProfile } from "../../config/profiles.ts";
 
-/* Extracts a serialized wizard registry from the modal HTML by slicing the JSON between its assignment marker and the next statement boundary. The data block is
- * `window.__wizardCategories = [...];window.__wizardProfiles = {...};window.__wizardStrategies = [...];window.__wizardFields = [...];</script>`, so each
- * registry is bounded on both sides by a literal the others cannot contain.
+// The open tag of the profile wizard's data block.
+const WIZARD_DATA_OPEN = "<script type=\"application/json\" id=\"profile-wizard-data\">";
+
+/* Reads the profile wizard's data block from the modal HTML: the JSON between the block's open tag and the end tag that closes it, which no value inside it can
+ * write, because the block's writer escapes each "<".
  */
-function extractRegistry(html: string, startMarker: string, endMarker: string): unknown {
+function wizardData(html: string): ProfileWizardData {
 
-  const start = html.indexOf(startMarker);
+  const start = html.indexOf(WIZARD_DATA_OPEN);
 
-  assert.ok(start >= 0, "the data block contains " + startMarker);
+  assert.ok(start >= 0, "the modal carries the profile wizard's data block");
 
-  const from = start + startMarker.length;
-  const end = html.indexOf(endMarker, from);
+  const from = start + WIZARD_DATA_OPEN.length;
 
-  assert.ok(end >= 0, "the data block terminates " + startMarker);
-
-  return JSON.parse(html.slice(from, end));
+  return JSON.parse(html.slice(from, html.indexOf("</script>", from))) as ProfileWizardData;
 }
 
 /* The Express stub helper (makeExpressStub) is a shared cross-cutting test helper imported from ../express.helpers.ts. It records every route registration AND
@@ -177,24 +177,20 @@ describe("generateProfileWizardModal", () => {
 
   test("embeds the wizard registries as JSON in a single <script> data block", () => {
 
-    // The data-driven wizard pulls categories, profile groupings, strategies, and fields from window.__wizardCategories/__wizardProfiles/__wizardStrategies/
-    // __wizardFields. All four must be set in a single <script> tag that the wizard reads on init, with the category registry leading it.
+    // The data-driven wizard draws categories, profile groupings, strategies, and fields from one data block, which it reads as the page starts.
     const html = generateProfileWizardModal();
 
-    assert.match(html, /<script>window\.__wizardCategories\s*=/, "the category registry is embedded, and leads the block");
-    assert.match(html, /window\.__wizardProfiles\s*=/, "profile registry is embedded");
-    assert.match(html, /window\.__wizardStrategies\s*=/, "strategy registry is embedded");
-    assert.match(html, /window\.__wizardFields\s*=/, "field registry is embedded");
+    assert.equal(html.split(WIZARD_DATA_OPEN).length - 1, 1, "the registries reach the page in one data block");
+    assert.deepEqual(Object.keys(wizardData(html)).toSorted(), [ "categories", "fields", "profiles", "strategies" ], "the block carries each registry");
   });
 
   test("the embedded category registry is PROFILE_CATEGORIES itself", () => {
 
     /* The wizard renders its base-profile headings and category prose from this registry, so what the page carries has to be the same table the dropdown and
-     * the profile reference render server-side. Slicing to the next assignment locks the member's position as well: the category registry leads the block,
-     * which is what keeps the markers the other three extractions slice on where they are.
+     * the profile reference render server-side.
      */
     const html = generateProfileWizardModal();
-    const categories = extractRegistry(html, "window.__wizardCategories = ", ";window.__wizardProfiles");
+    const categories = wizardData(html).categories;
 
     assert.deepEqual(categories, JSON.parse(JSON.stringify(PROFILE_CATEGORIES)), "the embedded registry round-trips to the table");
   });
@@ -279,7 +275,7 @@ describe("generateProfileWizardModal", () => {
     // hideSelector and dismissSelector are text-type entries in the unified field registry - the wizard renders them as inputs and round-trips their values. The
     // dismissSelector field is what lets a user configure per-site modal dismissal from the builder.
     const html = generateProfileWizardModal();
-    const fields = extractRegistry(html, "window.__wizardFields = ", ";</script>") as { id: string; type: string }[];
+    const fields = wizardData(html).fields;
 
     const byId = new Map(fields.map((field) => [ field.id, field ]));
 
@@ -294,7 +290,7 @@ describe("generateProfileWizardModal", () => {
      * the blessed complete-object round-trip from surfacing a builder-authored field as a validation error.
      */
     const html = generateProfileWizardModal();
-    const fields = extractRegistry(html, "window.__wizardFields = ", ";</script>") as { id: string; type: string }[];
+    const fields = wizardData(html).fields;
 
     for(const field of fields) {
 
@@ -317,7 +313,7 @@ describe("generateProfileWizardModal", () => {
     };
 
     const html = generateProfileWizardModal();
-    const strategies = extractRegistry(html, "window.__wizardStrategies = ", ";window.__wizardFields") as { fields: { id: string }[] }[];
+    const strategies = wizardData(html).strategies;
 
     for(const strategy of strategies) {
 

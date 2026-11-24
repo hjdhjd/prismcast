@@ -1,0 +1,1115 @@
+/* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
+ *
+ * wizard.ts: The profile builder wizard: a custom profile's base, its channel selection strategy, its fields and its domains, created new or edited, saved through
+ * the Services tab's save queue and, on its Save & Test, tested at once.
+ */
+import type { DomainMapping, ProfileListing, ProfileWizardData, ProfileWrite, StoredProfile } from "../../routes/config/services.shared.ts";
+import { attributeOf, elementIn, pageElement } from "../kit/dom.ts";
+import { extractErrorMessage, postJson, readAnswer } from "../kit/answers.ts";
+import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import type { Nullable } from "../../types/common.shared.ts";
+import type { WizardController } from "../kit/wizard.ts";
+import { applyProfilePanel } from "./panel.ts";
+import { createWizardController } from "../kit/wizard.ts";
+import { escapeHtml } from "../../utils/markup.shared.ts";
+import { queueServicesSave } from "../services/saveQueue.ts";
+import { readPageData } from "../kit/pageData.ts";
+import { registerAction } from "../kit/actionRegistry.ts";
+import { runProfileTest } from "./test.ts";
+import { showToast } from "../kit/toast.ts";
+
+/* The wizard draws each step from its state and from the registries the server writes into the page: the base profiles by category, the strategies with their
+ * fields, and the profile fields, booleans as boxes and text as inputs. Each step's inputs write back into the state as they change, so a step drawn again shows
+ * what was entered. An edit starts from the whole stored profile and each domain's whole stored mapping, and a save writes back that copy with only the wizard's
+ * rendered fields deleted and set again, so a field the wizard does not render round-trips unchanged and a cleared rendered field is a deletion.
+ */
+
+/**
+ * One domain the wizard maps to the profile: its whole stored mapping, which a save writes back, and the fields the fourth step renders.
+ */
+interface WizardDomain {
+
+  readonly config: DomainMapping;
+  domain: string;
+  iconUrl: string;
+  service: string;
+  serviceTag: string;
+}
+
+/**
+ * What the profile wizard keeps while it is open, every field written whole by each open.
+ */
+interface ProfileWizardState {
+
+  // The builtin profile the custom one extends, empty until one is chosen.
+  baseProfile: string;
+
+  // The whole stored profile an edit started from, empty for a new one, which a save writes back with the rendered fields set again.
+  readonly baseProfileFields: StoredProfile;
+
+  // The profile's description.
+  description: string;
+
+  // The domains mapped to the profile.
+  readonly domains: WizardDomain[];
+
+  // The name of the profile an edit opened, or null for a new one.
+  readonly editKey: Nullable<string>;
+
+  // Whether the wizard edits a stored profile, whose name it does not change.
+  readonly editMode: boolean;
+
+  // The text fields' values, by field id.
+  readonly fieldValues: Record<string, string>;
+
+  // The boolean fields that are on, by field id.
+  readonly flags: Record<string, true>;
+
+  // The profile's name.
+  profileName: string;
+
+  // The chosen strategy's id, none for a profile that names none.
+  strategy: string;
+
+  // The chosen strategy's field values by field id, text as its text and an on box as true.
+  readonly strategyFields: Record<string, string | true>;
+}
+
+// The suffix a selector field's label carries, which the review and the validation's sentence leave out.
+const CSS_LABEL_SUFFIX = / \(CSS\)/;
+
+// The wizard's controller, once the wizard has started.
+let profileWizard: Nullable<WizardController<ProfileWizardState>> = null;
+
+// The profile wizard's data block, once it has been read.
+let wizardData: Nullable<ProfileWizardData> = null;
+
+/**
+ * Reads the registries the profile wizard draws its steps from: from the page's data block the first time, and from what that read kept every time after.
+ * @returns The registries.
+ * @throws An Error naming the block when the page holds none.
+ */
+function registries(): ProfileWizardData {
+
+  wizardData ??= readPageData<ProfileWizardData>("profile-wizard-data");
+
+  return wizardData;
+}
+
+/**
+ * Reads the wizard's controller.
+ * @returns The controller.
+ * @throws An Error when the wizard has not started.
+ */
+function wizard(): WizardController<ProfileWizardState> {
+
+  if(!profileWizard) {
+
+    throw new Error("The profile wizard has not started.");
+  }
+
+  return profileWizard;
+}
+
+/**
+ * Reads the state of the open wizard, which each open writes whole, so a state holding its domains holds every field.
+ * @param state - The controller's state.
+ * @returns Whether the state is whole.
+ */
+function isWhole(state: Partial<ProfileWizardState>): state is ProfileWizardState {
+
+  return state.domains !== undefined;
+}
+
+/**
+ * Reads the open wizard's state.
+ * @returns The state.
+ * @throws An Error when the wizard holds no state, as when it is closed.
+ */
+function openState(): ProfileWizardState {
+
+  const { state } = wizard();
+
+  if(!isWhole(state)) {
+
+    throw new Error("The profile wizard holds no state while it is closed.");
+  }
+
+  return state;
+}
+
+/**
+ * Reads a domain of the open wizard by its row's place.
+ * @param state - The wizard's state.
+ * @param index - The row's place.
+ * @returns The domain.
+ * @throws An Error naming the place when the state holds no domain there.
+ */
+function domainAt(state: ProfileWizardState, index: number): WizardDomain {
+
+  const domain = state.domains[index];
+
+  if(!domain) {
+
+    throw new Error("The profile wizard holds no domain at row " + String(index) + ".");
+  }
+
+  return domain;
+}
+
+/**
+ * Makes a service's tag from its name: lowercase, with everything but letters and digits left out.
+ * @param name - The service's name.
+ * @returns The tag.
+ */
+function autoServiceTag(name: string): string {
+
+  return name.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+/**
+ * Draws the chosen strategy's fields as the second step shows them in their container, from the wizard's state, so a strategy switched away and back shows what
+ * was typed before. A strategy with no fields draws nothing.
+ * @param state - The wizard's state.
+ * @returns The fields' markup.
+ */
+function strategyFieldsHtml(state: ProfileWizardState): string {
+
+  const strategy = registries().strategies.find((each) => each.id === state.strategy);
+
+  if(!strategy || (strategy.fields.length === 0)) {
+
+    return "";
+  }
+
+  let html = "<hr style=\"border: none; border-top: 1px solid var(--border-default); margin: 16px 0;\">";
+
+  for(const field of strategy.fields) {
+
+    const value = state.strategyFields[field.id];
+
+    if(field.type === "text") {
+
+      const optional = field.required ? "" : " <span style=\"color: var(--text-muted);\">(optional)</span>";
+
+      html += "<div class=\"field-group\">";
+      html += "<label class=\"wizard-label\" for=\"wizard-sf-" + field.id + "\">" + field.label + optional + "</label>";
+      html += "<input type=\"text\" id=\"wizard-sf-" + field.id + "\" data-field=\"" + field.id + "\" value=\"" + escapeHtml((typeof value === "string") ? value : "") +
+        "\"";
+
+      if(field.placeholder) {
+
+        html += " placeholder=\"" + escapeHtml(field.placeholder) + "\"";
+      }
+
+      html += ">";
+
+      if(field.hint) {
+
+        html += "<div class=\"field-hint\">" + field.hint + "</div>";
+      }
+
+      html += "</div>";
+
+      continue;
+    }
+
+    html += "<label class=\"wizard-flag\">";
+    html += "<input type=\"checkbox\" data-field=\"" + field.id + "\"" + (value ? " checked" : "") + " data-change-action=\"" + ACTIONS.toggleStrategyField + "\">";
+    html += "<div><div class=\"wizard-flag-label\">" + field.label + "</div>";
+
+    if(field.hint) {
+
+      html += "<div class=\"wizard-flag-desc\">" + field.hint + "</div>";
+    }
+
+    html += "</div></label>";
+  }
+
+  return html;
+}
+
+/**
+ * Binds the strategy's text fields a container holds, each by its data-field attribute, to the wizard's strategy field values. The boxes carry their action.
+ * @param state - The wizard's state.
+ * @param container - The fields' container.
+ */
+function bindStrategyFields(state: ProfileWizardState, container: HTMLElement): void {
+
+  for(const input of container.querySelectorAll<HTMLInputElement>("input[type=\"text\"][data-field]")) {
+
+    input.addEventListener("input", () => {
+
+      state.strategyFields[attributeOf(input, "data-field")] = input.value;
+    });
+  }
+}
+
+/**
+ * Writes a strategy field's box into the open wizard's strategy field values: a checked box sets its field, and an unchecked one leaves it out.
+ * @param box - The box.
+ */
+function toggleStrategyField(box: HTMLInputElement): void {
+
+  const { strategyFields } = openState();
+
+  if(box.checked) {
+
+    strategyFields[attributeOf(box, "data-field")] = true;
+
+    return;
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-dynamic-delete -- An unchecked box leaves its field out of the strategy, as a save then writes it.
+  delete strategyFields[attributeOf(box, "data-field")];
+}
+
+/**
+ * Writes a flag's box into the open wizard's flags: a checked box turns its flag on, and an unchecked one leaves it out.
+ * @param box - The box, named for its flag.
+ */
+function toggleProfileFlag(box: HTMLInputElement): void {
+
+  const { flags } = openState();
+  const flag = box.name.replace("flag-", "");
+
+  if(box.checked) {
+
+    flags[flag] = true;
+
+    return;
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-dynamic-delete -- An unchecked box leaves its flag out of the profile, as a save then writes it.
+  delete flags[flag];
+}
+
+/**
+ * Chooses the open wizard's strategy from its radio, and draws the fields of the strategy it chooses in their container and binds them, the radios standing as
+ * they are, so the radio a key or a click chose keeps the focus.
+ * @param radio - The radio.
+ */
+function chooseProfileStrategy(radio: HTMLInputElement): void {
+
+  const state = openState();
+  const fields = pageElement("#wizard-strategy-fields", HTMLElement);
+
+  state.strategy = radio.value;
+  fields.innerHTML = strategyFieldsHtml(state);
+  bindStrategyFields(state, fields);
+}
+
+/**
+ * Draws one domain row of the fourth step, its inputs holding the domain's values.
+ * @param domain - The domain.
+ * @param index - The row's place.
+ * @returns The row's markup.
+ */
+function domainRowHtml(domain: WizardDomain, index: number): string {
+
+  let html = "<div class=\"wizard-domain-row\" data-domain-idx=\"" + String(index) + "\">";
+
+  html += "<div class=\"field-group\">";
+  html += "<label class=\"wizard-label\">Domain</label>";
+  html += "<input type=\"text\" class=\"domain-input\" value=\"" + escapeHtml(domain.domain) + "\" placeholder=\"e.g., watch.sling.com\">";
+  html += "</div>";
+  html += "<div class=\"field-group\">";
+  html += "<label class=\"wizard-label\">Service Name</label>";
+  html += "<input type=\"text\" class=\"provider-input\" value=\"" + escapeHtml(domain.service) + "\" placeholder=\"e.g., Sling TV\">";
+  html += "</div>";
+  html += "<div class=\"field-group\">";
+  html += "<label class=\"wizard-label\">Service Tag <span style=\"color: var(--text-muted);\">(auto-filled)</span></label>";
+  html += "<input type=\"text\" class=\"provider-tag-input\" value=\"" + escapeHtml(domain.serviceTag) + "\" placeholder=\"auto-generated\">";
+  html += "<div class=\"field-hint\">Identifier for the service on your list. Auto-generated from the service name.</div>";
+  html += "</div>";
+  html += "<div class=\"field-group\">";
+  html += "<label class=\"wizard-label\">Icon Address <span style=\"color: var(--text-muted);\">(optional)</span></label>";
+  html += "<input type=\"text\" class=\"icon-url-input\" value=\"" + escapeHtml(domain.iconUrl) + "\" placeholder=\"e.g., https://example.com/icon.png\">";
+  html += "<div class=\"field-hint\">The address of an icon for the service, which PrismCast shows in place of guessing one from the domain.</div>";
+  html += "</div>";
+
+  return html + "</div>";
+}
+
+/**
+ * Binds a domain row's inputs to its domain, the service name filling in the service tag as it is typed.
+ * @param row - The row.
+ * @param domain - The domain.
+ */
+function bindDomainRow(row: Element, domain: WizardDomain): void {
+
+  const domainInput = elementIn(row, ".domain-input", HTMLInputElement);
+  const serviceInput = elementIn(row, ".provider-input", HTMLInputElement);
+  const tagInput = elementIn(row, ".provider-tag-input", HTMLInputElement);
+  const iconInput = elementIn(row, ".icon-url-input", HTMLInputElement);
+
+  domainInput.addEventListener("input", () => {
+
+    domain.domain = domainInput.value;
+  });
+
+  serviceInput.addEventListener("input", () => {
+
+    const tag = autoServiceTag(serviceInput.value);
+
+    domain.service = serviceInput.value;
+    domain.serviceTag = tag;
+    tagInput.value = tag;
+  });
+
+  tagInput.addEventListener("input", () => {
+
+    domain.serviceTag = tagInput.value;
+  });
+
+  iconInput.addEventListener("input", () => {
+
+    domain.iconUrl = iconInput.value;
+  });
+}
+
+/**
+ * Adds another domain row to the fourth step: the new domain's row goes in ahead of the add button and binds its own inputs, so the button and the rows before it
+ * stand as they are, and the button keeps the focus its press left on it.
+ */
+function addWizardDomain(): void {
+
+  const state = openState();
+  const domain: WizardDomain = { config: {}, domain: "", iconUrl: "", service: "", serviceTag: "" };
+  const addButton = pageElement("#wizard-add-domain-btn", HTMLElement);
+
+  const index = state.domains.push(domain) - 1;
+
+  addButton.insertAdjacentHTML("beforebegin", domainRowHtml(domain, index));
+  bindDomainRow(pageElement(".wizard-domain-row[data-domain-idx=\"" + String(index) + "\"]", HTMLElement), domain);
+}
+
+/**
+ * Binds the text inputs a step drew to the wizard's state, each by the input event the dispatcher does not carry. Each input lives and ends with the step's
+ * content, which the next render replaces. The radios, the boxes and the add button carry their actions.
+ * @param state - The wizard's state.
+ */
+function attachProfileHandlers(state: ProfileWizardState): void {
+
+  // The first step: the profile's name.
+  const nameInput = document.getElementById("wizard-profile-name");
+
+  if(nameInput instanceof HTMLInputElement) {
+
+    nameInput.addEventListener("input", () => {
+
+      state.profileName = nameInput.value;
+    });
+  }
+
+  // The second step: the chosen strategy's text fields.
+  const strategyFields = document.getElementById("wizard-strategy-fields");
+
+  if(strategyFields) {
+
+    bindStrategyFields(state, strategyFields);
+  }
+
+  // The third step: the text fields' inputs, each bound by its field's id.
+  for(const input of document.querySelectorAll<HTMLInputElement>(".wizard-field-input[data-field-id]")) {
+
+    input.addEventListener("input", () => {
+
+      state.fieldValues[attributeOf(input, "data-field-id")] = input.value;
+    });
+  }
+
+  // The fourth step: each domain row.
+  for(const [ index, row ] of Array.from(document.querySelectorAll(".wizard-domain-row")).entries()) {
+
+    bindDomainRow(row, domainAt(state, index));
+  }
+
+  // The fifth step: the description.
+  const description = document.getElementById("wizard-description");
+
+  if(description instanceof HTMLTextAreaElement) {
+
+    description.addEventListener("input", () => {
+
+      state.description = description.value;
+    });
+  }
+}
+
+/**
+ * Draws the first step: the profile's name, read only for an edit, and the builtin profiles it may extend, by category, leaving out the profile an edit opened.
+ * @param state - The wizard's state.
+ * @returns The step's markup.
+ */
+function baseStepHtml(state: ProfileWizardState): string {
+
+  const { categories, profiles } = registries();
+  let html = "<div class=\"field-group\">";
+
+  html += "<label class=\"wizard-label\" for=\"wizard-profile-name\">Profile Name</label>";
+  html += "<input type=\"text\" id=\"wizard-profile-name\" value=\"" + escapeHtml(state.profileName) + "\" placeholder=\"e.g., myService\"" +
+    (state.editMode ? " readonly style=\"opacity: 0.6; cursor: not-allowed;\"" : "") + ">";
+  html += "<div class=\"field-hint\">" + (state.editMode ? "Profile name cannot be changed." : "Unique identifier. Letters, numbers, and hyphens only.") + "</div>";
+  html += "</div>";
+  html += "<label class=\"wizard-label\">Base Profile</label>";
+
+  for(const category of categories) {
+
+    const options = (profiles[category.key] ?? []).filter((option) => !state.editMode || (option.name !== state.editKey));
+
+    if(options.length === 0) {
+
+      continue;
+    }
+
+    html += "<div class=\"wizard-profile-category\">";
+    html += "<h4>" + category.title + "</h4>";
+
+    if(category.description) {
+
+      html += "<div class=\"wizard-category-desc\">" + escapeHtml(category.description) + "</div>";
+    }
+
+    for(const option of options) {
+
+      html += "<label class=\"wizard-profile-option\">";
+      html += "<input type=\"radio\" name=\"baseProfile\" value=\"" + option.name + "\"" + ((state.baseProfile === option.name) ? " checked" : "") +
+        " data-change-action=\"" + ACTIONS.chooseBaseProfile + "\">";
+      html += "<div><div class=\"profile-option-name\">" + escapeHtml(option.name) +
+        (option.summary ? " <span class=\"profile-option-summary\">(" + escapeHtml(option.summary) + ")</span>" : "") + "</div>";
+      html += "<div class=\"profile-option-desc\">" + escapeHtml(option.description) + "</div></div>";
+      html += "</label>";
+    }
+
+    html += "</div>";
+  }
+
+  return html;
+}
+
+/**
+ * Draws the second step: each strategy, then the chosen strategy's fields in a container of their own, which a strategy's change draws again alone.
+ * @param state - The wizard's state.
+ * @returns The step's markup.
+ */
+function strategyStepHtml(state: ProfileWizardState): string {
+
+  let html = "<label class=\"wizard-label\">Channel Selection Strategy</label>";
+
+  for(const strategy of registries().strategies) {
+
+    html += "<label class=\"wizard-strategy-option\">";
+    html += "<input type=\"radio\" name=\"strategy\" value=\"" + strategy.id + "\"" + ((state.strategy === strategy.id) ? " checked" : "") +
+      " data-change-action=\"" + ACTIONS.chooseProfileStrategy + "\">";
+    html += "<div><div class=\"wizard-strategy-label\">" + strategy.name + "</div>";
+    html += "<div class=\"wizard-strategy-desc\">" + strategy.description + "</div></div>";
+    html += "</label>";
+  }
+
+  return html + "<div id=\"wizard-strategy-fields\">" + strategyFieldsHtml(state) + "</div>";
+}
+
+/**
+ * Draws the third step: the boolean fields as boxes described by their descriptions, then the text fields as inputs described by their hints.
+ * @param state - The wizard's state.
+ * @returns The step's markup.
+ */
+function fieldsStepHtml(state: ProfileWizardState): string {
+
+  const { fields } = registries();
+  let html = "<label class=\"wizard-label\">Profile Flags</label>";
+
+  html += "<div class=\"field-hint\" style=\"margin-bottom: 12px;\">These override the base profile. Only change what differs from " + state.baseProfile + ".</div>";
+
+  for(const field of fields.filter((each) => each.type === "boolean")) {
+
+    html += "<label class=\"wizard-flag\">";
+    html += "<input type=\"checkbox\" name=\"flag-" + field.id + "\"" + (state.flags[field.id] ? " checked" : "") + " data-change-action=\"" +
+      ACTIONS.toggleProfileFlag + "\">";
+    html += "<div><div class=\"wizard-flag-label\">" + field.label + "</div>";
+    html += "<div class=\"wizard-flag-desc\">" + String(field.description) + "</div></div>";
+    html += "</label>";
+  }
+
+  for(const field of fields.filter((each) => each.type === "text")) {
+
+    html += "<div class=\"field-group\" style=\"margin-top: 12px;\">";
+    html += "<label class=\"wizard-label\" for=\"wizard-field-" + field.id + "\">" + field.label + " <span style=\"color: var(--text-muted);\">(optional)</span></label>";
+    html += "<input type=\"text\" class=\"wizard-field-input\" data-field-id=\"" + field.id + "\" id=\"wizard-field-" + field.id + "\" value=\"" +
+      escapeHtml(state.fieldValues[field.id] ?? "") + "\" placeholder=\"" + escapeHtml(field.placeholder ?? "") + "\">";
+    html += "<div class=\"field-hint\">" + (field.hint ?? "") + "</div>";
+    html += "</div>";
+  }
+
+  return html;
+}
+
+/**
+ * Draws the fifth step: the profile reviewed as a table, then its description.
+ * @param state - The wizard's state.
+ * @returns The step's markup.
+ */
+function reviewStepHtml(state: ProfileWizardState): string {
+
+  const { fields, strategies } = registries();
+  const domainList = state.domains.filter((domain) => domain.domain).map((domain) => escapeHtml(domain.domain)).join(", ");
+  const serviceList = state.domains.filter((domain) => domain.service).map((domain) => escapeHtml(domain.service)).join(", ");
+  let html = "<label class=\"wizard-label\">Review</label>";
+
+  html += "<table class=\"wizard-review-table\">";
+  html += "<tr><td>Profile</td><td>" + escapeHtml(state.profileName) + "</td></tr>";
+  html += "<tr><td>Extends</td><td>" + escapeHtml(state.baseProfile) + "</td></tr>";
+  html += "<tr><td>Strategy</td><td>" + escapeHtml(state.strategy) + "</td></tr>";
+  html += "<tr><td>Domain(s)</td><td>" + (domainList || "none") + "</td></tr>";
+  html += "<tr><td>Service</td><td>" + (serviceList || "none") + "</td></tr>";
+
+  const strategy = (state.strategy === "none") ? undefined : strategies.find((each) => each.id === state.strategy);
+
+  for(const field of strategy?.fields ?? []) {
+
+    const value = state.strategyFields[field.id];
+
+    if((field.type === "text") && (typeof value === "string") && value) {
+
+      html += "<tr><td>" + escapeHtml(field.label.replace(CSS_LABEL_SUFFIX, "")) + "</td><td><code>" + escapeHtml(value) + "</code></td></tr>";
+    } else if((field.type === "boolean") && value) {
+
+      html += "<tr><td>" + escapeHtml(field.label) + "</td><td>Yes</td></tr>";
+    }
+  }
+
+  const flagNames = Object.keys(state.flags).filter((flag) => state.flags[flag]);
+
+  if(flagNames.length > 0) {
+
+    html += "<tr><td>Flags</td><td>" + escapeHtml(flagNames.join(", ")) + "</td></tr>";
+  }
+
+  for(const field of fields.filter((each) => each.type === "text")) {
+
+    const value = state.fieldValues[field.id];
+
+    if(value) {
+
+      html += "<tr><td>" + escapeHtml(field.label.replace(CSS_LABEL_SUFFIX, "")) + "</td><td><code>" + escapeHtml(value) + "</code></td></tr>";
+    }
+  }
+
+  html += "</table>";
+  html += "<div class=\"field-group\" style=\"margin-top: 16px;\">";
+  html += "<label class=\"wizard-label\" for=\"wizard-description\">Description <span style=\"color: var(--text-muted);\">(optional)</span></label>";
+  html += "<textarea id=\"wizard-description\" placeholder=\"Optional description for documentation.\">" + escapeHtml(state.description) + "</textarea>";
+
+  return html + "</div>";
+}
+
+/**
+ * Draws a step of the wizard into its content, with the navigation each step shows, and binds the step's inputs.
+ * @param step - The step.
+ */
+function renderProfileStep(step: number): void {
+
+  const controller = wizard();
+  const state = openState();
+  const content = pageElement("#wizard-content", HTMLElement);
+
+  for(const [ id, shown ] of [ [ "wizard-back", step > 1 ], [ "wizard-next", step < 5 ], [ "wizard-save", step === 5 ], [ "wizard-save-test", step === 5 ] ] as const) {
+
+    if(shown) {
+
+      controller.show(id);
+    } else {
+
+      controller.hide(id);
+    }
+  }
+
+  switch(step) {
+
+    case 1: {
+
+      content.innerHTML = baseStepHtml(state);
+
+      break;
+    }
+
+    case 2: {
+
+      content.innerHTML = strategyStepHtml(state);
+
+      break;
+    }
+
+    case 3: {
+
+      content.innerHTML = fieldsStepHtml(state);
+
+      break;
+    }
+
+    case 4: {
+
+      content.innerHTML = "<label class=\"wizard-label\">Domain Mapping</label>" +
+        "<div class=\"field-hint\" style=\"margin-bottom: 12px;\">Map a streaming site domain to this profile.</div>" +
+        state.domains.map((domain, index) => domainRowHtml(domain, index)).join("") +
+        "<button type=\"button\" class=\"btn-link wizard-add-domain\" id=\"wizard-add-domain-btn\" data-click-action=\"" + ACTIONS.addWizardDomain +
+        "\">+ Add another domain</button>";
+
+      break;
+    }
+
+    case 5: {
+
+      content.innerHTML = reviewStepHtml(state);
+
+      break;
+    }
+
+    default: {
+
+      content.innerHTML = "";
+    }
+  }
+
+  attachProfileHandlers(state);
+}
+
+/**
+ * Validates a step before the wizard advances from it: a new profile's name and every profile's base on the first, the chosen strategy's required fields on the
+ * second, and a domain on the fourth.
+ * @param step - The step.
+ * @returns The step's error sentence, or the empty string when it may advance.
+ */
+function validateProfileStep(step: number): string {
+
+  const state = openState();
+
+  switch(step) {
+
+    case 1: {
+
+      if(!state.editMode) {
+
+        if(!state.profileName.trim()) {
+
+          return "Profile name is required.";
+        }
+
+        if(!/^[a-zA-Z]([a-zA-Z0-9-]*[a-zA-Z0-9])?$/.test(state.profileName)) {
+
+          return "Must start with a letter, contain only letters, numbers, and hyphens, and not end with a hyphen.";
+        }
+
+        if(state.profileName.length > 50) {
+
+          return "Profile name must be 50 characters or less.";
+        }
+      }
+
+      return state.baseProfile ? "" : "Select a base profile.";
+    }
+
+    case 2: {
+
+      const strategy = registries().strategies.find((each) => each.id === state.strategy);
+      const missing = strategy?.fields.find((field) => {
+
+        const value = state.strategyFields[field.id];
+
+        return field.required && (field.type === "text") && !((typeof value === "string") ? value : "").trim();
+      });
+
+      return (strategy && missing) ? missing.label.replace(CSS_LABEL_SUFFIX, "") + " is required for the " + strategy.name + " strategy." : "";
+    }
+
+    case 4: {
+
+      return state.domains.some((domain) => domain.domain.trim()) ? "" : "At least one domain is required.";
+    }
+
+    default: {
+
+      return "";
+    }
+  }
+}
+
+/**
+ * Opens the wizard for a new profile, its state starting empty with one empty domain.
+ * @param opener - The control the wizard's close gives the focus back to.
+ */
+export function openWizard(opener?: HTMLElement): void {
+
+  const controller = wizard();
+
+  controller.state = {
+
+    baseProfile: "",
+    baseProfileFields: {},
+    description: "",
+    domains: [{ config: {}, domain: "", iconUrl: "", service: "", serviceTag: "" }],
+    editKey: null,
+    editMode: false,
+    fieldValues: {},
+    flags: {},
+    profileName: "",
+    strategy: "none",
+    strategyFields: {}
+  };
+
+  controller.open({ opener, title: "New Service Profile" });
+}
+
+/**
+ * Opens the wizard over a stored custom profile, read afresh from the profiles route: its rendered fields read into the state, booleans that are on and text that
+ * is not empty, and the whole stored profile and each domain's whole mapping kept, so a save writes every field the wizard does not render back unchanged.
+ * @param key - The profile's name.
+ * @param opener - The control the wizard's close gives the focus back to.
+ */
+export async function editUserProfile(key: string, opener?: HTMLElement): Promise<void> {
+
+  try {
+
+    const answer = await readAnswer<ProfileListing>(await fetch("/config/profiles"));
+
+    if(!answer.success) {
+
+      showToast("Failed to load profiles.", { type: "error" });
+
+      return;
+    }
+
+    const match = answer.profiles.find((summary) => summary.key === key);
+
+    if(!match) {
+
+      showToast("Profile not found.", { type: "error" });
+
+      return;
+    }
+
+    const { fields, strategies } = registries();
+    const profile = match.profile;
+    const selection = profile.channelSelection ?? {};
+    // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty strategy names none, so the profile reads as naming none as it does with none.
+    const strategyId = selection.strategy || "none";
+    const strategyFields: Record<string, string | true> = {};
+    const flags: Record<string, true> = {};
+    const fieldValues: Record<string, string> = {};
+
+    for(const field of strategies.find((each) => each.id === strategyId)?.fields ?? []) {
+
+      const value = selection[field.id];
+
+      if((field.type === "text") && (typeof value === "string") && value) {
+
+        strategyFields[field.id] = value;
+      } else if((field.type === "boolean") && value) {
+
+        strategyFields[field.id] = true;
+      }
+    }
+
+    // The rendered profile fields read only when set, a boolean that is on and text that is not empty, so a rendered field stored as false or empty reads as unset,
+    // and every field the wizard does not render survives through the stored profile the save starts from.
+    for(const field of fields) {
+
+      const value = profile[field.id];
+
+      if(field.type === "boolean") {
+
+        if(value) {
+
+          flags[field.id] = true;
+        }
+      } else if((typeof value === "string") && value) {
+
+        fieldValues[field.id] = value;
+      }
+    }
+
+    const controller = wizard();
+
+    controller.state = {
+
+      baseProfile: profile.extends ?? "",
+      baseProfileFields: profile,
+      description: profile.description ?? "",
+      domains: (match.domains.length > 0) ? match.domains.map((domain) => ({ config: domain.config, domain: domain.domain, iconUrl: domain.iconUrl,
+        service: domain.service, serviceTag: domain.serviceTag })) : [{ config: {}, domain: "", iconUrl: "", service: "", serviceTag: "" }],
+      editKey: key,
+      editMode: true,
+      fieldValues,
+      flags,
+      profileName: key,
+      strategy: strategyId,
+      strategyFields
+    };
+
+    controller.open({ highestStep: 5, opener, title: "Edit Service Profile" });
+  } catch(error) {
+
+    // eslint-disable-next-line no-console -- The toast says the profile failed to load, so the console alone carries why.
+    console.error("Profile data failed to load.", error);
+    showToast("Failed to load profile data.", { type: "error" });
+  }
+}
+
+/**
+ * Builds the profile a save writes: a copy of the stored profile an edit started from, empty for a new one, with the wizard's rendered fields deleted and set
+ * again, so a field the wizard does not render round-trips and a cleared rendered field is a deletion. The channel selection is rebuilt from the stored one less the
+ * chosen strategy's rendered fields, so its unrendered fields stay; every wizard strategy renders the same field ids, so a strategy switch leaves no rendered value
+ * behind. A profile naming no strategy writes no channel selection, because its fields would configure a strategy the user removed.
+ * @param state - The wizard's state.
+ * @returns The profile.
+ */
+function profileToSave(state: ProfileWizardState): Record<string, unknown> {
+
+  const { fields, strategies } = registries();
+  const profile: Record<string, unknown> = { ...state.baseProfileFields };
+
+  for(const id of [ ...fields.map((field) => field.id), "extends", "description", "channelSelection" ]) {
+
+    // eslint-disable-next-line @typescript-eslint/no-dynamic-delete -- The rendered fields are deleted by their ids, so each is set again only when it holds a value.
+    delete profile[id];
+  }
+
+  profile["extends"] = state.baseProfile;
+
+  if(state.strategy !== "none") {
+
+    const strategy = strategies.find((each) => each.id === state.strategy);
+    const selection: Record<string, unknown> = { ...state.baseProfileFields.channelSelection };
+
+    for(const field of strategy?.fields ?? []) {
+
+      // eslint-disable-next-line @typescript-eslint/no-dynamic-delete -- The chosen strategy's rendered fields are deleted by their ids, then set again from the state.
+      delete selection[field.id];
+    }
+
+    selection["strategy"] = state.strategy;
+
+    for(const field of strategy?.fields ?? []) {
+
+      const value = state.strategyFields[field.id];
+
+      if((field.type === "text") && value) {
+
+        selection[field.id] = value;
+      } else if((field.type === "boolean") && value) {
+
+        selection[field.id] = true;
+      }
+    }
+
+    profile["channelSelection"] = selection;
+  }
+
+  for(const field of fields) {
+
+    if(field.type === "boolean") {
+
+      if(state.flags[field.id]) {
+
+        profile[field.id] = true;
+      }
+
+      continue;
+    }
+
+    const text = (state.fieldValues[field.id] ?? "").trim();
+
+    if(text) {
+
+      profile[field.id] = text;
+    }
+  }
+
+  if(state.description) {
+
+    profile["description"] = state.description;
+  }
+
+  return profile;
+}
+
+/**
+ * Builds the domain mappings a save writes: each domain the wizard names, its whole stored mapping kept with the profile's name and the rendered fields set again,
+ * a cleared one deleted. A domain renamed in its row carries its mapping to the new name.
+ * @param state - The wizard's state.
+ * @returns The mappings, by domain.
+ */
+function domainsToSave(state: ProfileWizardState): Record<string, Record<string, unknown>> {
+
+  const domains: Record<string, Record<string, unknown>> = {};
+
+  for(const domain of state.domains) {
+
+    if(!domain.domain.trim()) {
+
+      continue;
+    }
+
+    const entry: Record<string, unknown> = { ...domain.config, profile: state.profileName };
+
+    for(const [ field, value ] of [ [ "service", domain.service ], [ "serviceTag", domain.serviceTag ], [ "iconUrl", domain.iconUrl ] ] as const) {
+
+      if(value.trim()) {
+
+        entry[field] = value.trim();
+      } else {
+
+        // eslint-disable-next-line @typescript-eslint/no-dynamic-delete -- A cleared rendered field is a deletion from the stored mapping.
+        delete entry[field];
+      }
+    }
+
+    domains[domain.domain.trim()] = entry;
+  }
+
+  return domains;
+}
+
+/**
+ * Starts a test of the open wizard's profile at a site, checking the selectors its strategy and its fields name.
+ * @param url - The site's address or domain.
+ */
+export async function startProfileTest(url: string): Promise<void> {
+
+  const state = openState();
+  const selectors: Record<string, string> = {};
+  const matchSelector = state.strategyFields["matchSelector"];
+  const playSelector = state.strategyFields["playSelector"];
+
+  if((state.strategy !== "none") && (typeof matchSelector === "string") && matchSelector) {
+
+    selectors["matchSelector"] = matchSelector;
+  }
+
+  if((typeof playSelector === "string") && playSelector) {
+
+    selectors["playSelector"] = playSelector;
+  }
+
+  for(const field of [ "hideSelector", "dismissSelector" ]) {
+
+    const value = state.fieldValues[field];
+
+    if(value) {
+
+      selectors[field] = value;
+    }
+  }
+
+  await runProfileTest(url, selectors);
+}
+
+/**
+ * Saves the open wizard's profile and its domain mappings through the Services tab's save queue, because the answer places the Services panel. Concurrent edits of
+ * one profile resolve last save wins, as the server replaces the whole profile. A save that lands closes the wizard and, for Save & Test, tests the profile at its
+ * first domain.
+ * @param andTest - Whether the save tests the profile once it lands.
+ */
+export async function saveProfile(andTest: boolean): Promise<void> {
+
+  const state = openState();
+  const body = { domains: domainsToSave(state), key: state.profileName, profile: profileToSave(state) };
+
+  await queueServicesSave<ProfileWrite>({
+
+    fail: (error) => {
+
+      // eslint-disable-next-line no-console -- The wizard says the request failed, so the console alone carries why.
+      console.error("Profile save request failed.", error);
+      wizard().setError("Request failed.");
+    },
+    land: (answer) => {
+
+      wizard().close();
+      applyProfilePanel(answer);
+
+      const [first] = state.domains;
+
+      if(andTest && first?.domain) {
+
+        void startProfileTest(first.domain);
+      }
+    },
+    post: async (options) => postJson<ProfileWrite>("/config/profiles", body, options),
+    refuse: (answer) => {
+
+      wizard().setError(extractErrorMessage(answer, "Failed to save profile."));
+    }
+  });
+}
+
+/**
+ * Starts the profile wizard: its controller over the wizard's modal, and the actions of New Profile, a row's Edit, the wizard's radios, boxes and add button, and
+ * its Save and Save & Test.
+ * @param signal - The page's signal, which owns the wizard's Back, Next and close listeners.
+ */
+export function startProfileWizard(signal: AbortSignal): void {
+
+  profileWizard = createWizardController<ProfileWizardState>({
+
+    errorId: "wizard-error",
+    modalId: "wizard-modal",
+    onRender: renderProfileStep,
+    onValidate: validateProfileStep,
+    signal,
+    titleId: "wizard-title"
+  });
+
+  registerAction(ACTIONS.addWizardDomain, () => {
+
+    addWizardDomain();
+  });
+
+  registerAction(ACTIONS.chooseBaseProfile, (target) => {
+
+    if(target instanceof HTMLInputElement) {
+
+      openState().baseProfile = target.value;
+    }
+  });
+
+  registerAction(ACTIONS.chooseProfileStrategy, (target) => {
+
+    if(target instanceof HTMLInputElement) {
+
+      chooseProfileStrategy(target);
+    }
+  });
+
+  registerAction(ACTIONS.editUserProfile, (target) => {
+
+    void editUserProfile(attributeOf(target, "data-profile-key"), target);
+  });
+
+  registerAction(ACTIONS.openWizard, (target) => {
+
+    openWizard(target);
+  });
+
+  registerAction(ACTIONS.saveProfile, (target) => {
+
+    void saveProfile(target.dataset["withTest"] === "true");
+  });
+
+  registerAction(ACTIONS.toggleProfileFlag, (target) => {
+
+    if(target instanceof HTMLInputElement) {
+
+      toggleProfileFlag(target);
+    }
+  });
+
+  registerAction(ACTIONS.toggleStrategyField, (target) => {
+
+    if(target instanceof HTMLInputElement) {
+
+      toggleStrategyField(target);
+    }
+  });
+}

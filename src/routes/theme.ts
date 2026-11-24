@@ -2,6 +2,7 @@
  *
  * theme.ts: Centralized theme system with CSS custom properties for PrismCast UI.
  */
+import { THEME_CHOICE } from "./theme.shared.ts";
 
 /* This module provides a centralized color and styling system for all PrismCast web pages. It uses CSS custom properties (variables) to enable consistent theming
  * in a light and a dark mode. Every token that follows the mode is declared once under :root, as a light-dark() pair of its light and its dark value, a tint of
@@ -44,18 +45,6 @@ export type ThemeColor =
   { readonly color: OklchColor; readonly kind: "fixed" } |
   { readonly dark: OklchColor; readonly kind: "pair"; readonly light: OklchColor } |
   { readonly base: string; readonly dark: number; readonly kind: "tint"; readonly light: number };
-
-/**
- * The theme choice each browser keeps. A forced mode is the value of the root element's attribute and of the stored choice, and Auto is the absence of each, so
- * the page follows the operating system. The head script applies the stored choice before the first paint, the stylesheet forces each mode through color-scheme,
- * and the header's theme control steps from Auto through the modes in the order listed here and back to Auto.
- */
-export const THEME_CHOICE = {
-
-  attribute: "data-theme",
-  modes: [ "light", "dark" ],
-  storageKey: "prismcast-theme"
-} as const;
 
 // The brand's hues in OKLCH degrees, taken from the logo's facets. The accent and the greys sit at Indigo, and the menu icons each take one hue.
 const BRAND_HUES = { amber: 75, azure: 254, indigo: 285, jade: 165, violet: 302 };
@@ -429,34 +418,4 @@ export function generateThemeStyles(): string {
     // A forced mode sets the color-scheme every light-dark() token resolves against.
     ...THEME_CHOICE.modes.map((mode) => ":root[" + THEME_CHOICE.attribute + "=\"" + mode + "\"] { color-scheme: " + mode + "; }")
   ].join("\n");
-}
-
-/**
- * Returns CSS variable references for stream health colors, mapping each health state to its corresponding CSS variable name.
- * @returns Object mapping health states to CSS variable names.
- */
-export function getStreamHealthColorVars(): Record<string, string> {
-
-  return {
-
-    buffering: "var(--stream-buffering)",
-    error: "var(--stream-error)",
-    healthy: "var(--stream-healthy)",
-    recovering: "var(--stream-recovering)",
-    stalled: "var(--stream-stalled)"
-  };
-}
-
-/**
- * Returns CSS variable references for log level colors, mapping each log level to its corresponding CSS variable name.
- * @returns Object mapping log levels to CSS variable names.
- */
-export function getLogLevelColorVars(): Record<string, string> {
-
-  return {
-
-    default: "var(--dark-text-secondary)",
-    error: "var(--dark-text-error)",
-    warn: "var(--dark-text-warn)"
-  };
 }

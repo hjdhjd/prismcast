@@ -16,7 +16,7 @@ import { describe, test } from "node:test";
 import { CAPTURE_SOURCE_UNAVAILABLE_MESSAGE } from "../types/index.ts";
 import { EventEmitter } from "node:events";
 import { LOG } from "../utils/index.ts";
-import type { LogEntry } from "../utils/logEmitter.ts";
+import type { LogEntry } from "../utils/logEmitter.shared.ts";
 import { TAB_NOT_FOUND_MESSAGE } from "./tabSelection.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import { acquireCaptureStream } from "./tabCapture.ts";

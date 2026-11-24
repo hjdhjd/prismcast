@@ -1,6 +1,6 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * channel-table.test.ts: DOM-runtime coverage for the channel table controls of the configuration-tab client-side script (src/routes/root/scripts/config.ts):
+ * channel-table.test.ts: DOM-runtime coverage for the channel table controls of the page's channel modules (src/webui/channels/):
  * the row controls and cell editor, the edit form the server builds on open and its advanced options, the updates a channel editor holds and releases, the
  * table's look against the base sheet, the column and disabled-channel visibility, the stream URL copy, and the outside-click closer. The harness and the
  * guidance for adding tests sit in config-runtime.helpers.ts.
@@ -14,11 +14,11 @@ import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
 usePageTestCatalog();
 
-const { EDIT_FORM_REQUEST, SERVICE_BOXES, advancedExpanded, advancedLabel, advancedOpen, clickRowAction, excludeFromHdhr, getDisplay, hdhrBoxChecked,
-  heldRequestCount, holdRequests, installFetchSpy, isFocused, openEditForm, openEditor, readSheets, releaseHeld, routeFetch, rowHdhrRendered, saveCellEditor,
-  settled, setupConfigRuntime, showChannelsTab, valueOf } =
-  await import("./config-runtime.helpers.ts");
-const { ACTIONS } = await import("../../../../src/routes/clientActions.ts");
+const { EDIT_FORM_REQUEST, SERVICE_BOXES, advancedExpanded, advancedLabel, advancedOpen, clickRowAction, excludeFromHdhr, getDisplay, hdhrBoxChecked, heldRequestCount,
+  holdRequests, installFetchSpy, isFocused, openEditForm, openEditor, readSheets, releaseHeld, routeFetch, rowHdhrRendered, saveCellEditor, settled, showChannelsTab,
+  valueOf } = await import("./config-runtime.helpers.ts");
+const { openLandingPage } = await import("../../../helpers/dom.helpers.ts");
+const { ACTIONS } = await import("../../../../src/routes/clientActions.shared.ts");
 const { UNKNOWN_COLUMN_MESSAGE } = await import("../../../../src/routes/config/channels/endpoints/prefs.ts");
 const { UNKNOWN_SERVICE_MESSAGE } = await import("../../../../src/routes/config/channels/endpoints/service.ts");
 const { patchJson, postJson } = await import("../../../helpers/integration.helpers.ts");
@@ -42,15 +42,15 @@ function recordFocusCalls(ctx: DisposableDomTestContext): void {
     "return focus.call(this, options); }; })();");
 }
 
-describe("config.ts: window.revertChannel", () => {
+describe("channels/editor: revertChannel", () => {
 
   test("aborts on cancelled confirm", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     installFetchSpy(ctx);
     ctx.evaluate("window.confirm = () => false;");
-    ctx.evaluate("window.revertChannel('nbc')");
+    ctx.evaluate("window.harnessExports.revertChannel('nbc')");
     await ctx.flushAsync();
 
     assert.equal((ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[]).length, 0);
@@ -58,11 +58,11 @@ describe("config.ts: window.revertChannel", () => {
 
   test("POSTs /config/channels/<encoded-key>/revert when confirmed", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     installFetchSpy(ctx, { message: "Reverted.", success: true });
     ctx.evaluate("window.confirm = () => true;");
-    ctx.evaluate("window.revertChannel('a/b')");
+    ctx.evaluate("window.harnessExports.revertChannel('a/b')");
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
@@ -72,11 +72,11 @@ describe("config.ts: window.revertChannel", () => {
   });
 });
 
-describe("config.ts: window.toggleHdhr (per-row inline checkbox)", () => {
+describe("channels/inlineEdit: toggleHdhr (per-row inline checkbox)", () => {
 
   test("PATCHes /config/channels/<key> with hdhrEnabled mirroring the checkbox state", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "document.body.insertAdjacentHTML('beforeend', " +
@@ -86,7 +86,7 @@ describe("config.ts: window.toggleHdhr (per-row inline checkbox)", () => {
     installFetchSpy(ctx, { success: true });
     ctx.evaluate(
       "const cb = document.getElementById('th-cb'); cb.checked = true;" +
-      "window.toggleHdhr(cb);"
+      "window.harnessExports.toggleHdhr(cb);"
     );
     await ctx.flushAsync();
 
@@ -105,7 +105,7 @@ describe("config.ts: window.toggleHdhr (per-row inline checkbox)", () => {
     /* The optimistic UX: the click already toggled the checkbox; on server failure the handler sets it back to the state the box was rendered with. We seed
      * checked=true over a box rendered unchecked, return a failure envelope, and assert the box ends false (and a toast appeared).
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "document.body.insertAdjacentHTML('beforeend', " +
@@ -114,7 +114,7 @@ describe("config.ts: window.toggleHdhr (per-row inline checkbox)", () => {
     );
 
     ctx.evaluate("window.fetch = () => Promise.resolve({ ok: false, json: () => Promise.resolve({ success: false, error: 'Persist failed.' }) });");
-    ctx.evaluate("window.toggleHdhr(document.getElementById('th-cb-2'))");
+    ctx.evaluate("window.harnessExports.toggleHdhr(document.getElementById('th-cb-2'))");
     await ctx.flushAsync();
 
     assert.equal((ctx.document.getElementById("th-cb-2") as unknown as { checked: boolean }).checked, false,
@@ -129,14 +129,14 @@ describe("config.ts: window.toggleHdhr (per-row inline checkbox)", () => {
   test("a save whose request fails shows why and sets the box back to the state its row was rendered with", async () => {
 
     // The abc row's box is served checked, so the click unchecks it into a request the routed stub fails.
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     const box = "document.querySelector('#display-row-abc .col-hdhr input')";
 
     assert.equal(ctx.evaluate(box + ".checked"), true, "precondition: the served row includes the channel");
 
     routeFetch(ctx, { "/config/channels/abc": { throws: true } });
-    ctx.evaluate("(() => { const cb = " + box + "; cb.checked = false; window.toggleHdhr(cb); })();");
+    ctx.evaluate("(() => { const cb = " + box + "; cb.checked = false; window.harnessExports.toggleHdhr(cb); })();");
     await ctx.flushAsync();
 
     assert.deepEqual(settled(ctx).toasts, [{ text: "Failed to update HDHR setting: The request failed.", type: "error" }], "the failure should show as an error toast");
@@ -154,7 +154,7 @@ describe("config.ts: window.toggleHdhr (per-row inline checkbox)", () => {
     test("two overlapping saves of the box, the first refused, leave it as the server keeps it when the " + (refusalFirst ? "refusal" : "acceptance") +
       " lands first", async () => {
 
-      await using ctx = await setupConfigRuntime();
+      await using ctx = await openLandingPage();
 
       const box = "document.querySelector('#display-row-abc .col-hdhr input')";
       const answers = [ { name: "refusal", release: "window.harnessHeld.shift().release('The channel could not be saved.');" },
@@ -163,7 +163,8 @@ describe("config.ts: window.toggleHdhr (per-row inline checkbox)", () => {
       assert.equal(ctx.evaluate(box + ".checked"), true, "precondition: the served row includes the channel");
 
       holdRequests(ctx, [hdhrSave]);
-      ctx.evaluate("(() => { const cb = " + box + "; cb.checked = false; window.toggleHdhr(cb); cb.checked = true; window.toggleHdhr(cb); })();");
+      ctx.evaluate("(() => { const cb = " + box + "; cb.checked = false; window.harnessExports.toggleHdhr(cb); cb.checked = true; " +
+        "window.harnessExports.toggleHdhr(cb); })();");
       await ctx.flushAsync();
 
       assert.equal(heldRequestCount(ctx, hdhrSave), 2, "precondition: both saves are held");
@@ -185,9 +186,9 @@ describe("config.ts: window.toggleHdhr (per-row inline checkbox)", () => {
   test("a save's answer the server rendered before a status patch for its row, landing after that patch, leaves the status patch's row", async () => {
 
     /* The box's save is held, so the booted server renders its answer at request time and only its delivery waits. A later write moves the row's station ID, the
-     * builder's own patch of the row after that write is applied as the status script applies an event's patch, and then the save's answer lands.
+     * builder's own patch of the row after that write is applied as the status display applies an event's patch, and then the save's answer lands.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     const station = (): string => ctx.evaluate("document.querySelector('#display-row-abc .col-stationid').getAttribute('data-value')") as string;
 
@@ -198,7 +199,7 @@ describe("config.ts: window.toggleHdhr (per-row inline checkbox)", () => {
     assert.equal(heldRequestCount(ctx, hdhrSave), 1, "precondition: the save's answer is held");
 
     await patchJson(ctx, "/config/channels/abc", { stationId: "77777" });
-    ctx.evaluate("window.channelTable.applyPatch(" + JSON.stringify(buildChannelTablePatch(["abc"])) + ");");
+    ctx.evaluate("window.harnessExports.channelTable.applyPatch(" + JSON.stringify(buildChannelTablePatch(["abc"])) + ");");
 
     assert.equal(station(), "77777", "precondition: the status patch draws the row after the later write");
 
@@ -210,11 +211,11 @@ describe("config.ts: window.toggleHdhr (per-row inline checkbox)", () => {
 
   test("a box holding the focus keeps it through its save's render, on the box the rebuilt row holds", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     const box = "document.querySelector('#display-row-abc .col-hdhr input')";
 
-    ctx.evaluate("(() => { const cb = " + box + "; window.harnessOldBox = cb; cb.focus(); cb.checked = false; window.toggleHdhr(cb); })();");
+    ctx.evaluate("(() => { const cb = " + box + "; window.harnessOldBox = cb; cb.focus(); cb.checked = false; window.harnessExports.toggleHdhr(cb); })();");
     await ctx.flushAsync();
 
     assert.equal(ctx.evaluate("window.harnessOldBox.isConnected"), false, "precondition: the save rebuilt the row");
@@ -222,20 +223,20 @@ describe("config.ts: window.toggleHdhr (per-row inline checkbox)", () => {
   });
 });
 
-describe("config.ts: window.startInlineEdit (channel number / station ID)", () => {
+describe("channels/inlineEdit: startInlineEdit (channel number / station ID)", () => {
 
   test("replaces the cell with an input, focuses it, and pre-populates with data-value", async () => {
 
     /* The handler swaps td.innerHTML for a single input.inline-edit, focuses, and selects. The input's value is the existing data-value attribute.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "document.body.insertAdjacentHTML('beforeend', " +
       "'<table><tbody><tr><td id=\"sie-td\" data-field=\"channelNumber\" data-key=\"my-chan\" data-value=\"42\">42</td></tr></tbody></table>');"
     );
 
-    ctx.evaluate("window.startInlineEdit(document.getElementById('sie-td'))");
+    ctx.evaluate("window.harnessExports.startInlineEdit(document.getElementById('sie-td'))");
 
     const input = ctx.document.querySelector("#sie-td input.inline-edit");
 
@@ -246,14 +247,14 @@ describe("config.ts: window.startInlineEdit (channel number / station ID)", () =
 
   test("Escape restores the original cell content without firing fetch", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "document.body.insertAdjacentHTML('beforeend', " +
       "'<table><tbody><tr><td id=\"sie-td-esc\" data-field=\"stationId\" data-key=\"abc\" data-value=\"10001\">10001</td></tr></tbody></table>');"
     );
     installFetchSpy(ctx);
-    ctx.evaluate("window.startInlineEdit(document.getElementById('sie-td-esc'))");
+    ctx.evaluate("window.harnessExports.startInlineEdit(document.getElementById('sie-td-esc'))");
 
     /* Dispatch an Escape keydown via the input's addEventListener-bound handler. The handler reads e.key, so a synthetic KeyboardEvent works.
      */
@@ -270,14 +271,14 @@ describe("config.ts: window.startInlineEdit (channel number / station ID)", () =
 
   test("Enter PATCHes /config/channels/<key> with the typed channelNumber as an integer", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "document.body.insertAdjacentHTML('beforeend', " +
       "'<table><tbody><tr><td id=\"sie-td-enter\" data-field=\"channelNumber\" data-key=\"my-chan\" data-value=\"5\">5</td></tr></tbody></table>');"
     );
     installFetchSpy(ctx, { success: true });
-    ctx.evaluate("window.startInlineEdit(document.getElementById('sie-td-enter'))");
+    ctx.evaluate("window.harnessExports.startInlineEdit(document.getElementById('sie-td-enter'))");
     ctx.evaluate(
       "const inp = document.querySelector('#sie-td-enter input.inline-edit');" +
       "inp.value = '99';" +
@@ -298,14 +299,14 @@ describe("config.ts: window.startInlineEdit (channel number / station ID)", () =
 
   test("Empty channelNumber input on Enter sends null (the clear signal)", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "document.body.insertAdjacentHTML('beforeend', " +
       "'<table><tbody><tr><td id=\"sie-td-empty\" data-field=\"channelNumber\" data-key=\"my-chan\" data-value=\"7\">7</td></tr></tbody></table>');"
     );
     installFetchSpy(ctx, { success: true });
-    ctx.evaluate("window.startInlineEdit(document.getElementById('sie-td-empty'))");
+    ctx.evaluate("window.harnessExports.startInlineEdit(document.getElementById('sie-td-empty'))");
     ctx.evaluate(
       "const inp = document.querySelector('#sie-td-empty input.inline-edit');" +
       "inp.value = '';" +
@@ -320,7 +321,7 @@ describe("config.ts: window.startInlineEdit (channel number / station ID)", () =
 
   test("a press on a cell's button opens the cell's editor in place of the button", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate("(() => { const button = " + NUMBER_BUTTON + "; button.focus(); button.click(); })();");
 
@@ -332,7 +333,7 @@ describe("config.ts: window.startInlineEdit (channel number / station ID)", () =
   test("Escape with a typed value restores the cell with the focus on its button, and the blur the input's removal can fire sends nothing", async () => {
 
     // The page's synthetic DOM fires no blur as a focused input leaves the page, and a browser can, so the row dispatches the blur itself.
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     installFetchSpy(ctx);
     ctx.evaluate("(() => { const button = " + NUMBER_BUTTON + "; button.focus(); button.click(); window.harnessInput = document.activeElement; " +
@@ -347,7 +348,7 @@ describe("config.ts: window.startInlineEdit (channel number / station ID)", () =
   test("Enter with a changed value ends with the focus on the saved row's button, its focus asking no scroll of its own, " +
     "its label carrying the new value", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate("(() => { const button = " + NUMBER_BUTTON + "; button.focus(); button.click(); window.harnessOldButton = button; })();");
     recordFocusCalls(ctx);
@@ -363,7 +364,7 @@ describe("config.ts: window.startInlineEdit (channel number / station ID)", () =
 
   test("a blur's save leaves the focus where the user moved it", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate("(() => { document.querySelector('#display-row-abc .col-chnum').click(); const input = document.activeElement; input.value = '778'; " +
       "document.getElementById('show-disabled-toggle').focus(); input.dispatchEvent(new FocusEvent('blur')); })();");
@@ -376,7 +377,7 @@ describe("config.ts: window.startInlineEdit (channel number / station ID)", () =
   test("Escape while an Enter's save is in flight, the answer then rebuilding the row, leaves the focus on the cell's button the rebuilt row holds", async () => {
 
     // The save's answer is held, so Escape restores the cell with the focus on its button before the answer rebuilds the row around that button.
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     const cellSave: HeldRequest = { method: "PATCH", urlEnd: "/config/channels/abc" };
 
@@ -397,14 +398,14 @@ describe("config.ts: window.startInlineEdit (channel number / station ID)", () =
   });
 });
 
-describe("config.ts: window.toggleInlineTagDropdown (the tags cell)", () => {
+describe("channels/tagDropdown: toggleInlineTagDropdown (the tags cell)", () => {
 
   test("Escape on the open dropdown closes it through the save hook, which sends the change it holds", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     installFetchSpy(ctx);
-    ctx.evaluate("window.toggleInlineTagDropdown(document.querySelector('#display-row-abc td.col-tags'));");
+    ctx.evaluate("window.harnessExports.toggleInlineTagDropdown(document.querySelector('#display-row-abc td.col-tags'));");
 
     const tag = ctx.evaluate("(() => { const box = Array.from(document.querySelectorAll('#inline-tag-portal .inline-tag-checkbox')).find((b) => !b.checked); " +
       "box.checked = true; box.focus(); return box.getAttribute('data-tag'); })()") as string;
@@ -427,7 +428,7 @@ describe("config.ts: window.toggleInlineTagDropdown (the tags cell)", () => {
 
   test("a key's press on the cell's button opens the dropdown onto its first box, and Escape with no change lands on the button", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     installFetchSpy(ctx);
     ctx.evaluate(pressTags);
@@ -443,7 +444,7 @@ describe("config.ts: window.toggleInlineTagDropdown (the tags cell)", () => {
 
   test("a change then Escape sends its save and lands on the button of the row the save rebuilt", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(pressTags + "window.harnessOldTags = " + TAGS_BUTTON + ";");
     ctx.evaluate("(() => { const box = document.querySelector('#inline-tag-portal .inline-tag-checkbox[data-tag=\"News\"]'); box.checked = true; box.focus(); })();");
@@ -459,10 +460,10 @@ describe("config.ts: window.toggleInlineTagDropdown (the tags cell)", () => {
   test("a save that leaves its row out of the narrowed tag filter lands on the tags button of the next row the filter shows", async () => {
 
     // The filter shows the Local rows alone, abc and nbc, with cnn's News row between them hidden, and the save takes Local off abc.
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate("for(const box of document.querySelectorAll('.tag-filter-checkbox')) box.checked = box.getAttribute('data-tag') === 'Local'; " +
-      "channelTable.applyTagColumnFilter();");
+      "window.harnessExports.channelTable.applyTagColumnFilter();");
     ctx.evaluate(pressTags);
     ctx.evaluate("(() => { const box = document.querySelector('#inline-tag-portal .inline-tag-checkbox[data-tag=\"Local\"]'); box.checked = false; box.focus(); })();");
     ctx.evaluate(escape);
@@ -475,7 +476,7 @@ describe("config.ts: window.toggleInlineTagDropdown (the tags cell)", () => {
 
   test("a mouse's open of the dropdown moves no focus", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     recordFocusCalls(ctx);
     ctx.evaluate("document.querySelector('#display-row-abc td.col-tags').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));");
@@ -485,14 +486,14 @@ describe("config.ts: window.toggleInlineTagDropdown (the tags cell)", () => {
   });
 });
 
-describe("config.ts: the Show Advanced Options toggle and toggleProfileReference", () => {
+describe("channels/addForm: the Show Advanced Options toggle and toggleProfileReference", () => {
 
   test("the Show Advanced Options toggle opens and closes its section, its label following", async () => {
 
     /* The toggle the server renders in the add form, clicked through the page's delegated dispatcher, so the section it names and its label are the server's markup. The
      * editor lays the same fields flat.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     clickRowAction(ctx, "add-channel-form", ACTIONS.toggleAdvancedFields);
 
@@ -509,7 +510,7 @@ describe("config.ts: the Show Advanced Options toggle and toggleProfileReference
 
   test("a service pill opens the Show Advanced Options section through its toggle's path, its label and aria-expanded following, and keeps it open", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     clickRowAction(ctx, "add-channel-form", ACTIONS.selectServicePill);
 
@@ -525,32 +526,32 @@ describe("config.ts: the Show Advanced Options toggle and toggleProfileReference
 
   test("toggleProfileReference toggles display between 'block' and 'none'", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<div id=\"profile-reference\" style=\"display:none\"><button id=\"reference-control\"></button>" +
       "</div>');");
 
-    ctx.evaluate("window.toggleProfileReference(document.getElementById('reference-control'))");
+    ctx.evaluate("window.harnessExports.toggleProfileReference(document.getElementById('reference-control'))");
     assert.equal(getDisplay(ctx, "profile-reference"), "block");
 
-    ctx.evaluate("window.toggleProfileReference(document.getElementById('reference-control'))");
+    ctx.evaluate("window.harnessExports.toggleProfileReference(document.getElementById('reference-control'))");
     assert.equal(getDisplay(ctx, "profile-reference"), "none");
   });
 });
 
-describe("config.ts: window.toggleDisabledVisibility", () => {
+describe("channels/columns: toggleDisabledVisibility", () => {
 
   test("checking the toggle removes 'hide-disabled' from the channel-table and persists the preference", async () => {
 
     /* The toggle sets a localStorage flag and toggles a class on .channel-table. Assert both endpoints.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "const t = document.querySelector('.channel-table'); t.classList.add('hide-disabled');" +
       "const cb = document.getElementById('show-disabled-toggle'); cb.checked = true;"
     );
-    ctx.evaluate("window.toggleDisabledVisibility()");
+    ctx.evaluate("window.harnessExports.toggleDisabledVisibility()");
 
     assert.equal(ctx.evaluate("document.querySelector('.channel-table').classList.contains('hide-disabled')"), false,
       "checked toggle must REMOVE the hide-disabled class");
@@ -560,13 +561,13 @@ describe("config.ts: window.toggleDisabledVisibility", () => {
 
   test("unchecking the toggle re-adds 'hide-disabled' and removes the preference key", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "const cb = document.getElementById('show-disabled-toggle'); cb.checked = false;" +
       "localStorage.setItem('prismcast-show-disabled-channels', 'true');"
     );
-    ctx.evaluate("window.toggleDisabledVisibility()");
+    ctx.evaluate("window.harnessExports.toggleDisabledVisibility()");
 
     assert.equal(ctx.evaluate("document.querySelector('.channel-table').classList.contains('hide-disabled')"), true,
       "unchecked toggle must ADD the hide-disabled class");
@@ -575,13 +576,13 @@ describe("config.ts: window.toggleDisabledVisibility", () => {
   });
 });
 
-describe("config.ts: window.copyStreamUrl", () => {
+describe("channels/actions: copyStreamUrl", () => {
 
   test("HLS type composes /hls/<key>/stream.m3u8 against location.origin and dispatches to copyToClipboard", async () => {
 
     /* copyStreamUrl is a thin wrapper. We override navigator.clipboard.writeText to capture the URL string.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "window.harnessClipboardWrite = null;" +
@@ -589,7 +590,7 @@ describe("config.ts: window.copyStreamUrl", () => {
       "  configurable: true, value: { writeText: (text) => { window.harnessClipboardWrite = text; return Promise.resolve(); } }" +
       "});"
     );
-    ctx.evaluate("window.copyStreamUrl('hls', 'nbc')");
+    ctx.evaluate("window.harnessExports.copyStreamUrl('hls', 'nbc')");
     await ctx.flushAsync();
 
     const written = ctx.evaluate("window.harnessClipboardWrite") as string;
@@ -601,7 +602,7 @@ describe("config.ts: window.copyStreamUrl", () => {
 
   test("MPEG-TS type composes /stream/<key>", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "window.harnessClipboardWrite = null;" +
@@ -609,7 +610,7 @@ describe("config.ts: window.copyStreamUrl", () => {
       "  configurable: true, value: { writeText: (text) => { window.harnessClipboardWrite = text; return Promise.resolve(); } }" +
       "});"
     );
-    ctx.evaluate("window.copyStreamUrl('mpegts', 'sports')");
+    ctx.evaluate("window.harnessExports.copyStreamUrl('mpegts', 'sports')");
     await ctx.flushAsync();
 
     assert.match(ctx.evaluate("window.harnessClipboardWrite") as string, /\/stream\/sports$/);
@@ -617,7 +618,7 @@ describe("config.ts: window.copyStreamUrl", () => {
 
   test("a copy menu a key opened, its row then rebuilt by an update, closes by Escape onto the copy button the new row holds", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     const copyButton = "document.querySelector('#display-row-abc .btn-icon-copy')";
 
@@ -636,12 +637,12 @@ describe("config.ts: window.copyStreamUrl", () => {
   });
 });
 
-describe("config.ts: window.showEditForm and hideEditForm", () => {
+describe("channels/editor: showEditForm and hideEditForm", () => {
 
   test("showEditForm opens the dialog on the form the server built, its display row staying shown", async () => {
 
     // The open places the form the server builds for abc in the one shell, which names the channel it holds and takes the title the form carries.
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
 
@@ -654,19 +655,44 @@ describe("config.ts: window.showEditForm and hideEditForm", () => {
 
   test("hideEditForm empties the shell and closes the dialog", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
-    ctx.evaluate("window.hideEditForm('abc')");
+    ctx.evaluate("window.harnessExports.hideEditForm('abc')");
 
     assert.equal(getDisplay(ctx, "channel-editor"), "none", "the dialog should close");
     assert.equal(ctx.evaluate("document.getElementById('channel-editor').getAttribute('data-channel-key')"), null, "the shell should name no channel");
     assert.equal(ctx.evaluate("document.getElementById('channel-editor-content').innerHTML"), "", "the form should leave the shell");
     assert.equal(getDisplay(ctx, "display-row-abc"), "", "the display row should stay shown");
   });
+
+  test("a tag box's change writes the form's checked tags, sorted and joined, into the hidden tags field the form submits", async () => {
+
+    // Each tag box of the edit form carries the hidden field's action, which the dispatcher runs at the box's change. The row first unchecks every box with no
+    // change dispatched, so the field reads what each change the row makes leaves.
+    await using ctx = await openLandingPage();
+
+    await openEditForm(ctx, "abc");
+
+    const boxes = "document.querySelectorAll('#edit-channel-form-abc .tag-checkbox')";
+    const tags = ctx.evaluateJson("Array.from(" + boxes + ", (box) => box.getAttribute('data-tag'))") as string[];
+    const last = tags.length - 1;
+
+    // Sets one box and dispatches its change, and reads the hidden field after it.
+    const change = (index: number, checked: boolean): unknown => ctx.evaluate("(() => { const box = " + boxes + "[" + String(index) + "]; box.checked = " +
+      String(checked) + "; box.dispatchEvent(new Event('change', { bubbles: true })); return document.getElementById('edit-abc-tags-hidden').value; })()");
+
+    assert.ok(tags.length > 1, "precondition: the form offers several tags");
+
+    ctx.evaluate("for(const box of " + boxes + ") box.checked = false;");
+
+    assert.equal(change(last, true), tags[last], "a checked box writes its tag");
+    assert.equal(change(0, true), [ tags[0], tags[last] ].toSorted().join(", "), "another checked box joins it, the tags sorted and joined");
+    assert.equal(change(last, false), tags[0], "and an unchecked box leaves the field");
+  });
 });
 
-describe("config.ts: one channel editor shell serves every channel", () => {
+describe("channels/editor: one channel editor shell serves every channel", () => {
 
   /* One shell serves every channel, and the form opens only when it lands, so the table's rows stay clickable during a load. An open dialog covers the rows, so a new
    * open over an open form reaches the page programmatically here, as a row's own click cannot, which holds each rule on its own. Each row opens abc and ae, channels
@@ -677,7 +703,7 @@ describe("config.ts: one channel editor shell serves every channel", () => {
 
     test("a new open marks another channel's load closed, " + (newestFirst ? "the newest answer landing first" : "the closed load's answer landing first"), async () => {
 
-      await using ctx = await setupConfigRuntime();
+      await using ctx = await openLandingPage();
 
       showChannelsTab(ctx);
       holdRequests(ctx, [EDIT_FORM_REQUEST]);
@@ -701,7 +727,7 @@ describe("config.ts: one channel editor shell serves every channel", () => {
 
   test("a landing for another channel is dropped while the shell holds changes, the typed form standing", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
@@ -716,7 +742,7 @@ describe("config.ts: one channel editor shell serves every channel", () => {
 
   test("a landing for another channel over an untouched form closes that editor, applying what its row held, and opens on the first field", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     // abc's update is held while its form holds typing, and the typing undone leaves the form untouched with the entry still held.
     await openEditForm(ctx, "abc");
@@ -740,7 +766,7 @@ describe("config.ts: one channel editor shell serves every channel", () => {
 
   test("a form that loses its reload to a new open is marked as having missed the update, so its save loads the form again", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
 
@@ -753,7 +779,7 @@ describe("config.ts: one channel editor shell serves every channel", () => {
     assert.equal(heldRequestCount(ctx, EDIT_FORM_REQUEST), 1, "precondition: the update starts a reload of the untouched form");
 
     ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
-    ctx.evaluate("window.showEditForm('ae');");
+    ctx.evaluate("window.harnessExports.showEditForm('ae');");
     await ctx.flushAsync();
     await releaseHeld(ctx, EDIT_FORM_REQUEST);
 
@@ -761,7 +787,7 @@ describe("config.ts: one channel editor shell serves every channel", () => {
     assert.equal(hdhrBoxChecked(ctx, "abc"), true, "precondition: the form is the render from before the update");
 
     ctx.evaluate("document.getElementById('edit-name-abc').value = " + JSON.stringify(opened) + ";");
-    ctx.evaluate("window.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-abc') }, 'edit');");
+    ctx.evaluate("window.harnessExports.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-abc') }, 'edit');");
     await ctx.flushAsync();
 
     assert.equal(heldRequestCount(ctx, EDIT_FORM_REQUEST), 3, "the save should load the form again");
@@ -769,32 +795,32 @@ describe("config.ts: one channel editor shell serves every channel", () => {
 
   test("a close for a channel the shell does not hold leaves the open editor alone", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
-    ctx.evaluate("window.hideEditForm('ae')");
+    ctx.evaluate("window.harnessExports.hideEditForm('ae')");
 
     assert.equal(openEditor(ctx), "abc", "the dialog should stay open");
     assert.equal(valueOf(ctx, "edit-name-abc"), "Typed Name", "the typed value should be intact");
-    assert.equal(ctx.evaluate("window.channelTable.editorState('ae')"), "none", "the other channel has no editor");
-    assert.equal(ctx.evaluate("window.channelTable.editorState('abc')"), "changed", "the shell's channel holds the change");
+    assert.equal(ctx.evaluate("window.harnessExports.channelTable.editorState('ae')"), "none", "the other channel has no editor");
+    assert.equal(ctx.evaluate("window.harnessExports.channelTable.editorState('abc')"), "changed", "the shell's channel holds the change");
   });
 
   test("a remove for the channel the shell holds closes the editor with a toast, and a remove for another leaves it", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
-    ctx.evaluate("window.channelTable.applyPatch({ rows: [{ action: 'remove', key: 'ae' }] });");
+    ctx.evaluate("window.harnessExports.channelTable.applyPatch({ rows: [{ action: 'remove', key: 'ae' }] });");
 
     assert.ok(!ctx.document.getElementById("display-row-ae"), "precondition: the remove took the other row");
     assert.equal(openEditor(ctx), "abc", "a remove for another channel should leave the dialog open");
     assert.equal(valueOf(ctx, "edit-name-abc"), "Typed Name", "the typed value should be intact");
     assert.deepEqual(settled(ctx).toasts, [], "a remove for another channel should say nothing");
 
-    ctx.evaluate("window.channelTable.applyPatch({ rows: [{ action: 'remove', key: 'abc' }] });");
+    ctx.evaluate("window.harnessExports.channelTable.applyPatch({ rows: [{ action: 'remove', key: 'abc' }] });");
 
     assert.equal(openEditor(ctx), null, "a remove for the shell's channel should close the dialog");
     assert.equal(getDisplay(ctx, "channel-editor"), "none", "the dialog should leave the screen");
@@ -803,7 +829,7 @@ describe("config.ts: one channel editor shell serves every channel", () => {
 
   test("a form's missed-update mark leaves with its form, so another channel's save from the same shell sends at once", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     // abc's form misses an update while it holds typing, and Cancel takes the form and its mark away.
     await openEditForm(ctx, "abc");
@@ -825,7 +851,7 @@ describe("config.ts: one channel editor shell serves every channel", () => {
 
     ctx.evaluate("(() => { const send = window.fetch; window.harnessPuts = 0; window.fetch = (url, opts) => { " +
       "if(opts && (opts.method === 'PUT')) window.harnessPuts++; return send(url, opts); }; })();");
-    ctx.evaluate("window.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-ae') }, 'edit');");
+    ctx.evaluate("window.harnessExports.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-ae') }, 'edit');");
     await ctx.flushAsync();
 
     assert.equal(heldRequestCount(ctx, EDIT_FORM_REQUEST), 2, "the save should load no form, because ae's form missed nothing");
@@ -833,7 +859,7 @@ describe("config.ts: one channel editor shell serves every channel", () => {
   });
 });
 
-describe("config.ts: Escape and the focus in the edit form", () => {
+describe("channels/editor: Escape and the focus in the edit form", () => {
 
   /* A key pressed in the form reaches the page's modal stack as a browser's keydown does, bubbling from the control it was pressed in to the document. A composing
    * press is one an input method is still building, and a handled press is one a listener on the control has already prevented.
@@ -869,7 +895,7 @@ describe("config.ts: Escape and the focus in the edit form", () => {
 
   test("Edit gives the focus to the form's first field", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     showChannelsTab(ctx);
     clickRowAction(ctx, "display-row-abc", ACTIONS.showEditForm);
@@ -886,7 +912,7 @@ describe("config.ts: Escape and the focus in the edit form", () => {
 
     test(name + " closes an untouched editor with no question", async () => {
 
-      await using ctx = await setupConfigRuntime();
+      await using ctx = await openLandingPage();
 
       await openEditForm(ctx, "abc");
       noNativeQuestion(ctx);
@@ -899,7 +925,7 @@ describe("config.ts: Escape and the focus in the edit form", () => {
 
     test(name + " opens the discard question over a changed editor, naming the channel, on Keep Editing, with no native confirm", async () => {
 
-      await using ctx = await setupConfigRuntime();
+      await using ctx = await openLandingPage();
 
       await openEditForm(ctx, "abc");
 
@@ -918,7 +944,7 @@ describe("config.ts: Escape and the focus in the edit form", () => {
       assert.equal(ctx.document.getElementById("channel-discard-keep")?.className, "btn btn-secondary", "Keep Editing takes the default size");
       assert.equal(ctx.document.getElementById("channel-discard-yes")?.className, "btn btn-danger", "Discard takes the default size");
       assert.equal(isFocused(ctx, "channel-discard-keep"), true, "the focus should start on Keep Editing");
-      assert.equal(ctx.evaluate("window.modalDialog._served.id"), "channel-discard", "the question should stack over the editor and hold the keys");
+      assert.equal(ctx.evaluate("window.harnessExports.modalDialog._served.id"), "channel-discard", "the question should stack over the editor and hold the keys");
       assert.equal(openEditor(ctx), "abc", "the editor should stay open beneath it");
       assert.deepEqual(ctx.evaluateJson("window.harnessAsked"), [], "the question should be the page's own");
     });
@@ -932,7 +958,7 @@ describe("config.ts: Escape and the focus in the edit form", () => {
 
     test(name + " closes the question alone, keeps the typing, and gives the focus back to the field that held it", async () => {
 
-      await using ctx = await setupConfigRuntime();
+      await using ctx = await openLandingPage();
 
       await openEditForm(ctx, "abc");
       ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
@@ -951,7 +977,7 @@ describe("config.ts: Escape and the focus in the edit form", () => {
 
   test("Keep Editing after a click on the X focuses the X alone, so no first control scrolls the editor, and a modal beneath with no opener takes its own", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
@@ -962,13 +988,13 @@ describe("config.ts: Escape and the focus in the edit form", () => {
     clickRowAction(ctx, "channel-discard", ACTIONS.keepEditingChannel);
 
     assert.deepEqual(ctx.evaluateJson("window.harnessFocused"), ["wizard-close"], "the focus goes to the X with no detour");
-    assert.equal(ctx.evaluate("window.modalDialog._served.id"), "channel-editor", "the editor holds the keys");
+    assert.equal(ctx.evaluate("window.harnessExports.modalDialog._served.id"), "channel-editor", "the editor holds the keys");
 
     ctx.evaluate("window.harnessFocused = [];");
-    ctx.evaluate("window.modalDialog.open(document.getElementById('channel-discard'));");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('channel-discard'));");
     ctx.evaluate("document.getElementById('channel-discard-keep').focus();");
     ctx.evaluate("window.harnessFocused = [];");
-    ctx.evaluate("window.modalDialog.close(document.getElementById('channel-discard'));");
+    ctx.evaluate("window.harnessExports.modalDialog.close(document.getElementById('channel-discard'));");
 
     assert.equal((ctx.evaluateJson("window.harnessFocused") as string[]).length, 1, "with no opener the modal beneath takes one focus of its own");
     assert.equal(ctx.evaluate("document.getElementById('channel-editor').contains(document.activeElement)"), true, "inside it");
@@ -976,7 +1002,7 @@ describe("config.ts: Escape and the focus in the edit form", () => {
 
   test("Discard closes the question and the editor, and gives the focus to what opened the editor", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
@@ -986,27 +1012,27 @@ describe("config.ts: Escape and the focus in the edit form", () => {
 
     assert.equal(getDisplay(ctx, "channel-discard"), "none", "the question should close");
     assert.equal(openEditor(ctx), null, "the editor should close");
-    assert.equal(ctx.evaluate("window.modalDialog._served !== null"), false, "no modal should hold the keys");
+    assert.equal(ctx.evaluate("window.harnessExports.modalDialog._served !== null"), false, "no modal should hold the keys");
     assert.equal(editButtonFocused(ctx, "abc"), true, "the focus should go back to Edit");
   });
 
   test("the question closes with the editor when the channel is removed under it", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
     clickRowAction(ctx, "channel-editor", ACTIONS.closeChannelEditor);
-    ctx.evaluate("channelTable.removeRow('abc');");
+    ctx.evaluate("window.harnessExports.channelTable.removeRow('abc');");
 
     assert.equal(getDisplay(ctx, "channel-discard"), "none", "the question should close");
     assert.equal(openEditor(ctx), null, "the editor should close");
-    assert.equal(ctx.evaluate("window.modalDialog._served !== null"), false, "no modal should hold the keys");
+    assert.equal(ctx.evaluate("window.harnessExports.modalDialog._served !== null"), false, "no modal should hold the keys");
   });
 
   test("the question closes with the editor when the editor is hidden under it, and the focus goes back to what opened the editor", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
@@ -1015,7 +1041,7 @@ describe("config.ts: Escape and the focus in the edit form", () => {
     assert.equal(isFocused(ctx, "channel-discard-keep"), true, "precondition: the question holds the focus");
 
     recordFocusCalls(ctx);
-    ctx.evaluate("hideEditForm('abc');");
+    ctx.evaluate("window.harnessExports.hideEditForm('abc');");
 
     assert.equal(getDisplay(ctx, "channel-discard"), "none", "the question should close");
     assert.equal(openEditor(ctx), null, "the editor should close");
@@ -1024,7 +1050,7 @@ describe("config.ts: Escape and the focus in the edit form", () => {
 
   test("Cancel discards a changed editor with no question", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     noNativeQuestion(ctx);
@@ -1041,7 +1067,7 @@ describe("config.ts: Escape and the focus in the edit form", () => {
 
     test(name + " leaves the edit form open", async () => {
 
-      await using ctx = await setupConfigRuntime();
+      await using ctx = await openLandingPage();
 
       await openEditForm(ctx, "abc");
       pressKey(ctx, "edit-name-abc", key, kind);
@@ -1053,7 +1079,7 @@ describe("config.ts: Escape and the focus in the edit form", () => {
 
   test("Escape gives the focus to the row's Edit button", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     ctx.evaluate("document.getElementById('edit-url-abc').focus();");
@@ -1066,7 +1092,7 @@ describe("config.ts: Escape and the focus in the edit form", () => {
 
   test("Cancel gives the focus to the Edit button of the row the held update rebuilt", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
@@ -1082,7 +1108,7 @@ describe("config.ts: Escape and the focus in the edit form", () => {
 
   test("a close from a button a browser does not focus on click gives the focus to the row's Edit button", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     ctx.evaluate("document.activeElement.blur();");
@@ -1097,12 +1123,12 @@ describe("config.ts: Escape and the focus in the edit form", () => {
 
   test("a save gives the focus to the Edit button of the row its patch rebuilt", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     ctx.evaluate("document.getElementById('edit-name-abc').value = 'Saved Name';");
     recordFocusCalls(ctx);
-    ctx.evaluate("window.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-abc') }, 'edit');");
+    ctx.evaluate("window.harnessExports.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-abc') }, 'edit');");
     await ctx.flushAsync();
 
     assert.match(ctx.document.querySelector("#display-row-abc .channel-name-cell")?.textContent ?? "", /Saved Name/, "precondition: the patch rebuilt the row");
@@ -1113,15 +1139,15 @@ describe("config.ts: Escape and the focus in the edit form", () => {
 
     // The filter shows the Local rows alone, abc and nbc, with cnn's News row between them hidden, and the save turns abc's tags from Local to News through the
     // form's own tag boxes, so its patch renders the row the filter hides.
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate("for(const box of document.querySelectorAll('.tag-filter-checkbox')) box.checked = box.getAttribute('data-tag') === 'Local'; " +
-      "channelTable.applyTagColumnFilter();");
+      "window.harnessExports.channelTable.applyTagColumnFilter();");
     await openEditForm(ctx, "abc");
     ctx.evaluate("for(const box of document.querySelectorAll('#edit-channel-form-abc .tag-checkbox')) { box.checked = box.getAttribute('data-tag') === 'News'; " +
       "box.dispatchEvent(new Event('change', { bubbles: true })); }");
     recordFocusCalls(ctx);
-    ctx.evaluate("window.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-abc') }, 'edit');");
+    ctx.evaluate("window.harnessExports.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-abc') }, 'edit');");
     await ctx.flushAsync();
 
     assert.equal(ctx.evaluate("document.getElementById('display-row-abc').classList.contains('tag-filtered')"), true, "precondition: the filter hides the saved row");
@@ -1130,7 +1156,7 @@ describe("config.ts: Escape and the focus in the edit form", () => {
 
   test("a revert gives the focus to the Edit button of the row its patch rebuilt", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     excludeFromHdhr(ctx, "abc");
     await ctx.flushAsync();
@@ -1146,7 +1172,7 @@ describe("config.ts: Escape and the focus in the edit form", () => {
 
   test("an editor the Sources cell opened gives the focus back to the cell of the row the held update rebuilt", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     showChannelsTab(ctx);
     ctx.evaluate("document.querySelector('#display-row-abc .sources-cell').click();");
@@ -1166,7 +1192,7 @@ describe("config.ts: Escape and the focus in the edit form", () => {
 
   test("a reload keeps the opener its first open recorded", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     showChannelsTab(ctx);
     ctx.evaluate("document.querySelector('#display-row-abc .sources-cell').click();");
@@ -1184,11 +1210,11 @@ describe("config.ts: Escape and the focus in the edit form", () => {
 
   test("a close while the focus sits outside the form leaves the focus where it is", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     ctx.evaluate("document.getElementById('show-disabled-toggle').focus();");
-    ctx.evaluate("window.hideEditForm('abc')");
+    ctx.evaluate("window.harnessExports.hideEditForm('abc')");
 
     assert.equal(isFocused(ctx, "show-disabled-toggle"), true, "the control focused outside the form should keep the focus");
   });
@@ -1196,9 +1222,9 @@ describe("config.ts: Escape and the focus in the edit form", () => {
   test("a dialog in a hidden tab holds no keys, and the form is the first thing the keys reach once its tab shows", async () => {
 
     // The page opens on the Overview, so the form lands in a dialog the stack does not serve: an Escape reaches nothing until the Channels tab shows.
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
-    ctx.evaluate("window.showEditForm('abc');");
+    ctx.evaluate("window.harnessExports.showEditForm('abc');");
     await ctx.flushAsync();
 
     assert.equal(openEditor(ctx), "abc", "precondition: the form landed");
@@ -1215,9 +1241,9 @@ describe("config.ts: Escape and the focus in the edit form", () => {
   });
 });
 
-describe("config.ts: every way a channel editor closes applies the update its row held", () => {
+describe("channels: every way a channel editor closes applies the update its row held", () => {
 
-  /* These rows drive config.ts's own editors against the abc rows the server renders into the page, with every open, save and update going to the booted
+  /* These rows drive the channel editors themselves against the abc rows the server renders into the page, with every open, save and update going to the booted
    * server, so each form placed and each patch held and released is the server's own render. An update from outside the editors comes through the row's
    * HDHomeRun checkbox (excludeFromHdhr), whose render shows the HDHomeRun box unchecked, on the display row and in the edit form built after it, which tells it
    * from the render before. A closed editor's form leaves the shell, so a row reads the render a close applied from the display row. An element's absence is
@@ -1227,7 +1253,7 @@ describe("config.ts: every way a channel editor closes applies the update its ro
 
   test("Cancel releases an update held while the edit form held a change", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
@@ -1247,11 +1273,11 @@ describe("config.ts: every way a channel editor closes applies the update its ro
 
   test("an edit save with a patch ends with the editor closed on the save's render", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     ctx.evaluate("document.getElementById('edit-name-abc').value = 'Saved Name';");
-    ctx.evaluate("window.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-abc') }, 'edit');");
+    ctx.evaluate("window.harnessExports.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-abc') }, 'edit');");
     await ctx.flushAsync();
 
     assert.equal(openEditor(ctx), null, "the save should close the editor");
@@ -1261,7 +1287,7 @@ describe("config.ts: every way a channel editor closes applies the update its ro
 
   test("revert from an untouched form ends with the editor closed on the revert's render", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     // The override the revert removes, made through the row's own checkbox. The edit form built on its render carries Revert to Defaults.
     excludeFromHdhr(ctx, "abc");
@@ -1278,7 +1304,7 @@ describe("config.ts: every way a channel editor closes applies the update its ro
 
   test("revert from a changed form ends with the editor closed on the revert's render", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     excludeFromHdhr(ctx, "abc");
     await ctx.flushAsync();
@@ -1297,9 +1323,9 @@ describe("config.ts: every way a channel editor closes applies the update its ro
 
   test("the cell editor's Escape restores the cell and releases an update held while it was open", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
-    ctx.evaluate("window.startInlineEdit(document.querySelector('#display-row-abc .col-stationid'));");
+    ctx.evaluate("window.harnessExports.startInlineEdit(document.querySelector('#display-row-abc .col-stationid'));");
     excludeFromHdhr(ctx, "abc");
     await ctx.flushAsync();
 
@@ -1315,9 +1341,9 @@ describe("config.ts: every way a channel editor closes applies the update its ro
 
   test("the cell editor's Enter ends with the input gone on the save's render", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
-    ctx.evaluate("window.startInlineEdit(document.querySelector('#display-row-abc .col-chnum'));");
+    ctx.evaluate("window.harnessExports.startInlineEdit(document.querySelector('#display-row-abc .col-chnum'));");
     saveCellEditor(ctx, "abc", "501");
     await ctx.flushAsync();
 
@@ -1327,9 +1353,9 @@ describe("config.ts: every way a channel editor closes applies the update its ro
 
   test("Edit on a row whose tag dropdown holds a change opens on the rows that save rendered, as does a second Edit during the wait", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
-    ctx.evaluate("window.toggleInlineTagDropdown(document.querySelector('#display-row-abc td.col-tags'));");
+    ctx.evaluate("window.harnessExports.toggleInlineTagDropdown(document.querySelector('#display-row-abc td.col-tags'));");
 
     const tag = ctx.evaluate(
       "(() => { const box = Array.from(document.querySelectorAll('#inline-tag-portal .inline-tag-checkbox')).find((b) => !b.checked); box.checked = true;" +
@@ -1353,9 +1379,9 @@ describe("config.ts: every way a channel editor closes applies the update its ro
 
   test("Edit while the row's cell save is in flight opens on that save's render", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
-    ctx.evaluate("window.startInlineEdit(document.querySelector('#display-row-abc .col-chnum'));");
+    ctx.evaluate("window.harnessExports.startInlineEdit(document.querySelector('#display-row-abc .col-chnum'));");
     saveCellEditor(ctx, "abc", "502");
     clickRowAction(ctx, "display-row-abc", ACTIONS.showEditForm);
 
@@ -1369,9 +1395,9 @@ describe("config.ts: every way a channel editor closes applies the update its ro
   });
 });
 
-describe("config.ts: an untouched channel editor refreshes in place", () => {
+describe("channels/editor: an untouched channel editor refreshes in place", () => {
 
-  /* These rows let an update reach an edit form opened through config.ts's own showEditForm and never typed in, so the refresh runs the reader and the opener
+  /* These rows let an update reach an edit form opened through the channel editor's own showEditForm and never typed in, so the refresh runs the reader and the opener
    * the page runs, loading the form again from the booted server. The update comes from outside the editor through the row's HDHomeRun checkbox
    * (excludeFromHdhr), whose render shows the HDHomeRun box unchecked in the edit form built after it, which tells the new render from the one the editor
    * opened on.
@@ -1379,7 +1405,7 @@ describe("config.ts: an untouched channel editor refreshes in place", () => {
 
   test("an update for an untouched form applies and leaves the editor open on the new render", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     excludeFromHdhr(ctx, "abc");
@@ -1392,7 +1418,7 @@ describe("config.ts: an untouched channel editor refreshes in place", () => {
 
   test("the refresh keeps the form's tab and its focused control, on the new render", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     ctx.evaluate("document.getElementById('edit-tab-sources').click();");
@@ -1407,7 +1433,7 @@ describe("config.ts: an untouched channel editor refreshes in place", () => {
 
   test("the refresh leaves a control focused outside the editor where it is", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     ctx.evaluate("document.getElementById('show-disabled-toggle').focus();");
@@ -1419,7 +1445,7 @@ describe("config.ts: an untouched channel editor refreshes in place", () => {
   });
 });
 
-describe("config.ts: the edit form the server builds when the user opens Edit", () => {
+describe("channels/editor: the edit form the server builds when the user opens Edit", () => {
 
   /* The page carries no edit form, so opening Edit fetches the channel's form from the booted server. The rows that read the page while that answer is on its
    * way hold it through the held-answer harness (holdRequests), which sends each held request at once and keeps its answer until the row releases it, so the
@@ -1452,7 +1478,7 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
 
   test("the served page carries every channel's display row and no edit form", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     assert.ok(ctx.document.querySelectorAll("tr[id^=\"display-row-\"]").length > 0, "precondition: the page renders display rows");
     assert.equal(ctx.document.querySelectorAll("form[id^=\"edit-channel-form-\"]").length, 0, "the page carries no edit form");
@@ -1460,7 +1486,7 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
 
   test("the display row stays on screen until the edit form lands", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     holdRequests(ctx, [EDIT_FORM_REQUEST]);
     clickRowAction(ctx, "display-row-abc", ACTIONS.showEditForm);
@@ -1478,7 +1504,7 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
 
   test("a failed first open shows the refusal and leaves the row as it was", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     holdRequests(ctx, [EDIT_FORM_REQUEST]);
     clickRowAction(ctx, "display-row-abc", ACTIONS.showEditForm);
@@ -1492,7 +1518,7 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
 
   test("a second Edit during the wait joins the first request", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     holdRequests(ctx, [EDIT_FORM_REQUEST]);
     clickRowAction(ctx, "display-row-abc", ACTIONS.showEditForm);
@@ -1509,7 +1535,7 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
 
   test("an update during the first open's wait loads the form again on the update's render", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     holdRequests(ctx, [EDIT_FORM_REQUEST]);
     clickRowAction(ctx, "display-row-abc", ACTIONS.showEditForm);
@@ -1529,12 +1555,12 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
 
   test("a removal during the wait drops the answer", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     holdRequests(ctx, [EDIT_FORM_REQUEST]);
     clickRowAction(ctx, "display-row-abc", ACTIONS.showEditForm);
     await ctx.flushAsync();
-    ctx.evaluate("window.channelTable.applyPatch({ rows: [{ action: 'remove', key: 'abc' }] });");
+    ctx.evaluate("window.harnessExports.channelTable.applyPatch({ rows: [{ action: 'remove', key: 'abc' }] });");
     await releaseHeld(ctx, EDIT_FORM_REQUEST);
 
     assert.ok(!ctx.document.getElementById("display-row-abc"), "precondition: the remove took the row");
@@ -1548,12 +1574,12 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
     // The cell save's request is held as well, so the form's answer lands while the save is in flight and the cell editor's input is still on the page.
     const cellSave = { method: "PATCH", urlEnd: "/config/channels/abc" };
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     holdRequests(ctx, [ EDIT_FORM_REQUEST, cellSave ]);
     clickRowAction(ctx, "display-row-abc", ACTIONS.showEditForm);
     await ctx.flushAsync();
-    ctx.evaluate("window.startInlineEdit(document.querySelector('#display-row-abc .col-chnum'));");
+    ctx.evaluate("window.harnessExports.startInlineEdit(document.querySelector('#display-row-abc .col-chnum'));");
     saveCellEditor(ctx, "abc", "503");
     await ctx.flushAsync();
     await releaseHeld(ctx, EDIT_FORM_REQUEST);
@@ -1572,7 +1598,7 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
 
   test("during a refresh's wait the open form stays on screen", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     markOpenForm(ctx);
@@ -1603,11 +1629,11 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
   test("an update that moves an open untouched form's row in a channel-number sort leaves the form open and the focus on its control", async () => {
 
     // The update numbers abc first, as another page's edit does, so the channel-number sort moves its display row ahead of every unnumbered row.
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     markOpenForm(ctx);
-    ctx.evaluate("window.channelTable.sort('channelNumber');");
+    ctx.evaluate("window.harnessExports.channelTable.sort('channelNumber');");
     await ctx.flushAsync();
     ctx.evaluate("document.getElementById('edit-name-abc').focus();");
 
@@ -1620,7 +1646,7 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
     assert.ok(patch, "precondition: the channel's move answers a patch");
 
     holdRequests(ctx, [EDIT_FORM_REQUEST]);
-    ctx.evaluate("window.channelTable.applyPatch(" + JSON.stringify(patch) + ");");
+    ctx.evaluate("window.harnessExports.channelTable.applyPatch(" + JSON.stringify(patch) + ");");
     await ctx.flushAsync();
 
     assert.equal(firstRowId(), "display-row-abc", "the update's display row should lead the channel-number sort");
@@ -1630,7 +1656,7 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
 
   test("typing during a refresh's wait keeps the typed form", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     markOpenForm(ctx);
@@ -1647,7 +1673,7 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
 
   test("a tab switch and a focus move during a refresh's wait carry to the new form", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     holdRequests(ctx, [EDIT_FORM_REQUEST]);
@@ -1664,7 +1690,7 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
 
   test("a failed refresh shows the refusal and closes the editor", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     holdRequests(ctx, [EDIT_FORM_REQUEST]);
@@ -1680,7 +1706,7 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
 
   test("a failed refresh after the user typed into the open form shows the refusal and keeps the typed form", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     markOpenForm(ctx);
@@ -1704,7 +1730,7 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
 
   test("Cancel during a refresh's wait drops the refresh's answer", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     holdRequests(ctx, [EDIT_FORM_REQUEST]);
@@ -1719,7 +1745,7 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
 
   test("a save sends each source's fields as its own row in the order the rows stand, with nothing of them at the body's top", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await mutateChannels((data) => {
 
@@ -1728,7 +1754,7 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
     await openEditForm(ctx, "abc");
     recordPuts(ctx);
     ctx.evaluate("document.getElementById('edit-name-abc').value = 'Renamed';");
-    ctx.evaluate("window.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-abc') }, 'edit');");
+    ctx.evaluate("window.harnessExports.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-abc') }, 'edit');");
     await ctx.flushAsync();
 
     const sent = sentPuts(ctx)[0] as unknown as Record<string, unknown>;
@@ -1741,14 +1767,14 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
 
   test("a save during an untouched form's refresh waits for the refresh, then sends the new render's values once", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     recordPuts(ctx);
     holdRequests(ctx, [EDIT_FORM_REQUEST]);
     excludeFromHdhr(ctx, "abc");
     await ctx.flushAsync();
-    ctx.evaluate("window.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-abc') }, 'edit');");
+    ctx.evaluate("window.harnessExports.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-abc') }, 'edit');");
     await ctx.flushAsync();
 
     assert.equal(sentPuts(ctx).length, 0, "the save should send nothing while the refresh is on its way");
@@ -1763,14 +1789,14 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
 
   test("Cancel while a save waits on a refresh sends nothing", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     recordPuts(ctx);
     holdRequests(ctx, [EDIT_FORM_REQUEST]);
     excludeFromHdhr(ctx, "abc");
     await ctx.flushAsync();
-    ctx.evaluate("window.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-abc') }, 'edit');");
+    ctx.evaluate("window.harnessExports.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-abc') }, 'edit');");
     await ctx.flushAsync();
     clickRowAction(ctx, "channel-editor", ACTIONS.hideEditForm);
     await releaseHeld(ctx, EDIT_FORM_REQUEST);
@@ -1787,14 +1813,14 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
 
     test("Cancel and a new Edit while a save waits on a refresh send nothing, the held answers released " + order, async () => {
 
-      await using ctx = await setupConfigRuntime();
+      await using ctx = await openLandingPage();
 
       await openEditForm(ctx, "abc");
       recordPuts(ctx);
       holdRequests(ctx, [EDIT_FORM_REQUEST]);
       excludeFromHdhr(ctx, "abc");
       await ctx.flushAsync();
-      ctx.evaluate("window.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-abc') }, 'edit');");
+      ctx.evaluate("window.harnessExports.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-abc') }, 'edit');");
       await ctx.flushAsync();
       clickRowAction(ctx, "channel-editor", ACTIONS.hideEditForm);
       clickRowAction(ctx, "display-row-abc", ACTIONS.showEditForm);
@@ -1824,7 +1850,7 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
 
     test("a save from a form whose " + refresh + " refresh missed the update, its typing undone, loads the form again and sends the update's values", async () => {
 
-      await using ctx = await setupConfigRuntime();
+      await using ctx = await openLandingPage();
 
       await openEditForm(ctx, "abc");
 
@@ -1840,7 +1866,7 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
       assert.equal(hdhrBoxChecked(ctx, "abc"), true, "precondition: the typed form is still the render from before the update");
 
       ctx.evaluate("document.getElementById('edit-name-abc').value = " + JSON.stringify(opened) + ";");
-      ctx.evaluate("window.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-abc') }, 'edit');");
+      ctx.evaluate("window.harnessExports.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-abc') }, 'edit');");
       await ctx.flushAsync();
 
       assert.equal(heldRequestCount(ctx, EDIT_FORM_REQUEST), 2, "the save should load the form again");
@@ -1857,7 +1883,7 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
 
   test("a save from a form whose refresh missed the update while it still holds the typing sends the typed form at once", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
     recordPuts(ctx);
@@ -1866,7 +1892,7 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
     await ctx.flushAsync();
     ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed During Wait';");
     await releaseHeld(ctx, EDIT_FORM_REQUEST);
-    ctx.evaluate("window.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-abc') }, 'edit');");
+    ctx.evaluate("window.harnessExports.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-abc') }, 'edit');");
     await ctx.flushAsync();
 
     assert.equal(heldRequestCount(ctx, EDIT_FORM_REQUEST), 1, "the save should not load the form again");
@@ -1877,7 +1903,7 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
   test("a refresh placed after one that missed the update leaves no mark, so a save from the placed form sends at once", async () => {
 
     // The second update comes from outside the editor as another page's edit does, and finds the form matching the values it opened with again.
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
 
@@ -1895,7 +1921,7 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
 
     assert.ok(patch, "precondition: the second update answers a patch");
 
-    ctx.evaluate("window.channelTable.applyPatch(" + JSON.stringify(patch) + ");");
+    ctx.evaluate("window.harnessExports.channelTable.applyPatch(" + JSON.stringify(patch) + ");");
     await ctx.flushAsync();
 
     assert.equal(heldRequestCount(ctx, EDIT_FORM_REQUEST), 2, "precondition: the second update loads the untouched form again");
@@ -1904,7 +1930,7 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
 
     assert.equal(valueOf(ctx, "edit-abc-channelNumber"), "7", "precondition: the placed form is the second update's render");
 
-    ctx.evaluate("window.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-abc') }, 'edit');");
+    ctx.evaluate("window.harnessExports.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-abc') }, 'edit');");
     await ctx.flushAsync();
 
     assert.equal(heldRequestCount(ctx, EDIT_FORM_REQUEST), 2, "the save should not load the placed form again");
@@ -1915,7 +1941,7 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
   test("a save from an untouched form closes its editor before its patch, so it requests no form", async () => {
 
     // The server's channel moves under the open form, as another page's edit moves it, so a save of the untouched form writes it back and answers a patch.
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
 
@@ -1924,7 +1950,7 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
     assert.equal(status, 200, "precondition: the channel moves on the server");
 
     holdRequests(ctx, [EDIT_FORM_REQUEST]);
-    ctx.evaluate("window.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-abc') }, 'edit');");
+    ctx.evaluate("window.harnessExports.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-abc') }, 'edit');");
     await ctx.flushAsync();
 
     assert.equal(openEditor(ctx), null, "the save should close the editor");
@@ -1933,7 +1959,7 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
 
   test("a revert closes its editor before its patch, so it requests no form", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     excludeFromHdhr(ctx, "abc");
     await ctx.flushAsync();
@@ -1957,7 +1983,7 @@ describe("the channel table's look against the base sheet", () => {
    */
   test("an even display row computes no stripe, and a user channel's row takes its tint's rule", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     // A user channel added through the page's own create route, whose answered patch carries the server's render of its row.
     const { body: { patch } } = await postJson(ctx, "/config/channels", { channelNumber: "", channelSelector: "", guideTitle: "", hdhrEnabled: "true", key: "look-user",
@@ -1965,7 +1991,7 @@ describe("the channel table's look against the base sheet", () => {
 
     assert.ok(patch, "precondition: the create answers a patch");
 
-    ctx.evaluate("window.channelTable.applyPatch(" + JSON.stringify(patch) + ");");
+    ctx.evaluate("window.harnessExports.channelTable.applyPatch(" + JSON.stringify(patch) + ");");
 
     const evenRow = ctx.evaluate("document.querySelector('.channel-table tbody tr:nth-child(even):not(.user-channel)')?.id") as string | undefined;
 
@@ -1981,7 +2007,7 @@ describe("the channel table's look against the base sheet", () => {
     const { mutateProfiles } = await import("../../../../src/config/userProfiles.ts");
     const { generateCustomProfilesPanel } = await import("../../../../src/routes/config/services.ts");
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     // The seeded user profiles give the profiles table an even row, and the panel is the server's render, placed where the page's applyProfilePanel places it.
     await mutateProfiles((data) => {
@@ -2004,7 +2030,7 @@ describe("the channel table's look against the base sheet", () => {
 
   test("at phone width the editor's form shows while the key cell and the key header hide", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.window.happyDOM.setViewport({ height: 800, width: 600 });
 
@@ -2030,7 +2056,7 @@ describe("the channel table's look against the base sheet", () => {
     const { generateCustomProfilesPanel } = await import("../../../../src/routes/config/services.ts");
     const { renderLoginAlert } = await import("../../../../src/routes/root/loginAlert.ts");
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.window.happyDOM.setViewport({ height: 800, width: 600 });
 
@@ -2048,7 +2074,7 @@ describe("the channel table's look against the base sheet", () => {
 
     ctx.evaluate("document.getElementById('browse-content').innerHTML = " + JSON.stringify(legend) + ";");
 
-    // A stream popover row as the status script writes it for a stream whose show name passes a phone's width, and the login alert's menu as the server
+    // A stream popover row as the status display writes it for a stream whose show name passes a phone's width, and the login alert's menu as the server
     // renders it, each placed in its header menu. The page's service-display pass then draws the menu's service name as it does on load, its icon beside the
     // chip text the wrap reaches.
     const popoverRow = "<div class=\"stream-popover-row\"><span class=\"status-dot\" style=\"color: var(--stream-healthy);\">&#9679;</span>" +
@@ -2057,7 +2083,7 @@ describe("the channel table's look against the base sheet", () => {
 
     ctx.evaluate("document.getElementById('stream-popover-menu').innerHTML = " + JSON.stringify(popoverRow) + ";");
     ctx.evaluate("document.getElementById('login-alert-menu').innerHTML = " + JSON.stringify(renderLoginAlert([{ name: "Reach Service", tag: "reach" }]).menu) + ";");
-    ctx.evaluate("window.processServiceDisplays();");
+    ctx.evaluate("window.harnessExports.processServiceDisplays();");
     await openEditForm(ctx, "abc");
 
     // These helpers read one computed property of the element a page expression finds, and build the expressions that find a field by its id, its row and
@@ -2141,7 +2167,7 @@ describe("the channel table's look against the base sheet", () => {
   });
 });
 
-describe("config.ts: a row the editor hold releases takes the tag column filter", () => {
+describe("kit/channelTable: a row the editor hold releases takes the tag column filter", () => {
 
   /* A held update applies when its editor closes, and the row it rebuilds takes the tag column filter by its new tags, as every row a patch rebuilds does. The
    * filter is set through the page's own checkbox and its change action. The update reaches the row from outside its editor as an SSE update delivers one: the
@@ -2150,7 +2176,7 @@ describe("config.ts: a row the editor hold releases takes the tag column filter"
 
   test("an update held for a changed editor, its new tags outside the checked set, is hidden once Cancel releases it", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     // News is unchecked through the page's own filter checkbox. abc holds Local, which stays checked, so its rows show while its editor opens and holds a change.
     ctx.evaluate(
@@ -2167,7 +2193,7 @@ describe("config.ts: a row the editor hold releases takes the tag column filter"
 
     assert.ok(patch, "the tags edit should answer a patch");
 
-    ctx.evaluate("window.channelTable.applyPatch(" + JSON.stringify(patch) + ");");
+    ctx.evaluate("window.harnessExports.channelTable.applyPatch(" + JSON.stringify(patch) + ");");
 
     assert.equal(openEditor(ctx), "abc", "the editor holding a change should stay open while the update waits");
 
@@ -2179,14 +2205,14 @@ describe("config.ts: a row the editor hold releases takes the tag column filter"
   });
 });
 
-describe("config.ts: window.toggleColumn", () => {
+describe("channels/columns: toggleColumn", () => {
 
   test("checking the column toggle removes the corresponding hide-<col> class and persists via /config/channels/display-prefs", async () => {
 
     /* toggleColumn flips the hide-<col> class on .channel-table and POSTs the visibleColumns array. We seed a column-picker menu with one checkbox checked and
      * confirm both endpoints.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     /* The page already renders a .column-picker-menu in the production channel-table summary; querySelector returns the first match, which would be the
      * production menu (with its own checkboxes that may or may not be checked). We strip every existing menu first so our fresh fixture is the only one the
@@ -2204,7 +2230,7 @@ describe("config.ts: window.toggleColumn", () => {
     /* persistDisplayPrefs hits /config/channels/display-prefs. We spy fetch to confirm.
      */
     installFetchSpy(ctx);
-    ctx.evaluate("window.toggleColumn(document.getElementById('tc-cb'))");
+    ctx.evaluate("window.harnessExports.toggleColumn(document.getElementById('tc-cb'))");
     await ctx.flushAsync();
 
     const tableHasHide = ctx.evaluate("document.querySelector('.channel-table').classList.contains('hide-channelNumber')") as boolean;
@@ -2226,21 +2252,21 @@ describe("config.ts: window.toggleColumn", () => {
     /* The picker's channel number checkbox is the one fixture, as in the row above. A save that lands shows its column and its Quick Action, and the next click
      * unchecks it into a refusal, which carries UNKNOWN_COLUMN_MESSAGE, the sentence the route sends for a column it does not know.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate("for(const menu of document.querySelectorAll('.column-picker-menu')) menu.remove();");
     ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<div class=\"column-picker-menu\"><input type=\"checkbox\" id=\"tc-cb\" " +
       "data-col-class=\"channelNumber\" data-col-field=\"channelNumber\"></div>');");
     ctx.evaluate("document.getElementById('tc-cb').checked = true;");
     installFetchSpy(ctx);
-    ctx.evaluate("window.toggleColumn(document.getElementById('tc-cb'))");
+    ctx.evaluate("window.harnessExports.toggleColumn(document.getElementById('tc-cb'))");
     await ctx.flushAsync();
 
     assert.equal(getDisplay(ctx, "quick-action-autonumber"), "", "precondition: the save that lands shows the column's Quick Action");
 
     ctx.evaluate("document.getElementById('tc-cb').checked = false;");
     routeFetch(ctx, { "/config/channels/display-prefs": { body: { error: UNKNOWN_COLUMN_MESSAGE, success: false }, ok: false } });
-    ctx.evaluate("window.toggleColumn(document.getElementById('tc-cb'))");
+    ctx.evaluate("window.harnessExports.toggleColumn(document.getElementById('tc-cb'))");
     await ctx.flushAsync();
 
     assert.deepEqual(settled(ctx).toasts, [{ text: UNKNOWN_COLUMN_MESSAGE, type: "error" }], "the refusal should show as an error toast");
@@ -2252,7 +2278,7 @@ describe("config.ts: window.toggleColumn", () => {
   test("a column save whose request fails leaves the column, its checkbox and its Quick Action as clicked", async () => {
 
     // The served picker hides the channel number column, so the click checks it into a request the routed stub fails.
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     const box = "document.querySelector('.column-picker-menu input[data-col-field=\"channelNumber\"]')";
 
@@ -2260,7 +2286,7 @@ describe("config.ts: window.toggleColumn", () => {
     assert.equal(getDisplay(ctx, "quick-action-autonumber"), "none", "precondition: the served page hides the column's Quick Action");
 
     routeFetch(ctx, { "/config/channels/display-prefs": { throws: true } });
-    ctx.evaluate("(() => { const cb = " + box + "; cb.checked = true; window.toggleColumn(cb); })();");
+    ctx.evaluate("(() => { const cb = " + box + "; cb.checked = true; window.harnessExports.toggleColumn(cb); })();");
     await ctx.flushAsync();
 
     assert.equal(ctx.evaluate(box + ".checked"), true, "the checkbox should keep the click");
@@ -2277,7 +2303,7 @@ describe("config.ts: window.toggleColumn", () => {
     test("two overlapping saves of a column, the first refused, leave it as the server keeps it when the " + (refusalFirst ? "refusal" : "acceptance") +
       " lands first", async () => {
 
-      await using ctx = await setupConfigRuntime();
+      await using ctx = await openLandingPage();
 
       const box = "document.querySelector('.column-picker-menu input[data-col-field=\"channelNumber\"]')";
       const refusal = "({ json: () => Promise.resolve(" + JSON.stringify({ error: UNKNOWN_COLUMN_MESSAGE, success: false }) + "), ok: false })";
@@ -2287,7 +2313,8 @@ describe("config.ts: window.toggleColumn", () => {
       assert.equal(ctx.evaluate(box + ".checked"), false, "precondition: the served picker hides the column");
 
       ctx.evaluate("window.harnessAnswers = []; window.fetch = () => new Promise((resolve) => { window.harnessAnswers.push(resolve); });");
-      ctx.evaluate("(() => { const cb = " + box + "; cb.checked = true; window.toggleColumn(cb); cb.checked = false; window.toggleColumn(cb); })();");
+      ctx.evaluate("(() => { const cb = " + box + "; cb.checked = true; window.harnessExports.toggleColumn(cb); cb.checked = false; " +
+        "window.harnessExports.toggleColumn(cb); })();");
       await ctx.flushAsync();
 
       assert.equal(ctx.evaluate("window.harnessAnswers.length"), 2, "precondition: both saves are held");
@@ -2307,7 +2334,7 @@ describe("config.ts: window.toggleColumn", () => {
   }
 });
 
-describe("config.ts: the columns and the service list a page is served with", () => {
+describe("channels/columns: the columns and the service list a page is served with", () => {
 
   test("a refused column save and a refused list save each set their boxes back to the state the page was served with", async () => {
 
@@ -2323,14 +2350,14 @@ describe("config.ts: the columns and the service list a page is served with", ()
 
     {
 
-      await using saving = await setupConfigRuntime();
+      await using saving = await openLandingPage();
 
       tag = saving.evaluate("document.querySelector(" + SERVICE_BOXES + ").closest('.service-row').getAttribute('data-tag')") as string;
       await postJson(saving, "/config/channels/display-prefs", { visibleColumns: ["channelNumber"] });
       await postJson(saving, "/config/service-order", { services: [tag] });
     }
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     const checkedColumns = (): string[] => ctx.evaluateJson("Array.from(document.querySelectorAll('.column-picker-menu input[data-col-field]'))" +
       ".filter((box) => box.checked).map((box) => box.getAttribute('data-col-field'))") as string[];
@@ -2345,7 +2372,7 @@ describe("config.ts: the columns and the service list a page is served with", ()
       routeFetch(ctx, { "/config/channels/display-prefs": { body: { error: UNKNOWN_COLUMN_MESSAGE, success: false }, ok: false },
         "/config/service-order": { body: { error: UNKNOWN_SERVICE_MESSAGE, success: false }, ok: false } });
       ctx.evaluate("(() => { const cb = document.querySelector('.column-picker-menu input[data-col-field=\"stationId\"]'); cb.checked = true;" +
-        " window.toggleColumn(cb); })();");
+        " window.harnessExports.toggleColumn(cb); })();");
       await ctx.flushAsync();
 
       assert.deepEqual(settled(ctx).toasts, [{ text: UNKNOWN_COLUMN_MESSAGE, type: "error" }], "the column refusal should show as an error toast");
@@ -2367,16 +2394,16 @@ describe("config.ts: the columns and the service list a page is served with", ()
   });
 });
 
-describe("config.ts: the outside-click closer decides by containment", () => {
+describe("channels/actions: the outside-click closer decides by containment", () => {
 
   test("a click inside an open menu leaves it open and a click outside closes it", async () => {
 
-    /* The document-level closer config.ts installs is what keeps an open menu open while the operator works inside it, and the only thing that closes it on a
+    /* The document-level closer the channel actions install is what keeps an open menu open while the operator works inside it, and the only thing that closes it on a
      * click elsewhere. It tests both .dropdown and .dropdown-menu because toggleDropdown portals an opened menu onto body, away from its .dropdown container -
      * so the seeded markup below puts the open menu directly under body beside its container, the state every opened menu is actually in. Seeded back inside
      * its container the row would pass on the .dropdown check alone and never exercise the .dropdown-menu one.
      */
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "document.body.insertAdjacentHTML('beforeend', " +
@@ -2423,7 +2450,7 @@ describe("the Sources cell's icon run", () => {
       promoteSource(data, "cnn", walk[0] ?? "");
     });
 
-    ctx.evaluate("window.channelTable.applyPatch(" + JSON.stringify(buildChannelTablePatch(["cnn"])) + ");");
+    ctx.evaluate("window.harnessExports.channelTable.applyPatch(" + JSON.stringify(buildChannelTablePatch(["cnn"])) + ");");
 
     assert.deepEqual(getTuneWalk("cnn"), walk, "precondition: naming the head first moved no source");
 
@@ -2432,7 +2459,7 @@ describe("the Sources cell's icon run", () => {
 
   test("each source after the first shows as its service's icon alone in walk order up to the run's length, then a count titled with the rest", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     try {
 
@@ -2458,17 +2485,18 @@ describe("the Sources cell's icon run", () => {
 
   test("an icon whose every fallback fails shows its source's initial in a tile titled with its name, as a source with no domain does", async () => {
 
-    await using ctx = await setupConfigRuntime();
+    await using ctx = await openLandingPage();
 
     try {
 
       const labels = await placeLongWalk(ctx);
       const icon = CELL + ".querySelectorAll('.sources-cell-icons > .provider-display')";
 
-      // Each failure moves the icon to its next fallback, and the one after the last hides it.
+      // Each failure, an error event on the icon as the browser dispatches one when a load fails, moves the icon to its next fallback, and the one after the
+      // last hides it.
       for(let failure = 0; (failure < 4) && (ctx.evaluate(icon + "[0].querySelector('img').style.display") !== "none"); failure++) {
 
-        ctx.evaluate("window.imgFallback(" + icon + "[0].querySelector('img'));");
+        ctx.evaluate(icon + "[0].querySelector('img').dispatchEvent(new Event('error'));");
       }
 
       const tileOf = (index: number): unknown => ctx.evaluateJson("(() => { const tile = " + icon + "[" + String(index) + "].querySelector('.provider-icon-tile'); " +
@@ -2479,7 +2507,7 @@ describe("the Sources cell's icon run", () => {
 
       // No catalog source lacks a domain, so the row hands the pass a run icon with its domain taken away, as a span the server drew with none would arrive.
       ctx.evaluate("(() => { const span = " + icon + "[1]; span.removeAttribute('data-domain'); span.removeAttribute('data-icon-url'); " +
-        "span.removeAttribute('data-processed'); span.textContent = " + JSON.stringify(labels[2]) + "; window.processServiceDisplays(); })();");
+        "span.removeAttribute('data-processed'); span.textContent = " + JSON.stringify(labels[2]) + "; window.harnessExports.processServiceDisplays(); })();");
 
       assert.equal(ctx.evaluate(icon + "[1].querySelectorAll('img').length"), 0, "a span with no domain draws no icon");
       assert.deepEqual(tileOf(1), [ labels[2]?.charAt(0), labels[2], "" ], "and shows its initial's tile at once");

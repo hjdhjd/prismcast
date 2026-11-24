@@ -28,14 +28,14 @@ import { collectLoginAlerts, collectLoginChecks, installLoginAlertBridge, refres
 import { defaultAutomaticLoginDeps, noteAutomaticLoginCheck, requestAutomaticLogin, setAutomaticLoginStopObserver,
   stopAutomaticLogin } from "../../browser/automaticLogin.ts";
 import { initializeUserChannels, mutateChannels, readListedSubjectChannels } from "../../config/userChannels.ts";
-import { ACTIONS } from "../clientActions.ts";
+import { ACTIONS } from "../clientActions.shared.ts";
 import type { AutomaticLoginDeps } from "../../browser/automaticLogin.ts";
 import type { Browser } from "puppeteer-core";
 import { CONFIG } from "../../config/index.ts";
 import { LOG } from "../../utils/index.ts";
-import type { LoginAlertView } from "./loginAlert.ts";
+import type { LoginAlertView } from "./loginAlert.shared.ts";
 import { PREDEFINED_CHANNELS } from "../../channels/index.ts";
-import type { StatusEventType } from "../../streaming/statusEmitter.ts";
+import type { StatusEventType } from "../../streaming/statusEmitter.shared.ts";
 import assert from "node:assert/strict";
 import { makeSignIn } from "../../providers/index.helpers.ts";
 import { mutateProfiles } from "../../config/userProfiles.ts";

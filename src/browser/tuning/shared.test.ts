@@ -39,7 +39,7 @@ import { afterEach, beforeEach, describe, test } from "node:test";
 import { CHANNELS } from "../../channels/index.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { FakePage } from "../../testing.helpers.ts";
-import type { LogEntry } from "../../utils/logEmitter.ts";
+import type { LogEntry } from "../../utils/logEmitter.shared.ts";
 import { NAVIGATION_RELEASE_MARGIN_MS } from "../navigation.ts";
 import type { PageWaitError } from "../pageWait.ts";
 import type { TestContext } from "node:test";

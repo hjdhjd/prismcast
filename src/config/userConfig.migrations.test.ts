@@ -18,7 +18,7 @@
 import { CURRENT_CONFIG_SCHEMA_VERSION, applyChannelsProviderRenameMigration, applyDvrHostNamespaceMigration, applyPrecacheListRetirementMigration,
   applyServiceOrderMigration, getSettingByPath, isSchemaVersion, migrateConfigDocument } from "./userConfig.ts";
 import { describe, test } from "node:test";
-import type { LogEntry } from "../utils/logEmitter.ts";
+import type { LogEntry } from "../utils/logEmitter.shared.ts";
 import type { MigrationNote } from "./persistence.ts";
 import type { UserConfig } from "./userConfig.ts";
 import assert from "node:assert/strict";

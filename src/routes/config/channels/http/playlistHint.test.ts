@@ -6,8 +6,9 @@
  * mutation.
  */
 import type { ChannelDelta, StoredChannel } from "../../../../types/index.ts";
-import { M3U_FIELDS, PLAYLIST_HINT, playlistHintForChange, playlistHintForDelta, playlistHintForStored } from "./playlistHint.ts";
+import { M3U_FIELDS, playlistHintForChange, playlistHintForDelta, playlistHintForStored } from "./playlistHint.ts";
 import { describe, test } from "node:test";
+import { PLAYLIST_HINT } from "./playlistHint.shared.ts";
 import assert from "node:assert/strict";
 import { makeChannel } from "../../../../config/userChannels.helpers.ts";
 

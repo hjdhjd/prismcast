@@ -38,7 +38,7 @@ import { bootApp, createIntegrationContext, initializePersistence, pathInDataDir
 import { describe, test } from "node:test";
 import { exportServicePack, importServicePack } from "../../../src/config/servicePacks.ts";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import type { LogEntry } from "../../../src/utils/logEmitter.ts";
+import type { LogEntry } from "../../../src/utils/logEmitter.shared.ts";
 import { PREDEFINED_CHANNELS } from "../../../src/channels/index.ts";
 import assert from "node:assert/strict";
 import { getServiceGroup } from "../../../src/config/services.ts";

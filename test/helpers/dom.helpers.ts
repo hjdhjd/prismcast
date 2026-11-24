@@ -1,8 +1,8 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * dom.helpers.ts: Foundation for the DOM-runtime test tier under test/e2e/dom-runtime/. Where the integration tier exercises production routes end-to-end at
- * the HTTP boundary, the DOM-runtime tier exercises the EMITTED CLIENT-SIDE JAVASCRIPT - the strings that PrismCast ships to the browser as inline <script>
- * blocks. Unit tests assert "the generator emits a string containing X"; this tier asserts "when that emitted X runs in a DOM, it does Y."
+ * the HTTP boundary, the DOM-runtime tier exercises the code a page runs in the browser: the page modules under src/webui/ that a page names through
+ * <script type="module" src>, run through the page's real entry. Unit tests assert "the server emits X"; this tier asserts "when the page runs, it does Y."
  *
  * Architecture:
  *
@@ -10,44 +10,62 @@
  *   2. Boot the production-shaped Express app on an ephemeral port (bootApp). This is the same listener the real client would talk to - fetch calls from
  *      the synthetic DOM hit real production routes, persisting state to the temp data dir.
  *   3. Fetch the served HTML from the bootApp at the requested path.
- *   4. Construct a happy-dom Window with disableJavaScriptEvaluation: true and every timeout's delay capped at zero, intervals keeping theirs, and with a
- *      stand-in for AbortSignal.timeout whose signals end only when a row runs them out through runTimeLimits(). The Window's URL is pointed at the bootApp
- *      listener so relative-URL fetch calls from the emitted scripts resolve against the production server.
- *   5. Load the served HTML into the Window. With script evaluation disabled, the parser creates <script> elements but does not execute them; the harness
- *      extracts the inline bodies into an array indexed in document order.
- *   6. Tests opt in to which scripts to run via runScripts(predicate) or evaluate(code). This is deliberate: the emitted scripts have side-effecting init
- *      code (status.ts opens an EventSource, channels.ts kicks off DOM scans) and EventSource is one happy-dom web standard not implemented. Default-
- *      executing every script would crash before the test body runs. Tests pick the surface they want to exercise. The one script the harness runs itself
- *      is the tab selection script, which a browser runs before the page draws: it records each tab group's selection on the root element, the state every
- *      other script and the stylesheet start from.
+ *   4. Construct a happy-dom Window with every timeout's delay capped at zero, intervals keeping theirs, and with a stand-in for AbortSignal.timeout whose
+ *      signals end only when a row runs them out through runTimeLimits(). The Window's URL is pointed at the bootApp listener so relative-URL fetch calls from
+ *      the page's code resolve against the production server.
+ *   5. Load the served HTML into the Window. happy-dom evaluates no script of its own, and a module tag the parser meets is refused by happy-dom itself, which
+ *      writes the refusal to the Window's console, where no row reads it.
+ *   6. Run the page's entry modules through runEntryModules(), or one module through importModule(path), each loaded from its TypeScript source under src/
+ *      through Node's module linker (test/helpers/modules.helpers.ts), which needs node --experimental-vm-modules.
  *
- * Why happy-dom and not jsdom: shared.ts's DOM usage is narrow and standard (querySelector, classList, addEventListener, getBoundingClientRect, localStorage,
+ * The landing page's suites open it through openLandingPage, the one landing loader: it plants the doubles the page's code needs in a synthetic DOM, marks the
+ * setup wizard as seen unless a row asks otherwise, gives the row a moment to plant what the page meets as it starts, runs the page's real entry, and hands the
+ * row every page module's exports in one object. A row therefore runs against the module graph and the start-up order a user's page holds, never a selection of
+ * it. The doubles stand in for what happy-dom lacks or what would keep a row from settling:
+ *
+ *   - EventSource, which happy-dom does not implement, recording each listener the page registers, so a row delivers a stream event through
+ *     window.harnessDispatch(type, payload).
+ *   - window.setInterval and window.clearInterval, through a recorder that keeps each interval under its own handle in window.harnessIntervals and drops it at
+ *     its clear, because an armed interval never lets happy-dom's settle finish and the status display arms two at every load. A row that stubs either later
+ *     still gets its stub, because the page reads its timer functions from window at call time.
+ *   - reportError, which happy-dom lacks and the entry hands a start-up's throw to. A reported error rejects the setup as that error itself, and a row that
+ *     watches a report and the start-ups after it plants its own reportError, since its plants run after the doubles.
+ *
+ * Why happy-dom and not jsdom: the page's DOM usage is narrow and standard (querySelector, classList, addEventListener, getBoundingClientRect, localStorage,
  * fetch). happy-dom resolves these ~3-5x faster than jsdom and has no Custom Elements or Shadow DOM dependencies that would require jsdom's wider coverage.
- * The one happy-dom gap (EventSource) is sidestepped by selective script execution rather than papered over with a stub the harness installs itself - papering
- * over would mask real regressions in status.ts. Tests that exercise status.ts evaluate the stub this module exports, EVENT_SOURCE_STUB, on the Window before
- * running the script, keeping the polyfill scoped to the tests that need it and its text in one place.
  *
  * Disposal: composed from createIntegrationContext. The Window is registered as a cleanup hook so it closes BEFORE the bootApp listener tears down - happy-dom
- * has open async tasks (microtasks, timers) that need to settle before the surrounding context completes. The disposal protocol drains LIFO via the structural
- * Symbol.asyncDispose contract of the inner integration context.
+ * has open async tasks (microtasks, timers) that need to settle before the surrounding context completes - and each entry's page controller is aborted ahead of
+ * the Window's close, which ends every listener its start-ups added. The disposal protocol drains LIFO via the structural Symbol.asyncDispose contract of the
+ * inner integration context.
  */
 import type { BootedApp, DisposableIntegrationContext } from "./integration.helpers.ts";
 import { bootApp, createIntegrationContext, initializePersistence } from "./integration.helpers.ts";
 import type { Document } from "happy-dom";
-import { TAB_GROUPS } from "../../src/routes/root/tabGroups.ts";
+import type { ModuleNamespace } from "./modules.helpers.ts";
 import { Window } from "happy-dom";
 import assert from "node:assert/strict";
 import { checkPageTestCatalogRows } from "./catalog.helpers.ts";
+import { createModuleLoader } from "./modules.helpers.ts";
 import { existsSync } from "node:fs";
-import { generateTabSelectionScript } from "../../src/routes/ui.ts";
+import { fileURLToPath } from "node:url";
+
+// The source root page modules are imported from, which a static route address's path names beneath.
+const SOURCE_ROOT = fileURLToPath(new URL("../../src/", import.meta.url));
+
+// A static route address, /static/<token>/<path>.js, and the compiled path it carries.
+const STATIC_ADDRESS = /^\/static\/[^/]+\/(.+)\.js$/;
+
+// The name an entry exports the page's controller under.
+const PAGE_CONTROLLER = "pageController";
 
 /**
- * The EventSource stub a page test evaluates on the Window before it runs status.ts. The status IIFE calls new EventSource('/streams/status') inside
- * connectStatusSSE, and happy-dom does not implement the class. The stub satisfies the surface the IIFE exercises - addEventListener registration, close on
- * reconnect, onerror assignment - and records each listener the IIFE registers, so a row can deliver an event through window.harnessDispatch(type, payload), the
- * only route into the IIFE's private state. The harness never installs it, so only a test that evaluates it runs status.ts against a stub.
+ * The EventSource double the landing loader plants on the Window before the page's entry runs. The status display opens new EventSource('/streams/status') as it
+ * starts, and happy-dom does not implement the class. The double satisfies the surface the page exercises - addEventListener registration, close on reconnect,
+ * onerror assignment - and records each listener the page registers, so a row can deliver an event through window.harnessDispatch(type, payload), the only
+ * route into the status display's private state.
  */
-export const EVENT_SOURCE_STUB = [
+const EVENT_SOURCE_STUB = [
 
   "window.harnessSseListeners = {};",
   "window.EventSource = function() {",
@@ -64,28 +82,27 @@ export const EVENT_SOURCE_STUB = [
 ].join("\n");
 
 /**
- * Inline <script> block extracted from the served page HTML. Carries the source text plus the document-order index, which is the stable identifier the script
- * filter uses to opt scripts in or out of execution. external-src scripts are not represented here - the harness ignores them on the assumption that PrismCast
- * inlines all client-side JavaScript (if that ever changes, the harness gains a separate field for src-attribute scripts).
+ * The interval recorder the landing loader plants on the Window in place of setInterval and clearInterval. Each interval is kept in window.harnessIntervals under
+ * the handle it was given, with its callback and its delay, and dropped at its clear, so a row reads the intervals the page holds armed and runs one by hand.
  */
-export interface ExtractedScript {
+const INTERVAL_RECORDER = [
 
-  /** The textContent of the <script> tag - the JavaScript body that would execute in a real browser. */
-  readonly content: string;
-
-  /** Position of the script in the served HTML, in document order (0-based). Stable identifier across runs because the server's render order is deterministic. */
-  readonly index: number;
-}
+  "window.harnessIntervals = new Map();",
+  "(() => {",
+  "  let last = 0;",
+  "  window.setInterval = (callback, delay) => { last += 1; window.harnessIntervals.set(last, { callback, delay }); return last; };",
+  "  window.clearInterval = (handle) => { window.harnessIntervals.delete(handle); };",
+  "})();"
+].join("\n");
 
 /**
- * Options for createDomTestContext. All fields optional; defaults reflect the most common case (load the landing page, do not auto-execute scripts because the
- * shared utilities script - the most common subject of DOM-runtime tests - is initialized via runScripts at the test site).
+ * Options for createDomTestContext. All fields optional; defaults reflect the most common case, the landing page.
  */
 export interface DomTestContextOptions {
 
   /**
-   * The address hash the Window is built at, "#" included, so the tab selection script the harness runs reads it as a browser's first load does and no hashchange
-   * fires for it. Defaults to none, the address a fresh visit carries.
+   * The address hash the Window is built at, "#" included, so the page's tab selection reads it as a browser's first load does and no hashchange fires for it.
+   * Defaults to none, the address a fresh visit carries.
    */
   readonly hash?: string;
 
@@ -94,12 +111,17 @@ export interface DomTestContextOptions {
 
   /** When true, skip initializePersistence. Use only for tests that exercise routes which don't read user state (rare). Default false. */
   readonly skipPersistence?: boolean;
+
+  /**
+   * The source each named page module is replaced by for this page, by the module's path under src/ with forward slashes, such as "webui/landing.ts", for a row
+   * that must run the page without the behavior a module holds. Defaults to none.
+   */
+  readonly standIns?: Readonly<Record<string, string>>;
 }
 
 /**
- * Per-test context for DOM-runtime tests. Composes the integration context with a synthetic DOM, the bootApp listener that the synthetic DOM talks to, and the
- * extracted inline scripts the page HTML contained. Tests interact with the Window directly (window.document, window.localStorage, etc.) and run scripts via
- * runScripts/evaluate.
+ * Per-test context for DOM-runtime tests. Composes the integration context with a synthetic DOM and the bootApp listener that the synthetic DOM talks to. Tests
+ * interact with the Window directly (window.document, window.localStorage, etc.) and run the page's modules through runEntryModules or importModule.
  *
  * The Window and Document fields are typed via happy-dom's exports. happy-dom's types diverge from lib.dom in places (its Window does not extend the global
  * Window interface), so tests that need a specific lib.dom type for a return value cast at the assertion site rather than fighting a structural type lift.
@@ -118,14 +140,11 @@ export interface DomTestContext {
   /** The synthetic DOM Document. Tests query/mutate the DOM through this surface. */
   readonly document: Document;
 
-  /** The full HTML response from the bootApp at the requested path. Held so tests can re-extract scripts or assert on raw HTML if needed. */
+  /** The full HTML response from the bootApp at the requested path. Held so tests can assert on raw HTML if needed. */
   readonly html: string;
 
   /** Bound port number of the bootApp listener (ephemeral, OS-assigned). */
   readonly port: number;
-
-  /** Inline <script> bodies extracted from the served HTML, in document order. Tests pick which to run via runScripts(). */
-  readonly scripts: readonly ExtractedScript[];
 
   /** Composes a full URL against the bootApp listener for the given path. Convenience over manual port string concatenation. */
   readonly urlFor: (path: string) => string;
@@ -134,8 +153,14 @@ export interface DomTestContext {
   readonly window: Window;
 
   /**
-   * Evaluates JavaScript in the Window's global scope. Use to bootstrap test fixtures (e.g., setting window.somePreset before running a script that depends on
-   * it) or to inspect post-execution state via expressions like ctx.evaluate("typeof window.channelTable").
+   * Applies the landing page's tab selection through the selection module's start-up, for a page whose suite runs no entry but judges the page in the state its
+   * first paint shows, each tab group's selection recorded on the root element.
+   */
+  applyTabSelection(): Promise<void>;
+
+  /**
+   * Evaluates JavaScript in the Window's global scope. Use to bootstrap test fixtures (e.g., setting window.somePreset before the page starts) or to inspect
+   * post-execution state via expressions like ctx.evaluate("typeof window.channelTable").
    * @param code - JavaScript source text to evaluate.
    * @returns The completion value of the expression, as returned by happy-dom's eval implementation.
    */
@@ -162,6 +187,23 @@ export interface DomTestContext {
   flushAsync(): Promise<void>;
 
   /**
+   * Imports a module from its TypeScript source under src/ into the Window, with every module beneath it, through Node's module linker, and evaluates it. Each
+   * file is one instance per Window, so a module the page's entry already imported is that instance.
+   * @param path - The module's path under src/, such as "webui/debug.ts".
+   * @returns The module's namespace.
+   * @throws An Error naming --experimental-vm-modules when the process runs without it.
+   */
+  importModule(path: string): Promise<ModuleNamespace>;
+
+  /**
+   * Gathers the exports of every page module the Window holds into one object. A shared file's export and a page module's re-export of the same binding are one
+   * name.
+   * @returns Each export by its name.
+   * @throws An Error naming both modules when two modules export one name with different values.
+   */
+  pageExports(): ModuleNamespace;
+
+  /**
    * Registers a cleanup function that runs at disposal. Cleanups drain LIFO so resources acquired later tear down before their dependencies. Pass-through to
    * the underlying integration context's registry.
    * @param fn - Cleanup callback. May be sync or async; both are awaited.
@@ -169,18 +211,14 @@ export interface DomTestContext {
   registerCleanup(fn: () => Promise<void> | void): void;
 
   /**
-   * Executes the extracted inline scripts whose entry satisfies the predicate, in document order. Each script's body runs in the Window's global scope so any
-   * window.* assignments persist across scripts and become visible to subsequent test assertions.
-   *
-   * Returns the indices of the scripts that ran, so tests can assert "exactly the shared-utilities script ran, nothing else" without re-deriving the index list.
-   *
-   * @param predicate - Selector for which scripts to run. Receives the extracted entry and its document-order index. Common patterns:
-   *   - `(s) => s.content.includes("window.channelTable")` runs the shared-utilities script.
-   *   - `(s) => !s.content.includes("EventSource")` runs everything except status.ts.
-   *   - `() => true` runs every inline script (only safe if the test does not transitively depend on EventSource).
-   * @returns Array of the indices of executed scripts.
+   * Imports the module each <script type="module" src> tag of the page names, in document order, as a browser runs them. A tag names a compiled module under the
+   * static route, /static/<token>/<path>.js, which is imported from its source, src/<path>.ts, so the token plays no part. Every tag's address is resolved
+   * before any module is imported, so a tag naming anything else rejects with nothing run. The controller an entry exports is aborted at disposal, ahead of the
+   * Window's close.
+   * @returns The path under src/ of each module imported, in document order.
+   * @throws An Error naming the tag's address when it names anything but a module under the static route.
    */
-  runScripts(predicate: (script: ExtractedScript, index: number) => boolean): number[];
+  runEntryModules(): Promise<string[]>;
 
   /**
    * Runs out every time limit the page has asked AbortSignal.timeout for and not yet run out, ending each signal with the TimeoutError the real limit ends it
@@ -196,15 +234,9 @@ export type DisposableDomTestContext = DomTestContext & AsyncDisposable;
 
 /**
  * Provisions a fresh DOM-runtime context: integration context + bootApp + happy-dom Window loaded with the served page HTML. Disposal closes the Window first,
- * then the listener, then removes the temp dir, draining the inner integration context's cleanup queue in LIFO order.
+ * then the listener, then removes the temp dir, draining the inner integration context's cleanup queue in LIFO order. No page code runs until the row runs it.
  *
- * Why we don't auto-execute the served scripts: the emitted scripts have side-effecting init code (status.ts opens EventSource on load; happy-dom does not
- * implement EventSource). Executing every script by default would crash the harness before the test body could run. Tests opt in to which scripts to run via
- * runScripts(), which is the right scope for behavioral tests anyway - they should assert the runtime behavior of the script under test, not collateral effects
- * from other scripts loading alongside it. Tests that need EventSource evaluate EVENT_SOURCE_STUB through evaluate() rather than the harness installing a
- * global polyfill.
- *
- * @param options - Optional address hash / path / persistence-bypass overrides. See DomTestContextOptions.
+ * @param options - Optional address hash / path / persistence-bypass / stand-in overrides. See DomTestContextOptions.
  * @returns A disposable DOM-runtime context. Bind via `await using ctx = await createDomTestContext()`.
  */
 export async function createDomTestContext(options?: DomTestContextOptions): Promise<DisposableDomTestContext> {
@@ -224,8 +256,8 @@ export async function createDomTestContext(options?: DomTestContextOptions): Pro
   const path = options?.path ?? "/";
 
   // Fetch the page HTML directly. We do this through Node's native fetch (not happy-dom's window.fetch) so the response handling is straightforward and we
-  // capture the text before constructing the Window. The Window's URL is pointed at the bootApp so subsequent in-page fetch calls (made by emitted client
-  // scripts) resolve relative paths against the same listener.
+  // capture the text before constructing the Window. The Window's URL is pointed at the bootApp so subsequent in-page fetch calls (made by the page's code)
+  // resolve relative paths against the same listener.
   const response = await fetch(booted.urlFor(path));
 
   if(!response.ok) {
@@ -238,15 +270,11 @@ export async function createDomTestContext(options?: DomTestContextOptions): Pro
   // A file that swapped in the page-test catalog proves on every page it loads that the swap took (test/helpers/catalog.helpers.ts).
   checkPageTestCatalogRows(html);
 
-  // Construct the happy-dom Window with script evaluation disabled. The parser will still create <script> elements when we set the HTML, but their bodies
-  // do not execute automatically - leaving the test in control of which scripts run. The url field is what window.location.origin resolves to and what
-  // window.fetch uses to resolve relative URLs, and its hash, when a row names one, is the address the page's first load reads, which stands through the page's
-  // write below.
+  // Construct the happy-dom Window. The url field is what window.location.origin resolves to and what window.fetch uses to resolve relative URLs, and its hash,
+  // when a row names one, is the address the page's first load reads, which stands through the page's write below.
   const window = new Window({
 
     settings: {
-
-      disableJavaScriptEvaluation: true,
 
       // The page's toasts arm dismissals seconds long, and flushAsync waits on every pending timer, so with real delays a test would wait out each toast rather
       // than the page's work. Capped at zero, every timeout still runs, in the order it was armed, at once. happy-dom's timer.maxTimeout caps setTimeout alone, so
@@ -265,7 +293,7 @@ export async function createDomTestContext(options?: DomTestContextOptions): Pro
   });
 
   // Load the served HTML. We use document.write() because it accepts a full HTML document (DOCTYPE + html + head + body), parses it, and replaces the
-  // current document tree in one call. With disableJavaScriptEvaluation: true, scripts are parsed but not executed, leaving us free to extract their bodies.
+  // current document tree in one call.
   window.document.write(html);
 
   // The page's time limits, each the controller behind the signal the stand-in handed out and the delay it was asked for, until runTimeLimits ends them. A
@@ -281,39 +309,19 @@ export async function createDomTestContext(options?: DomTestContextOptions): Pro
     return controller.signal;
   } });
 
-  // Extract inline <script> bodies in document order. We index sequentially regardless of whether a script has src= - the unindexed src-only scripts are
-  // dropped, which is correct for PrismCast (every emitted script is inline). If a future change introduces external scripts the harness would gain a
-  // separate field for them.
-  const scripts: ExtractedScript[] = [];
-  const scriptElements = window.document.querySelectorAll("script");
-  let extractIndex = 0;
-
-  for(const el of scriptElements) {
-
-    // Skip src= scripts - they would not be inline, and PrismCast does not emit them today. If/when the page introduces a CDN-loaded script the harness
-    // gains a parallel array; for now we silently filter so the indices match what tests expect.
-    if(el.getAttribute("src")) {
-
-      continue;
-    }
-
-    scripts.push({ content: el.textContent, index: extractIndex++ });
-  }
-
-  // The page's tab selection script runs as it does in a browser, before anything else, so the page starts from the tabs a fresh visit selects. A page without
-  // tabs carries no such script.
-  const selectionScript = scripts.find((script) => generateTabSelectionScript(TAB_GROUPS).includes(script.content));
-
-  if(selectionScript) {
-
-    window.eval(selectionScript.content);
-  }
-
+  const modules = createModuleLoader({ root: SOURCE_ROOT, standIns: options?.standIns, window });
   const owned = stack.move();
 
   return {
 
     app: booted.app,
+    async applyTabSelection(): Promise<void> {
+
+      const { startTabSelection } = await modules.importModule("webui/tabs/selection.ts");
+
+      assert.equal(typeof startTabSelection, "function", "the selection module exports its start-up");
+      (startTabSelection as () => void)();
+    },
     dataDir: ctx.dataDir,
     document: window.document,
     evaluate(code): unknown {
@@ -339,25 +347,68 @@ export async function createDomTestContext(options?: DomTestContextOptions): Pro
       await window.happyDOM.waitUntilComplete();
     },
     html,
+    async importModule(path: string): Promise<ModuleNamespace> {
+
+      return modules.importModule(path);
+    },
+    pageExports(): ModuleNamespace {
+
+      // Each name the page's modules export, with its value and the first module that exports it.
+      const exported = new Map<string, { module: string; value: unknown }>();
+
+      for(const [ module, namespace ] of modules.namespaces()) {
+
+        for(const [ name, value ] of Object.entries(namespace)) {
+
+          const first = exported.get(name);
+
+          if(first && (first.value !== value)) {
+
+            throw new Error("The page modules " + first.module + " and " + module + " each export " + name + ", which a page's exports name once.");
+          }
+
+          exported.set(name, first ?? { module, value });
+        }
+      }
+
+      return Object.fromEntries(Array.from(exported, ([ name, { value } ]) => [ name, value ]));
+    },
     port: booted.port,
     registerCleanup(fn): void {
 
       ctx.registerCleanup(fn);
     },
-    runScripts(predicate): number[] {
+    async runEntryModules(): Promise<string[]> {
 
-      const ran: number[] = [];
+      const entries = Array.from(window.document.querySelectorAll("script[type=module][src]"), (tag) => {
 
-      for(const script of scripts) {
+        const address = tag.getAttribute("src") ?? "";
+        const compiled = STATIC_ADDRESS.exec(address)?.[1];
 
-        if(predicate(script, script.index)) {
+        if(compiled === undefined) {
 
-          window.eval(script.content);
-          ran.push(script.index);
+          throw new Error("The page names the entry module " + address + ", which is no module under the static route.");
+        }
+
+        return compiled + ".ts";
+      });
+
+      for(const entry of entries) {
+
+        // eslint-disable-next-line no-await-in-loop -- Each entry is imported once the one before it has evaluated, in document order.
+        const controller = (await modules.importModule(entry))[PAGE_CONTROLLER];
+
+        // The page's controller ends every listener its start-ups added, ahead of the Window's close, which the LIFO drain runs after this cleanup.
+        if(controller instanceof window.AbortController) {
+
+          ctx.registerCleanup(() => {
+
+            controller.abort();
+          });
         }
       }
 
-      return ran;
+      return entries;
     },
     runTimeLimits(): number[] {
 
@@ -372,7 +423,6 @@ export async function createDomTestContext(options?: DomTestContextOptions): Pro
 
       return due.map(({ ms }) => ms);
     },
-    scripts,
     urlFor: booted.urlFor,
     window,
 
@@ -386,10 +436,92 @@ export async function createDomTestContext(options?: DomTestContextOptions): Pro
 }
 
 /**
- * Checks that a page harness closes its page when a script throws during its setup. The harness is given a plant as its beforeScripts option, which keeps the
- * page the harness hands it and makes the shared script throw where it assigns window.channelTable, as a script failing during setup would. The check asserts
- * the setup rejects with the plant's error and the page was disposed: its data directory goes last, after the Window closes and the listener stops. The kept
- * page is disposed again at the end, a no-op once the harness has, so a page the harness leaves open never holds the file's process.
+ * Options for openLandingPage. All fields optional.
+ */
+export interface LandingPageOptions {
+
+  /**
+   * Given the page after the loader's doubles are planted and before its entry runs, so a row can plant what the page meets as it starts. A plant that throws
+   * fails the setup.
+   * @param page - The page.
+   */
+  readonly beforeScripts?: (page: DisposableDomTestContext) => void;
+
+  /** The address hash the page is built at, "#" included. Defaults to none. */
+  readonly hash?: string;
+
+  /** The source each named page module is replaced by for this page. See DomTestContextOptions. */
+  readonly standIns?: Readonly<Record<string, string>>;
+
+  /** When true, leaves the setup wizard unseen, as a first visit finds it, so the page opens the wizard as it starts. Defaults to false. */
+  readonly unseenWizard?: boolean;
+}
+
+/**
+ * The landing page with its entry run, and the exports of every page module it holds.
+ */
+export interface LandingPage extends DomTestContext {
+
+  /** Every page module's exports by name, which the Window also holds as window.harnessExports for a row written as a string. */
+  readonly exports: ModuleNamespace;
+}
+
+/** Disposable variant. Returned by openLandingPage; bind via `await using`. */
+export type DisposableLandingPage = LandingPage & AsyncDisposable;
+
+/**
+ * Opens the landing page as a browser loads it: the loader's doubles planted, the setup wizard marked as seen unless the row asks otherwise, the row's plants,
+ * then the page's real entry, every module of its graph and every start-up in the page's own order, the row step among them.
+ * @param options - The page's options. See LandingPageOptions.
+ * @returns The page, which the caller binds with `await using`.
+ * @throws The first error a start-up reported, as that error itself, and whatever a plant or a module throws.
+ */
+export async function openLandingPage(options?: LandingPageOptions): Promise<DisposableLandingPage> {
+
+  // The page is held on this stack until it is handed back, so a setup that fails closes it rather than leaving its listener to keep the file's process from
+  // exiting. The return moves the page off the stack, and the caller's own binding disposes it from there.
+  await using stack = new AsyncDisposableStack();
+
+  const page = stack.use(await createDomTestContext({ hash: options?.hash, standIns: options?.standIns }));
+  const reported: unknown[] = [];
+
+  page.evaluate(EVENT_SOURCE_STUB);
+  page.evaluate(INTERVAL_RECORDER);
+
+  Object.assign(page.window, { reportError: (error: unknown): void => { reported.push(error); } });
+
+  // The page opens the setup wizard as it starts while the server renders the setup unfinished, which a fresh data directory always does, so the loader records
+  // it as seen on the page, as a visit after the first finds it.
+  if(!options?.unseenWizard) {
+
+    page.document.getElementById("setup-modal")?.setAttribute("data-setup-completed", "true");
+  }
+
+  options?.beforeScripts?.(page);
+
+  await page.runEntryModules();
+
+  const [failure] = reported;
+
+  if(reported.length > 0) {
+
+    throw failure;
+  }
+
+  const exports = page.pageExports();
+
+  Object.assign(page.window, { harnessExports: exports });
+  stack.move();
+
+  return { ...page, exports };
+}
+
+/**
+ * Checks that a page harness closes its page when the page fails during its setup. The harness is given a plant as its beforeScripts option, which keeps the page
+ * the harness hands it and makes every write to the root element's attributes throw, which every start-up of the page meets as it records its state there, as a
+ * page failing during its start-up would. The check asserts the setup rejects with the plant's error and the page was disposed: its data directory goes last,
+ * after the Window closes and the listener stops. The kept page is disposed again at the end, a no-op once the harness has, so a page the harness leaves open
+ * never holds the file's process.
  * @param setup - The page harness, called with the plant.
  */
 export async function checkThrowingSetupClosesPage(
@@ -403,7 +535,8 @@ export async function checkThrowingSetupClosesPage(
     await assert.rejects(setup({ beforeScripts: (ctx) => {
 
       kept.push(ctx);
-      ctx.evaluate("Object.defineProperty(window, 'channelTable', { configurable: true, set: () => { throw new Error('The planted script failed.'); } });");
+      ctx.evaluate("(() => { const fail = () => { throw new Error('The planted script failed.'); }; " +
+        "Object.assign(document.documentElement, { removeAttribute: fail, setAttribute: fail }); })();");
     } }), { message: "The planted script failed." }, "the setup should reject with the planted script's error");
 
     const [page] = kept;

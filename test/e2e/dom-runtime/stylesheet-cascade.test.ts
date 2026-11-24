@@ -468,6 +468,10 @@ async function judgePages(): Promise<Declaration[]> {
 
     if(page === "/") {
 
+      // The landing page is judged in the state its first paint shows, each tab group's selection recorded on the root element, with no entry run.
+      // eslint-disable-next-line no-await-in-loop -- the selection is applied to this page before its elements are judged.
+      await ctx.applyTabSelection();
+
       // eslint-disable-next-line no-await-in-loop -- the markup is placed on this page before its elements are judged.
       await placeInteractiveMarkup(ctx);
     }
@@ -543,6 +547,8 @@ describe("the served stylesheets against the cascade", () => {
      * dead set and read as a pass. Planting a rule that a later one of equal specificity overrides, on an element that exists, proves the row can still see.
      */
     await using ctx = await createDomTestContext({ path: "/" });
+
+    await ctx.applyTabSelection();
 
     const document = ctx.document;
 

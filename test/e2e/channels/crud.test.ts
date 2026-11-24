@@ -6,7 +6,7 @@
  */
 import { bootApp, createIntegrationContext, initializePersistence, readPersistedJson } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
-import { PLAYLIST_HINT } from "../../../src/routes/config/channels/http/playlistHint.ts";
+import { PLAYLIST_HINT } from "../../../src/routes/config/channels/http/playlistHint.shared.ts";
 import assert from "node:assert/strict";
 import { mutateChannels } from "../../../src/config/userChannels.ts";
 import { mutateProfiles } from "../../../src/config/userProfiles.ts";

@@ -10,14 +10,14 @@
  */
 import type { CaptureCodec, Nullable } from "../types/index.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { captureCodecName, deriveCodecLevel, formatCaptureCodecLabel, frameRateFloorFor, getCaptureCodecString, getCaptureProfileArguments,
-  getEffectiveCaptureCodec, isCaptureCodecHardwareEncoded, isCaptureCodecSupported, keyFrameIntervalSecondsFor, resolveVideoBitrateMode,
-  shedBoundFramesFor } from "./codec.ts";
+import { captureCodecName, deriveCodecLevel, frameRateFloorFor, getCaptureCodecString, getCaptureProfileArguments, getEffectiveCaptureCodec,
+  isCaptureCodecHardwareEncoded, isCaptureCodecSupported, keyFrameIntervalSecondsFor, resolveVideoBitrateMode, shedBoundFramesFor } from "./codec.ts";
 import { getGpuCapabilities, setGpuCapabilities } from "../browser/display.ts";
 import { CONFIG } from "../config/index.ts";
 import type { GpuCapabilities } from "../browser/display.ts";
 import { RECOGNIZED_CODECS } from "../types/index.ts";
 import assert from "node:assert/strict";
+import { formatCaptureCodecLabel } from "./codec.shared.ts";
 import { makeGpuCapabilities } from "../browser/display.helpers.ts";
 
 describe("isCaptureCodecSupported before detection", () => {

@@ -5,9 +5,10 @@
  * seeds the process's debug filter for itself and puts back the filter the file started with afterwards, as the route's unit suite does, and each asserts the
  * page as it stands, so the same rows judge the page whatever form its script takes.
  */
-import { DEBUG_CATEGORIES, getCurrentPattern, initDebugFilter } from "../../src/utils/index.ts";
+import { CATEGORIES, EXCLUDED, GROUP, STANDALONE } from "../helpers/debug.helpers.ts";
 import { assertCleanLoad, openRow, useChrome } from "./browser.helpers.ts";
 import { describe, test } from "node:test";
+import { getCurrentPattern, initDebugFilter } from "../../src/utils/index.ts";
 import type { BrowserRow } from "./browser.helpers.ts";
 import assert from "node:assert/strict";
 
@@ -16,13 +17,47 @@ const chrome = useChrome();
 // The debug filter the process held as the file loaded, which each row puts back once it has run.
 const ORIGINAL_FILTER = getCurrentPattern();
 
-// The registry's categories, and a namespaced group of more than one with the first of its categories and a standalone category, read from the registry so the
-// rows follow it.
-const CATEGORIES = DEBUG_CATEGORIES.map(({ category }) => category);
-const [ GROUP = "", GROUP_CATEGORIES = [] ] = Array.from(Map.groupBy(CATEGORIES.filter((category) => category.includes(":")),
-  (category) => category.slice(0, category.indexOf(":")))).find(([ , members ]) => members.length > 1) ?? [];
-const [EXCLUDED = ""] = GROUP_CATEGORIES;
-const STANDALONE = CATEGORIES.find((category) => !category.includes(":")) ?? "";
+// The cache policy and the type every page module answers with.
+const IMMUTABLE = "public, max-age=31536000, immutable";
+const MODULE_TYPE = "text/javascript; charset=utf-8";
+
+/**
+ * What a page received for one of its modules: the module's path under the static route's token, its status and headers, and whether the browser took it from
+ * its cache rather than the server.
+ */
+interface ModuleAnswer {
+
+  readonly cache: string;
+  readonly fromCache: boolean;
+  readonly path: string;
+  readonly status: number;
+  readonly type: string;
+}
+
+/**
+ * Records what a row's page receives for each module the static route serves it, from the call until the row ends.
+ * @param row - The row.
+ * @returns The answers, in the order they arrive, which the caller may empty between loads.
+ */
+function recordModules(row: BrowserRow): ModuleAnswer[] {
+
+  const answers: ModuleAnswer[] = [];
+
+  row.page.on("response", (response) => {
+
+    const address = new URL(response.url());
+
+    if((address.origin !== row.origin) || !address.pathname.startsWith("/static/")) {
+
+      return;
+    }
+
+    answers.push({ cache: response.headers()["cache-control"] ?? "", fromCache: response.fromCache(), path: address.pathname.replace(/^\/static\/[^/]+\//, ""),
+      status: response.status(), type: response.headers()["content-type"] ?? "" });
+  });
+
+  return answers;
+}
 
 /**
  * Seeds the process's debug filter for one row, which the page renders from, and puts back the filter the file started with once the binding is disposed.
@@ -147,5 +182,60 @@ describe("the debug page in Chrome", () => {
     assert.equal(new URL(row.page.url()).pathname, "/debug", "the post leads back to the page");
     assert.ok(status.includes(STANDALONE), "the page's current filter names the saved pattern: " + status);
     assert.equal((await readPage(row)).field, STANDALONE, "the field shows the saved pattern");
+  });
+
+  test("each module the page loads answers with the immutable policy and the module type", async () => {
+
+    await using row = await openRow(chrome());
+    using _seeded = seedFilter("");
+
+    const answers = recordModules(row);
+
+    await row.load("/debug");
+
+    const entry = await row.page.$eval("script[type=module][src]", (tag) => (tag.getAttribute("src") ?? "").replace(/^\/static\/[^/]+\//, ""));
+
+    assert.ok(answers.some(({ path }) => path === entry), "the entry the page names is among the modules it loaded: " + JSON.stringify(answers));
+    assert.deepEqual(answers.filter(({ cache, status, type }) => (cache !== IMMUTABLE) || (status !== 200) || (type !== MODULE_TYPE)), [],
+      "every module answers 200 with the immutable policy and the module type");
+  });
+
+  test("a reload takes every module from the cache while the page itself revalidates", async () => {
+
+    await using row = await openRow(chrome());
+    using _seeded = seedFilter("");
+
+    const answers = recordModules(row);
+
+    await row.load("/debug");
+
+    const firstLoad = answers.splice(0);
+    const page = row.page.waitForResponse((response) => response.url() === row.urlFor("/debug"));
+
+    await row.load("/debug");
+
+    const reloaded = await page;
+    const byPath = (list: ModuleAnswer[]): { fromCache: boolean; path: string }[] => list.map(({ fromCache, path }) => ({ fromCache, path }))
+      .toSorted((left, right) => left.path.localeCompare(right.path));
+
+    assert.ok((firstLoad.length > 0) && firstLoad.every(({ fromCache }) => !fromCache), "precondition: the first load fetched its modules from the server");
+    assert.deepEqual(byPath(answers), byPath(firstLoad).map(({ path }) => ({ fromCache: true, path })), "the reload took each module from the cache");
+    assert.deepEqual({ cache: reloaded.headers()["cache-control"], fromCache: reloaded.fromCache() }, { cache: "no-cache", fromCache: false },
+      "the page itself went to the server");
+  });
+
+  test("a module asked under another token answers 404", async () => {
+
+    await using row = await openRow(chrome());
+    using _seeded = seedFilter("");
+
+    await row.load("/debug");
+
+    const address = await row.page.$eval("script[type=module][src]", (tag) => tag.getAttribute("src") ?? "");
+    const other = address.replace(/^\/static\/(.)/, (_match, digit: string) => "/static/" + ((digit === "0") ? "1" : "0"));
+    const statuses = await row.page.evaluate(async (urls) => Promise.all(urls.map(async (url) => (await fetch(url)).status)), [ address, other ]);
+
+    assert.notEqual(other, address, "precondition: the other address names another token");
+    assert.deepEqual(statuses, [ 200, 404 ], "the module answers under the page's token alone");
   });
 });

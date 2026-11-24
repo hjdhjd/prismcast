@@ -1,13 +1,14 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * vocabulary.ts: The words the settings page and its client script share.
+ * vocabulary.ts: The words the settings page and the page's code share.
  */
 import type { Nullable, ReactivityClass } from "../../types/index.ts";
-import type { BadgeVariant } from "../components.ts";
+import type { BadgeVariant } from "../components.shared.ts";
 
-/* This module holds the words the settings page and its script share, so every sentence that names a badge or the Save button, or promises when a save takes
- * effect, is composed from one statement of them. Every import here is a type import and the module imports no value, so it is a leaf no module-initialization
- * cycle can reach, and every consumer imports it directly rather than through a barrel.
+/* This module holds the words the settings page and the page's code share, so every sentence that names a badge, or promises when a save takes effect, is composed
+ * from one statement of them, as every sentence that names the Save button reads its label from vocabulary.shared.ts beside it. Every import here is a type
+ * import and the module imports no value, so it is a leaf no module-initialization cycle can reach, and every consumer imports it directly rather than through a
+ * barrel.
  */
 
 // The badge a reactivity class carries on a settings field, its style the badge variant the table below pairs with the class.
@@ -42,17 +43,9 @@ export const REACTIVITY_BADGES = {
   restart: { label: "Restart", title: "Takes effect " + RESTART_TIMING + ".", variant: "restart" }
 } as const satisfies { readonly [Class in ReactivityClass]: Nullable<ClassBadge<Extract<BadgeVariant, Class>>> };
 
-// The sentence that tells the user when the settings marked Restart take effect, composed from the restart badge's label and its timing phrase. The client
-// script's restart-cancelled notice and import confirmation read this one sentence.
+// The sentence that tells the user when the settings marked Restart take effect, composed from the restart badge's label and its timing phrase. The page's
+// restart-cancelled notice and import confirmation read this one sentence from the settings data block.
 export const RESTART_SETTINGS_SENTENCE = "Settings marked " + REACTIVITY_BADGES.restart.label + " take effect " + RESTART_TIMING + ".";
-
-// The attribute a pending-marker slot carries, naming its setting's path. Both sides of the slot, the server that renders it and the script that fills it, read
-// the attribute's name from this one constant.
-export const PENDING_PATH_ATTRIBUTE = "data-pending-path";
-
-// The Save button's label, the same in every mode because each field's badge says when a save of it takes effect. The button and every client message that
-// names it read this one constant, so a message cannot name a button the page does not show.
-export const SAVE_SETTINGS_LABEL = "Save Settings";
 
 /**
  * Reads a count of settings for a person, "1 setting" or "2 settings". Every count of settings the page or a save message states reads this one phrase.

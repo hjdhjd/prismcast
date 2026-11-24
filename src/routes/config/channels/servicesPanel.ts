@@ -8,21 +8,23 @@
  * do, each out of sight in Other Services so a service unchecked keeps them for its return. The login panel a channel's row opens lives here as well, because it
  * reads each source's login as the list reads each service's, and so does the link above the channel table, which draws the list's icons.
  */
-import { CHANNEL_WEBSITE_TAG, countOwnOrders, getAllServiceTags, getChannelServiceTags, getEffectiveOrder, getResolvedChannel, getServiceMeta, getServiceOrder,
-  getSourceLabel, getSourceSignInSubject, getTuneWalk, isAutomaticLoginSwitchOn, isChannelWebsite, isServiceAnchored, isUntrackedSource, linksThroughTvProvider,
-  listChannelSources, offersAutomaticLogin, readTuneCut, resolveSignInSubject, resolveSourceIcon } from "../../../config/services.ts";
 import type { ChannelListingEntry, Nullable, SignInSteps, SignInSubject } from "../../../types/index.ts";
 import { LOGIN_STATE_WORDS, generateAnchorToggle, generateRowGrip, generateWizardModal, loginStateClass, serviceDisplaySpan } from "../../components.ts";
+import { countOwnOrders, getAllServiceTags, getChannelServiceTags, getEffectiveOrder, getResolvedChannel, getServiceMeta, getServiceOrder, getSourceLabel,
+  getSourceSignInSubject, getTuneWalk, isAutomaticLoginSwitchOn, isChannelWebsite, isServiceAnchored, isUntrackedSource, linksThroughTvProvider, listChannelSources,
+  offersAutomaticLogin, readTuneCut, resolveSignInSubject, resolveSourceIcon } from "../../../config/services.ts";
 import { escapeHtml, serializeAttrs } from "../../../utils/index.ts";
 import { getChannelListing, isVisibleChannel } from "../../../config/userChannels.ts";
-import { ACTIONS } from "../../clientActions.ts";
+import { leaveNoticeLabel, ownOrderLabel } from "./servicesPanel.shared.ts";
+import { ACTIONS } from "../../clientActions.shared.ts";
+import { CHANNEL_WEBSITE_TAG } from "../../../config/services.shared.ts";
 import { CONFIG } from "../../../config/index.ts";
+import type { ChannelTagSet } from "./servicesPanel.shared.ts";
 import { ICON_GLOBE } from "../../icons.ts";
 import type { LoginStatus } from "../../components.ts";
 import type { SourceEntry } from "../../../config/services.ts";
 import { getSignIn } from "../../../providers/index.ts";
 import { getSignInState } from "../../../config/health.ts";
-import { ownOrderLabel } from "../../root/scripts/ownOrderLabel.ts";
 import { renderServiceLoginButton } from "../../root/loginAlert.ts";
 
 // The examples the side column shows.
@@ -184,19 +186,6 @@ function renderAutomaticLoginSwitch({ idPrefix, isOn, name, tag }: { idPrefix: s
     "</button></div><span class=\"service-note service-login-summary\" id=\"" + escapeHtml(noteId) + "\">" + escapeHtml(automaticLoginSummary(tag, name)) +
     "</span><span class=\"service-note service-login-details\" id=\"" + escapeHtml(detailsId) + "\">" + escapeHtml(automaticLoginNote(tag, name)) + "</span>" +
     (asksChrome ? "<span class=\"service-note\" id=\"" + escapeHtml(riskId) + "\">" + escapeHtml(SAVED_LOGIN_RISK_NOTE) + "</span>" : "") + "</div>";
-}
-
-/**
- * The channels holding one set of service tags: the visible ones for the leave notice, which recounts from them as boxes change, and the enabled ones for each row's
- * channel count.
- */
-export interface ChannelTagSet {
-
-  // How many of those channels hold this set.
-  readonly count: number;
-
-  // The tags the service list ranks those channels' sources under, each source not switched off counting.
-  readonly tags: readonly string[];
 }
 
 /**
@@ -372,53 +361,6 @@ export function generateServiceList({ idPrefix, isAnchored, isAutomaticLoginSwit
     "</div>",
     "<div class=\"service-list-status\" role=\"status\"></div>"
   ].join("\n");
-}
-
-/**
- * Reads what a list would leave out as the leave notice says it: the visible channels whose every source sits on a service the list does not hold, in the sentence the
- * list's state asks for. The body is deliberately self-contained, literals and no module-scope helpers, because it is emitted to the browser via
- * Function.prototype.toString() so the page's recount as boxes change reads as this render does.
- * @param options - The notice's options.
- * @param options.chosen - Whether the user has a list saved.
- * @param options.services - The service tags the list being offered holds.
- * @param options.sets - The visible channels, by the tags their sources are ranked under.
- * @returns The sentence, empty when a saved list leaves nothing out, since the notice then shows nothing.
- */
-export function leaveNoticeLabel({ chosen, services, sets }: { chosen: boolean; services: readonly string[]; sets: readonly ChannelTagSet[] }): string {
-
-  let leaving = 0;
-  let total = 0;
-
-  for(const { count, tags } of sets) {
-
-    total += count;
-
-    if(!tags.includes("direct") && !tags.some((tag) => services.includes(tag))) {
-
-      leaving += count;
-    }
-  }
-
-  const one = leaving === 1;
-  const verb = (one ? " leaves" : " leave") + " your playlist and lineup, because " + (one ? "it is" : "they are");
-
-  if(chosen) {
-
-    return (leaving === 0) ? "" : "If you save this list, " + String(leaving) + " of your channels" + verb + " only on services you unchecked.";
-  }
-
-  return (leaving === 0) ? "Every channel stays in your playlist and lineup with this list." : "If you save this list, " + String(leaving) + " of your " +
-    String(total) + " channels" + verb + " only on services left off it. Check a service to keep its channels.";
-}
-
-/**
- * Emits the browser-runtime statement that installs leaveNoticeLabel as a const inside the configuration script's IIFE, the one client script that recounts the notice.
- * The function source is serialized via Function.prototype.toString(), so the page's words and the server's never read apart.
- * @returns The script fragment that installs it, indented to sit inside the configuration script's IIFE.
- */
-export function generateLeaveNoticeLabelDeclaration(): string {
-
-  return "  const leaveNoticeLabel = " + leaveNoticeLabel.toString() + ";";
 }
 
 /**

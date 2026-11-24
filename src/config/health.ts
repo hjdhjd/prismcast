@@ -9,6 +9,7 @@ import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
 import type { Clock } from "homebridge-plugin-utils";
 import { EventEmitter } from "node:events";
 import type { Migration } from "./persistence.ts";
+import type { SourceBand } from "./health.shared.ts";
 import { createFileStore } from "./persistence.ts";
 import { getHealthFilePath } from "./paths.ts";
 import { getSignInForDomain } from "../providers/index.ts";
@@ -131,11 +132,6 @@ type HealthStatus = "failed" | "success";
  * mid-stream for the source's own reason, or it failed in a way the counting rule excuses.
  */
 export type SourceOutcome = "ended" | "excused" | "failed" | "played";
-
-/**
- * A source's health band, read from its failures since its newest play inside BAND_WINDOW_MS: healthy with none, shaky with one, failing with more.
- */
-export type SourceBand = "failing" | "healthy" | "shaky";
 
 /**
  * What a source's band reads under the binding and domain a tune of it reads: the band, the failures that set it, each failed or ended result written after the

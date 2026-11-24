@@ -2,55 +2,22 @@
  *
  * ui.ts: Shared UI components and utilities for PrismCast web pages.
  */
-import { THEME_CHOICE, generateThemeStyles } from "./theme.ts";
+import { ACTIONS } from "./clientActions.shared.ts";
 import { APPLE_TOUCH_SIZES } from "./assets.ts";
-import { BADGE_VARIANTS } from "./components.ts";
+import { BADGE_VARIANTS } from "./components.shared.ts";
+import type { TabGroup } from "./root/tabGroups.shared.ts";
+import { generateThemeStyles } from "./theme.ts";
 
 /* This module provides reusable UI components used across PrismCast's server-rendered pages, including the landing page and the debug page. It ensures
- * consistent styling and behavior by extracting common CSS and JavaScript patterns. All styles use CSS custom properties from theme.ts, so every rule follows
+ * consistent styling and behavior by extracting common CSS and markup patterns. All styles use CSS custom properties from theme.ts, so every rule follows
  * the theme's light and dark modes.
  */
 
 // Re-export components for convenience.
-export { generateBadge, generateButton, generatePanelHeader, generateSection, generateSelect, generateStatusIndicator, generateTextInput } from "./components.ts";
-export type { BadgeOptions, BadgeVariant, ButtonOptions, ButtonSize, ButtonVariant, SelectOption, SelectOptions, TextInputOptions } from "./components.ts";
-
-/**
- * A set of tabs that show one at a time: the main tabs, or one tab's subtabs. The page records the group's selected tab as an attribute on its root element, which
- * the selection script sets before the body draws and the group's switcher sets after, and the group's style rules read that attribute to show the selected panel
- * and mark the selected button. The attribute is the one record of the selection.
- */
-export interface TabGroup {
-
-  // The root element attribute that records the selected tab.
-  readonly attribute: string;
-
-  // The tab ids in the order the tab bar shows them. The first is the default, selected when neither the address nor the saved choice names one of them.
-  readonly ids: readonly string[];
-
-  // The main tab a subtab group belongs to. The address names a subtab in its second segment, and only while its first segment names this tab ("#config/backup").
-  // A group without one is the main group, which the address names in its first segment.
-  readonly parent?: string;
-
-  // The localStorage key that keeps the selection for the next visit.
-  readonly storageKey: string;
-}
-
-/**
- * Options for configuring the tab script behavior.
- */
-export interface TabScriptOptions {
-
-  // The tab group the script switches, whose root attribute it writes and whose storage key keeps the selection.
-  group: TabGroup;
-
-  // Whether to hide an element when on a specific tab.
-  hideElementOnTab?: {
-
-    elementId: string;
-    tabName: string;
-  };
-}
+export { generateButton, generatePanelHeader, generateSection, generateSelect, generateStatusIndicator, generateTextInput } from "./components.ts";
+export { generateBadge } from "./components.shared.ts";
+export type { ButtonOptions, ButtonSize, ButtonVariant, SelectOption, SelectOptions, TextInputOptions } from "./components.ts";
+export type { BadgeOptions, BadgeVariant } from "./components.shared.ts";
 
 /**
  * Generates the base CSS styles shared across PrismCast pages. These styles provide consistent typography, layout, and basic component styling using CSS custom
@@ -256,33 +223,6 @@ export function selectedTabSelector(group: TabGroup, selectorFor: (id: string) =
 }
 
 /**
- * Generates the script that selects each group's tab before the page draws. Emitted ahead of the body's content, it takes each group's tab from the address, then
- * the saved choice, then the group's first tab, and records it on the root element, so the first paint already shows the selected tabs rather than switching to
- * them once the rest of a large page has parsed. The switchers read the selection from there and never resolve it again.
- * @param groups - Every tab group on the page.
- * @returns HTML script block.
- */
-export function generateTabSelectionScript(groups: readonly TabGroup[]): string {
-
-  return [
-    "<script>",
-    "(function() {",
-    "  const parts = window.location.hash.slice(1).split('/');",
-    "  for(const group of " + JSON.stringify(groups) + ") {",
-
-    // A storage read that throws (private browsing, disabled storage) leaves the address and the default to select the tab.
-    "    let saved = null;",
-    "    try { saved = localStorage.getItem(group.storageKey); } catch(e) {}",
-    "    const named = group.parent ? ((parts[0] === group.parent) ? parts[1] : null) : parts[0];",
-    "    const id = [ named, saved ].find((candidate) => group.ids.includes(candidate)) ?? group.ids[0];",
-    "    document.documentElement.setAttribute(group.attribute, id);",
-    "  }",
-    "})();",
-    "</script>"
-  ].join("\n");
-}
-
-/**
  * Generates the CSS styles for the tabbed interface. These styles provide the tab bar, tab buttons, and panel containers, and show the panel and mark the button
  * of the tab the group's root attribute selects.
  * @param group - The tab group the styles show.
@@ -312,161 +252,9 @@ export function generateTabStyles(group: TabGroup): string {
 }
 
 /**
- * Generates the JavaScript for tab switching functionality. This script handles click events on tab buttons, keyboard navigation, hash-based URL navigation,
- * and localStorage persistence of the selected tab. It dispatches a "tabactivated" CustomEvent (detail: { category }) on every tab switch, including the
- * initial load; subtab controllers (config, channels) listen for this event to initialize their content when their parent tab becomes active. It also owns the
- * row step: an address naming a Services tab row, from a followed link or on a first load, has its row located through the configuration script's
- * showServiceRow and is written back less its row.
- * @param options - Configuration options for the tab script.
- * @returns JavaScript code as a string wrapped in script tags.
- */
-export function generateTabScript(options: TabScriptOptions): string {
-
-  const { group, hideElementOnTab } = options;
-
-  const hideLogic = hideElementOnTab ?
-    "    if(hideElement) {\n      hideElement.style.display = (category === '" + hideElementOnTab.tabName + "') ? 'none' : 'flex';\n    }" :
-    "";
-
-  const hideElementSelector = hideElementOnTab ?
-    "  var hideElement = document.getElementById('" + hideElementOnTab.elementId + "');\n" :
-    "";
-
-  return [
-    "<script>",
-    "(function() {",
-
-    // Parse hash to extract main tab, optional subtab and the third part, a Services tab row, which only #channels/services/<tag> carries. This script alone reads
-    // the row; the selection script reads the tab and the subtab alone.
-    "  function parseHash() {",
-    "    var hash = window.location.hash.slice(1);",
-    "    if(!hash) return { tab: null, subtab: null, row: null };",
-    "    var parts = hash.split('/');",
-    "    return { tab: parts[0] || null, subtab: parts[1] || null, row: parts[2] || null };",
-    "  }",
-
-    // The address of a tab and an optional subtab, the one composition of an address this script writes.
-    "  function hashOf(tab, subtab) {",
-    "    return '#' + tab + (subtab ? '/' + subtab : '');",
-    "  }",
-
-    // Update URL hash without triggering hashchange handler.
-    "  var updatingHash = false;",
-    "  function updateHash(tab, subtab) {",
-    "    updatingHash = true;",
-    "    var newHash = hashOf(tab, subtab);",
-    "    if(window.location.hash !== newHash) {",
-    "      window.location.hash = newHash;",
-    "    }",
-    "    setTimeout(function() { updatingHash = false; }, 0);",
-    "  }",
-
-    // Tab switching function. The root attribute is the selection, which the stylesheet reads to show the panel and mark the button, and the button attributes
-    // carry it to assistive technology and keyboard focus.
-    "  function switchTab(category, updateUrl) {",
-    "    document.documentElement.setAttribute('" + group.attribute + "', category);",
-    "    var tabs = document.querySelectorAll('.tab-btn');",
-    hideElementSelector,
-    "    for(var i = 0; i < tabs.length; i++) {",
-    "      var selected = tabs[i].getAttribute('data-category') === category;",
-    "      tabs[i].setAttribute('aria-selected', selected ? 'true' : 'false');",
-    "      tabs[i].setAttribute('tabindex', selected ? '0' : '-1');",
-    "    }",
-    hideLogic,
-
-    // Persist the selected tab to localStorage for restoration on the next visit. A failure here (private browsing, disabled storage, quota errors)
-    // is non-fatal because tab selection still resolves via the hash or the default tab on the next load.
-    "    try { localStorage.setItem('" + group.storageKey + "', category); } catch(e) {}",
-    "    if(updateUrl !== false) {",
-    "      var parsed = parseHash();",
-
-    // A subtab id belongs to the tab it was parsed from, so it carries only when the switch stays on that tab. A cross-tab switch writes a bare tab hash and
-    // the destination's own subtab controller keeps whatever state it already had - no restore mechanism runs or needs to. Adding a new subtabbed tab needs
-    // no change here; the tab-specific wiring lives in the hashchange handler below and in the matching window.switch*Subtab registrations.
-    "      var subtab = (category === parsed.tab) ? parsed.subtab : null;",
-    "      updateHash(category, subtab);",
-    "    }",
-
-    // Signal that a tab has been activated. Subtab controllers (config, channels) listen for this event to initialize their content when their
-    // parent tab becomes active.
-    "    document.dispatchEvent(new CustomEvent('tabactivated', { detail: { category: category } }));",
-    "  }",
-
-    // Expose switchTab as window.switchMainTab, the page-level handle for switching the main tab from outside this closure. Subtab controllers do not call
-    // it...they react to the tabactivated event above, and the hashchange handler below reaches them through their own window.switch*Subtab registrations.
-    "  window.switchMainTab = switchTab;",
-
-    // Attach click handlers to tabs.
-    "  var tabBtns = document.querySelectorAll('.tab-btn');",
-    "  for(var i = 0; i < tabBtns.length; i++) {",
-    "    tabBtns[i].addEventListener('click', function() {",
-    "      switchTab(this.getAttribute('data-category'));",
-    "    });",
-    "  }",
-
-    // Keyboard navigation for tabs.
-    "  var tabBar = document.querySelector('.tab-bar');",
-    "  if(tabBar) {",
-    "    tabBar.addEventListener('keydown', function(e) {",
-    "      if(e.key === 'ArrowRight' || e.key === 'ArrowLeft') {",
-    "        var tabs = Array.prototype.slice.call(document.querySelectorAll('.tab-btn'));",
-    "        var categories = tabs.map(function(tab) { return tab.getAttribute('data-category'); });",
-    "        var idx = categories.indexOf(document.documentElement.getAttribute('" + group.attribute + "'));",
-    "        if(e.key === 'ArrowRight') { idx = (idx + 1) % tabs.length; }",
-    "        else { idx = (idx - 1 + tabs.length) % tabs.length; }",
-    "        tabs[idx].focus();",
-    "        switchTab(tabs[idx].getAttribute('data-category'));",
-    "      }",
-    "    });",
-    "  }",
-
-    /* Locate the Services tab row an address names, the login alert's link to a service's automatic login switch, once the tab and its subtab are open: the
-     * configuration script's showServiceRow, when the page defines it, scrolls to the row, highlights it and focuses its switch. The address is then written back
-     * less its row through history.replaceState, which replaces the row address's own history entry and in a browser fires no hashchange, so the row address never
-     * stays in the history or the address bar, Back from the Services tab returns to the page the link was followed from, and a reload locates no row again. A
-     * write through updateHash would push an entry instead, and Back would land on the row address, locate the row once more and push again, so Back could never
-     * leave the tab.
-     */
-    "  function showAddressedRow() {",
-    "    var parsed = parseHash();",
-    "    if((parsed.tab !== 'channels') || (parsed.subtab !== 'services') || !parsed.row) return;",
-    "    if(window.showServiceRow) window.showServiceRow(parsed.row);",
-    "    history.replaceState(history.state, '', hashOf(parsed.tab, parsed.subtab));",
-    "  }",
-
-    // Handle browser back/forward navigation, and a followed link to a row once its subtab is open.
-    "  window.addEventListener('hashchange', function() {",
-    "    if(updatingHash) return;",
-    "    var parsed = parseHash();",
-    "    if(parsed.tab && document.querySelector('.tab-btn[data-category=\"' + parsed.tab + '\"]')) {",
-    "      switchTab(parsed.tab, false);",
-    "      if(parsed.tab === 'config' && parsed.subtab && window.switchConfigSubtab) {",
-    "        window.switchConfigSubtab(parsed.subtab, false);",
-    "      }",
-    "      if(parsed.tab === 'channels' && parsed.subtab && window.switchChannelsSubtab) {",
-    "        window.switchChannelsSubtab(parsed.subtab, false);",
-    "      }",
-    "      showAddressedRow();",
-    "    }",
-    "  });",
-
-    // The selection script chose the tab before the page drew. Switching to it here marks its button, writes the address when the address named no tab, and
-    // signals the tab's activation, as a click on it would.
-    "  switchTab(document.documentElement.getAttribute('" + group.attribute + "'), !parseHash().tab);",
-
-    // A first load at a row address locates the row once the page has parsed, when every inline script of the body has run: the configuration script, emitted after
-    // this one, has defined showServiceRow by then, and the Services panel's rows, which the server renders into the page, stand in the document.
-    "  document.addEventListener('DOMContentLoaded', showAddressedRow);",
-
-    "})();",
-    "</script>"
-  ].join("\n");
-}
-
-/**
- * Generates a tab button HTML element. The category and label are inserted as raw markup without escaping, so both must be server-controlled constants. The button
- * renders unselected, because the selection lives on the root element: the stylesheet marks the selected button from there, and the tab script sets its
- * aria-selected and tabindex.
+ * Generates a main tab button HTML element. The category and label are inserted as raw markup without escaping, so each must be a server-controlled constant. The
+ * button renders unselected, because the selection lives on the root element: the stylesheet marks the selected button from there, and the page's tabs set its
+ * aria-selected and tabindex. Its press runs the main tab switch through the page's action dispatcher.
  * @param category - The category identifier for the tab.
  * @param label - The display label for the tab.
  * @param hasError - Whether to show an error indicator on the tab.
@@ -477,7 +265,8 @@ export function generateTabButton(category: string, label: string, hasError = fa
   const errorClass = hasError ? " has-error" : "";
 
   return "<button type=\"button\" class=\"tab-btn" + errorClass + "\" data-category=\"" + category +
-    "\" role=\"tab\" aria-selected=\"false\" aria-controls=\"panel-" + category + "\" tabindex=\"-1\">" + label + "</button>";
+    "\" role=\"tab\" aria-selected=\"false\" aria-controls=\"panel-" + category + "\" tabindex=\"-1\" data-click-action=\"" + ACTIONS.switchMainTab + "\">" + label +
+    "</button>";
 }
 
 /**
@@ -492,15 +281,16 @@ export function generateTabPanel(category: string, content: string): string {
 }
 
 /**
- * Generates the common page wrapper HTML structure with head, styles, and body. Automatically includes the theme styles and the script that applies the browser's
- * theme choice before the first paint. The title is inserted as raw markup without escaping, so it must be a server-controlled constant.
+ * Generates the common page wrapper HTML structure with head, styles, and body. Automatically includes the theme styles. The title is inserted as raw markup
+ * without escaping, so it must be a server-controlled constant.
  * @param title - The page title.
  * @param styles - CSS styles to include in the head.
  * @param bodyContent - HTML content for the body.
- * @param scripts - Optional JavaScript to include at the end of the body.
+ * @param headTags - Optional markup for the head, the tags that run the page's entry: its preload links and its module tag, which apply the browser's theme
+ *   choice and the page's other load-time state before the first paint.
  * @returns Complete HTML document string.
  */
-export function generatePageWrapper(title: string, styles: string, bodyContent: string, scripts = ""): string {
+export function generatePageWrapper(title: string, styles: string, bodyContent: string, headTags = ""): string {
 
   // Theme styles must come first so other styles can reference CSS variables.
   const allStyles = [ generateThemeStyles(), styles ].join("\n");
@@ -521,21 +311,15 @@ export function generatePageWrapper(title: string, styles: string, bodyContent: 
     ...APPLE_TOUCH_SIZES.map((size) => "<link rel=\"apple-touch-icon\" sizes=\"" + size + "\" href=\"/apple-touch-icon-" + size + ".png\">"),
     "<link rel=\"manifest\" href=\"/manifest.webmanifest\">",
 
-    // The stored theme choice goes on the root element ahead of the styles, so the first paint already draws the chosen mode. A stored value that names no mode
-    // leaves the page on Auto, and so does a storage read that throws (private browsing, disabled storage).
-    "<script>",
-    "try {",
-    "  const theme = localStorage.getItem('" + THEME_CHOICE.storageKey + "');",
-    "  if(" + JSON.stringify(THEME_CHOICE.modes) + ".includes(theme)) document.documentElement.setAttribute('" + THEME_CHOICE.attribute + "', theme);",
-    "} catch(e) {}",
-    "</script>",
+    // The page's entry is named ahead of the styles, so the browser starts fetching its modules while the rest of the head parses. Its tag holds the first paint
+    // until the entry has run, so the first frame already draws the stored theme and the page's other load-time state.
+    ...(headTags ? [headTags] : []),
     "<style>",
     allStyles,
     "</style>",
     "</head>",
     "<body>",
     bodyContent,
-    scripts,
     "</body>",
     "</html>"
   ].join("\n");

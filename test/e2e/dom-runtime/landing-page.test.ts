@@ -1,0 +1,318 @@
+/* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
+ *
+ * landing-page.test.ts: DOM-runtime coverage for the landing page whole, run through its real entry: what every feature's start-up leaves standing once the entry
+ * has run (each action id with its handler, each action the page writes naming one, the load pass's drawings, the status stream's listeners and its timers), a
+ * start-up that throws failing alone, the load notice the tab selection removes, the load guard's one decision at the window's load, and the stored theme read
+ * again when the browser restores the page.
+ *
+ * happy-dom dispatches the window's load itself once its window settles, a timer that runs no sooner than the row's first wait on one, so each load guard row
+ * dispatches its own load in the turn its setup ends, before any wait, and the guard, which hears one load, hears the row's. Each guard row stands the page's
+ * reload in with a counter, so no row reloads the synthetic page.
+ */
+import { describe, test } from "node:test";
+import { glob, readFile } from "node:fs/promises";
+import type { DisposableDomTestContext } from "../../helpers/dom.helpers.ts";
+import assert from "node:assert/strict";
+import { usePageTestCatalog } from "../../helpers/catalog.helpers.ts";
+
+// The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
+usePageTestCatalog();
+
+const { ACTIONS } = await import("../../../src/routes/clientActions.shared.ts");
+const { LOAD_NOTICE_CLASS, LOAD_PENDING_ATTRIBUTE } = await import("../../../src/routes/root/loadNotice.shared.ts");
+const { MAIN_TAB_GROUP } = await import("../../../src/routes/root/tabGroups.shared.ts");
+const { THEME_CHOICE } = await import("../../../src/routes/theme.shared.ts");
+const { createDomTestContext, openLandingPage } = await import("../../helpers/dom.helpers.ts");
+
+// The page modules under src/webui/, whose sources a row reads beside the served page for the actions they write.
+const WEBUI_ROOT = new URL("../../../src/webui/", import.meta.url);
+
+// The session storage key the load guard keeps its mark under, which the guard alone names in the page's code.
+const RETRY_MARK = "prismcast-load-retry";
+
+// An entry that starts nothing, so the root element never takes its tab selection, the state of a page whose module files did not run.
+const EMPTY_ENTRY = "export const pageController = new AbortController();\n";
+
+// The status stream's event types the page listens for: the server's wire events and the stream's heartbeat.
+const STATUS_EVENTS = [ "channelUpdate", "heartbeat", "loginAlert", "loginCheck", "snapshot", "streamAdded", "streamHealthChanged", "streamRemoved",
+  "systemStatusChanged" ];
+
+/**
+ * Stands the page's reload in with a counter, which a row reads as window.harnessReloads.
+ * @param ctx - The page.
+ */
+function countReloads(ctx: DisposableDomTestContext): void {
+
+  ctx.evaluate("window.harnessReloads = 0; Object.defineProperty(window.location, 'reload', { configurable: true, value: () => { window.harnessReloads++; } });");
+}
+
+/**
+ * Reads what the load guard leaves on the page: the reloads it asked for, its mark and whether the root element still carries its pending attribute.
+ * @param ctx - The page.
+ * @returns The guard's state.
+ */
+function guardState(ctx: DisposableDomTestContext): { mark: unknown; pending: boolean; reloads: unknown } {
+
+  return {
+
+    mark: ctx.evaluate("(() => { try { return sessionStorage.getItem(" + JSON.stringify(RETRY_MARK) + "); } catch { return 'unreadable'; } })()"),
+    pending: ctx.document.documentElement.hasAttribute(LOAD_PENDING_ATTRIBUTE),
+    reloads: ctx.evaluate("window.harnessReloads")
+  };
+}
+
+/**
+ * Opens the landing page with an entry that starts nothing, so the root element carries no tab selection, the guard's reload counted, and runs its entries.
+ * @param plant - What the row plants before the entries run.
+ * @returns The page, which the caller binds with `await using`.
+ */
+async function openUnloadedPage(plant?: (ctx: DisposableDomTestContext) => void): Promise<DisposableDomTestContext> {
+
+  const ctx = await createDomTestContext({ standIns: { "webui/landing.ts": EMPTY_ENTRY } });
+
+  countReloads(ctx);
+  plant?.(ctx);
+  await ctx.runEntryModules();
+
+  return ctx;
+}
+
+describe("the landing page whole, once its entry has run", () => {
+
+  test("every action id has a handler once the entry has run", async () => {
+
+    // The dispatcher refuses a second registration of a name, so each id whose registration a probe can still make is one no feature registered.
+    await using ctx = await openLandingPage();
+
+    const unregistered = ctx.evaluateJson("(" + JSON.stringify(Object.values(ACTIONS)) + ").filter((id) => { try { window.harnessExports.registerAction(id, () => {}); " +
+      "return true; } catch { return false; } })") as string[];
+
+    assert.ok(Object.values(ACTIONS).length > 100, "precondition: the probe reads every action id");
+    assert.deepEqual(unregistered, [], "every action id has its handler");
+  });
+
+  test("every action the page and its modules write names an action id", async () => {
+
+    /* The page writes an action as a data-<event>-action attribute in its markup, as a setAttribute call or a dataset assignment in a script, and the page modules
+     * write it the same ways, so the served page and every page module's source are read for each shape.
+     */
+    await using ctx = await openLandingPage();
+
+    const entries = (await Array.fromAsync(glob("**/*.ts", { cwd: WEBUI_ROOT }))).filter((entry) => !entry.endsWith(".test.ts"));
+    const sources = await Promise.all(entries.map(async (entry) => readFile(new URL(entry, WEBUI_ROOT), "utf8")));
+    const written = new Set<string>();
+    const shapes = [
+
+      /data-(?:click|change|keydown|submit)-action="([^"\\]+)"/g,
+      /setAttribute\(\s*['"]data-(?:click|change|keydown|submit)-action['"]\s*,\s*['"]([^'"]+)['"]/g,
+      /dataset\.(?:click|change|keydown|submit)Action\s*=\s*['"]([^'"]+)['"]/g
+    ];
+
+    for(const text of [ ctx.html, ...sources ]) {
+
+      for(const shape of shapes) {
+
+        for(const [ , action = "" ] of text.matchAll(shape)) {
+
+          written.add(action);
+        }
+      }
+    }
+
+    const ids = new Set<string>(Object.values(ACTIONS));
+
+    assert.ok(written.size > 30, "precondition: the page writes many actions; got " + String(written.size));
+    assert.deepEqual(Array.from(written).filter((action) => !ids.has(action)).toSorted(), [], "every action written names an action id");
+  });
+
+  test("the load draws each channel's logo and each service's icon", async () => {
+
+    // A logo reaches the table from the DVR, which the tier has none of, so the row gives the first channel's cell one before the entry runs.
+    await using ctx = await openLandingPage({ beforeScripts: (page) => {
+
+      page.evaluate("document.querySelector('td .channel-name-cell').closest('td').setAttribute('data-logo', '/landing-page-logo.png');");
+    } });
+
+    assert.equal(ctx.document.querySelectorAll("td[data-logo]:not([data-logo-processed])").length, 0, "every logo cell is drawn");
+    assert.ok(ctx.document.querySelector("td[data-logo-processed] .channel-name-cell img"), "with its logo");
+    assert.ok(ctx.document.querySelectorAll(".provider-display").length > 0, "precondition: the page renders service displays");
+    assert.equal(ctx.document.querySelectorAll(".provider-display:not([data-processed])").length, 0, "and every service display is drawn");
+  });
+
+  test("the status stream listens once for each of its event types, and a stream's arrival and removal over it move the page's count", async () => {
+
+    await using ctx = await openLandingPage();
+
+    const listeners = ctx.evaluateJson("Object.fromEntries(Object.entries(window.harnessSseListeners).map(([ type, list ]) => [ type, list.length ]))");
+
+    assert.deepEqual(listeners, Object.fromEntries(STATUS_EVENTS.map((type) => [ type, 1 ])), "the page listens once for each event type");
+
+    ctx.evaluate("window.harnessDispatch('streamAdded', { clientCount: 0, clients: [], duration: 0, health: 'healthy', id: 'landing-stream', memoryBytes: 0, " +
+      "pageReloadsInWindow: 0, recoveryAttempts: 0, startTime: new Date().toISOString(), url: 'https://example.test/watch' });");
+
+    assert.equal(ctx.evaluate("window.harnessExports.readStreamCount()"), 1, "an arriving stream is counted");
+
+    ctx.evaluate("window.harnessDispatch('streamRemoved', { id: 'landing-stream' });");
+
+    assert.equal(ctx.evaluate("window.harnessExports.readStreamCount()"), 0, "and a removed one leaves the count");
+  });
+
+  test("the one-second tick, the 45-second watchdog and the reconnect on showing the page again are armed", async () => {
+
+    /* The status display arms its tick and its watchdog as intervals, which the loader's recorder holds under their handles, and reconnects when the watchdog
+     * finds the stream quiet for 45 seconds and when the page shows again after 30 seconds hidden. Each reconnect opens a new stream, whose listeners the stream
+     * double counts, and the row moves the Window's clock rather than waiting.
+     */
+    await using ctx = await openLandingPage();
+
+    const opened = (): unknown => ctx.evaluate("window.harnessSseListeners.snapshot.length");
+
+    assert.deepEqual(ctx.evaluateJson("Array.from(window.harnessIntervals.values(), ({ delay }) => delay).toSorted((a, b) => a - b)"), [ 1000, 45000 ],
+      "the tick and the watchdog are armed");
+    assert.equal(opened(), 1, "precondition: the page opened one stream");
+
+    ctx.evaluate("(() => { const now = Date.now; Date.now = () => now() + 46000; " +
+      "Array.from(window.harnessIntervals.values()).find(({ delay }) => delay === 45000).callback(); })();");
+
+    assert.equal(opened(), 2, "the watchdog reconnects a stream quiet for 45 seconds");
+
+    ctx.evaluate("(() => { let hidden = true; Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden }); " +
+      "document.dispatchEvent(new Event('visibilitychange')); const now = Date.now; Date.now = () => now() + 31000; hidden = false; " +
+      "document.dispatchEvent(new Event('visibilitychange')); })();");
+
+    assert.equal(opened(), 3, "and the page reconnects when it shows again after 30 seconds hidden");
+  });
+
+  test("a start-up that throws is reported, and every start-up after it still runs", async () => {
+
+    /* The theme's start-up runs first, so a stand-in that throws there leaves every other start-up to show it ran, and the row watches the report itself. The page
+     * loads at a Services tab row's address with a toast queued before a reload, so the row step and the queued toast's start-up each have an effect to show.
+     */
+    await using ctx = await openLandingPage({
+
+      beforeScripts: (page) => {
+
+        page.evaluate("window.harnessReports = []; window.reportError = (error) => { window.harnessReports.push(String(error.message)); };");
+        page.evaluate("sessionStorage.setItem('pendingToast', JSON.stringify({ message: 'Queued before the reload.', type: 'info' }));");
+      },
+      hash: "#channels/services/direct",
+      standIns: { "webui/kit/theme.ts": "export function applyTheme() {}\nexport function themeChoice() { return null; }\n" +
+        "export function startTheme() { throw new Error(\"The planted start-up failed.\"); }\n" }
+    });
+
+    assert.deepEqual(ctx.evaluateJson("window.harnessReports"), ["The planted start-up failed."], "the throw is reported once");
+    assert.equal(ctx.document.documentElement.getAttribute(MAIN_TAB_GROUP.attribute), "channels", "the tab selection ran after it");
+
+    /* Each start-up after the throw shows it ran by what it leaves standing: an action it registers, read through the registry, a subtab button its bar marks,
+     * which the server renders unmarked, the service icons it draws, which nothing else draws as the page loads, the end of a located Services row's highlight at
+     * its animation's end, which nothing else ends, the queued toast it shows, the fill a quality preset's change brings, which its listener alone makes, or the
+     * address the row step writes back less its row.
+     */
+    const handled = (action: string): string => "(window.harnessExports.registeredHandler(" + JSON.stringify(action) + ") !== null)";
+    const located = "(() => { const row = document.querySelector('#channels-subtab-services .service-row'); row.classList.add('service-row-located'); " +
+      "row.dispatchEvent(new Event('animationend', { bubbles: true })); return !row.classList.contains('service-row-located'); })()";
+    const toasted = "Array.from(document.querySelectorAll('#toast-container .toast'), (toast) => toast.firstChild.textContent).includes('Queued before the reload.')";
+    const presetFilled = "(() => { const [preset] = Object.keys(JSON.parse(document.getElementById('settings-data').text).presets); " +
+      "const select = document.getElementById('streaming-qualityPreset'); const field = document.getElementById('streaming-frameRate'); select.value = preset; " +
+      "field.value = ''; select.dispatchEvent(new Event('change', { bubbles: true })); return field.value !== ''; })()";
+    const probes = [ handled(ACTIONS.cycleTheme), handled(ACTIONS.reloadLogs), handled(ACTIONS.switchMainTab),
+      "(document.querySelector('.channels-subtab-btn[aria-selected=\"true\"]') !== null)", handled(ACTIONS.deleteUserProfile), handled(ACTIONS.startServiceImport),
+      handled(ACTIONS.openWizard), handled(ACTIONS.checkSelectors), handled(ACTIONS.openBrowseModal), handled(ACTIONS.openSetupWizard), handled(ACTIONS.openTagManager),
+      "(document.querySelector('.provider-display[data-processed]') !== null)", handled(ACTIONS.showEditForm), handled(ACTIONS.toggleSource),
+      handled(ACTIONS.startInlineEdit), handled(ACTIONS.toggleInlineTagDropdown), handled(ACTIONS.toggleChannelHealthPanel), handled(ACTIONS.saveServiceOrder),
+      handled(ACTIONS.resetSourceOrders), handled(ACTIONS.saveAutomaticRanking), located, handled(ACTIONS.deleteChannel), handled(ACTIONS.toggleColumn),
+      handled(ACTIONS.showAddChannelForm), handled(ACTIONS.useSuggestedUrl), handled(ACTIONS.saveServicesPrompt), handled(ACTIONS.toggleSection),
+      "(document.querySelector('.subtab-btn[aria-selected=\"true\"]') !== null)", toasted, handled(ACTIONS.endLogin), handled(ACTIONS.resetSetting), presetFilled,
+      handled(ACTIONS.submitSettingsForm), handled(ACTIONS.importConfig), handled(ACTIONS.forceRestart), handled(ACTIONS.openChangelogModal),
+      handled(ACTIONS.startUpgrade), handled(ACTIONS.toggleStreamPopover), "(window.location.hash === '#channels/services')" ];
+
+    assert.deepEqual(ctx.evaluateJson("[ " + probes.join(", ") + " ]"), [ true, true, true, true, true, true, true, true, true, true, true,
+      true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+      true, true ], "and so did every start-up after it");
+  });
+
+  test("the tab selection removes the load notice once it has recorded the main tab", async () => {
+
+    {
+
+      await using ctx = await createDomTestContext();
+
+      assert.equal(ctx.document.querySelectorAll("." + LOAD_NOTICE_CLASS).length, 1, "precondition: the served page holds the notice");
+    }
+
+    await using ctx = await openLandingPage();
+
+    assert.ok(ctx.document.documentElement.hasAttribute(MAIN_TAB_GROUP.attribute), "precondition: the main tab is recorded");
+    assert.equal(ctx.document.querySelectorAll("." + LOAD_NOTICE_CLASS).length, 0, "the notice is gone");
+  });
+
+  test("a persisted pageshow re-reads the stored theme", async () => {
+
+    /* Another tab's choice can land while the browser holds the page in its back-forward cache, and a restore need not replay its storage event, so the page
+     * applies what storage holds when a pageshow says the page was restored. happy-dom's pageshow is a plain Event, so the row defines persisted on the event it
+     * dispatches, as the browser's restored page carries it.
+     */
+    await using ctx = await openLandingPage();
+
+    ctx.evaluate("localStorage.setItem(" + JSON.stringify(THEME_CHOICE.storageKey) + ", 'dark');");
+
+    assert.equal(ctx.document.documentElement.getAttribute(THEME_CHOICE.attribute), null, "precondition: no storage event applied the choice");
+
+    ctx.evaluate("window.dispatchEvent(Object.defineProperty(new Event('pageshow'), 'persisted', { value: false }));");
+
+    assert.equal(ctx.document.documentElement.getAttribute(THEME_CHOICE.attribute), null, "a pageshow of a fresh load reads nothing");
+
+    ctx.evaluate("window.dispatchEvent(Object.defineProperty(new Event('pageshow'), 'persisted', { value: true }));");
+
+    assert.equal(ctx.document.documentElement.getAttribute(THEME_CHOICE.attribute), "dark", "the restored page carries the stored theme");
+  });
+});
+
+describe("the load guard's one decision at the window's load", () => {
+
+  test("with no mark and no tab selection, it sets the mark and reloads once", async () => {
+
+    await using ctx = await openUnloadedPage();
+
+    ctx.window.dispatchEvent(new ctx.window.Event("load"));
+
+    assert.deepEqual(guardState(ctx), { mark: "1", pending: true, reloads: 1 }, "the mark stands and the notice stays held through the reload");
+  });
+
+  test("with a mark and the tab selection, it clears the mark and reloads nothing", async () => {
+
+    await using ctx = await openLandingPage({ beforeScripts: (page) => {
+
+      countReloads(page);
+      page.evaluate("sessionStorage.setItem(" + JSON.stringify(RETRY_MARK) + ", '1');");
+    } });
+
+    ctx.window.dispatchEvent(new ctx.window.Event("load"));
+
+    assert.deepEqual(guardState(ctx), { mark: null, pending: false, reloads: 0 }, "a load that succeeds clears the mark and the pending attribute");
+  });
+
+  test("with a mark and no tab selection, it clears the mark and the pending attribute and reloads nothing", async () => {
+
+    await using ctx = await openUnloadedPage((page) => {
+
+      page.evaluate("sessionStorage.setItem(" + JSON.stringify(RETRY_MARK) + ", '1');");
+    });
+
+    ctx.window.dispatchEvent(new ctx.window.Event("load"));
+
+    assert.deepEqual(guardState(ctx), { mark: null, pending: false, reloads: 0 }, "a second failure leaves the notice to show");
+  });
+
+  test("with storage that throws, it reloads nothing and clears the pending attribute", async () => {
+
+    await using ctx = await openUnloadedPage((page) => {
+
+      page.evaluate("Object.defineProperty(window, 'sessionStorage', { configurable: true, get: () => { throw new Error('Storage is disabled.'); } });");
+    });
+
+    ctx.window.dispatchEvent(new ctx.window.Event("load"));
+
+    assert.deepEqual(guardState(ctx), { mark: "unreadable", pending: false, reloads: 0 }, "a failure storage cannot remember shows the notice at once");
+  });
+});

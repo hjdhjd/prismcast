@@ -6,7 +6,7 @@
  * status for removed streams, and the systemStatusChanged dedupe emits only when a field the page header renders changes - the fields RenderedSystemStatus
  * declares - so a status that differs only in what no client renders stays off the wire.
  */
-import type { StatusEventType, StreamStatus, SystemStatus } from "./statusEmitter.ts";
+import type { StatusEventType, StreamStatus, SystemStatus } from "./statusEmitter.shared.ts";
 import { createInitialStreamStatus, emitChannelUpdate, emitLoginAlert, emitLoginCheck, emitStreamAdded, emitStreamHealthChanged,
   emitStreamRemoved, emitSystemStatusChanged, getStatusSnapshot, getStreamStatus, projectSiteIcon, removeStreamStatus, subscribeToStatus } from "./statusEmitter.ts";
 import { describe, test } from "node:test";

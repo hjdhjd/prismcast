@@ -14,7 +14,7 @@ import { getProviderBySlug, isSignInInUse } from "../../../src/browser/channelSe
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { CURRENT_CONFIG_SCHEMA_VERSION } from "../../../src/config/userConfig.ts";
 import type { IntegrationContext } from "../../helpers/integration.helpers.ts";
-import type { LogEntry } from "../../../src/utils/logEmitter.ts";
+import type { LogEntry } from "../../../src/utils/logEmitter.shared.ts";
 import assert from "node:assert/strict";
 import { ensureAllMigrated } from "../../../src/config/persistence.ts";
 import { generateUpgradePromptModal } from "../../../src/routes/config/channels/servicesPanel.ts";

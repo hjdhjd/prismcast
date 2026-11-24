@@ -3,7 +3,7 @@
  * index.ts: Utility module exports for PrismCast.
  */
 export * from "./bootSession.ts";
-export * from "./channelName.ts";
+export * from "./channelName.shared.ts";
 export * from "./chromeFetch.ts";
 export * from "./cliOutput.ts";
 export * from "./debugFilter.ts";
@@ -14,10 +14,11 @@ export * from "./evaluate.ts";
 export * from "./ffmpeg.ts";
 export * from "./format.ts";
 export * from "./httpErrors.ts";
+export * from "./logEmitter.shared.ts";
 export * from "./logEmitter.ts";
 export * from "./logger.ts";
 export * from "./m3u.ts";
-export * from "./markup.ts";
+export * from "./markup.shared.ts";
 export * from "./morganStream.ts";
 export * from "./network.ts";
 export * from "./never.ts";
@@ -26,6 +27,7 @@ export * from "./pid.ts";
 export * from "./plainObject.ts";
 export * from "./platform.ts";
 export * from "./processInspector.ts";
+export * from "./rates.shared.ts";
 export * from "./retry.ts";
 export * from "./runtimeIdentity.ts";
 export * from "./sanitize.ts";

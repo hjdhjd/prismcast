@@ -3,20 +3,18 @@
  * hash-navigation.test.ts: Integration coverage for the server side of the URL-hash navigation contract. The server produces stable, URL-independent HTML that
  * carries no tab selection; all hash and tab selection is client-side.
  *
- * The server's role in tab/hash selection is structurally NIL. The landing page handler renders every tab button, subtab button and panel unselected, and emits
- * the tab selection script (generateTabSelectionScript in routes/ui.ts) as the first thing in the body. That script reads window.location.hash and the saved
- * choices and records each tab group's selection on the root element before the page draws, and the stylesheet shows the selected panels from there. No
- * req.query consultation, no hash hint via header, no server-side variation by URL.
+ * The server's role in tab/hash selection is structurally NIL. The landing page handler renders every tab button, subtab button and panel unselected, and the
+ * page's entry, named in the head, runs the page's tab selection (src/webui/tabs/selection.ts) before the first paint: it reads window.location.hash and the saved
+ * choices and records each tab group's selection on the root element, and the stylesheet shows the selected panels from there. No req.query consultation, no hash
+ * hint via header, no server-side variation by URL.
  *
- * Therefore the server-side contract is narrow: GET / produces stable, URL-independent HTML with the selection script ahead of every tab; the script's own
- * choices are unit-tested in src/routes/ui.test.ts. The tests below assert exactly that:
+ * Therefore the server-side contract is narrow: GET / produces stable, URL-independent HTML; the selection's own choices are unit-tested in
+ * src/routes/ui.test.ts, and the browser rows hold every painted frame to them. The tests below assert exactly that:
  *
- *   1. No tab carries a selection on GET /, and the selection script opens the body ahead of the tab bar. Asserts the deterministic baseline and the ordering
- *      that lets the first paint show the selected tab.
- *   2. URL query parameters do not influence the response - GET /?tab=channels and GET /?something=else produce HTML byte-identical to GET /. Asserts the guarantee
+ *   1. URL query parameters do not influence the response - GET /?tab=channels and GET /?something=else produce HTML byte-identical to GET /. Asserts the guarantee
  *      that the server never interprets hash or query state.
- *   3. No subtab carries a selection inside the rendered tabs - every channels and config subtab button and panel renders unselected.
- *   4. Every tab content generator renders successfully against an empty seed state. Defensive coverage: a content generator that throws on empty data
+ *   2. No subtab carries a selection inside the rendered tabs - every channels and config subtab button and panel renders unselected.
+ *   3. Every tab content generator renders successfully against an empty seed state. Defensive coverage: a content generator that throws on empty data
  *      becomes a 500 on the landing page.
  *
  * Architectural note: an HTML-aware DOM library would simplify the assertions but adds a dependency for one suite. The substring/regex approach matches the
@@ -24,51 +22,12 @@
  */
 import { bootApp, createIntegrationContext, initializePersistence } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
-import { TAB_GROUPS } from "../../../src/routes/root/tabGroups.ts";
 import assert from "node:assert/strict";
-import { generateTabSelectionScript } from "../../../src/routes/ui.ts";
 
-// The top-level tabs in source order. Drives the parameterized per-tab assertions in tests 1 and 4.
+// The top-level tabs in source order. Drives the parameterized per-tab assertions of test 3.
 const TAB_CATEGORIES = [ "overview", "channels", "logs", "config", "api", "help" ] as const;
 
 describe("GET / - server-side hash/tab navigation contract", () => {
-
-  test("no tab carries a selection in the served HTML, and the tab selection script opens the body ahead of the tab bar", async () => {
-
-    /* The deterministic baseline. The landing page renders every tab button unselected, because the selection lives on the root element, which the tab
-     * selection script sets from the address and the saved choice. That script must be the first thing in the body, so the root element carries the selection
-     * before any tab content can draw...a script placed after the tab bar or the panels would let a page that loads slowly show the Overview first.
-     */
-    await using ctx = await createIntegrationContext();
-
-    await initializePersistence(ctx);
-
-    const { urlFor } = await bootApp(ctx);
-
-    const response = await fetch(urlFor("/"));
-
-    assert.equal(response.status, 200, "landing page should return 200");
-
-    const html = await response.text();
-
-    for(const category of TAB_CATEGORIES) {
-
-      const buttonPattern = new RegExp("<button [^>]*data-category=\"" + category + "\"[^>]*>");
-      const buttonMatch = buttonPattern.exec(html);
-
-      assert.ok(buttonMatch, "tab button for " + category + " must be present");
-
-      const tag = buttonMatch[0];
-
-      assert.ok(tag.includes("class=\"tab-btn\""), category + " tab carries no active class");
-      assert.ok(tag.includes("aria-selected=\"false\""), category + " tab renders unselected");
-    }
-
-    const selection = html.indexOf("<body>\n" + generateTabSelectionScript(TAB_GROUPS));
-
-    assert.notEqual(selection, -1, "the tab selection script is the first thing in the body");
-    assert.ok(selection < html.indexOf("<div class=\"tab-bar\""), "and it runs before the tab bar parses");
-  });
 
   test("server ignores URL query parameters for tab activation: GET /?tab=channels emits HTML byte-identical to GET /", async () => {
 
@@ -105,8 +64,8 @@ describe("GET / - server-side hash/tab navigation contract", () => {
 
   test("no subtab carries a selection in the served HTML: every channels and config subtab button and panel renders unselected", async () => {
 
-    /* Each of the multi-subtab top-level tabs (channels, config) renders its subtab buttons and panels with no selection of their own, because the tab selection
-     * script records each subtab group's choice on the root element and the stylesheet shows the panel and marks the button from there.
+    /* Each of the multi-subtab top-level tabs (channels, config) renders its subtab buttons and panels with no selection of their own, because the page's tab
+     * selection records each subtab group's choice on the root element and the stylesheet shows the panel and marks the button from there.
      */
     await using ctx = await createIntegrationContext();
 
@@ -135,8 +94,8 @@ describe("GET / - server-side hash/tab navigation contract", () => {
 
   test("the Services subtab sits between Channels and Custom Profiles, inactive, with the panel its hash reaches", async () => {
 
-    /* The hash #channels/services reaches the subtab through the selection script and the handler every subtab shares, which record the subtab's name on the root
-     * element, where the stylesheet shows the panel with that name under the channels prefix, so a server render holding the button and the panel keeps the hash
+    /* The hash #channels/services reaches the subtab through the page's tab selection and the handler every subtab shares, which record the subtab's name on the
+     * root element, where the stylesheet shows the panel with that name under the channels prefix, so a server render holding the button and the panel keeps the hash
      * working. The DOM row in your-services.test.ts drives it.
      */
     await using ctx = await createIntegrationContext();

@@ -3,9 +3,8 @@
  * statusEmitter.ts: Event emitter for real-time stream and system status via SSE.
  */
 import type { Nullable, StreamingMode } from "../types/index.ts";
+import type { RenderedSystemStatus, SourceAttemptStatus, StatusEventType, StatusSnapshot, StreamRemoval, StreamStatus, SystemStatus } from "./statusEmitter.shared.ts";
 import { CONFIG } from "../config/index.ts";
-import type { CaptureSurfaceReason } from "../config/captureSurface.ts";
-import type { ClientTypeCount } from "./clients.ts";
 import { EventEmitter } from "node:events";
 import type { SourceAttempt } from "./registry.ts";
 import type { VideoBitrateMode } from "../capture/index.ts";
@@ -13,176 +12,12 @@ import { extractDomain } from "../utils/index.ts";
 import { isDeepStrictEqual } from "node:util";
 import { resolveSiteIcon } from "../config/profiles.ts";
 
-/* These interfaces define the structure of status updates sent to SSE clients. StreamStatus contains per-stream health information, while SystemStatus contains
- * overall system health.
- */
-
-/**
- * Health classification for a stream based on its current state.
- */
-export type StreamHealthStatus = "buffering" | "error" | "healthy" | "recovering" | "stalled";
-
-/**
- * One source a stream's tune tried, as the status display names it: the source's label, the phrase its failure follows the label with, and the epoch millisecond
- * instants its attempt began and settled.
- */
-export interface SourceAttemptStatus {
-
-  // The mark of a source the stream played and then moved off mid-stream, which the stream-info cell names as the source it switched from. Absent from every
-  // other row.
-  readonly failedMidStream?: true;
-
-  // The mark of a failed attempt a failover walk began, a candidate tried for a stream that already played another source, which the fallback line passes over.
-  // Absent from every other row.
-  readonly failover?: true;
-
-  // The domain and icon the source's service display draws from, as the channel table's Sources cell draws it, which the dashboard draws the source a stream
-  // plays from by.
-  readonly icon: { readonly domain: string; readonly iconUrl?: string };
-
-  // The source's label, as the channel table's Sources cell names it.
-  readonly label: string;
-
-  // The phrase that follows the label for an attempt that failed, as in "is at its stream limit", and null for the attempt that played.
-  readonly phrase: Nullable<string>;
-
-  // The instant the attempt settled.
-  readonly settledAt: number;
-
-  // The instant the attempt began.
-  readonly startedAt: number;
-}
-
-/**
- * Detailed status information for a single stream.
- */
-export interface StreamStatus {
-
-  bufferingDuration: Nullable<number>;
-
-  // The stream's video bitrate in bits a second, the rate its capture encodes at. Null for a native stream, which encodes nothing locally.
-  captureBitrate: Nullable<number>;
-
-  // The bitrate mode the capture's encoder resolved. Null for a native stream, and for a capture stream before its capture has resolved an encoder.
-  captureBitrateMode: Nullable<VideoBitrateMode>;
-  captureCodec: Nullable<string>;
-
-  // The frame rate the capture's encoder settled on for the rate the page delivers, in frames a second. Null for a native stream, and for a capture stream
-  // whose measurement has not settled.
-  captureFrameRate: Nullable<number>;
-
-  // The frame size capture encodes at, as "WIDTHxHEIGHT": the surface the stream's registry entry carries. Null for a native stream, whose nativeResolution is
-  // both its source and its output.
-  captureResolution: Nullable<string>;
-
-  // Why the capture surface has the size it has. Null wherever captureResolution is.
-  captureSurfaceReason: Nullable<CaptureSurfaceReason>;
-  channel: Nullable<string>;
-  clientCount: number;
-  clients: ClientTypeCount[];
-  currentTime: number;
-  duration: number;
-  escalationLevel: number;
-  hardwareAccelerated: boolean;
-  health: StreamHealthStatus;
-  id: number;
-  lastIssueTime: Nullable<number>;
-  lastIssueType: Nullable<string>;
-  lastRecoveryTime: Nullable<number>;
-  logoUrl: string;
-  memoryBytes: number;
-  nativeBandwidth: number;
-  nativeResolution: Nullable<string>;
-  networkState: number;
-  pageReloadsInWindow: number;
-  readyState: number;
-  recoveryAttempts: number;
-  serviceName: string;
-  showName: string;
-
-  // The domain and icon the site of the stream's URL draws from, which the dashboard draws a stream opened by URL by, since such a stream tried no source.
-  siteIcon: { readonly domain: string; readonly iconUrl?: string };
-
-  // Every source the stream's tune tried, in order, the one that played last. Empty for an ad-hoc URL stream, which has no sources.
-  sourceAttempts: readonly SourceAttemptStatus[];
-
-  // The frame rate the page delivered over the window that decided the capture encoder's latest rate report, in frames a second. Null wherever
-  // captureFrameRate is.
-  sourceFrameRate: Nullable<number>;
-
-  // The intrinsic size of the page's video element as the monitor last read it, as "WIDTHxHEIGHT". Null until the first reading with non-zero dimensions, and
-  // null for a native stream, which has no page video to measure.
-  sourceResolution: Nullable<string>;
-  startTime: string;
-  streamingMode: StreamingMode;
-  url: string;
-}
-
-/**
- * System-wide status information.
- */
-export interface SystemStatus {
-
-  browser: {
-
-    // True while the browser is marked unable to start captures. Its running captures continue and new stream requests receive a 503 back-off until a periodic
-    // re-check starts a capture again or the relaunch completes.
-    captureImpaired: boolean;
-
-    connected: boolean;
-    pageCount: number;
-  };
-  memory: {
-
-    heapUsed: number;
-    rss: number;
-  };
-  streams: {
-
-    active: number;
-    limit: number;
-  };
-  uptime: number;
-}
-
-/**
- * The fields of the system status the page header renders: the browser's connection and its relaunch mark, the active stream count, and the stream limit. This
- * is the one statement of what the header renders. The client's system summary is this type and the status dedupe compares exactly these fields, so a field the
- * header starts rendering joins the comparison by joining this type. The page count, the memory figures and the uptime stay out because no client renders them,
- * so a status that differs only in them wakes no subscriber.
- */
-export interface RenderedSystemStatus {
-
-  // Whether the browser is connected, and whether it is marked unable to start captures until a re-check clears the mark or the relaunch completes.
-  readonly browser: Readonly<Pick<SystemStatus["browser"], "captureImpaired" | "connected">>;
-
-  // The active stream count and the stream limit the header shows beside it.
-  readonly streams: Readonly<Pick<SystemStatus["streams"], "active" | "limit">>;
-}
-
-/**
- * Initial snapshot sent when an SSE client connects. The channel table catch-up patch, the login alert's view and the Checking views of the login checks in
- * progress are composed beside it at the route layer (routes/streams.ts) - this snapshot covers only the stream and system state that statusEmitter owns.
- */
-export interface StatusSnapshot {
-
-  streams: StreamStatus[];
-  system: SystemStatus;
-}
-
-/**
- * The full set of SSE wire event types. This is broader than the events this emitter dispatches... "snapshot" originates from the route layer (routes/streams.ts)
- * rather than from the in-process status emitter, so it appears in the union but is absent from StatusEmitterEventMap.
- */
-export type StatusEventType = "channelUpdate" | "loginAlert" | "loginCheck" | "snapshot" | "streamAdded" | "streamHealthChanged" | "streamRemoved" |
-  "systemStatusChanged";
-
 /**
  * Typed event map for status notifications. Ensures event names and argument types are checked at compile time. The channelUpdate payload is intentionally
- * opaque - statusEmitter is a transport for what its senders send, the health bridge's channel-table patch, a ChannelTablePatch in routes/config/channels/table.ts,
- * and the logo population's logos, a patch carrying the logos map alone, each applied by channelTable.applyPatch. The loginAlert and loginCheck payloads are
- * opaque for the same reason: their shapes are LoginAlertView and LoginCheckView in routes/root/loginAlert.ts, which renders each and decides when the alert
- * changed.
+ * opaque - statusEmitter is a transport for what its senders send, the health bridge's channel-table patch and the logo population's logos, a patch carrying the
+ * logos map alone, each applied by channelTable.applyPatch, whose shapes are ChannelUpdate in routes/config/channels/table.shared.ts. The loginAlert and
+ * loginCheck payloads are opaque for the same reason: their shapes are LoginAlertView and LoginCheckView in routes/root/loginAlert.shared.ts, and
+ * routes/root/loginAlert.ts renders each and decides when the alert changed.
  */
 interface StatusEmitterEventMap {
 
@@ -191,7 +26,7 @@ interface StatusEmitterEventMap {
   loginCheck: [view: unknown];
   streamAdded: [status: StreamStatus];
   streamHealthChanged: [status: StreamStatus];
-  streamRemoved: [info: { id: number }];
+  streamRemoved: [removal: StreamRemoval];
   systemStatusChanged: [status: SystemStatus];
 }
 
@@ -481,7 +316,7 @@ export function subscribeToStatus(
   const loginAlertHandler = (data: unknown): void => { callback("loginAlert", data); };
   const loginCheckHandler = (data: unknown): void => { callback("loginCheck", data); };
   const streamAddedHandler = (data: StreamStatus): void => { callback("streamAdded", data); };
-  const streamRemovedHandler = (data: { id: number }): void => { callback("streamRemoved", data); };
+  const streamRemovedHandler = (data: StreamRemoval): void => { callback("streamRemoved", data); };
   const streamHealthChangedHandler = (data: StreamStatus): void => { callback("streamHealthChanged", data); };
   const systemStatusChangedHandler = (data: SystemStatus): void => { callback("systemStatusChanged", data); };
 

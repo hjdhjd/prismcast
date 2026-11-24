@@ -2,8 +2,6 @@
  *
  * precaching.ts: Service channel lineup precaching for PrismCast.
  */
-import { CHANNEL_WEBSITE_TAG, getProfilePicker, getServiceDisplayName, getSiteAskPages, isAutomaticLoginInEffect, isChannelWebsite,
-  resolveSignInSubject } from "../config/services.ts";
 import { DOCUMENT_LOAD_CEILING_MS, loadDocument, reloadDocument } from "./navigation.ts";
 import type { DiscoveredChannel, GuideLineup, LoginVerdict, Nullable, ProviderModule, ResolvedChannel, ResolvedSiteProfile, SignIn, SignInReading,
   SignInSubject } from "../types/index.ts";
@@ -18,15 +16,18 @@ import { createDiscoveryPage, emulateLayoutSurface, getCaptureImpairment, getCur
   syncWindowVisibility, unregisterManagedPage } from "./index.ts";
 import { getAllStreams, getStreamCount, onStreamRegistered } from "../streaming/registry.ts";
 import { getPersistedLineup, persistProviderLineup } from "../config/providerLineups.ts";
+import { getProfilePicker, getServiceDisplayName, getSiteAskPages, isAutomaticLoginInEffect, isChannelWebsite, resolveSignInSubject } from "../config/services.ts";
 import { getProviderBySlug, getProviderForSignIn, getProviderSlugs, getStrategyPreparer, isDomainStreaming, isSignInInUse,
   providerNeedsLogin } from "./channelSelection.ts";
 import { isLoginModeActive, isLoginOnScreen } from "./login.ts";
 import { systemClock, waitWithSignal } from "homebridge-plugin-utils";
 import type { BlockedPageClassification } from "./blockedPage.ts";
+import { CHANNEL_WEBSITE_TAG } from "../config/services.shared.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import { DISCOVERY_WALK_TIMEOUT } from "./tuning/shared.ts";
 import type { DocumentReadiness } from "./navigation.ts";
 import type { EndedLoginSession } from "./login.ts";
+import type { LoginCheckState } from "./precaching.shared.ts";
 import type { OverlayPhase } from "./consent.ts";
 import type { Page } from "puppeteer-core";
 import type { PersistedLineupChannel } from "../config/providerLineups.ts";
@@ -878,7 +879,7 @@ export interface LoginCheck {
   readonly service: string;
 
   // Checking once the check has started, past its browser, login and answered gates, and then the check's verdict.
-  readonly state: "checking" | LoginVerdict;
+  readonly state: LoginCheckState;
 }
 
 // The login check observer injected by the composition root (app.ts) through setLoginCheckObserver(), as login.ts takes its login-end observer, so this module

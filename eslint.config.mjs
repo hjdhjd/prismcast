@@ -53,13 +53,35 @@ import path from "node:path";
  *   by its name; an open property destructured from any of them; and a bare open that no declaration in the source binds, which is the global one. It reads the
  *   parsed source alone, so a string of code a page evaluates is not read.
  *
+ * - webui-imports: the page modules under src/webui/ run in the browser alone, a *.shared.ts file runs in Node and in the browser alike, and every other file
+ *   runs in Node, so each file's imports hold it to where it runs. A file under src/webui/ imports only a relative path that resolves under src/webui/ or to a
+ *   file named *.shared.ts, a *.shared.ts file imports only *.shared.ts files, and any other file imports nothing that resolves under src/webui/. Type-only
+ *   imports are held as value imports are, because a type import still pulls its file into the page's compile. The rule reads import declarations, re-exports
+ *   with a source, dynamic imports and import types, and in a page module or a shared file refuses a source that is not a string literal, because a source it
+ *   cannot read is one it cannot place.
+ *
  * Every project-local rule is exported (named) so unit tests under src/ can import it and exercise the rule logic via ESLint's RuleTester. The default
  * export of this file is the full flat config; the named `rules` export is just the rule definitions, decoupled from homebridge-plugin-utils for
  * testability.
  */
-// The capture module's directory a path sits under, read as the path through its first src/capture segment, or null for a path outside the module. Each boundary
-// rule reads a file's place and an import's target through this one reading.
-const captureRootOf = (file) => (/^(.*?\/src\/capture)(?:\/|$)/).exec(file.split(path.sep).join("/"))?.[1] ?? null;
+// A path with forward slashes, the form every rule compares paths in whatever the platform's separator.
+const slashed = (file) => file.split(path.sep).join("/");
+
+// Reads the directory a path sits under for one folder of src, as the path through its first src/<folder> segment, or null for a path outside the folder. Each
+// boundary rule reads a file's place and an import's target through this one reading.
+const srcFolderRoot = (folder) => {
+
+  const pattern = new RegExp("^(.*?/src/" + folder + ")(?:/|$)");
+
+  return (file) => pattern.exec(slashed(file))?.[1] ?? null;
+};
+
+// The capture module's directory and the page modules' directory a path sits under.
+const captureRootOf = srcFolderRoot("capture");
+const webuiRootOf = srcFolderRoot("webui");
+
+// A relative import source resolved against the linted file's directory, so every relative spelling of a path reads as the one path.
+const resolvedSource = (filename, source) => slashed(path.resolve(path.dirname(filename), source));
 
 // The listeners an import source travels through, each handing its node and the node holding the source to one callback: an import declaration, a re-export
 // that names a source, a dynamic import, and an import type in a type position.
@@ -111,7 +133,7 @@ export const rules = {
         }
 
         // The source is resolved against the linted file's directory, so every relative spelling of a path under the module is caught, a bare directory among them.
-        const resolved = path.resolve(path.dirname(context.filename), source).split(path.sep).join("/");
+        const resolved = resolvedSource(context.filename, source);
         const root = captureRootOf(resolved);
 
         if((root !== null) && (resolved !== (root + "/index.ts"))) {
@@ -138,7 +160,7 @@ export const rules = {
 
     create(context) {
 
-      const filename = context.filename.split(path.sep).join("/");
+      const filename = slashed(context.filename);
       const root = captureRootOf(filename);
 
       if(root === null) {
@@ -161,7 +183,7 @@ export const rules = {
 
         if(source.startsWith(".")) {
 
-          const resolved = path.resolve(path.dirname(context.filename), source).split(path.sep).join("/");
+          const resolved = resolvedSource(context.filename, source);
 
           return (resolved === root) || resolved.startsWith(root + "/") || (resolved === testingBarrel);
         }
@@ -365,7 +387,7 @@ export const rules = {
     create(context) {
 
       // The configuration layer is the one module that writes the configuration, so it is the one file the rule leaves alone.
-      if(context.filename.split(path.sep).join("/").endsWith("src/config/index.ts")) {
+      if(slashed(context.filename).endsWith("src/config/index.ts")) {
 
         return {};
       }
@@ -375,7 +397,7 @@ export const rules = {
       // A source names the store module when it resolves, against the linted file's own directory, to src/config/userConfig.ts. Resolving the path rather than
       // matching its text catches every relative spelling of the module, and leaves alone a file of the same name in another directory.
       const namesStoreModule = (source) => (typeof source === "string") && source.startsWith(".") &&
-        path.resolve(path.dirname(context.filename), source).split(path.sep).join("/").endsWith("src/config/userConfig.ts");
+        resolvedSource(context.filename, source).endsWith("src/config/userConfig.ts");
 
       // A module export name is an identifier, or a string literal in the arbitrary-name form.
       const exportName = (node) => (node.type === "Identifier") ? node.name : node.value;
@@ -717,6 +739,65 @@ export const rules = {
       schema: [],
       type: "problem"
     }
+  },
+  "webui-imports": {
+
+    create(context) {
+
+      const filename = slashed(context.filename);
+
+      // A shared file runs in Node and in the browser alike, so it is held as a shared file wherever it sits, under src/webui/ among the rest.
+      const isShared = filename.endsWith(".shared.ts");
+      const isPage = !isShared && (webuiRootOf(filename) !== null);
+
+      return importSourceListeners((node, sourceNode) => {
+
+        const source = literalSource(sourceNode);
+
+        if(source === null) {
+
+          if(isShared || isPage) {
+
+            context.report({ messageId: "computedSource", node });
+          }
+
+          return;
+        }
+
+        // Only a relative source names a file of PrismCast's, so a package or a Node builtin resolves to no path and is never a page module or a shared file.
+        const resolved = source.startsWith(".") ? resolvedSource(context.filename, source) : null;
+        const toShared = (resolved !== null) && resolved.endsWith(".shared.ts");
+        const toPage = (resolved !== null) && (webuiRootOf(resolved) !== null);
+
+        if(isShared && !toShared) {
+
+          context.report({ data: { source }, messageId: "sharedImport", node });
+        } else if(isPage && !toPage && !toShared) {
+
+          context.report({ data: { source }, messageId: "pageImport", node });
+        } else if(!isShared && !isPage && toPage) {
+
+          context.report({ data: { source }, messageId: "serverImport", node });
+        }
+      });
+    },
+    meta: {
+
+      docs: {
+
+        description: "A page module imports only page modules and shared files, a shared file imports only shared files, and no other file imports a page " +
+          "module, so the browser runs only browser code and Node never loads code written for the browser."
+      },
+      messages: {
+
+        computedSource: "A page module or a shared file imports only from a source written as a string literal, which is the one form this boundary can read.",
+        pageImport: "A file under src/webui/ runs in the browser and imports only a relative path under src/webui/ or a *.shared.ts file, never '{{source}}'.",
+        serverImport: "Only the browser runs the files under src/webui/, so a file outside them never imports '{{source}}'.",
+        sharedImport: "A *.shared.ts file runs in Node and in the browser alike and imports only other *.shared.ts files, never '{{source}}'."
+      },
+      schema: [],
+      type: "problem"
+    }
   }
 };
 
@@ -725,12 +806,17 @@ const prismcastPlugin = { rules };
 // The files only tests run: the test suites and their helpers and the testing infrastructure.
 const testOnlyIgnores = [ "src/**/*.helpers.ts", "src/**/*.test.ts", "src/testing/**/*.ts", "src/testing.helpers.ts" ];
 
-// The landing page's content and client scripts, whose code the user's own browser runs, so a page that code opens is never one of PrismCast's streams.
-const landingPageIgnores = [ "src/routes/root/content.ts", "src/routes/root/scripts/**/*.ts" ];
+// The browser-shipped TypeScript: the page modules under src/webui/, which the browser alone runs, and the shared files, which the server and the page each
+// import. The preset holds each browser-safe, and the webui-imports rule holds their imports.
+const browserShipped = [ "src/webui/**/*.ts", "src/**/*.shared.ts" ];
 
-// The files the Node-runtime rules skip: the test-only files, the landing page's content and client scripts, which carry code the browser runs, and the capture
-// extension's sources, which Chrome runs. The clock-port, config-write-entry and log-format-arguments blocks read this one list.
-const nodeRuntimeIgnores = [ ...testOnlyIgnores, ...landingPageIgnores, "src/capture/extension/**" ];
+// The files whose code the user's own browser runs: the page modules. A page that code opens is never one of PrismCast's streams. A shared file is not among
+// them, because it runs in Node too, so the Node-runtime rules hold it as they hold the server's code.
+const browserRunIgnores = ["src/webui/**/*.ts"];
+
+// The files the Node-runtime rules skip: the test-only files, the files the user's own browser runs, and the capture extension's sources, which Chrome runs.
+// The clock-port, config-write-entry and log-format-arguments blocks read this one list.
+const nodeRuntimeIgnores = [ ...testOnlyIgnores, ...browserRunIgnores, "src/capture/extension/**" ];
 
 export default hbPluginUtils({
 
@@ -748,8 +834,11 @@ export default hbPluginUtils({
    * TypeScript sources less the Node-runtime ignore list enforces the clock-port rule, so every time read and timer in server code goes through the Clock port.
    * The block with the same scope and the same ignore list enforces the config-write-entry rule, so every configuration write in server code goes through
    * config/index.ts. The block with the same scope and the same ignore list enforces the log-format-arguments rule, so every non-debug log line in server code
-   * carries its values in its sentence. The block with the same scope less the test-only and landing-page lists enforces the no-window-open rule, so no code
-   * that runs in Node or in PrismCast's Chrome opens a page through window.open, which would give the page an opener.
+   * carries its values in its sentence. The block with the same scope less the test-only and browser-run lists enforces the no-window-open rule, so no code
+   * that runs in Node or in PrismCast's Chrome opens a page through window.open, which would give the page an opener. The block scoped to the browser-shipped
+   * files less the test-only list turns off the preset's own-folder import rule, which refuses every .. segment and so every shared file beside its owner, in
+   * favor of the webui-imports rule, and the block scoped to the src TypeScript sources less the test-only list enforces that rule, so a page module reaches only
+   * page modules and shared files, a shared file only shared files, and no other file a page module.
    */
   extraConfigs: [
     {
@@ -832,15 +921,35 @@ export default hbPluginUtils({
     {
 
       files: ["src/**/*.ts"],
-      ignores: [ ...testOnlyIgnores, ...landingPageIgnores ],
+      ignores: [ ...testOnlyIgnores, ...browserRunIgnores ],
       plugins: { prismcast: prismcastPlugin },
       rules: {
 
         "prismcast/no-window-open": "error"
       }
+    },
+    {
+
+      files: browserShipped,
+      ignores: testOnlyIgnores,
+      rules: {
+
+        "@typescript-eslint/no-restricted-imports": "off"
+      }
+    },
+    {
+
+      files: ["src/**/*.ts"],
+      ignores: testOnlyIgnores,
+      plugins: { prismcast: prismcastPlugin },
+      rules: {
+
+        "prismcast/webui-imports": "error"
+      }
     }
   ],
 
   js: ["eslint.config.mjs"],
-  ts: [ "src/**/*.ts", "test/**/*.ts" ]
+  ts: [ "src/**/*.ts", "test/**/*.ts" ],
+  webui: browserShipped
 });

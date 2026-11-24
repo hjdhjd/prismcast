@@ -7,17 +7,20 @@
  * produces. The health store is established on a test clock, so a row can render the page while a provider's sign-in needs login and read the login alert the
  * page carries.
  */
+import { LOAD_NOTICE_CLASS, LOAD_PENDING_ATTRIBUTE } from "./loadNotice.shared.ts";
 import { after, before, describe, test } from "node:test";
 import { clearSignInNeedsLogin, markSignInNeedsLogin } from "../../config/health.ts";
 import { renderVersionHtml, setupRootEndpoint } from "./index.ts";
-import { ACTIONS } from "../clientActions.ts";
+import { ACTIONS } from "../clientActions.shared.ts";
 import type { AddressInfo } from "node:net";
+import { MAIN_TAB_GROUP } from "./tabGroups.shared.ts";
 import type { Server } from "node:http";
 import type { SignInSubject } from "../../types/index.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { closeServer } from "../../testing.helpers.ts";
 import express from "express";
+import { readPageModules } from "../../webui/browserModules.helpers.ts";
 import { renderLoginAlert } from "./loginAlert.ts";
 import { useHealthStoreOnClock } from "../../config/health.helpers.ts";
 
@@ -126,6 +129,15 @@ describe("setupRootEndpoint", () => {
     assert.match(body, /<title>[^<]*PrismCast[^<]*<\/title>/, "title should mention PrismCast");
   });
 
+  test("sends Cache-Control: no-cache, so the page revalidates on every load", async () => {
+
+    // A page module's address moves with its bytes, so a page a browser kept would name addresses the server has stopped serving.
+    const res = await fetch(urlFor("/"));
+
+    await res.text();
+    assert.equal(res.headers.get("cache-control"), "no-cache");
+  });
+
   test("includes the header with logo, title, and version display", async () => {
 
     // Header chrome from generateHeaderStatusHtml + the inline header generator. The static elements (logo image, h1, version-container) are non-conditional.
@@ -174,7 +186,7 @@ describe("setupRootEndpoint", () => {
 
   test("includes the system status bar with health and stream count placeholders", async () => {
 
-    // generateHeaderStatusHtml renders #system-status with #system-health and #stream-count placeholders that the client-side SSE script populates on load.
+    // generateHeaderStatusHtml renders #system-status with #system-health and #stream-count placeholders that the status display populates on load.
     const body = await (await fetch(urlFor("/"))).text();
 
     assert.match(body, /id="system-status"/);
@@ -185,7 +197,7 @@ describe("setupRootEndpoint", () => {
   test("renders the browser health indicator as a button opening the panel that explains it, its state line naming the Connecting state", async () => {
 
     // The indicator's dot and text sit inside the button the panel's action is on, so a tap on the dot or the text reaches the toggle, and the server renders
-    // the Connecting state in the indicator and in the panel's state line, which the status script rewrites with each state it writes.
+    // the Connecting state in the indicator and in the panel's state line, which the status display rewrites with each state it writes.
     const body = await (await fetch(urlFor("/"))).text();
     const button = "<button type=\"button\" id=\"health-popover-toggle\" aria-label=\"PrismCast Chrome browser health\" data-click-action=\"" +
       ACTIONS.toggleHealthPopover + "\">" +
@@ -210,7 +222,7 @@ describe("setupRootEndpoint", () => {
   test("renders the login alert first in the status group with an empty badge and menu while no sign-in needs login", async () => {
 
     // The badge renders with nothing between its tags, which is what lets the stylesheet hide the alert while the badge is empty, and the Overview's lines
-    // container renders empty, so the status script has every place to write a later view into. The group reads the login alert, then the browser's health,
+    // container renders empty, so the status display has every place to write a later view into. The group reads the login alert, then the browser's health,
     // then the stream count.
     const body = await (await fetch(urlFor("/"))).text();
     const alert = "<div id=\"login-alert\" class=\"dropdown login-alert\">\n<button type=\"button\" id=\"login-alert-badge\" aria-label=\"Services that need " +
@@ -298,21 +310,53 @@ describe("setupRootEndpoint", () => {
 
   test("includes the toast container for client-side notifications", async () => {
 
-    // Shared utility script's showToast() appends to #toast-container. The container is rendered server-side so it's available before any script runs.
+    // The kit's showToast() appends to #toast-container. The container is rendered server-side so it's available before any script runs.
     const body = await (await fetch(urlFor("/"))).text();
 
     assert.match(body, /id="toast-container"/);
     assert.match(body, /class="toast-container"/);
   });
 
+  test("holds the load notice once, hidden, right after the tab bar, with one rule that shows it while the root carries no main tab and no pending load", async () => {
+
+    // The notice is the page's only word when its module files fail to load, so no script shows it: the stylesheet does, from the root element's attributes alone.
+    const body = await (await fetch(urlFor("/"))).text();
+    const notice = "<p class=\"" + LOAD_NOTICE_CLASS + "\" hidden>The PrismCast webUI didn't finish loading. Reload the page to try again.</p>";
+    const rule = ":root:not([" + MAIN_TAB_GROUP.attribute + "]):not([" + LOAD_PENDING_ATTRIBUTE + "]) ." + LOAD_NOTICE_CLASS + " {";
+
+    assert.equal(body.split(notice).length - 1, 1, "the page holds the notice once");
+    assert.equal(body.split("class=\"" + LOAD_NOTICE_CLASS + "\"").length - 1, 1, "and no other element of its class");
+    assert.ok(body.includes("</div>\n" + notice + "\n<div id=\"panel-"), "it follows the tab bar, ahead of the first panel");
+    assert.ok(body.indexOf("<div class=\"tab-bar\"") < body.indexOf(notice), "after the tab bar");
+    assert.equal(body.split(rule).length - 1, 1, "one stylesheet rule shows it, reading the main tab group's attribute and the pending attribute");
+  });
+
+  test("names the load guard's tag ahead of the entry's in the head, carrying the attribute names the notice's rule reads", async () => {
+
+    const body = await (await fetch(urlFor("/"))).text();
+    const head = body.slice(body.indexOf("<head>"), body.indexOf("</head>"));
+    const tags = head.match(/<script\b[^>]*>/g) ?? [];
+
+    assert.deepEqual(tags.map((tag) => /\ssrc="\/static\/[0-9a-f]{16}\/([^"]+)"/.exec(tag)?.[1]), [ "webui/loadGuard.js", "webui/landing.js" ],
+      "the head names the guard, then the entry");
+    assert.match(tags[0] ?? "", new RegExp("^<script blocking=\"render\" src=\"[^\"]+\" type=\"module\" data-pending-attribute=\"" + LOAD_PENDING_ATTRIBUTE +
+      "\" data-ready-attribute=\"" + MAIN_TAB_GROUP.attribute + "\">$"), "the guard's tag blocks the first paint and names each attribute");
+    assert.match(tags[1] ?? "", /^<script blocking="render" src="[^"]+" type="module">$/, "the entry's tag blocks the first paint too");
+    assert.doesNotMatch(body.slice(body.indexOf("</head>")), /<script\b[^>]*\ssrc=/, "and the body names no module");
+  });
+
   test("inlines styles, tab script, and SSE status script in the document", async () => {
 
-    // The page wrapper interpolates the styles + scripts arguments. We confirm at least one style block (styles open with a CSS rule) and at least one inline
-    // script tag (the SSE/status script) are present.
+    /* The page wrapper interpolates the styles and the head's tags. The page's code reaches it as modules, the head naming the entry, so every other script element
+     * the page holds is a JSON data block, which no browser runs.
+     */
     const body = await (await fetch(urlFor("/"))).text();
+    const head = body.slice(body.indexOf("<head>"), body.indexOf("</head>"));
+    const inline = (body.match(/<script\b[^>]*>/g) ?? []).filter((tag) => !/\ssrc="/.test(tag) && !tag.startsWith("<script type=\"application/json\" "));
 
     assert.match(body, /<style[^>]*>/i, "at least one style block");
-    assert.match(body, /<script[\s>]/i, "at least one inline script");
+    assert.match(head, /<script blocking="render" src="\/static\/[0-9a-f]{16}\/webui\/landing\.js" type="module">/, "the head names the page's entry");
+    assert.deepEqual(inline, [], "the page carries no inline script but its data blocks");
   });
 
   test("does not produce template-literal artifacts in the rendered body", async () => {
@@ -371,107 +415,16 @@ describe("setupRootEndpoint", () => {
     assert.match(body, /id="system-status"/);
   });
 
-  test("every emitted data-*-action attribute resolves to a registered handler (runtime dispatch coverage)", async () => {
-
-    /* Direction 1 of action coverage: every action the rendered HTML emits as a trigger MUST resolve to a window.registerAction handler. Orphans here surface
-     * at runtime as silent no-ops with a console warning - clicks just don't do anything. We catch them before shipping.
-     *
-     * "Emission" covers the two shapes the runtime dispatcher actually sees: a static data-<event>-action="name" HTML attribute, OR a dynamic
-     * setAttribute('data-<event>-action', 'name') call inside a script blob (used by handlers that retrofit a button after creation). The dispatcher does
-     * not care which path produced the attribute - both end up as the same DOM state - so the test recognizes both.
-     *
-     * The page is read while a provider's sign-in needs login, so the login alert's badge, menu rows and lines are among the emissions.
-     *
-     * Direction 2 (registered-with-no-emission) is NOT asserted here. The landing page renders one conditional state (empty data fixture, one flagged sign-in
-     * aside); actions that only emit when the user has channels / profiles / deleted tags would false-positive as dead. The static dead-registration check
-     * lives in the next test, which scans against the ACTIONS registry directly - typed, complete, fixture-independent.
-     */
-    const body = await fetchPageWithLoginAlert();
-
-    /* emissionRegexes is the SSOT for the shapes the dispatcher recognizes. Adding a future emission path (e.g., assignment via el.dataset.clickAction) is a
-     * one-line edit here; the coverage check stays accurate without touching anything else.
-     */
-    const emissionRegexes: readonly RegExp[] = [
-      /data-(?:click|change|keydown|submit)-action="([^"]+)"/g,
-      /setAttribute\(\s*['"]data-(?:click|change|keydown|submit)-action['"]\s*,\s*['"]([^'"]+)['"]/g
-    ];
-    const emitted = new Set<string>();
-
-    for(const regex of emissionRegexes) {
-
-      for(const match of body.matchAll(regex)) {
-
-        if(match[1] !== undefined) {
-
-          emitted.add(match[1]);
-        }
-      }
-    }
-
-    // Collect every window.registerAction('<name>', ...) call in the embedded scripts.
-    const registered = new Set<string>();
-
-    for(const match of body.matchAll(/window\.registerAction\(\s*'([^']+)'\s*,/g)) {
-
-      if(match[1] !== undefined) {
-
-        registered.add(match[1]);
-      }
-    }
-
-    // Sanity: both sets should be non-trivial (the page renders many actions and the scripts register many handlers).
-    assert.ok(emitted.size > 30, "should emit many actions as triggers (sanity check); got " + String(emitted.size));
-    assert.ok(registered.size > 30, "should register many action handlers (sanity check); got " + String(registered.size));
-    assert.ok(emitted.has(ACTIONS.saveAutomaticRanking) && registered.has(ACTIONS.saveAutomaticRanking),
-      "the Services tab's automatic-ranking switch emits its action, and the configuration script registers it");
-    assert.ok(emitted.has(ACTIONS.saveAutomaticLogin) && registered.has(ACTIONS.saveAutomaticLogin),
-      "each service's automatic login switch emits its action, and the configuration script registers it");
-
-    const orphanEmissions = Array.from(emitted).filter((name) => !registered.has(name)).toSorted();
-
-    assert.deepEqual(orphanEmissions, [], "every emitted action must have a registered handler; orphans: " + JSON.stringify(orphanEmissions));
-  });
-
-  test("every registered handler corresponds to a name in the ACTIONS registry (static dead-registration check)", async () => {
-
-    /* Direction 2 of action coverage, recast as a static check. Reading rendered HTML cannot give a true negative on dead registrations because emission is
-     * conditional on application state - the landing page render here has an empty data fixture, so per-channel buttons, user-profile rows, deleted-tag
-     * restore buttons, and other state-gated triggers all sit unrendered, falsely shadowing their registrations.
-     *
-     * What we can assert structurally is: every registered name must be a value in the ACTIONS registry. ACTIONS is the typed SSOT for action identifiers
-     * (clientActions.ts); a registration whose name is NOT a value there means the script blob hand-rolled a string literal instead of routing through the
-     * registry, and would be invisible to compile-time renaming - a different but real form of dead registration.
-     *
-     * The corresponding "ACTIONS key with no source reference anywhere" guarantee already lives in the type system: every ACTIONS.<name> read at a callsite
-     * is type-checked against the registry, so removing a key surfaces as compile errors at every consuming site. Combined, the two checks give the same
-     * coverage as the runtime bidirectional sweep would, without the conditional-render false positives.
-     */
-    const body = await fetchPageWithLoginAlert();
-    const registered = new Set<string>();
-
-    for(const match of body.matchAll(/window\.registerAction\(\s*'([^']+)'\s*,/g)) {
-
-      if(match[1] !== undefined) {
-
-        registered.add(match[1]);
-      }
-    }
-
-    const validNames = new Set<string>(Object.values(ACTIONS));
-    const unregistered = Array.from(registered).filter((name) => !validNames.has(name)).toSorted();
-
-    assert.deepEqual(unregistered, [], "every registered handler name must come from the ACTIONS registry; off-registry names: " + JSON.stringify(unregistered));
-  });
-
   test("every emitted data-<event>-(action|prevent-default|close-dropdown) attribute uses a supported event type", async () => {
 
     /* The dispatcher listens for exactly four event types: click, change, keydown, submit. A typo (data-keydon-action, missing "w") or an unsupported event
      * type (data-pointerdown-prevent-default) silently no-ops at runtime - the modifier or action never fires, and nothing catches it. This test walks every
-     * data-*-(action|prevent-default|close-dropdown) attribute in the rendered HTML and asserts the event prefix is in the supported set.
-     * Class of bug it catches: any future emission of an attribute name whose event word is misspelled or out of scope for the dispatcher. The page is read
-     * while a provider's sign-in needs login, so the login alert menu's close-dropdown attribute is among those read.
+     * data-*-(action|prevent-default|close-dropdown) attribute in the rendered HTML and in the page modules' sources, since a module writes markup the page
+     * shows as the served HTML does, and asserts the event prefix is in the supported set. Class of bug it catches: any future emission of an attribute name
+     * whose event word is misspelled or out of scope for the dispatcher. The page is read while a provider's sign-in needs login, so the login alert menu's
+     * close-dropdown attribute is among those read.
      */
-    const body = await fetchPageWithLoginAlert();
+    const body = [ await fetchPageWithLoginAlert(), ...(await readPageModules([ "webui/loadGuard.ts", "webui/landing.ts" ])).values() ].join("\n");
 
     const SUPPORTED_EVENTS = new Set([ "change", "click", "keydown", "submit" ]);
     const attrRegex = /data-([a-z]+)-(action|prevent-default|close-dropdown)\b/g;

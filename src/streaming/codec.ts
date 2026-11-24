@@ -262,31 +262,6 @@ export function captureCodecName(codec: CaptureCodec): string {
 }
 
 /**
- * The mark beside a capture codec the GPU encodes in hardware: U+26A1, the high-voltage sign, written as an escape so the source stays ASCII.
- */
-export const HARDWARE_ACCELERATION_GLYPH = "\u26A1";
-
-/**
- * The hover title the stream list gives the hardware-acceleration mark.
- */
-export const HARDWARE_ACCELERATION_TITLE = "Hardware accelerated";
-
-/**
- * Composes a capture codec's label: its name, behind the hardware-acceleration glyph and a space when the GPU encodes it in hardware. The "Streaming..." log
- * line's capture label and the stream list's detail codec line and row badge compose through this function, and the stream popover's badge, which shows the
- * glyph alone, reads HARDWARE_ACCELERATION_GLYPH and HARDWARE_ACCELERATION_TITLE, so every place that marks a hardware-accelerated capture reads this module.
- * The status script ships this function to the browser by its source and declares HARDWARE_ACCELERATION_GLYPH under that name, so its body references only its
- * parameters and that constant, because any other binding does not exist where the shipped copy runs.
- * @param name - The codec's name, as captureCodecName answers it.
- * @param hardwareAccelerated - Whether the GPU encodes the codec in hardware.
- * @returns The label, the name alone or behind the glyph and a space.
- */
-export function formatCaptureCodecLabel(name: string, hardwareAccelerated: boolean): string {
-
-  return hardwareAccelerated ? (HARDWARE_ACCELERATION_GLYPH + " " + name) : name;
-}
-
-/**
  * Returns the FFmpeg encoder arguments that declare a codec's profile and a level in its decimal form, the startup picture's agreement with the capture. H.264
  * takes -profile:v and -level. HEVC takes -profile:v and the level through -x265-params, because the bundled FFmpeg's libx265 ignores -level, refuses a
  * level_idc spelled as an integer and defaults to the High tier, so the tier is declared beside it. libx265 reads only the last -x265-params an encode carries,

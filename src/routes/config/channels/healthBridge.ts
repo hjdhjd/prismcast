@@ -17,7 +17,7 @@ import { getCanonicalKey, getSourceDomain, getSourceRows, getSourceSignInSubject
 import { getChannelListing, isDefinedSource } from "../../../config/userChannels.ts";
 import { getHealthSnapshot, subscribeToHealth } from "../../../config/health.ts";
 import { readDemotionKeys, subscribeToDemotion } from "../../../config/demotion.ts";
-import type { ChannelTablePatch } from "./table.ts";
+import type { ChannelTablePatch } from "./table.shared.ts";
 import type { HealthEvent } from "../../../config/health.ts";
 import type { SignInSubject } from "../../../types/index.ts";
 import { buildChannelTablePatch } from "./table.ts";

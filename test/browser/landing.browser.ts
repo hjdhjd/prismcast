@@ -5,10 +5,10 @@
  * channel's tint over the table's reset, a setting saved through the page, and the log viewer's stream. Each row asserts the page as it stands and reads no
  * script's text, so the same rows judge the page whatever form its scripts take.
  */
-import { CHANNELS_SUBTABS, CHANNELS_SUBTAB_GROUP, CONFIG_SUBTABS, CONFIG_SUBTAB_GROUP, MAIN_TABS, MAIN_TAB_GROUP } from "../../src/routes/root/tabGroups.ts";
+import { CHANNELS_SUBTABS, CHANNELS_SUBTAB_GROUP, CONFIG_SUBTABS, CONFIG_SUBTAB_GROUP, MAIN_TABS, MAIN_TAB_GROUP } from "../../src/routes/root/tabGroups.shared.ts";
 import { assertCleanLoad, openRow, useChrome } from "./browser.helpers.ts";
 import { describe, test } from "node:test";
-import { ACTIONS } from "../../src/routes/clientActions.ts";
+import { ACTIONS } from "../../src/routes/clientActions.shared.ts";
 import type { BrowserRow } from "./browser.helpers.ts";
 import type { KeyInput } from "puppeteer-core";
 import assert from "node:assert/strict";

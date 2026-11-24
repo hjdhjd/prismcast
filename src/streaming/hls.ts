@@ -2,7 +2,6 @@
  *
  * hls.ts: HLS streaming request handlers for PrismCast.
  */
-import { CAPTURE_SURFACE_REASON_LABELS, resolveChannelCaptureSurface } from "../config/captureSurface.ts";
 import type { CreatePageWithCaptureResult, StreamSetupResult, TabReplacementHandlerFactory, TuneFailureReading } from "./setup.ts";
 import type { DeliveredSizeEvent, RecoveryMetrics, TabReplacementResult } from "./recovery.ts";
 import type { FMP4SegmenterOptions, SegmenterContinuity } from "./fmp4Segmenter.ts";
@@ -19,7 +18,7 @@ import { StreamSetupError, TIME_LIMIT_READING, TUNE_FAILURE_PHRASES, classifyTun
 import { applyNativeQualityRefresh, cancelPrerollTimer, claimPretunedStream, createHLSState, findPlayedAttempt, getAllStreams, getCaptureVideoRate, getNextStreamId,
   getStream, getStreamCount, isCaptureIdentity, isEstablishedStream, makePendingCaptureIdentity, registerStream, updateLastAccess } from "./registry.ts";
 import { buildProbeCacheStamp, clearProbeCache } from "../native/probe.ts";
-import { captureCodecName, formatCaptureCodecLabel, getCaptureCodecString, getEffectiveCaptureCodec, resolveVideoBitrateMode } from "./codec.ts";
+import { captureCodecName, getCaptureCodecString, getEffectiveCaptureCodec, resolveVideoBitrateMode } from "./codec.ts";
 import { choosePrerollVariant, commitPrerollBoundary, drainPrerollEncodes, ensureLearnedPrerollVariants, generatePrerollPlaylist, hasAnyPrerollVariant,
   prerollKeyFor, prerollRevealLimit } from "./preroll.ts";
 import { clearSourceFailure, noteStreamEnded, noteStreamEstablished, recordSourceFailure, recordStreamLimit } from "../config/demotion.ts";
@@ -34,6 +33,7 @@ import { getProviderBySlug, getProviderForDomain } from "../browser/channelSelec
 import { getResolvedChannel, getServiceMeta, getServiceTagForChannel, getSourceDomain, isChannelAvailableByService, isChannelWebsite, readTuneWalk,
   resolveServiceTag, resolveSignInSubject, resolveSourceIcon, sourceNeedsLogin } from "../config/services.ts";
 import { markSourceFailed, markSourcePlayed, raiseDeliveredSize, recordDeliveredFrameRate, recordDeliveredSize, recordSourceDelivery } from "../config/health.ts";
+import { CAPTURE_SURFACE_REASON_LABELS } from "../config/captureSurface.shared.ts";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureCodec } from "./codec.ts";
 import type { CaptureSession } from "./captureSession.ts";
@@ -52,8 +52,10 @@ import { clearPendingRecovery } from "./recovery.ts";
 import { createFMP4Segmenter } from "./fmp4Segmenter.ts";
 import { createHash } from "node:crypto";
 import { currentProfileName } from "../config/sites.ts";
+import { formatCaptureCodecLabel } from "./codec.shared.ts";
 import { readTuneLink } from "../browser/linkReading.ts";
 import { registerClient } from "./clients.ts";
+import { resolveChannelCaptureSurface } from "../config/captureSurface.ts";
 import { snapshotStreamSettings } from "../config/streamSettings.ts";
 import { suppressPageAudio } from "../browser/video.ts";
 import { systemClock } from "homebridge-plugin-utils";

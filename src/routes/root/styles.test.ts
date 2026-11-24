@@ -6,7 +6,7 @@
  * generator stays composed from the OPTIONAL_COLUMNS source of truth.
  */
 import { ICON_BOLT, ICON_MANAGE, ICON_TRANSFER } from "../icons.ts";
-import { ROW_LIFT_SHADOW, ROW_LOCATED_MS, ROW_SLIDE_EASING, ROW_SLIDE_MS } from "./scripts/rowLanding.ts";
+import { ROW_LIFT_SHADOW, ROW_LOCATED_MS, ROW_SLIDE_EASING, ROW_SLIDE_MS } from "./rowLanding.shared.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { generateLandingPageStyles } from "./styles.ts";

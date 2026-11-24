@@ -2,6 +2,7 @@
  *
  * clients.ts: Client tracking for PrismCast streams.
  */
+import type { ClientType, ClientTypeCount } from "./clients.shared.ts";
 import { getStream } from "./registry.ts";
 import { normalizeClientAddress } from "../utils/index.ts";
 
@@ -16,11 +17,6 @@ import { normalizeClientAddress } from "../utils/index.ts";
 // Types.
 
 /**
- * Client type classification by protocol.
- */
-export type ClientType = "hls" | "mpegts";
-
-/**
  * A tracked client connected to a stream.
  */
 interface StreamClient {
@@ -33,18 +29,6 @@ interface StreamClient {
 
   // Protocol used to connect to the stream.
   protocol: ClientType;
-}
-
-/**
- * Count of clients for a specific client type.
- */
-export interface ClientTypeCount {
-
-  // Number of clients of this type.
-  count: number;
-
-  // The client type.
-  type: ClientType;
 }
 
 /**

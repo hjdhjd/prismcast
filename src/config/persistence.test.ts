@@ -14,7 +14,7 @@ import { FileStoreParseError, FileStoreReadError, FileStoreRefusalError, createF
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { makeMemoryStorageBackend, makeMemoryStore, makeStore } from "./persistence.helpers.ts";
 import { readFile, writeFile } from "node:fs/promises";
-import type { LogEntry } from "../utils/logEmitter.ts";
+import type { LogEntry } from "../utils/logEmitter.shared.ts";
 import type { Migration } from "./persistence.ts";
 import assert from "node:assert/strict";
 import { setImmediate as immediate } from "node:timers/promises";

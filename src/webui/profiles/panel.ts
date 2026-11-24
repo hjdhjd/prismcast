@@ -1,0 +1,86 @@
+/* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
+ *
+ * panel.ts: The Custom Profiles panel: what a profile write's answer places on the page, and the deletion of a custom profile.
+ */
+import { applySavedServiceOrder, queueServicesSave } from "../services/saveQueue.ts";
+import { attributeOf, pageElement } from "../kit/dom.ts";
+import { extractErrorMessage, readAnswer } from "../kit/answers.ts";
+import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import type { ChannelTablePatch } from "../../routes/config/channels/table.shared.ts";
+import type { ProfileWrite } from "../../routes/config/services.shared.ts";
+import { processServiceDisplays } from "../kit/render.ts";
+import { registerAction } from "../kit/actionRegistry.ts";
+import { showToast } from "../kit/toast.ts";
+
+/**
+ * What a profile write's answer places: the Custom Profiles panel, and the Services panel, its link and the rows the write moved, each where the answer carries it.
+ */
+export interface ProfileLanding {
+
+  readonly linkHtml?: string;
+  readonly panelHtml?: string;
+  readonly patch?: ChannelTablePatch;
+  readonly servicesPanelHtml?: string;
+}
+
+/**
+ * Shows the answer a profile write landed with, without a reload: the Custom Profiles panel with its service icons drawn, then the Services panel, its link and the
+ * channel rows, whose service tags and labels read the profiles and domain mappings the write changed. The panel this writes holds the import and export dialogs,
+ * and writing over one that is open would leave the modal stack serving a detached element, holding the scroll lock and the keys, so every caller closes its
+ * dialog first.
+ * @param answer - The write's answer.
+ */
+export function applyProfilePanel(answer: ProfileLanding): void {
+
+  if(answer.panelHtml) {
+
+    pageElement("#channels-subtab-custom-profiles .section", HTMLElement).innerHTML = answer.panelHtml;
+    processServiceDisplays();
+  }
+
+  applySavedServiceOrder({ linkHtml: answer.linkHtml, panelHtml: answer.servicesPanelHtml, patch: answer.patch });
+}
+
+/**
+ * Deletes a custom profile and its domain mappings once the user confirms, through the Services tab's save queue, because the answer places the Services panel.
+ * @param key - The profile's name.
+ */
+export async function deleteUserProfile(key: string): Promise<void> {
+
+  if(!confirm("Delete profile \"" + key + "\" and all its domain mappings?")) {
+
+    return;
+  }
+
+  await queueServicesSave<ProfileWrite>({
+
+    fail: (error) => {
+
+      // eslint-disable-next-line no-console -- The toast says the deletion failed, so the console alone carries why.
+      console.error("Profile delete request failed.", error);
+      showToast("Failed to delete profile.", { type: "error" });
+    },
+    land: (answer) => {
+
+      // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty message says nothing, so the fallback stands in as it does for an absent one.
+      showToast(answer.message || "Profile deleted.", { type: "success" });
+      applyProfilePanel(answer);
+    },
+    post: async (options) => readAnswer<ProfileWrite>(await fetch("/config/profiles/" + encodeURIComponent(key), { method: "DELETE", ...options })),
+    refuse: (answer) => {
+
+      showToast("Failed to delete profile: " + extractErrorMessage(answer, "Unknown error."), { type: "error" });
+    }
+  });
+}
+
+/**
+ * Starts the Custom Profiles panel: the action its rows' Delete runs.
+ */
+export function startProfilePanel(): void {
+
+  registerAction(ACTIONS.deleteUserProfile, (target) => {
+
+    void deleteUserProfile(attributeOf(target, "data-profile-key"));
+  });
+}

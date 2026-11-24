@@ -37,7 +37,7 @@ import { PACKET_DISCOVER_REPLY, PACKET_GET_REPLY, PACKET_UPGRADE_REQUEST, TLV_BA
 import { describe, test } from "node:test";
 import type { ConfigStore } from "../config/index.ts";
 import { HDHR_DEVICE_TYPE_TUNER } from "./identity.ts";
-import type { LogEntry } from "../utils/logEmitter.ts";
+import type { LogEntry } from "../utils/logEmitter.shared.ts";
 import type { NetworkInterfaceInfo } from "node:os";
 import type { Nullable } from "../types/index.ts";
 import { SEEDED_DEVICE_ID } from "../config/index.helpers.ts";

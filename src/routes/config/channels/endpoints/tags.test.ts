@@ -7,7 +7,7 @@ import type { Express, RequestHandler } from "express";
 import { TAG_NAME_PATTERN, initializeUserChannels } from "../../../../config/userChannels.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
-import { PLAYLIST_HINT } from "../http/playlistHint.ts";
+import { PLAYLIST_HINT } from "../http/playlistHint.shared.ts";
 import assert from "node:assert/strict";
 import { initializeDataDir } from "../../../../config/paths.ts";
 import { makeReqRes } from "../../../express.helpers.ts";

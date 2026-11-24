@@ -15,7 +15,7 @@ import type { Migration, MigrationNote } from "./persistence.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { makeMemoryStorageBackend, makeMemoryStore, makeStore } from "./persistence.helpers.ts";
 import { readFile, writeFile } from "node:fs/promises";
-import type { LogEntry } from "../utils/logEmitter.ts";
+import type { LogEntry } from "../utils/logEmitter.shared.ts";
 import assert from "node:assert/strict";
 import path from "node:path";
 import { readFileSync } from "node:fs";

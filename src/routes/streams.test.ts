@@ -16,7 +16,7 @@ import { markSignInNeedsLogin, markSignInVerified } from "../config/health.ts";
 import { registerStream, unregisterStream } from "../streaming/registry.ts";
 import type { AddressInfo } from "node:net";
 import type { Clock } from "homebridge-plugin-utils";
-import type { LoginAlertView } from "./root/loginAlert.ts";
+import type { LoginAlertView } from "./root/loginAlert.shared.ts";
 import type { RouteCapture } from "./express.helpers.ts";
 import type { Server } from "node:http";
 import { TestClock } from "homebridge-plugin-utils/testing";

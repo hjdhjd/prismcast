@@ -5,13 +5,13 @@
  * mutates the runtime filter via initDebugFilter and persists through the validated save, whose reconcile commits the pattern to CONFIG and the loaded
  * snapshot. Tests run against an Express server with a temp data directory so the save has a concrete file to write, and each POST row re-initializes CONFIG
  * and the loaded snapshot to the defaults through an in-memory store, so the pattern a row asserts reached CONFIG through the reconcile. The HTML structure is
- * verified by checking for the documented sections and section headers. A save the validation refuses is covered in test/e2e/routes/debug-filter.test.ts; a
- * save a handler partly refuses and a save whose write fails are covered here.
+ * verified by checking for the documented sections and section headers, and a page module snapshot that cannot load by the 500 the request pipeline answers. A
+ * save the validation refuses is covered in test/e2e/routes/debug-filter.test.ts; a save a handler partly refuses and a save whose write fails are covered here.
  */
 import { CONFIG, getLoadedConfiguration, initializeConfiguration } from "../config/index.ts";
 import { DEBUG_CATEGORIES, LOG, initDebugFilter } from "../utils/index.ts";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import type { ChangeRejection } from "../config/reactivity.ts";
 import type { ConfigStore } from "../config/index.ts";
@@ -25,6 +25,7 @@ import { installRequestPipeline } from "./requestPipeline.ts";
 import os from "node:os";
 import path from "node:path";
 import { registerConfigChangeHandler } from "../config/reactivity.ts";
+import { setStaticRoot } from "./static.ts";
 import { setupDebugEndpoint } from "./debug.ts";
 
 function makeServer(): Promise<{ port: number; server: Server }> {
@@ -117,6 +118,15 @@ describe("setupDebugEndpoint - GET /debug (HTML page render)", () => {
     await res.text();
   });
 
+  test("sends Cache-Control: no-cache, so the page revalidates on every load", async () => {
+
+    // A page module's address moves with its bytes, so a page a browser kept would name addresses the server has stopped serving.
+    const res = await fetch(urlFor("/debug"));
+
+    await res.text();
+    assert.equal(res.headers.get("cache-control"), "no-cache");
+  });
+
   test("page body is a complete HTML document with the documented title", async () => {
 
     const res = await fetch(urlFor("/debug"));
@@ -182,29 +192,73 @@ describe("setupDebugEndpoint - GET /debug (HTML page render)", () => {
     assert.match(body, /<section class="debug-section">/);
   });
 
-  test("emits the debug script (selectAll, applyPattern, syncRaw) so checkboxes work", async () => {
+  test("the head names the page's entry after a preload link for each module of its graph, and the page carries no inline script", async () => {
 
-    const res = await fetch(urlFor("/debug"));
-    const body = await res.text();
+    /* The page's script is the page module src/webui/debug.ts, its entry, which the head names in one render-blocking module tag under the static route's current
+     * token, after a modulepreload link for each module the entry reaches, the entry first, so a first visit fetches the whole graph at once. The row points the
+     * static route at a compiled tree of its own, an entry importing modules, one of which imports a shared file, and puts the default back for the rows after
+     * it.
+     */
+    const compiled = path.join(tempDataDir, "compiled");
+    const files: [ string, string ][] = [
 
-    // We sample a few function names from the generated script. A regression that lost the script section would surface as missing fns.
-    assert.match(body, /function applyPattern/);
-    assert.match(body, /function selectAll/);
-    assert.match(body, /function syncRawFromCheckboxes/);
-    assert.match(body, /function syncCheckboxesFromRaw/);
+      [ "webui/debug.js", "import { dom } from \"./kit/dom.js\";\nimport { theme } from \"./kit/theme.js\";\nexport const pageController = new AbortController();\n" ],
+      [ "webui/kit/dom.js", "export const dom = 1;\n" ],
+      [ "webui/kit/theme.js", "import { shared } from \"../../routes/theme.shared.js\";\nexport const theme = shared;\n" ],
+      [ "routes/theme.shared.js", "export const shared = 1;\n" ]
+    ];
+
+    await Promise.all(files.map(async ([ file, text ]) => {
+
+      await mkdir(path.dirname(path.join(compiled, file)), { recursive: true });
+      await writeFile(path.join(compiled, file), text);
+    }));
+
+    setStaticRoot(compiled);
+
+    try {
+
+      const body = await (await fetch(urlFor("/debug"))).text();
+      const [ head = "", content = "" ] = body.split("<body>");
+      const tags = head.match(/<script\b[^>]*>/g) ?? [];
+      const links = Array.from(head.matchAll(/<link href="\/static\/[0-9a-f]{16}\/([^"]+)" rel="modulepreload">/g), ([ , file = "" ]) => file);
+      const [tag = ""] = tags;
+
+      assert.equal(tags.length, 1, "the head carries one script tag: " + tags.join(" "));
+      assert.match(tag, /^<script blocking="render" src="\/static\/[0-9a-f]{16}\/webui\/debug\.js" type="module">$/, "the tag is the entry's render-blocking module");
+      assert.ok(head.includes(tag + "</script>"), "the tag carries no inline body");
+      assert.deepEqual(links, [ "webui/debug.js", "webui/kit/dom.js", "webui/kit/theme.js", "routes/theme.shared.js" ], "a preload link names each module");
+      assert.ok(head.lastIndexOf("modulepreload") < head.indexOf(tag), "the links stand ahead of the entry's tag");
+      assert.doesNotMatch(content, /<script\b/, "the body carries no script");
+    } finally {
+
+      setStaticRoot();
+    }
   });
 
-  test("includes the init logic that sets indeterminate states on page load", async () => {
+  test("answers 500 through the request pipeline's error handling when the page modules cannot be read, leaving the page no module address to name",
+    async (t) => {
 
-    const res = await fetch(urlFor("/debug"));
-    const body = await res.text();
+      // The static route holds its root and snapshot for the whole process, so the row points it at a missing tree to fail the load and puts the default back
+      // for the rows after it.
+      const error = t.mock.method(LOG, "error", () => undefined);
+      const missing = path.join(tempDataDir, "missing");
 
-    // The HTML "checked" attribute cannot express the indeterminate state, so the script applies it from JS once the rows have rendered. The renderer emits
-    // the HTML5 boolean-attribute form (a bare data-indeterminate, no value), so the init selector must also be presence-based, not value-based - any drift
-    // here would silently fail to restore the indeterminate state.
-    assert.match(body, /document\.querySelectorAll\('\[data-indeterminate\]'\)/);
-    assert.match(body, /el\.indeterminate = true/);
-  });
+      setStaticRoot(missing);
+
+      try {
+
+        const res = await fetch(urlFor("/debug"));
+
+        assert.deepEqual([ res.status, await res.text() ], [ 500, "Internal server error." ], "the request error handler answers with its sentence");
+      } finally {
+
+        setStaticRoot();
+      }
+
+      assert.deepEqual(error.mock.calls.map((call) => call.arguments), [[ "A %s request to %s failed with an unhandled error: %s.", "GET", "/debug",
+        "The page modules under " + missing + " could not be read" ]], "the failure is logged once, naming the tree the load could not read");
+    });
 
   test("includes theme styles in the rendered page", async () => {
 

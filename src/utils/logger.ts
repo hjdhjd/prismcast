@@ -6,7 +6,7 @@ import { format, styleText } from "node:util";
 import { getStreamId, resolveContextShowName } from "./streamContext.ts";
 import { initDebugFilter, isAnyDebugEnabled, isCategoryEnabled } from "./debugFilter.ts";
 import type { LogColor } from "./fileLogger.ts";
-import type { LogEntry } from "./logEmitter.ts";
+import type { LogEntry } from "./logEmitter.shared.ts";
 import { emitLogEntry } from "./logEmitter.ts";
 import { formatTimestamp } from "./format.ts";
 import { writeLogEntry } from "./fileLogger.ts";

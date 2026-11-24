@@ -36,7 +36,7 @@ import { makeFakePage, makePageRequest, makePageResponse, stubRect, withDocument
 import { CMP_REGISTRY } from "./consent.ts";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureImpairment } from "./browserSupervisor.ts";
-import type { LoginAlertView } from "../routes/root/loginAlert.ts";
+import type { LoginAlertView } from "../routes/root/loginAlert.shared.ts";
 import { SIGN_IN_PAGE_RULE } from "./signInState.ts";
 import type { StartOverlayHandlingOptions } from "./consent.ts";
 import type { StreamRegistryEntry } from "../streaming/registry.ts";

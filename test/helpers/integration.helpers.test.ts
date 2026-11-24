@@ -16,7 +16,7 @@ import { describe, test } from "node:test";
 import { getChannelLogo, getChannelStationId, setChannelLogo } from "../../src/config/userChannels.ts";
 import { CONFIG } from "../../src/config/index.ts";
 import { HDHR_DISCOVERY_PORT } from "../../src/hdhr/udp.ts";
-import type { LogEntry } from "../../src/utils/logEmitter.ts";
+import type { LogEntry } from "../../src/utils/logEmitter.shared.ts";
 import assert from "node:assert/strict";
 import { getDataDir } from "../../src/config/paths.ts";
 import { getDvrHost } from "../../src/streaming/showInfo.ts";

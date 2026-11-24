@@ -102,8 +102,8 @@ describe("generateWizardModal", () => {
 
   test("emits non-role buttons with data-click-action", () => {
 
-    // Custom buttons (Save, Apply, Finish) declare an action name dispatched by the project-wide action dispatcher in shared.ts. They do NOT carry an inline
-    // onclick attribute - the dispatch is by data-click-action only.
+    // Custom buttons (Save, Apply, Finish) declare an action name dispatched by the project-wide action dispatcher in src/webui/kit/actions.ts. They do NOT
+    // carry an inline onclick attribute - the dispatch is by data-click-action only.
     const html = generateWizardModal({
 
       buttons: [{ action: "do-save", label: "Save", position: "right" }],

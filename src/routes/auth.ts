@@ -6,6 +6,7 @@ import type { Express, Request, Response } from "express";
 import { endLoginMode, getLoginStatus, startLoginMode } from "../browser/index.ts";
 import { getAllServiceTags, getFirstSource, getResolvedChannel } from "../config/services.ts";
 import { readRequestBody, sendConflictError, sendNotFoundError, sendSuccess, sendValidationError } from "./config/http/envelope.ts";
+import type { LoginModeStatus } from "./auth.shared.ts";
 import type { Nullable } from "../types/index.ts";
 import { clearSignInNeedsLogin } from "../config/health.ts";
 import { getSignIn } from "../providers/index.ts";
@@ -247,6 +248,6 @@ export function setupAuthEndpoint(app: Express): void {
 
     const status = getLoginStatus();
 
-    res.json(status);
+    res.json(status satisfies LoginModeStatus);
   });
 }

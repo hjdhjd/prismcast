@@ -16,8 +16,8 @@ import { CUSTOM_SOURCE_TOKEN, PREDEFINED_SUFFIX, applyServiceOrder, buildService
   getSiteAskPages, getSourceDomain, getSourceLabel, getSourceRows, getSourceSignInSubject, getTuneWalk, getUnlistedSources, hasAlternativeService, hasOwnOrder,
   hasPredefinedSuffix, isAutomaticLoginInEffect, isAutomaticLoginSwitchOn, isAutomaticRanking, isChannelAvailableByService, isChannelWebsite, isSameService,
   isServiceAnchored, isServiceTagEnabled, isServiceVariant, isSourceAnchored, linksThroughTvProvider, listChannelSources, mutateAutomaticLoginService,
-  mutateServiceAnchor, mutateServiceOrder, offersAutomaticLogin, placeAnchored, rankListedSources, readTuneWalk, resolvePredefinedVariant, resolveServiceTag,
-  resolveSignInSubject, resolveSourceIcon, setAutomaticLoginListObserver, setChannelSources, setServiceOrder, setServiceOrderObserver, shortestFirst,
+  mutateServiceAnchor, mutateServiceOrder, offersAutomaticLogin, rankListedSources, readTuneWalk, resolvePredefinedVariant, resolveServiceTag, resolveSignInSubject,
+  resolveSourceIcon, setAutomaticLoginListObserver, setChannelSources, setServiceOrder, setServiceOrderObserver, shortestFirst,
   wouldBeCustomSource } from "./services.ts";
 import type { ChannelSourceChoice, Nullable, PixelSize, ResolvedChannelMap, SignInSubject } from "../types/index.ts";
 import { DOMAIN_CONFIG, SIGN_INS, getSignInForDomain } from "../providers/index.ts";
@@ -41,6 +41,7 @@ import { join } from "node:path";
 import { makeChannel } from "./userChannels.helpers.ts";
 import { mutateProfiles } from "./userProfiles.ts";
 import os from "node:os";
+import { placeAnchored } from "./services.shared.ts";
 import { readConfig } from "./userConfig.ts";
 import { sameSignInSubject } from "../types/index.ts";
 import { useHealthStoreOnClock } from "./health.helpers.ts";

@@ -23,7 +23,7 @@ import { makeDiscoverRequest, readBaseUrl, sendAndReceive } from "./protocol.hel
 import type { ConfigChange } from "../config/reactivity.ts";
 import { HDHR_DISCOVERY_PORT } from "./udp.ts";
 import { HDHR_WILDCARD } from "./protocol.ts";
-import type { LogEntry } from "../utils/logEmitter.ts";
+import type { LogEntry } from "../utils/logEmitter.shared.ts";
 import type { MemoryConfigStore } from "../config/index.helpers.ts";
 import type { Server } from "node:http";
 import assert from "node:assert/strict";
