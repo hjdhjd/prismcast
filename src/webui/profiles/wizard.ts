@@ -8,6 +8,7 @@ import { attributeOf, elementIn, pageElement } from "../kit/dom.ts";
 import { extractErrorMessage, postJson, readAnswer } from "../kit/answers.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
+import type { TestSelectors } from "./test.ts";
 import type { WizardController } from "../kit/wizard.ts";
 import { applyProfilePanel } from "./panel.ts";
 import { createWizardController } from "../kit/wizard.ts";
@@ -972,12 +973,12 @@ function domainsToSave(state: ProfileWizardState): Record<string, Record<string,
 }
 
 /**
- * Starts a test of the open wizard's profile at a site, checking the selectors its strategy and its fields name.
- * @param url - The site's address or domain.
+ * Reads the selectors a test of a wizard's profile checks: the ones its strategy and its fields name.
+ * @param state - The wizard's state.
+ * @returns The selectors.
  */
-export async function startProfileTest(url: string): Promise<void> {
+function testSelectorsOf(state: ProfileWizardState): TestSelectors {
 
-  const state = openState();
   const selectors: Record<string, string> = {};
   const matchSelector = state.strategyFields["matchSelector"];
   const playSelector = state.strategyFields["playSelector"];
@@ -1002,7 +1003,17 @@ export async function startProfileTest(url: string): Promise<void> {
     }
   }
 
-  await runProfileTest(url, selectors);
+  return selectors;
+}
+
+/**
+ * Starts a test of a wizard's profile at a site, checking the selectors its strategy and its fields name.
+ * @param url - The site's address or domain.
+ * @param state - The wizard's state the test reads, the open wizard's when absent.
+ */
+export async function startProfileTest(url: string, state: ProfileWizardState = openState()): Promise<void> {
+
+  await runProfileTest(url, testSelectorsOf(state));
 }
 
 /**
@@ -1029,11 +1040,12 @@ export async function saveProfile(andTest: boolean): Promise<void> {
       wizard().close();
       applyProfilePanel(answer);
 
+      // Save & Test tests the state this save captured as it began, which the close leaves whole, since the close gives the wizard a new state of its own.
       const [first] = state.domains;
 
       if(andTest && first?.domain) {
 
-        void startProfileTest(first.domain);
+        void startProfileTest(first.domain, state);
       }
     },
     post: async (options) => postJson<ProfileWrite>("/config/profiles", body, options),
@@ -1094,7 +1106,7 @@ export function startProfileWizard(signal: AbortSignal): void {
 
   registerAction(ACTIONS.saveProfile, (target) => {
 
-    void saveProfile(target.dataset["withTest"] === "true");
+    void saveProfile(target.getAttribute("data-with-test") === "true");
   });
 
   registerAction(ACTIONS.toggleProfileFlag, (target) => {

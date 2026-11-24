@@ -568,6 +568,17 @@ describe("profiles/wizard: openWizard (create mode)", () => {
     assert.equal(ctx.evaluate("document.getElementById('wizard-profile-name').hasAttribute('readonly')"), false,
       "create mode must remove the readonly attribute so the user can type");
   });
+
+  test("a press on New Profile opens the wizard in create mode through the action the page registers", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    ctx.evaluate("document.querySelector('[data-click-action=\"" + ACTIONS.openWizard + "\"]').click();");
+
+    assert.equal(getDisplay(ctx, "wizard-modal"), "flex", "the wizard opens");
+    assert.equal(ctx.evaluate("document.getElementById('wizard-profile-name').value"), "", "on a blank profile name");
+    assert.equal(ctx.evaluate("document.getElementById('wizard-profile-name').hasAttribute('readonly')"), false, "which create mode leaves open to typing");
+  });
 });
 
 describe("profiles/wizard: saveProfile", () => {
@@ -1006,6 +1017,35 @@ describe("profiles/wizard: saveProfile", () => {
 
     assert.deepEqual(domains["first.test"], { profile: "drawn", service: "First", serviceTag: "first" }, "the first row's domain keeps its values");
     assert.deepEqual(domains["second.test"], { profile: "drawn", service: "Renamed", serviceTag: "renamed" }, "and the second row's typing reaches its own domain");
+  });
+
+  test("Save & Test starts the profile's test once the save lands, at its first domain and with its selectors", async () => {
+
+    /* A landed save closes the wizard, and the test reads its domain and its selectors from the state the save captured as it began, which the close leaves whole.
+     * The fake server answers every request with a success, so the save lands, the test's request follows it, and the test's check sends the selectors the test
+     * holds.
+     */
+    await using ctx = await setupChannelsRuntime();
+
+    await seedProfileWizardEdit(ctx, {
+
+      domains: [ { domain: "first.test", service: "First", serviceTag: "first" }, { domain: "second.test", service: "Second", serviceTag: "second" } ],
+      key: "tested",
+      profile: { channelSelection: { matchSelector: ".cell", strategy: "tileClick" }, extends: "default", hideSelector: ".overlay" }
+    });
+
+    installFetchSpy(ctx, { success: true });
+    ctx.evaluate("window.harnessExports.saveProfile(true)");
+    await ctx.flushAsync();
+    ctx.evaluate("window.harnessExports.checkSelectors()");
+    await ctx.flushAsync();
+
+    const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
+
+    assert.deepEqual(calls.map(({ method, url }) => method + " " + url), [ "POST /config/profiles", "POST /config/profiles/test", "POST /config/profiles/test/check" ],
+      "the save lands, then the test starts and its check runs");
+    assert.deepEqual(JSON.parse(calls[1]?.body ?? "{}"), { url: "https://first.test" }, "the test opens the profile's first domain");
+    assert.deepEqual(JSON.parse(calls[2]?.body ?? "{}"), { selectors: { hideSelector: ".overlay", matchSelector: ".cell" } }, "the test checks the profile's selectors");
   });
 });
 
