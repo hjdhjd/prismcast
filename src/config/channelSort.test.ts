@@ -1,8 +1,9 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * channelSort.test.ts: Unit tests for sort-key computation in channelSort.ts - getChannelSortKey across the primary fields and the profile-field switch, plus
- * sortChannels including the null-name tiebreaker path and its one read of each entry, and the Sources field naming the head of the rank while a tune tries that
- * source last. Service-group construction lives in services.serviceGroups.test.ts; predicates and lookups live in services.test.ts.
+ * sortChannels including the null-name tiebreaker path, the key order of full ties and its one read of each entry, and the Sources field naming the head of the
+ * rank while a tune tries that source last. The comparison sortChannels orders by lives in channelSort.shared.test.ts; service-group construction lives in
+ * services.serviceGroups.test.ts; predicates and lookups live in services.test.ts.
  */
 import type { ChannelSortField, ResolvedChannel, SortDirection } from "../types/index.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
@@ -129,6 +130,19 @@ describe("sortChannels", () => {
 
     assert.deepEqual(sortedKeys(entries, "channelNumber", "asc"), [ "a", "b", "c", "d" ]);
     assert.deepEqual(sortedKeys(entries, "channelNumber", "desc"), [ "c", "d", "a", "b" ]);
+  });
+
+  test("orders channels that tie on the sort value and the name by key, whatever order the input stands in and whatever the direction", () => {
+
+    const entries = [ "twin-c", "twin-a", "twin-b" ].map((key) => ({ channel: makeChannel({ channelNumber: 5, name: "Twin" }), key }));
+
+    for(const input of [ entries, entries.toReversed() ]) {
+
+      for(const direction of [ "asc", "desc" ] as const) {
+
+        assert.deepEqual(sortedKeys(input, "channelNumber", direction), [ "twin-a", "twin-b", "twin-c" ], "the keys order the full ties " + direction);
+      }
+    }
   });
 
   test("reads each entry's channel and key once, however many comparisons the sort makes, and leaves its input in place", () => {

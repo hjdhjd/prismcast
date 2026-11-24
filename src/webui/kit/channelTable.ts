@@ -6,8 +6,10 @@
 import { ancestorOf, attributeOf, elementIn, pageElement } from "./dom.ts";
 import { channelDisplayHtml, processServiceDisplays } from "./render.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import type { ChannelSortEntry } from "../../config/channelSort.shared.ts";
 import type { ChannelTablePatch } from "../../routes/config/channels/table.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
+import { compareChannels } from "../../config/channelSort.shared.ts";
 import { menuShown } from "./dropdowns.ts";
 import { modalDialog } from "./modal.ts";
 import { ownOrderLabel } from "../../routes/config/channels/servicesPanel.shared.ts";
@@ -341,6 +343,15 @@ function getSortValue(row: Element, field: string): string {
   }
 
   return row.children[index]?.getAttribute("data-sort-value") ?? "";
+}
+
+// Read a display row as the channel order compares it under a sort field, for sort() and insertRow(): its value the field's stamped sort value, its key from its
+// id, and its name the name column's stamped sort value, which is the server's tiebreak name and, in a sort by name, the value itself.
+function readSortEntry(row: Element, field: string): ChannelSortEntry {
+
+  const value = getSortValue(row, field);
+
+  return { key: row.id.slice("display-row-".length), name: (field === "name") ? value : getSortValue(row, "name"), value };
 }
 
 // Send the profile reference back to its place, closed, ahead of the form it sits in going away with it.
@@ -677,8 +688,10 @@ export const channelTable: ChannelTable = {
     });
   },
 
-  /* Insert or replace a channel's display row, removing the display row with the same key first, as an edit or an override of a builtin channel does, at the place
-   * the table's sort field and direction give it.
+  /* Insert or replace a channel's display row, removing the display row with the same key first, as an edit or an override of a builtin channel does, ahead of the
+   * first row the channel order places after it under the table's sort field and direction. The order is the one comparison the server's render sorts by, its
+   * values in the direction, then its names and its keys ascending, under one English collation, so the row lands where the next render puts it, and a row a patch
+   * puts back among rows it ties with on value and name returns to its place by its key.
    *
    * A focus on a control of the row this removes is noted before it goes, for applyPatch to land on the new row's control of the same cell and action. The cell and
    * the action name the control rather than its place among the row's controls, because a row's controls change between renders, Disable giving way to Enable in a
@@ -725,14 +738,10 @@ export const channelTable: ChannelTable = {
     // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty attribute names no field, so it falls back as an absent one does.
     const sortField = table.getAttribute("data-sort-field") || "name";
     // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty attribute names no direction, so it falls back as an absent one does.
-    const sortDir = table.getAttribute("data-sort-dir") || "asc";
-    const newValue = getSortValue(newDisplayRow, sortField);
-    const next = Array.from(tbody.querySelectorAll("tr[id^=\"display-row-\"]")).find((row) => {
-
-      const rowValue = getSortValue(row, sortField);
-
-      return (sortDir === "asc") ? (newValue < rowValue) : (newValue > rowValue);
-    }) ?? null;
+    const sortDir = ((table.getAttribute("data-sort-dir") || "asc") === "asc") ? "asc" : "desc";
+    const entry = readSortEntry(newDisplayRow, sortField);
+    const rows = Array.from(tbody.querySelectorAll("tr[id^=\"display-row-\"]"));
+    const next = rows.find((row) => compareChannels(entry, readSortEntry(row, sortField), sortDir) < 0) ?? null;
 
     tbody.insertBefore(newDisplayRow, next);
     this.processLogos();
@@ -897,16 +906,12 @@ export const channelTable: ChannelTable = {
     table.setAttribute("data-sort-dir", dir);
 
     const tbody = elementIn(table, "tbody", HTMLElement);
-    const entries = Array.from(tbody.querySelectorAll("tr[id^=\"display-row-\"]"), (displayRow) => ({ displayRow,
-      name: displayRow.children[1]?.textContent.trim().toLowerCase() ?? "", value: getSortValue(displayRow, field) }));
+    const entries = Array.from(tbody.querySelectorAll("tr[id^=\"display-row-\"]"), (displayRow) => ({ displayRow, sortEntry: readSortEntry(displayRow, field) }));
 
-    // The channel's name orders rows whose sort values are equal, always ascending whatever the direction, so each group reads alphabetically within the sort.
-    entries.sort((a, b) => {
-
-      const order = (dir === "asc") ? a.value.localeCompare(b.value) : b.value.localeCompare(a.value);
-
-      return (order !== 0) ? order : a.name.localeCompare(b.name);
-    });
+    // Rows order as the server's render orders them, each read once, through the channel order's one comparison: the sort values in the direction, then the
+    // names and the keys ascending whatever the direction, so each group reads alphabetically and rows that tie on value and name stand in key order, under one
+    // English collation.
+    entries.sort((a, b) => compareChannels(a.sortEntry, b.sortEntry, dir));
 
     for(const entry of entries) {
 

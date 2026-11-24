@@ -2,8 +2,8 @@
  *
  * channel-table.test.ts: DOM-runtime coverage for the channel table controls of the page's channel modules (src/webui/channels/):
  * the row controls and cell editor, the edit form the server builds on open and its advanced options, the updates a channel editor holds and releases, the
- * table's look against the base sheet, the column and disabled-channel visibility, the stream URL copy, and the outside-click closer. The harness and the
- * guidance for adding tests sit in config-runtime.helpers.ts.
+ * table's look against the base sheet, the place a row the page inserts or sorts takes in the server's order, the column and disabled-channel visibility, the
+ * stream URL copy, and the outside-click closer. The harness and the guidance for adding tests sit in config-runtime.helpers.ts.
  */
 import type { CapturedFetchCall, HeldRequest } from "./config-runtime.helpers.ts";
 import { describe, test } from "node:test";
@@ -14,15 +14,15 @@ import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
 usePageTestCatalog();
 
-const { EDIT_FORM_REQUEST, SERVICE_BOXES, advancedExpanded, advancedLabel, advancedOpen, clickRowAction, excludeFromHdhr, getDisplay, hdhrBoxChecked, heldRequestCount,
-  holdRequests, installFetchSpy, isFocused, openEditForm, openEditor, readSheets, releaseHeld, routeFetch, rowHdhrRendered, saveCellEditor, settled, showChannelsTab,
-  valueOf } = await import("./config-runtime.helpers.ts");
+const { EDIT_FORM_REQUEST, SERVICE_BOXES, advancedExpanded, advancedLabel, advancedOpen, clickRowAction, createUserChannel, excludeFromHdhr, getDisplay, hdhrBoxChecked,
+  heldRequestCount, holdRequests, installFetchSpy, isFocused, openEditForm, openEditor, readSheets, releaseHeld, routeFetch, rowHdhrRendered, saveCellEditor, settled,
+  showChannelsTab, valueOf } = await import("./config-runtime.helpers.ts");
 const { openLandingPage } = await import("../../../helpers/dom.helpers.ts");
 const { ACTIONS } = await import("../../../../src/routes/clientActions.shared.ts");
 const { UNKNOWN_COLUMN_MESSAGE } = await import("../../../../src/routes/config/channels/endpoints/prefs.ts");
 const { UNKNOWN_SERVICE_MESSAGE } = await import("../../../../src/routes/config/channels/endpoints/service.ts");
 const { patchJson, postJson } = await import("../../../helpers/integration.helpers.ts");
-const { mutateChannels, promoteSource } = await import("../../../../src/config/userChannels.ts");
+const { getChannelListing, mutateChannels, promoteSource } = await import("../../../../src/config/userChannels.ts");
 const { getServiceGroup, getSourceLabel, getTuneWalk } = await import("../../../../src/config/services.ts");
 const { buildChannelTablePatch } = await import("../../../../src/routes/config/channels/table.ts");
 
@@ -1986,10 +1986,7 @@ describe("the channel table's look against the base sheet", () => {
     await using ctx = await openLandingPage();
 
     // A user channel added through the page's own create route, whose answered patch carries the server's render of its row.
-    const { body: { patch } } = await postJson(ctx, "/config/channels", { channelNumber: "", channelSelector: "", guideTitle: "", hdhrEnabled: "true", key: "look-user",
-      logoUrl: "", name: "Look User", profile: "", stationId: "", tags: "", url: "https://example.test/look-user" });
-
-    assert.ok(patch, "precondition: the create answers a patch");
+    const patch = await createUserChannel(ctx, { key: "look-user", name: "Look User" });
 
     ctx.evaluate("window.harnessExports.channelTable.applyPatch(" + JSON.stringify(patch) + ");");
 
@@ -2203,6 +2200,152 @@ describe("kit/channelTable: a row the editor hold releases takes the tag column 
     assert.equal(ctx.document.getElementById("display-row-abc")?.classList.contains("tag-filtered"), true, "the released row should be hidden by its new tags");
     assert.equal(openEditor(ctx), null, "its edit form should leave with the closed editor");
   });
+});
+
+describe("kit/channelTable: a row the page places or sorts stands where the next render places it", () => {
+
+  /* The page inserts a live row and sorts its rows through the comparison the server's render orders by, so each row reads the server's order from the display
+   * rows of the landing page's markup, fetched afresh, and never from a page it reloads, because a loaded page's status stream applies a catch-up patch of its
+   * own. Each row sorts the table through the page's own headers first, because the booted server renders in the sort it holds saved, which the running
+   * configuration keeps from one row to the next, and the page's disposal saves back the sort each press found.
+   */
+
+  // A name differing from CNN's in case, and one opening with a letter whose base letter sorts between CNN and NBC while its code point sorts after NBC's.
+  const CASE_CHANNEL = { key: "case-cnn", name: "Cnn" };
+  const ACCENT_CHANNEL = { key: "eclair", name: "Éclair" };
+
+  // The channel keys in the order the booted server's render of the landing page places them.
+  const renderedOrder = async (ctx: DisposableDomTestContext): Promise<string[]> => {
+
+    const html = await (await fetch(ctx.urlFor("/"))).text();
+
+    return Array.from(html.matchAll(/<tr id="display-row-([^"]+)"/g), ([ , key = "" ]) => key);
+  };
+
+  // The channel keys in the order the page's table shows them.
+  const tableOrder = (ctx: DisposableDomTestContext): string[] => ctx.evaluateJson("Array.from(document.querySelectorAll('.channel-table tbody " +
+    "tr[id^=\"display-row-\"]'), (row) => row.id.slice('display-row-'.length))") as string[];
+
+  // Lands a user channel through the page, the create route's answered patch applied as the add form's save applies it, and reads the page's order and the
+  // render's after it.
+  const landChannel = async (ctx: DisposableDomTestContext, channel: { readonly channelNumber?: string; readonly key: string; readonly name: string }):
+    Promise<{ page: string[]; render: string[] }> => {
+
+    ctx.evaluate("window.harnessExports.channelTable.applyPatch(" + JSON.stringify(await createUserChannel(ctx, channel)) + ");");
+
+    return { page: tableOrder(ctx), render: await renderedOrder(ctx) };
+  };
+
+  // Presses a sortable header's button through the dispatcher and lets the sort's save land on the booted server.
+  const pressSort = async (ctx: DisposableDomTestContext, field: string): Promise<void> => {
+
+    ctx.evaluate("document.querySelector('.channel-table th[data-field=\"" + field + "\"] button').click();");
+    await ctx.flushAsync();
+  };
+
+  // The sort the page's table stands in, as the display preferences route saves one.
+  const tableSort = (ctx: DisposableDomTestContext): { sortDirection: string; sortField: string } => ctx.evaluateJson("(() => { const table = " +
+    "document.querySelector('.channel-table'); return { sortDirection: table.getAttribute('data-sort-dir'), sortField: table.getAttribute('data-sort-field') }; " +
+    "})()") as { sortDirection: string; sortField: string };
+
+  // Sorts the table through its own headers to a field and a direction, each press's save landing on the booted server so its render takes the same sort, and has
+  // the page's disposal save back the sort the table stood in before.
+  const sortTable = async (ctx: DisposableDomTestContext, sortField: string, sortDirection: string): Promise<void> => {
+
+    const before = tableSort(ctx);
+
+    ctx.registerCleanup(async () => {
+
+      await postJson(ctx, "/config/channels/display-prefs", before);
+    });
+
+    await pressSort(ctx, sortField);
+
+    if(tableSort(ctx).sortDirection !== sortDirection) {
+
+      await pressSort(ctx, sortField);
+    }
+
+    assert.deepEqual(tableSort(ctx), { sortDirection, sortField }, "precondition: the table stands sorted by " + sortField + " " + sortDirection);
+  };
+
+  test("a channel added through the page lands where the render places it under the name sort ascending, its name differing from a neighbor's in case with " +
+    "its key ahead, opening with an accented letter, or matching a neighbor's with its key ahead or behind", async () => {
+
+    await using ctx = await openLandingPage();
+
+    await sortTable(ctx, "name", "asc");
+
+    for(const [ channel, what ] of [
+      [ CASE_CHANNEL, "a name differing from CNN's in case, its key ahead of CNN's," ],
+      [ ACCENT_CHANNEL, "a name opening with an accented letter" ],
+      [ { key: "nba-twin", name: "NBC" }, "a name matching NBC's, its key ahead of NBC's," ],
+      [ { key: "nbc-twin", name: "NBC" }, "a name matching NBC's, its key behind NBC's," ]
+    ] as const) {
+
+      // eslint-disable-next-line no-await-in-loop -- Each channel lands on the table the one before it left, as channels added one after another do.
+      const { page, render } = await landChannel(ctx, channel);
+
+      assert.deepEqual(page, render, what + " lands where the render places it");
+    }
+  });
+
+  test("a channel whose name differs from a neighbor's in case, its key ahead, lands where the render places it under the name sort descending the page saved",
+    async () => {
+
+      await using ctx = await openLandingPage();
+
+      await sortTable(ctx, "name", "desc");
+
+      assert.deepEqual(tableOrder(ctx), await renderedOrder(ctx), "precondition: the render takes the descending sort the page saved");
+
+      const { page, render } = await landChannel(ctx, CASE_CHANNEL);
+
+      assert.deepEqual(page, render, "the channel lands where the descending render places it, its key ahead of CNN's among the names that tie");
+    });
+
+  test("channels sharing a name, their numbers ordering them opposite to their keys, sorted by number and then by name on the page, stand in the render's order",
+    async () => {
+
+      await using ctx = await openLandingPage();
+
+      await landChannel(ctx, { channelNumber: "20", key: "twin-a", name: "Twin" });
+      await landChannel(ctx, { channelNumber: "10", key: "twin-b", name: "Twin" });
+      await sortTable(ctx, "channelNumber", "asc");
+
+      assert.deepEqual(tableOrder(ctx).filter((key) => key.startsWith("twin-")), [ "twin-b", "twin-a" ], "precondition: the number sort puts twin-b ahead");
+
+      await sortTable(ctx, "name", "asc");
+
+      assert.deepEqual(tableOrder(ctx), await renderedOrder(ctx), "the name sort stands the two where the render places them, by key");
+    });
+
+  test("a catch-up patch over every channel, applied to a table holding an accented name where the render places it, leaves every row where the render placed it",
+    async () => {
+
+      // The table starts in the render's order, the accented channel's row placed by hand where the render holds it, so the patch's re-inserts alone can move a row.
+      await using ctx = await openLandingPage();
+
+      await sortTable(ctx, "name", "asc");
+      await createUserChannel(ctx, ACCENT_CHANNEL);
+
+      const rendered = await renderedOrder(ctx);
+      const [added] = buildChannelTablePatch([ACCENT_CHANNEL.key]).rows;
+
+      assert.ok(added?.action === "update", "precondition: the server renders the accented channel's row");
+      assert.ok(rendered.indexOf(ACCENT_CHANNEL.key) < (rendered.length - 1), "precondition: the render places the accented row ahead of at least one row");
+
+      ctx.evaluate("(() => { const tbody = document.querySelector('.channel-table tbody'); const holder = document.createElement('tbody'); holder.innerHTML = " +
+        JSON.stringify(added.displayRow) + "; tbody.append(holder.firstElementChild); for(const key of " + JSON.stringify(rendered) + ") { " +
+        "tbody.append(document.getElementById('display-row-' + key)); } })();");
+
+      assert.deepEqual(tableOrder(ctx), rendered, "precondition: the table stands in the render's order");
+
+      ctx.evaluate("window.harnessExports.channelTable.applyPatch(" + JSON.stringify(buildChannelTablePatch(getChannelListing().map(({ key }) => key))) + ");");
+      await ctx.flushAsync();
+
+      assert.deepEqual(tableOrder(ctx), rendered, "the patch's re-inserts leave every row where the render placed it");
+    });
 });
 
 describe("channels/columns: toggleColumn", () => {

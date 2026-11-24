@@ -5,11 +5,14 @@
 import type { ChannelSortField, ResolvedChannel, SortDirection } from "../types/index.ts";
 import { getChannelEffectiveTags, getEffectiveHdhrEnabled } from "./userChannels.ts";
 import { getChannelServiceLabel, getEffectiveOrder, getSourceLabel } from "./services.ts";
+import { compareChannels } from "./channelSort.shared.ts";
 import { getProfileForChannel } from "./profiles.ts";
 
-/* Every surface that orders channels - the server-rendered config table, the client re-sort it feeds, the M3U playlist, and the bulk-selection endpoint - reads the
- * one key extractor below, the client through the keys the table renders into each row, and every server surface orders through the one keyed sort beside it, so no
- * two of them can drift into different orderings.
+/* Every surface that orders channels - the server-rendered config table, the client's re-sort and live inserts it feeds, the M3U playlist, and the bulk-selection
+ * endpoint - reads the one key extractor below, the client through the keys the table renders into each row, and every server surface orders through the one keyed
+ * sort beside it. The sort and the client compare through the channel order's one comparison in channelSort.shared.ts: the sort values in the direction, then
+ * the tiebreak names and the keys ascending, under one English collation whatever the host's locale or the browser's language, so no two of them can drift into
+ * different orderings and a row the client inserts lands where the next render puts it.
  *
  * A sort key reads a channel through every layer that can change what the user sees: the selected service variant, the resolved profile, the active tag
  * vocabulary, and the HDHomeRun lineup convention. Composing those layers here keeps the ordering rules in one place instead of splitting them across the
@@ -150,10 +153,11 @@ export function getChannelSortKey(channel: ResolvedChannel, key: string, field: 
 }
 
 /**
- * Sorts channels by the specified field and direction with a builtin channel name tiebreaker, the one ordering every server sort site takes: the config table's render,
- * the M3U playlist and the bulk endpoint's auto-numbering. Each entry's sort key and tiebreak name are read once ahead of the sort, so a key that ranks a channel's
- * sources ranks once per row rather than at every comparison. The tiebreaker is always ascending so that rows within each group maintain a consistent alphabetical
- * order regardless of the primary sort direction.
+ * Sorts channels by the specified field and direction in the channel order, the one ordering every server sort site takes: the config table's render, the M3U
+ * playlist and the bulk endpoint's auto-numbering. The order is the shared comparison the page's channel table orders its rows by: the sort values in the direction,
+ * then the tiebreak names, which are the name column's sort values, then the keys, the names and the keys ascending whatever the direction, so rows within each
+ * group read alphabetically and channels that tie on value and name stand in key order, all under one English collation. Each entry's sort key and tiebreak name
+ * are read once ahead of the sort, so a key that ranks a channel's sources ranks once per row rather than at every comparison.
  * @param entries - The entries to sort, in whatever shape the caller holds them.
  * @param options - The sort's options.
  * @param options.direction - Sort direction for the primary field.
@@ -168,16 +172,10 @@ export function sortChannels<T>(entries: readonly T[], { direction, field, read 
 
     const { channel, key } = read(entry);
 
-    return { entry, name: (channel.name ?? key).toLowerCase(), value: getChannelSortKey(channel, key, field) };
+    return { entry, key, name: getChannelSortKey(channel, key, "name"), value: getChannelSortKey(channel, key, field) };
   });
 
-  keyed.sort((a, b) => {
-
-    const cmp = (direction === "asc") ? a.value.localeCompare(b.value) : b.value.localeCompare(a.value);
-
-    // Tiebreaker: channel name ascending regardless of primary direction.
-    return (cmp !== 0) ? cmp : a.name.localeCompare(b.name);
-  });
+  keyed.sort((a, b) => compareChannels(a, b, direction));
 
   return keyed.map(({ entry }) => entry);
 }
