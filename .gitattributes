@@ -1,3 +1,2 @@
-* text eol=lf
-*.png binary
+* text=auto eol=lf
 package-lock.json linguist-generated=true

@@ -492,13 +492,21 @@ describe("generatePageWrapper", () => {
     assert.match(html, /<title>My Page<\/title>/);
   });
 
-  test("includes the favicon and apple-touch-icon links", () => {
+  test("links the brand's favicons, an Apple touch icon at each size, and the web manifest", () => {
 
+    // The links are the brand's own head tags at the URLs the asset routes serve, so the page links nothing those routes do not answer.
     const html = generatePageWrapper("T", "", "");
+    const links = Array.from(html.matchAll(/<link [^>]*>/g), ([link]) => link);
 
-    assert.match(html, /<link rel="icon" type="image\/svg\+xml" href="\/favicon\.svg">/);
-    assert.match(html, /<link rel="icon" type="image\/png" sizes="32x32" href="\/favicon\.png">/);
-    assert.match(html, /<link rel="apple-touch-icon"/);
+    assert.deepEqual(links, [
+      "<link rel=\"icon\" href=\"/favicon.ico\" sizes=\"16x16 32x32 48x48 64x64 128x128 256x256\">",
+      "<link rel=\"icon\" href=\"/favicon.svg\" type=\"image/svg+xml\" sizes=\"any\">",
+      "<link rel=\"apple-touch-icon\" sizes=\"120x120\" href=\"/apple-touch-icon-120x120.png\">",
+      "<link rel=\"apple-touch-icon\" sizes=\"152x152\" href=\"/apple-touch-icon-152x152.png\">",
+      "<link rel=\"apple-touch-icon\" sizes=\"167x167\" href=\"/apple-touch-icon-167x167.png\">",
+      "<link rel=\"apple-touch-icon\" sizes=\"180x180\" href=\"/apple-touch-icon-180x180.png\">",
+      "<link rel=\"manifest\" href=\"/manifest.webmanifest\">"
+    ]);
   });
 
   test("runs the theme choice's script in the head, ahead of the styles, so the first paint draws the stored mode", () => {

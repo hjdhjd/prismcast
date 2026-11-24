@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-label="PrismCast">
+  <title>PrismCast</title>
+  <defs>
+    <clipPath id="prismcast-cutout">
+      <path clip-rule="evenodd" d="M114.144 29C120.302 18.333 135.698 18.333 141.856 29L238.851 197C245.009 207.667 237.311 221 224.995 221H31.005C18.689 221 10.991 207.667 17.149 197Z M106 109V180L173 143Z"/>
+    </clipPath>
+    <linearGradient id="prismcast-body" x1="0" y1="1" x2="1" y2="0">
+      <stop stop-color="#382287"/>
+      <stop offset="1" stop-color="#8950CC"/>
+    </linearGradient>
+    <linearGradient id="prismcast-upper" x1="0" y1="0" x2="1" y2=".8">
+      <stop stop-color="#8950CC"/>
+      <stop offset=".65" stop-color="#DF4C86"/>
+      <stop offset="1" stop-color="#FFC065"/>
+    </linearGradient>
+    <linearGradient id="prismcast-left" x1="0" y1="1" x2=".6" y2="0">
+      <stop stop-color="#287EDB"/>
+      <stop offset="1" stop-color="#8950CC"/>
+    </linearGradient>
+    <linearGradient id="prismcast-ray">
+      <stop stop-color="#8950CC"/>
+      <stop offset=".55" stop-color="#DF4C86"/>
+      <stop offset="1" stop-color="#FFC065"/>
+    </linearGradient>
+    <linearGradient id="prismcast-base">
+      <stop stop-color="#8950CC"/>
+      <stop offset=".45" stop-color="#287EDB"/>
+      <stop offset="1" stop-color="#45D7A4"/>
+    </linearGradient>
+    <linearGradient id="prismcast-lower" gradientUnits="userSpaceOnUse" x1="96" y1="143" x2="256" y2="143">
+      <stop stop-color="#287EDB"/>
+      <stop offset="1" stop-color="#45D7A4"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" fill="#FFFFFF"/>
+  <g transform="translate(35.84 35.84) scale(.72)" clip-path="url(#prismcast-cutout)">
+    <rect width="256" height="256" fill="url(#prismcast-body)"/>
+    <path fill="url(#prismcast-upper)" d="M128 5H256V184.5L106 109Z"/>
+    <path fill="url(#prismcast-left)" d="M128 5L106 109L72 92L0 123V0Z"/>
+    <path fill="url(#prismcast-ray)" d="M106 109L111.076923 85L256 170V201Z"/>
+    <path fill="url(#prismcast-base)" d="M0 237.132353L106 180L256 156V256H0Z"/>
+    <path fill="url(#prismcast-lower)" d="M106 180L173 143L256 162L106 250.125Z"/>
+    <path fill="#FFFFFF" opacity=".18" d="M106 109L111.076923 85L256 170V201Z"/>
+    <path fill="#FFFFFF" opacity=".15" d="M106 180L173 143L256 162L106 250.125Z"/>
+  </g>
+</svg>

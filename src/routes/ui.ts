@@ -3,6 +3,7 @@
  * ui.ts: Shared UI components and utilities for PrismCast web pages.
  */
 import { THEME_CHOICE, generateThemeStyles } from "./theme.ts";
+import { APPLE_TOUCH_SIZES } from "./assets.ts";
 import { BADGE_VARIANTS } from "./components.ts";
 
 /* This module provides reusable UI components used across PrismCast's server-rendered pages, including the landing page and the debug page. It ensures
@@ -512,9 +513,13 @@ export function generatePageWrapper(title: string, styles: string, bodyContent: 
     "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">",
     "<meta name=\"color-scheme\" content=\"light dark\">",
     "<title>" + title + "</title>",
-    "<link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">",
-    "<link rel=\"icon\" type=\"image/png\" sizes=\"32x32\" href=\"/favicon.png\">",
-    "<link rel=\"apple-touch-icon\" sizes=\"180x180\" href=\"/logo.png\">",
+
+    // The brand's icons: the multi-size favicon and the scalable one, an Apple touch icon at each size a device asks for, and the web manifest that lists the
+    // installable app's icons.
+    "<link rel=\"icon\" href=\"/favicon.ico\" sizes=\"16x16 32x32 48x48 64x64 128x128 256x256\">",
+    "<link rel=\"icon\" href=\"/favicon.svg\" type=\"image/svg+xml\" sizes=\"any\">",
+    ...APPLE_TOUCH_SIZES.map((size) => "<link rel=\"apple-touch-icon\" sizes=\"" + size + "\" href=\"/apple-touch-icon-" + size + ".png\">"),
+    "<link rel=\"manifest\" href=\"/manifest.webmanifest\">",
 
     // The stored theme choice goes on the root element ahead of the styles, so the first paint already draws the chosen mode. A stored value that names no mode
     // leaves the page on Auto, and so does a storage read that throws (private browsing, disabled storage).

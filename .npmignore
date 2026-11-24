@@ -4,8 +4,10 @@
 # Include the following.
 !bin/**
 !dist/**
+!icons/**
 !LICENSE.md
 !package.json
+!prismcast-32.png
 !prismcast.png
 !prismcast.svg
 !README.md

@@ -406,6 +406,16 @@ describe("skipInFilteredMode", () => {
     assert.equal(skipInFilteredMode({ elapsedMs: 5, statusCode: 500, url: "/logs" }), false);
   });
 
+  test("skips a fast successful request for each of the page's app icons and its web manifest", () => {
+
+    // A page load asks for the Apple touch icons, the app icons under /icons/ and the web manifest on its own, as it does for the favicon and the logo, so each
+    // is suppressed while it succeeds.
+    for(const url of [ "/apple-touch-icon-180x180.png", "/icons/favicon-192x192.png", "/manifest.webmanifest" ]) {
+
+      assert.equal(skipInFilteredMode({ elapsedMs: 2, statusCode: 200, url }), true, url + " is skipped");
+    }
+  });
+
   test("logs a fast request to a streaming or management endpoint", () => {
 
     // These endpoints mark what the server is doing, so they are logged regardless of speed.
