@@ -599,4 +599,25 @@ describe("system/restart: every restart path settles the way its opener would", 
     assert.equal(after.stored, null, "nothing is stored");
     assert.equal(after.reloads, 0, "no reload is requested");
   });
+
+  test("a server answering /health unhealthy ends the restart wait at its thirtieth try with the did-not-restart sentence", async () => {
+
+    // A server that is up but unhealthy answers each poll rather than refusing it, and each of those answers is one of the wait's tries.
+    await using ctx = await openLandingPage();
+
+    stubReloadAndPoll(ctx);
+    routeFetch(ctx, { "/config": { body: saveResponse({ willRestart: true }) }, "/health": { ok: false } });
+    await sendThrough(ctx, "save");
+    await drivePolls(ctx, 29);
+
+    const restarting = { text: "Restarting server...", type: "info" };
+
+    assert.deepEqual(settled(ctx), { reloads: 0, stored: null, toasts: [restarting] }, "nothing settles before the thirtieth try");
+
+    await drivePolls(ctx, 1);
+
+    assert.deepEqual(settled(ctx), { reloads: 0, stored: null,
+      toasts: [ restarting, { text: "Server did not restart within 30 seconds. Please check the server manually.", type: "error" } ] },
+    "the thirtieth unhealthy answer ends the wait with the did-not-restart sentence");
+  });
 });

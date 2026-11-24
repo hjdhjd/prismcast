@@ -128,14 +128,18 @@ export function waitForServerRestart(settle: RestartSettle): void {
 
         stopRestartPoll();
         showToastAfterReload("Server restarted.", "success");
+
+        return;
       }
     } catch {
 
-      if(attempts >= RESTART_WAIT_TRIES) {
+      // A request that throws is a server still down, and it counts as a try below as an unhealthy answer does.
+    }
 
-        stopRestartPoll();
-        settle("Server did not restart within 30 seconds. Please check the server manually.", "error");
-      }
+    if(attempts >= RESTART_WAIT_TRIES) {
+
+      stopRestartPoll();
+      settle("Server did not restart within 30 seconds. Please check the server manually.", "error");
     }
   };
 
