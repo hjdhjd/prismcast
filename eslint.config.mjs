@@ -763,7 +763,7 @@ export default hbPluginUtils({
     },
     {
 
-      files: [ "src/**/*.test.ts", "test/**/*.test.ts" ],
+      files: [ "src/**/*.test.ts", "test/**/*.test.ts", "test/browser/**/*.browser.ts" ],
       rules: {
 
         "@typescript-eslint/no-floating-promises": "off",

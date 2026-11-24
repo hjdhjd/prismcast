@@ -1,0 +1,375 @@
+/* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
+ *
+ * browser.helpers.ts: The harness of the real-browser check under test/browser/. The DOM-runtime tier runs the page's scripts in a synthetic DOM; this tier
+ * drives the pages as the server serves them in the installed Google Chrome, which proves what no in-process DOM can: the browser's own cascade, focus and
+ * keys, its first paint and its event streams.
+ *
+ * Each file launches one Chrome through launchChrome, headless, on a temporary profile, with a temporary home and a resolver rule:
+ *
+ *   - The temporary home is the folder macOS answers Chrome as the user's home (CFFIXED_USER_HOME), because Chrome writes its crash database under the home's
+ *     own Chrome folder at every launch whatever its profile, and the user's own Chrome folder never takes that write.
+ *   - The resolver rule fails the lookup of every host but 127.0.0.1, so a page's request to another host, a service icon among them, fails inside Chrome and
+ *     no row reaches another machine.
+ *
+ * Each row opens its own app as the DOM tier's context does - a temporary data directory, the configuration and the stores read from it, the routes listening
+ * on loopback - with the setup wizard recorded as seen, so no first-visit dialog stands over the page, and its own browser context, so no storage or cache
+ * carries from one row to the next. The page's console errors, page errors and failed requests are collected from the page's creation, and a clean load reads
+ * those of the app's own origin, because a request to another host fails by design.
+ *
+ * Disposal is structural: a row's disposal closes its browser context, then its listener, then its data directory, and the file's after hook closes Chrome,
+ * waits for its crash handler to exit and removes its temporary directories, after a failing row too. A launch that fails rejects with a sentence naming the
+ * installed Google Chrome, so a machine without it fails the file rather than skipping it.
+ */
+import type { Browser, Page } from "puppeteer-core";
+import { after, before } from "node:test";
+import { bootApp, createIntegrationContext, initializePersistence, postJson } from "../helpers/integration.helpers.ts";
+import { execFile, spawn } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import assert from "node:assert/strict";
+import { initializeConfiguration } from "../../src/config/index.ts";
+import { launch } from "puppeteer-core";
+import { once } from "node:events";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+
+/**
+ * The oldest Chrome the web interface supports, which a clean load holds the installed browser to.
+ */
+export const CHROME_FLOOR = 157;
+
+// The opening of every temporary directory the harness makes. Chrome's command line carries its profile's path, so a Chrome a run left behind is found by it.
+const TMPDIR_PREFIX = "prismcast-browser-";
+
+// The resolver rule Chrome launches with: every host's lookup fails but loopback's address, which no lookup reaches.
+const HOST_RESOLVER_RULES = "MAP * ~NOTFOUND, EXCLUDE 127.0.0.1";
+
+// How long a disposal waits for Chrome's crash handler to exit once the browser has closed, which it does within a fraction of a second.
+const CRASH_HANDLER_EXIT_MS = 10000;
+
+const execFileAsync = promisify(execFile);
+
+/**
+ * The Chrome a file launches: the browser, and the temporary home and profile it runs on. Disposal closes the browser, waits for every process naming the home
+ * to exit, and removes the home and the profile.
+ */
+export interface Chrome extends AsyncDisposable {
+
+  readonly browser: Browser;
+
+  // The folder Chrome takes as the user's home, under which its crash database lands.
+  readonly home: string;
+
+  // The profile directory Chrome runs on.
+  readonly profile: string;
+}
+
+/**
+ * What a page reported going wrong: each console error with the URL its location names, each request that failed or answered an error status with its URL, and
+ * each uncaught error's message.
+ */
+export interface PageIssues {
+
+  readonly consoleErrors: readonly { readonly text: string; readonly url: string }[];
+  readonly failedRequests: readonly { readonly reason: string; readonly url: string }[];
+  readonly pageErrors: readonly string[];
+}
+
+/**
+ * One row's app and page. Disposal closes the browser context, then the app's listener, then its data directory.
+ */
+export interface BrowserRow extends AsyncDisposable {
+
+  // The row's temporary data directory, which the app's stores read and write.
+  readonly dataDir: string;
+
+  // Everything the page reported since its creation, whatever its origin.
+  readonly issues: PageIssues;
+
+  // The app's origin, the one every address the row loads names.
+  readonly origin: string;
+
+  // The row's page, in a browser context of its own.
+  readonly page: Page;
+
+  // The app's port on loopback.
+  readonly port: number;
+
+  // Composes a full URL against the app for a path starting with "/".
+  readonly urlFor: (path: string) => string;
+
+  /**
+   * Loads an address of the app as a new document, waiting for its load event, so an address differing from the current one only in its hash still loads the
+   * page whole, as a reload does, rather than moving within the document.
+   * @param address - The path, its hash included.
+   */
+  load(address: string): Promise<void>;
+
+  /**
+   * Reads what the page reported going wrong that belongs to the app's own origin. A console error naming no location is the app's own, since only the app's
+   * scripts run on its pages, and so is every page error.
+   * @returns The issues of the app's origin.
+   */
+  ownIssues(): PageIssues;
+}
+
+/**
+ * Reads the processes whose command line names a directory. For the temporary home that is Chrome's crash handler, which names its database there, and which is
+ * no child of Chrome's: it runs under launchd in a process group of its own, so the browser's close neither waits for it nor ends it. A handler names the home
+ * only where macOS reads the home Chrome launched with, so elsewhere the answer is none.
+ * @param directory - The directory.
+ * @returns The ids of the processes naming it.
+ */
+async function processesNaming(directory: string): Promise<number[]> {
+
+  // pgrep exits 1 when no process matches, which is an answer rather than a fault.
+  const { stdout } = await execFileAsync("pgrep", [ "-f", directory.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") ]).catch((error: unknown) => {
+
+    if((error instanceof Error) && ("code" in error) && (error.code === 1)) {
+
+      return { stdout: "" };
+    }
+
+    throw error;
+  });
+
+  return stdout.split("\n").filter((line) => line.length > 0).map(Number);
+}
+
+/**
+ * Waits for a process this one did not start to exit. macOS's caffeinate -w waits on the process's exit through the kernel, which no Node API offers for a
+ * process outside this one's children, and answers at once for a process already gone.
+ * @param pid - The process.
+ * @throws An Error naming the process when the wait fails or outlasts CRASH_HANDLER_EXIT_MS.
+ */
+async function waitForExit(pid: number): Promise<void> {
+
+  const waiter = spawn("caffeinate", [ "-w", String(pid) ], { signal: AbortSignal.timeout(CRASH_HANDLER_EXIT_MS), stdio: "ignore" });
+
+  await once(waiter, "exit").catch((error: unknown) => {
+
+    throw new Error("The browser check could not wait for Chrome's crash handler, process " + String(pid) + ", to exit.", { cause: error });
+  });
+}
+
+/**
+ * Launches the installed Google Chrome for one file: headless, on a temporary profile, with the temporary home its crash database lands under and the resolver
+ * rule that keeps every request on loopback. The directories are made before the launch and removed on a launch that fails, as they are at the disposal.
+ * @returns The launched Chrome.
+ * @throws An Error naming the installed Google Chrome when the launch fails, its cause the launcher's own error.
+ */
+export async function launchChrome(): Promise<Chrome> {
+
+  // Every directory and the browser are held on this stack until the launch has succeeded, so a failure on the way removes what was made.
+  await using stack = new AsyncDisposableStack();
+
+  const home = await mkdtemp(path.join(os.tmpdir(), TMPDIR_PREFIX + "home-"));
+
+  stack.defer(async () => rm(home, { force: true, recursive: true }));
+
+  const profile = await mkdtemp(path.join(os.tmpdir(), TMPDIR_PREFIX + "profile-"));
+
+  stack.defer(async () => rm(profile, { force: true, recursive: true }));
+
+  const browser = await launch({
+
+    args: ["--host-resolver-rules=" + HOST_RESOLVER_RULES],
+    channel: "chrome",
+    defaultViewport: { height: 900, width: 1280 },
+    env: { ...process.env, CFFIXED_USER_HOME: home },
+    headless: true,
+    userDataDir: profile
+  }).catch((error: unknown) => {
+
+    throw new Error("The browser check could not launch the installed Google Chrome.", { cause: error });
+  });
+
+  // Chrome's crash handler outlives the browser's close by a moment and, as it exits, writes its folder under the home again, so the directories go only once
+  // every process naming the home has exited. The handlers are read before the close, while they surely run.
+  stack.defer(async () => {
+
+    const handlers = await processesNaming(home);
+
+    await browser.close();
+    await Promise.all(handlers.map(waitForExit));
+  });
+
+  const owned = stack.move();
+
+  return {
+
+    browser,
+    home,
+    profile,
+
+    async [Symbol.asyncDispose](): Promise<void> {
+
+      await owned.disposeAsync();
+    }
+  };
+}
+
+/**
+ * Launches the file's Chrome before its first row and disposes of it after its last, after a failing row too, through the file's own hooks.
+ * @returns Reads the file's Chrome, which a row reads once the file's before hook has run.
+ */
+export function useChrome(): () => Chrome {
+
+  let chrome: Chrome | null = null;
+
+  before(async () => {
+
+    chrome = await launchChrome();
+  });
+
+  after(async () => {
+
+    await chrome?.[Symbol.asyncDispose]();
+  });
+
+  return (): Chrome => {
+
+    if(!chrome) {
+
+      throw new Error("A row reads the file's Chrome only once the file's before hook has launched it.");
+    }
+
+    return chrome;
+  };
+}
+
+/**
+ * Reads the installed Chrome's major version from the version string the browser reports.
+ * @param chrome - The file's Chrome.
+ * @returns The major version, or 0 when the string names none.
+ */
+export async function chromeMajorVersion(chrome: Chrome): Promise<number> {
+
+  return Number.parseInt(/Chrome\/(\d+)\./.exec(await chrome.browser.version())?.[1] ?? "0", 10);
+}
+
+/**
+ * Opens a row: a fresh data directory with the configuration and the stores read from it, the app listening on loopback with the setup wizard recorded as seen,
+ * and a page in a browser context of its own whose issues are collected from its creation. The page loads nothing until the row asks.
+ * @param chrome - The file's Chrome.
+ * @returns The row, which the caller binds with `await using`.
+ */
+export async function openRow(chrome: Chrome): Promise<BrowserRow> {
+
+  // The row's resources are held on this stack until it is handed back, so a failure on the way disposes them. The stack drains last in first out, so the
+  // browser context closes before the listener and the data directory go.
+  await using stack = new AsyncDisposableStack();
+
+  const ctx = stack.use(await createIntegrationContext());
+
+  // The configuration is read from the row's own data directory ahead of the stores, as the settings suites boot, so a setting a row saves stays that row's.
+  await initializeConfiguration();
+  await initializePersistence(ctx);
+
+  const booted = await bootApp(ctx);
+  const seen = await postJson(booted, "/config/channels/setup-completed", {});
+
+  if(seen.status !== 200) {
+
+    throw new Error("The setup wizard could not be recorded as seen, which the route answered with status " + String(seen.status) + ".");
+  }
+
+  const context = await chrome.browser.createBrowserContext();
+
+  stack.defer(async () => context.close());
+
+  const page = await context.newPage();
+  const origin = new URL(booted.urlFor("/")).origin;
+  const consoleErrors: { text: string; url: string }[] = [];
+  const failedRequests: { reason: string; url: string }[] = [];
+  const pageErrors: string[] = [];
+
+  page.on("console", (message) => {
+
+    if(message.type() === "error") {
+
+      consoleErrors.push({ text: message.text(), url: message.location().url ?? "" });
+    }
+  });
+
+  page.on("pageerror", (error) => {
+
+    pageErrors.push((error instanceof Error) ? error.message : String(error));
+  });
+
+  page.on("requestfailed", (request) => {
+
+    failedRequests.push({ reason: request.failure()?.errorText ?? "", url: request.url() });
+  });
+
+  page.on("response", (response) => {
+
+    if(response.status() >= 400) {
+
+      failedRequests.push({ reason: "status " + String(response.status()), url: response.url() });
+    }
+  });
+
+  const isOwn = (url: string): boolean => (url === "") || (URL.parse(url)?.origin === origin);
+  const owned = stack.move();
+
+  return {
+
+    dataDir: ctx.dataDir,
+    issues: { consoleErrors, failedRequests, pageErrors },
+
+    /* A document the page leaves for another stays in Chrome's back-forward cache with its event streams open, and a few such landing pages use up the six
+     * connections Chrome keeps to a host, so the next load waits forever. A page showing a document of the app therefore takes the address in place and
+     * reloads, which discards its document rather than caching it, and only a page showing none, as a new one does, navigates to it.
+     */
+    async load(address: string): Promise<void> {
+
+      const target = booted.urlFor(address);
+
+      if(URL.parse(page.url())?.origin !== origin) {
+
+        await page.goto(target, { waitUntil: "load" });
+
+        return;
+      }
+
+      await page.evaluate((url) => { history.replaceState(history.state, "", url); }, target);
+      await page.reload({ waitUntil: "load" });
+    },
+
+    origin,
+
+    ownIssues(): PageIssues {
+
+      return {
+
+        consoleErrors: consoleErrors.filter(({ url }) => isOwn(url)),
+        failedRequests: failedRequests.filter(({ url }) => isOwn(url)),
+        pageErrors: [...pageErrors]
+      };
+    },
+
+    page,
+    port: booted.port,
+    urlFor: booted.urlFor,
+
+    async [Symbol.asyncDispose](): Promise<void> {
+
+      await owned.disposeAsync();
+    }
+  };
+}
+
+/**
+ * Asserts a row's page loaded clean in a supported Chrome: no console error, no page error and no failed request of the app's own origin, in Chrome
+ * CHROME_FLOOR or later.
+ * @param chrome - The file's Chrome.
+ * @param row - The row whose page has loaded.
+ */
+export async function assertCleanLoad(chrome: Chrome, row: BrowserRow): Promise<void> {
+
+  const major = await chromeMajorVersion(chrome);
+
+  assert.ok(major >= CHROME_FLOOR, "the installed Chrome is " + String(CHROME_FLOOR) + " or later; it reports " + String(major));
+  assert.deepEqual(row.ownIssues(), { consoleErrors: [], failedRequests: [], pageErrors: [] }, "the page reports nothing wrong of its own origin");
+}
