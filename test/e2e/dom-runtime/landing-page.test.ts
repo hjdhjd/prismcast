@@ -1,9 +1,9 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * landing-page.test.ts: DOM-runtime coverage for the landing page whole, run through its real entry: what every feature's start-up leaves standing once the entry
- * has run (each action id with its handler, each action the page writes naming one, the load pass's drawings, the status stream's listeners and its timers), a
- * start-up that throws failing alone, the load notice the tab selection removes, the load guard's one decision at the window's load, and the stored theme read
- * again when the browser restores the page.
+ * has run (each action id with its handler, each action the page writes naming one, the load pass's drawings, the status stream's listeners and its timers), the
+ * status stream's close as the page is left and its one reopen as the browser restores the page, a start-up that throws failing alone, the load notice the tab
+ * selection removes, the load guard's one decision at the window's load, and the stored theme read again when the browser restores the page.
  *
  * happy-dom dispatches the window's load itself once its window settles, a timer that runs no sooner than the row's first wait on one, so each load guard row
  * dispatches its own load in the turn its setup ends, before any wait, and the guard, which hears one load, hears the row's. Each guard row stands the page's
@@ -22,7 +22,7 @@ const { ACTIONS } = await import("../../../src/routes/clientActions.shared.ts");
 const { LOAD_NOTICE_CLASS, LOAD_PENDING_ATTRIBUTE } = await import("../../../src/routes/root/loadNotice.shared.ts");
 const { MAIN_TAB_GROUP } = await import("../../../src/routes/root/tabGroups.shared.ts");
 const { THEME_CHOICE } = await import("../../../src/routes/theme.shared.ts");
-const { createDomTestContext, openLandingPage } = await import("../../helpers/dom.helpers.ts");
+const { createDomTestContext, dispatchPageTransition, openLandingPage, setPageHidden } = await import("../../helpers/dom.helpers.ts");
 
 // The page modules under src/webui/, whose sources a row reads beside the served page for the actions they write.
 const WEBUI_ROOT = new URL("../../../src/webui/", import.meta.url);
@@ -36,6 +36,16 @@ const EMPTY_ENTRY = "export const pageController = new AbortController();\n";
 // The status stream's event types the page listens for: the server's wire events and the stream's heartbeat.
 const STATUS_EVENTS = [ "channelUpdate", "heartbeat", "loginAlert", "loginCheck", "snapshot", "streamAdded", "streamHealthChanged", "streamRemoved",
   "systemStatusChanged" ];
+
+/**
+ * Reads whether each status stream the page has opened was closed, in the order the page opened them, from the EventSource double's record of every stream.
+ * @param ctx - The page.
+ * @returns Each status stream's closed flag.
+ */
+function statusStreams(ctx: DisposableDomTestContext): boolean[] {
+
+  return ctx.evaluateJson("window.harnessStreams.filter((stream) => stream.url === '/streams/status').map((stream) => stream.closed)") as boolean[];
+}
 
 /**
  * Stands the page's reload in with a counter, which a row reads as window.harnessReloads.
@@ -176,12 +186,62 @@ describe("the landing page whole, once its entry has run", () => {
 
     assert.equal(opened(), 2, "the watchdog reconnects a stream quiet for 45 seconds");
 
-    ctx.evaluate("(() => { let hidden = true; Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden }); " +
-      "document.dispatchEvent(new Event('visibilitychange')); const now = Date.now; Date.now = () => now() + 31000; hidden = false; " +
-      "document.dispatchEvent(new Event('visibilitychange')); })();");
+    setPageHidden(ctx, true);
+    ctx.evaluate("(() => { const now = Date.now; Date.now = () => now() + 31000; })();");
+    setPageHidden(ctx, false);
 
     assert.equal(opened(), 3, "and the page reconnects when it shows again after 30 seconds hidden");
   });
+
+  test("a pagehide closes the status stream and a persisted pageshow opens one again", async () => {
+
+    await using ctx = await openLandingPage();
+
+    assert.deepEqual(statusStreams(ctx), [false], "precondition: the page opened one status stream");
+
+    dispatchPageTransition(ctx, "pagehide", true);
+
+    assert.deepEqual(statusStreams(ctx), [true], "the leave closes it");
+
+    dispatchPageTransition(ctx, "pageshow", true);
+
+    assert.deepEqual(statusStreams(ctx), [ true, false ], "the restore opens one stream");
+  });
+
+  test("a pageshow that is no restore opens no second status stream", async () => {
+
+    await using ctx = await openLandingPage();
+
+    dispatchPageTransition(ctx, "pageshow", false);
+
+    assert.deepEqual(statusStreams(ctx), [false], "the page holds the one stream its load opened");
+  });
+
+  for(const order of [ "the pageshow first", "the visibility change first" ] as const) {
+
+    test("a restore after more than 30 seconds away opens one status stream, " + order, async () => {
+
+      // The row reads the streams from the double's record rather than through harnessDispatch, which reaches a closed stream's listeners too, and runs no
+      // interval while the page is left, because a browser freezes a page it keeps. It moves the clock rather than waiting.
+      await using ctx = await openLandingPage();
+
+      dispatchPageTransition(ctx, "pagehide", true);
+      setPageHidden(ctx, true);
+      ctx.evaluate("(() => { const now = Date.now; Date.now = () => now() + 31000; })();");
+
+      if(order === "the pageshow first") {
+
+        dispatchPageTransition(ctx, "pageshow", true);
+        setPageHidden(ctx, false);
+      } else {
+
+        setPageHidden(ctx, false);
+        dispatchPageTransition(ctx, "pageshow", true);
+      }
+
+      assert.deepEqual(statusStreams(ctx), [ true, false ], "one status stream opened since the leave, and it stands open");
+    });
+  }
 
   test("a start-up that throws is reported, and every start-up after it still runs", async () => {
 
@@ -258,11 +318,11 @@ describe("the landing page whole, once its entry has run", () => {
 
     assert.equal(ctx.document.documentElement.getAttribute(THEME_CHOICE.attribute), null, "precondition: no storage event applied the choice");
 
-    ctx.evaluate("window.dispatchEvent(Object.defineProperty(new Event('pageshow'), 'persisted', { value: false }));");
+    dispatchPageTransition(ctx, "pageshow", false);
 
     assert.equal(ctx.document.documentElement.getAttribute(THEME_CHOICE.attribute), null, "a pageshow of a fresh load reads nothing");
 
-    ctx.evaluate("window.dispatchEvent(Object.defineProperty(new Event('pageshow'), 'persisted', { value: true }));");
+    dispatchPageTransition(ctx, "pageshow", true);
 
     assert.equal(ctx.document.documentElement.getAttribute(THEME_CHOICE.attribute), "dark", "the restored page carries the stored theme");
   });

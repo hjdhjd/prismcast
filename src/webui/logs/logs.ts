@@ -2,11 +2,12 @@
  *
  * logs.ts: The Logs tab's log viewer, which draws the log's recent history and streams each entry PrismCast writes while the tab shows.
  */
-import { armStalenessCheck, readStreamEvent } from "../kit/eventStream.ts";
+import { armStalenessCheck, closeWhileLeft, readStreamEvent } from "../kit/eventStream.ts";
 import { readBody, thrownMessage } from "../kit/answers.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { LogEntry } from "../../utils/logEmitter.shared.ts";
 import type { LogsResponse } from "../../routes/logs.shared.ts";
+import { MAIN_TAB_GROUP } from "../../routes/root/tabGroups.shared.ts";
 import { STREAM_HEALTH_COLORS } from "../../routes/theme.shared.ts";
 import { TAB_ACTIVATED } from "../kit/tabActivated.ts";
 import { activatedTab } from "../tabs/tabs.ts";
@@ -15,8 +16,10 @@ import { pageElement } from "../kit/dom.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 
 /* The viewer connects to the log stream when its tab shows and disconnects when another tab does, so a page that never opens Logs holds no stream and no check
- * of one. The connection is one value, none or the stream with the staleness check armed for it, changed through one function, so a connect and a disconnect
- * each end the stream and the check that stood. Each stream that opens loads the history again, so a reconnect redraws the history and leaves no gap.
+ * of one. It disconnects as the page is left too, so a page the browser keeps in its back-forward cache holds no connection, and connects again as the browser
+ * restores the page while Logs shows, unless the restore's visibility change has connected it already through the tab's activation. The connection is one
+ * value, none or the stream with the staleness check armed for it, changed through one function, so a connect and a disconnect each end the stream and the check
+ * that stood. Each stream that opens loads the history again, so a reconnect redraws the history and leaves no gap.
  *
  * PrismCast may log to the console rather than to a file, which the logs route answers as its mode. Console mode is a fact of its own, read from each history
  * load: while it holds, the viewer shows its notice and draws no streamed entry.
@@ -242,8 +245,18 @@ function resizeLogViewer(view: LogView): void {
 }
 
 /**
+ * Shows the viewer as the Logs tab opens or the browser restores a page on it: connects it to the log stream and sizes the view.
+ * @param view - The log viewer.
+ */
+function showViewer(view: LogView): void {
+
+  connect(view);
+  resizeLogViewer(view);
+}
+
+/**
  * Starts the log viewer: the actions of the level filter and the reload control, the view's sizing with the window, and the connection that follows the tab
- * that shows.
+ * that shows, closed as the page is left and opened again as the browser restores the page on Logs.
  * @param signal - The page's signal, which owns the listeners.
  */
 export function startLogViewer(signal: AbortSignal): void {
@@ -274,12 +287,27 @@ export function startLogViewer(signal: AbortSignal): void {
 
     if(activatedTab(event) === "logs") {
 
-      connect(view);
-      resizeLogViewer(view);
+      showViewer(view);
 
       return;
     }
 
     disconnect(view);
   }, { signal });
+
+  closeWhileLeft({
+
+    close: () => {
+
+      disconnect(view);
+    },
+    reopen: () => {
+
+      if((document.documentElement.getAttribute(MAIN_TAB_GROUP.attribute) === "logs") && (connection.state === "disconnected")) {
+
+        showViewer(view);
+      }
+    },
+    signal
+  });
 }

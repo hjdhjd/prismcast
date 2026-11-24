@@ -3,8 +3,8 @@
  * load.browser.ts: How the pages load in the installed Google Chrome, each from one render-blocking entry in its head. The rows hold every
  * load-time effect in every painted frame of a load, the first paint among them, at each address and in the first visit's and the Services prompt's variants;
  * the debug page's partly enabled group in every frame; the setup wizard a first visit opens; the status stream the page opens; the modules' cache policy; the
- * load notice a page whose module files never load shows at its first paint; the load guard's one reload; and a page the browser restores keeping its
- * listeners.
+ * load notice a page whose module files never load shows at its first paint; the load guard's one reload; a page the browser restores keeping its listeners;
+ * the landing page reaching its load at every one of many visits in one tab; and a page restored on Logs opening each of its streams again.
  *
  * A frame is read by a recorder the page takes ahead of every document's own scripts, which reads the page's state at each animation frame. A render-blocking
  * entry holds the frames until it has run, so the recorder's first frame is the first one Chrome paints, which each row asserts against the paint timing.
@@ -33,6 +33,14 @@ const TOAST_MESSAGE = "The seeded toast.";
 
 // The frames a recorder reads past a document's load before it settles, which lets every load-time effect and the first reload after the load be read.
 const SETTLE_FRAMES = 10;
+
+// The visits of the landing page the repeated-visit row makes in one tab, more than the connections Chrome allows one host, and the time each visit's load is
+// given, many times what a load takes.
+const LANDING_VISITS = 8;
+const VISIT_LOAD_MS = 10000;
+
+// The time a restored page is given to request a stream anew and to read it open, many times what each takes.
+const STREAM_OPEN_MS = 10000;
 
 // The browser storage a row seeds before the page's scripts run: the theme, Advanced sections stored open, Show disabled on, the Configuration subtab and a
 // toast pending from before a reload.
@@ -693,5 +701,56 @@ describe("how the pages load in Chrome", () => {
 
     assert.deepEqual(await row.page.$$eval(".tab-panel", (list) => list.filter((panel) => panel.checkVisibility()).map((panel) => panel.id)), ["panel-channels"],
       "and a tab click shows its panel");
+  });
+
+  test("the landing page visited again and again in one tab, a blank page between visits, reaches its load at every visit", async () => {
+
+    // Each visit leaves the landing page for a blank one, and Chrome may keep the page it leaves in its back-forward cache, where a stream left open would hold one
+    // of the few connections Chrome allows the app's host and keep a later visit waiting on one.
+    await using row = await openRow(chrome());
+
+    for(let visit = 1; visit <= LANDING_VISITS; visit++) {
+
+      // eslint-disable-next-line no-await-in-loop -- Each visit leaves the page the visit before it loaded.
+      await assert.doesNotReject(async () => {
+
+        await row.page.goto(row.urlFor("/"), { timeout: VISIT_LOAD_MS, waitUntil: "load" });
+        await row.page.goto("about:blank");
+      }, "visit " + String(visit) + " reaches its load within " + String(VISIT_LOAD_MS) + " milliseconds");
+    }
+  });
+
+  test("a page left on Logs and restored by Back requests each of its streams again and reads Live", async () => {
+
+    await using row = await openRow(chrome());
+
+    await row.page.evaluateOnNewDocument(() => {
+
+      window.addEventListener("pageshow", (event) => {
+
+        Object.defineProperty(window, "harnessRestored", { configurable: true, value: event.persisted });
+      });
+    });
+
+    // The log viewer reads Live once its stream has opened, and a leave clears what it reads.
+    const readsLive = async (): Promise<void> => {
+
+      await row.page.waitForFunction(() => document.getElementById("sse-status")?.textContent.includes("Live") === true, { timeout: STREAM_OPEN_MS });
+    };
+
+    await row.load("/#logs");
+    await readsLive();
+    await row.page.goto(row.urlFor("/debug"), { waitUntil: "load" });
+
+    // Each stream's request is awaited from before the Back, so a request the restore makes as it shows the page is never missed.
+    const requested = Promise.all([ "/streams/status", "/logs/stream" ].map(async (path) => row.page.waitForRequest(row.urlFor(path), { timeout: STREAM_OPEN_MS })));
+
+    await row.page.goBack({ waitUntil: "load" });
+    await assert.doesNotReject(requested, "the restored page requests each of its streams again");
+
+    assert.equal(await row.page.evaluate(() => (window as unknown as { harnessRestored?: boolean }).harnessRestored), true,
+      "precondition: the browser restored the page from its back-forward cache");
+
+    await assert.doesNotReject(readsLive(), "and the log viewer reads Live again");
   });
 });

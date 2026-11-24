@@ -372,10 +372,7 @@ export async function openRow(chrome: Chrome, { unseenWizard = false }: { readon
     dataDir: ctx.dataDir,
     issues: { consoleErrors, failedRequests, pageErrors },
 
-    /* A document the page leaves for another stays in Chrome's back-forward cache with its event streams open, and a few such landing pages use up the six
-     * connections Chrome keeps to a host, so the next load waits forever. A page showing a document of the app therefore takes the address in place and
-     * reloads, which discards its document rather than caching it, and only a page showing none, as a new one does, navigates to it.
-     */
+    // A page showing no document of the app, as a new one does, navigates to the address, and a page showing one takes the address in place and reloads.
     async load(address: string): Promise<void> {
 
       const target = booted.urlFor(address);

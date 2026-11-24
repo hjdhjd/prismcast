@@ -2,12 +2,12 @@
  *
  * log-viewer.test.ts: DOM-runtime coverage for the Logs tab's log viewer (src/webui/logs/logs.ts), run through the landing page's real entry: the history it
  * draws and escapes, the level filter, console mode, a history load that fails, a streamed entry and where it leaves the view, the connection that follows the
- * tab that shows, the staleness check that reconnects a quiet stream and its lifetime, the view's sizing with the window, and the actions of its controls.
+ * tab that shows, the staleness check that reconnects a quiet stream and its lifetime, the connection's close as the page is left and its reopen as the browser
+ * restores the page, the view's sizing with the window, and the actions of its controls.
  *
  * Each row stands in for the logs route with a planted answer, recording each history request, so the rows read what the viewer draws from a known history
- * rather than from the test process's own log. The landing loader's EventSource double records each stream's listeners in one registry the status stream shares,
- * so each row also wraps the double to keep every stream apart, with its address, its listeners, whether it was closed and an emitter of its own events, and
- * delivers a stream's open, error and events through that stream alone.
+ * rather than from the test process's own log. The landing loader's EventSource double keeps every stream apart in window.harnessStreams, with its address,
+ * whether it was closed and an emitter of its own events, so each row delivers a stream's open, error and events through that stream alone.
  */
 import type { DisposableDomTestContext, DisposableLandingPage } from "../../helpers/dom.helpers.ts";
 import { describe, test } from "node:test";
@@ -21,7 +21,7 @@ usePageTestCatalog();
 
 const { ACTIONS } = await import("../../../src/routes/clientActions.shared.ts");
 const { STREAM_HEALTH_COLORS } = await import("../../../src/routes/theme.shared.ts");
-const { openLandingPage } = await import("../../helpers/dom.helpers.ts");
+const { dispatchPageTransition, openLandingPage, setPageHidden } = await import("../../helpers/dom.helpers.ts");
 
 // The Reload History button, by the action it runs.
 const RELOAD_BUTTON = "[data-click-action=\"" + ACTIONS.reloadLogs + "\"]";
@@ -47,17 +47,12 @@ interface StreamReading {
 }
 
 /**
- * Plants the rows' stand-ins before the page's entry runs: a wrapper of the loader's EventSource double that keeps each stream apart, and a logs route that
- * answers each history request with the answer window.harnessLogsAnswer makes, recording each request's address.
+ * Plants the rows' logs route before the page's entry runs, which answers each history request with the answer window.harnessLogsAnswer makes, recording each
+ * request's address.
  * @param page - The page.
  */
-function plantStandIns(page: DisposableDomTestContext): void {
+function plantLogsRoute(page: DisposableDomTestContext): void {
 
-  page.evaluate("window.harnessStreams = []; (() => { const Double = window.EventSource; window.EventSource = function(url) { const stream = new Double(url); " +
-    "const listeners = {}; const add = stream.addEventListener; stream.addEventListener = (type, handler) => { (listeners[type] ??= []).push(handler); " +
-    "add(type, handler); }; stream.closed = false; stream.close = () => { stream.closed = true; }; stream.emit = (type, payload) => { " +
-    "for(const handler of listeners[type] ?? []) { handler({ data: JSON.stringify(payload) }); } }; stream.url = url; window.harnessStreams.push(stream); " +
-    "return stream; }; })();");
   page.evaluate("window.harnessLogRequests = []; window.harnessLogsAnswer = () => Promise.resolve({ json: () => Promise.resolve(" + JSON.stringify(FILE_ANSWER) +
     ") }); (() => { const send = window.fetch; window.fetch = (url, options) => { if(String(url).startsWith('/logs?')) { " +
     "window.harnessLogRequests.push(String(url)); return window.harnessLogsAnswer(); } return send(url, options); }; })();");
@@ -70,7 +65,7 @@ function plantStandIns(page: DisposableDomTestContext): void {
  */
 async function openLogsPage(hash?: string): Promise<DisposableLandingPage> {
 
-  return openLandingPage({ beforeScripts: (page) => { plantStandIns(page); }, hash });
+  return openLandingPage({ beforeScripts: (page) => { plantLogsRoute(page); }, hash });
 }
 
 /**
@@ -328,6 +323,73 @@ describe("the log viewer", () => {
     pressTab(ctx, "overview");
 
     assert.equal(stalenessChecks(ctx).length, 1, "leaving the tab clears it");
+  });
+
+  for(const order of [ "the pageshow first", "the visibility change first" ] as const) {
+
+    test("a restore on Logs after more than 30 seconds away connects one log stream that loads the history once, " + order, async () => {
+
+      // The row runs no interval while the page is left, because a browser freezes a page it keeps, and moves the clock rather than waiting.
+      await using ctx = await openLogsPage("#logs");
+
+      await openStream(ctx);
+
+      dispatchPageTransition(ctx, "pagehide", true);
+      setPageHidden(ctx, true);
+      ctx.evaluate("(() => { const now = Date.now; Date.now = () => now() + 31000; })();");
+
+      if(order === "the pageshow first") {
+
+        dispatchPageTransition(ctx, "pageshow", true);
+        setPageHidden(ctx, false);
+      } else {
+
+        setPageHidden(ctx, false);
+        dispatchPageTransition(ctx, "pageshow", true);
+      }
+
+      // Each log stream opened since the leave opens, as the browser reports a stream that opened, and loads the history it loads.
+      ctx.evaluate("(() => { for(const stream of window.harnessStreams.filter((each) => each.url === " + JSON.stringify(LOG_STREAM) + ").slice(1)) { " +
+        "stream.onopen(); } })();");
+      await ctx.flushAsync();
+
+      assert.deepEqual(logStreams(ctx), [ { closed: true, url: LOG_STREAM }, { closed: false, url: LOG_STREAM } ], "the restore connects one log stream");
+      assert.deepEqual(ctx.evaluateJson("window.harnessLogRequests"), [ "/logs?lines=500", "/logs?lines=500" ], "whose open loads the history once");
+    });
+  }
+
+  test("on Logs a pagehide disconnects the viewer and clears its staleness check and a restore connects it once and sizes the view, and on another tab a " +
+    "restore opens no log stream", async () => {
+
+    {
+
+      await using ctx = await openLogsPage("#logs");
+
+      ctx.evaluate("window.harnessHeight = 800; Object.defineProperty(window, 'innerHeight', { configurable: true, get: () => window.harnessHeight }); " +
+        "document.getElementById('log-container').getBoundingClientRect = () => ({ top: 100 });");
+
+      assert.equal(stalenessChecks(ctx).length, 2, "precondition: the status stream's check and the log stream's are armed");
+
+      dispatchPageTransition(ctx, "pagehide", true);
+
+      assert.deepEqual(logStreams(ctx), [{ closed: true, url: LOG_STREAM }], "the leave closes the log stream");
+      assert.deepEqual(streamState(ctx), { color: null, text: "" }, "and clears its state");
+      assert.equal(stalenessChecks(ctx).length, 1, "and its staleness check");
+
+      ctx.evaluate("window.harnessHeight = 1000;");
+      dispatchPageTransition(ctx, "pageshow", true);
+
+      assert.deepEqual(logStreams(ctx), [ { closed: true, url: LOG_STREAM }, { closed: false, url: LOG_STREAM } ], "the restore connects once");
+      assert.equal(stalenessChecks(ctx).length, 2, "arming the new stream's check");
+      assert.equal(ctx.evaluate("document.getElementById('log-container').style.height"), "860px", "and sizes the view to the window it shows in");
+    }
+
+    await using ctx = await openLogsPage();
+
+    dispatchPageTransition(ctx, "pagehide", true);
+    dispatchPageTransition(ctx, "pageshow", true);
+
+    assert.deepEqual(logStreams(ctx), [], "a restore on another tab opens no log stream");
   });
 
   test("sizes the view to the window below its top edge when its tab shows and at each resize, never below its shortest height", async () => {

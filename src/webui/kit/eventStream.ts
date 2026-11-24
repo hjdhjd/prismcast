@@ -1,6 +1,7 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * eventStream.ts: The page's reading of the server's event streams: an event's data read as its wire type, and the check that reconnects a stream gone quiet.
+ * eventStream.ts: The page's reading of the server's event streams: an event's data read as its wire type, the check that reconnects a stream gone quiet, and
+ * a stream's close as the page is left with its reopen as the browser restores the page.
  */
 
 /* A stream the server stops writing to without closing it, through a network that drops the connection silently or a server that restarted, leaves the
@@ -21,6 +22,21 @@ export interface StalenessCheckOptions {
 
   // Opens the stream again once it has stayed quiet past the window.
   readonly reconnect: () => void;
+}
+
+/**
+ * What a stream runs as the page is left and as the browser restores it.
+ */
+export interface PageLeaveOptions {
+
+  // Closes the stream as the page is left.
+  readonly close: () => void;
+
+  // Opens the stream again as the browser restores the page.
+  readonly reopen: () => void;
+
+  // The page's signal, which owns the listeners.
+  readonly signal: AbortSignal;
 }
 
 /**
@@ -54,4 +70,26 @@ export function armStalenessCheck({ lastEventTime, reconnect }: StalenessCheckOp
 
     window.clearInterval(handle);
   };
+}
+
+/**
+ * Closes a stream as the page is left and opens it again as the browser restores the page. A document the browser keeps in its back-forward cache holds its open
+ * connections against the few the browser allows one host, so a few pages left with their streams open leave the next load of the host waiting on a connection.
+ * The close runs at every pagehide, whether the browser keeps the page or discards it, and the reopen at a pageshow that restores a kept page.
+ * @param options - The close, the reopen and the page's signal.
+ */
+export function closeWhileLeft({ close, reopen, signal }: PageLeaveOptions): void {
+
+  window.addEventListener("pagehide", () => {
+
+    close();
+  }, { signal });
+
+  window.addEventListener("pageshow", (event) => {
+
+    if(event.persisted) {
+
+      reopen();
+    }
+  }, { signal });
 }

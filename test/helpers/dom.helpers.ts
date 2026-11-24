@@ -23,8 +23,8 @@
  * row every page module's exports in one object. A row therefore runs against the module graph and the start-up order a user's page holds, never a selection of
  * it. The doubles stand in for what happy-dom lacks or what would keep a row from settling:
  *
- *   - EventSource, which happy-dom does not implement, recording each listener the page registers, so a row delivers a stream event through
- *     window.harnessDispatch(type, payload).
+ *   - EventSource, which happy-dom does not implement, recording each stream the page opens in window.harnessStreams and each listener the page registers, so
+ *     a row reads the streams the page holds and delivers a stream event through one stream's own emitter or through window.harnessDispatch(type, payload).
  *   - window.setInterval and window.clearInterval, through a recorder that keeps each interval under its own handle in window.harnessIntervals and drops it at
  *     its clear, because an armed interval never lets happy-dom's settle finish and the status display arms two at every load. A row that stubs either later
  *     still gets its stub, because the page reads its timer functions from window at call time.
@@ -62,18 +62,27 @@ const PAGE_CONTROLLER = "pageController";
 /**
  * The EventSource double the landing loader plants on the Window before the page's entry runs. The status display opens new EventSource('/streams/status') as it
  * starts, and happy-dom does not implement the class. The double satisfies the surface the page exercises - addEventListener registration, close on reconnect,
- * onerror assignment - and records each listener the page registers, so a row can deliver an event through window.harnessDispatch(type, payload), the only
- * route into the status display's private state.
+ * onopen and onerror assignment - and records each stream the page opens in window.harnessStreams, the stream itself with its address, whether it was closed
+ * and an emitter of its own events, so a row reads the streams the page holds and delivers an event to one stream alone. Each listener also goes into one
+ * registry every stream shares, so a row can deliver an event through window.harnessDispatch(type, payload), the only route into the status display's private
+ * state, which reaches the listeners of every stream the page has opened, a closed one's among them.
  */
 const EVENT_SOURCE_STUB = [
 
   "window.harnessSseListeners = {};",
-  "window.EventSource = function() {",
-  "  this.addEventListener = function(type, handler) {",
-  "    (window.harnessSseListeners[type] = window.harnessSseListeners[type] || []).push(handler);",
+  "window.harnessStreams = [];",
+  "window.EventSource = function(url) {",
+  "  const listeners = {};",
+  "  this.addEventListener = (type, handler) => {",
+  "    (listeners[type] ??= []).push(handler);",
+  "    (window.harnessSseListeners[type] ??= []).push(handler);",
   "  };",
-  "  this.close = function() {};",
+  "  this.close = () => { this.closed = true; };",
+  "  this.closed = false;",
+  "  this.emit = (type, payload) => { for(const handler of listeners[type] ?? []) { handler({ data: JSON.stringify(payload) }); } };",
   "  this.onerror = null;",
+  "  this.url = url;",
+  "  window.harnessStreams.push(this);",
   "};",
   "window.harnessDispatch = function(type, payload) {",
   "  var handlers = window.harnessSseListeners[type] || [];",
@@ -514,6 +523,30 @@ export async function openLandingPage(options?: LandingPageOptions): Promise<Dis
   stack.move();
 
   return { ...page, exports };
+}
+
+/**
+ * Dispatches a page transition on a page's window as the browser does, pagehide as it leaves the page and pageshow as it shows one, with the persisted flag that
+ * says the browser keeps the page it leaves or restores one it kept. happy-dom's events of these types carry no such flag, so it is defined on the event.
+ * @param ctx - The page.
+ * @param type - The transition's event type.
+ * @param persisted - Whether the browser keeps the page it leaves, or restores one it kept.
+ */
+export function dispatchPageTransition(ctx: DomTestContext, type: "pagehide" | "pageshow", persisted: boolean): void {
+
+  ctx.evaluate("window.dispatchEvent(Object.defineProperty(new Event(" + JSON.stringify(type) + "), 'persisted', { value: " + String(persisted) + " }));");
+}
+
+/**
+ * Hides or shows a page as the browser does when its tab is hidden or shown again: document.hidden reads the state, and a visibilitychange is dispatched on the
+ * document.
+ * @param ctx - The page.
+ * @param hidden - Whether the page is hidden.
+ */
+export function setPageHidden(ctx: DomTestContext, hidden: boolean): void {
+
+  ctx.evaluate("Object.defineProperty(document, 'hidden', { configurable: true, value: " + String(hidden) + " }); " +
+    "document.dispatchEvent(new Event('visibilitychange'));");
 }
 
 /**
