@@ -191,6 +191,17 @@ export function getDisplay(ctx: DisposableDomTestContext, id: string): string {
 }
 
 /**
+ * Reads the text of every style element the page holds, in document order, for a row that asserts a rule's text where happy-dom resolves no light-dark() or
+ * color-mix() color for the computed style to show.
+ * @param ctx - The DOM test context.
+ * @returns The page's style text, one element's after another.
+ */
+export function readSheets(ctx: DisposableDomTestContext): string {
+
+  return ctx.evaluate("Array.from(document.querySelectorAll('style'), (style) => style.textContent).join('\\n')") as string;
+}
+
+/**
  * Turns a channel's HDHomeRun inclusion off through its row's own checkbox, which PATCHes the booted server and applies the answered patch through
  * channelTable.applyPatch: an update for the row from outside its editors, as a bulk action or an SSE update delivers one. The server's render after it carries
  * the HDHomeRun box unchecked, on the display row and in the edit form built from it, which tells that render from the one before it.

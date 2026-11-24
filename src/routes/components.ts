@@ -6,7 +6,7 @@ import { ICON_ANCHOR, ICON_GRIP } from "./icons.ts";
 import { escapeHtml, serializeAttrs } from "../utils/index.ts";
 
 /* This module provides reusable HTML component generators for consistent UI across PrismCast. Each component returns an HTML string that can be included in page
- * generation. Components use CSS custom properties from theme.ts for styling, ensuring automatic dark mode support.
+ * generation. Components use CSS custom properties from theme.ts for styling, so each follows the theme's light and dark modes.
  */
 
 /**
@@ -83,7 +83,7 @@ export function generateButton(label: string, options: ButtonOptions): string {
 
 /**
  * The badge styles. Every badge the page draws takes one of these styles, and each variant's stylesheet rule and its color tokens derive from this tuple, so a
- * variant added here is styled by the rule the stylesheet maps from it and owes its tokens in both theme blocks.
+ * variant added here is styled by the rule the stylesheet maps from it and owes its tokens in the theme.
  */
 export const BADGE_VARIANTS = [ "env", "flag", "next-stream", "restart", "tag" ] as const;
 

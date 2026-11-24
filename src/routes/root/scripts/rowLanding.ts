@@ -10,8 +10,9 @@ export const ROW_SLIDE_MS = 180;
 // The curve a row slides along, read by those same readers.
 export const ROW_SLIDE_EASING = "cubic-bezier(0.2, 0.8, 0.2, 1)";
 
-// The shadow a lifted row casts in each theme. The stylesheet's lift rule reads it, and a glide reads that rule back through the row's computed style.
-export const ROW_LIFT_SHADOW = { dark: "0 2px 12px rgba(0, 0, 0, 0.6)", light: "0 2px 10px rgba(0, 0, 0, 0.22)" };
+// The shadow a lifted row casts: one geometry, in the theme's lift shade, which a dark surface takes stronger. The stylesheet's lift rule reads it, and a glide
+// reads that rule back through the row's computed style.
+export const ROW_LIFT_SHADOW = "0 2px 12px var(--shadow-lift)";
 
 // How long the highlight of a row the login alert's link located lasts, whatever the motion preference. The stylesheet alone reads it, since the animation's own
 // end takes the highlight's class off the row.

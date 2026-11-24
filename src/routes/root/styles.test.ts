@@ -90,9 +90,10 @@ describe("generateLandingPageStyles", () => {
 
     /* At phone width the header and its left group wrap, and the status group wraps, keeps the end of its line and sets each line it wraps onto against its end;
      * each header menu is as wide as its content and no wider than the body, the stream popover's show name giving way first and truncating, and the login
-     * alert's menu and the health panel anchoring to the status group's end, their text wrapping; a channel toolbar's group wraps, as the Browse Channels legend
-     * does; the scroll box the reference and profiles tables sit in scrolls sideways, as the streams container does; and the column hiding reaches the channel
-     * table inside its wrapper alone. Each phone block sits on one line of the sheet, so each assertion reads the line its block opens.
+     * alert's menu, the health panel and the stream popover anchoring to the status group's end, the first two with their text wrapping; a channel toolbar's
+     * group wraps, as the Browse Channels legend does; the scroll box the reference and profiles tables sit in scrolls sideways, as the streams container does;
+     * and the column hiding reaches the channel table inside its wrapper alone. Each phone block sits on one line of the sheet, so each assertion reads the line
+     * its block opens.
      */
     const lines = generateLandingPageStyles().split("\n");
     const rule = (opening: string): string => lines.find((line) => line.startsWith("@media (max-width: 768px) { " + opening)) ?? "";
@@ -107,8 +108,9 @@ describe("generateLandingPageStyles", () => {
       "the stream popover's show name takes only the room its row leaves and truncates");
     assert.ok(rule(".login-alert").includes(".login-alert .dropdown-menu, .health-popover .dropdown-menu { max-width: calc(100vw - 40px); min-width: 0; " +
       "width: max-content; }"), "the login alert's menu and the health panel are as wide as their content, with no floor, up to the body's width");
-    assert.ok(rule(".login-alert").includes(".header-status { position: relative; } .header-status .login-alert, .header-status .health-popover { position: static; }"),
-      "the status group positions the login alert's menu and the health panel, each dropdown's own position static under a selector that outranks the dropdown rule");
+    assert.ok(rule(".login-alert").includes(".header-status { position: relative; } .header-status .login-alert, .header-status .health-popover, " +
+      ".header-status .stream-popover { position: static; }"), "the status group positions the login alert's menu, the health panel and the stream popover, each " +
+      "dropdown's own position static under a selector that outranks the dropdown rule");
     assert.ok(rule(".login-alert").includes("#login-alert-lines .login-alert-row { flex-wrap: wrap; }"), "an Overview login line wraps its buttons below its words");
     assert.ok(rule(".login-alert").includes(".login-alert-row .login-alert-service span, .health-popover-row { white-space: normal; overflow-wrap: anywhere; }"),
       "the login alert's service name and the health panel's rows wrap, breaking within a word only when that word alone is too wide");
@@ -327,6 +329,27 @@ describe("generateLandingPageStyles", () => {
     assert.ok(lines.includes(".version.version-update { color: var(--interactive-primary); font-weight: 700; }"), "an update shows bold in its color");
   });
 
+  test("the theme control reads as one of the header's links, in their muted color with their fade and their hover", () => {
+
+    /* The control shares the health indicator's plain button rule, whose color is inherited, so its own rule sets the links' color after that rule in the sheet,
+     * where a later rule wins over an earlier one whose selector weighs the same. Each rule here sits on one line of the sheet, so each assertion reads the line
+     * its rule opens.
+     */
+    const lines = generateLandingPageStyles().split("\n");
+    const at = (opening: string): number => lines.findIndex((line) => line.startsWith(opening));
+    const rule = (opening: string): string => lines[at(opening)] ?? "";
+
+    assert.ok(rule(".header-links a {").includes("color: var(--text-muted); text-decoration: none; transition: color 0.2s;"),
+      "precondition: the links take the muted color and fade");
+    assert.equal(rule("#theme-toggle {"), "#theme-toggle { display: inline-flex; align-items: center; color: var(--text-muted); transition: color 0.2s; }",
+      "the control takes the links' muted color and fade");
+    assert.ok(rule("#health-popover-toggle, #theme-toggle {").includes("color: inherit;"), "precondition: the shared button rule inherits its color");
+    assert.ok(at("#theme-toggle {") > at("#health-popover-toggle, #theme-toggle {"), "the control's color follows the shared rule's, and so wins over it");
+    assert.equal(rule("#health-popover-toggle:hover, #theme-toggle:hover {"), "#health-popover-toggle:hover, #theme-toggle:hover { color: var(--text-primary); }",
+      "the control lights to the primary text color on hover");
+    assert.equal(rule(".header-links a:hover {"), ".header-links a:hover { color: var(--text-primary); }", "as the links do");
+  });
+
   test("includes responsive media queries for narrow viewports", () => {
 
     // The source defines at least two @media (max-width: 768px) blocks (among them column hiding, toolbar stacking and the toast-container layout), so the
@@ -417,14 +440,14 @@ describe("generateLandingPageStyles", () => {
 
   test("a held row lifts opaque in a rule that follows the hover rule it ties, and each kind of row is positioned for it", () => {
 
+    // The lift's shadow is one geometry in the theme's lift shade, which follows the mode itself, so the lift rule writes it straight and no rule picks it by mode.
     const css = generateLandingPageStyles();
     const lift = ".service-list-ranked .service-row.service-row-lifted, .source-row.service-row-lifted { background: var(--surface-elevated); " +
-      "box-shadow: var(--row-lift-shadow); z-index: 1; }";
+      "box-shadow: " + ROW_LIFT_SHADOW + "; z-index: 1; }";
 
     assert.ok(css.includes(lift), "the lift names each kind of row");
     assert.ok(css.indexOf(lift) > css.indexOf(".service-list-ranked .service-row:hover {"), "it ties the hover rule, so it follows it");
-    assert.ok(css.includes(":root { --row-lift-shadow: " + ROW_LIFT_SHADOW.light + "; }"), "the shadow reads its one home");
-    assert.ok(css.includes("@media (prefers-color-scheme: dark) { :root { --row-lift-shadow: " + ROW_LIFT_SHADOW.dark + "; } }"), "and takes the dark theme's own");
+    assert.equal(ROW_LIFT_SHADOW, "0 2px 12px var(--shadow-lift)", "the shadow is one geometry in the theme's lift shade");
     assert.ok(css.includes(".service-row-lifted .service-grip { cursor: grabbing; }"), "its grip reads as held");
     assert.ok(css.includes(".service-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; position: relative; }"), "a service row takes the z-index");
     assert.ok(css.includes(".source-row { position: relative; }"), "so does a source row");

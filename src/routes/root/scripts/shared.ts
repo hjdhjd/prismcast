@@ -7,6 +7,7 @@ import { CHANNELS_SUBTAB_GROUP, MAIN_TAB_GROUP } from "../tabGroups.ts";
 import { ROW_SLIDE_EASING, ROW_SLIDE_MS, generateRowLandingDeclaration } from "./rowLanding.ts";
 import { ACTIONS } from "../../clientActions.ts";
 import { CHANNEL_WEBSITE_TAG } from "../../../config/services.ts";
+import { THEME_CHOICE } from "../../theme.ts";
 import { generateClientEscapeAssignment } from "./clientEscape.ts";
 import { generateClientSafeUrlAssignment } from "./clientUrl.ts";
 import { generateOwnOrderLabelDeclaration } from "./ownOrderLabel.ts";
@@ -304,6 +305,28 @@ export function generateSharedUtilitiesScript(): string {
     "    try { localStorage.removeItem(key); }",
     "    catch(e) {}",
     "  };",
+
+    /* The theme choice. The head script put the stored choice on the root element before the first paint, and the header's theme control steps it from Auto
+     * through each forced mode and back to Auto, writing the root's attribute and the stored choice together, Auto removing them. The stylesheet shows the
+     * control's icon for the choice the attribute holds, so nothing else is written. A choice another tab makes arrives as a storage event, and the page applies
+     * what storage holds once the event lands rather than the value the event carries, so tabs that change the choice at once still settle on the last one
+     * stored, and a cleared storage, whose event names no key, reads as Auto.
+     */
+    "  const themeModes = " + JSON.stringify(THEME_CHOICE.modes) + ";",
+    "  const applyTheme = (choice) => {",
+    "    if(themeModes.includes(choice)) document.documentElement.setAttribute('" + THEME_CHOICE.attribute + "', choice);",
+    "    else document.documentElement.removeAttribute('" + THEME_CHOICE.attribute + "');",
+    "  };",
+    "  const cycleTheme = () => {",
+    "    const cycle = [ null, ...themeModes ];",
+    "    const next = cycle[(cycle.indexOf(document.documentElement.getAttribute('" + THEME_CHOICE.attribute + "')) + 1) % cycle.length];",
+    "    applyTheme(next);",
+    "    if(next) safeStorageSet('" + THEME_CHOICE.storageKey + "', next);",
+    "    else safeStorageRemove('" + THEME_CHOICE.storageKey + "');",
+    "  };",
+    "  window.addEventListener('storage', (event) => {",
+    "    if((event.key === null) || (event.key === '" + THEME_CHOICE.storageKey + "')) applyTheme(safeStorageGet('" + THEME_CHOICE.storageKey + "'));",
+    "  });",
 
     /* Persist channel table display preferences to the server. Single source of truth for POSTs to /config/channels/display-prefs so every call site (sort,
      * column visibility, and any future preference) shares one fetch path and one error-handling decision. The client state is already updated when it runs and
@@ -1720,6 +1743,7 @@ export function generateSharedUtilitiesScript(): string {
      */
     "  window.registerAction('" + ACTIONS.applyTagColumnFilter + "', () => channelTable.applyTagColumnFilter());",
     "  window.registerAction('" + ACTIONS.channelTableSort + "', (target) => channelTable.sort(target.dataset.field));",
+    "  window.registerAction('" + ACTIONS.cycleTheme + "', cycleTheme);",
     "  window.registerAction('" + ACTIONS.toggleDropdown + "', (target, event) => toggleDropdown(target, { event }));",
 
     "})();",

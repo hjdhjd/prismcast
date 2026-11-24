@@ -4,7 +4,15 @@
  */
 
 /* This module provides a centralized color and styling system for all PrismCast web pages. It uses CSS custom properties (variables) to enable consistent theming
- * and automatic dark mode support via the prefers-color-scheme media query.
+ * in a light and a dark mode. Every token that follows the mode is declared once under :root, as a light-dark() pair of its light and its dark value, a tint of
+ * another token or an alias that reads another token, so the page's color-scheme alone picks the mode: "light dark" follows the operating system, and the root
+ * element's theme attribute forces one mode through color-scheme, which is how the theme choice each browser keeps takes effect before the first paint. The log
+ * viewer's tokens hold one value each, because its surface stays dark in every mode.
+ *
+ * The hues and chromas come in OKLCH from a small model of the brand: a neutral hue with its tint strength, an accent hue and chroma, and the status hues, while
+ * each token keeps its own lightness steps. The palette's colors change by editing the model's numbers, and the unit suite computes each text pair's contrast from
+ * the same numbers the stylesheet is emitted from. A translucent tint is a color-mix() of the token it shades, so it follows its base in each mode rather than
+ * holding values of its own, and an alias names a token whose color is another's by design, so the two cannot drift apart.
  *
  * Color tokens are organized semantically, including but not limited to:
  * - Surface: Background colors for pages, cards, sections
@@ -16,142 +24,397 @@
  */
 
 /**
- * Generates CSS custom property definitions for the theme system. Includes both light theme (default) and dark theme via prefers-color-scheme media query.
- * @returns CSS string with :root variables and dark mode overrides.
+ * A color in OKLCH: its perceptual lightness from 0 to 1, its chroma, its hue in degrees and, for a translucent color, its alpha.
+ */
+export interface OklchColor {
+
+  readonly alpha?: number;
+  readonly chroma: number;
+  readonly hue: number;
+  readonly lightness: number;
+}
+
+/**
+ * One color token's definition. A pair holds the token's light and dark colors, and a tint mixes the token it shades with transparency at a percentage for each
+ * mode, each emitted as light-dark(). An alias reads another token, and a fixed color holds one value whatever the mode, which the log viewer's always-dark
+ * surface reads.
+ */
+export type ThemeColor =
+  { readonly kind: "alias"; readonly token: string } |
+  { readonly color: OklchColor; readonly kind: "fixed" } |
+  { readonly dark: OklchColor; readonly kind: "pair"; readonly light: OklchColor } |
+  { readonly base: string; readonly dark: number; readonly kind: "tint"; readonly light: number };
+
+/**
+ * The theme choice each browser keeps. A forced mode is the value of the root element's attribute and of the stored choice, and Auto is the absence of each, so
+ * the page follows the operating system. The head script applies the stored choice before the first paint, the stylesheet forces each mode through color-scheme,
+ * and the header's theme control steps from Auto through the modes in the order listed here and back to Auto.
+ */
+export const THEME_CHOICE = {
+
+  attribute: "data-theme",
+  modes: [ "light", "dark" ],
+  storageKey: "prismcast-theme"
+} as const;
+
+// The brand's hues in OKLCH degrees, taken from the logo's facets. The accent and the greys sit at Indigo, and the menu icons each take one hue.
+const BRAND_HUES = { amber: 75, azure: 254, indigo: 285, jade: 165, violet: 302 };
+
+// The status hues: success at Jade, warning at Amber and info at Azure, the restart orange between Amber and the brand's Rose, and danger at a classic red, because
+// the brand's Rose reads pink beside the other status colors.
+const STATUS_HUES = { danger: 25, info: BRAND_HUES.azure, orange: 50, success: BRAND_HUES.jade, warning: BRAND_HUES.amber };
+
+// The accent's chroma, and the tint strength of the greys.
+const ACCENT_CHROMA = 0.19;
+const NEUTRAL_CHROMA = 0.016;
+
+// White, the text on a solid fill in light mode and on the flag badge in every mode.
+const WHITE: OklchColor = { chroma: 0, hue: 0, lightness: 1 };
+
+/**
+ * A grey at the brand's neutral hue.
+ * @param lightness - The grey's lightness.
+ * @param boost - How many times the neutral tint strength the grey carries, more for headings and the secondary buttons.
+ * @returns The color.
+ */
+function neutral(lightness: number, boost = 1): OklchColor {
+
+  return { chroma: NEUTRAL_CHROMA * boost, hue: BRAND_HUES.indigo, lightness };
+}
+
+/**
+ * A color at the accent hue.
+ * @param lightness - The color's lightness.
+ * @param chroma - The color's chroma, the accent's own unless given.
+ * @returns The color.
+ */
+function accent(lightness: number, chroma = ACCENT_CHROMA): OklchColor {
+
+  return { chroma, hue: BRAND_HUES.indigo, lightness };
+}
+
+/**
+ * A color at a given hue.
+ * @param lightness - The color's lightness.
+ * @param chroma - The color's chroma.
+ * @param hue - The color's hue.
+ * @returns The color.
+ */
+function color(lightness: number, chroma: number, hue: number): OklchColor {
+
+  return { chroma, hue, lightness };
+}
+
+/**
+ * Black or white at an alpha, for a shadow or an overlay that darkens or lightens whatever lies beneath it.
+ * @param lightness - 0 for black, 1 for white.
+ * @param alpha - The alpha.
+ * @returns The color.
+ */
+function shade(lightness: number, alpha: number): OklchColor {
+
+  return { alpha, chroma: 0, hue: 0, lightness };
+}
+
+/**
+ * A token with a light and a dark color.
+ * @param light - The light mode's color.
+ * @param dark - The dark mode's color.
+ * @returns The token.
+ */
+function pair(light: OklchColor, dark: OklchColor): ThemeColor {
+
+  return { dark, kind: "pair", light };
+}
+
+/**
+ * A token whose light and dark colors are greys.
+ * @param light - The light mode's lightness.
+ * @param dark - The dark mode's lightness.
+ * @param boost - How many times the neutral tint strength the greys carry.
+ * @returns The token.
+ */
+function neutralPair(light: number, dark: number, boost = 1): ThemeColor {
+
+  return pair(neutral(light, boost), neutral(dark, boost));
+}
+
+/**
+ * A translucent token that shades another, the base mixed with transparency in OKLCH so the tint keeps its base's color at the given strength in each mode.
+ * @param base - The token the tint shades.
+ * @param light - The light mode's strength, in percent.
+ * @param dark - The dark mode's strength, in percent.
+ * @returns The token.
+ */
+function tint(base: string, light: number, dark: number): ThemeColor {
+
+  return { base, dark, kind: "tint", light };
+}
+
+/**
+ * A status block's soft background, its border and its readable text, all in one hue.
+ * @param hue - The block's hue.
+ * @returns The block's tokens.
+ */
+function statusBlock(hue: number): { bg: ThemeColor; border: ThemeColor; text: ThemeColor } {
+
+  return {
+
+    bg: pair(color(0.955, 0.035, hue), color(0.27, 0.045, hue)),
+    border: pair(color(0.87, 0.075, hue), color(0.4, 0.07, hue)),
+    text: pair(color(0.4, 0.105, hue), color(0.86, 0.1, hue))
+  };
+}
+
+/**
+ * A menu icon's color in one of the brand's hues, mid-light on a light menu and lighter on a dark one.
+ * @param hue - The icon's hue.
+ * @returns The token.
+ */
+function menuIcon(hue: number): ThemeColor {
+
+  return pair(color(0.6, 0.14, hue), color(0.75, 0.12, hue));
+}
+
+const SUCCESS = statusBlock(STATUS_HUES.success);
+const WARNING = statusBlock(STATUS_HUES.warning);
+const ERROR = statusBlock(STATUS_HUES.danger);
+const INFO = statusBlock(STATUS_HUES.info);
+const RESTART = statusBlock(STATUS_HUES.orange);
+
+/* The solid fills every button family and the matching indicators share. Each light fill sits at the lightness where white text reads at 4.5:1 or more, and each
+ * dark fill where the dark inverse text does, which the unit suite's contrast row holds.
+ */
+const SOLID = {
+
+  accent: pair(accent(0.52), accent(0.72, ACCENT_CHROMA * 0.8)),
+  accentHover: pair(accent(0.45), accent(0.79, ACCENT_CHROMA * 0.75)),
+  danger: pair(color(0.58, 0.2, STATUS_HUES.danger), color(0.68, 0.18, STATUS_HUES.danger)),
+  dangerHover: pair(color(0.51, 0.19, STATUS_HUES.danger), color(0.74, 0.16, STATUS_HUES.danger)),
+  success: pair(color(0.54, 0.14, STATUS_HUES.success), color(0.76, 0.15, STATUS_HUES.success)),
+  successHover: pair(color(0.51, 0.13, STATUS_HUES.success), color(0.82, 0.14, STATUS_HUES.success))
+};
+
+/**
+ * Every color token the theme defines, in the order the stylesheet declares them.
+ */
+export const THEME_COLORS: ReadonlyMap<string, ThemeColor> = new Map<string, ThemeColor>([
+
+  // Surface colors - backgrounds at different elevation levels, the backdrop behind a modal, and the faint wash a small control draws on hover.
+  [ "--surface-page", neutralPair(1, 0.185) ],
+  [ "--surface-elevated", neutralPair(0.978, 0.225) ],
+  [ "--surface-sunken", neutralPair(0.958, 0.155) ],
+  [ "--surface-overlay", neutralPair(1, 0.245) ],
+  [ "--surface-hover", neutralPair(0.935, 0.285) ],
+  [ "--surface-code", neutralPair(0.958, 0.245) ],
+  [ "--surface-pre", neutralPair(0.972, 0.215) ],
+  [ "--surface-backdrop", pair(shade(0, 0.5), shade(0, 0.5)) ],
+  [ "--surface-tint", pair(shade(0, 0.1), shade(1, 0.1)) ],
+
+  // Text colors - typography at different emphasis levels.
+  [ "--text-primary", neutralPair(0.27, 0.9) ],
+  [ "--text-secondary", neutralPair(0.46, 0.76) ],
+  [ "--text-muted", neutralPair(0.56, 0.63) ],
+  [ "--text-tertiary", neutralPair(0.63, 0.56) ],
+  [ "--text-disabled", neutralPair(0.71, 0.48) ],
+  [ "--text-heading", neutralPair(0.21, 0.97, 1.5) ],
+  [ "--text-heading-secondary", neutralPair(0.3, 0.9, 1.5) ],
+  [ "--text-inverse", pair(WHITE, neutral(0.185)) ],
+
+  // Border colors - dividers and boundaries.
+  [ "--border-default", neutralPair(0.885, 0.335) ],
+  [ "--border-light", neutralPair(0.925, 0.275) ],
+  [ "--border-strong", neutralPair(0.83, 0.41) ],
+  [ "--border-focus", tint("--interactive-primary", 25, 45) ],
+
+  // Interactive colors - links, buttons, focus states. The secondary fills are greys, lighter in dark mode so the dark inverse text reads on them, and the edit
+  // and delete fills are the primary and danger fills.
+  [ "--interactive-primary", SOLID.accent ],
+  [ "--interactive-primary-hover", SOLID.accentHover ],
+  [ "--interactive-secondary", neutralPair(0.565, 0.59, 1.5) ],
+  [ "--interactive-secondary-hover", neutralPair(0.52, 0.67, 1.5) ],
+  [ "--interactive-danger", SOLID.danger ],
+  [ "--interactive-danger-hover", SOLID.dangerHover ],
+  [ "--interactive-success", SOLID.success ],
+  [ "--interactive-success-hover", SOLID.successHover ],
+  [ "--interactive-edit", { kind: "alias", token: "--interactive-primary" } ],
+  [ "--interactive-edit-hover", { kind: "alias", token: "--interactive-primary-hover" } ],
+  [ "--interactive-delete", { kind: "alias", token: "--interactive-danger" } ],
+  [ "--interactive-delete-hover", { kind: "alias", token: "--interactive-danger-hover" } ],
+
+  // Status colors - feedback messages.
+  [ "--status-success-bg", SUCCESS.bg ],
+  [ "--status-success-border", SUCCESS.border ],
+  [ "--status-success-text", SUCCESS.text ],
+  [ "--status-warning-bg", WARNING.bg ],
+  [ "--status-warning-border", WARNING.border ],
+  [ "--status-warning-text", WARNING.text ],
+  [ "--status-error-bg", ERROR.bg ],
+  [ "--status-error-border", ERROR.border ],
+  [ "--status-error-text", ERROR.text ],
+  [ "--status-info-bg", INFO.bg ],
+  [ "--status-info-border", INFO.border ],
+  [ "--status-info-text", INFO.text ],
+
+  // Stream health indicator colors. Healthy and stalled are the success and danger fills, so an indicator and its matching button never drift apart.
+  [ "--stream-healthy", SOLID.success ],
+  [ "--stream-buffering", pair(color(0.78, 0.15, STATUS_HUES.warning), color(0.84, 0.15, STATUS_HUES.warning)) ],
+  [ "--stream-recovering", pair(color(0.7, 0.17, STATUS_HUES.orange), color(0.75, 0.17, STATUS_HUES.orange)) ],
+  [ "--stream-stalled", SOLID.danger ],
+  [ "--stream-error", pair(color(0.5, 0.19, STATUS_HUES.danger), color(0.6, 0.19, STATUS_HUES.danger)) ],
+
+  // Stream row tint colors - subtle background tints of each health indicator, stronger on the dark surfaces.
+  [ "--stream-tint-buffering", tint("--stream-buffering", 10, 16) ],
+  [ "--stream-tint-recovering", tint("--stream-recovering", 10, 16) ],
+  [ "--stream-tint-stalled", tint("--stream-stalled", 12, 20) ],
+  [ "--stream-tint-error", tint("--stream-error", 10, 20) ],
+
+  // Badge colors. The tag pair reads the surface and text colors the tag pills draw in, rather than a hue of its own.
+  [ "--badge-env-bg", WARNING.bg ],
+  [ "--badge-env-text", WARNING.text ],
+  [ "--badge-flag-bg", pair(accent(0.52), accent(0.5)) ],
+  [ "--badge-flag-text", pair(WHITE, WHITE) ],
+  [ "--badge-next-stream-bg", pair(accent(0.945, 0.04), accent(0.3, 0.06)) ],
+  [ "--badge-next-stream-text", pair(accent(0.4, 0.13), accent(0.84, 0.1)) ],
+  [ "--badge-restart-bg", RESTART.bg ],
+  [ "--badge-restart-text", RESTART.text ],
+  [ "--badge-tag-bg", { kind: "alias", token: "--surface-elevated" } ],
+  [ "--badge-tag-text", { kind: "alias", token: "--text-secondary" } ],
+
+  // User channel row tint - subtle highlight for custom/override channels, a tint of the accent.
+  [ "--user-channel-tint", tint("--interactive-primary", 6, 12) ],
+  [ "--user-channel-tint-hover", tint("--interactive-primary", 12, 20) ],
+
+  // Tab colors. The active tab draws on the page's surface, a tab's text reads the secondary text and the primary text on hover, and the tabs' border reads the
+  // default border.
+  [ "--tab-bg", neutralPair(0.958, 0.245) ],
+  [ "--tab-bg-hover", neutralPair(0.925, 0.3) ],
+  [ "--tab-bg-active", { kind: "alias", token: "--surface-page" } ],
+  [ "--tab-text", { kind: "alias", token: "--text-secondary" } ],
+  [ "--tab-text-hover", { kind: "alias", token: "--text-primary" } ],
+  [ "--tab-text-active", pair(accent(0.48), accent(0.76, ACCENT_CHROMA * 0.8)) ],
+  [ "--tab-border", { kind: "alias", token: "--border-default" } ],
+  [ "--tab-error", SOLID.danger ],
+
+  // Subtab colors.
+  [ "--subtab-bg", neutralPair(0.972, 0.245) ],
+  [ "--subtab-bg-hover", neutralPair(0.925, 0.3) ],
+  [ "--subtab-bg-active", pair(accent(0.945, 0.04), accent(0.3, 0.07)) ],
+  [ "--subtab-text-active", pair(accent(0.45), accent(0.8, ACCENT_CHROMA * 0.75)) ],
+  [ "--subtab-border-active", pair(accent(0.48), accent(0.72, ACCENT_CHROMA * 0.8)) ],
+
+  // Form colors. A form draws on the elevated surface.
+  [ "--form-bg", { kind: "alias", token: "--surface-elevated" } ],
+  [ "--form-bg-disabled", neutralPair(0.935, 0.165) ],
+  [ "--form-input-bg", neutralPair(1, 0.265) ],
+  [ "--form-input-border", neutralPair(0.885, 0.36) ],
+
+  // Table colors.
+  [ "--table-header-bg", neutralPair(0.958, 0.245) ],
+  [ "--table-row-even", neutralPair(0.985, 0.205) ],
+  [ "--table-row-hover", neutralPair(0.958, 0.265) ],
+
+  // Menu icon colors - one brand hue for each kind of item in the channel toolbar's menus, so the items read apart at a glance.
+  [ "--icon-jade", menuIcon(BRAND_HUES.jade) ],
+  [ "--icon-azure", menuIcon(BRAND_HUES.azure) ],
+  [ "--icon-indigo", menuIcon(BRAND_HUES.indigo) ],
+  [ "--icon-violet", menuIcon(BRAND_HUES.violet) ],
+
+  // Shadow colors - the shade a raised surface such as a menu or a toast casts, the deeper one a modal casts, and the lifted row's, which a dark surface needs
+  // stronger to read. Each rule keeps its own geometry.
+  [ "--shadow-raised", pair(shade(0, 0.15), shade(0, 0.15)) ],
+  [ "--shadow-modal", pair(shade(0, 0.3), shade(0, 0.3)) ],
+  [ "--shadow-lift", pair(shade(0, 0.22), shade(0, 0.6)) ],
+
+  // Dark surface, text, and scrollbar colors that back the log viewer, which stays dark in every mode, so each holds one value.
+  [ "--dark-surface-bg", { color: neutral(0.2), kind: "fixed" } ],
+  [ "--dark-text-secondary", { color: neutral(0.86), kind: "fixed" } ],
+  [ "--dark-text-muted", { color: neutral(0.66), kind: "fixed" } ],
+  [ "--dark-text-error", { color: color(0.7, 0.18, STATUS_HUES.danger), kind: "fixed" } ],
+  [ "--dark-text-warn", { color: color(0.88, 0.1, STATUS_HUES.warning), kind: "fixed" } ],
+  [ "--dark-text-debug", { color: color(0.8, 0.1, STATUS_HUES.success), kind: "fixed" } ],
+  [ "--dark-scrollbar-track", { color: neutral(0.26), kind: "fixed" } ],
+  [ "--dark-scrollbar-thumb", { color: neutral(0.42), kind: "fixed" } ],
+  [ "--dark-scrollbar-thumb-hover", { color: neutral(0.48), kind: "fixed" } ]
+]);
+
+/**
+ * Formats a number for the stylesheet, rounded so a derived chroma reads as 0.152 rather than as its binary expansion.
+ * @param value - The number.
+ * @returns The number as CSS text.
+ */
+function formatNumber(value: number): string {
+
+  return String(Math.round(value * 10000) / 10000);
+}
+
+/**
+ * Formats a color as a CSS oklch() value.
+ * @param value - The color.
+ * @returns The CSS value.
+ */
+function formatColor(value: OklchColor): string {
+
+  return "oklch(" + [ value.lightness, value.chroma, value.hue ].map(formatNumber).join(" ") +
+    ((value.alpha === undefined) ? "" : " / " + formatNumber(value.alpha)) + ")";
+}
+
+/**
+ * Formats a translucent mix of a token, for a tint.
+ * @param base - The token the tint shades.
+ * @param percent - The tint's strength, in percent.
+ * @returns The CSS value.
+ */
+function formatMix(base: string, percent: number): string {
+
+  return "color-mix(in oklch, var(" + base + ") " + String(percent) + "%, transparent)";
+}
+
+/**
+ * Formats a token's definition as the value the stylesheet declares for it.
+ * @param token - The token's definition.
+ * @returns The CSS value.
+ */
+function formatToken(token: ThemeColor): string {
+
+  switch(token.kind) {
+
+    case "alias": {
+
+      return "var(" + token.token + ")";
+    }
+
+    case "fixed": {
+
+      return formatColor(token.color);
+    }
+
+    case "pair": {
+
+      return "light-dark(" + formatColor(token.light) + ", " + formatColor(token.dark) + ")";
+    }
+
+    case "tint": {
+
+      return "light-dark(" + formatMix(token.base, token.light) + ", " + formatMix(token.base, token.dark) + ")";
+    }
+  }
+}
+
+/**
+ * Generates CSS custom property definitions for the theme system: one :root block declaring every token for light and dark mode, and one rule for each forced mode, which
+ * sets the root's color-scheme alone.
+ * @returns CSS string with the :root variables and the forced mode rules.
  */
 export function generateThemeStyles(): string {
 
   return [
 
-    // Light theme (default).
     ":root {",
 
-    // Surface colors - backgrounds at different elevation levels.
-    "  --surface-page: #ffffff;",
-    "  --surface-elevated: #f9f9f9;",
-    "  --surface-sunken: #f4f4f4;",
-    "  --surface-overlay: #ffffff;",
-    "  --surface-hover: #eeeeee;",
-    "  --surface-code: #f4f4f4;",
-    "  --surface-pre: #f8f8f8;",
-
-    // Text colors - typography at different emphasis levels.
-    "  --text-primary: #333333;",
-    "  --text-secondary: #666666;",
-    "  --text-muted: #888888;",
-    "  --text-tertiary: #999999;",
-    "  --text-disabled: #aaaaaa;",
-    "  --text-heading: #2c3e50;",
-    "  --text-heading-secondary: #34495e;",
-    "  --text-inverse: #ffffff;",
-
-    // Border colors - dividers and boundaries.
-    "  --border-default: #dddddd;",
-    "  --border-light: #eeeeee;",
-    "  --border-strong: #cccccc;",
-    "  --border-focus: rgba(52, 152, 219, 0.2);",
-
-    // Interactive colors - links, buttons, focus states.
-    "  --interactive-primary: #3498db;",
-    "  --interactive-primary-hover: #2980b9;",
-    "  --interactive-secondary: #95a5a6;",
-    "  --interactive-secondary-hover: #7f8c8d;",
-    "  --interactive-danger: #e74c3c;",
-    "  --interactive-danger-hover: #c0392b;",
-    "  --interactive-success: #27ae60;",
-    "  --interactive-success-hover: #219a52;",
-    "  --interactive-edit: #17a2b8;",
-    "  --interactive-edit-hover: #138496;",
-    "  --interactive-delete: #dc3545;",
-    "  --interactive-delete-hover: #c82333;",
-
-    // Status colors - feedback messages.
-    "  --status-success-bg: #d4edda;",
-    "  --status-success-border: #c3e6cb;",
-    "  --status-success-text: #155724;",
-    "  --status-warning-bg: #fff3cd;",
-    "  --status-warning-border: #ffc107;",
-    "  --status-warning-text: #856404;",
-    "  --status-error-bg: #f8d7da;",
-    "  --status-error-border: #f5c6cb;",
-    "  --status-error-text: #721c24;",
-    "  --status-info-bg: #e0f2fe;",
-    "  --status-info-border: #7dd3fc;",
-    "  --status-info-text: #0369a1;",
-
-    // Stream health indicator colors.
-    "  --stream-healthy: #27ae60;",
-    "  --stream-buffering: #f39c12;",
-    "  --stream-recovering: #e67e22;",
-    "  --stream-stalled: #e74c3c;",
-    "  --stream-error: #c0392b;",
-
-    // Stream row tint colors - subtle background tints for health status.
-    "  --stream-tint-buffering: rgba(243, 156, 18, 0.08);",
-    "  --stream-tint-recovering: rgba(230, 126, 34, 0.08);",
-    "  --stream-tint-stalled: rgba(231, 76, 60, 0.12);",
-    "  --stream-tint-error: rgba(192, 57, 43, 0.1);",
-
-    // Badge colors.
-    "  --badge-env-bg: #ffc107;",
-    "  --badge-env-text: #856404;",
-    "  --badge-flag-bg: #3498db;",
-    "  --badge-flag-text: #ffffff;",
-    "  --badge-next-stream-bg: #d6eaf8;",
-    "  --badge-next-stream-text: #1b4f72;",
-    "  --badge-restart-bg: #fdebd0;",
-    "  --badge-restart-text: #7e5109;",
-    "  --badge-tag-bg: var(--surface-elevated);",
-    "  --badge-tag-text: var(--text-secondary);",
-
-    // User channel row tint - subtle highlight for custom/override channels.
-    "  --user-channel-tint: rgba(52, 152, 219, 0.06);",
-    "  --user-channel-tint-hover: rgba(52, 152, 219, 0.12);",
-
-    // Tab colors.
-    "  --tab-bg: #f4f4f4;",
-    "  --tab-bg-hover: #e8e8e8;",
-    "  --tab-bg-active: #ffffff;",
-    "  --tab-text: #666666;",
-    "  --tab-text-hover: #333333;",
-    "  --tab-text-active: #3498db;",
-    "  --tab-border: #dddddd;",
-    "  --tab-error: #dc3545;",
-
-    // Subtab colors.
-    "  --subtab-bg: #f8f8f8;",
-    "  --subtab-bg-hover: #e8e8e8;",
-    "  --subtab-bg-active: #e3f2fd;",
-    "  --subtab-text-active: #1976d2;",
-    "  --subtab-border-active: #1976d2;",
-
-    // Form colors.
-    "  --form-bg: #f9f9f9;",
-    "  --form-bg-disabled: #e9ecef;",
-    "  --form-input-bg: #ffffff;",
-    "  --form-input-border: #dddddd;",
-
-    // Table colors.
-    "  --table-header-bg: #f4f4f4;",
-    "  --table-row-even: #fafafa;",
-    "  --table-row-hover: #f5f5f5;",
-
-    // Dark surface, text, and scrollbar colors that back the log viewer in both light and dark themes.
-    "  --dark-surface-bg: #1e1e1e;",
-    "  --dark-surface-elevated: #2d2d2d;",
-    "  --dark-surface-header: #3d3d3d;",
-    "  --dark-surface-row: #252525;",
-    "  --dark-surface-row-hover: #353535;",
-    "  --dark-text-primary: #e0e0e0;",
-    "  --dark-text-secondary: #d4d4d4;",
-    "  --dark-text-muted: #999999;",
-    "  --dark-text-error: #f44747;",
-    "  --dark-text-warn: #dcdcaa;",
-    "  --dark-text-debug: #4ec9b0;",
-    "  --dark-border: #3d3d3d;",
-    "  --dark-scrollbar-track: #2d2d2d;",
-    "  --dark-scrollbar-thumb: #555555;",
-    "  --dark-scrollbar-thumb-hover: #666666;",
+    // The page draws in light and dark mode, following the operating system until a forced mode below sets one.
+    "  color-scheme: light dark;",
+    ...Array.from(THEME_COLORS.entries()).map(([ name, token ]) => "  " + name + ": " + formatToken(token) + ";"),
 
     // Font stacks.
     "  --font-mono: 'SF Mono', Monaco, monospace;",
@@ -163,135 +426,8 @@ export function generateThemeStyles(): string {
     "  --radius-xl: 6px;",
     "}",
 
-    // Dark theme overrides.
-    "@media (prefers-color-scheme: dark) {",
-    "  :root {",
-
-    // Surface colors - dark backgrounds.
-    "    --surface-page: #1a1a1a;",
-    "    --surface-elevated: #2a2a2a;",
-    "    --surface-sunken: #151515;",
-    "    --surface-overlay: #2d2d2d;",
-    "    --surface-hover: #353535;",
-    "    --surface-code: #2d2d2d;",
-    "    --surface-pre: #252525;",
-
-    // Text colors - light text on dark backgrounds.
-    "    --text-primary: #e0e0e0;",
-    "    --text-secondary: #b0b0b0;",
-    "    --text-muted: #888888;",
-    "    --text-tertiary: #777777;",
-    "    --text-disabled: #666666;",
-    "    --text-heading: #ffffff;",
-    "    --text-heading-secondary: #e0e0e0;",
-    "    --text-inverse: #1a1a1a;",
-
-    // Border colors - subtle borders for dark mode.
-    "    --border-default: #444444;",
-    "    --border-light: #333333;",
-    "    --border-strong: #555555;",
-    "    --border-focus: rgba(52, 152, 219, 0.4);",
-
-    // Interactive colors - slightly brighter for dark mode contrast.
-    "    --interactive-primary: #5dade2;",
-    "    --interactive-primary-hover: #3498db;",
-    "    --interactive-secondary: #7f8c8d;",
-    "    --interactive-secondary-hover: #95a5a6;",
-    "    --interactive-danger: #e74c3c;",
-    "    --interactive-danger-hover: #c0392b;",
-    "    --interactive-success: #2ecc71;",
-    "    --interactive-success-hover: #27ae60;",
-    "    --interactive-edit: #5bc0de;",
-    "    --interactive-edit-hover: #46b8da;",
-    "    --interactive-delete: #e74c3c;",
-    "    --interactive-delete-hover: #c0392b;",
-
-    // Status colors - darker backgrounds with adjusted contrast.
-    "    --status-success-bg: #1e3a2f;",
-    "    --status-success-border: #2d5a45;",
-    "    --status-success-text: #75d99c;",
-    "    --status-warning-bg: #3d3520;",
-    "    --status-warning-border: #5a4d2a;",
-    "    --status-warning-text: #f5d67b;",
-    "    --status-error-bg: #3d2020;",
-    "    --status-error-border: #5a2a2a;",
-    "    --status-error-text: #f5a5a5;",
-    "    --status-info-bg: #1e2d3d;",
-    "    --status-info-border: #2a4a5a;",
-    "    --status-info-text: #7dc4f5;",
-
-    // Stream health indicator colors. Recovering, stalled, and error match their light-mode values. Healthy is brightened to match --interactive-success
-    // exactly, while buffering is independently brightened for dark-mode contrast and does not correspond to any interactive-* token.
-    "    --stream-healthy: #2ecc71;",
-    "    --stream-buffering: #f1c40f;",
-    "    --stream-recovering: #e67e22;",
-    "    --stream-stalled: #e74c3c;",
-    "    --stream-error: #c0392b;",
-
-    // Stream row tint colors - slightly stronger for dark backgrounds.
-    "    --stream-tint-buffering: rgba(241, 196, 15, 0.15);",
-    "    --stream-tint-recovering: rgba(230, 126, 34, 0.15);",
-    "    --stream-tint-stalled: rgba(231, 76, 60, 0.2);",
-    "    --stream-tint-error: rgba(192, 57, 43, 0.2);",
-
-    // Badge colors - adjusted for dark backgrounds.
-    "    --badge-env-bg: #5a4d2a;",
-    "    --badge-env-text: #f5d67b;",
-    "    --badge-flag-bg: #2980b9;",
-    "    --badge-flag-text: #ffffff;",
-    "    --badge-next-stream-bg: #1f3a4d;",
-    "    --badge-next-stream-text: #85c1e9;",
-    "    --badge-restart-bg: #4a3520;",
-    "    --badge-restart-text: #f0b27a;",
-    "    --badge-tag-bg: var(--surface-elevated);",
-    "    --badge-tag-text: var(--text-secondary);",
-
-    // User channel row tint - slightly stronger for dark backgrounds.
-    "    --user-channel-tint: rgba(93, 173, 226, 0.12);",
-    "    --user-channel-tint-hover: rgba(93, 173, 226, 0.2);",
-
-    // Tab colors - dark mode tabs.
-    "    --tab-bg: #2d2d2d;",
-    "    --tab-bg-hover: #3d3d3d;",
-    "    --tab-bg-active: #1a1a1a;",
-    "    --tab-text: #b0b0b0;",
-    "    --tab-text-hover: #e0e0e0;",
-    "    --tab-text-active: #5dade2;",
-    "    --tab-border: #444444;",
-    "    --tab-error: #e74c3c;",
-
-    // Subtab colors - dark mode subtabs.
-    "    --subtab-bg: #2d2d2d;",
-    "    --subtab-bg-hover: #3d3d3d;",
-    "    --subtab-bg-active: #1a3a5c;",
-    "    --subtab-text-active: #5dade2;",
-    "    --subtab-border-active: #5dade2;",
-
-    // Form colors - dark mode forms.
-    "    --form-bg: #2a2a2a;",
-    "    --form-bg-disabled: #1f1f1f;",
-    "    --form-input-bg: #333333;",
-    "    --form-input-border: #444444;",
-
-    // Table colors - dark mode tables.
-    "    --table-header-bg: #2d2d2d;",
-    "    --table-row-even: #252525;",
-    "    --table-row-hover: #333333;",
-
-    // Dark surface colors remain the same in dark mode (already dark).
-    "    --dark-surface-bg: #1e1e1e;",
-    "    --dark-surface-elevated: #2d2d2d;",
-    "    --dark-surface-header: #3d3d3d;",
-    "    --dark-surface-row: #252525;",
-    "    --dark-surface-row-hover: #353535;",
-    "    --dark-text-primary: #e0e0e0;",
-    "    --dark-text-secondary: #d4d4d4;",
-    "    --dark-text-muted: #999999;",
-    "    --dark-text-error: #f44747;",
-    "    --dark-text-warn: #dcdcaa;",
-    "    --dark-border: #3d3d3d;",
-    "  }",
-    "}"
+    // A forced mode sets the color-scheme every light-dark() token resolves against.
+    ...THEME_CHOICE.modes.map((mode) => ":root[" + THEME_CHOICE.attribute + "=\"" + mode + "\"] { color-scheme: " + mode + "; }")
   ].join("\n");
 }
 

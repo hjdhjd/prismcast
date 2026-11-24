@@ -5,6 +5,7 @@
 import { CHANNELS_SUBTAB_GROUP, CONFIG_SUBTAB_GROUP } from "./tabGroups.ts";
 import { ROW_LIFT_SHADOW, ROW_LOCATED_MS, ROW_SLIDE_EASING, ROW_SLIDE_MS } from "./scripts/rowLanding.ts";
 import { OPTIONAL_COLUMNS } from "../config/index.ts";
+import { THEME_CHOICE } from "../theme.ts";
 import { selectedTabSelector } from "../ui.ts";
 
 /**
@@ -50,12 +51,12 @@ export function generateLandingPageStyles(): string {
     ".stream-popover-show { color: var(--text-muted); }",
     ".stream-popover-duration { color: var(--text-muted); font-variant-numeric: tabular-nums; margin-left: auto; min-width: 4.5em; text-align: right; }",
 
-    // At phone width the popover is as wide as its content and no wider than the body, the screen less the body's inline padding, so opened from a button at
-    // the header's end it stays on the screen. Its width follows its content because the channel text may wrap, which would let the menu shrink to its floor
-    // under a narrow button with room left on the screen. Its show name gives way first: it takes only the room the rest of its row leaves, from no width at
-    // all, and ends in an ellipsis. The channel text keeps one line while it fits beside the dot and the duration, and past that it wraps inside the menu,
-    // breaking within a word only when that word alone is too wide. Its selector outranks the status group's span rule and the row's own rule, which keep the
-    // row's spans on one line.
+    // At phone width the popover is as wide as its content and no wider than the body, the screen less the body's inline padding, so opened at the status group's
+    // end, where the block below anchors it, it stays on the screen. Its width follows its content because the channel text may wrap, which would let the menu
+    // shrink to its floor under a narrow button with room left on the screen. Its show name gives way first: it takes only the room the rest of its row leaves,
+    // from no width at all, and ends in an ellipsis. The channel text keeps one line while it fits beside the dot and the duration, and past that it wraps inside
+    // the menu, breaking within a word only when that word alone is too wide. Its selector outranks the status group's span rule and the row's own rule, which
+    // keep the row's spans on one line.
     "@media (max-width: 768px) { .stream-popover .dropdown-menu { max-width: calc(100vw - 40px); width: max-content; } " +
       ".stream-popover-row .stream-popover-channel { white-space: normal; overflow-wrap: anywhere; } " +
       ".stream-popover-show { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; } }",
@@ -63,11 +64,21 @@ export function generateLandingPageStyles(): string {
     // Browser health indicator and its panel. The indicator is a plain button holding the health dot and text, as the stream count is, and its panel names the
     // state the indicator shows above what each of its colors means. Where the device has a pointer the panel opens on hover as well as on a click; a touch
     // screen never hovers, so there a tap opens it, and the hover rule stays inside the pointer query so a tap's emulated hover cannot hold the panel open.
-    "#health-popover-toggle { background: none; border: none; color: inherit; cursor: pointer; font: inherit; padding: 0; }",
-    "#health-popover-toggle:hover { color: var(--text-primary); }",
+    "#health-popover-toggle, #theme-toggle { background: none; border: none; color: inherit; cursor: pointer; font: inherit; padding: 0; }",
+    "#health-popover-toggle:hover, #theme-toggle:hover { color: var(--text-primary); }",
     ".health-popover-title { color: var(--text-primary); font-weight: 600; }",
     "#health-popover-state { color: var(--text-primary); }",
     "@media (hover: hover) { .health-popover:hover .dropdown-menu { display: block; } }",
+
+    // The theme control ends the header's links, a plain button as the health indicator is, whose rules above it shares for its bare chrome and its hover. It
+    // reads as one of the links, in their muted color with their fade, which its own rule here sets over the shared rule's inherited color by following it in
+    // the sheet. It holds one icon for each theme choice, and the stylesheet shows the icon of the choice the root's attribute names, Auto's while it names none,
+    // so the script that cycles the choice writes the attribute alone. Each icon is an image whose label names the button for assistive technology and whose
+    // title names it on hover, so the shown icon alone gives the control its name.
+    "#theme-toggle { display: inline-flex; align-items: center; color: var(--text-muted); transition: color 0.2s; }",
+    ".theme-choice { display: none; }",
+    ":root:not([" + THEME_CHOICE.attribute + "]) .theme-choice-auto { display: inline-flex; }",
+    ...THEME_CHOICE.modes.map((mode) => ":root[" + THEME_CHOICE.attribute + "=\"" + mode + "\"] .theme-choice-" + mode + " { display: inline-flex; }"),
 
     // Login alert badge and menu. The badge reads as the group's other status items do, an orange dot before its text in the group's own color, its dot drawn by
     // the stylesheet so the badge holds only the server's text. The alert hides here while that text is empty, so the script that writes it never toggles
@@ -94,15 +105,16 @@ export function generateLandingPageStyles(): string {
       "#login-alert-lines .login-alert-service .provider-display { align-items: baseline; } " +
       "#login-alert-lines .login-alert-service .provider-display > :not(.provider-icon-text-sm) { align-self: center; } }",
 
-    // At phone width the login alert's menu and the health panel anchor to the status group's end rather than to their own buttons, since the stream count ends
-    // the group, so each opens at the screen's right edge wherever its button sits on the group's wrapped lines, and below the group's last line. The group
-    // positions the menus, and each dropdown's own position is static under a selector that outranks the shared dropdown rule the sheet sets later. Each menu is
-    // as wide as its content, with no floor, up to the body's width, and its text wraps to fit, breaking within a word only when that word alone is too wide.
-    // The menus sit inside the status group, whose span rule keeps every span in it on one line, so the login alert's wrap names the service name's spans and
-    // outranks that rule, and the health panel's wrap is set on its rows, whose text is the row's own. The Log in and Dismiss buttons stay whole, because a
-    // small button never wraps its label. An Overview line wraps its buttons below its words.
+    // At phone width the login alert's menu, the health panel and the stream popover anchor to the status group's end rather than to their own buttons, so each
+    // opens at the screen's right edge wherever its button sits on the group's wrapped lines, and below the group's last line. The group positions the menus,
+    // and each dropdown's own position is static under a selector that outranks the shared dropdown rule the sheet sets later. The login alert's menu and the
+    // health panel are each as wide as their content, with no floor, up to the body's width, the stream popover's width set in its own block above, and their
+    // text wraps to fit, breaking within a word only when that word alone is too wide. The menus sit inside the status group, whose span rule keeps every span
+    // in it on one line, so the login alert's wrap names the service name's spans and outranks that rule, and the health panel's wrap is set on its rows, whose
+    // text is the row's own. The Log in and Dismiss buttons stay whole, because a small button never wraps its label. An Overview line wraps its buttons below
+    // its words.
     "@media (max-width: 768px) { .login-alert .dropdown-menu, .health-popover .dropdown-menu { max-width: calc(100vw - 40px); min-width: 0; width: max-content; } " +
-      ".header-status { position: relative; } .header-status .login-alert, .header-status .health-popover { position: static; } " +
+      ".header-status { position: relative; } .header-status .login-alert, .header-status .health-popover, .header-status .stream-popover { position: static; } " +
       ".login-alert-row .login-alert-service span, .health-popover-row { white-space: normal; overflow-wrap: anywhere; } " +
       "#login-alert-lines .login-alert-row { flex-wrap: wrap; } }",
 
@@ -134,9 +146,9 @@ export function generateLandingPageStyles(): string {
     ".empty-state-text { font-size: 14px; margin: 0; max-width: 500px; margin-left: auto; margin-right: auto; line-height: 1.5; }",
 
     // Wizard modal styles.
-    ".wizard-modal { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.5); z-index: 1000; ",
+    ".wizard-modal { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: var(--surface-backdrop); z-index: 1000; ",
     "justify-content: center; align-items: center; }",
-    ".wizard-modal-content { background: var(--surface-overlay); border-radius: var(--radius-lg); box-shadow: 0 8px 32px rgba(0,0,0,0.3); ",
+    ".wizard-modal-content { background: var(--surface-overlay); border-radius: var(--radius-lg); box-shadow: 0 8px 32px var(--shadow-modal); ",
     "width: 640px; max-width: 90vw; max-height: 85vh; display: flex; flex-direction: column; overflow: hidden; }",
     ".wizard-header { display: flex; justify-content: space-between; align-items: center; padding: 16px 20px; ",
     "border-bottom: 1px solid var(--border-default); }",
@@ -152,7 +164,7 @@ export function generateLandingPageStyles(): string {
     ".step-circle { width: 28px; height: 28px; border-radius: 50%; display: flex; align-items: center; justify-content: center; ",
     "font-size: 13px; font-weight: 600; border: 2px solid var(--border-default); color: var(--text-muted); background: var(--surface-overlay); }",
     ".wizard-step.active .step-circle { border-color: var(--interactive-primary); color: var(--interactive-primary); background: var(--surface-overlay); }",
-    ".wizard-step.completed .step-circle { border-color: var(--interactive-primary); color: #fff; background: var(--interactive-primary); }",
+    ".wizard-step.completed .step-circle { border-color: var(--interactive-primary); color: var(--text-inverse); background: var(--interactive-primary); }",
     ".step-label { font-size: 11px; color: var(--text-muted); }",
     ".wizard-step.active .step-label { color: var(--interactive-primary); font-weight: 600; }",
     ".wizard-step.clickable { cursor: pointer; }",
@@ -536,7 +548,7 @@ export function generateLandingPageStyles(): string {
     // devices without a trackpad, the JS loads but mouseenter never fires so the tooltip stays hidden. Desktop (hover: hover) skips initialization entirely.
     ".btn-icon-tooltip { position: absolute; padding: 4px 8px; border-radius: var(--radius-sm); background: var(--surface-overlay); color: var(--text-primary); ",
     "font-size: 12px; white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity 0.5s; z-index: 10000; ",
-    "box-shadow: 0 2px 6px rgba(0, 0, 0, 0.15); }",
+    "box-shadow: 0 2px 6px var(--shadow-raised); }",
     ".btn-icon-tooltip.visible { opacity: 1; transition: opacity 0.1s; }",
 
     // Channel toolbar with dropdown menus. Each dropdown button has an inline SVG icon + label + chevron.
@@ -553,7 +565,7 @@ export function generateLandingPageStyles(): string {
     ".dropdown { position: relative; display: inline-block; }",
     ".dropdown-menu { display: none; position: absolute; top: 100%; left: 0; z-index: 1000; min-width: 180px; padding: 4px 0; margin-top: 2px; ",
     "background: var(--surface-overlay); border: 1px solid var(--border-default); border-radius: var(--radius-md); ",
-    "box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15); }",
+    "box-shadow: 0 4px 12px var(--shadow-raised); }",
     ".dropdown-menu.show { display: block; }",
 
     // The Log in and Channel health panels: one portal under a row icon, wide enough for a source row, with the row itself the login alert row.
@@ -574,6 +586,12 @@ export function generateLandingPageStyles(): string {
     ".dropdown-item-icon svg { flex-shrink: 0; }",
     ".dropdown-option { display: block; padding: 2px 12px 6px 24px; font-size: 12px; color: var(--text-secondary); cursor: pointer; user-select: none; }",
     ".dropdown-divider { height: 1px; margin: 4px 0; background: var(--border-default); }",
+
+    // A toolbar menu's item can draw its icon in one of the brand's hues, its text keeping the menu's color, so the menu's kinds of item read apart at a glance.
+    ".icon-jade svg { color: var(--icon-jade); }",
+    ".icon-azure svg { color: var(--icon-azure); }",
+    ".icon-indigo svg { color: var(--icon-indigo); }",
+    ".icon-violet svg { color: var(--icon-violet); }",
 
     // Channel form styles.
     ".channel-form { background: var(--form-bg); border: 1px solid var(--border-default); border-radius: var(--radius-lg); padding: 20px; margin-bottom: 20px; }",
@@ -711,19 +729,19 @@ export function generateLandingPageStyles(): string {
     ".btn-import:hover { border-color: var(--interactive-primary); color: var(--interactive-primary); }",
 
     // Login modal styles for channel authentication.
-    ".login-modal { position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0, 0, 0, 0.5); display: flex; ",
+    ".login-modal { position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: var(--surface-backdrop); display: flex; ",
     "align-items: center; justify-content: center; z-index: 1000; }",
     ".login-modal-content { background: var(--surface-overlay); padding: 30px; border-radius: var(--radius-lg); max-width: 450px; width: 90%; ",
-    "box-shadow: 0 4px 20px rgba(0, 0, 0, 0.3); }",
+    "box-shadow: 0 4px 20px var(--shadow-modal); }",
     ".login-modal-content h3 { margin-top: 0; margin-bottom: 15px; color: var(--text-heading); }",
     ".login-modal-content p { color: var(--text-secondary); margin-bottom: 15px; font-size: 14px; line-height: 1.5; }",
     ".login-modal-buttons { margin-top: 20px; text-align: right; }",
 
     // Restart dialog modal styles for pending restart notification.
-    ".restart-modal { position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0, 0, 0, 0.5); display: none; ",
+    ".restart-modal { position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: var(--surface-backdrop); display: none; ",
     "align-items: center; justify-content: center; z-index: 1000; }",
     ".restart-modal-content { background: var(--surface-overlay); padding: 30px; border-radius: var(--radius-lg); max-width: 400px; width: 90%; ",
-    "box-shadow: 0 4px 20px rgba(0, 0, 0, 0.3); text-align: center; }",
+    "box-shadow: 0 4px 20px var(--shadow-modal); text-align: center; }",
     ".restart-modal-content h3 { margin-top: 0; margin-bottom: 15px; color: var(--text-heading); }",
     ".restart-modal-content p { color: var(--text-secondary); margin-bottom: 0; font-size: 14px; line-height: 1.5; }",
     ".restart-modal-status { margin: 16px 0; color: var(--text-muted); font-size: 13px; }",
@@ -733,7 +751,7 @@ export function generateLandingPageStyles(): string {
     ".toast-container { position: fixed; top: 20px; right: 20px; z-index: 1001; display: flex; flex-direction: column; gap: 8px; pointer-events: none; }",
 
     // Individual toast: themed colors, slide-in animation, close button.
-    ".toast { padding: 12px 36px 12px 16px; border-radius: var(--radius-md); box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15); min-width: 280px; max-width: 420px; ",
+    ".toast { padding: 12px 36px 12px 16px; border-radius: var(--radius-md); box-shadow: 0 4px 12px var(--shadow-raised); min-width: 280px; max-width: 420px; ",
     "font-size: 13px; line-height: 1.4; white-space: pre-line; position: relative; pointer-events: auto; animation: toastIn 0.3s ease-out; }",
     ".toast.toast-exit { animation: toastOut 0.3s ease-in forwards; }",
 
@@ -751,7 +769,7 @@ export function generateLandingPageStyles(): string {
     // Action button for toasts with an undo or similar inline action.
     ".toast-action { display: inline-block; margin-left: 8px; padding: 2px 10px; border: 1px solid currentColor; border-radius: var(--radius-sm); ",
     "background: none; color: inherit; cursor: pointer; font-size: 12px; font-weight: 600; opacity: 0.8; vertical-align: baseline; }",
-    ".toast-action:hover { opacity: 1; background: rgba(0, 0, 0, 0.1); }",
+    ".toast-action:hover { opacity: 1; background: var(--surface-tint); }",
 
     // Toast slide animations.
     "@keyframes toastIn { from { transform: translateX(120%); opacity: 0; } to { transform: translateX(0); opacity: 1; } }",
@@ -785,10 +803,10 @@ export function generateLandingPageStyles(): string {
     "@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }",
 
     // Changelog modal styles.
-    ".changelog-modal { position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0, 0, 0, 0.5); display: none; ",
+    ".changelog-modal { position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: var(--surface-backdrop); display: none; ",
     "align-items: center; justify-content: center; z-index: 1000; }",
     ".changelog-modal-content { background: var(--surface-overlay); padding: 30px; border-radius: var(--radius-lg); max-width: 500px; width: 90%; ",
-    "max-height: 80vh; overflow-y: auto; box-shadow: 0 4px 20px rgba(0, 0, 0, 0.3); }",
+    "max-height: 80vh; overflow-y: auto; box-shadow: 0 4px 20px var(--shadow-modal); }",
     ".changelog-modal-content h3 { margin-top: 0; margin-bottom: 20px; color: var(--text-heading); }",
     ".changelog-list { margin: 0 0 20px 0; padding: 0 0 0 20px; color: var(--text-secondary); font-size: 14px; line-height: 1.6; }",
     ".changelog-list li { margin-bottom: 8px; }",
@@ -801,14 +819,13 @@ export function generateLandingPageStyles(): string {
     // Provider display container. Inline-flex with center alignment ensures the icon and text are vertically centered regardless of image height.
     ".provider-display { display: inline-flex; align-items: center; gap: 6px; }",
 
-    // Provider pills for the add channel form. A horizontal row of selectable provider buttons. The active pill has a highlighted border.
+    // Provider pills for the add channel form. A horizontal row of selectable provider buttons. The active pill has a highlighted border on the selected subtab's
+    // tinted look, so its service icons keep their own colors in light and dark mode.
     ".provider-pills { display: flex; flex-wrap: wrap; gap: 6px; }",
     ".provider-pill { display: inline-flex; align-items: center; padding: 4px 10px; border: 1px solid var(--border-default); border-radius: var(--radius-md); ",
     "background: var(--surface-overlay); cursor: pointer; font-size: 12px; color: var(--text-primary); transition: all 0.15s; }",
     ".provider-pill:hover { border-color: var(--interactive-primary); background: var(--surface-hover); }",
-    ".provider-pill.active { border-color: var(--interactive-primary); background: var(--interactive-primary); color: #fff; }",
-    ".provider-pill.active .provider-display { color: #fff; }",
-    ".provider-pill.active .provider-icon, .provider-pill.active .provider-icon-sm { filter: brightness(0) invert(1); }",
+    ".provider-pill.active { border-color: var(--interactive-primary); background: var(--subtab-bg-active); color: var(--subtab-text-active); }",
 
     // Provider icon styles: standard (20px, used in provider cards, the service list and a Sources cell) and small (14px, used in a login row). The Services link
     // draws its icons at the toolbar icons' size in a rule of its own.
@@ -897,10 +914,8 @@ export function generateLandingPageStyles(): string {
     // A held row lifts above the rows it passes: opaque, because they slide beneath it, and at a z-index that ties the editor's sticky footer and loses to it by document
     // order. The selector ties the hover rule above and follows it, so a held row keeps this background under the pointer. A glide reads this rule back for the row that
     // moved, so the lift has this one home.
-    ":root { --row-lift-shadow: " + ROW_LIFT_SHADOW.light + "; }",
-    "@media (prefers-color-scheme: dark) { :root { --row-lift-shadow: " + ROW_LIFT_SHADOW.dark + "; } }",
-    ".service-list-ranked .service-row.service-row-lifted, .source-row.service-row-lifted { background: var(--surface-elevated); box-shadow: var(--row-lift-shadow); " +
-      "z-index: 1; }",
+    ".service-list-ranked .service-row.service-row-lifted, .source-row.service-row-lifted { background: var(--surface-elevated); box-shadow: " + ROW_LIFT_SHADOW +
+      "; z-index: 1; }",
 
     // A row animates only in a hold's slide and in the highlight of a row the login alert's link located, below. The list holds this class for a hold alone, so the
     // rows beside a held row slide aside while it is held. A reduced-motion preference takes the slide away and the rows still take their places.

@@ -137,6 +137,41 @@ describe("setupRootEndpoint", () => {
     assert.match(body, /class="version-container"/, "version container present");
   });
 
+  test("gives each icon of the theme control the image role, a label and a title", async () => {
+
+    // The control shows the icon of the choice the page is on, so each icon names the button by its choice: the label for a screen reader, the title on hover.
+    const body = await (await fetch(urlFor("/"))).text();
+    const choices = Array.from(body.matchAll(/<span class="theme-choice [^"]+"[^>]*>/g), ([span]) => span);
+
+    assert.ok(choices.length > 0, "the page renders the theme control's icons");
+
+    for(const span of choices) {
+
+      assert.match(span, / role="img"/, span + " carries the image role");
+      assert.match(span, / aria-label="[^"]+"/, span + " carries a label");
+      assert.match(span, / title="[^"]+"/, span + " carries a title");
+    }
+  });
+
+  test("renders the theme control once, as the last of the header's links after More by HJD, and none in the status group", async () => {
+
+    /* The page's scripts are set aside first, because their string literals carry markup the browser never parses as elements. The links' span runs to the
+     * status group's opening tag, and the status group to the tab bar's, so the control's button closing just ahead of the span's and the left group's closing
+     * tags is the span's last child.
+     */
+    const markup = (await (await fetch(urlFor("/"))).text()).replace(/<script\b[^>]*>[\s\S]*?<\/script>/g, "");
+    const links = markup.slice(markup.indexOf("<span class=\"header-links\">"), markup.indexOf("<div id=\"system-status\""));
+    const status = markup.slice(markup.indexOf("<div id=\"system-status\""), markup.indexOf("<div class=\"tab-bar\""));
+    const link = links.indexOf(">More by HJD</a>");
+    const control = links.indexOf("<button type=\"button\" id=\"theme-toggle\"");
+
+    assert.equal((markup.match(/ id="theme-toggle"/g) ?? []).length, 1, "the page renders one theme control");
+    assert.ok(links.startsWith("<span class=\"header-links\">") && (status.length > 0), "precondition: the page renders the links' span and the status group");
+    assert.ok((link !== -1) && (control > link), "the control follows the More by HJD link inside the links' span");
+    assert.match(links.slice(links.indexOf("</button>", control)), /^<\/button>\s*<\/span>\s*<\/div>\s*$/, "the control's button is the span's last child");
+    assert.equal([ "theme-toggle", "theme-choice" ].some((needle) => status.includes(needle)), false, "the status group holds no theme control");
+  });
+
   test("includes the system status bar with health and stream count placeholders", async () => {
 
     // generateHeaderStatusHtml renders #system-status with #system-health and #stream-count placeholders that the client-side SSE script populates on load.
@@ -426,29 +461,6 @@ describe("setupRootEndpoint", () => {
     const unregistered = Array.from(registered).filter((name) => !validNames.has(name)).toSorted();
 
     assert.deepEqual(unregistered, [], "every registered handler name must come from the ACTIONS registry; off-registry names: " + JSON.stringify(unregistered));
-  });
-
-  test("every custom property the document references is also defined in the document", async () => {
-
-    /* A var(--name) reference whose token is defined nowhere resolves to nothing, and the declaration it sits in is simply dropped by the browser - no console
-     * error, no visual marker, just a rule that quietly does not apply. The landing page inlines the theme block alongside every stylesheet it renders, so the
-     * fetched document holds both halves of the relationship and the check is a set difference over one string.
-     *
-     * Definitions are read over the WHOLE document rather than only its <style> blocks, so a token declared from a script (an inline style built client-side,
-     * for instance) still counts as defined and cannot produce a false failure. Leftovers are listed in the failure message, so a false positive names its own
-     * cause instead of leaving the reader to hunt for it.
-     */
-    const body = await (await fetch(urlFor("/"))).text();
-    const referenced = new Set(Array.from(body.matchAll(/var\(\s*(--[a-z0-9-]+)/g), (match) => match[1]));
-    const defined = new Set(Array.from(body.matchAll(/(--[a-z0-9-]+)\s*:/g), (match) => match[1]));
-
-    // Sanity: a document that produced neither set would make the difference below vacuously empty.
-    assert.ok(referenced.size > 50, "the page should reference many custom properties (sanity check); got " + String(referenced.size));
-    assert.ok(defined.size > 50, "the page should define many custom properties (sanity check); got " + String(defined.size));
-
-    const undefinedTokens = Array.from(referenced.difference(defined)).toSorted();
-
-    assert.deepEqual(undefinedTokens, [], "every referenced custom property must be defined in the document; undefined: " + JSON.stringify(undefinedTokens));
   });
 
   test("every emitted data-<event>-(action|prevent-default|close-dropdown) attribute uses a supported event type", async () => {

@@ -2,12 +2,12 @@
  *
  * ui.ts: Shared UI components and utilities for PrismCast web pages.
  */
+import { THEME_CHOICE, generateThemeStyles } from "./theme.ts";
 import { BADGE_VARIANTS } from "./components.ts";
-import { generateThemeStyles } from "./theme.ts";
 
 /* This module provides reusable UI components used across PrismCast's server-rendered pages, including the landing page and the debug page. It ensures
- * consistent styling and behavior by extracting common CSS and JavaScript patterns. All styles use CSS custom properties from theme.ts for automatic
- * dark mode support.
+ * consistent styling and behavior by extracting common CSS and JavaScript patterns. All styles use CSS custom properties from theme.ts, so every rule follows
+ * the theme's light and dark modes.
  */
 
 // Re-export components for convenience.
@@ -125,7 +125,7 @@ export function generateBaseStyles(): string {
     "a.btn:hover { text-decoration: none; }",
 
     // Badge styles. Each variant's colors come from one rule mapped over BADGE_VARIANTS, so a variant added to the tuple gets its rule here and owes its
-    // background and text tokens in both theme blocks.
+    // background and text tokens in the theme.
     ".badge { display: inline-block; padding: 3px 8px; border-radius: var(--radius-sm); font-size: 11px; font-weight: 600; }",
     ...BADGE_VARIANTS.map((variant) => ".badge-" + variant + " { background: var(--badge-" + variant + "-bg); color: var(--badge-" + variant + "-text); }"),
 
@@ -491,8 +491,8 @@ export function generateTabPanel(category: string, content: string): string {
 }
 
 /**
- * Generates the common page wrapper HTML structure with head, styles, and body. Automatically includes theme styles for dark mode support. The title is inserted as
- * raw markup without escaping, so it must be a server-controlled constant.
+ * Generates the common page wrapper HTML structure with head, styles, and body. Automatically includes the theme styles and the script that applies the browser's
+ * theme choice before the first paint. The title is inserted as raw markup without escaping, so it must be a server-controlled constant.
  * @param title - The page title.
  * @param styles - CSS styles to include in the head.
  * @param bodyContent - HTML content for the body.
@@ -515,6 +515,15 @@ export function generatePageWrapper(title: string, styles: string, bodyContent: 
     "<link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">",
     "<link rel=\"icon\" type=\"image/png\" sizes=\"32x32\" href=\"/favicon.png\">",
     "<link rel=\"apple-touch-icon\" sizes=\"180x180\" href=\"/logo.png\">",
+
+    // The stored theme choice goes on the root element ahead of the styles, so the first paint already draws the chosen mode. A stored value that names no mode
+    // leaves the page on Auto, and so does a storage read that throws (private browsing, disabled storage).
+    "<script>",
+    "try {",
+    "  const theme = localStorage.getItem('" + THEME_CHOICE.storageKey + "');",
+    "  if(" + JSON.stringify(THEME_CHOICE.modes) + ".includes(theme)) document.documentElement.setAttribute('" + THEME_CHOICE.attribute + "', theme);",
+    "} catch(e) {}",
+    "</script>",
     "<style>",
     allStyles,
     "</style>",

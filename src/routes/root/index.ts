@@ -3,6 +3,7 @@
  * index.ts: Landing page route for PrismCast.
  */
 import type { Express, Request, Response } from "express";
+import { ICON_THEME_AUTO, ICON_THEME_DARK, ICON_THEME_LIGHT } from "../icons.ts";
 import { MAIN_TABS, MAIN_TAB_GROUP, TAB_GROUPS } from "./tabGroups.ts";
 import { checkForUpdates, escapeHtml, getChangelogItems, getPackageVersion, getVersionInfo } from "../../utils/index.ts";
 import { collectLoginAlerts, renderLoginAlert } from "./loginAlert.ts";
@@ -33,9 +34,17 @@ import { sendSuccess } from "../config/http/envelope.ts";
  *    limitations
  */
 
+// The theme control's choices in the order it steps through them, each with the icon it shows while the page is on that choice and the label that names it.
+const THEME_CONTROL_CHOICES = [
+
+  { choice: "auto", icon: ICON_THEME_AUTO, label: "Theme: Auto" },
+  { choice: "light", icon: ICON_THEME_LIGHT, label: "Theme: Light" },
+  { choice: "dark", icon: ICON_THEME_DARK, label: "Theme: Dark" }
+];
+
 /**
- * Generates the system status bar HTML for the page header: the login alert's badge with its menu, the browser's health with the panel that explains it, and the
- * stream count with its popover.
+ * Generates the system status bar HTML for the page header: the login alert's badge with its menu, the browser's health with the panel that explains it, and
+ * the stream count with its popover.
  * @param view - The login alert's view, whose badge and menu rows the bar renders.
  * @returns HTML content for the system status bar.
  */
@@ -121,6 +130,18 @@ function generateVersionHtml(): string {
   const currentVersion = getPackageVersion();
 
   return renderVersionHtml(currentVersion, getVersionInfo(currentVersion));
+}
+
+/**
+ * Generates the theme control that ends the header's links: one button that steps through Auto, Light and Dark, holding an icon for each choice. The stylesheet
+ * shows the icon of the choice the page is on, and each icon's label and title name the button by that choice.
+ * @returns HTML content for the theme control.
+ */
+function generateThemeControlHtml(): string {
+
+  return "<button type=\"button\" id=\"theme-toggle\" data-click-action=\"" + ACTIONS.cycleTheme + "\">" +
+    THEME_CONTROL_CHOICES.map(({ choice, icon, label }) => "<span class=\"theme-choice theme-choice-" + choice + "\" role=\"img\" aria-label=\"" + label +
+      "\" title=\"" + label + "\">" + icon + "</span>").join("") + "</button>";
 }
 
 /**
@@ -214,7 +235,7 @@ export function setupRootEndpoint(app: Express): void {
     const tabBar = [ "<div class=\"tab-bar\" role=\"tablist\">", ...MAIN_TABS.map((tab) => generateTabButton(tab.id, tab.label)), "</div>" ].join("\n");
     const tabPanels = MAIN_TABS.map((tab) => generateTabPanel(tab.id, tabContent[tab.id])).join("\n");
 
-    // Build the page header with logo, title, version, links, and status bar.
+    // Build the page header with logo, title, version, links ending in the theme control, and status bar.
     const header = [
       "<div class=\"header\">",
       "<div class=\"header-left\">",
@@ -225,6 +246,7 @@ export function setupRootEndpoint(app: Express): void {
       "<a href=\"https://github.com/hjdhjd/prismcast\" target=\"_blank\" rel=\"noopener\">GitHub</a>",
       "<span class=\"header-links-sep\">&middot;</span>",
       "<a href=\"https://github.com/hjdhjd\" target=\"_blank\" rel=\"noopener\">More by HJD</a>",
+      generateThemeControlHtml(),
       "</span>",
       "</div>",
       generateHeaderStatusHtml(loginAlert),

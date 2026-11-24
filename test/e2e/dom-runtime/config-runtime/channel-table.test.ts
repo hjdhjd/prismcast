@@ -15,8 +15,8 @@ import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 usePageTestCatalog();
 
 const { EDIT_FORM_REQUEST, SERVICE_BOXES, advancedExpanded, advancedLabel, advancedOpen, clickRowAction, excludeFromHdhr, getDisplay, hdhrBoxChecked,
-  heldRequestCount, holdRequests, installFetchSpy, isFocused, openEditForm, openEditor, releaseHeld, routeFetch, rowHdhrRendered, saveCellEditor, settled,
-  setupConfigRuntime, showChannelsTab, valueOf } =
+  heldRequestCount, holdRequests, installFetchSpy, isFocused, openEditForm, openEditor, readSheets, releaseHeld, routeFetch, rowHdhrRendered, saveCellEditor,
+  settled, setupConfigRuntime, showChannelsTab, valueOf } =
   await import("./config-runtime.helpers.ts");
 const { ACTIONS } = await import("../../../../src/routes/clientActions.ts");
 const { UNKNOWN_COLUMN_MESSAGE } = await import("../../../../src/routes/config/channels/endpoints/prefs.ts");
@@ -1951,11 +1951,11 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
 describe("the channel table's look against the base sheet", () => {
 
   /* The base sheet stripes the even rows of every table, and the channel table opts its rows out, because a row a filter hides would shift the parity of the rows it
-   * leaves showing. These rows read the computed backgrounds the served sheets give the page's rows. happy-dom keeps an element's computed style once
-   * read, so each phone-width row sets its viewport before it reads one.
+   * leaves showing. These rows read the computed style the served sheets give the page's rows where this tier can resolve it, and the rule a row matches where it
+   * cannot: happy-dom resolves no light-dark() or color-mix() color, so a themed background is asserted as the row matching its rule and the sheet declaring the
+   * rule's token. happy-dom keeps an element's computed style once read, so each phone-width row sets its viewport before it reads one.
    */
-
-  test("an even display row computes no stripe, and a user channel's row keeps its tint", async () => {
+  test("an even display row computes no stripe, and a user channel's row takes its tint's rule", async () => {
 
     await using ctx = await setupConfigRuntime();
 
@@ -1971,8 +1971,9 @@ describe("the channel table's look against the base sheet", () => {
 
     assert.ok(evenRow, "precondition: the table has an even row of a builtin channel");
     assert.equal(ctx.evaluate("getComputedStyle(document.getElementById('" + evenRow + "')).backgroundColor"), "none", "an even display row should carry no stripe");
-    assert.equal(ctx.evaluate("getComputedStyle(document.getElementById('display-row-look-user')).backgroundColor"), "rgba(52, 152, 219, 0.06)",
-      "a user channel's row should keep its tint");
+    assert.equal(ctx.evaluate("document.getElementById('display-row-look-user').matches('.channel-table tr.user-channel')"), true,
+      "a user channel's row should match the tint's rule");
+    assert.ok(readSheets(ctx).includes(".channel-table tr.user-channel { background: var(--user-channel-tint); }"), "and the rule should draw the user channel tint");
   });
 
   test("an even row of a content table and of the custom profiles table keeps its stripe", async () => {
@@ -1990,10 +1991,15 @@ describe("the channel table's look against the base sheet", () => {
     });
     ctx.evaluate("document.querySelector('#channels-subtab-custom-profiles .section').innerHTML = " + JSON.stringify(generateCustomProfilesPanel()) + ";");
 
-    assert.equal(ctx.evaluate("getComputedStyle(document.querySelector('table:not(.channel-table) tr:nth-child(even)')).backgroundColor"), "#fafafa",
-      "a content table's even row should keep its stripe");
-    assert.equal(ctx.evaluate("getComputedStyle(document.querySelector('#channels-subtab-custom-profiles .channel-table tbody tr:nth-child(even)')).backgroundColor"),
-      "#fafafa", "the profiles table's even row should keep its stripe");
+    for(const { selector, table } of [ { selector: "table:not(.channel-table) tr:nth-child(even)", table: "a content table's" },
+      { selector: "#channels-subtab-custom-profiles .channel-table tbody tr:nth-child(even)", table: "the profiles table's" } ]) {
+
+      // A reset that reaches the row computes none, which a stripe never does, whether or not this tier can resolve the stripe's color.
+      assert.notEqual(ctx.evaluate("getComputedStyle(document.querySelector('" + selector + "')).backgroundColor"), "none",
+        table + " even row should be out of every reset, so it keeps the stripe");
+    }
+
+    assert.ok(readSheets(ctx).includes("tr:nth-child(even) { background: var(--table-row-even); }"), "and the stripe should draw the even-row token");
   });
 
   test("at phone width the editor's form shows while the key cell and the key header hide", async () => {

@@ -4,14 +4,24 @@
  * generateTabStyles, generateTabSelectionScript, generateTabScript, generateTabButton, generateTabPanel, generatePageWrapper) and a barrel re-export of
  * components.ts. The tests verify structural guarantees (key class names, balanced braces, hash navigation hooks), the selection script's choice of each group's
  * tab, the conditional fork inside generateTabScript that wires the optional hideElementOnTab feature, and the tab script's row step, read by pattern: the row
- * the address's third part names, located once the subtab is open and written back through history.replaceState.
+ * the address's third part names, located once the subtab is open and written back through history.replaceState. The page wrapper's head script is run against
+ * stored theme choices, and the landing and debug pages are rendered through their routes, so every custom property each page reads is held to a definition.
  */
-import { describe, test } from "node:test";
+import { after, before, describe, test } from "node:test";
 import { generateBaseStyles, generatePageWrapper, generateTabButton, generateTabPanel, generateTabScript, generateTabSelectionScript, generateTabStyles,
   selectedTabSelector } from "./ui.ts";
+import type { AddressInfo } from "node:net";
+import type { Server } from "node:http";
 import type { TabGroup } from "./ui.ts";
+import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
+import { closeServer } from "../testing.helpers.ts";
+import express from "express";
+import { generateThemeStyles } from "./theme.ts";
 import { runInNewContext } from "node:vm";
+import { setupDebugEndpoint } from "./debug.ts";
+import { setupRootEndpoint } from "./root/index.ts";
+import { useHealthStoreOnClock } from "../config/health.helpers.ts";
 
 // A main group and a subtab group under its config tab, shaped as the landing page's groups are.
 const MAIN_GROUP: TabGroup = { attribute: "data-active-tab", ids: [ "overview", "channels", "config" ], storageKey: "test-tab" };
@@ -44,6 +54,38 @@ function runSelection(options: { hash: string; saved: Record<string, string> | n
     document: { documentElement: { setAttribute: (name: string, value: string): void => { attributes[name] = value; } } },
     localStorage,
     window: { location: { hash: options.hash } }
+  });
+
+  return attributes;
+}
+
+/**
+ * Runs the page wrapper's head script against a stored theme choice and returns the root attributes it set.
+ * @param stored - The stored choice, null for none, or undefined for storage that throws on every read.
+ * @returns The root element's attributes after the script ran.
+ */
+function runThemeScript(stored: string | null | undefined): Record<string, string> {
+
+  const html = generatePageWrapper("T", "", "");
+  const head = html.slice(html.indexOf("<head>"), html.indexOf("<style>"));
+  const script = head.slice(head.indexOf("<script>") + "<script>".length, head.indexOf("</script>"));
+  const attributes: Record<string, string> = {};
+
+  runInNewContext(script, {
+
+    document: { documentElement: { setAttribute: (name: string, value: string): void => { attributes[name] = value; } } },
+    localStorage: {
+
+      getItem: (key: string): string | null => {
+
+        if(stored === undefined) {
+
+          throw new Error("Storage is disabled.");
+        }
+
+        return (key === "prismcast-theme") ? stored : null;
+      }
+    }
   });
 
   return attributes;
@@ -459,6 +501,24 @@ describe("generatePageWrapper", () => {
     assert.match(html, /<link rel="apple-touch-icon"/);
   });
 
+  test("runs the theme choice's script in the head, ahead of the styles, so the first paint draws the stored mode", () => {
+
+    const html = generatePageWrapper("T", "", "");
+    const head = html.slice(html.indexOf("<head>"), html.indexOf("</head>"));
+
+    assert.ok(head.includes("<script>"), "the head carries the script");
+    assert.ok(head.indexOf("<script>") < head.indexOf("<style>"), "ahead of the styles");
+  });
+
+  test("the head script forces the stored mode, and leaves the page on Auto for any other value or a storage read that throws", () => {
+
+    assert.deepEqual(runThemeScript("light"), { "data-theme": "light" }, "a stored Light forces light mode");
+    assert.deepEqual(runThemeScript("dark"), { "data-theme": "dark" }, "a stored Dark forces dark mode");
+    assert.deepEqual(runThemeScript(null), {}, "no stored choice is Auto");
+    assert.deepEqual(runThemeScript("sepia"), {}, "a stored value that names no mode is Auto");
+    assert.deepEqual(runThemeScript(undefined), {}, "storage that throws is Auto");
+  });
+
   test("includes the viewport meta tag for mobile rendering", () => {
 
     const html = generatePageWrapper("T", "", "");
@@ -525,5 +585,64 @@ describe("generatePageWrapper", () => {
     const inside = html.slice(bodyStart, bodyEnd);
 
     assert.doesNotMatch(inside, /<script/);
+  });
+});
+
+describe("the custom properties the rendered pages read", () => {
+
+  let disposeHealthStore: () => Promise<void>;
+  let server: Server;
+  let port = 0;
+
+  before(async () => {
+
+    // The landing page's render reads the health store for its login alert, so the store is established on a test clock over a temporary data directory.
+    disposeHealthStore = await useHealthStoreOnClock(new TestClock(1700000000000));
+
+    const app = express();
+
+    setupRootEndpoint(app);
+    setupDebugEndpoint(app);
+
+    server = await new Promise((resolve, reject) => {
+
+      const listening = app.listen(0, "127.0.0.1", () => resolve(listening));
+
+      listening.on("error", reject);
+    });
+    port = (server.address() as AddressInfo).port;
+  });
+
+  after(async () => {
+
+    await closeServer(server);
+    await disposeHealthStore();
+  });
+
+  test("every var() each page reads, fallbacks included, is a token the theme declares for every mode or a custom property of the page's own", async () => {
+
+    /* A var(--name) whose name is defined nowhere resolves to nothing, and the browser drops the declaration it sits in without a word, so a token lost from the
+     * theme would fail silently. Each page is read whole - its markup, its styles and its scripts - and every reference counts, a fallback's included. The theme's
+     * names are read from its :root block alone, because a token declared only under a forced mode would be undefined in the other. The page's own custom
+     * properties are the debug page's grid measures, which set no color.
+     */
+    const themeCss = generateThemeStyles();
+    const themeNames = new Set(Array.from(themeCss.slice(0, themeCss.indexOf("\n}")).matchAll(/(--[a-z0-9-]+)\s*:/g), ([ , name = "" ]) => name));
+
+    const pages = await Promise.all([ "/", "/debug" ].map(async (page) => ({ body: await (await fetch("http://127.0.0.1:" + String(port) + page)).text(), page })));
+
+    for(const { body, page } of pages) {
+
+      assert.ok(body.includes(themeCss), page + " carries the theme's styles");
+
+      const pageNames = new Set(Array.from(body.replace(themeCss, "").matchAll(/(--[a-z0-9-]+)\s*:/g), ([ , name = "" ]) => name));
+      const referenced = new Set(Array.from(body.matchAll(/var\(\s*(--[a-z0-9-]+)/g), ([ , name = "" ]) => name));
+
+      assert.ok(referenced.size > 20, page + " reads many custom properties; got " + String(referenced.size));
+      assert.deepEqual(Array.from(pageNames).filter((name) => !name.startsWith("--debug-")), [],
+        page + " declares no custom property of its own beyond the debug page's grid measures");
+      assert.deepEqual(Array.from(referenced).filter((name) => !themeNames.has(name) && !pageNames.has(name)).toSorted(), [],
+        "every custom property " + page + " reads is defined");
+    }
   });
 });

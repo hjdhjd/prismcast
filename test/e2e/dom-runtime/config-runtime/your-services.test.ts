@@ -16,8 +16,8 @@ import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
 usePageTestCatalog();
 
-const { answerListSaves, failHeld, heldRequestCount, holdRequests, installFetchSpy, installHoldRig, installSettleRig, openEditForm, pointerEvent, readGlides, releaseHeld,
-  routeFetch, rowTop, runSettle, settleTimers, settled, setupConfigRuntime, setupPageScripts } = await import("./config-runtime.helpers.ts");
+const { answerListSaves, failHeld, heldRequestCount, holdRequests, installFetchSpy, installHoldRig, installSettleRig, openEditForm, pointerEvent, readGlides, readSheets,
+  releaseHeld, routeFetch, rowTop, runSettle, settleTimers, settled, setupConfigRuntime, setupPageScripts } = await import("./config-runtime.helpers.ts");
 const { ACTIONS } = await import("../../../../src/routes/clientActions.ts");
 const { ROW_LIFT_SHADOW, ROW_SLIDE_EASING, ROW_SLIDE_MS } = await import("../../../../src/routes/root/scripts/rowLanding.ts");
 const { ANCHOR_NEEDS_LIST_MESSAGE, RANKING_NEEDS_LIST_MESSAGE, UNKNOWN_SERVICE_MESSAGE } = await import("../../../../src/routes/config/channels/endpoints/service.ts");
@@ -1277,8 +1277,15 @@ describe("the list control", () => {
     ], "only the row that moved wears the lift");
     assert.deepEqual(ctx.evaluateJson("window.harnessGlides[0].timing"), { duration: ROW_SLIDE_MS, easing: ROW_SLIDE_EASING }, "on the one duration and curve");
     assert.equal(ctx.evaluate("window.harnessGlides[3].keyframes[0].zIndex"), "1", "its lift reads the stylesheet's rule");
-    assert.equal(ctx.evaluate("window.harnessGlides[3].keyframes[0].backgroundColor"), "#f9f9f9", "its background the surface resolved");
-    assert.equal(ctx.evaluate("window.harnessGlides[3].keyframes[0].boxShadow"), ROW_LIFT_SHADOW.light, "and its shadow the one the stylesheet resolves");
+
+    // happy-dom resolves no light-dark() color, so the lift's background is asserted as the rule the glide reads it from, which draws the elevated surface. The
+    // moved row's keyframe carries the shadow's geometry as the rule writes it, whatever shade this tier resolves the lift's color to.
+    const geometry = ROW_LIFT_SHADOW.slice(0, ROW_LIFT_SHADOW.indexOf(" var("));
+    const shadow = ctx.evaluate("window.harnessGlides[3].keyframes[0].boxShadow") as string;
+
+    assert.ok(shadow.startsWith(geometry + " "), "its keyframe casts the lift's shadow geometry; got " + shadow);
+    assert.ok(readSheets(ctx).includes(".service-list-ranked .service-row.service-row-lifted, .source-row.service-row-lifted { background: var(--surface-elevated); " +
+      "box-shadow: " + ROW_LIFT_SHADOW + ";"), "its background the elevated surface and its shadow the lift's");
     assert.equal(focused(ctx, third, "grip"), true, "its grip keeps the focus");
   });
 

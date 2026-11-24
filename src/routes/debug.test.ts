@@ -206,7 +206,7 @@ describe("setupDebugEndpoint - GET /debug (HTML page render)", () => {
     assert.match(body, /el\.indeterminate = true/);
   });
 
-  test("includes theme styles in the rendered page (dark mode support)", async () => {
+  test("includes theme styles in the rendered page", async () => {
 
     // generatePageWrapper composes theme + page styles. We verify a known token is present.
     const res = await fetch(urlFor("/debug"));

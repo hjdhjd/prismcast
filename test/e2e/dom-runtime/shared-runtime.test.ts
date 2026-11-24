@@ -443,6 +443,61 @@ describe("shared.ts: safe localStorage wrappers", () => {
   });
 });
 
+describe("shared.ts: the theme choice", () => {
+
+  /**
+   * Reads the theme choice the page is on: the root's attribute, the stored choice, and the labels of the theme control's icons the stylesheet shows. happy-dom
+   * keeps an element's computed style once read, so the icons are read from a fresh copy of them each time.
+   * @param ctx - The DOM test context.
+   * @returns The attribute, the shown icons' labels and the stored choice.
+   */
+  function readTheme(ctx: DisposableDomTestContext): unknown {
+
+    return ctx.evaluateJson("(() => { const toggle = document.getElementById('theme-toggle'); toggle.innerHTML = toggle.innerHTML; " +
+      "return { attribute: document.documentElement.getAttribute('data-theme'), shown: Array.from(toggle.querySelectorAll('.theme-choice'))" +
+      ".filter((icon) => getComputedStyle(icon).display !== 'none').map((icon) => icon.getAttribute('aria-label')), " +
+      "stored: localStorage.getItem('prismcast-theme') }; })()");
+  }
+
+  test("a click on the theme control steps from Auto through Light and Dark and back to Auto, writing the root's attribute and the stored choice together", async () => {
+
+    // Auto is the absence of the attribute and the stored choice, so the page follows the operating system, and the control shows the icon of each choice.
+    await using ctx = await setupSharedRuntime();
+
+    const click = (): unknown => ctx.evaluate("document.getElementById('theme-toggle').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, " +
+      "detail: 1 }));");
+
+    assert.deepEqual(readTheme(ctx), { attribute: null, shown: ["Theme: Auto"], stored: null }, "the page opens on Auto");
+    click();
+    assert.deepEqual(readTheme(ctx), { attribute: "light", shown: ["Theme: Light"], stored: "light" }, "a click forces light mode");
+    click();
+    assert.deepEqual(readTheme(ctx), { attribute: "dark", shown: ["Theme: Dark"], stored: "dark" }, "the next forces dark mode");
+    click();
+    assert.deepEqual(readTheme(ctx), { attribute: null, shown: ["Theme: Auto"], stored: null },
+      "and the next returns to Auto, removing the attribute and the stored choice");
+  });
+
+  test("a choice another tab stores applies on its storage event, as what storage holds once the event lands, and a cleared storage reads as Auto", async () => {
+
+    /* A browser fires the storage event in every other tab of the origin, never in the tab that wrote, so the row writes the storage and dispatches the event as
+     * another tab's write would arrive. The page applies what storage holds rather than the value the event carries, so tabs that change the choice at once each
+     * settle on the last one stored.
+     */
+    await using ctx = await setupSharedRuntime();
+
+    const arrive = (write: string, event: string): unknown => ctx.evaluate(write + " window.dispatchEvent(new StorageEvent('storage', " + event + "));");
+
+    arrive("localStorage.setItem('prismcast-theme', 'dark');", "{ key: 'prismcast-theme', newValue: 'dark' }");
+    assert.deepEqual(readTheme(ctx), { attribute: "dark", shown: ["Theme: Dark"], stored: "dark" }, "another tab's Dark applies");
+    arrive("localStorage.setItem('prismcast-theme', 'light');", "{ key: 'prismcast-theme', newValue: 'dark' }");
+    assert.deepEqual(readTheme(ctx), { attribute: "light", shown: ["Theme: Light"], stored: "light" }, "the stored choice wins over the event's own value");
+    arrive("localStorage.setItem('harness-other-key', 'dark');", "{ key: 'harness-other-key', newValue: 'dark' }");
+    assert.equal(ctx.evaluate("document.documentElement.getAttribute('data-theme')"), "light", "another key's event leaves the choice alone");
+    arrive("localStorage.clear();", "{ key: null }");
+    assert.deepEqual(readTheme(ctx), { attribute: null, shown: ["Theme: Auto"], stored: null }, "a cleared storage reads as Auto");
+  });
+});
+
 describe("shared.ts: persistDisplayPrefs", () => {
 
   test("POSTs the supplied body as JSON to /config/channels/display-prefs", async () => {

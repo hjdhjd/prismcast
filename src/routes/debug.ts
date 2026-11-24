@@ -206,13 +206,13 @@ function generateDebugStyles(): string {
     ".debug-raw label { display: block; font-size: 0.85rem; color: var(--text-secondary); margin-bottom: 6px; }",
     ".debug-raw input { width: 100%; box-sizing: border-box; padding: 8px 12px; border: 1px solid var(--border-default); border-radius: 6px;",
     "  font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', monospace; font-size: 0.85rem; background: var(--surface-page); color: var(--text-primary); }",
-    ".debug-raw input:focus { outline: none; border-color: var(--border-focus); box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.15); }",
+    ".debug-raw input:focus { outline: none; border-color: var(--border-focus); box-shadow: 0 0 0 3px var(--border-focus); }",
     ".debug-raw .debug-raw-hint { font-size: 0.75rem; color: var(--text-muted); margin-top: 4px; }",
 
     // Environment variable override warning.
     ".debug-env-warning { background: var(--status-warning-bg); border: 1px solid var(--status-warning-border); border-radius: 8px; padding: 12px 16px;",
     "  margin-bottom: 24px; font-size: 0.85rem; color: var(--status-warning-text); line-height: 1.5; }",
-    ".debug-env-warning code { font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', monospace; background: rgba(128, 128, 128, 0.15);",
+    ".debug-env-warning code { font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', monospace; background: var(--surface-tint);",
     "  padding: 1px 5px; border-radius: 3px; font-size: 0.8rem; }"
 
   ].join("\n");

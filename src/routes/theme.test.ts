@@ -1,59 +1,98 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * theme.test.ts: Unit tests for the theme system in theme.ts. The exports are generateThemeStyles (CSS string with light + dark theme variables),
- * getStreamHealthColorVars (map of health states to CSS variable references), and getLogLevelColorVars (map of log levels to CSS variable references). The
- * tests verify the structural guarantees - that every documented token is present, that the dark-mode block uses prefers-color-scheme, that each stream row tint
- * shades its own health indicator, and that the helper maps return the documented set of keys mapping to var(--*) references that resolve at render time.
+ * theme.test.ts: Unit tests for the theme system in theme.ts. The exports are generateThemeStyles (the CSS string declaring every token once for light and dark mode),
+ * THEME_COLORS (the model each color token derives from), THEME_CHOICE (the theme choice a browser keeps), getStreamHealthColorVars (map of health states to CSS
+ * variable references), and getLogLevelColorVars (map of log levels to CSS variable references). The tests verify the structural guarantees - that every
+ * documented token is present and declared once as a light-dark() pair, a tint or an alias, that a forced mode sets color-scheme alone, that each stream row tint
+ * mixes its own health indicator, that each text pair reads at its contrast floor in each mode, and that the helper maps return the documented set of keys
+ * mapping to var(--*) references that resolve at render time.
  */
+import { THEME_CHOICE, THEME_COLORS, generateThemeStyles, getLogLevelColorVars, getStreamHealthColorVars } from "./theme.ts";
 import { describe, test } from "node:test";
-import { generateThemeStyles, getLogLevelColorVars, getStreamHealthColorVars } from "./theme.ts";
 import { BADGE_VARIANTS } from "./components.ts";
+import type { OklchColor } from "./theme.ts";
 import assert from "node:assert/strict";
 
 /**
- * Reads every "--stream-<state>: #rrggbb;" health indicator declaration out of one theme block. The tint tokens never match, since they are rgba() values
- * rather than hex ones.
- * @param block - The slice of generated CSS holding one theme block.
- * @returns A map from health state to its indicator's red, green, and blue components.
+ * Reads every custom property the :root block declares, in order, with its value.
+ * @param css - The generated CSS.
+ * @returns Each declaration as a name and its value, in the order the block declares them.
  */
-function readIndicatorTriples(block: string): Map<string, number[]> {
+function readRootDeclarations(css: string): { name: string; value: string }[] {
 
-  const triples = new Map<string, number[]>();
+  const block = css.slice(css.indexOf(":root {"), css.indexOf("\n}"));
 
-  for(const match of block.matchAll(/--stream-([a-z]+)\s*:\s*#([0-9a-fA-F]{6})\s*;/g)) {
-
-    const [ , state, hex ] = match;
-
-    if((state !== undefined) && (hex !== undefined)) {
-
-      triples.set(state, [ hex.slice(0, 2), hex.slice(2, 4), hex.slice(4, 6) ].map((pair) => parseInt(pair, 16)));
-    }
-  }
-
-  return triples;
+  return Array.from(block.matchAll(/^ {2}(--[a-z0-9-]+): (.+);$/gm), ([ , name = "", value = "" ]) => ({ name, value }));
 }
 
 /**
- * Reads every "--stream-tint-<state>: rgba(r, g, b, a);" row tint declaration out of one theme block. The alpha component is deliberately not captured - a tint
- * is expected to differ from its indicator in opacity and in nothing else.
- * @param block - The slice of generated CSS holding one theme block.
- * @returns A map from health state to its tint's red, green, and blue components.
+ * Resolves a color token to its OKLCH color in one mode, following an alias to the token it reads.
+ * @param name - The token's name.
+ * @param mode - The mode.
+ * @returns The color.
  */
-function readTintTriples(block: string): Map<string, number[]> {
+function resolveColor(name: string, mode: "dark" | "light"): OklchColor {
 
-  const triples = new Map<string, number[]>();
+  const token = THEME_COLORS.get(name);
 
-  for(const match of block.matchAll(/--stream-tint-([a-z]+)\s*:\s*rgba\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,/g)) {
+  assert.ok(token, "the theme defines " + name);
 
-    const [ , state, red, green, blue ] = match;
+  switch(token.kind) {
 
-    if((state !== undefined) && (red !== undefined) && (green !== undefined) && (blue !== undefined)) {
+    case "alias": {
 
-      triples.set(state, [ red, green, blue ].map((component) => parseInt(component, 10)));
+      return resolveColor(token.token, mode);
+    }
+
+    case "fixed": {
+
+      return token.color;
+    }
+
+    case "pair": {
+
+      return token[mode];
+    }
+
+    case "tint": {
+
+      throw new Error(name + " is a translucent tint, which has no solid color to measure.");
     }
   }
+}
 
-  return triples;
+/**
+ * Computes a color's WCAG 2 relative luminance: OKLCH to OKLab, then to linear sRGB with each channel clipped to the gamut, then the channels' weighted sum.
+ * @param color - The color.
+ * @returns The relative luminance, from 0 to 1.
+ */
+function relativeLuminance({ chroma, hue, lightness }: OklchColor): number {
+
+  const a = chroma * Math.cos((hue * Math.PI) / 180);
+  const b = chroma * Math.sin((hue * Math.PI) / 180);
+  const long = (lightness + (0.3963377774 * a) + (0.2158037573 * b)) ** 3;
+  const medium = (lightness - (0.1055613458 * a) - (0.0638541728 * b)) ** 3;
+  const short = (lightness - (0.0894841775 * a) - (1.291485548 * b)) ** 3;
+  const clip = (channel: number): number => Math.min(1, Math.max(0, channel));
+  const red = clip((4.0767416621 * long) - (3.3077115913 * medium) + (0.2309699292 * short));
+  const green = clip((-1.2684380046 * long) + (2.6097574011 * medium) - (0.3413193965 * short));
+  const blue = clip((-0.0041960863 * long) - (0.7034186147 * medium) + (1.707614701 * short));
+
+  return (0.2126 * red) + (0.7152 * green) + (0.0722 * blue);
+}
+
+/**
+ * Computes the WCAG 2 contrast ratio of a text token on a background token in one mode.
+ * @param foreground - The text token.
+ * @param background - The background token.
+ * @param mode - The mode.
+ * @returns The contrast ratio, from 1 to 21.
+ */
+function contrastRatio(foreground: string, background: string, mode: "dark" | "light"): number {
+
+  const [ lighter = 0, darker = 0 ] = [ relativeLuminance(resolveColor(foreground, mode)), relativeLuminance(resolveColor(background, mode)) ].toSorted((x, y) => y - x);
+
+  return (lighter + 0.05) / (darker + 0.05);
 }
 
 describe("generateThemeStyles", () => {
@@ -66,24 +105,29 @@ describe("generateThemeStyles", () => {
     assert.ok(css.length > 0, "generated CSS should be a non-empty string");
   });
 
-  test("opens with the :root selector for the light theme", () => {
+  test("opens with the :root selector that declares every token", () => {
 
-    // The light theme is the default (declared on :root) and the dark theme overrides via prefers-color-scheme. The structure depends on this ordering so that
-    // dark mode can override variables defined in :root.
+    // Every token is declared once under :root, for light and dark mode, so the page's color-scheme alone picks the mode each light-dark() pair resolves to.
     const css = generateThemeStyles();
 
-    assert.match(css, /:root \{/, "should declare a :root block");
+    assert.match(css, /^:root \{/, "should open with the :root block");
   });
 
-  test("includes the dark mode media query block", () => {
+  test("follows the operating system's mode on :root, and each forced mode sets color-scheme alone", () => {
 
-    // Dark mode is wired through prefers-color-scheme. A regression that drops this block would silently disable dark mode.
+    /* The root declares light and dark mode, so the page follows the operating system until the theme choice forces one. A forced mode's rule sets color-scheme
+     * and nothing else, because each token's light-dark() pair resolves against it, and the sheet holds no media query, whose mode no stored choice could
+     * override.
+     */
     const css = generateThemeStyles();
+    const forced = THEME_CHOICE.modes.map((mode) => ":root[" + THEME_CHOICE.attribute + "=\"" + mode + "\"] { color-scheme: " + mode + "; }");
 
-    assert.match(css, /@media \(prefers-color-scheme: dark\)/, "should include the dark mode media query");
+    assert.match(css, /^:root \{\n {2}color-scheme: light dark;$/m, "the root follows the operating system's mode");
+    assert.deepEqual(css.split("\n").filter((line) => line.startsWith(":root[")), forced, "each forced mode sets color-scheme alone");
+    assert.equal(css.includes("@media"), false, "no media query decides the mode");
   });
 
-  test("declares every documented surface color token in the light theme", () => {
+  test("declares every documented surface color token", () => {
 
     const css = generateThemeStyles();
     const surfaceTokens = [
@@ -159,20 +203,33 @@ describe("generateThemeStyles", () => {
     }
   });
 
-  test("declares dark theme overrides for the same surface tokens", () => {
+  test("declares each token once, its light and dark values together in one light-dark() pair", () => {
 
-    // The dark theme block must declare surface variables again so they cascade above the light defaults. We carve out the dark block by index and check it has
-    // the matching variables.
-    const css = generateThemeStyles();
-    const darkStart = css.indexOf("@media (prefers-color-scheme: dark)");
+    // A token declared twice would let a later declaration silently replace its value, and a token outside the model would carry no contrast or mode guarantee, so
+    // the block declares exactly the model's colors followed by the font and radius tokens, each once.
+    const names = readRootDeclarations(generateThemeStyles()).map(({ name }) => name);
 
-    assert.notEqual(darkStart, -1, "dark mode media query should be present");
+    assert.deepEqual(names, [ ...THEME_COLORS.keys(), "--font-mono", "--radius-sm", "--radius-md", "--radius-lg", "--radius-xl" ],
+      "each token is declared once, in order");
 
-    const darkBlock = css.slice(darkStart);
+    for(const token of [ "--surface-page", "--text-primary", "--stream-healthy" ]) {
 
-    assert.match(darkBlock, /--surface-page:/, "dark block should override --surface-page");
-    assert.match(darkBlock, /--text-primary:/, "dark block should override --text-primary");
-    assert.match(darkBlock, /--stream-healthy:/, "dark block should override --stream-healthy");
+      assert.match(generateThemeStyles(), new RegExp(token + ": light-dark\\(oklch\\([^)]+\\), oklch\\([^)]+\\)\\);"), token + " pairs its light and dark values");
+    }
+  });
+
+  test("every color token is a light-dark() pair, a color-mix() tint or a var() alias, and the log viewer's tokens hold one color in every mode", () => {
+
+    /* A color declared as a single value would hold whatever the mode, so it would read wrongly in one of them. The log viewer is the exception: its surface stays
+     * dark whichever mode the page is in, so each of its --dark-* tokens holds one plain color.
+     */
+    const declarations = readRootDeclarations(generateThemeStyles()).filter(({ name }) => (name !== "--font-mono") && !name.startsWith("--radius-"));
+    const logViewer = declarations.filter(({ name }) => name.startsWith("--dark-"));
+
+    assert.ok(logViewer.length > 0, "the log viewer's tokens are declared");
+    assert.deepEqual(declarations.filter(({ name, value }) => !name.startsWith("--dark-") && !/^(?:light-dark|color-mix|var)\(/.test(value)), [],
+      "every color token outside the log viewer's set follows the mode");
+    assert.deepEqual(logViewer.filter(({ value }) => !/^oklch\([^()]+\)$/.test(value)), [], "each log viewer token holds one plain color");
   });
 
   test("declares font-mono for the monospace font stack", () => {
@@ -192,60 +249,77 @@ describe("generateThemeStyles", () => {
     }
   });
 
-  test("every stream row tint carries the rgb triple of the health indicator it shades, in both theme blocks", () => {
+  test("every translucent tint mixes its own base token with transparency in each mode", () => {
 
-    /* The tint tokens are literal rgba() strings - nothing in the module derives one from its indicator - so the agreement between a tint and the color it
-     * shades can only be asserted from the outside. We read the tinted state names out of the CSS rather than listing them here, so a tint added later is
-     * covered without touching this test, and we resolve the light and dark blocks separately because the dark block brightens some indicators and its tints
-     * have to follow.
+    /* A tint is a color-mix() of the token it shades rather than a color of its own, so it follows its base in each mode. Each stream row tint shades its own
+     * health indicator, and the user channel tints and the focus ring shade the accent. The tints are read from the model, so a tint added later is covered, and
+     * the bases are listed here, because which token a tint shades is the guarantee.
      */
-    const css = generateThemeStyles();
-    const darkStart = css.indexOf("@media (prefers-color-scheme: dark)");
+    const bases: Record<string, string> = {
 
-    assert.notEqual(darkStart, -1, "dark mode media query should be present");
+      "--border-focus": "--interactive-primary",
+      "--stream-tint-buffering": "--stream-buffering",
+      "--stream-tint-error": "--stream-error",
+      "--stream-tint-recovering": "--stream-recovering",
+      "--stream-tint-stalled": "--stream-stalled",
+      "--user-channel-tint": "--interactive-primary",
+      "--user-channel-tint-hover": "--interactive-primary"
+    };
+    const tints = Array.from(THEME_COLORS.entries()).filter(([ , token ]) => token.kind === "tint").map(([name]) => name);
+    const declared = new Map(readRootDeclarations(generateThemeStyles()).map(({ name, value }) => [ name, value ]));
 
-    const blocks = { dark: css.slice(darkStart), light: css.slice(0, darkStart) };
+    assert.deepEqual(tints.toSorted(), Object.keys(bases).toSorted(), "the model's tints are the ones whose bases are listed");
 
-    for(const [ blockName, block ] of Object.entries(blocks)) {
+    for(const tint of tints) {
 
-      const indicators = readIndicatorTriples(block);
-      const tints = readTintTriples(block);
+      const mix = "color-mix\\(in oklch, var\\(" + (bases[tint] ?? "") + "\\) \\d+%, transparent\\)";
 
-      // A block that parsed to nothing would make every comparison below vacuously true, so the parse is asserted before anything is compared.
-      assert.ok(indicators.size > 0, "the " + blockName + " block should declare stream health indicators");
-      assert.ok(tints.size > 0, "the " + blockName + " block should declare stream row tints");
-
-      for(const [ state, tint ] of tints) {
-
-        const indicator = indicators.get(state);
-
-        assert.ok(indicator, "the " + blockName + " block should declare a --stream-" + state + " indicator for its tint to shade");
-        assert.deepEqual(tint, indicator, "--stream-tint-" + state + " in the " + blockName + " block should carry the --stream-" + state + " triple");
-      }
+      assert.match(declared.get(tint) ?? "", new RegExp("^light-dark\\(" + mix + ", " + mix + "\\)$"), tint + " mixes " + String(bases[tint]) + " in each mode");
     }
   });
 
-  test("declares each badge variant's background and text token in both theme blocks, the tag pair reading the colors the tag pills use", () => {
+  test("declares each badge variant's background and text token, the tag pair reading the colors the tag pills use", () => {
 
-    /* The stylesheet maps one rule over BADGE_VARIANTS that reads each variant's background and text tokens, so a variant missing a token in either block
-     * would render with no color in that theme. The tag pair is asserted verbatim because it carries the surface and text colors the tag pills read, rather
-     * than a hue of its own.
+    /* The stylesheet maps one rule over BADGE_VARIANTS that reads each variant's background and text tokens, so a variant missing a token would render with no
+     * color. The tag pair is asserted verbatim because it carries the surface and text colors the tag pills read, rather than a hue of its own.
      */
     const css = generateThemeStyles();
-    const darkStart = css.indexOf("@media (prefers-color-scheme: dark)");
 
-    assert.notEqual(darkStart, -1, "dark mode media query should be present");
+    for(const variant of BADGE_VARIANTS) {
 
-    for(const [ blockName, block ] of Object.entries({ dark: css.slice(darkStart), light: css.slice(0, darkStart) })) {
+      assert.match(css, new RegExp("--badge-" + variant + "-bg:"), "the theme declares --badge-" + variant + "-bg");
+      assert.match(css, new RegExp("--badge-" + variant + "-text:"), "the theme declares --badge-" + variant + "-text");
+    }
 
-      for(const variant of BADGE_VARIANTS) {
+    assert.match(css, /--badge-tag-bg: var\(--surface-elevated\);/, "the tag background is the elevated surface");
+    assert.match(css, /--badge-tag-text: var\(--text-secondary\);/, "the tag text is the secondary text color");
+  });
 
-        assert.match(block, new RegExp("--badge-" + variant + "-bg:"), "the " + blockName + " block declares --badge-" + variant + "-bg");
-        assert.match(block, new RegExp("--badge-" + variant + "-text:"), "the " + blockName + " block declares --badge-" + variant + "-text");
+  test("each text pair reads at its contrast floor in each mode", () => {
+
+    /* WCAG 2 contrast, computed from the model's own OKLCH numbers through linear sRGB with each channel clipped to the gamut, so the figures are the ones the
+     * emitted stylesheet draws. The inverse text sits on every interactive fill and its hover, and the body and heading text on the page and the elevated
+     * surface, each at 4.5:1; the muted text, which carries only hints and counts, on the page at 3:1.
+     */
+    const fills = Array.from(THEME_COLORS.keys()).filter((name) => name.startsWith("--interactive-"));
+    const texts = [ "--text-primary", "--text-secondary", "--text-heading", "--text-heading-secondary" ];
+    const surfaces = [ "--surface-page", "--surface-elevated" ];
+    const pairs = [
+      ...fills.map((fill) => ({ background: fill, floor: 4.5, foreground: "--text-inverse" })),
+      ...texts.flatMap((foreground) => surfaces.map((background) => ({ background, floor: 4.5, foreground }))),
+      { background: "--surface-page", floor: 3, foreground: "--text-muted" }
+    ];
+
+    assert.ok(fills.length > 10, "the interactive fills and their hovers are read from the model");
+
+    for(const mode of [ "light", "dark" ] as const) {
+
+      for(const { background, floor, foreground } of pairs) {
+
+        const ratio = contrastRatio(foreground, background, mode);
+
+        assert.ok(ratio >= floor, foreground + " on " + background + " in " + mode + " mode reads " + ratio.toFixed(2) + ":1, under " + String(floor) + ":1");
       }
-
-      assert.match(block, /--badge-tag-bg: var\(--surface-elevated\);/, "the " + blockName + " block's tag background is the elevated surface");
-      assert.match(block, /--badge-tag-text: var\(--text-secondary\);/, "the " + blockName + " block's tag text is the secondary text color");
     }
   });
 
@@ -339,7 +413,7 @@ describe("getLogLevelColorVars", () => {
 
   test("default maps to the secondary text color so non-error/warn entries inherit the body color", () => {
 
-    // The default level routes to the secondary dark-text token because the logs panel renders against a dark surface in both themes.
+    // The default level routes to the secondary dark-text token because the logs panel renders against a dark surface in every mode.
     const vars = getLogLevelColorVars();
 
     assert.equal(vars["default"], "var(--dark-text-secondary)");

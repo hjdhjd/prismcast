@@ -47,6 +47,7 @@ export const ACTIONS = {
   copyStreamUrl: "copy-stream-url",
   createTag: "create-tag",
   createTagOnEnter: "create-tag-on-enter",
+  cycleTheme: "cycle-theme",
   deleteChannel: "delete-channel",
   deleteTag: "delete-tag",
   deleteUserProfile: "delete-user-profile",
