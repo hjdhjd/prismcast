@@ -60,13 +60,17 @@ export function powerShellInvocation(command: string): string[] {
  * after the parent has gone and reports through a log of its own. A child that fails to start is reported in this process's log.
  * @param command - The executable to run.
  * @param args - Its arguments.
- * @param spawnImpl - The spawn the child starts through; defaults to Node's, injectable so a suite reads the options without starting a process.
+ * @param options - How the child starts.
+ * @param options.env - The environment the child starts with, this process's unless a caller states one.
+ * @param options.spawnImpl - The spawn the child starts through; defaults to Node's, injectable so a suite reads the options without starting a process.
  */
-export function spawnDetached(command: string, args: readonly string[], spawnImpl: typeof spawn = spawn): void {
+export function spawnDetached(command: string, args: readonly string[], { env = process.env, spawnImpl = spawn }: { readonly env?: NodeJS.ProcessEnv;
+  readonly spawnImpl?: typeof spawn; } = {}): void {
 
   const child = spawnImpl(command, [...args], {
 
     detached: true,
+    env,
     stdio: "ignore",
     windowsHide: true
   });

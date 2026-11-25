@@ -2,20 +2,19 @@
  *
  * powershell.test.ts: Unit tests for the PowerShell module. The quoting rows read a value with no quote, a value whose quote is doubled and an empty value; the
  * composition row reads the script block and the literals after it; the invocation row reads the hidden-window flags, -Command and the command in order; the
- * indent row reads each depth's prefix; and the spawn rows hand the detached spawn a recording stand-in for Node's spawn, reading the options, the unref and
- * the warning a failed start logs,
- * without starting a process. Each fragment row reads the fragment's lines by exact equality against lines written out here or, for the console break's
- * source, the graceful task stop and the service stop, in powershell.helpers.ts, and the exit wait's bound and the task stop's ceiling are each read as their
- * value.
+ * indent row reads each depth's prefix; and the spawn rows hand the detached spawn a recording stand-in for Node's spawn, reading the options, the environment
+ * the child starts with, the unref and the warning a failed start logs, without starting a process. Each fragment row reads the fragment's lines by exact
+ * equality against lines written out here or, for the console break's source, the graceful task stop and the service stop, in powershell.helpers.ts, and the
+ * exit wait's bound and the task stop's ceiling are each read as their value.
  */
 import { CONSOLE_BREAK_SOURCE, EXIT_WAIT_SECONDS, GRACEFUL_TASK_STOP, HELPER_LOG_FUNCTION, POWERSHELL_HIDDEN_FLAGS, SERVICE_STOP, TASK_STOP_AND_POLL,
   TASK_STOP_SECONDS, WAIT_FOR_PARENT, composePowerShellCommand, indent, powerShellInvocation, powerShellLiteral, spawnDetached } from "./powershell.ts";
 import { CONSOLE_BREAK_SOURCE_LINES, GRACEFUL_TASK_STOP_LINES } from "./powershell.helpers.ts";
+import type { SpawnOptions, spawn } from "node:child_process";
 import { describe, test } from "node:test";
 import { EventEmitter } from "node:events";
 import { LOG } from "../utils/index.ts";
 import assert from "node:assert/strict";
-import type { spawn } from "node:child_process";
 
 describe("powerShellLiteral", () => {
 
@@ -67,16 +66,24 @@ describe("indent", () => {
 
 describe("spawnDetached", () => {
 
-  test("starts the child detached, with its streams ignored and its window hidden, and unreferences it", () => {
+  // One call the recording spawn below was handed.
+  interface SpawnCall {
 
-    const received: { args: readonly string[]; command: string; options: unknown }[] = [];
+    readonly args: readonly string[];
+    readonly command: string;
+    readonly options: SpawnOptions;
+  }
+
+  // A recording stand-in for Node's spawn: it records each call and returns a child whose unref is counted, so no process starts.
+  function makeRecordingSpawn(): { calls: SpawnCall[]; spawnImpl: typeof spawn; unrefs: () => number } {
+
+    const calls: SpawnCall[] = [];
 
     let unrefs = 0;
 
-    // The stand-in records what it is handed and returns a child whose unref is counted, so no process starts.
-    const recordingSpawn = (command: string, args: readonly string[], options: unknown): { on: () => void; unref: () => void } => {
+    const recordingSpawn = (command: string, args: readonly string[], options: SpawnOptions): { on: () => void; unref: () => void } => {
 
-      received.push({ args, command, options });
+      calls.push({ args, command, options });
 
       return {
 
@@ -88,11 +95,29 @@ describe("spawnDetached", () => {
       };
     };
 
-    spawnDetached("powershell.exe", [ "-Command", "x" ], recordingSpawn as unknown as typeof spawn);
+    return { calls, spawnImpl: recordingSpawn as unknown as typeof spawn, unrefs: (): number => unrefs };
+  }
 
-    assert.deepEqual(received, [{ args: [ "-Command", "x" ], command: "powershell.exe", options: { detached: true, stdio: "ignore", windowsHide: true } }],
-      "one spawn with the command, its arguments and the detached options");
-    assert.equal(unrefs, 1, "the child was unreferenced once");
+  test("starts the child detached, with this process's environment, its streams ignored and its window hidden, and unreferences it", () => {
+
+    const recording = makeRecordingSpawn();
+
+    spawnDetached("powershell.exe", [ "-Command", "x" ], { spawnImpl: recording.spawnImpl });
+
+    assert.deepEqual(recording.calls, [{ args: [ "-Command", "x" ], command: "powershell.exe",
+      options: { detached: true, env: process.env, stdio: "ignore", windowsHide: true } }], "one spawn with the command, its arguments and the detached options");
+    assert.equal(recording.calls[0]?.options.env, process.env, "the environment is this process's own when the caller states none");
+    assert.equal(recording.unrefs(), 1, "the child was unreferenced once");
+  });
+
+  test("starts the child with the environment the caller states", () => {
+
+    const recording = makeRecordingSpawn();
+    const env = { Path: "C:\\nodejs" };
+
+    spawnDetached("powershell.exe", [ "-Command", "x" ], { env, spawnImpl: recording.spawnImpl });
+
+    assert.equal(recording.calls[0]?.options.env, env, "the spawn receives the stated environment itself");
   });
 
   test("logs a child that fails to start as one warning carrying the error, rather than raising it", (t) => {
@@ -103,7 +128,7 @@ describe("spawnDetached", () => {
     // error event with no listener throws from the emit, so a spawn that attached none fails this row.
     const child = Object.assign(new EventEmitter(), { unref: (): void => { /* Nothing holds the loop. */ } });
 
-    spawnDetached("powershell.exe", [ "-Command", "x" ], ((): EventEmitter => child) as unknown as typeof spawn);
+    spawnDetached("powershell.exe", [ "-Command", "x" ], { spawnImpl: ((): EventEmitter => child) as unknown as typeof spawn });
     child.emit("error", new Error("spawn powershell.exe ENOENT"));
 
     assert.deepEqual(warn.mock.calls.map((call) => call.arguments),

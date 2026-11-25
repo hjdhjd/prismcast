@@ -12,7 +12,8 @@ import url from "node:url";
 
 /* These utilities provide platform detection and service-related functionality. The isRunningAsService() function checks for an environment variable set by the
  * service definition, allowing the application to adapt its restart behavior based on whether it's managed by a service manager or running standalone. The
- * machine's load average is read here too, through the platform check that tells a machine with one from Windows, for the capture warnings that log it.
+ * machine's load average is read here too, through the platform check that tells a machine with one from Windows, for the capture warnings that log it. The
+ * environment an upgrade command starts with is composed here as well, beside the Node executable's path, because each answers a question about the running Node.
  */
 
 // getPlatform() maps every recognized process.platform value to one of this union's members: "darwin" and "win32" map explicitly, and everything else (Linux,
@@ -189,6 +190,29 @@ export function getNodeExecutablePath(): string {
 
   // No symlink found; fall back to the resolved path.
   return resolvedPath;
+}
+
+/**
+ * Returns the environment for a command that must find the running Node's own npm: the input's variables, with the folder of the running Node first on the PATH.
+ * A service keeps the PATH it was installed with, and under a version manager that PATH can name another Node's folder, where npm reports and installs into
+ * that Node's global prefix. Composing the PATH as each command starts follows whichever Node is running and writes nothing anywhere, so no stale folder builds
+ * up across Node changes. A later entry spelled exactly as the folder is dropped, and every other entry and variable is the input's. Windows names the
+ * variable Path, so the one key named PATH in any letter case is read and rewritten in place, leaving the child no second key that differs from it only in
+ * case, and an environment with no such key gains PATH holding the folder alone.
+ * @param options - The environment and the Node executable to compose from.
+ * @param options.env - The environment to compose from, this process's unless a caller states one. It is read and never changed.
+ * @param options.execPath - The Node executable whose folder leads the PATH, the running Node's unless a caller states one.
+ * @returns A new environment record.
+ */
+export function getNodeFirstEnvironment({ env = process.env, execPath = process.execPath }: { readonly env?: NodeJS.ProcessEnv;
+  readonly execPath?: string; } = {}): NodeJS.ProcessEnv {
+
+  const folder = path.dirname(execPath);
+  const key = Object.keys(env).find((name) => name.toUpperCase() === "PATH") ?? "PATH";
+  const value = env[key] ?? "";
+  const later = (value === "") ? [] : value.split(path.delimiter).filter((entry) => entry !== folder);
+
+  return { ...env, [key]: [ folder, ...later ].join(path.delimiter) };
 }
 
 // A Homebrew Cellar path, <prefix>/Cellar/<formula>/<version>/<rest>, with the parts its opt form <prefix>/opt/<formula>/<rest> keeps named.

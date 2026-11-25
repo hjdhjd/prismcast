@@ -5,8 +5,8 @@
  * value in afterEach so cross-test pollution is impossible.
  */
 import { after, afterEach, before, beforeEach, describe, mock, test } from "node:test";
-import { getNodeExecutablePath, getOneMinuteLoad, getPlatform, getPrismCastEntryPoint, getPrismCastWorkingDirectory, getServiceManager, isRunningAsService,
-  isRunningInContainer, preferHomebrewOptPath } from "./platform.ts";
+import { getNodeExecutablePath, getNodeFirstEnvironment, getOneMinuteLoad, getPlatform, getPrismCastEntryPoint, getPrismCastWorkingDirectory, getServiceManager,
+  isRunningAsService, isRunningInContainer, preferHomebrewOptPath } from "./platform.ts";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 import os from "node:os";
@@ -272,6 +272,59 @@ describe("getNodeExecutablePath", () => {
     }
 
     assert.equal(resolvedResult, realpathSync(process.execPath), "symlink (or fallback) resolves to current node binary");
+  });
+});
+
+describe("getNodeFirstEnvironment", () => {
+
+  /* A Node executable and the folders beside it on a PATH, built with the host's own separators, so each row composes its PATH the way the helper splits one.
+   * Each row states its environment and executable rather than reading this process's, so the answer is the same on every host.
+   */
+  const execPath = path.join(path.sep, "versions", "node", "bin", "node");
+  const folder = path.dirname(execPath);
+  const home = path.join(path.sep, "home", "user");
+  const usrBin = path.join(path.sep, "usr", "bin");
+  const bin = path.join(path.sep, "bin");
+  const pathOf = (...entries: string[]): string => entries.join(path.delimiter);
+
+  test("puts the Node's folder first on the PATH and keeps every other variable", () => {
+
+    assert.deepEqual(getNodeFirstEnvironment({ env: { HOME: home, PATH: pathOf(usrBin, bin) }, execPath }), { HOME: home, PATH: pathOf(folder, usrBin, bin) });
+  });
+
+  test("moves the folder first when it stands later, so it appears once", () => {
+
+    assert.deepEqual(getNodeFirstEnvironment({ env: { PATH: pathOf(usrBin, folder, bin) }, execPath }), { PATH: pathOf(folder, usrBin, bin) });
+  });
+
+  test("leaves a PATH that already opens with the folder unchanged", () => {
+
+    assert.deepEqual(getNodeFirstEnvironment({ env: { PATH: pathOf(folder, usrBin, bin) }, execPath }), { PATH: pathOf(folder, usrBin, bin) });
+  });
+
+  test("drops a later occurrence of a folder that already stands first", () => {
+
+    assert.deepEqual(getNodeFirstEnvironment({ env: { PATH: pathOf(folder, usrBin, folder, bin) }, execPath }), { PATH: pathOf(folder, usrBin, bin) });
+  });
+
+  test("rewrites a Path key, as Windows names it, in place and adds no PATH key beside it", () => {
+
+    assert.deepEqual(getNodeFirstEnvironment({ env: { HOME: home, Path: pathOf(usrBin, bin) }, execPath }), { HOME: home, Path: pathOf(folder, usrBin, bin) },
+      "one Path key holding the folder first, and no second key that differs only in case");
+  });
+
+  test("writes PATH holding the folder alone when the environment has no PATH key", () => {
+
+    assert.deepEqual(getNodeFirstEnvironment({ env: { HOME: home }, execPath }), { HOME: home, PATH: folder });
+  });
+
+  test("returns a new record and leaves the environment it was given unchanged", () => {
+
+    const env = { HOME: home, PATH: pathOf(usrBin, bin) };
+    const result = getNodeFirstEnvironment({ env, execPath });
+
+    assert.notEqual(result, env, "the answer is a record of its own");
+    assert.deepEqual(env, { HOME: home, PATH: pathOf(usrBin, bin) }, "and the input holds what it held");
   });
 });
 

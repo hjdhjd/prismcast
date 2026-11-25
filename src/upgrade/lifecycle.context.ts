@@ -2,16 +2,17 @@
  *
  * lifecycle.context.ts: The default adapter that produces an UpgradeLifecycleContext from real runtime I/O. The strategies in lifecycle.ts are pure functions
  * over the context; this file is the only place in the upgrade-lifecycle module that spawns a process, lists the running service's processes, reads the
- * upgrade log's path, or reads process.pid / process.platform. Tests bypass this file entirely by constructing UpgradeLifecycleContext literals inline.
+ * upgrade log's path, or reads process.pid / process.platform. lifecycle.test.ts drives the strategies through UpgradeLifecycleContext literals, and
+ * lifecycle.context.test.ts covers this adapter.
  */
 import type { UpgradeLifecycleContext, UpgradeRunResult } from "./lifecycle.ts";
+import { getNodeFirstEnvironment, isRunningAsService } from "../utils/platform.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Nullable } from "../types/index.ts";
 import { SERVICE_NAME } from "../identity.ts";
 import type { ServiceProcesses } from "../service/generators.ts";
 import { findWindowsServiceProcesses } from "../service/generators.ts";
 import { getUpgradeLogPath } from "../config/paths.ts";
-import { isRunningAsService } from "../utils/platform.ts";
 import { spawn } from "node:child_process";
 import { spawnDetached } from "../service/powershell.ts";
 import { systemClock } from "homebridge-plugin-utils";
@@ -28,6 +29,9 @@ export interface LifecycleContextOptions {
 
   // The deadline, in milliseconds, applied to the in-process upgrade command. Omitted runs the command unbounded.
   readonly commandTimeoutMs?: number;
+
+  // The spawn the Windows handoff helper starts through. Omitted takes Node's, which the PowerShell module's detached spawn defaults to.
+  readonly spawnImpl?: typeof spawn;
 }
 
 /**
@@ -36,6 +40,9 @@ export interface LifecycleContextOptions {
  * The command arrives as a shell-style line ("npm install -g prismcast@latest", "brew update && brew upgrade prismcast"), so it runs through the platform shell
  * rather than being split into an argv. Inheriting stdio is why this uses spawn rather than a promisified exec: exec captures output into buffers it hands back
  * at the end, which would hide a long install's progress from the user entirely.
+ *
+ * The command starts with the running Node's folder first on its PATH, through getNodeFirstEnvironment() in utils/platform.ts, so the npm it runs is this
+ * Node's own even where a service's saved PATH names another Node's folder first.
  *
  * The optional deadline kills a command that stops making progress. SIGTERM gives the package manager a chance to unwind; the exit that follows carries a signal
  * rather than a zero code, so the killed command reports failure through the normal path with no special case.
@@ -49,7 +56,7 @@ export interface LifecycleContextOptions {
 async function runShellCommand(cmd: string, options: { readonly cwd?: string; readonly timeoutMs?: number }, clock: Clock): Promise<UpgradeRunResult> {
 
   const { promise, resolve } = Promise.withResolvers<UpgradeRunResult>();
-  const child = spawn(cmd, { cwd: options.cwd, shell: true, stdio: "inherit" });
+  const child = spawn(cmd, { cwd: options.cwd, env: getNodeFirstEnvironment(), shell: true, stdio: "inherit" });
   const deadline = (options.timeoutMs === undefined) ? undefined : clock.schedule(() => { child.kill("SIGTERM"); }, options.timeoutMs);
 
   // Both terminal events route through one settle so the deadline timer is always cleared, whichever way the command ends. A second call is harmless: the first
@@ -71,9 +78,10 @@ async function runShellCommand(cmd: string, options: { readonly cwd?: string; re
 /**
  * Builds the default UpgradeLifecycleContext from real runtime I/O.
  *
- * runCommand inherits the user's terminal so npm/brew output flows live; it captures only the exit outcome, not the captured stdio. spawnDetached is the
- * detached spawn in service/powershell.ts, whose doc states the options that let the child outlive the parent. The Windows handoff strategy is the sole
- * caller; on POSIX the strategy never invokes it.
+ * runCommand inherits the user's terminal so npm/brew output flows live; it captures only the exit outcome, not the captured stdio. spawnDetached starts its
+ * child through the detached spawn in service/powershell.ts, whose doc states the options that let the child outlive the parent, with the environment runCommand
+ * gives its command, so the npm the helper runs is the running Node's own as well. The Windows handoff strategy is the sole caller; on POSIX the strategy never
+ * invokes it.
  *
  * serviceTaskName resolves to the documented PrismCast service identifier when running on Windows. It is the empty string on other platforms because the field
  * is only consumed by the Windows handoff helper. We always send the identifier (rather than gating on isRunningAsService) because the helper itself probes
@@ -105,7 +113,7 @@ export function createDefaultLifecycleContext(options: LifecycleContextOptions =
     runCommand: async (cmd, commandOptions) => runShellCommand(cmd, commandOptions, clock),
     serviceProcesses: (): Nullable<ServiceProcesses> => (isRunningAsService() ? null : findWindowsServiceProcesses()),
     serviceTaskName: (process.platform === "win32") ? SERVICE_NAME : "",
-    spawnDetached,
+    spawnDetached: (command, args): void => { spawnDetached(command, args, { env: getNodeFirstEnvironment(), spawnImpl: options.spawnImpl }); },
     upgradeLogPath: getUpgradeLogPath()
   };
 }
