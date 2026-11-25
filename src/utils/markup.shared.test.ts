@@ -3,11 +3,11 @@
  * markup.shared.test.ts: Unit tests for the markup-escape primitives in markup.shared.ts. This suite covers the escape functions (escapeHtml, escapeXml), which
  * share an internal regex callback; it asserts the exact entity mapping for each metacharacter for both flavors, locks surrounding-text passthrough, and asserts
  * the apostrophe entity differs between HTML5 (&#39;) and XML (&apos;) so a future regression in either entity table or the shared regex surfaces immediately.
- * The module's third export, serializeAttrs, is the attribute serializer; it delegates value encoding to escapeHtml and is intentionally out of scope here,
- * exercised through its renderer callers rather than this primitive suite.
+ * It also covers unescapeXml, the decoder the launchd plist reader uses, by reading back what escapeXml writes. The attribute serializer, serializeAttrs,
+ * delegates value encoding to escapeHtml and is intentionally out of scope here, exercised through its renderer callers rather than this primitive suite.
  */
 import { describe, test } from "node:test";
-import { escapeHtml, escapeXml } from "./markup.shared.ts";
+import { escapeHtml, escapeXml, unescapeXml } from "./markup.shared.ts";
 import assert from "node:assert/strict";
 
 describe("escapeHtml", () => {
@@ -115,4 +115,18 @@ describe("escapeXml", () => {
 
     assert.equal(escapeXml("café — menu"), "café — menu");
   });
+});
+
+describe("unescapeXml", () => {
+
+  /* Each value is a character escapeXml rewrites or entity text a value holds literally. escapeXml writes the literal text with its ampersand escaped, so a
+   * decoder that ran a second pass, or decoded the ampersand before the other entities, would turn that text into the character it names.
+   */
+  for(const value of [ "&", "<", ">", "\"", "'", "&amp;", "&lt;", "&apos;" ]) {
+
+    test("reads back " + value + " exactly as escapeXml was given it", () => {
+
+      assert.equal(unescapeXml(escapeXml(value)), value);
+    });
+  }
 });

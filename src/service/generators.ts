@@ -6,16 +6,16 @@
  * getServiceGenerator() which uses createDefaultGeneratorIO() under the hood. Tests construct GeneratorIO literals inline so install/uninstall/start/stop run
  * against fakes that record subprocess invocations and file writes without spawning real launchctl/systemctl/powershell.exe.
  */
-import { BOOTSTRAP_ENV_VARS, getLogsDirectory } from "../config/paths.ts";
+import { BOOTSTRAP_ENV_VARS, resolveDataDir } from "../config/paths.ts";
 import { GRACEFUL_TASK_STOP, SERVICE_STOP, composePowerShellCommand, indent, powerShellLiteral } from "./powershell.ts";
 import type { Platform, ServiceManager } from "../utils/platform.ts";
 import { SERVICE_ID, SERVICE_NAME } from "../identity.ts";
+import { escapeXml, unescapeXml } from "../utils/index.ts";
 import { getNodeExecutablePath, getPrismCastEntryPoint, getPrismCastWorkingDirectory } from "../utils/platform.ts";
 import { CONFIG_METADATA } from "../config/userConfig.ts";
 import type { Nullable } from "../types/index.ts";
 import type { ProcessInfo } from "../utils/index.ts";
 import { createDefaultGeneratorIO } from "./generators.context.ts";
-import { escapeXml } from "../utils/index.ts";
 import path from "node:path";
 
 /* These generators create platform-specific service definitions that allow PrismCast to run as a managed service. Each generator produces the appropriate
@@ -56,10 +56,10 @@ export interface GeneratorIO {
   // child wrote to those streams, mirroring the shape Node's promisified execFile produces so runAndSurfaceStderr can extract diagnostic detail.
   readonly execFile: (file: string, args: string[]) => Promise<{ stderr: string; stdout: string }>;
 
-  // Synchronous filesystem existence check. Used by getServicePaths and detectStalePaths where the synchronous shape simplifies the path-comparison logic.
+  // Synchronous filesystem existence check. Used by readInstalledService and detectStalePaths where the synchronous shape simplifies the path-comparison logic.
   readonly existsSync: (path: string) => boolean;
 
-  // The detected platform. Drives generator selection and the format-specific branches of getServicePaths.
+  // The detected platform. Drives generator selection and the format-specific branches of readInstalledService.
   readonly getPlatform: () => Platform;
 
   // The directory where the platform's service file is installed (~/Library/LaunchAgents on macOS, ~/.config/systemd/user on Linux, the data dir on Windows).
@@ -75,7 +75,7 @@ export interface GeneratorIO {
   // Async directory creation with recursive: true semantics.
   readonly mkdir: (path: string, options: { recursive: boolean }) => Promise<void>;
 
-  // Synchronous file read returning utf8 string content. Used by getServicePaths to parse the service file format.
+  // Synchronous file read returning utf8 string content. Used by readInstalledService to parse the service file format.
   readonly readFileSync: (path: string) => string;
 
   // Async file/path removal with force: true semantics (no error when the path is missing).
@@ -202,6 +202,45 @@ async function fileExists(io: GeneratorIO, filePath: string): Promise<boolean> {
  * - StandardOutPath/StandardErrorPath: Capture stdout/stderr to the data directory.
  */
 
+/* The plist environment codec: plistEnvironmentEntries writes the EnvironmentVariables dict's entries and readPlistEnvironment reads them back, and they live
+ * side by side because they are exact inverses. Every key and value is XML-escaped on the way out and decoded on the way in, and a variable may be set to an
+ * empty value, so the reader takes an empty string element as readily as a filled one.
+ */
+
+/**
+ * Writes the EnvironmentVariables dict's entries, a key element and a string element for each variable.
+ * @param envVars - The environment variables to write.
+ * @returns The dict's entries as plist lines.
+ */
+function plistEnvironmentEntries(envVars: Readonly<Record<string, string>>): string {
+
+  return sortedEnvEntries(envVars)
+    .map(([ key, value ]) => [ "      <key>" + escapeXml(key) + "</key>", "      <string>" + escapeXml(value) + "</string>" ].join("\n"))
+    .join("\n");
+}
+
+/**
+ * Reads a plist's EnvironmentVariables dict back into the variables it sets.
+ * @param content - The plist text.
+ * @returns Each variable the dict sets, or an empty record when the plist has no EnvironmentVariables dict.
+ */
+function readPlistEnvironment(content: string): Record<string, string> {
+
+  const start = content.indexOf("<key>EnvironmentVariables</key>");
+
+  if(start === -1) {
+
+    return {};
+  }
+
+  // The dict holds only key and string pairs, so the first closing dict tag after its key ends it, and a file cut off inside the dict is read to its end.
+  const end = content.indexOf("</dict>", start);
+  const dict = content.slice(start, (end === -1) ? undefined : end);
+
+  return Object.fromEntries(dict.matchAll(/<key>([^<]*)<\/key>\s*<string>([^<]*)<\/string>/g)
+    .map((match): [string, string] => [ unescapeXml(match[1] ?? ""), unescapeXml(match[2] ?? "") ]));
+}
+
 /**
  * Creates a launchd service generator for macOS.
  * @param io - The generator I/O context.
@@ -215,10 +254,6 @@ function createLaunchdGenerator(io: GeneratorIO): ServiceGenerator {
    * @returns The plist content as a UTF-8 string.
    */
   function generatePlist(definition: ServiceDefinition): string {
-
-    const envEntries = sortedEnvEntries(definition.envVars)
-      .map(([ key, value ]) => [ "      <key>" + escapeXml(key) + "</key>", "      <string>" + escapeXml(value) + "</string>" ].join("\n"))
-      .join("\n");
 
     return [
       "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
@@ -239,7 +274,7 @@ function createLaunchdGenerator(io: GeneratorIO): ServiceGenerator {
       "",
       "  <key>EnvironmentVariables</key>",
       "  <dict>",
-      envEntries,
+      plistEnvironmentEntries(definition.envVars),
       "  </dict>",
       "",
       "  <key>RunAtLoad</key>",
@@ -491,6 +526,34 @@ function parseExecStartFields(execStart: string): Nullable<ServicePaths> {
   return { entryPoint, nodePath };
 }
 
+/* The unit environment codec: unitEnvironmentLines writes one Environment= line per variable and readUnitEnvironment reads them back, and they live side by
+ * side because they are exact inverses. The writer joins each key to its value with an equals sign, so the reader splits each line at its first equals sign
+ * and a value holding equals signs of its own comes back whole.
+ */
+
+/**
+ * Writes one Environment= line for each variable.
+ * @param envVars - The environment variables to write.
+ * @returns The unit's Environment= lines.
+ */
+function unitEnvironmentLines(envVars: Readonly<Record<string, string>>): string {
+
+  // Unlike the plist codec's escapeXml calls and the launcher codec's powerShellLiteral quoting, these values are wrapped in double quotes without further
+  // escaping. They come only from operator-controlled environment variables (PATH and the CONFIG_METADATA-declared allowlist), read from the shell at install
+  // or from the unit a rebuild replaces, never from arbitrary or network-supplied input, so no additional escaping is required here.
+  return sortedEnvEntries(envVars).map(([ key, value ]) => "Environment=\"" + key + "=" + value + "\"").join("\n");
+}
+
+/**
+ * Reads a unit's Environment= lines back into the variables they set.
+ * @param content - The unit file text.
+ * @returns Each variable the unit sets, or an empty record when it has no Environment= line.
+ */
+function readUnitEnvironment(content: string): Record<string, string> {
+
+  return Object.fromEntries(content.matchAll(/^Environment="([^=]*)=(.*)"$/gm).map((match): [string, string] => [ match[1] ?? "", match[2] ?? "" ]));
+}
+
 /**
  * Creates a systemd service generator for Linux.
  * @param io - The generator I/O context.
@@ -505,11 +568,6 @@ function createSystemdGenerator(io: GeneratorIO): ServiceGenerator {
    */
   function generateUnit(definition: ServiceDefinition): string {
 
-    // Unlike generatePlist's escapeXml calls and the PowerShell launcher's powerShellLiteral quoting, these values are wrapped in double quotes without further
-    // escaping. They come only from operator-controlled environment variables (PATH and the CONFIG_METADATA-declared allowlist) and PrismCast's own path
-    // helpers, never from arbitrary or network-supplied input, so no additional escaping is required here.
-    const envLines = sortedEnvEntries(definition.envVars).map(([ key, value ]) => "Environment=\"" + key + "=" + value + "\"").join("\n");
-
     return [
       "[Unit]",
       "Description=" + SERVICE_NAME + " Streaming Server",
@@ -522,7 +580,7 @@ function createSystemdGenerator(io: GeneratorIO): ServiceGenerator {
       "Restart=always",
       "RestartSec=5",
       "KillMode=mixed",
-      envLines,
+      unitEnvironmentLines(definition.envVars),
       "",
       "[Install]",
       "WantedBy=default.target",
@@ -755,6 +813,32 @@ const WINDOWS_IS_RUNNING_SCRIPT = [
   "if($task -and ($task.State -eq 'Running')) { exit 0 } else { exit 1 }"
 ].join("\n");
 
+/* The launcher environment codec: launcherEnvironmentLines writes one $env: assignment per variable and readLauncherEnvironment reads them back, and they live
+ * side by side because they are exact inverses. Each value is written as a single-quoted literal through powerShellLiteral, so the reader takes a literal to
+ * its closing quote, reading a doubled quote inside it as part of the value, and then undoes the doubling.
+ */
+
+/**
+ * Writes one $env: assignment for each variable.
+ * @param envVars - The environment variables to write.
+ * @returns The launcher's $env: lines.
+ */
+function launcherEnvironmentLines(envVars: Readonly<Record<string, string>>): string[] {
+
+  return sortedEnvEntries(envVars).map(([ key, value ]) => "$env:" + key + " = " + powerShellLiteral(value));
+}
+
+/**
+ * Reads a launcher's $env: assignments back into the variables they set.
+ * @param content - The launcher text.
+ * @returns Each variable the launcher sets, or an empty record when it has no $env: assignment.
+ */
+function readLauncherEnvironment(content: string): Record<string, string> {
+
+  return Object.fromEntries(content.matchAll(/^\$env:([^ ]+) = '((?:[^']|'')*)'$/gm)
+    .map((match): [string, string] => [ match[1] ?? "", (match[2] ?? "").replaceAll("''", "'") ]));
+}
+
 /**
  * Creates a Windows Task Scheduler generator.
  * @param io - The generator I/O context.
@@ -783,7 +867,6 @@ function createWindowsSchedulerGenerator(io: GeneratorIO): ServiceGenerator {
 
     const stdoutLog = path.join(definition.logsDir, "service-stdout.log");
     const stderrLog = path.join(definition.logsDir, "service-stderr.log");
-    const envLines = sortedEnvEntries(definition.envVars).map(([ key, value ]) => "$env:" + key + " = " + powerShellLiteral(value));
 
     // The Start-Process ArgumentList is a PowerShell single-quoted string that contains a literal double-quoted entry-point path. Windows disallows double quotes
     // in paths, so this quoting is always well-formed.
@@ -794,14 +877,16 @@ function createWindowsSchedulerGenerator(io: GeneratorIO): ServiceGenerator {
     return "\uFEFF" + [
       "# PrismCast service launcher.",
       "#",
-      "# This file is auto-generated by `prismcast service install`. Manual edits will be overwritten the next time the service is installed or restarted.",
+      "# This file is auto-generated by `prismcast service install`. A start or restart that updates its paths keeps the environment variables below and rewrites",
+      "# the rest, and `prismcast service install --force` rewrites all of it from the environment of the shell that runs it.",
       "#",
-      "# The following metadata lines are read back by `prismcast service status` to detect stale paths after a PrismCast upgrade. Do not remove them.",
+      "# The following metadata lines are read back by `prismcast service` commands to find the running server and to detect stale paths after a PrismCast",
+      "# upgrade. Do not remove them.",
       "# node: " + definition.nodePath,
       "# entry: " + definition.entryPoint,
       "",
       "# Environment variables for the service process.",
-      ...envLines,
+      ...launcherEnvironmentLines(definition.envVars),
       "",
       "# Spawn node with stdout and stderr redirected to separate log files. Start-Process binds the child's file descriptors directly, so byte-level content flows",
       "# through unmodified. WindowStyle 'Hidden' gives node its own hidden console - the reliable pattern for combining stream redirection with a suppressed window",
@@ -961,6 +1046,15 @@ export interface ServicePaths {
 }
 
 /**
+ * An installed service as its service file records it: the node binary and entry point it runs and every environment variable it sets.
+ */
+export interface InstalledService extends ServicePaths {
+
+  // Every environment variable the service file sets, its PRISMCAST_SERVICE marker among them, or an empty record when it sets none.
+  readonly envVars: Readonly<Record<string, string>>;
+}
+
+/**
  * Result of stale path detection.
  */
 export interface StalePathResult {
@@ -988,12 +1082,14 @@ export interface ServiceProcesses {
 }
 
 /**
- * Reads the existing service file and extracts the node binary and PrismCast entry point paths. Each platform has its own format: launchd plist XML, systemd unit
- * ExecStart line, or Windows PowerShell launcher with comment metadata.
+ * Reads the existing service file once into the node binary and PrismCast entry point it runs and every environment variable it sets. Each platform has its own
+ * format: the launchd plist's ProgramArguments array and EnvironmentVariables dict, the systemd unit's ExecStart and Environment= lines, or the Windows
+ * PowerShell launcher's comment metadata and $env: assignments. Each environment reader is the exact inverse of the writer beside it, so a rebuild from this
+ * record carries every saved variable unchanged.
  * @param io - The generator I/O context. Defaults to createDefaultGeneratorIO() which wires real runtime I/O.
- * @returns The extracted paths, or null if the file does not exist or cannot be parsed.
+ * @returns The installed service, or null if the file does not exist, cannot be read, or holds no readable paths.
  */
-export function getServicePaths(io: GeneratorIO = createDefaultGeneratorIO()): Nullable<ServicePaths> {
+export function readInstalledService(io: GeneratorIO = createDefaultGeneratorIO()): Nullable<InstalledService> {
 
   const filePath = io.getServiceFilePath();
 
@@ -1016,6 +1112,7 @@ export function getServicePaths(io: GeneratorIO = createDefaultGeneratorIO()): N
 
     // Launchd plist: the ProgramArguments array contains two <string> elements - the first is the node path, the second is the entry point. We slice to the section
     // after the ProgramArguments key, then take the first two string values via matchAll + iterator helpers (lazy, early-terminating, no intermediate arrays).
+    // The plist writer XML-escapes every value, so each path is decoded as the environment's values are.
     case "darwin": {
 
       const programArgsIndex = content.indexOf("<key>ProgramArguments</key>");
@@ -1036,7 +1133,7 @@ export function getServicePaths(io: GeneratorIO = createDefaultGeneratorIO()): N
         return null;
       }
 
-      return { entryPoint, nodePath };
+      return { entryPoint: unescapeXml(entryPoint), envVars: readPlistEnvironment(content), nodePath: unescapeXml(nodePath) };
     }
 
     // Systemd unit: ExecStart=<node> <entrypoint> on one line. parseExecStartFields owns the field grammar and answers null for anything it cannot read as
@@ -1050,7 +1147,14 @@ export function getServicePaths(io: GeneratorIO = createDefaultGeneratorIO()): N
         return null;
       }
 
-      return parseExecStartFields(execStart);
+      const paths = parseExecStartFields(execStart);
+
+      if(!paths) {
+
+        return null;
+      }
+
+      return { ...paths, envVars: readUnitEnvironment(content) };
     }
 
     // Windows: paths are stored as "# node: <path>" and "# entry: <path>" metadata comments near the top of the PowerShell launcher. The .trim() strips the
@@ -1065,7 +1169,7 @@ export function getServicePaths(io: GeneratorIO = createDefaultGeneratorIO()): N
         return null;
       }
 
-      return { entryPoint, nodePath };
+      return { entryPoint, envVars: readLauncherEnvironment(content), nodePath };
     }
 
     default: {
@@ -1086,15 +1190,15 @@ export function getServicePaths(io: GeneratorIO = createDefaultGeneratorIO()): N
  */
 export function findWindowsServiceProcesses(io: GeneratorIO = createDefaultGeneratorIO()): Nullable<ServiceProcesses> {
 
-  const paths = getServicePaths(io);
+  const installed = readInstalledService(io);
 
-  if(!paths) {
+  if(!installed) {
 
     return null;
   }
 
   const launcherPath = io.getServiceFilePath().toLowerCase();
-  const entryPoint = paths.entryPoint.toLowerCase();
+  const entryPoint = installed.entryPoint.toLowerCase();
   const processes = io.listProcesses();
 
   for(const launcher of processes) {
@@ -1123,20 +1227,20 @@ export function findWindowsServiceProcesses(io: GeneratorIO = createDefaultGener
  */
 export function detectStalePaths(io: GeneratorIO = createDefaultGeneratorIO()): Nullable<StalePathResult> {
 
-  const paths = getServicePaths(io);
+  const installed = readInstalledService(io);
 
-  if(!paths) {
+  if(!installed) {
 
     return null;
   }
 
-  const nodeStale = !io.existsSync(paths.nodePath);
-  const entryStale = !io.existsSync(paths.entryPoint);
+  const nodeStale = !io.existsSync(installed.nodePath);
+  const entryStale = !io.existsSync(installed.entryPoint);
 
   return {
 
-    entryPoint: entryStale ? paths.entryPoint : undefined,
-    nodePath: nodeStale ? paths.nodePath : undefined,
+    entryPoint: entryStale ? installed.entryPoint : undefined,
+    nodePath: nodeStale ? installed.nodePath : undefined,
     stale: nodeStale || entryStale
   };
 }
@@ -1218,19 +1322,19 @@ export function collectServiceEnvironment(): Record<string, string> {
 }
 
 /**
- * Builds a ServiceDefinition from the current runtime context. Composes the platform helpers (node path, entry point, working directory, logs directory) with the
- * collected service environment, and stamps PRISMCAST_SERVICE=1 for service-mode detection.
+ * Builds a ServiceDefinition from the current runtime paths and a service environment. Composes the platform helpers (node path, entry point, working directory)
+ * with the environment, places the logs in the data directory that environment names, and stamps PRISMCAST_SERVICE=1 over it for service-mode detection. An
+ * install passes no environment and takes the shell's; a rebuild after a path change passes the environment the installed service file saved.
+ * @param envVars - The service's environment. Defaults to collectServiceEnvironment(), the shell's.
  * @returns The structured service definition.
  */
-export function buildServiceDefinition(): ServiceDefinition {
-
-  const envVars: Record<string, string> = { PRISMCAST_SERVICE: "1", ...collectServiceEnvironment() };
+export function buildServiceDefinition(envVars: Readonly<Record<string, string>> = collectServiceEnvironment()): ServiceDefinition {
 
   return {
 
     entryPoint: getPrismCastEntryPoint(),
-    envVars,
-    logsDir: getLogsDirectory(),
+    envVars: { ...envVars, PRISMCAST_SERVICE: "1" },
+    logsDir: resolveDataDir(envVars),
     nodePath: getNodeExecutablePath(),
     workingDir: getPrismCastWorkingDirectory()
   };

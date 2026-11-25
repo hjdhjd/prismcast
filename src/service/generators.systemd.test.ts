@@ -1,13 +1,13 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * generators.systemd.test.ts: Unit tests for createSystemdGenerator (the Linux systemd generator) plus runAndSurfaceStderr (the helper that enriches command
- * failures with the underlying tool's stderr text). Pure leaves live in generators.test.ts; getServicePaths and detectStalePaths variants live in
+ * failures with the underlying tool's stderr text). Pure leaves live in generators.test.ts; readInstalledService and detectStalePaths variants live in
  * generators.paths.test.ts; macOS LaunchAgent lives in generators.launchAgent.test.ts; Windows scheduler lives in generators.windowsTask.test.ts.
  */
 import { definitionFixture, makeFakeIO } from "./generators.helpers.ts";
 import { describe, test } from "node:test";
 import { execFileFromMap, firstOf, makeExecFileError, nthOf } from "../testing.helpers.ts";
-import { getServiceGenerator, getServicePaths } from "./generators.ts";
+import { getServiceGenerator, readInstalledService } from "./generators.ts";
 import assert from "node:assert/strict";
 
 describe("createSystemdGenerator (via getServiceGenerator on linux)", () => {
@@ -81,7 +81,7 @@ describe("createSystemdGenerator (via getServiceGenerator on linux)", () => {
       "both specifiers and both variables are doubled inside the quoted fields");
   });
 
-  /* The unit writer and the stale-path reader are inverses, so every case below must come back out of getServicePaths exactly as it went in. The corpus covers
+  /* The unit writer and the stale-path reader are inverses, so every case below must come back out of readInstalledService exactly as it went in. The corpus covers
    * each character the quoting grammar treats specially: the space that motivates quoting at all, the backslash and the double quote that escape with a
    * backslash, and the percent specifier and dollar variable that escape by doubling. The last case is the corner where a path ends in a backslash - a reader
    * that unescaped after scanning rather than during it would mistake the closing quote for an escaped one and swallow the rest of the line. One test per case
@@ -99,7 +99,7 @@ describe("createSystemdGenerator (via getServiceGenerator on linux)", () => {
 
   for(const item of roundTripCases) {
 
-    test("install: the ExecStart line round-trips through getServicePaths with " + item.label, async () => {
+    test("install: the ExecStart line round-trips through readInstalledService with " + item.label, async () => {
 
       const installPath = "/Users/test/.config/systemd/user/prismcast.service";
       const { io, writes } = makeFakeIO({
@@ -125,7 +125,7 @@ describe("createSystemdGenerator (via getServiceGenerator on linux)", () => {
         serviceFilePath: installPath
       });
 
-      assert.deepEqual(getServicePaths(readerIo), item.paths, "write-then-parse identity");
+      assert.deepEqual(readInstalledService(readerIo), { ...item.paths, envVars: definitionFixture().envVars }, "write-then-parse identity");
     });
   }
 

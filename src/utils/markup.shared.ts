@@ -6,7 +6,8 @@
 /* This module is the single source of truth for escape-style markup encoding. HTML escaping (used pervasively across the routes layer to embed user-provided
  * values in server-rendered pages) and XML escaping (used by the macOS launchd plist generator and the HDHomeRun device description) cover the same reserved
  * characters; only the apostrophe entity differs - HTML5 spells it &#39; and XML spells it &apos;. Centralizing both surfaces over a shared regex and a
- * Readonly entity map per flavor keeps the character class in one place, so every flavor matches the same characters.
+ * Readonly entity map per flavor keeps the character class in one place, so every flavor matches the same characters. The XML table also serves the
+ * decoder the launchd plist reader uses, so the entities read back are exactly the ones written.
  */
 
 // The shared character class for the HTML and XML escape sweeps. Defined once so every escape variant matches the same characters...each entity map still needs
@@ -32,6 +33,11 @@ const XML_ENTITIES: Readonly<Record<string, string>> = {
   "<": "&lt;",
   ">": "&gt;"
 };
+
+// The XML entity table read in reverse, entity to character, and the one pattern matching any of its entities, each derived from XML_ENTITIES so unescapeXml
+// decodes exactly the entities escapeXml writes.
+const XML_CHARACTERS: Readonly<Record<string, string>> = Object.fromEntries(Object.entries(XML_ENTITIES).map(([ character, entity ]) => [ entity, character ]));
+const XML_ENTITY_REGEX = new RegExp(Object.keys(XML_CHARACTERS).join("|"), "g");
 
 /**
  * Shared escape body for both HTML and XML. Returns the input with every character in MARKUP_ENTITY_REGEX replaced by its entity from the supplied table. The
@@ -64,6 +70,17 @@ export function escapeHtml(value: string): string {
 export function escapeXml(value: string): string {
 
   return escapeMarkup(value, XML_ENTITIES);
+}
+
+/**
+ * Decodes the entities escapeXml writes back into their characters, the exact inverse of escapeXml. The decode is one pass over the text, so an escaped
+ * ampersand followed by entity text, as escapeXml writes a literal &lt;, comes back as that literal text rather than as the character it names.
+ * @param value - The escaped text.
+ * @returns The text with each of escapeXml's entities decoded to its character.
+ */
+export function unescapeXml(value: string): string {
+
+  return value.replaceAll(XML_ENTITY_REGEX, (entity) => XML_CHARACTERS[entity] ?? entity);
 }
 
 /**

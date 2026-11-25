@@ -191,8 +191,40 @@ export function getNodeExecutablePath(): string {
   return resolvedPath;
 }
 
+// A Homebrew Cellar path, <prefix>/Cellar/<formula>/<version>/<rest>, with the parts its opt form <prefix>/opt/<formula>/<rest> keeps named.
+const HOMEBREW_CELLAR_PATH = /^(?<prefix>.*)\/Cellar\/(?<formula>[^/]+)\/[^/]+(?<rest>\/.+)$/;
+
 /**
- * Returns the full path to PrismCast's entry point (dist/index.js). This is needed for service files which require absolute paths.
+ * Returns a Homebrew Cellar path in its stable opt form when that form names the same file. Homebrew installs each version of a formula in its own Cellar
+ * folder and links <prefix>/opt/<formula> to the version installed, so the opt form outlives an upgrade that moves the Cellar path and removes the folder of
+ * the version it upgraded from. The input and the opt form are each resolved before they are compared, because the prefix itself may sit behind a link, and
+ * a link to another version, a missing link or a path outside a Cellar leaves the input unchanged.
+ * @param filePath - The absolute path to map.
+ * @returns The opt form of the path when it resolves to the same file as the path, otherwise the path unchanged.
+ */
+export function preferHomebrewOptPath(filePath: string): string {
+
+  const optPath = filePath.replace(HOMEBREW_CELLAR_PATH, "$<prefix>/opt/$<formula>$<rest>");
+
+  // A path outside a Cellar matches nothing and comes back unchanged.
+  if(optPath === filePath) {
+
+    return filePath;
+  }
+
+  try {
+
+    return (fs.realpathSync(optPath) === fs.realpathSync(filePath)) ? optPath : filePath;
+  } catch {
+
+    // A path that cannot be resolved leaves the opt form unproven, so the input stands.
+    return filePath;
+  }
+}
+
+/**
+ * Returns the full path to PrismCast's entry point (dist/index.js). This is needed for service files which require absolute paths. A Homebrew install answers in
+ * the opt form preferHomebrewOptPath gives, so a service file records a path that every later Homebrew upgrade keeps.
  * @returns The absolute path to the PrismCast entry point.
  */
 export function getPrismCastEntryPoint(): string {
@@ -203,7 +235,7 @@ export function getPrismCastEntryPoint(): string {
   const utilsDir = path.dirname(currentFile);
   const distDir = path.dirname(utilsDir);
 
-  return path.join(distDir, "index.js");
+  return preferHomebrewOptPath(path.join(distDir, "index.js"));
 }
 
 /**

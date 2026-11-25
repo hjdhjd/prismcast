@@ -7,7 +7,7 @@
  * createDefaultServiceContext (in commands.context.ts), tests pass a context literal. The decision logic - install gating, restart vs. start, status display,
  * dispatcher routing - is fully testable without touching real launchctl/systemctl/powershell.exe state, real config files, or real HTTP.
  */
-import type { ServiceDefinition, ServiceGenerator, ServicePaths, StalePathResult } from "./generators.ts";
+import type { InstalledService, ServiceDefinition, ServiceGenerator, StalePathResult } from "./generators.ts";
 import type { Nullable } from "../types/index.ts";
 import type { Platform } from "../utils/platform.ts";
 import { SERVICE_NAME } from "../identity.ts";
@@ -40,8 +40,8 @@ export interface StreamsResponse {
  */
 export interface ServiceContext {
 
-  // Builds a fresh ServiceDefinition reflecting current runtime paths and environment.
-  readonly buildServiceDefinition: () => ServiceDefinition;
+  // Builds a fresh ServiceDefinition reflecting current runtime paths and the given environment, or the shell's environment when none is given.
+  readonly buildServiceDefinition: (envVars?: Readonly<Record<string, string>>) => ServiceDefinition;
 
   // Detects whether the on-disk service file references paths that no longer exist (e.g. after a Homebrew or npm upgrade).
   readonly detectStalePaths: () => Nullable<StalePathResult>;
@@ -70,8 +70,8 @@ export interface ServiceContext {
   // Absolute path to the platform-specific service file (plist, unit, etc.).
   readonly getServiceFilePath: () => string;
 
-  // Reads the paths recorded in the existing service file. Returns null when the file is missing or unparseable.
-  readonly getServicePaths: () => Nullable<ServicePaths>;
+  // Reads the paths and the environment recorded in the existing service file. Returns null when the file is missing or unparseable.
+  readonly readInstalledService: () => Nullable<InstalledService>;
 
   // stderr writer.
   readonly stderr: (line: string) => void;
@@ -289,8 +289,9 @@ export async function handleUninstall(ctx: ServiceContext = createDefaultService
 
 /**
  * Core restart logic shared by handleStart() and handleRestart(). Compares paths in the existing service file against the current runtime paths. If the paths have
- * changed (e.g., after a Homebrew or npm upgrade), the service file is regenerated before starting. Otherwise, a normal start is performed. The caller is
- * responsible for validation (platform support, installed check) and for stopping the service if needed before calling this function.
+ * changed (e.g., after a Homebrew or npm upgrade), the service file is regenerated with the environment the existing file saved before starting. Otherwise, a
+ * normal start is performed. The caller is responsible for validation (platform support, installed check) and for stopping the service if needed before calling
+ * this function.
  * @param ctx - The service context.
  * @param generator - The validated service generator for the current platform.
  * @param action - The user-facing action verb for success messages ("started" or "restarted").
@@ -300,31 +301,34 @@ async function restartService(ctx: ServiceContext, generator: ServiceGenerator, 
 
   // Compare the paths in the existing service file against the current runtime paths to determine whether regeneration is needed. The caller has already confirmed
   // the service is installed and all supported platforms (launchd plist, systemd unit, Windows PowerShell launcher) store paths in their service files, so in this
-  // gated context getServicePaths() returns null only for a corrupt or unparseable service file.
-  const existingPaths = ctx.getServicePaths();
+  // gated context readInstalledService() returns null only for a corrupt or unparseable service file, which leaves the rebuild no saved environment to keep.
+  const installed = ctx.readInstalledService();
   const currentNodePath = ctx.getNodePath();
   const currentEntryPoint = ctx.getEntryPoint();
 
-  // The second comparison accesses existingPaths.entryPoint without optional chaining; this is safe because the first comparison's optional chaining already
-  // evaluates to false whenever existingPaths is null, short-circuiting the && before the non-optional access is reached.
-  const pathsMatch = (existingPaths?.nodePath === currentNodePath) && (existingPaths.entryPoint === currentEntryPoint);
+  // The second comparison accesses installed.entryPoint without optional chaining; this is safe because the first comparison's optional chaining already
+  // evaluates to false whenever installed is null, short-circuiting the && before the non-optional access is reached.
+  const pathsMatch = (installed?.nodePath === currentNodePath) && (installed.entryPoint === currentEntryPoint);
 
   // Regenerate the service file if paths have changed or couldn't be extracted.
   if(!pathsMatch) {
 
-    if(existingPaths) {
+    if(installed) {
 
       ctx.stdout("Detected path changes in service file:");
 
-      if(existingPaths.nodePath !== currentNodePath) {
+      if(installed.nodePath !== currentNodePath) {
 
-        ctx.stdout("  Node binary:  " + existingPaths.nodePath + " -> " + currentNodePath);
+        ctx.stdout("  Node binary:  " + installed.nodePath + " -> " + currentNodePath);
       }
 
-      if(existingPaths.entryPoint !== currentEntryPoint) {
+      if(installed.entryPoint !== currentEntryPoint) {
 
-        ctx.stdout("  Entry point:  " + existingPaths.entryPoint + " -> " + currentEntryPoint);
+        ctx.stdout("  Entry point:  " + installed.entryPoint + " -> " + currentEntryPoint);
       }
+    } else {
+
+      ctx.stderr("Warning: The installed service file could not be read, so the service is rebuilt from this shell's environment.");
     }
 
     ctx.stdout("Regenerating service file...");
@@ -333,8 +337,9 @@ async function restartService(ctx: ServiceContext, generator: ServiceGenerator, 
 
       // install() re-registers and starts the service on every platform (launchd unload then load -w, systemctl enable then restart, Register-ScheduledTask then
       // Start-ScheduledTask on Windows), so the regeneration path needs no separate start() call; the success message below reflects a service that install() has
-      // already brought up.
-      await generator.install(ctx.buildServiceDefinition());
+      // already brought up. The definition keeps every environment variable the existing file saved, so a path change leaves the service's settings as they
+      // were, and an unreadable file passes none, which builds from the shell's environment the warning above names.
+      await generator.install(ctx.buildServiceDefinition(installed?.envVars));
     } catch(error) {
 
       ctx.stderr("Error: Failed to regenerate service file.");

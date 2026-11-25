@@ -1,7 +1,7 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * generators.windowsTask.test.ts: Unit tests for createWindowsSchedulerGenerator (the Windows Task Scheduler generator). Pure leaves live in generators.test.ts;
- * getServicePaths and detectStalePaths variants live in generators.paths.test.ts; macOS LaunchAgent lives in generators.launchAgent.test.ts; Linux systemd lives
+ * readInstalledService and detectStalePaths variants live in generators.paths.test.ts; macOS LaunchAgent lives in generators.launchAgent.test.ts; Linux systemd lives
  * in generators.systemd.test.ts. The register, stop and uninstall ledger rows read each command by exact equality against the script's lines written out in
  * this file and in powershell.helpers.ts, the stop and uninstall rows once with a running service's PIDs and once with empty literals; the matcher rows read
  * findWindowsServiceProcesses over process tables written out here; an install row reads, in the fake's call log, the installed launcher's read ahead of the

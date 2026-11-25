@@ -7,7 +7,7 @@
  */
 import { DEFAULTS, readConfig } from "../config/userConfig.ts";
 import type { ServiceContext, StreamsResponse } from "./commands.ts";
-import { buildServiceDefinition, detectStalePaths, getServiceGenerator, getServicePaths } from "./generators.ts";
+import { buildServiceDefinition, detectStalePaths, getServiceGenerator, readInstalledService } from "./generators.ts";
 import { getDataDir, getServiceFilePath } from "../config/paths.ts";
 import { getNodeExecutablePath, getPlatform, getPrismCastEntryPoint } from "../utils/platform.ts";
 import { print, printError } from "../utils/cliOutput.ts";
@@ -59,7 +59,7 @@ export function createDefaultServiceContext(): ServiceContext {
       return result.config.server?.port ?? DEFAULTS.server.port;
     },
     getServiceFilePath,
-    getServicePaths,
+    readInstalledService,
     stderr: printError,
     stdout: print
   };

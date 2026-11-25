@@ -1,7 +1,7 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * generators.launchAgent.test.ts: Unit tests for createLaunchdGenerator (the macOS LaunchAgent generator) under the GeneratorIO adapter pattern. Pure leaves
- * (collectServiceEnvironment, buildServiceDefinition, getServiceGenerator dispatch, ServiceDefinition shape contract) live in generators.test.ts; getServicePaths
+ * (collectServiceEnvironment, buildServiceDefinition, getServiceGenerator dispatch, ServiceDefinition shape contract) live in generators.test.ts; readInstalledService
  * and detectStalePaths variants live in generators.paths.test.ts; Linux-systemd lives in generators.systemd.test.ts; Windows scheduler lives in
  * generators.windowsTask.test.ts.
  */

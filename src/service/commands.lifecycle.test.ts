@@ -7,9 +7,12 @@
 import { describe, test } from "node:test";
 import { handleRestart, handleServiceCommand, handleStart, handleStop, printServiceUsage } from "./commands.ts";
 import { makeContextHarness, makeFakeGenerator } from "./commands.helpers.ts";
+import type { InstalledService } from "./generators.ts";
 import type { Nullable } from "../types/index.ts";
-import type { ServicePaths } from "./generators.ts";
 import assert from "node:assert/strict";
+
+// The environment an installed service file saved, which a rebuild after a path change hands to buildServiceDefinition in place of the shell's.
+const SAVED_ENVIRONMENT = { PATH: "/saved/bin", PRISMCAST_DATA_DIR: "/saved/data", PRISMCAST_SERVICE: "1" };
 
 describe("handleStart (literal context)", () => {
 
@@ -19,9 +22,10 @@ describe("handleStart (literal context)", () => {
     const { context, stdout } = makeContextHarness({
 
       generator,
-      getServicePaths: (): Nullable<ServicePaths> => ({
+      readInstalledService: (): Nullable<InstalledService> => ({
 
         entryPoint: "/usr/local/lib/prismcast/dist/index.js",
+        envVars: {},
         nodePath: "/usr/local/bin/node"
       })
     });
@@ -49,14 +53,15 @@ describe("handleStart (literal context)", () => {
   test("regenerates the service file when stored paths differ from current runtime paths", async () => {
 
     // The post-Homebrew-upgrade scenario: existing service file points at an old node binary; current runtime resolves to a new one. handleStart must
-    // regenerate before starting.
+    // regenerate before starting, and the rebuilt definition takes the environment the existing file saved.
     const generator = makeFakeGenerator({ installed: true, running: false });
-    const { context, stdout } = makeContextHarness({
+    const { context, definitionEnvVars, stderr, stdout } = makeContextHarness({
 
       generator,
-      getServicePaths: (): Nullable<ServicePaths> => ({
+      readInstalledService: (): Nullable<InstalledService> => ({
 
         entryPoint: "/old/dist/index.js",
+        envVars: SAVED_ENVIRONMENT,
         nodePath: "/old/node"
       })
     });
@@ -66,8 +71,25 @@ describe("handleStart (literal context)", () => {
     assert.equal(code, 0);
     assert.equal(generator.installs.length, 1, "reinstall was triggered by path mismatch");
     assert.equal(generator.startCalls, 0, "generator.start was not called separately - install() does the start");
+    assert.deepEqual(definitionEnvVars, [SAVED_ENVIRONMENT], "the rebuild was given the saved environment");
     assert.match(stdout.join("\n"), /Detected path changes/);
     assert.match(stdout.join("\n"), /Updated service file with current paths/);
+    assert.deepEqual(stderr, [], "a readable service file prints no warning");
+  });
+
+  test("rebuilds from the shell's environment with a warning when the service file cannot be read", async () => {
+
+    // The harness's reader answers null, as readInstalledService does for a corrupt or unparseable file, so there is no saved environment to keep and the
+    // definition is built with none, which falls back to the shell's.
+    const generator = makeFakeGenerator({ installed: true, running: false });
+    const { context, definitionEnvVars, stderr } = makeContextHarness({ generator });
+
+    const code = await handleStart(context);
+
+    assert.equal(code, 0);
+    assert.equal(generator.installs.length, 1, "the unreadable file was rebuilt");
+    assert.deepEqual(definitionEnvVars, [undefined], "the rebuild was given no environment");
+    assert.deepEqual(stderr, ["Warning: The installed service file could not be read, so the service is rebuilt from this shell's environment."]);
   });
 
   test("returns 1 with stderr message when the service is not installed", async () => {
@@ -87,9 +109,10 @@ describe("handleStart (literal context)", () => {
     const { context, stderr } = makeContextHarness({
 
       generator,
-      getServicePaths: (): Nullable<ServicePaths> => ({
+      readInstalledService: (): Nullable<InstalledService> => ({
 
         entryPoint: "/usr/local/lib/prismcast/dist/index.js",
+        envVars: {},
         nodePath: "/usr/local/bin/node"
       })
     });
@@ -149,9 +172,10 @@ describe("handleRestart (literal context)", () => {
     const { context, stdout } = makeContextHarness({
 
       generator,
-      getServicePaths: (): Nullable<ServicePaths> => ({
+      readInstalledService: (): Nullable<InstalledService> => ({
 
         entryPoint: "/usr/local/lib/prismcast/dist/index.js",
+        envVars: {},
         nodePath: "/usr/local/bin/node"
       })
     });
@@ -164,15 +188,16 @@ describe("handleRestart (literal context)", () => {
     assert.match(stdout.join("\n"), /Service restarted successfully/);
   });
 
-  test("regenerates the service file during restart when paths drifted", async () => {
+  test("regenerates the service file during restart when paths drifted, keeping the saved environment", async () => {
 
     const generator = makeFakeGenerator({ installed: true, running: true });
-    const { context, stdout } = makeContextHarness({
+    const { context, definitionEnvVars, stdout } = makeContextHarness({
 
       generator,
-      getServicePaths: (): Nullable<ServicePaths> => ({
+      readInstalledService: (): Nullable<InstalledService> => ({
 
         entryPoint: "/old/dist/index.js",
+        envVars: SAVED_ENVIRONMENT,
         nodePath: "/old/node"
       })
     });
@@ -182,7 +207,21 @@ describe("handleRestart (literal context)", () => {
     assert.equal(code, 0);
     assert.equal(generator.stopCalls, 1);
     assert.equal(generator.installs.length, 1, "reinstall fired due to path drift");
+    assert.deepEqual(definitionEnvVars, [SAVED_ENVIRONMENT], "the rebuild was given the saved environment");
     assert.match(stdout.join("\n"), /Detected path changes/);
+  });
+
+  test("regenerates from the shell's environment with a warning during restart when the service file cannot be read", async () => {
+
+    const generator = makeFakeGenerator({ installed: true, running: true });
+    const { context, definitionEnvVars, stderr } = makeContextHarness({ generator });
+
+    const code = await handleRestart(context);
+
+    assert.equal(code, 0);
+    assert.equal(generator.installs.length, 1, "the unreadable file was rebuilt");
+    assert.deepEqual(definitionEnvVars, [undefined], "the rebuild was given no environment");
+    assert.match(stderr.join("\n"), /^Warning: The installed service file could not be read/m);
   });
 
   test("absorbs generator.stop throws (service may not have been running)", async () => {
@@ -192,9 +231,10 @@ describe("handleRestart (literal context)", () => {
     const { context } = makeContextHarness({
 
       generator,
-      getServicePaths: (): Nullable<ServicePaths> => ({
+      readInstalledService: (): Nullable<InstalledService> => ({
 
         entryPoint: "/usr/local/lib/prismcast/dist/index.js",
+        envVars: {},
         nodePath: "/usr/local/bin/node"
       })
     });

@@ -61,33 +61,51 @@ export const BOOTSTRAP_ENV_VARS: readonly BootstrapEnvVar[] = [ DATA_DIR_VARIABL
 let resolvedDataDir: string | undefined;
 
 /**
+ * Resolves the data directory an environment names: its PRISMCAST_DATA_DIR when set to a non-empty value, otherwise ~/.prismcast. Startup reads the process's
+ * own environment through it, and a service rebuild reads the installed service's saved environment through it, so the default is written once.
+ * @param env - The environment to read.
+ * @returns The data directory the environment names.
+ */
+export function resolveDataDir(env: Readonly<Record<string, string | undefined>>): string {
+
+  const envDataDir = env[DATA_DIR_VARIABLE.name];
+
+  // An empty value names no directory, so it falls to the default as an unset variable does.
+  if(envDataDir) {
+
+    return envDataDir;
+  }
+
+  return path.join(os.homedir(), ".prismcast");
+}
+
+/**
  * Initializes the data directory from the CLI flag, environment variable, or default. Must be called at startup before any config loading or path resolution. May
  * be called a second time with a CLI flag to override the initial resolution.
  * @param cliDataDir - Optional data directory from the --data-dir CLI flag.
  */
 export function initializeDataDir(cliDataDir?: string): void {
 
-  const envDataDir = process.env[DATA_DIR_VARIABLE.name];
-
   if(cliDataDir) {
 
     // CLI flag is already validated by requireAbsolutePath() in index.ts.
     resolvedDataDir = cliDataDir;
-  } else if(envDataDir) {
 
-    if(!path.isAbsolute(envDataDir)) {
-
-      // eslint-disable-next-line no-console
-      console.error("Error: " + DATA_DIR_VARIABLE.name + " must be an absolute path, got: " + envDataDir);
-
-      process.exit(1);
-    }
-
-    resolvedDataDir = envDataDir;
-  } else {
-
-    resolvedDataDir = path.join(os.homedir(), ".prismcast");
+    return;
   }
+
+  const envDataDir = process.env[DATA_DIR_VARIABLE.name];
+
+  // Only a directory the environment variable names is held to an absolute path. The default follows the home directory as the platform reports it.
+  if(envDataDir && !path.isAbsolute(envDataDir)) {
+
+    // eslint-disable-next-line no-console
+    console.error("Error: " + DATA_DIR_VARIABLE.name + " must be an absolute path, got: " + envDataDir);
+
+    process.exit(1);
+  }
+
+  resolvedDataDir = resolveDataDir(process.env);
 }
 
 /**
@@ -188,21 +206,10 @@ export function getRestartLogPath(): string {
 }
 
 /**
- * Returns the directory path for service stdout/stderr output. This is the same as the data directory today; the named alias documents intent at the call site
- * (a service generator asking for "where do my logs go?" rather than reaching directly for the data dir) and leaves room to diverge if a future platform wants
- * its service logs elsewhere.
- * @returns The absolute path to the service logs directory.
- */
-export function getLogsDirectory(): string {
-
-  return getDataDir();
-}
-
-/**
  * Returns the platform-specific path where the service file should be installed. macOS and Linux use well-known per-user locations (Library/LaunchAgents,
  * ~/.config/systemd/user); on Windows we co-locate the PowerShell launcher script with the rest of PrismCast's runtime state inside the data directory, since
  * Windows has no equivalent per-user service registry path. The launcher carries the runtime configuration (working dir, env vars, node and entry-point paths)
- * and acts as the single source of truth for stale-path detection in service/commands.ts.
+ * and is the single source of truth readInstalledService in service/generators.ts reads the installed paths and saved environment from.
  * @returns The absolute path to the service file location, or "" on unsupported platforms.
  */
 export function getServiceFilePath(): string {

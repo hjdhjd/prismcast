@@ -1,15 +1,20 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * generators.paths.test.ts: Unit tests for getServicePaths (happy paths + null/error branches + injected-IO variants) and detectStalePaths (default + injected-IO
- * variants). Pure leaves (collectServiceEnvironment, buildServiceDefinition, getServiceGenerator dispatch, ServiceDefinition shape contract) live in
- * generators.test.ts; platform-specific generators live in generators.launchAgent.test.ts / generators.systemd.test.ts / generators.windowsTask.test.ts.
+ * generators.paths.test.ts: Unit tests for readInstalledService (happy paths + null/error branches + injected-IO variants + the saved environment read back
+ * from a file each generator writes) and detectStalePaths (default + injected-IO variants). Pure leaves (collectServiceEnvironment, buildServiceDefinition,
+ * getServiceGenerator dispatch, ServiceDefinition shape contract) live in generators.test.ts; platform-specific generators live in generators.launchAgent.test.ts /
+ * generators.systemd.test.ts / generators.windowsTask.test.ts.
  */
+import type { InstalledService, ServicePaths } from "./generators.ts";
 import { afterEach, before, describe, mock, test } from "node:test";
-import { detectStalePaths, getServicePaths } from "./generators.ts";
+import { definitionFixture, makeFakeIO } from "./generators.helpers.ts";
+import { detectStalePaths, getServiceGenerator, readInstalledService } from "./generators.ts";
+import { execFileAlwaysSucceeds, firstOf } from "../testing.helpers.ts";
+import type { Nullable } from "../types/index.ts";
+import type { Platform } from "../utils/platform.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { initializeDataDir } from "../config/paths.ts";
-import { makeFakeIO } from "./generators.helpers.ts";
 import os from "node:os";
 import path from "node:path";
 
@@ -95,7 +100,7 @@ before(() => {
   initializeDataDir(path.join(os.tmpdir(), "prismcast-generators-paths-test"));
 });
 
-describe("getServicePaths happy paths (per platform)", () => {
+describe("readInstalledService happy paths (per platform)", () => {
 
   afterEach(() => {
 
@@ -106,7 +111,7 @@ describe("getServicePaths happy paths (per platform)", () => {
 
     setPlatform("darwin");
 
-    const result = withParserStubs(FAKE_PLIST, () => getServicePaths());
+    const result = withParserStubs(FAKE_PLIST, () => readInstalledService());
 
     assert.ok(result, "parser should produce a non-null result");
     assert.equal(result.nodePath, "/opt/homebrew/bin/node");
@@ -117,7 +122,7 @@ describe("getServicePaths happy paths (per platform)", () => {
 
     setPlatform("linux");
 
-    const result = withParserStubs(FAKE_UNIT, () => getServicePaths());
+    const result = withParserStubs(FAKE_UNIT, () => readInstalledService());
 
     assert.ok(result, "parser should produce a non-null result");
     assert.equal(result.nodePath, "/usr/bin/node");
@@ -137,7 +142,7 @@ describe("getServicePaths happy paths (per platform)", () => {
       "ExecStart=\"/opt/My Apps/node\" \"/opt/prismcast/dist/index.js\"",
       "Restart=always"
     ].join("\n");
-    const result = withParserStubs(quotedUnit, () => getServicePaths());
+    const result = withParserStubs(quotedUnit, () => readInstalledService());
 
     assert.ok(result, "parser should produce a non-null result");
     assert.equal(result.nodePath, "/opt/My Apps/node");
@@ -148,7 +153,7 @@ describe("getServicePaths happy paths (per platform)", () => {
 
     setPlatform("win32");
 
-    const result = withParserStubs(FAKE_LAUNCHER, () => getServicePaths());
+    const result = withParserStubs(FAKE_LAUNCHER, () => readInstalledService());
 
     assert.ok(result, "parser should produce a non-null result");
     assert.equal(result.nodePath, "C:\\Program Files\\nodejs\\node.exe");
@@ -156,7 +161,7 @@ describe("getServicePaths happy paths (per platform)", () => {
   });
 });
 
-describe("getServicePaths null/error branches (per platform)", () => {
+describe("readInstalledService null/error branches (per platform)", () => {
 
   afterEach(() => {
 
@@ -166,13 +171,13 @@ describe("getServicePaths null/error branches (per platform)", () => {
   test("darwin: returns null when ProgramArguments key is absent", () => {
 
     setPlatform("darwin");
-    assert.equal(withParserStubs("<?xml version=\"1.0\"?><plist><dict></dict></plist>", () => getServicePaths()), null);
+    assert.equal(withParserStubs("<?xml version=\"1.0\"?><plist><dict></dict></plist>", () => readInstalledService()), null);
   });
 
   test("linux: returns null when ExecStart is absent (malformed unit)", () => {
 
     setPlatform("linux");
-    assert.equal(withParserStubs("[Unit]\nDescription=Broken\n", () => getServicePaths()), null);
+    assert.equal(withParserStubs("[Unit]\nDescription=Broken\n", () => readInstalledService()), null);
   });
 
   test("linux: returns null when a bare ExecStart carries more than two fields", () => {
@@ -182,43 +187,43 @@ describe("getServicePaths null/error branches (per platform)", () => {
      * the restart path regenerates the unit, and the status path stays quiet rather than warning about paths it read wrong.
      */
     setPlatform("linux");
-    assert.equal(withParserStubs("ExecStart=/opt/My Apps/node /opt/prismcast/dist/index.js\n", () => getServicePaths()), null);
+    assert.equal(withParserStubs("ExecStart=/opt/My Apps/node /opt/prismcast/dist/index.js\n", () => readInstalledService()), null);
   });
 
   test("linux: returns null when a quoted ExecStart field is never closed", () => {
 
     // An unterminated quote leaves every character after it ambiguous, so the value is malformed rather than partially readable.
     setPlatform("linux");
-    assert.equal(withParserStubs("ExecStart=\"/opt/My Apps/node /opt/prismcast/dist/index.js\n", () => getServicePaths()), null);
+    assert.equal(withParserStubs("ExecStart=\"/opt/My Apps/node /opt/prismcast/dist/index.js\n", () => readInstalledService()), null);
   });
 
   test("windows: returns null when both metadata comments are absent", () => {
 
     setPlatform("win32");
-    assert.equal(withParserStubs("# Some other comment\nStart-Process node.exe", () => getServicePaths()), null);
+    assert.equal(withParserStubs("# Some other comment\nStart-Process node.exe", () => readInstalledService()), null);
   });
 
   test("windows: returns null when only one of the two metadata lines is present", () => {
 
     // Boundary: the parser requires both # node: and # entry: lines - either alone is a malformed launcher.
     setPlatform("win32");
-    assert.equal(withParserStubs("# node: C:\\node.exe\nStart-Process node.exe", () => getServicePaths()), null);
+    assert.equal(withParserStubs("# node: C:\\node.exe\nStart-Process node.exe", () => readInstalledService()), null);
   });
 
   test("returns null when the service file does not exist (existsSync=false)", () => {
 
     setPlatform("linux");
-    assert.equal(withParserStubs(null, () => getServicePaths()), null);
+    assert.equal(withParserStubs(null, () => readInstalledService()), null);
   });
 
   test("returns null when readFileSync throws (e.g., permission denied)", () => {
 
     setPlatform("linux");
-    assert.equal(withParserStubs(new Error("EACCES: permission denied"), () => getServicePaths()), null, "read failure must produce null, not throw");
+    assert.equal(withParserStubs(new Error("EACCES: permission denied"), () => readInstalledService()), null, "read failure must produce null, not throw");
   });
 });
 
-/* withStaleStubs orchestrates the multi-call existsSync sequence detectStalePaths needs. The first existsSync call inside getServicePaths checks the service file
+/* withStaleStubs orchestrates the multi-call existsSync sequence detectStalePaths needs. The first existsSync call inside readInstalledService checks the service file
  * itself; the next two calls check the nodePath and entryPoint extracted from it. We script the three boolean returns so each test can assert a specific stale
  * topology (both stale, neither stale, only entry stale, etc.).
  */
@@ -300,16 +305,16 @@ describe("detectStalePaths", () => {
   });
 });
 
-describe("getServicePaths - with injected IO", () => {
+describe("readInstalledService - with injected IO", () => {
 
   test("returns null when the service file does not exist", () => {
 
     const { io } = makeFakeIO({ existing: {}, platform: "darwin" });
 
-    assert.equal(getServicePaths(io), null);
+    assert.equal(readInstalledService(io), null);
   });
 
-  test("parses the launchd plist and returns nodePath + entryPoint", () => {
+  test("parses the launchd plist and returns nodePath + entryPoint with an empty environment when it sets none", () => {
 
     const installPath = "/Users/test/Library/LaunchAgents/com.prismcast.plist";
     const plist = [
@@ -332,11 +337,12 @@ describe("getServicePaths - with injected IO", () => {
       serviceFilePath: installPath
     });
 
-    const result = getServicePaths(io);
+    const result = readInstalledService(io);
 
     assert.deepEqual(result, {
 
       entryPoint: "/opt/homebrew/lib/prismcast/dist/index.js",
+      envVars: {},
       nodePath: "/opt/homebrew/bin/node"
     });
   });
@@ -352,10 +358,10 @@ describe("getServicePaths - with injected IO", () => {
       serviceFilePath: installPath
     });
 
-    assert.equal(getServicePaths(io), null);
+    assert.equal(readInstalledService(io), null);
   });
 
-  test("parses the systemd unit's ExecStart line", () => {
+  test("parses the systemd unit's ExecStart line with an empty environment when it sets none", () => {
 
     const installPath = "/Users/test/.config/systemd/user/prismcast.service";
     const unit = [
@@ -373,16 +379,17 @@ describe("getServicePaths - with injected IO", () => {
       serviceFilePath: installPath
     });
 
-    const result = getServicePaths(io);
+    const result = readInstalledService(io);
 
     assert.deepEqual(result, {
 
       entryPoint: "/usr/local/lib/prismcast/dist/index.js",
+      envVars: {},
       nodePath: "/usr/local/bin/node"
     });
   });
 
-  test("parses the Windows launcher's '# node:' and '# entry:' metadata comments", () => {
+  test("parses the Windows launcher's '# node:' and '# entry:' metadata comments and its $env: assignment", () => {
 
     const launcherPath = "C:\\ProgramData\\PrismCast\\prismcast-service.ps1";
     const launcher = [
@@ -401,14 +408,115 @@ describe("getServicePaths - with injected IO", () => {
       serviceFilePath: launcherPath
     });
 
-    const result = getServicePaths(io);
+    const result = readInstalledService(io);
 
     assert.deepEqual(result, {
 
       entryPoint: "C:\\Users\\test\\AppData\\Roaming\\npm\\node_modules\\prismcast\\dist\\index.js",
+      envVars: { PRISMCAST_SERVICE: "1" },
       nodePath: "C:\\Program Files\\nodejs\\node.exe"
     });
   });
+});
+
+/* The environment corpus every platform's file is written from and read back as. It holds variables a service commonly carries (PATH, PORT), a value with a
+ * space in it, one holding equals signs of its own, an empty value, each character XML gives meaning to, and entity text a value holds literally, which the
+ * plist writer escapes again on the way out. The plist and launcher rows add a double quote, which the unit's quoting carries unescaped and systemd would read
+ * as the value's end.
+ */
+const ENVIRONMENT_CORPUS: Readonly<Record<string, string>> = {
+
+  AMPERSAND: "Tom & Jerry",
+  AMP_ENTITY_TEXT: "&amp;",
+  APOSTROPHE: "it's",
+  CHROME_BIN: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  EMPTY: "",
+  EQUALS_SIGNS: "a=b=c",
+  GREATER_THAN: "a > b",
+  LESS_THAN: "a < b",
+  LT_ENTITY_TEXT: "&lt;",
+  PATH: "/opt/homebrew/bin:/usr/bin:/bin",
+  PORT: "5589"
+};
+
+const QUOTED_CORPUS: Readonly<Record<string, string>> = { ...ENVIRONMENT_CORPUS, DOUBLE_QUOTE: "say \"hi\"" };
+
+// One platform's service file, the paths written into it, and the environment written beside them.
+interface RoundTripCase {
+
+  envVars: Readonly<Record<string, string>>;
+  label: string;
+  paths: ServicePaths;
+  platform: Platform;
+  serviceFilePath: string;
+}
+
+// The plist row's entry point carries an ampersand and an apostrophe, so its paths are read back through the same decoding its environment is.
+const ROUND_TRIP_CASES: readonly RoundTripCase[] = [
+
+  {
+
+    envVars: QUOTED_CORPUS,
+    label: "darwin plist",
+    paths: { entryPoint: "/Users/test/Tom & Jerry's/prismcast/dist/index.js", nodePath: "/opt/homebrew/bin/node" },
+    platform: "darwin",
+    serviceFilePath: "/Users/test/Library/LaunchAgents/com.prismcast.plist"
+  },
+  {
+
+    envVars: ENVIRONMENT_CORPUS,
+    label: "linux unit",
+    paths: { entryPoint: "/opt/My Apps/prismcast/dist/index.js", nodePath: "/usr/bin/node" },
+    platform: "linux",
+    serviceFilePath: "/home/test/.config/systemd/user/prismcast.service"
+  },
+  {
+
+    envVars: QUOTED_CORPUS,
+    label: "windows launcher",
+    paths: { entryPoint: "C:\\Users\\test\\AppData\\Roaming\\npm\\node_modules\\prismcast\\dist\\index.js", nodePath: "C:\\Program Files\\nodejs\\node.exe" },
+    platform: "windows",
+    serviceFilePath: "C:\\Users\\test\\.prismcast\\prismcast-service.ps1"
+  }
+];
+
+/**
+ * Installs a definition through the platform's generator on a fake IO, then reads the file it wrote back through readInstalledService.
+ * @param item - The platform row: its service file path, its paths and its platform.
+ * @param envVars - The environment the definition carries.
+ * @returns What readInstalledService reads from the written file.
+ */
+async function writeThenRead(item: RoundTripCase, envVars: Readonly<Record<string, string>>): Promise<Nullable<InstalledService>> {
+
+  const { io, writes } = makeFakeIO({ execFile: execFileAlwaysSucceeds(), platform: item.platform, serviceFilePath: item.serviceFilePath });
+
+  await getServiceGenerator(io)?.install(definitionFixture({ ...item.paths, envVars }));
+
+  const { io: readerIo } = makeFakeIO({
+
+    existing: { [item.serviceFilePath]: true },
+    files: { [item.serviceFilePath]: firstOf(writes, "service file write").content },
+    platform: item.platform,
+    serviceFilePath: item.serviceFilePath
+  });
+
+  return readInstalledService(readerIo);
+}
+
+describe("readInstalledService - the saved environment read back from a written file", () => {
+
+  for(const item of ROUND_TRIP_CASES) {
+
+    test(item.label + ": reads back the paths and every variable it was written with", async () => {
+
+      assert.deepEqual(await writeThenRead(item, item.envVars), { ...item.paths, envVars: item.envVars }, "write-then-read identity");
+    });
+
+    test(item.label + ": reads back an empty environment from a file that sets no variables", async () => {
+
+      assert.deepEqual((await writeThenRead(item, {}))?.envVars, {});
+    });
+  }
 });
 
 describe("detectStalePaths - with injected IO", () => {

@@ -1,13 +1,13 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * commands.helpers.ts: Shared test helpers for the service command suite. Hosts the FakeGenerator fixture (ServiceGenerator double that records every method
- * invocation), the makeFakeGenerator factory, the ContextHarness shape (captured stdout/stderr arrays + the synthetic ServiceContext), and the makeContextHarness
- * factory. The literal-context handler tests (commands.install.test.ts, commands.lifecycle.test.ts, commands.status.test.ts) consume these; commands.test.ts
- * uses its own local platform and HOME stubbing instead.
+ * invocation), the makeFakeGenerator factory, the ContextHarness shape (captured stdout/stderr arrays, the environment each service-definition build was
+ * given, and the synthetic ServiceContext), and the makeContextHarness factory. The literal-context handler tests (commands.install.test.ts,
+ * commands.lifecycle.test.ts, commands.status.test.ts) consume these; commands.test.ts uses its own local platform and HOME stubbing instead.
  */
 
+import type { InstalledService, ServiceDefinition, ServiceGenerator, StalePathResult } from "./generators.ts";
 import type { ServiceContext, StreamsResponse } from "./commands.ts";
-import type { ServiceDefinition, ServiceGenerator, ServicePaths, StalePathResult } from "./generators.ts";
 import type { Nullable } from "../types/index.ts";
 
 export interface FakeGenerator extends ServiceGenerator {
@@ -116,6 +116,9 @@ export function makeFakeGenerator(overrides: Partial<FakeGenerator> = {}): FakeG
 export interface ContextHarness {
 
   context: ServiceContext;
+
+  // The environment each buildServiceDefinition call was given, in call order, undefined for a call that passed none.
+  definitionEnvVars: (Readonly<Record<string, string>> | undefined)[];
   generator: FakeGenerator | null;
   stderr: string[];
   stdout: string[];
@@ -132,19 +135,21 @@ export interface ContextOverrides {
    */
   generator?: FakeGenerator | null;
   getServerPort?: () => Promise<number>;
-  getServicePaths?: () => Nullable<ServicePaths>;
   platform?: string;
+  readInstalledService?: () => Nullable<InstalledService>;
 }
 
 /* Builds a ContextHarness: a synthetic ServiceContext backed by literal values and stdout/stderr capture arrays, plus the FakeGenerator instance the
  * context's getGenerator() resolves to (or null - see the ContextOverrides.generator states above). Every ContextOverrides field lets a test replace the
  * corresponding ServiceContext method or value; anything left unspecified falls back to a fixed darwin-flavored default (paths under /Users/test, port
- * 5589, launchd). The returned stdout/stderr arrays accumulate every line the handler under test writes, for assertion after the call.
+ * 5589, launchd). The returned stdout/stderr arrays accumulate every line the handler under test writes, and definitionEnvVars every environment the
+ * context's buildServiceDefinition() was given, for assertion after the call.
  */
 export function makeContextHarness(overrides: ContextOverrides = {}): ContextHarness {
 
   const stdout: string[] = [];
   const stderr: string[] = [];
+  const definitionEnvVars: (Readonly<Record<string, string>> | undefined)[] = [];
 
   // See the ContextOverrides.generator comment above for the three states this ternary distinguishes.
   const generator = overrides.generator === null ? null : (overrides.generator ?? makeFakeGenerator());
@@ -160,7 +165,12 @@ export function makeContextHarness(overrides: ContextOverrides = {}): ContextHar
 
   const context: ServiceContext = {
 
-    buildServiceDefinition: (): ServiceDefinition => definition,
+    buildServiceDefinition: (envVars?: Readonly<Record<string, string>>): ServiceDefinition => {
+
+      definitionEnvVars.push(envVars);
+
+      return definition;
+    },
     detectStalePaths: overrides.detectStalePaths ?? ((): Nullable<StalePathResult> => null),
     fetchActiveStreams: overrides.fetchActiveStreams ?? (async (): Promise<Nullable<StreamsResponse>> => null),
     getDataDir: (): string => "/Users/test/.prismcast",
@@ -173,10 +183,10 @@ export function makeContextHarness(overrides: ContextOverrides = {}): ContextHar
     getPlatform: () => (overrides.platform ?? "darwin") as ReturnType<ServiceContext["getPlatform"]>,
     getServerPort: overrides.getServerPort ?? (async (): Promise<number> => 5589),
     getServiceFilePath: (): string => "/Users/test/Library/LaunchAgents/com.prismcast.plist",
-    getServicePaths: overrides.getServicePaths ?? ((): Nullable<ServicePaths> => null),
+    readInstalledService: overrides.readInstalledService ?? ((): Nullable<InstalledService> => null),
     stderr: (line: string): void => { stderr.push(line); },
     stdout: (line: string): void => { stdout.push(line); }
   };
 
-  return { context, generator, stderr, stdout };
+  return { context, definitionEnvVars, generator, stderr, stdout };
 }

@@ -4,9 +4,10 @@
  * verify the per-platform branches by stubbing process.platform via Object.defineProperty (it is a getter property under v8). Tests restore the original platform
  * value in afterEach so cross-test pollution is impossible.
  */
-import { afterEach, beforeEach, describe, mock, test } from "node:test";
+import { after, afterEach, before, beforeEach, describe, mock, test } from "node:test";
 import { getNodeExecutablePath, getOneMinuteLoad, getPlatform, getPrismCastEntryPoint, getPrismCastWorkingDirectory, getServiceManager, isRunningAsService,
-  isRunningInContainer } from "./platform.ts";
+  isRunningInContainer, preferHomebrewOptPath } from "./platform.ts";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 import os from "node:os";
 import path from "node:path";
@@ -293,6 +294,66 @@ describe("getPrismCastWorkingDirectory", () => {
     const expected = path.dirname(path.dirname(getPrismCastEntryPoint()));
 
     assert.equal(getPrismCastWorkingDirectory(), expected);
+  });
+});
+
+describe("preferHomebrewOptPath", () => {
+
+  /* A Homebrew prefix laid out on disk: the installed version the rows' path names, another version beside it in the Cellar, and an opt folder whose
+   * prismcast link each row sets or leaves out. The prefix sits under os.tmpdir() as the platform reports it, which on macOS is itself a link into /private,
+   * so the helper is held to resolving the input as well as the opt form rather than comparing the resolved opt form against the input as given.
+   */
+  let prefix = "";
+  let cellarEntry = "";
+
+  before(async () => {
+
+    prefix = await mkdtemp(path.join(os.tmpdir(), "prismcast-homebrew-test-"));
+    cellarEntry = path.join(prefix, "Cellar", "prismcast", "1.0.0", "dist", "index.js");
+
+    await Promise.all([ "0.9.0", "1.0.0" ].map(async (version) => {
+
+      await mkdir(path.join(prefix, "Cellar", "prismcast", version, "dist"), { recursive: true });
+      await writeFile(path.join(prefix, "Cellar", "prismcast", version, "dist", "index.js"), "");
+    }));
+
+    await mkdir(path.join(prefix, "opt"));
+  });
+
+  afterEach(async () => {
+
+    await rm(path.join(prefix, "opt", "prismcast"), { force: true });
+  });
+
+  after(async () => {
+
+    await rm(prefix, { force: true, recursive: true });
+  });
+
+  test("returns the opt form when opt/prismcast links to the version the path names", async () => {
+
+    await symlink(path.join("..", "Cellar", "prismcast", "1.0.0"), path.join(prefix, "opt", "prismcast"));
+
+    assert.equal(preferHomebrewOptPath(cellarEntry), path.join(prefix, "opt", "prismcast", "dist", "index.js"));
+  });
+
+  test("returns the input when opt/prismcast links to another version", async () => {
+
+    await symlink(path.join("..", "Cellar", "prismcast", "0.9.0"), path.join(prefix, "opt", "prismcast"));
+
+    assert.equal(preferHomebrewOptPath(cellarEntry), cellarEntry);
+  });
+
+  test("returns the input when opt/prismcast is absent", () => {
+
+    assert.equal(preferHomebrewOptPath(cellarEntry), cellarEntry);
+  });
+
+  test("returns the input for a path outside a Cellar", () => {
+
+    const npmEntry = path.join(prefix, "lib", "node_modules", "prismcast", "dist", "index.js");
+
+    assert.equal(preferHomebrewOptPath(npmEntry), npmEntry);
   });
 });
 

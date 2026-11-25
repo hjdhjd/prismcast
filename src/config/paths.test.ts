@@ -7,8 +7,8 @@
 import type * as PathsModule from "./paths.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { getChannelsFilePath, getChromeDataDir, getConfigFilePath, getDataDir, getDebugEnv, getDefaultLogFilePath, getHealthFilePath, getLogFilePath,
-  getLogsDirectory, getProfilesFilePath, getRestartLogPath, getResumeFilePath, getServerPidFilePath, getServiceFileDirectory, getServiceFilePath,
-  getStartupLogFilePath, getUpgradeLogPath, initializeDataDir, serviceFileExists } from "./paths.ts";
+  getProfilesFilePath, getRestartLogPath, getResumeFilePath, getServerPidFilePath, getServiceFileDirectory, getServiceFilePath, getStartupLogFilePath,
+  getUpgradeLogPath, initializeDataDir, serviceFileExists } from "./paths.ts";
 import type { Config } from "../types/index.ts";
 import { SERVICE_ID } from "../identity.ts";
 import assert from "node:assert/strict";
@@ -496,20 +496,6 @@ describe("getDebugEnv", () => {
         process.env["PRISMCAST_DEBUG"] = original;
       }
     }
-  });
-});
-
-describe("getLogsDirectory", () => {
-
-  test("returns the same path as getDataDir (logs co-located with data)", async () => {
-
-    await withTempDir((dir) => {
-
-      initializeDataDir(dir);
-      assert.equal(getLogsDirectory(), getDataDir());
-
-      return Promise.resolve();
-    });
   });
 });
 

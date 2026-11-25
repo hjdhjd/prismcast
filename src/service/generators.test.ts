@@ -3,7 +3,7 @@
  * generators.test.ts: Unit tests for the pure-leaf surface in generators.ts - collectServiceEnvironment, buildServiceDefinition, the getServiceGenerator dispatch,
  * the ServiceDefinition shape contract, and the getServiceGenerator platform-dispatch tests. Platform-specific generator factories are split per platform:
  * createLaunchdGenerator (macOS) lives in generators.launchAgent.test.ts; createSystemdGenerator + runAndSurfaceStderr live in generators.systemd.test.ts;
- * createWindowsSchedulerGenerator lives in generators.windowsTask.test.ts. The path-resolution helpers (getServicePaths, detectStalePaths) and their injected-IO
+ * createWindowsSchedulerGenerator lives in generators.windowsTask.test.ts. The path-resolution helpers (readInstalledService, detectStalePaths) and their injected-IO
  * variants live in generators.paths.test.ts.
  *
  * The install/start/stop/uninstall paths on each generator spawn external subprocesses (launchctl, systemctl, powershell.exe), and those branches are exercised
@@ -209,6 +209,40 @@ describe("buildServiceDefinition", () => {
     const def = buildServiceDefinition();
 
     assert.match(def.entryPoint, /index\.js$/);
+  });
+
+  test("takes a given environment in place of the shell's and stamps the service marker over it", () => {
+
+    // The shell holds values of its own for the same variables, so an environment that leaked in from it would show in the result.
+    process.env["PATH"] = "/shell/bin";
+    process.env["PRISMCAST_DATA_DIR"] = "/shell/data";
+
+    const def = buildServiceDefinition({ PATH: "/saved/bin", PORT: "5600", PRISMCAST_SERVICE: "0" });
+
+    assert.deepEqual(def.envVars, { PATH: "/saved/bin", PORT: "5600", PRISMCAST_SERVICE: "1" },
+      "the given environment alone, with the service marker stamped over a saved one");
+  });
+
+  test("places the logs in the data directory the given environment names", () => {
+
+    // The suite's own data directory is a temporary one and the shell's is set to another, so each row reads the given environment's directory alone.
+    process.env["PRISMCAST_DATA_DIR"] = "/shell/data";
+
+    assert.equal(buildServiceDefinition({ PRISMCAST_DATA_DIR: "/saved/data" }).logsDir, "/saved/data");
+    assert.equal(buildServiceDefinition({}).logsDir, path.join(os.homedir(), ".prismcast"), "an environment naming no data directory takes the default");
+    assert.equal(buildServiceDefinition({ PRISMCAST_DATA_DIR: "" }).logsDir, path.join(os.homedir(), ".prismcast"), "an empty value reads as unset, as at startup");
+  });
+
+  test("collects the shell's environment and its data directory when given none", () => {
+
+    process.env["PATH"] = "/shell/bin";
+    process.env["PRISMCAST_DATA_DIR"] = "/shell/data";
+
+    const def = buildServiceDefinition();
+
+    assert.equal(def.envVars["PATH"], "/shell/bin");
+    assert.equal(def.envVars["PRISMCAST_DATA_DIR"], "/shell/data");
+    assert.equal(def.logsDir, "/shell/data");
   });
 });
 
