@@ -148,6 +148,9 @@ prismcast service install
 
 This configures your system's service manager (launchd on macOS, systemd on Linux, Task Scheduler on Windows) to run PrismCast in the background.
 
+The service runs with the PrismCast environment variables, such as `PORT`, that your terminal had set when you installed it. A restart keeps those settings,
+even when it updates the service after an upgrade. To install with the settings in your current terminal instead, run `prismcast service install --force`.
+
 Other service commands:
 
 ```sh
@@ -273,11 +276,21 @@ curl -O https://raw.githubusercontent.com/hjdhjd/prismcast/main/prismcast.yaml
 curl -O https://raw.githubusercontent.com/hjdhjd/prismcast/main/prismcast.env.example
 ```
 
-2. Optionally, copy the environment template and customize it:
+2. Copy the environment template to `.env` and customize it:
 
 ```bash
-cp prismcast.env.example prismcast.env
+cp prismcast.env.example .env
 ```
+
+Docker Compose reads `.env` from the folder that holds the compose file and fills in the `${...}` values in the compose file from it, such as the ports and
+`NOVNC_PASSWORD`. A PrismCast variable reaches the container only when it is listed in the compose file's `environment:` section, so to set one the
+template does not include, add it to `.env` and to that list.
+
+If the folder holds other compose files that use their own `.env`, keep PrismCast's settings in a separate file such as `prismcast.env` and pass
+`--env-file prismcast.env` on every `docker compose` command for PrismCast, as in `docker compose --env-file prismcast.env -f prismcast.yaml up -d`.
+
+If you already created `prismcast.env` from an earlier version of these steps, rename it to `.env` (or keep it and pass `--env-file` as above). Its
+settings take effect the next time you run `docker compose -f prismcast.yaml up -d`.
 
 3. Start the container:
 
@@ -299,6 +312,7 @@ docker run -d \
   -p 5900:5900 \
   -p 6080:6080 \
   -p 5004:5004 \
+  -e NOVNC_PASSWORD=choose-a-password \
   -v prismcast-data:/root/.prismcast \
   ghcr.io/hjdhjd/prismcast:latest
 ```
@@ -317,7 +331,7 @@ docker run -d \
 Logging in to a TV provider requires interacting with the Chrome browser running inside the container. The container includes two builtin options:
 
 1. **noVNC (recommended)** - Open `http://localhost:6080/vnc.html` in any browser for a web-based view of the Chrome instance. No VNC client needed. Use this to complete TV provider logins, then return to the PrismCast web interface and click "Done" in its login box.
-2. **VNC** - Connect any VNC client to `localhost:5900` for direct access. Set the `NOVNC_PASSWORD` environment variable to require a password for VNC connections.
+2. **VNC** - Connect any VNC client to `localhost:5900` for direct access. To require a password for VNC and noVNC connections, set `NOVNC_PASSWORD` in your `.env` file (or pass it with `-e` to `docker run`). VNC uses only the first eight characters of the password, and a password containing a `$` must be wrapped in single quotes in `.env`, as in `NOVNC_PASSWORD='pa$word'`.
 
 Your TV provider sessions are stored in the persistent volume and survive container restarts.
 
@@ -350,6 +364,7 @@ docker run -d \
   --shm-size=2g \
   --device /dev/dri:/dev/dri \
   -p 5589:5589 -p 5900:5900 -p 6080:6080 -p 5004:5004 \
+  -e NOVNC_PASSWORD=choose-a-password \
   -v prismcast-data:/root/.prismcast \
   ghcr.io/hjdhjd/prismcast:latest
 ```
@@ -368,7 +383,7 @@ The container accepts environment variables for both the virtual display and Pri
 | `SCREEN_WIDTH` | 1920 | Virtual display width in pixels |
 | `SCREEN_HEIGHT` | 1080 | Virtual display height in pixels |
 | `SCREEN_DEPTH` | 24 | Virtual display color depth |
-| `NOVNC_PASSWORD` | (none) | Password for VNC/noVNC access. If unset, VNC is open without authentication. |
+| `NOVNC_PASSWORD` | (none) | Password for VNC/noVNC access. With Docker Compose, set it in `.env`. VNC uses only its first eight characters, and a value containing a `$` must be wrapped in single quotes. If unset, VNC is open without authentication and the container logs a warning at startup. |
 | `LIBVA_DRIVER_NAME` | iHD | Intel VA-API driver. Use `i965` for pre-Skylake hardware. Only relevant when GPU is passed through. |
 
 **PrismCast:**

@@ -127,6 +127,7 @@ else
     x11vnc -storepasswd "$NOVNC_PASSWORD" /root/.vnc/passwd
     x11vnc -display ${DISPLAY} -forever -shared -rfbauth /root/.vnc/passwd -rfbport ${VNC_PORT} -quiet &
   else
+    echo "WARNING: Screen sharing through VNC and noVNC is running with no password. Set NOVNC_PASSWORD to require one."
     x11vnc -display ${DISPLAY} -forever -shared -nopw -rfbport ${VNC_PORT} -quiet &
   fi
 fi

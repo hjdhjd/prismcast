@@ -1,6 +1,6 @@
 services:
   prismcast:
-    # 2026.03.13
+    # 2026.11.25
     # GitHub home for this project with setup instructions: https://github.com/hjdhjd/prismcast.
     # Docker container home for this project: https://github.com/hjdhjd/prismcast/pkgs/container/prismcast.
     image: ghcr.io/hjdhjd/prismcast:${TAG:-latest}
@@ -19,6 +19,7 @@ services:
       - PORT=${PORT:-5589}
       - VNC_PORT=${VNC_PORT:-5900}
       - NOVNC_PORT=${NOVNC_PORT:-6080}
+      - NOVNC_PASSWORD=${NOVNC_PASSWORD:-}
       - HDHR_PORT=${HDHR_PORT:-5004}
       - DISPLAY_NUM=${DISPLAY_NUM:-99}
       - SCREEN_WIDTH=${SCREEN_WIDTH:-1920}
