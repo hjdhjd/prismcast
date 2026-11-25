@@ -106,7 +106,7 @@ describe("DOCKER strategy", () => {
     assert.equal(strategy.id, "docker");
     assert.equal(strategy.displayName, "Docker");
     assert.equal(strategy.upgradeable, false, "containers must be replaced, not upgraded");
-    assert.equal(strategy.upgradeCommand, "docker pull ghcr.io/hjdhjd/prismcast:latest && docker compose up -d");
+    assert.equal(strategy.upgradeCommand, "docker compose -f prismcast.yaml pull && docker compose -f prismcast.yaml up -d");
   });
 
   test("matches when isContainer is true", () => {
@@ -420,7 +420,7 @@ describe("detectInstallMethod (dispatcher)", () => {
 
     assert.equal(info.method, "docker");
     assert.equal(info.displayName, "Docker");
-    assert.equal(info.upgradeCommand, "docker pull ghcr.io/hjdhjd/prismcast:latest && docker compose up -d");
+    assert.equal(info.upgradeCommand, "docker compose -f prismcast.yaml pull && docker compose -f prismcast.yaml up -d");
 
     // Locks the dispatcher's contract that manualUpgradeMessage is copied off the matching strategy onto the resulting InstallInfo. assert.fail on the
     // unexpected branch narrows the InstallInfo union past the upgradeable tag so the message field is in scope below.

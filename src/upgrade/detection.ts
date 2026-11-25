@@ -137,7 +137,7 @@ const DOCKER_STRATEGY = {
     "To upgrade, pull the latest image and recreate the container:"
   ],
   matches: (ctx: DetectionContext): boolean => ctx.isContainer,
-  upgradeCommand: "docker pull ghcr.io/hjdhjd/prismcast:latest && docker compose up -d",
+  upgradeCommand: "docker compose -f prismcast.yaml pull && docker compose -f prismcast.yaml up -d",
   upgradeable: false
 } as const satisfies InstallStrategy<"docker">;
 
