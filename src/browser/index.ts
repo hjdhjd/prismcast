@@ -2605,7 +2605,8 @@ export interface BrowserAdapterPorts extends BrowserAdapterChromePorts {
 
   /* Told at each restart tick past the tick's skips whose decision reads the browser quiet: the system has stood free of streams for the quiet period on the
    * shared quiet reading, and the tick runs no restart. A tick that runs a restart, declined or not, tells it nothing, so it is told at most once a tick. The
-   * observer returns at once: at the root it runs the background check of linked channel websites, which reads its own gates.
+   * observer returns at once: at the root it runs the background check of linked channel websites and the walk of the TV Everywhere login's retries, each
+   * reading its own gates.
    */
   readonly quietObserver: () => void;
 

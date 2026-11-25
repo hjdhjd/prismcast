@@ -2,9 +2,9 @@
  *
  * tvEverywhereLogin.test.ts: Unit tests for tvEverywhereLogin.ts, the TV Everywhere login of a channel website through a TV provider the person is logged in
  * to. It opens its page through the shared page helper, which would launch a real Chrome; the driver takes the helper's members, every gate it reads, the start
- * verb, the page's load, the single sign-in read, the click and the guide read it asks for as an injected TvEverywhereLoginDeps parameter, so the rows substitute stubs
- * at that boundary and never drive a browser. The helper is real, so its page is muted, held under the site's domain and closed as production does it, and
- * the network watch is real, so a row's answers reach it as Puppeteer's response events.
+ * verb, the page's load, the single sign-in read, the click, the guide read it asks for and the running version as an injected TvEverywhereLoginDeps parameter, so
+ * the rows substitute stubs at that boundary and never drive a browser. The helper is real, so its page is muted, held under the site's domain and closed as
+ * production does it, and the network watch is real, so a row's answers reach it as Puppeteer's response events.
  *
  * The health store is real and established on a clock of its own, so a row raises a site's mark through it into the trigger, and the start a TV Everywhere login
  * writes lands in a real health.json. Every timer the driver arms runs on one TestClock, so a row drives one by stepping it; the one wait outside it is the start's
@@ -19,17 +19,17 @@ import { ARM_DELAY_MS, ATTEMPT_CAP_MS, ATTEMPT_DEADLINE_MS, PAGE_WAIT_MS, REARM_
 import type { Browser, HTTPResponse, Page } from "puppeteer-core";
 import { CONTAINER_SEARCH_DEPTH, LOGIN_WATCH_HOLD_MS, LOGIN_WATCH_INTERVAL_MS } from "./blockedPage.ts";
 import type { FakePage, PendingPageCall } from "../testing.helpers.ts";
-import { LOG, getStreamId, registerAbortController, runWithStreamContext, unregisterAbortController } from "../utils/index.ts";
+import { LOG, getPackageVersion, getStreamId, registerAbortController, runWithStreamContext, unregisterAbortController } from "../utils/index.ts";
 import type { Nullable, ResolvedChannel, SignInSubject } from "../types/index.ts";
 import type { SignInPageRule, SignInWatchAnswer } from "./signInState.ts";
 import { TV_EVERYWHERE_LOGIN_TAG_SELECTORS, installTvEverywhereLoginTrigger, needsLink, noteTvEverywhereLoginWindowEnd, readTvEverywhereLoginPage,
-  setTvEverywhereLoginStopObserver, stopTvEverywhereLogin } from "./tvEverywhereLogin.ts";
+  retryTvEverywhereLogins, setTvEverywhereLoginStopObserver, stopTvEverywhereLogin } from "./tvEverywhereLogin.ts";
 import { TestClock, settle, waitUntil } from "homebridge-plugin-utils/testing";
 import type { TvEverywhereLoginCover, TvEverywhereLoginDeps, TvEverywhereLoginGoogleRead, TvEverywhereLoginPageReading, TvEverywhereLoginReadOptions,
   TvEverywhereLoginSearchRead } from "./tvEverywhereLogin.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { clearSignInNeedsLogin, endTvEverywhereLogin, getLinkEntry, getSignInState, isHealthStateLoaded, liftTvEverywhereLoginEnd, markSignInNeedsLogin,
-  markSignInVerified, markSourcePlayed, noteTvEverywhereLoginProvider, recordTvEverywhereLoginStart } from "../config/health.ts";
+import { clearSignInNeedsLogin, endTvEverywhereLogin, getLinkEntry, getSignInState, isHealthStateLoaded, liftTvEverywhereLoginEnd, loadHealthState,
+  markSignInNeedsLogin, markSignInVerified, markSourcePlayed, noteTvEverywhereLoginProvider, recordTvEverywhereLoginStart } from "../config/health.ts";
 import { installLoginAlertBridge, refreshLoginAlert } from "../routes/root/loginAlert.ts";
 import { isAutomaticLoginInEffect, setServiceOrder } from "../config/services.ts";
 import { makeFakePage, makePageRequest, makePageResponse, stubRect, withDocument } from "../testing.helpers.ts";
@@ -43,12 +43,20 @@ import type { StreamRegistryEntry } from "../streaming/registry.ts";
 import { TV_PROVIDERS } from "../providers/index.ts";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { getHealthFilePath } from "../config/paths.ts";
 import { makeRegistryEntry } from "../streaming/registry.helpers.ts";
 import { subscribeToStatus } from "../streaming/statusEmitter.ts";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
+import { writeFile } from "node:fs/promises";
 
 // The instant every row's clock starts at.
 const START = 1700000000000;
+
+// The instant a row's first fire writes its start at, the arm delay out from the rows' start, which the start's stamp carries.
+const STARTED_AT = START + ARM_DELAY_MS;
+
+// The running PrismCast version, which stamps every end a row writes and which the walk of the retries reads unless a row stands in another.
+const VERSION = getPackageVersion();
 
 // How far each step of a row's run advances the clock, and the macrotask boundaries a row crosses after each, so every continuation a step released has run.
 const STEP_MS = 100;
@@ -129,12 +137,16 @@ let onLoad: (fake: FakePage, url: string) => void = () => { /* The load brings n
 let overlayOptions: StartOverlayHandlingOptions[] = [];
 let pendingWrites = 0;
 let readAnswered: (options: TvEverywhereLoginReadOptions) => void = () => { /* The read is answered with nothing more. */ };
+let runningVersion = VERSION;
 let shuttingDown = false;
 let siteReads = 0;
 let siteVerdict: "confirmed" | "loggedOut" | "unconfirmed" = "unconfirmed";
 let startAnswer: Nullable<boolean> = null;
 let stops = 0;
 let streams: StreamRegistryEntry[] = [];
+
+// The clock's reading as the stop observer was last told, the instant the latest stop was written at, which that stop's stamp carries; null until told.
+let toldAt: Nullable<number> = null;
 let tabs: FakePage[] = [];
 let view: View = NOTHING;
 
@@ -241,11 +253,12 @@ function openWindow(url: string, shows: View | (() => View) = NOTHING, opener: F
 }
 
 /**
- * Builds the driver's dependency set around a clock. Each gate reads the mutable state above at call time; the start is the real store's unless a row answers
- * it, and every write of it is counted while it is in flight; the load records itself and goes through the page's navigation; the single sign-in read answers
- * the row's verdict; the click runs the row's settle hook and then reads the gate it was handed, as the real click reads it once its settle has passed, a
- * click its gate refuses answering false, and a click on a target the row has miss answering false as a click whose hit test fails does; and each click that
- * goes out, the guide read and the overlay poll record what they were asked. Typed as the production port so the doubles cannot drift.
+ * Builds the driver's dependency set around a clock. Each gate reads the mutable state above at call time, and so does the running version; the start is the
+ * real store's, handed the instant the driver stamps it with, unless a row answers it, and every write of it is counted while it is in flight; the load records
+ * itself and goes through the page's navigation; the single sign-in read answers the row's verdict; the click runs the row's settle hook and then reads the
+ * gate it was handed, as the real click reads it once its settle has passed, a click its gate refuses answering false, and a click on a target the row has miss
+ * answering false as a click whose hit test fails does; and each click that goes out, the guide read and the overlay poll record what they were asked. Typed as
+ * the production port so the doubles cannot drift.
  * @returns The dependencies.
  */
 function makeDeps(): TvEverywhereLoginDeps {
@@ -274,6 +287,7 @@ function makeDeps(): TvEverywhereLoginDeps {
     getAllStreams: (): StreamRegistryEntry[] => streams,
     getCaptureImpairment: (): Nullable<CaptureImpairment> => impairment,
     getCurrentBrowser: async (): Promise<Browser> => ({}) as unknown as Browser,
+    getPackageVersion: (): string => runningVersion,
     isAutomaticLoginInEffect: (tag: string): boolean => enabled.has(tag),
     isBackgroundPageHeld: (id: string): boolean => heldIds.has(id),
     isBrowserConnected: (): boolean => browserConnected,
@@ -293,13 +307,13 @@ function makeDeps(): TvEverywhereLoginDeps {
 
       return { last: null, reading: { verdict: siteVerdict } };
     },
-    recordTvEverywhereLoginStart: async (subject: SignInSubject): Promise<boolean> => {
+    recordTvEverywhereLoginStart: async (subject: SignInSubject, at?: number): Promise<boolean> => {
 
       pendingWrites++;
 
       try {
 
-        return startAnswer ?? await recordTvEverywhereLoginStart(subject);
+        return startAnswer ?? await recordTvEverywhereLoginStart(subject, at);
       } finally {
 
         pendingWrites--;
@@ -619,6 +633,7 @@ beforeEach(async () => {
   overlayOptions = [];
   pendingWrites = 0;
   readAnswered = (): void => { /* The read is answered with nothing more. */ };
+  runningVersion = VERSION;
   shuttingDown = false;
   siteReads = 0;
   siteVerdict = "unconfirmed";
@@ -626,14 +641,20 @@ beforeEach(async () => {
   stops = 0;
   streams = [];
   tabs = [];
+  toldAt = null;
   view = { ...NOTHING, control: "clear" };
 
   // The store's flush debounce arms on a clock of its own, which no row advances, so the debounce never writes behind a row; the start's own write is the one
-  // write a row makes, and the teardown's flush lands the rest.
+  // write a row makes, and the teardown's flush lands the rest. An end stamped on that clock would read the rows' start forever, so a stamp a row reads off the
+  // rows' clock is one the driver took from its own dependencies.
   healthClock = new TestClock(START);
   disposeHealthStore = await useHealthStoreOnClock(healthClock);
   uninstallTrigger = installTvEverywhereLoginTrigger(deps);
-  setTvEverywhereLoginStopObserver(() => { stops++; });
+  setTvEverywhereLoginStopObserver(() => {
+
+    stops++;
+    toldAt = clock.now();
+  });
   setServiceOrder([]);
 });
 
@@ -751,7 +772,7 @@ describe("TV Everywhere login - the trigger", () => {
       await runFor(ARM_DELAY_MS + REARM_DELAY_MS);
 
       assert.equal(tabs.length, 1, "no second page opened");
-      assert.deepEqual(skips(debug), ["the end of its last TV Everywhere login stands until a confirmed reading or a login of the site lifts it"],
+      assert.deepEqual(skips(debug), ["the end of its last TV Everywhere login stands until a confirmed reading, a login of the site or its retry lifts it"],
         "the provider's reading armed the standing mark once, and its fire dropped at the end gate");
     });
 
@@ -851,7 +872,7 @@ describe("TV Everywhere login - the fire's gates", () => {
       "the health store could not read health.json, so no record of the linking could land" ],
     [ "a dismissed mark", (): void => { clearSignInNeedsLogin(SITE); }, "it does not read as needing its TV provider link" ],
     [ "an end standing", (): void => { endTvEverywhereLogin(SITE, "noService"); },
-      "the end of its last TV Everywhere login stands until a confirmed reading or a login of the site lifts it" ],
+      "the end of its last TV Everywhere login stands until a confirmed reading, a login of the site or its retry lifts it" ],
     [ "no provider logged in", (): void => { markSignInNeedsLogin({ id: "hulu", kind: "signIn" }); }, "no TV provider it could link through reads logged in" ],
     [ "a login on screen", (): void => { loginOnScreen = true; }, "a login is on screen" ]
   ];
@@ -925,6 +946,317 @@ describe("TV Everywhere login - the fire's gates", () => {
     assert.equal(tabs.length, 1, "the second fire opened no page beside the first");
     assert.ok(linesOf(debug).some((line) => String(line[1]).startsWith("Holding the TV Everywhere login") && (line[3] === "another TV Everywhere login is running")),
       "it re-armed for the TV Everywhere login running");
+  });
+});
+
+describe("TV Everywhere login - the walk of the retries", () => {
+
+  // The waits before a retry falls due, by the retries made since the schedule began, restated here because the module keeps its table to itself.
+  const HOUR_MS = 60 * 60 * 1000;
+  const WAITS_MS = [ HOUR_MS, 6 * HOUR_MS, 24 * HOUR_MS ] as const;
+
+  // A PrismCast version other than the running one, as an update leaves the version that wrote an end.
+  const OTHER_VERSION = "0.0.0-other";
+
+  // The schema version health.ts writes, restated here because it is private to health.ts.
+  const SCHEMA_VERSION = 8;
+
+  /**
+   * Fires the site's armed slot on a page showing no link control, which stops its TV Everywhere login unrecognized, and answers the instant the stop was
+   * written, as the stop observer was told it.
+   * @returns The stop's instant.
+   */
+  async function fireToStop(): Promise<number> {
+
+    view = NOTHING;
+
+    await step(ARM_DELAY_MS);
+    await runToEnd();
+
+    const at = toldAt;
+
+    assert.equal(getLinkEntry(SITE)?.end, "unrecognized", "precondition: the TV Everywhere login stopped");
+    assert.ok(at !== null, "precondition: its stop was told");
+
+    return at;
+  }
+
+  /**
+   * Walks the retries a millisecond before an instant and again at it, answering whether the site's end stood after each walk.
+   * @param dueAt - The instant the site's retry should fall due.
+   * @returns Whether the end stood after the early walk and after the walk at the instant.
+   */
+  async function walkAround(dueAt: number): Promise<readonly [boolean, boolean]> {
+
+    await step(dueAt - 1 - clock.now());
+    retryTvEverywhereLogins(deps);
+
+    const early = getLinkEntry(SITE)?.end !== undefined;
+
+    await step(1);
+    retryTvEverywhereLogins(deps);
+
+    return [ early, getLinkEntry(SITE)?.end !== undefined ];
+  }
+
+  /**
+   * The reasons the debug mock's retry lines gave, in order.
+   * @param debug - The debug mock.
+   * @returns The reasons.
+   */
+  function retryReasons(debug: { mock: { calls: { arguments: unknown[] }[] } }): string[] {
+
+    return linesOf(debug).filter((line) => String(line[1]).startsWith("Retrying the TV Everywhere login")).map((line) => String(line[4]));
+  }
+
+  test("a stopped site is left until an hour past its stop, then has its end lifted, its retry counted and its page opened the arm delay out", async (t) => {
+
+    const { debug } = mockLog(t);
+
+    loggedIn("hulu");
+    markSignInNeedsLogin(SITE, { providerLink: true });
+
+    const stoppedAt = await fireToStop();
+    const told = stops;
+
+    assert.deepEqual(await walkAround(stoppedAt + HOUR_MS), [ true, false ], "the end stands a millisecond short of the hour and is lifted at it");
+    assert.deepEqual(getLinkEntry(SITE), { retries: 1 }, "the retry is counted");
+    assert.equal(stops, told + 1, "the walk that lifted the end told the stop observer once");
+    assert.deepEqual(retryReasons(debug), ["the 1h wait after its end ran out"], "one retry line, naming why");
+
+    await step(ARM_DELAY_MS - STEP_MS);
+
+    assert.equal(tabs.length, 1, "nothing opens before the arm delay");
+
+    await step(STEP_MS);
+    await settle(SETTLE_TURNS);
+
+    assert.equal(tabs.length, 2, "the retry opened the site's page");
+    assert.deepEqual(loads.map(({ url }) => url), [ SITE_URL, SITE_URL ], "at the listed channel's address");
+  });
+
+  test("the next stop waits six hours and the one after a day, and the wait holds at a day", async () => {
+
+    loggedIn("hulu");
+    markSignInNeedsLogin(SITE, { providerLink: true });
+
+    let stoppedAt = await fireToStop();
+
+    for(const [ index, waitMs ] of [ WAITS_MS[0], WAITS_MS[1], WAITS_MS[2], WAITS_MS[2] ].entries()) {
+
+      // eslint-disable-next-line no-await-in-loop -- Each retry's stop sets the instant the next wait counts from.
+      assert.deepEqual(await walkAround(stoppedAt + waitMs), [ true, false ], "retry " + String(index + 1) + " falls due exactly its wait after the stop");
+      assert.equal(getLinkEntry(SITE)?.retries, index + 1, "and is counted");
+
+      // eslint-disable-next-line no-await-in-loop -- The retry has to run to its stop before the next wait counts.
+      stoppedAt = await fireToStop();
+
+      assert.equal(getLinkEntry(SITE)?.retries, index + 1, "the retry's stop keeps the count");
+    }
+
+    assert.equal(tabs.length, 5, "each retry opened the site's page once");
+  });
+
+  test("an end another PrismCast version wrote is retried at once and restarts the count", async (t) => {
+
+    const { debug } = mockLog(t);
+
+    loggedIn("hulu");
+    markSignInNeedsLogin(SITE, { providerLink: true });
+
+    const stoppedAt = await fireToStop();
+
+    await walkAround(stoppedAt + HOUR_MS);
+    await fireToStop();
+
+    assert.equal(getLinkEntry(SITE)?.retries, 1, "precondition: a retry was counted");
+
+    runningVersion = OTHER_VERSION;
+    retryTvEverywhereLogins(deps);
+
+    assert.equal(getLinkEntry(SITE), null, "the end is lifted with no wait, and the count restarts");
+    assert.equal(retryReasons(debug).at(-1), "its end was written by another version of PrismCast", "the retry line names the version");
+
+    await step(ARM_DELAY_MS);
+    await settle(SETTLE_TURNS);
+
+    assert.equal(tabs.length, 3, "and the retry opened the site's page");
+  });
+
+  test("an unfinished start a run left standing is retried an hour after it", async () => {
+
+    loggedIn("hulu");
+    afterClick = (): void => { /* The picker shows nothing. */ };
+
+    await markAndFire();
+    await runUntil(() => clicked().includes("control"), "its link control's click");
+
+    // The switch turned off gives the run way at its next turn, its start standing as a crash or a restart would leave it.
+    enabled = new Set<string>();
+
+    await runToEnd();
+
+    assert.deepEqual(getLinkEntry(SITE), { end: "unfinished", endedAt: STARTED_AT, endedBy: VERSION }, "precondition: the start stands");
+
+    enabled = new Set<string>(["direct"]);
+
+    assert.deepEqual(await walkAround(STARTED_AT + HOUR_MS), [ true, false ], "the start stands a millisecond short of the hour and is lifted at it");
+    assert.deepEqual(getLinkEntry(SITE), { retries: 1 }, "as a counted retry");
+  });
+
+  test("an end loaded with no stamp is retried at once as another version's, its refused provider tried again, and one loaded with no instant at once too",
+    async (t) => {
+
+      const { debug } = mockLog(t);
+      const mark = { providerLink: true, status: "needsLogin", timestamp: START };
+
+      await writeFile(getHealthFilePath(), JSON.stringify({
+
+        deliveredSizes: {},
+        schemaVersion: SCHEMA_VERSION,
+        signIns: { hulu: { state: { status: "verified", timestamp: START } } },
+        sites: {
+
+          [OTHER_DOMAIN]: { link: { end: "noService", refused: ["hulu"] }, state: mark },
+          [SITE_DOMAIN]: { link: { end: "noService", endedBy: VERSION }, state: mark }
+        },
+        sources: {}
+      }), "utf8");
+      await loadHealthState(null, healthClock);
+
+      assert.equal(needsLink(OTHER), true, "precondition: the loaded mark needs its link");
+
+      retryTvEverywhereLogins(deps);
+
+      assert.equal(getLinkEntry(OTHER), null, "the end is lifted with no wait, and its refused list with it");
+      assert.deepEqual(getLinkEntry(SITE), { retries: 1 }, "an end the running version wrote with no instant is lifted with no wait, as a counted retry");
+
+      afterClick = (): void => { /* The picker shows nothing. */ };
+
+      await step(ARM_DELAY_MS);
+      await settle(SETTLE_TURNS);
+
+      assert.deepEqual(linesOf(debug).filter((line) => String(line[1]).startsWith("Opening %s to link")).map((line) => [ line[2], line[4] ]),
+        [[ OTHER_CHANNEL.url, "Hulu" ]], "the retry opened the page of the first site through the provider its stop had refused, the second waiting its turn");
+    });
+
+  test("an end stamped ahead of the clock, as a clock moved back leaves it, is retried at once as a counted retry", async (t) => {
+
+    const { debug } = mockLog(t);
+
+    loggedIn("hulu");
+    endTvEverywhereLogin(SITE, "noService", clock.now() + WAITS_MS[2]);
+    markSignInNeedsLogin(SITE, { providerLink: true });
+
+    // The mark armed the site's slot, whose fire drops at the end gate, so the walk below finds no slot standing.
+    await step(ARM_DELAY_MS);
+
+    retryTvEverywhereLogins(deps);
+
+    assert.deepEqual(getLinkEntry(SITE), { retries: 1 }, "the end is lifted at the first walk, its retry counted as a delay's");
+    assert.equal(stops, 1, "the walk told the stop observer once");
+    assert.deepEqual(retryReasons(debug), ["its end was stamped ahead of the clock"], "one retry line, naming why");
+  });
+
+  test("a running slot's unfinished start stands, and so does an end beside an armed slot", async () => {
+
+    loggedIn("hulu");
+    afterClick = (): void => { /* The picker shows nothing. */ };
+
+    await markAndFire();
+    await runUntil(() => clicked().includes("control"), "its link control's click");
+
+    assert.deepEqual(getLinkEntry(SITE), { end: "unfinished", endedAt: STARTED_AT, endedBy: VERSION }, "precondition: the running login's start stands");
+
+    endTvEverywhereLogin(OTHER, "noService", clock.now());
+    markSignInNeedsLogin(OTHER, { providerLink: true });
+    runningVersion = OTHER_VERSION;
+    retryTvEverywhereLogins(deps);
+
+    assert.equal(getLinkEntry(SITE)?.end, "unfinished", "the running login's start stands, though another version's end is due at once");
+    assert.equal(getLinkEntry(OTHER)?.end, "noService", "and so does the end of a site whose slot is armed");
+    assert.equal(stops, 0, "nothing was told");
+  });
+
+  // Each condition under which a due end stands, and how a row sets it.
+  const LEAVES: readonly (readonly [ string, () => void ])[] = [
+    [ "a dismissed mark", (): void => { clearSignInNeedsLogin(SITE); } ],
+    [ "a mark carrying an ask", (): void => { markSignInNeedsLogin(SITE, { ask: "zipCode", providerLink: true }); } ],
+    [ "the switch off", (): void => { enabled = new Set<string>(); } ],
+    [ "a shutdown", (): void => { shuttingDown = true; } ]
+  ];
+
+  for(const [ name, set ] of LEAVES) {
+
+    test("leaves a due end standing for " + name + ", with no page opened and nothing told", async () => {
+
+      loggedIn("hulu");
+      markSignInNeedsLogin(SITE, { providerLink: true });
+
+      const stoppedAt = await fireToStop();
+      const told = stops;
+
+      set();
+
+      await step(stoppedAt + WAITS_MS[2] - clock.now());
+
+      retryTvEverywhereLogins(deps);
+
+      assert.equal(getLinkEntry(SITE)?.end, "unrecognized", "the end stands past every wait");
+      assert.equal(stops, told, "nothing was told");
+
+      await step(ARM_DELAY_MS);
+      await settle(SETTLE_TURNS);
+
+      assert.equal(tabs.length, 1, "no page opened");
+    });
+  }
+
+  test("a confirmed link resets the count, so the next stop waits an hour again", async () => {
+
+    loggedIn("hulu");
+    markSignInNeedsLogin(SITE, { providerLink: true });
+
+    let stoppedAt = await fireToStop();
+
+    await walkAround(stoppedAt + HOUR_MS);
+    await fireToStop();
+
+    assert.equal(getLinkEntry(SITE)?.retries, 1, "precondition: a retry was counted");
+
+    markSignInVerified(SITE);
+
+    assert.equal(getLinkEntry(SITE), null, "the link lifted the end and the count");
+
+    markSignInNeedsLogin(SITE, { providerLink: true });
+    stoppedAt = await fireToStop();
+
+    assert.deepEqual(await walkAround(stoppedAt + HOUR_MS), [ true, false ], "the next stop's retry falls due an hour after it");
+  });
+
+  test("a walk that lifts the ends of two sites tells the stop observer once, and a walk with nothing due tells nothing", async () => {
+
+    loggedIn("hulu");
+
+    for(const subject of [ SITE, OTHER ]) {
+
+      endTvEverywhereLogin(subject, "noService", clock.now());
+      markSignInNeedsLogin(subject, { providerLink: true });
+    }
+
+    // Each mark armed its site's slot, whose fire drops at the end gate, so the walk below finds no slot standing.
+    await step(ARM_DELAY_MS);
+
+    retryTvEverywhereLogins(deps);
+
+    assert.equal(stops, 0, "a walk with nothing due tells nothing");
+
+    await step(HOUR_MS);
+
+    retryTvEverywhereLogins(deps);
+
+    assert.deepEqual([ getLinkEntry(SITE), getLinkEntry(OTHER) ], [ { retries: 1 }, { retries: 1 } ], "both ends were lifted");
+    assert.equal(stops, 1, "and the walk told the stop observer once");
   });
 });
 
@@ -1294,7 +1626,8 @@ describe("TV Everywhere login - a try", () => {
 
     assert.deepEqual(clicked(), [ "control", "tile", "control", "tile" ], "each provider took one try");
     assert.deepEqual(guideReads, [ "hulu", "sling" ], "one guide read for each provider tried");
-    assert.deepEqual(getLinkEntry(SITE), { end: "needsPerson" }, "the stop, with no provider noted refused");
+    assert.deepEqual(getLinkEntry(SITE), { end: "needsPerson", endedAt: toldAt, endedBy: VERSION },
+      "the stop, stamped as it was told, with no provider noted refused");
     assert.deepEqual(stopEvidence(warn), ["a TV provider's own login page"], "the stop names a TV provider's own login page");
   });
 
@@ -1792,7 +2125,7 @@ describe("TV Everywhere login - a try", () => {
     await runToEnd();
 
     assert.deepEqual(clicked(), ["control"], "the tile's click never went out");
-    assert.deepEqual(getLinkEntry(SITE), { end: "unfinished" }, "no provider was noted refused, and the start stands");
+    assert.deepEqual(getLinkEntry(SITE), { end: "unfinished", endedAt: STARTED_AT, endedBy: VERSION }, "no provider was noted refused, and the start stands");
     assert.equal(stops, 0, "a give-way tells no stop");
   });
 
@@ -1867,7 +2200,8 @@ describe("TV Everywhere login - a try", () => {
 
     assert.deepEqual(clicked(), [ "control", "tile" ], "the try clicked its control and its tile");
     assert.equal(siteReads, 2, "the page was read before the first click and again at the try's limit");
-    assert.deepEqual(getLinkEntry(SITE), { end: "noAnswer" }, "the provider was not refused, and the stop was written over the start");
+    assert.deepEqual(getLinkEntry(SITE), { end: "noAnswer", endedAt: toldAt, endedBy: VERSION },
+      "the provider was not refused, and the stop was written over the start, stamped as it was told");
     assert.equal(stops, 1, "the stop was told once");
   });
 
@@ -1908,7 +2242,8 @@ describe("TV Everywhere login - a try", () => {
       await runToEnd();
 
       assert.deepEqual(clicked(), [ "control", "tile", "control", "tile" ], "each provider took one try");
-      assert.deepEqual(getLinkEntry(SITE), { end: "noService", refused: [ "hulu", "sling" ] }, "each refused, and the stop written");
+      assert.deepEqual(getLinkEntry(SITE), { end: "noService", endedAt: toldAt, endedBy: VERSION, refused: [ "hulu", "sling" ] },
+        "each refused, and the stop written, stamped as it was told");
       assert.deepEqual(stopEvidence(warn), ["none of the TV providers you are logged in to linked it"], "one stop line");
     });
 
@@ -1931,7 +2266,7 @@ describe("TV Everywhere login - a try", () => {
     await runToEnd();
 
     assert.deepEqual(guideReads, [], "no login page was read");
-    assert.deepEqual(getLinkEntry(SITE), { end: "noAnswer" }, "the try ran to its limit with no answer");
+    assert.deepEqual(getLinkEntry(SITE), { end: "noAnswer", endedAt: toldAt, endedBy: VERSION }, "the try ran to its limit with no answer, stamped as it was told");
   });
 
   test("a window on the provider's declared login host standing the hold is its login page: nothing clicked there, its guide read asked for, the window closed " +
@@ -2617,7 +2952,8 @@ describe("TV Everywhere login - the return to the page between tries", () => {
 
     assert.deepEqual(clicked(), [ "control", "tile" ], "nothing was clicked after the first try");
     assert.ok(linesOf(debug).some((line) => String(line[1]).startsWith("The TV Everywhere login of %s ended when its page failed")), "the run ended failed");
-    assert.deepEqual(getLinkEntry(SITE), { end: "unfinished", refused: ["hulu"] }, "the start stands, the first provider noted refused");
+    assert.deepEqual(getLinkEntry(SITE), { end: "unfinished", endedAt: STARTED_AT, endedBy: VERSION, refused: ["hulu"] },
+      "the start stands, the first provider noted refused");
     assert.equal(stops, 0, "no stop was told");
   });
 });
@@ -2978,7 +3314,7 @@ describe("TV Everywhere login - the hold of a linked page", () => {
       await runToEnd();
 
       assert.equal(getSignInState(SITE)?.status, "needsLogin", "the site was never marked verified");
-      assert.deepEqual(getLinkEntry(SITE), { end: "unfinished" }, "no provider was noted, and the start stands");
+      assert.deepEqual(getLinkEntry(SITE), { end: "unfinished", endedAt: STARTED_AT, endedBy: VERSION }, "no provider was noted, and the start stands");
       assert.ok(lines.some(({ line }) => (line[0] === CATEGORY) && String(line[1]).includes("was stopped")), "the stop's line");
     });
 
@@ -3003,7 +3339,7 @@ describe("TV Everywhere login - the hold of a linked page", () => {
 
     assert.equal(holdsIn(lines).length, 1, "the page's hold began");
     assert.equal(getSignInState(SITE)?.status, "needsLogin", "the site was never marked verified");
-    assert.deepEqual(getLinkEntry(SITE), { end: "unfinished" }, "no provider was noted, and the start stands");
+    assert.deepEqual(getLinkEntry(SITE), { end: "unfinished", endedAt: STARTED_AT, endedBy: VERSION }, "no provider was noted, and the start stands");
     assert.ok(lines.some(({ line }) => (line[0] === CATEGORY) && String(line[1]).includes("was stopped")), "the stop's line");
   });
 
@@ -3276,7 +3612,8 @@ describe("TV Everywhere login - the picker's search box", () => {
 
     assert.deepEqual(clicked(), ["control"], "nothing but the link control was clicked");
     assert.deepEqual(typed(), [], "nothing was typed");
-    assert.deepEqual(getLinkEntry(SITE), { end: "noService", refused: ["spectrum"] }, "the provider was refused");
+    assert.deepEqual(getLinkEntry(SITE), { end: "noService", endedAt: toldAt, endedBy: VERSION, refused: ["spectrum"] },
+      "the provider was refused, the stop stamped as it was told");
   });
 
   test("a search box whose click leaves the focus on another input refuses the provider with nothing typed", async () => {
@@ -3290,7 +3627,8 @@ describe("TV Everywhere login - the picker's search box", () => {
 
     assert.deepEqual(clicked(), [ "control", "search" ], "the box took its click");
     assert.deepEqual(typed(), [], "and nothing was typed with the focus elsewhere");
-    assert.deepEqual(getLinkEntry(SITE), { end: "noService", refused: ["spectrum"] }, "the provider was refused");
+    assert.deepEqual(getLinkEntry(SITE), { end: "noService", endedAt: toldAt, endedBy: VERSION, refused: ["spectrum"] },
+      "the provider was refused, the stop stamped as it was told");
   });
 
   test("an email field at the focus read ends the TV Everywhere login as needing a person, with nothing typed and no next provider tried", async () => {
@@ -3343,7 +3681,8 @@ describe("TV Everywhere login - the picker's search box", () => {
 
     assert.deepEqual(clicked(), [ "control", "search" ], "no tile was clicked");
     assert.deepEqual(typed(), ["Spectrum"], "the name was typed once");
-    assert.deepEqual(getLinkEntry(SITE), { end: "noService", refused: ["spectrum"] }, "the provider was refused");
+    assert.deepEqual(getLinkEntry(SITE), { end: "noService", endedAt: toldAt, endedBy: VERSION, refused: ["spectrum"] },
+      "the provider was refused, the stop stamped as it was told");
   });
 
   test("a second terms prompt over the tile after the text, once the wait before it agreed over the tile, takes no second agree and stops the TV Everywhere " +
@@ -3668,7 +4007,7 @@ describe("TV Everywhere login - Google's chooser and consent page", () => {
 
     assert.deepEqual(clicked(), [ "control", "tile", "continue" ], "Continue once and nothing after it");
     assert.deepEqual(guideReads, [], "the consent page whose act was taken is never the login page");
-    assert.deepEqual(getLinkEntry(SITE), { end: "noAnswer" }, "the try ran to its limit with no answer");
+    assert.deepEqual(getLinkEntry(SITE), { end: "noAnswer", endedAt: toldAt, endedBy: VERSION }, "the try ran to its limit with no answer, stamped as it was told");
   });
 
   test("an email field on Google's consent page is YouTube TV's login page, with Continue never clicked", async (t) => {
@@ -3825,7 +4164,7 @@ describe("TV Everywhere login - Fox One", () => {
 
     assert.deepEqual(clicked(), [ "control", "tile" ], "the try clicked its control and Hulu's tile");
     assert.equal(siteReads, 0, "no page was read, since Fox One's reads alike linked and unlinked");
-    assert.deepEqual(getLinkEntry(FOX), { end: "unfinished" }, "the start stands");
+    assert.deepEqual(getLinkEntry(FOX), { end: "unfinished", endedAt: STARTED_AT, endedBy: VERSION }, "the start stands");
     assert.deepEqual(guideReads, ["foxone"], "Fox One's guide read was asked for");
     assert.deepEqual(closedAtAsk, [true], "once its page had closed");
 

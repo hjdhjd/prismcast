@@ -3,7 +3,7 @@
  * health.ts: Source health, sign-in state, and delivered-size state persistence for PrismCast.
  */
 import { DELTA_ELIGIBLE_BINDING_KEYS, SERVICE_ASKS, largerSize, pixelArea, sameSize } from "../types/index.ts";
-import { LOG, assertNever, isPlainObject, ownEntry, runOutsideStreamContext } from "../utils/index.ts";
+import { LOG, assertNever, getPackageVersion, isPlainObject, ownEntry, runOutsideStreamContext } from "../utils/index.ts";
 import type { Nullable, PixelSize, ResolvedChannel, ServiceAsk, SignIn, SignInSubject } from "../types/index.ts";
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
 import type { Clock } from "homebridge-plugin-utils";
@@ -104,14 +104,19 @@ import { tuningOf } from "./channelIdentity.ts";
  *    reading a file stamped 8, runs no schema step and reads neither the domains map nor the loginAttempts map that binary wrote.
  *
  * 5. TV provider link entries - one entry per subject a TV Everywhere login has linked or tried to link through a TV provider the person is logged in to, a channel
- *    website's site or Fox One's sign-in record: the end of its latest TV Everywhere login, the provider its link last confirmed through, and the providers that refused
- *    it or asked for a person. The entries live in maps of their own beside the state maps, so a mark, a dismissal, the prune and the TTL leave them standing, and no
- *    verb on them emits a health event. A start is written at once on the store's queue, as an attempt record is, and every other change at the debounce. An
- *    end stands until a verified mark of the subject, which lifts it inside its own flush and event, or a lift; a provider note stands until a later note of
- *    that provider or a clear takes it. A site's entry stays after the last channel listing its site is gone, so the map is bounded by the sites ever linked through a TV
- *    provider rather than by the sites a channel lists.
+ *    website's site or Fox One's sign-in record: the end of its latest TV Everywhere login with the instant it was written and the PrismCast version that wrote it,
+ *    the retries made since its retry schedule began, the provider its link last confirmed through, and the providers that refused it or asked for a person. The
+ *    entries live in maps of their own beside the state maps, so a mark, a dismissal, the prune and the TTL leave them standing, and no verb on them emits a health
+ *    event. A start is written at once on the store's queue, as an attempt record is, and every other change at the debounce. An end stands until a verified mark
+ *    of the subject, which lifts it inside its own flush and event, the person's lift, or a retry's lift, which the TV Everywhere login makes once the end's delay
+ *    has run out, at once where the end's instant stands ahead of the clock, or when the running version differs from the one that wrote it. The verified mark
+ *    and the person's lift reset the schedule, and a retry's lift counts the retry, or restarts the count for a version's retry, and clears the provider notes so
+ *    the retry tries every provider again; otherwise a provider note stands until a later note of that provider or a clear takes it. A site's entry stays after
+ *    the last channel listing its site is gone, so the map is bounded by the sites ever linked through a TV provider rather than by the sites a channel lists.
  *
- *    Downgrade note: a binary of schema 8 that predates the entry drops it at its next write, so one more TV Everywhere login runs at the next lapse.
+ *    Downgrade note: a binary of schema 8 that predates the entry drops it at its next write, so one more TV Everywhere login runs at the next lapse. One that
+ *    predates the end's instant, version and retries drops those at its next write, so the next upgrade reads each end it kept as another version's and retries
+ *    it at once.
  *
  * State is persisted to health.json in the data directory with a 2-second debounce to avoid excessive writes during rapid tune attempts. In the file a sign-in
  * record holds one entry under its id in the signIns map, its state, its attempt record and its link entry, and a site one entry under its domain in the sites
@@ -297,8 +302,9 @@ interface LoginAttemptEntry {
  * Every stop a TV Everywhere login, the linking of a channel website or Fox One through a TV provider the person is logged in to, can be recorded as ending in, the one
  * definition the TvEverywhereLoginStop type derives from: needsPerson when a page asked for something only a person can complete, noAnswer when the login's time ran
  * out before any reading confirmed the link, noService when no service the person is logged in to could link the subject, and unrecognized when a page showed
- * something it does not recognize. A stop bars the next one as an unfinished end does, until a confirmed reading of the subject or the person's own login of it
- * lifts the end.
+ * something it does not recognize. A stop bars the next one as an unfinished end does, until a confirmed reading of the subject, the person's own login of it or
+ * its retry lifts the end, the retry falling due once the end's delay has run out, or at once under another PrismCast version or where the end's instant stands
+ * ahead of the clock.
  */
 export const TV_EVERYWHERE_LOGIN_STOPS = [ "needsPerson", "noAnswer", "noService", "unrecognized" ] as const;
 
@@ -325,13 +331,26 @@ export type TvEverywhereLoginStop = typeof TV_EVERYWHERE_LOGIN_STOPS[number];
 export type TvEverywhereLoginNote = "linked" | "needsPerson" | "refused";
 
 /**
- * A subject's TV provider link entry, a site's or a sign-in record's, each field absent while the entry holds none of it, and the entry absent while it holds
- * no field.
+ * Why a subject's TV Everywhere login end is lifted for a retry: its delay ran out since the end, or the end's instant stands ahead of the clock, each of which
+ * counts the retry, or the PrismCast version that wrote the end differs from the running one, which restarts the count.
+ */
+export type TvEverywhereLoginRetry = "delay" | "version";
+
+/**
+ * A subject's TV provider link entry, a site's or a sign-in record's, each field absent while the entry holds none of it, retries absent at zero, and the entry
+ * absent while it holds no field. The end's instant, its version and the retries are the retry schedule's facts: they stand beside the end in the entry, so a
+ * restart keeps the schedule, and the TV Everywhere login reads its retry's due time from them.
  */
 export interface LinkEntry {
 
   // How the subject's latest TV Everywhere login is recorded as ending, which bars the next one while it stands.
   readonly end?: TvEverywhereLoginEnd;
+
+  // The instant the end was written, in Unix milliseconds on the TV Everywhere login's clock, which the retry's delay counts from.
+  readonly endedAt?: number;
+
+  // The PrismCast version that wrote the end, whose difference from the running version makes the retry due at once.
+  readonly endedBy?: string;
 
   // The id of the TV provider whose link last confirmed for the subject, which the next TV Everywhere login tries first.
   readonly linkedBy?: string;
@@ -341,6 +360,9 @@ export interface LinkEntry {
 
   // The ids of the TV providers that refused the subject's link, each once, which the next TV Everywhere login skips.
   readonly refused?: readonly string[];
+
+  // The retries made since the schedule began, a positive whole number, which picks the delay before the next one.
+  readonly retries?: number;
 }
 
 // A sign-in record's entry in health.json: its state, its automatic login attempt record and its TV provider link entry, each absent while the record holds none.
@@ -589,23 +611,25 @@ const adoptLoginAttemptEntry = (value: unknown): LoginAttemptEntry => {
 // Returns true when a value is an end TV_EVERYWHERE_LOGIN_ENDS holds.
 const isTvEverywhereLoginEnd = (value: unknown): value is TvEverywhereLoginEnd => (TV_EVERYWHERE_LOGIN_ENDS as readonly unknown[]).includes(value);
 
-// Returns true when a value is a TV provider's id as a link entry keeps it, a string that is not empty.
-const isProviderId = (value: unknown): value is string => (typeof value === "string") && (value.length > 0);
+// Returns true when a value is text a link entry keeps, a TV provider's id or a PrismCast version: a string that is not empty.
+const isEntryText = (value: unknown): value is string => (typeof value === "string") && (value.length > 0);
 
-/* Builds a link entry in exactly the shape the store keeps: a field present only with a value, a list holding each id once and present only while it holds one,
- * and no entry at all once no field is left. The verbs and the load build through this one rule, so an entry the verbs write is one the next load keeps, no
- * empty entry or list reaches health.json, and every list it answers is a copy.
+/* Builds a link entry in exactly the shape the store keeps: a field present only with a value, the retries only above zero, a list holding each id once and
+ * present only while it holds one, and no entry at all once no field is left. The verbs and the load build through this one rule, so an entry the verbs write is
+ * one the next load keeps, no empty entry or list reaches health.json, and every list it answers is a copy.
  */
-const buildLinkEntry = ({ end, linkedBy, needsPerson = [], refused = [] }: LinkEntry): Nullable<LinkEntry> => {
+const buildLinkEntry = ({ end, endedAt, endedBy, linkedBy, needsPerson = [], refused = [], retries = 0 }: LinkEntry): Nullable<LinkEntry> => {
 
-  const entry: LinkEntry = { ...((end === undefined) ? {} : { end }), ...((linkedBy === undefined) ? {} : { linkedBy }),
-    ...((needsPerson.length === 0) ? {} : { needsPerson: [...new Set(needsPerson)] }), ...((refused.length === 0) ? {} : { refused: [...new Set(refused)] }) };
+  const entry: LinkEntry = { ...((end === undefined) ? {} : { end }), ...((endedAt === undefined) ? {} : { endedAt }), ...((endedBy === undefined) ? {} : { endedBy }),
+    ...((linkedBy === undefined) ? {} : { linkedBy }), ...((needsPerson.length === 0) ? {} : { needsPerson: [...new Set(needsPerson)] }),
+    ...((refused.length === 0) ? {} : { refused: [...new Set(refused)] }), ...((retries === 0) ? {} : { retries }) };
 
   return (Object.keys(entry).length === 0) ? null : entry;
 };
 
 /* Adopts a persisted link entry at the load boundary, or null when the file holds no plain object there or no field of it reads valid. Each field is kept when it
- * reads valid, an end TV_EVERYWHERE_LOGIN_ENDS holds, a provider's id, or a list holding provider ids alone, and left out otherwise while the rest stand.
+ * reads valid, an end TV_EVERYWHERE_LOGIN_ENDS holds, a finite instant at or after the epoch, a version or a provider's id that is not empty, a list holding
+ * provider ids alone, or a whole number of retries at or above zero, and left out otherwise while the rest stand.
  */
 const adoptLinkEntry = (value: unknown): Nullable<LinkEntry> => {
 
@@ -614,11 +638,12 @@ const adoptLinkEntry = (value: unknown): Nullable<LinkEntry> => {
     return null;
   }
 
-  const { end, linkedBy, needsPerson, refused } = value;
-  const idsOf = (list: unknown): string[] => (Array.isArray(list) && list.every(isProviderId)) ? list : [];
+  const { end, endedAt, endedBy, linkedBy, needsPerson, refused, retries } = value;
+  const idsOf = (list: unknown): string[] => (Array.isArray(list) && list.every(isEntryText)) ? list : [];
 
-  return buildLinkEntry({ ...(isTvEverywhereLoginEnd(end) ? { end } : {}), ...(isProviderId(linkedBy) ? { linkedBy } : {}), needsPerson: idsOf(needsPerson),
-    refused: idsOf(refused) });
+  return buildLinkEntry({ ...(isTvEverywhereLoginEnd(end) ? { end } : {}), ...((isTimestamp(endedAt) && (endedAt >= 0)) ? { endedAt } : {}),
+    ...(isEntryText(endedBy) ? { endedBy } : {}), ...(isEntryText(linkedBy) ? { linkedBy } : {}), needsPerson: idsOf(needsPerson), refused: idsOf(refused),
+    ...((Number.isInteger(retries) && ((retries as number) >= 0)) ? { retries: retries as number } : {}) });
 };
 
 // Returns true when a value is a result the store keeps: an instant and one of the outcomes.
@@ -793,9 +818,9 @@ const isNewerResult = (result: SourceResult, than: SourceResult): boolean => (re
  * skip or delete the stale state of the single key they touch, never the untouched remainder, so a source tuned once and never revisited would linger forever. We
  * run this at the single write chokepoint (writeHealthState) so the on-disk record never carries stale entries, and again from getHealthSnapshot so a long-lived
  * process that stops mutating still sheds its expired state. A source left with no result and no delivery drops whole, and one holding a delivery keeps it. The
- * delivered-size map, the login attempt map and the link maps carry no timestamp, so the prune leaves them alone: the delivered sizes are bounded by their keys
- * instead, a login attempt record stands until a confirmed login check lifts it, and a link entry stands until its own verbs or a verified mark change it. A
- * record's state and a site's age alike, so the prune walks each state map.
+ * delivered-size map and the login attempt map carry no timestamp, and a link entry's instant times its end's retry rather than its age, so the prune leaves
+ * them and the link maps alone: the delivered sizes are bounded by their keys instead, a login attempt record stands until a confirmed login check lifts it, and
+ * a link entry stands until its own verbs or a verified mark change it. A record's state and a site's age alike, so the prune walks each state map.
  */
 const pruneExpiredEntries = (): void => {
 
@@ -1569,7 +1594,7 @@ function appendSourceResult({ channel, domain, source }: MarkedTune, outcome: So
  * proves the service's login works whatever slowed its login page, so it also lifts a too-slow record of that sign-in with its count, inside the same flush and
  * event, and only a too-slow one: a record that blocks the next attempt waits for a confirmed login check, which alone proves the login that attempt went for. A
  * site holds no attempt record. A verified reading of any subject proves its link to a TV provider, or its login, live, so it also lifts any TV Everywhere login's
- * end the subject's link entry holds, inside the same flush and event, leaving the rest of the entry standing.
+ * end the subject's link entry holds and resets its retry schedule, inside the same flush and event, leaving the rest of the entry standing.
  */
 function setSignInVerified(event: Omit<HealthEvent, "status" | "subject"> & { readonly subject: SignInSubject }): void {
 
@@ -1582,11 +1607,7 @@ function setSignInVerified(event: Omit<HealthEvent, "status" | "subject"> & { re
     loginAttempts.delete(event.subject.id);
   }
 
-  if(linkEntryOf(event.subject)?.end !== undefined) {
-
-    setLinkEntry(event.subject, { ...linkEntryOf(event.subject), end: undefined });
-  }
-
+  resetTvEverywhereLoginSchedule(event.subject);
   flushHealthState();
   healthEmitter.emit("healthChanged", { ...event, status: "success" } satisfies HealthEvent);
 }
@@ -1644,6 +1665,30 @@ function setLinkEntry(subject: SignInSubject, fields: LinkEntry): boolean {
   }
 
   return true;
+}
+
+/**
+ * Lifts a subject's TV Everywhere login end and resets its retry schedule, the end's instant, its version and the retries, leaving the linked provider and the
+ * provider notes standing: the one statement of the reset a confirmed link and the person's own login each make. It arms nothing and emits nothing, so each
+ * caller writes through its own flush, and a subject holding no end and no schedule changes nothing.
+ * @param subject - The subject whose end to lift.
+ * @returns True when the entry changed.
+ */
+function resetTvEverywhereLoginSchedule(subject: SignInSubject): boolean {
+
+  return setLinkEntry(subject, { ...linkEntryOf(subject), end: undefined, endedAt: undefined, endedBy: undefined, retries: undefined });
+}
+
+/**
+ * Lists every subject whose link entry passes a test, the sign-in records first and then the sites, the one walk of the link maps by subject each reader below
+ * lists through.
+ * @param test - Answers whether an entry's subject is listed.
+ * @returns The subjects, empty when no entry passes.
+ */
+function subjectsWithLinkEntries(test: (entry: LinkEntry) => boolean): SignInSubject[] {
+
+  return [ ...Array.from(signInLinks).filter(([ , entry ]) => test(entry)).map(([id]): SignInSubject => ({ id, kind: "signIn" })),
+    ...Array.from(siteLinks).filter(([ , entry ]) => test(entry)).map(([domain]): SignInSubject => ({ domain, kind: "site" })) ];
 }
 
 /**
@@ -2256,21 +2301,24 @@ export function getSignInsWithStoppedLoginAttempts(): string[] {
 
 /**
  * Records the start of a TV Everywhere login on a subject, an unfinished end written into its link entry before its first click, and answers whether health.json
- * holds it, so one cut short by a crash or a restart leaves its start barring the next one rather than clicking again. The start refuses while any end
- * stands, and is written at once on the store's queue, through the write recordLoginAttempt takes. The answer is true only once a landed write copied the maps at
- * or after the start while the start still stands, and false when an end already stands, when the latest load could not read health.json, when the write did
- * not land, or when a verified mark, a lift or an end took the start before the answer. Emits no health event.
+ * holds it, so one cut short by a crash or a restart leaves its start barring the next one rather than clicking again, until its retry falls due. The start is
+ * stamped with its instant and the running PrismCast version, the retries standing, and refuses while any end stands. It is written at once on the store's
+ * queue, through the write recordLoginAttempt takes. The answer is true only once a landed write copied the maps at or after the start while the start still
+ * stands, and false when an end already stands, when the latest load could not read health.json, when the write did not land, or when a verified mark, a lift or
+ * an end took the start before the answer. Emits no health event.
  * @param subject - The subject the TV Everywhere login links, a site or a sign-in record.
+ * @param at - The instant the start is written at, in Unix milliseconds. The TV Everywhere login passes its own clock's reading, so the stamp and its retry's due
+ *   time read one clock; defaults to the store's clock.
  * @returns True once health.json holds the start, and false otherwise.
  */
-export async function recordTvEverywhereLoginStart(subject: SignInSubject): Promise<boolean> {
+export async function recordTvEverywhereLoginStart(subject: SignInSubject, at: number = healthClock.now()): Promise<boolean> {
 
   if(!healthStateLoaded || (linkEntryOf(subject)?.end !== undefined)) {
 
     return false;
   }
 
-  setLinkEntry(subject, { ...linkEntryOf(subject), end: "unfinished" });
+  setLinkEntry(subject, { ...linkEntryOf(subject), end: "unfinished", endedAt: at, endedBy: getPackageVersion() });
 
   // Only a start writes an unfinished end, and none is written while an end stands, so an unfinished end at the answer is this call's.
   return writeRecordNow(() => linkEntryOf(subject)?.end === "unfinished");
@@ -2278,15 +2326,18 @@ export async function recordTvEverywhereLoginStart(subject: SignInSubject): Prom
 
 /**
  * Ends a subject's TV Everywhere login with the stop that ended it, whatever the entry holds, a start standing or none, so one that stops before its first click still
- * bars the next one, and answers whether the end changed. A stop stands until a verified mark of the subject or a lift takes it. The end reaches health.json
- * with the debounced write, armed only when the end changed. Emits no health event.
+ * bars the next one, and answers whether the entry changed. The stop is stamped with its instant and the running PrismCast version, the retries standing, so
+ * its retry falls due counting from it. A stop stands until a verified mark of the subject, a lift or its retry takes it. The end reaches health.json with the
+ * debounced write, armed only when the entry changed. Emits no health event.
  * @param subject - The subject whose TV Everywhere login stopped.
  * @param stop - Why the TV Everywhere login stopped.
- * @returns True when the entry's end changed.
+ * @param at - The instant the stop is written at, in Unix milliseconds. The TV Everywhere login passes its own clock's reading, so the stamp and its retry's due
+ *   time read one clock; defaults to the store's clock.
+ * @returns True when the entry changed.
  */
-export function endTvEverywhereLogin(subject: SignInSubject, stop: TvEverywhereLoginStop): boolean {
+export function endTvEverywhereLogin(subject: SignInSubject, stop: TvEverywhereLoginStop, at: number = healthClock.now()): boolean {
 
-  const changed = setLinkEntry(subject, { ...linkEntryOf(subject), end: stop });
+  const changed = setLinkEntry(subject, { ...linkEntryOf(subject), end: stop, endedAt: at, endedBy: getPackageVersion() });
 
   if(changed) {
 
@@ -2297,31 +2348,54 @@ export function endTvEverywhereLogin(subject: SignInSubject, stop: TvEverywhereL
 }
 
 /**
- * Lifts any TV Everywhere login's end a subject's link entry holds, an unfinished start or a stop, leaving the rest of the entry standing, as the person's own login of
- * the subject does when its check cannot tell it still unlinked. The removal reaches health.json with the debounced write, armed only when an end stood. Emits no
- * health event.
+ * Lifts any TV Everywhere login's end a subject's link entry holds, an unfinished start or a stop, and resets its retry schedule, leaving the linked provider and the
+ * provider notes standing, as the person's own login of the subject does when its check cannot tell it still unlinked. The removal reaches health.json with the
+ * debounced write, armed only when an end or a schedule stood. Emits no health event.
  * @param subject - The subject whose TV Everywhere login's end to lift.
  */
 export function liftTvEverywhereLoginEnd(subject: SignInSubject): void {
 
-  if(setLinkEntry(subject, { ...linkEntryOf(subject), end: undefined })) {
+  if(resetTvEverywhereLoginSchedule(subject)) {
 
     flushHealthState();
   }
 }
 
 /**
+ * Lifts a subject's TV Everywhere login end for a retry, an unfinished start or a stop, once the TV Everywhere login's walk of the retries finds it due. The end, its
+ * instant and its version are cleared, and so are the refused and needs-person lists, so the retry tries every provider the person is logged in to again; the
+ * linked provider stands, and the retries count one more, or restart at zero for a version's retry. The change reaches health.json with the debounced write,
+ * armed only when an end stood. Emits no health event.
+ * @param subject - The subject whose end to lift.
+ * @param retry - Why the retry falls due: its delay ran out or the end's instant stands ahead of the clock, or another PrismCast version wrote the end.
+ */
+export function liftTvEverywhereLoginEndForRetry(subject: SignInSubject, retry: TvEverywhereLoginRetry): void {
+
+  const entry = linkEntryOf(subject);
+
+  if(entry?.end === undefined) {
+
+    return;
+  }
+
+  setLinkEntry(subject, { ...entry, end: undefined, endedAt: undefined, endedBy: undefined, needsPerson: undefined, refused: undefined,
+    retries: (retry === "version") ? 0 : ((entry.retries ?? 0) + 1) });
+  flushHealthState();
+}
+
+/**
  * Notes what a TV Everywhere login found of a TV provider for a subject. A linked note makes the provider the one the subject's link was last confirmed through, tried
  * first next time, and takes its id off the refused and needs-person lists, so a provider whose link confirmed only after its try had refused it is tried rather than
- * skipped. A refused note and a needs-person note each add the id to its own list once and take it off the other. The change reaches health.json with the
- * debounced write, armed only when the entry changed. Emits no health event.
+ * skipped. A refused note and a needs-person note each add the id to its own list once and take it off the other. Every note leaves the end and its retry
+ * schedule standing. The change reaches health.json with the debounced write, armed only when the entry changed. Emits no health event.
  * @param subject - The subject the TV Everywhere login links.
  * @param id - The TV provider's id, its sign-in record's.
  * @param note - What the TV Everywhere login found of the provider.
  */
 export function noteTvEverywhereLoginProvider(subject: SignInSubject, id: string, note: TvEverywhereLoginNote): void {
 
-  const { end, linkedBy, needsPerson = [], refused = [] } = linkEntryOf(subject) ?? {};
+  const entry = linkEntryOf(subject) ?? {};
+  const { needsPerson = [], refused = [] } = entry;
   // The entry's builder keeps each id once, so an id joining a list it is already on leaves the list as it stood.
   const without = (list: readonly string[]): string[] => list.filter((listed) => listed !== id);
   const joined = (list: readonly string[]): string[] => [ ...list, id ];
@@ -2332,21 +2406,21 @@ export function noteTvEverywhereLoginProvider(subject: SignInSubject, id: string
 
     case "linked": {
 
-      fields = { end, linkedBy: id, needsPerson: without(needsPerson), refused: without(refused) };
+      fields = { ...entry, linkedBy: id, needsPerson: without(needsPerson), refused: without(refused) };
 
       break;
     }
 
     case "needsPerson": {
 
-      fields = { end, linkedBy, needsPerson: joined(needsPerson), refused: without(refused) };
+      fields = { ...entry, needsPerson: joined(needsPerson), refused: without(refused) };
 
       break;
     }
 
     case "refused": {
 
-      fields = { end, linkedBy, needsPerson: without(needsPerson), refused: joined(refused) };
+      fields = { ...entry, needsPerson: without(needsPerson), refused: joined(refused) };
 
       break;
     }
@@ -2365,15 +2439,13 @@ export function noteTvEverywhereLoginProvider(subject: SignInSubject, id: string
 
 /**
  * Clears the refused and needs-person lists of a subject's link entry, the providers that refused its link and those that needed a person, so the next TV Everywhere
- * login tries every provider the person is logged in to again, leaving the end and the linked provider standing. The person's own login of the subject asks for it.
- * The change reaches health.json with the debounced write, armed only when a list stood. Emits no health event.
+ * login tries every provider the person is logged in to again, leaving the end, its retry schedule and the linked provider standing. The person's own login of the
+ * subject asks for it. The change reaches health.json with the debounced write, armed only when a list stood. Emits no health event.
  * @param subject - The subject whose lists to clear.
  */
 export function clearTvEverywhereLoginNotes(subject: SignInSubject): void {
 
-  const { end, linkedBy } = linkEntryOf(subject) ?? {};
-
-  if(setLinkEntry(subject, { end, linkedBy })) {
+  if(setLinkEntry(subject, { ...linkEntryOf(subject), needsPerson: undefined, refused: undefined })) {
 
     flushHealthState();
   }
@@ -2416,11 +2488,17 @@ export function getSitesVerifiedBy(verifiedBy: number): string[] {
  */
 export function getSubjectsWithTvEverywhereLoginStops(): SignInSubject[] {
 
-  const stopped = (links: ReadonlyMap<string, LinkEntry>): string[] => Array.from(links).filter(([ , { end } ]) => (end !== undefined) && (end !== "unfinished"))
-    .map(([key]) => key);
+  return subjectsWithLinkEntries(({ end }) => (end !== undefined) && (end !== "unfinished"));
+}
 
-  return [ ...stopped(signInLinks).map((id): SignInSubject => ({ id, kind: "signIn" })),
-    ...stopped(siteLinks).map((domain): SignInSubject => ({ domain, kind: "site" })) ];
+/**
+ * Returns every subject whose link entry holds a TV Everywhere login's end, an unfinished start among them, the sign-in records first and then the sites: the
+ * subjects the TV Everywhere login's walk of the retries reads. Emits no health event.
+ * @returns The subjects whose link entry holds an end, empty when none does.
+ */
+export function getSubjectsWithTvEverywhereLoginEnds(): SignInSubject[] {
+
+  return subjectsWithLinkEntries(({ end }) => end !== undefined);
 }
 
 /**

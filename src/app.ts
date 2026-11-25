@@ -24,7 +24,8 @@ import { getDefinedSourceKeys, initializeUserChannels } from "./config/userChann
 import { initializeFileLogger, setMaxLogSize } from "./utils/fileLogger.ts";
 import { installAutomaticLoginTrigger, noteAutomaticLoginCheck, setAutomaticLoginStopObserver } from "./browser/automaticLogin.ts";
 import { installLoginAlertBridge, refreshLoginAlert, reportLoginCheck } from "./routes/root/loginAlert.ts";
-import { installTvEverywhereLoginTrigger, noteTvEverywhereLoginWindowEnd, setTvEverywhereLoginStopObserver } from "./browser/tvEverywhereLogin.ts";
+import { installTvEverywhereLoginTrigger, noteTvEverywhereLoginWindowEnd, retryTvEverywhereLogins,
+  setTvEverywhereLoginStopObserver } from "./browser/tvEverywhereLogin.ts";
 import { recheckCaptureCapability, verifyCaptureSystem } from "./streaming/setup.ts";
 import { requestCookieCarry, startCookieCarrying, stopCookieCarrying } from "./browser/cookieCarry.ts";
 import { runExitSequence, setBackgroundServices, setMainServer } from "./exitSequence.ts";
@@ -831,8 +832,8 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
   setAutomaticLoginCheckObserver(noteAutomaticLoginCheck);
 
   /* Wire the TV Everywhere login beside it, on the same terms: its trigger turns the mark of a channel website at its TV provider link, or of a sign-in record
-   * declaring its TV provider link, Fox One's, into an attempt at linking, and each stop it writes refreshes the alert. Its check of a provider is a guide read,
-   * so no check observer reaches it.
+   * declaring its TV provider link, Fox One's, into an attempt at linking, and each stop it writes, and each walk of its retries that lifts an end, refreshes the
+   * alert. Its check of a provider is a guide read, so no check observer reaches it.
    */
   installTvEverywhereLoginTrigger();
   setTvEverywhereLoginStopObserver(refreshLoginAlert);
@@ -844,10 +845,10 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
    * every provider cache empty, arms the startup pass that reads again the page of each sign-in row flagged as needing login, asks for its startup pictures,
    * and arms the session renewal of every provider whose short-lived sign-in needs one, the capture-restored observer, with which an impairment cleared in
    * place resumes the requested guide reads the impaired browser held, since no launch follows that clear, and the quiet observer, with which each restart tick
-   * that reads the browser quiet runs the background check of linked channel websites. Composition-root wiring - the browser module imports none of those
-   * layers, so the dependency runs one way. The observers' bodies keep their no-argument signatures apart from the injected-dependencies parameters of
-   * startPrecaching, armFlaggedRowReading, armSessionRenewal, resumeRequestedReads and checkLinkedSites, and the install precedes the warm-up launch below, the
-   * first thing to reach the adapter.
+   * that reads the browser quiet runs the background check of linked channel websites and the walk of the TV Everywhere login's retries. Composition-root
+   * wiring - the browser module imports none of those layers, so the dependency runs one way. The observers' bodies keep their no-argument signatures apart from
+   * the injected-dependencies parameters of startPrecaching, armFlaggedRowReading, armSessionRenewal, resumeRequestedReads, checkLinkedSites and
+   * retryTvEverywhereLogins, and the install precedes the warm-up launch below, the first thing to reach the adapter.
    */
   installBrowserAdapter(createBrowserAdapter({
 
@@ -860,8 +861,10 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
     },
     quietObserver: (): void => {
 
-      // The check reads its own gates, so a quiet tick with Channel Website's switch off, another read under way or no site due starts nothing.
+      // The check and the walk each read their own gates, so a quiet tick with Channel Website's switch off, another read under way or no site due starts no
+      // check, and one with no TV Everywhere login's retry due lifts no end, which keeps every retry to a quiet browser and away from a stream.
       checkLinkedSites();
+      retryTvEverywhereLogins();
     },
     readyObserver: (): void => {
 

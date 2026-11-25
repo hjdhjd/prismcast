@@ -7,14 +7,15 @@ import type { BackgroundPageDeps, BackgroundPageSession } from "./precaching.ts"
 import { CMP_REGISTRY, startOverlayHandling } from "./consent.ts";
 import { CONTAINER_SEARCH_DEPTH, LOGIN_WATCH_HOLD_MS, LOGIN_WATCH_INTERVAL_MS, hostMatchesPattern, landedPageOf } from "./blockedPage.ts";
 import type { Dialog, Page } from "puppeteer-core";
-import type { HealthEvent, TvEverywhereLoginStop } from "../config/health.ts";
-import { LOG, assertNever, evaluateWithAbort, extractDomain, formatError, isPageGone, runOutsideStreamContext, tellObserver, withEvaluateBound } from "../utils/index.ts";
+import type { HealthEvent, TvEverywhereLoginRetry, TvEverywhereLoginStop } from "../config/health.ts";
+import { LOG, assertNever, evaluateWithAbort, extractDomain, formatDuration, formatError, getPackageVersion, isPageGone, runOutsideStreamContext, tellObserver,
+  withEvaluateBound } from "../utils/index.ts";
 import type { Nullable, ServiceAsk, SignInSubject, TvProvider } from "../types/index.ts";
 import { SIGN_IN_PAGE_RULE, askOf, readSignInOnce, recordSignInVerdict } from "./signInState.ts";
 import type { SignInPageRule, SignInWatchAnswer } from "./signInState.ts";
 import { TV_PROVIDERS, getSignIn, getSignInName } from "../providers/index.ts";
-import { clearTvEverywhereLoginNotes, endTvEverywhereLogin, getLinkEntry, getSignInState, getSubjectsNeedingLogin, isHealthStateLoaded,
-  noteTvEverywhereLoginProvider, recordTvEverywhereLoginStart, subscribeToHealth } from "../config/health.ts";
+import { clearTvEverywhereLoginNotes, endTvEverywhereLogin, getLinkEntry, getSignInState, getSubjectsNeedingLogin, getSubjectsWithTvEverywhereLoginEnds,
+  isHealthStateLoaded, liftTvEverywhereLoginEndForRetry, noteTvEverywhereLoginProvider, recordTvEverywhereLoginStart, subscribeToHealth } from "../config/health.ts";
 import { createDiscoveryPage, emulateLayoutSurface, getCaptureImpairment, getCurrentBrowser, isBrowserConnected, isGracefulShutdown, isLoginOnScreen,
   registerManagedPage, syncWindowVisibility, unregisterManagedPage } from "./index.ts";
 import { getProfilePicker, getServiceDisplayName, getServiceOrder, getSiteAskPages, isAutomaticLoginInEffect, isChannelWebsite,
@@ -34,19 +35,21 @@ import { sameSignInSubject } from "../types/index.ts";
 import { systemClock } from "homebridge-plugin-utils";
 import { watchLinkAnswers } from "./linkReading.ts";
 
-/* A channel website whose TV provider link lapsed, or was never made, gets one attempt at linking while Channel Website's automatic TV Everywhere login is on: a page of
- * the site opened in the background through the shared page helper, its TV provider link control clicked and one of the person's logged-in TV providers chosen in
+/* A channel website whose TV provider link lapsed, or was never made, gets an attempt at linking while Channel Website's automatic TV Everywhere
+ * login is on, and another each time the walk of the retries below finds the last one's end due: a page of the site opened in the background
+ * through the shared page helper, its TV provider link control clicked and one of the person's logged-in TV providers chosen in
  * its picker, so the site links through a provider the person already holds a login to. No password is sent, and the one text is the provider's name: the
  * only acts are the link control's click, one click on a terms prompt the rule below recognizes over the link control and one over the provider's tile, the
  * click on a picker's search box and the provider's name typed into it where the picker shows no tile of the provider, the provider's tile, or the Yes of a
  * site's question over it asking whether the provider tried is the person's TV provider, and that question's No where it names another provider, and on
  * Google's pages the one account its chooser shows and the Continue of its consent page where that page shows nothing to fill in or choose, each at most
- * once per provider tried. A TV Everywhere login stops, and the login alert asks for the person, wherever the page shows anything else. A sign-in record declaring the
- * text of its start page's TV provider link, Fox One's, is linked the same way from that start page while its own switch is on, its control found by that text,
- * and since its page reads alike linked and unlinked, a try's limit asks for the record's guide read to confirm the link. Wherever this module reads a subject's
- * switch, the request's arm, the fire's switch gate and the give-way among them, it reads isAutomaticLoginInEffect for the switch's tag, the switch on and the
- * service list enabling the service: Channel Website's tag is always enabled, and a sign-in record a saved list leaves out reads as one whose switch is off,
- * its saved switch acting again once the service is enabled.
+ * once per provider tried. A TV Everywhere login stops, and the login alert asks for the person, wherever the page shows anything else, save that anything else over
+ * the link control or the provider's tile, a second terms prompt over the link control aside, is first waited out through that control's wait, PAGE_WAIT_MS for the
+ * link control, and stops it only where it still stands at the wait's lapse. A sign-in record declaring the text of its start page's TV provider link, Fox One's, is
+ * linked the same way from that start page while its own switch is on, its control found by that text, and since its page reads alike linked and unlinked, a try's
+ * limit asks for the record's guide read to confirm the link. Wherever this module reads a subject's switch, the request's arm, the fire's switch gate and the
+ * give-way among them, it reads isAutomaticLoginInEffect for the switch's tag, the switch on and the service list enabling the service: Channel Website's tag is
+ * always enabled, and a sign-in record a saved list leaves out reads as one whose switch is off, its saved switch acting again once the service is enabled.
  *
  * Each subject has one slot, held under the holder its page is held under, a site's domain or a sign-in record's id, and written only through the module's slot
  * scheduler: armed with the timer of its TV Everywhere login, or running. How each lifecycle event moves the state this module keeps:
@@ -59,12 +62,13 @@ import { watchLinkAnswers } from "./linkReading.ts";
  *   failed tune's stream context, and the slot's timer, its fire and the TV Everywhere login so carry no stream's ID and outlive that stream's end.
  * - A fire reads its gates in a fixed order, synchronously, with no await before the helper acquires the browser: a shutdown, no browser, the switch off, a
  *   site no channel lists as a channel website or a sign-in record PrismCast does not count as in use, a health store that could not read health.json, a
- *   subject not marked as needing its link, its link entry's end standing, no logged-in TV provider to try and a login on screen each drop the slot; an
- *   impaired browser, a stream on the subject's domain, another page held under its holder and another TV Everywhere login running each re-arm it REARM_DELAY_MS out,
- *   so one runs at a time.
+ *   subject not marked as needing its link, its link entry's end standing, until a confirmed reading, the person's login or its retry lifts it, no logged-in TV
+ *   provider to try and a login on screen each drop the slot; an impaired browser, a stream on the subject's domain, another page held under its holder and
+ *   another TV Everywhere login running each re-arm it REARM_DELAY_MS out, so one runs at a time.
  * - A running TV Everywhere login loads its page, a site's listed channel or a sign-in record's start page, with its network watch and its window handler on, waits
  *   PAGE_WAIT_MS for the link control, ends at once on a subject that reads linked, and otherwise writes its start before the first click, so a crash, a
- *   relaunch or a restart never repeats one that clicked.
+ *   relaunch or a restart never repeats one that clicked until its retry falls due. The start and every stop are stamped on the dependencies' clock, the one the
+ *   walk of the retries reads.
  *   Each try is one TV provider's turn, held to ATTEMPT_DEADLINE_MS, and the whole TV Everywhere login to ATTEMPT_CAP_MS. A confirmed reading since a tile's
  *   click holds the page, reading no page and taking no act, until an answer shows the site itself using the link or LINK_HOLD_MS passes, since Adobe's
  *   profiles answer and its classic session answer say only that the provider's login took and the site records its link with its own calls after it; the TV
@@ -91,11 +95,21 @@ import { watchLinkAnswers } from "./linkReading.ts";
  * - A sign-in record's guide read a try's limit asked for leaves a pending note on the record in memory: the record's next verified event notes that try's
  *   provider as the one it linked through, its end lifted by the verified mark itself, and its next needs-login event, the mark that arms its next TV
  *   Everywhere login, says the link did not take, writing the stop noAnswer, logged and told as every stop is, before that login can start. The close of a
- *   person's login window of the record drops the note with nothing written, and a restart loses it, its unfinished end standing until a verified mark lifts it.
+ *   person's login window of the record drops the note with nothing written, and a restart loses it, its unfinished end standing until a verified mark or its
+ *   retry lifts it.
  * - A person's login window of a subject closing clears that subject's refused and needs-person lists, so the next TV Everywhere login tries every
  *   logged-in provider again.
- * - A graceful shutdown is read on every fire, and the exit sequence's stop disposes every timer, aborts a running TV Everywhere login through the one stop controller,
- *   which closes its page, and drops every pending note. A restart discards the slots and the notes; the link entry's end stands in health.json.
+ * - The browser's quiet tick walks the retries: a subject whose link entry holds an end, a stop or an unfinished start, whose slot stands neither armed nor
+ *   running and whose arm the request's own predicate allows, falls due at once when the PrismCast version that wrote its end differs from the running one or
+ *   its end's instant stands ahead of the clock, as a clock moved back leaves it, and otherwise once the clock reads the end's instant plus the wait
+ *   RETRY_DELAYS_MS gives the retries made since its schedule began. A due subject has its end lifted for the retry, its refused and needs-person lists with
+ *   it, and its slot armed ARM_DELAY_MS out, and a walk that lifted any end tells the stop observer once, so the login alert drops the stop's words. A
+ *   confirmed link and the person's own login reset the schedule, and a version's retry restarts its count. The walk runs only from the quiet tick, so no retry
+ *   competes with a stream.
+ * - A graceful shutdown is read on every fire and for every subject a walk of the retries reads, and the exit sequence's stop disposes every timer, aborts a
+ *   running TV Everywhere login through the one stop controller, which closes its page, and drops every pending note. A restart discards the slots and the
+ *   notes; the link entry's end and its retry schedule stand in health.json, so the walk of the retries reads them on its next quiet tick as before the
+ *   restart, and after an update retries every end at once.
  *
  * A site mark's TV provider link kind and the link entry live in health.json, written by their own verbs; the page's network watch, its overlay poll in the TV Everywhere
  * login phase and its windows live and die with the page. A window the tab or any window it followed opens while the walk is walking is followed and closed
@@ -111,6 +125,12 @@ const SEARCH_TILE_WAIT_MS = 10000;
 // How long, at most, a TV Everywhere login that linked through a tile it clicked holds its page for an answer showing the site itself using the link, counted
 // from the hold's start.
 const LINK_HOLD_MS = 10000;
+
+/* The wait before a TV Everywhere login's retry falls due, counted from the instant its end was written and indexed by the retries made since its schedule began,
+ * the last entry holding for every retry past the table's end. The waits grow, so a fresh stop is tried again soon while a subject whose links keep stopping is
+ * tried less often, and the last entry bounds how often a subject that cannot link clicks through its providers.
+ */
+const RETRY_DELAYS_MS = [ 60 * 60 * 1000, 6 * 60 * 60 * 1000, 24 * 60 * 60 * 1000 ] as const;
 
 // What a tile wait's lapse names as standing in the way of a tile its last read showed, by what covered the tile: a terms prompt there is one the try could not
 // agree to, or one shown again after its agree, and a provider confirmation is one whose Yes or No took no click, or one naming another provider shown again
@@ -226,14 +246,16 @@ export interface TvEverywhereLoginPageReading {
 }
 
 /* TvEverywhereLoginDeps is the surface a TV Everywhere login composes on: the shared page helper's own members, the clock among them, every gate a fire reads, the start
- * verb, which a row answers to stand in for a write that did not land, the page's load, the single sign-in read, the click and the guide read a provider's login page
- * asks for. The health store's other verbs and readers, the service list and the provider table are read directly, since a row drives them as production does.
+ * verb, which a row answers to stand in for a write that did not land, the page's load, the single sign-in read, the click, the guide read a provider's login page
+ * asks for, and the running PrismCast version the walk of the retries compares each end's against, which a row stands in to read an end as another version's.
+ * The health store's other verbs and readers, the service list and the provider table are read directly, since a row drives them as production does.
  */
 export interface TvEverywhereLoginDeps extends BackgroundPageDeps {
 
   readonly clickSelectorByCoordinate: typeof clickSelectorByCoordinate;
   readonly getAllStreams: typeof getAllStreams;
   readonly getCaptureImpairment: typeof getCaptureImpairment;
+  readonly getPackageVersion: typeof getPackageVersion;
   readonly isAutomaticLoginInEffect: typeof isAutomaticLoginInEffect;
   readonly isBackgroundPageHeld: typeof isBackgroundPageHeld;
   readonly isBrowserConnected: typeof isBrowserConnected;
@@ -256,6 +278,7 @@ export const defaultTvEverywhereLoginDeps: TvEverywhereLoginDeps = {
   getAllStreams,
   getCaptureImpairment,
   getCurrentBrowser,
+  getPackageVersion,
   isAutomaticLoginInEffect,
   isBackgroundPageHeld,
   isBrowserConnected,
@@ -545,7 +568,7 @@ function hearHealthEvent({ source, status, subject }: HealthEvent, deps: TvEvery
 
   if(subject?.kind === "signIn") {
 
-    hearSignInEvent(subject.id, status, source);
+    hearSignInEvent({ deps, id: subject.id, source, status });
   }
 
   if((status === "needsLogin") && subject) {
@@ -556,8 +579,8 @@ function hearHealthEvent({ source, status, subject }: HealthEvent, deps: TvEvery
   /* A subject whose fire found no TV provider logged in drops its slot while its mark stands, and so does every slot a restart or a relaunch discards, so a
    * standing mark has nothing to arm it again but this: a TV provider reading logged in, through a guide read, a login check or a play through it, is the
    * change that subject waits on, and each launch's guide reads make it the path a mark standing across a restart takes too. A subject whose last TV Everywhere
-   * login clicked holds its end until a verified reading or a person's login lifts it, so its fire drops at the end gate and a provider's every play clicks
-   * nothing twice.
+   * login clicked holds its end until a verified reading, a person's login or its retry lifts it, so its fire drops at the end gate and a provider's every play
+   * clicks nothing twice.
    */
   if((status === "success") && (subject?.kind === "signIn") && TV_PROVIDERS.some(({ id }) => id === subject.id)) {
 
@@ -575,11 +598,14 @@ function hearHealthEvent({ source, status, subject }: HealthEvent, deps: TvEvery
  * being linked, and the record's verified event says its link took, so it notes the try's provider as the one the record linked through, while its needs-login
  * event says the link did not take, so it writes the stop noAnswer for the record. A needs-login event drops every note waiting on its record, a login page's
  * with nothing written.
- * @param id - The sign-in record's id.
- * @param status - The event's status.
- * @param source - The source the event names, absent for a mark no play made.
+ * @param options - The event's options.
+ * @param options.deps - The injected dependencies, whose clock stamps a stop the event writes.
+ * @param options.id - The sign-in record's id.
+ * @param options.source - The source the event names, absent for a mark no play made.
+ * @param options.status - The event's status.
  */
-function hearSignInEvent(id: string, status: HealthEvent["status"], source: string | undefined): void {
+function hearSignInEvent({ deps, id, source, status }: { readonly deps: TvEverywhereLoginDeps; readonly id: string; readonly source?: string;
+  readonly status: HealthEvent["status"]; }): void {
 
   const awaited = pendingNotes.filter((note) => ((note.kind === "loginPage") ? note.provider : note.subject.id) === id);
   const applies = (note: PendingNote): boolean => (status === "success") && ((note.kind === "linkCheck") || (source === undefined));
@@ -600,7 +626,7 @@ function hearSignInEvent(id: string, status: HealthEvent["status"], source: stri
 
       if(note.kind === "linkCheck") {
 
-        writeStop(note.subject, subjectName(note.subject), { evidence: noLinkAnswer(provider), stop: "noAnswer" });
+        writeStop({ at: deps.clock.now(), evidence: noLinkAnswer(provider), name: subjectName(note.subject), stop: "noAnswer", subject: note.subject });
       }
 
       continue;
@@ -634,23 +660,14 @@ function subjectName(subject: SignInSubject): string {
 
 /**
  * Asks for a TV Everywhere login of a subject marked as needing its link: a site whose mark carries its TV provider link's kind, raised at a tune's link wall or
- * by the background check's reading of the site's own answer, or a sign-in record declaring its link control. It arms one ARM_DELAY_MS out while the subject's
- * switch is on and no slot stands, so a repeat mark arms nothing more. A mark carrying an ask, a site's mark carrying no TV provider link kind, its own account's
- * sign-in among them, and a record declaring no link control arm nothing. Returns at once during a graceful shutdown. Everything else is read again when it
- * fires.
+ * by the background check's reading of the site's own answer, or a sign-in record declaring its link control. It arms one ARM_DELAY_MS out while mayArm allows
+ * the subject and no slot stands, so a repeat mark arms nothing more. Everything else is read again when it fires.
  * @param subject - The subject the mark names.
  * @param deps - The injected dependencies.
  */
 function requestTvEverywhereLogin(subject: SignInSubject, deps: TvEverywhereLoginDeps): void {
 
-  const declared = (subject.kind === "site") || (getSignIn(subject.id)?.tvProviderLink !== undefined);
-
-  if(deps.isGracefulShutdown() || !declared || !needsLink(subject)) {
-
-    return;
-  }
-
-  if(!deps.isAutomaticLoginInEffect(switchOf(subject)) || scheduler.has(holderOf(subject))) {
+  if(!mayArm(subject, deps) || scheduler.has(holderOf(subject))) {
 
     return;
   }
@@ -662,9 +679,90 @@ function requestTvEverywhereLogin(subject: SignInSubject, deps: TvEverywhereLogi
 }
 
 /**
- * Registers the observer told of each stop a TV Everywhere login writes, once per stop. The contract is fire-and-forget: a synchronous throw is contained
- * with one warning.
- * @param observer - Function to call after a stop is written.
+ * Whether a subject's TV Everywhere login may be armed, the one reading the request and the walk of the retries share: no graceful shutdown, a subject that
+ * declares a link, a site always and a sign-in record only with its link control, a mark that reads as needing its link, and its switch in effect. A mark
+ * carrying an ask, a site's mark carrying no TV provider link kind, its own account's sign-in among them, a dismissed mark, a record declaring no link control
+ * and a switch that is off or a service the list disables each refuse it.
+ * @param subject - The subject.
+ * @param deps - The injected dependencies.
+ * @returns True when the subject's TV Everywhere login may be armed.
+ */
+function mayArm(subject: SignInSubject, deps: TvEverywhereLoginDeps): boolean {
+
+  const declared = (subject.kind === "site") || (getSignIn(subject.id)?.tvProviderLink !== undefined);
+
+  return !deps.isGracefulShutdown() && declared && needsLink(subject) && deps.isAutomaticLoginInEffect(switchOf(subject));
+}
+
+/**
+ * The wait before a subject's next retry falls due: RETRY_DELAYS_MS's entry at the retries made, or its last entry once they pass the table's end.
+ * @param retries - The retries made since the subject's schedule began.
+ * @returns The wait, in milliseconds.
+ */
+function retryDelayOf(retries: number): number {
+
+  // Each entry the retries reach replaces the wait before it, so the reduce ends on the entry at their count or, past the table's end, on its last.
+  return RETRY_DELAYS_MS.reduce((wait, delay, index) => (index <= retries) ? delay : wait);
+}
+
+/**
+ * Walks the retries of the TV Everywhere logins whose end stands, the browser's quiet tick calling it through the composition root (app.ts), so no retry competes
+ * with a stream. Each subject whose link entry holds an end, a stop or an unfinished start, is read in turn. One whose slot stands, armed or running, keeps its
+ * end, since its fire or its run reads that end itself, and so does one mayArm refuses. Any other is due at once when the PrismCast version that wrote its end
+ * differs from the running one, a version's retry restarting its count, or when the end's instant stands ahead of the clock, which counts the retry as a
+ * delay's does, and otherwise once the clock reads the end's instant plus the wait its retries give. A due subject has its end lifted for the retry and its
+ * slot armed ARM_DELAY_MS out, and a walk that lifted any end tells the stop observer once, so the login alert drops the stop's words. During a graceful
+ * shutdown mayArm refuses every subject, so the walk lifts nothing.
+ * @param deps - The injected dependencies, whose clock and running version the due test reads; defaults to defaultTvEverywhereLoginDeps.
+ */
+export function retryTvEverywhereLogins(deps: TvEverywhereLoginDeps = defaultTvEverywhereLoginDeps): void {
+
+  const now = deps.clock.now();
+  const version = deps.getPackageVersion();
+
+  let lifted = false;
+
+  for(const subject of getSubjectsWithTvEverywhereLoginEnds()) {
+
+    const entry = getLinkEntry(subject);
+
+    if(!entry || scheduler.has(holderOf(subject)) || !mayArm(subject, deps)) {
+
+      continue;
+    }
+
+    const retry: TvEverywhereLoginRetry = (entry.endedBy === version) ? "delay" : "version";
+    const waitMs = retryDelayOf(entry.retries ?? 0);
+
+    // An end whose instant the load left out reads as written at the epoch, so it falls due at once rather than standing for good. One stamped ahead of the
+    // clock, as a clock moved back leaves it, falls due at once too, as a counted retry, rather than standing until the clock reaches its stamp and its wait.
+    const endedAt = entry.endedAt ?? 0;
+    const ahead = endedAt > now;
+
+    if((retry === "delay") && !ahead && (now < (endedAt + waitMs))) {
+
+      continue;
+    }
+
+    liftTvEverywhereLoginEndForRetry(subject, retry);
+    armSlot(subject, ARM_DELAY_MS, deps);
+    lifted = true;
+
+    LOG.debug("browser:tvEverywhereLogin", "Retrying the TV Everywhere login of %s in %ds: %s.", subjectName(subject), ARM_DELAY_MS / 1000,
+      (retry === "version") ? "its end was written by another version of PrismCast" :
+        (ahead ? "its end was stamped ahead of the clock" : "the " + formatDuration(waitMs) + " wait after its end ran out"));
+  }
+
+  if(lifted) {
+
+    tellStopObserver();
+  }
+}
+
+/**
+ * Registers the observer told of each stop a TV Everywhere login writes, once per stop, and of each walk of the retries that lifted an end, once per walk. The
+ * contract is fire-and-forget: a synchronous throw is contained with one warning.
+ * @param observer - Function to call after a stop is written or a walk of the retries lifted an end.
  */
 export function setTvEverywhereLoginStopObserver(observer: () => void): void {
 
@@ -672,7 +770,7 @@ export function setTvEverywhereLoginStopObserver(observer: () => void): void {
 }
 
 /**
- * Tells the stop observer that a stop was written, containing its throw with one warning.
+ * Tells the stop observer that a stop was written or a walk of the retries lifted an end, containing its throw with one warning.
  */
 function tellStopObserver(): void {
 
@@ -682,13 +780,17 @@ function tellStopObserver(): void {
 /**
  * Writes a stop to a subject's link entry, logs it at warn and tells the stop observer last, so the observer's refresh reads every write: the one statement of
  * a stop's line, which a TV Everywhere login's stop and a link check's needs-login answer each write through.
- * @param subject - The subject whose TV Everywhere login stopped.
- * @param name - The name the subject is known by in the line.
- * @param stop - Why it stopped, and what was seen, and where.
+ * @param options - The stop's options.
+ * @param options.at - The instant the stop is written at, the dependencies' clock's reading, which its retry's wait counts from.
+ * @param options.evidence - What was seen, and where.
+ * @param options.name - The name the subject is known by in the line.
+ * @param options.stop - Why it stopped.
+ * @param options.subject - The subject whose TV Everywhere login stopped.
  */
-function writeStop(subject: SignInSubject, name: string, { evidence, stop }: { readonly evidence: string; readonly stop: TvEverywhereLoginStop }): void {
+function writeStop({ at, evidence, name, stop, subject }: { readonly at: number; readonly evidence: string; readonly name: string; readonly stop: TvEverywhereLoginStop;
+  readonly subject: SignInSubject; }): void {
 
-  endTvEverywhereLogin(subject, stop);
+  endTvEverywhereLogin(subject, stop, at);
 
   LOG.warn("PrismCast couldn't finish linking %s to your TV provider automatically (%s). Log in to %s from the alert at the top of PrismCast's web page.", name,
     evidence, name);
@@ -864,8 +966,8 @@ async function runTvEverywhereLogin(subject: SignInSubject, deps: TvEverywhereLo
 
   if(getLinkEntry(subject)?.end !== undefined) {
 
-    drop("the end of its last TV Everywhere login stands until a confirmed reading or a login of the " + ((subject.kind === "site") ? "site" : "service") +
-      " lifts it");
+    drop("the end of its last TV Everywhere login stands until a confirmed reading, a login of the " + ((subject.kind === "site") ? "site" : "service") +
+      " or its retry lifts it");
 
     return;
   }
@@ -1177,7 +1279,7 @@ async function walkTries(session: TvEverywhereLoginSession): Promise<TvEverywher
     return stopped("unrecognized", "no TV provider link control on " + landedPageOf(page));
   }
 
-  if(!await run.deps.recordTvEverywhereLoginStart(run.subject)) {
+  if(!await run.deps.recordTvEverywhereLoginStart(run.subject, run.deps.clock.now())) {
 
     return { kind: "unstarted" };
   }
@@ -2240,7 +2342,7 @@ function settleTvEverywhereLogin({ deps, name, subject }: TvEverywhereLoginRun, 
         recordSignInVerdict(subject, { ask: outcome.ask, verdict: "loggedOut" });
       }
 
-      writeStop(subject, name, outcome);
+      writeStop({ at: deps.clock.now(), evidence: outcome.evidence, name, stop: outcome.stop, subject });
 
       break;
     }

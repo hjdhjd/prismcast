@@ -181,10 +181,14 @@ describe("generateOverviewContent", () => {
       "turn on the <strong>Automatic TV Everywhere login</strong> switch on Channel Website's row of the <a href=\"#channels/services\">Services tab</a>",
       "one switch covers every channel website", "About once a day, while nothing is playing, PrismCast checks the channel websites it has signed you in to",
       "signs you in again where a site has dropped its link", "Some sites cannot be checked this way", "only when a tune finds the site asking",
-      "or fails when it has none to try", "tries to sign you in for the next tune", "the only thing it ever types is your TV provider's name",
-      "over your service in its list", "declines a cookie banner it recognizes", "stops at anything else that is in the way",
+      "or fails when it has none to try", "tries to sign you in for the next tune", "To sign you in, PrismCast works in the background",
+      "the only thing it ever types is your TV provider's name", "over your service in its list",
+      "When a site asks whether one of your services is your TV provider, PrismCast answers yes for the service it is trying and no for any other.",
+      "declines a cookie banner it recognizes", "waits briefly for anything else in the way to clear, and stops if it does not",
       "stops wherever the site's own page asks for a password or email", "chooses your Google account when Google shows only one",
-      "where the site's row keeps its <strong>Dismiss</strong>", "Fox One the same way once its own <strong>Automatic TV Everywhere login</strong> switch is on" ]) {
+      "where the site's row keeps its <strong>Dismiss</strong>", "PrismCast tries that site again on its own while nothing is playing: an hour later, then six " +
+      "hours later, then once a day, and right away after you update PrismCast, until the site is linked or you log in to it yourself",
+      "Fox One the same way once its own <strong>Automatic TV Everywhere login</strong> switch is on" ]) {
 
       assert.ok(paragraph.includes(words), "the paragraph says " + JSON.stringify(words));
     }

@@ -8,12 +8,14 @@
  * for the steps over the channel records, the source bindings and the sign-in state, and at the integration tier (test/e2e/persistence/health-state-persistence.test.ts).
  */
 import type { HealthEvent, MarkedTune, SourceOutcome, SourceRead } from "./health.ts";
+import { LOG, getPackageVersion } from "../utils/index.ts";
 import { LOGIN_ATTEMPT_ENDS, LOGIN_ATTEMPT_STOPS, TV_EVERYWHERE_LOGIN_ENDS, TV_EVERYWHERE_LOGIN_STOPS, anySignInNeedsLogin, clearLoginAttempt, clearSignInNeedsLogin,
   clearTvEverywhereLoginNotes, endLoginAttempt, endLoginAttemptTooSlow, endTvEverywhereLogin, flushHealthStateNow, getHealthSnapshot, getLearnedSize, getLinkEntry,
-  getLoginAttemptEnd, getLoginAttemptSlowTries, getSignInState, getSignInsWithStoppedLoginAttempts, getSubjectsNeedingLogin, getSubjectsWithTvEverywhereLoginStops,
-  isHealthStateLoaded, isLoginAttemptStanding, isLoginAttemptStop, liftTvEverywhereLoginEnd, listDeliveredSizeSources, loadHealthState, markSignInNeedsLogin,
-  markSignInVerified, markSourceFailed, markSourcePlayed, noteTvEverywhereLoginProvider, raiseDeliveredSize, readChannelTune, readSourceBand, readSourceDelivery,
-  recordDeliveredFrameRate, recordDeliveredSize, recordLoginAttempt, recordSourceDelivery, recordTvEverywhereLoginStart, subscribeToHealth } from "./health.ts";
+  getLoginAttemptEnd, getLoginAttemptSlowTries, getSignInState, getSignInsWithStoppedLoginAttempts, getSubjectsNeedingLogin, getSubjectsWithTvEverywhereLoginEnds,
+  getSubjectsWithTvEverywhereLoginStops, isHealthStateLoaded, isLoginAttemptStanding, isLoginAttemptStop, liftTvEverywhereLoginEnd, liftTvEverywhereLoginEndForRetry,
+  listDeliveredSizeSources, loadHealthState, markSignInNeedsLogin, markSignInVerified, markSourceFailed, markSourcePlayed, noteTvEverywhereLoginProvider,
+  raiseDeliveredSize, readChannelTune, readSourceBand, readSourceDelivery, recordDeliveredFrameRate, recordDeliveredSize, recordLoginAttempt, recordSourceDelivery,
+  recordTvEverywhereLoginStart, subscribeToHealth } from "./health.ts";
 import { SERVICE_ASKS, sameSignInSubject } from "../types/index.ts";
 import { SIGN_INS, getSignInForDomain } from "../providers/index.ts";
 import type { SignIn, SignInSubject } from "../types/index.ts";
@@ -23,7 +25,6 @@ import { getDefinedSourceKeys, isPredefinedChannelDisabled } from "./userChannel
 import { getHealthFilePath, initializeDataDir } from "./paths.ts";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { CONFIG } from "./index.ts";
-import { LOG } from "../utils/index.ts";
 import { PREDEFINED_CHANNELS } from "../channels/index.ts";
 import type { SourceBand } from "./health.shared.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
@@ -2205,6 +2206,9 @@ describe("the TV provider link entry", () => {
   // A week and a day, past the verified entry's TTL.
   const PAST_TTL_MS = 8 * 24 * 60 * 60 * 1000;
 
+  // The running PrismCast version, which stamps every end a row writes.
+  const VERSION = getPackageVersion();
+
   let clock: TestClock;
   let dispose: () => Promise<void>;
 
@@ -2225,7 +2229,8 @@ describe("the TV provider link entry", () => {
     await flushHealthStateNow();
 
     assert.equal(await recordTvEverywhereLoginStart(SITE), true, "a start lands");
-    assert.deepEqual((await readWritten()).sites[DOMAIN], { link: { end: "unfinished" } }, "and the file holds it with nothing flushed after the answer");
+    assert.deepEqual((await readWritten()).sites[DOMAIN], { link: { end: "unfinished", endedAt: BASE_TIME_MS, endedBy: VERSION } },
+      "and the file holds it, stamped on the store's clock, with nothing flushed after the answer");
     assert.equal(await recordTvEverywhereLoginStart(SITE), false, "a standing start refuses another");
     assert.equal(endTvEverywhereLogin(SITE, "noService"), true, "precondition: a stop takes the start's place");
     assert.equal(await recordTvEverywhereLoginStart(SITE), false, "and a stop refuses a start as well");
@@ -2248,14 +2253,14 @@ describe("the TV provider link entry", () => {
   test("an end is written whatever the entry holds, a start standing or none, and answers whether it changed", async () => {
 
     assert.equal(endTvEverywhereLogin(SITE, "unrecognized"), true, "an end with no start standing is written");
-    assert.deepEqual(getLinkEntry(SITE), { end: "unrecognized" }, "as the entry's end");
+    assert.deepEqual(getLinkEntry(SITE), { end: "unrecognized", endedAt: BASE_TIME_MS, endedBy: VERSION }, "as the entry's end, stamped on the store's clock");
     assert.equal(endTvEverywhereLogin(SITE, "unrecognized"), false, "the same end again changes nothing");
 
     liftTvEverywhereLoginEnd(SITE);
 
     assert.equal(await recordTvEverywhereLoginStart(SITE), true, "precondition: a start lands");
     assert.equal(endTvEverywhereLogin(SITE, "needsPerson"), true, "an end over a standing start is written");
-    assert.deepEqual(getLinkEntry(SITE), { end: "needsPerson" }, "in the start's place");
+    assert.deepEqual(getLinkEntry(SITE), { end: "needsPerson", endedAt: BASE_TIME_MS, endedBy: VERSION }, "in the start's place");
   });
 
   test("the lift removes any end and leaves the provider notes standing", () => {
@@ -2303,7 +2308,7 @@ describe("the TV provider link entry", () => {
     endTvEverywhereLogin(SITE, "noService");
     clearTvEverywhereLoginNotes(SITE);
 
-    assert.deepEqual(getLinkEntry(SITE), { end: "noService", linkedBy: "hulu" });
+    assert.deepEqual(getLinkEntry(SITE), { end: "noService", endedAt: BASE_TIME_MS, endedBy: VERSION, linkedBy: "hulu" });
   });
 
   test("a verified mark lifts the end inside its one event, the notes standing, a record's and a site's alike", async () => {
@@ -2387,7 +2392,7 @@ describe("the TV provider link entry", () => {
 
     const { signIns, sites } = await readWritten();
 
-    assert.deepEqual(sites[DOMAIN], { link: { end: "noService" } }, "the linked site is written as its link alone");
+    assert.deepEqual(sites[DOMAIN], { link: { end: "noService", endedAt: BASE_TIME_MS, endedBy: VERSION } }, "the linked site is written as its link alone");
     assert.deepEqual(sites["no-link.test"], { state: { status: "needsLogin", timestamp: BASE_TIME_MS } }, "a site with no entry is written with no link");
     assert.deepEqual(signIns["no-link"], { state: { status: "needsLogin", timestamp: BASE_TIME_MS } }, "and so is a record");
   });
@@ -2405,6 +2410,165 @@ describe("the TV provider link entry", () => {
 
     assert.deepEqual(TV_EVERYWHERE_LOGIN_STOPS, [ "needsPerson", "noAnswer", "noService", "unrecognized" ]);
     assert.deepEqual(TV_EVERYWHERE_LOGIN_ENDS, [ "unfinished", "needsPerson", "noAnswer", "noService", "unrecognized" ]);
+  });
+
+  test("a start and an end stamp the instant they are handed and the running version and keep the retries, and one handed no instant reads the store's clock",
+    async () => {
+
+      assert.equal(await recordTvEverywhereLoginStart(SITE, BASE_TIME_MS + 1000), true, "precondition: a start lands");
+      assert.deepEqual(getLinkEntry(SITE), { end: "unfinished", endedAt: BASE_TIME_MS + 1000, endedBy: VERSION }, "the start carries its instant and version");
+      assert.equal(endTvEverywhereLogin(SITE, "noService", BASE_TIME_MS + 2000), true, "the stop is written over the start");
+      assert.deepEqual(getLinkEntry(SITE), { end: "noService", endedAt: BASE_TIME_MS + 2000, endedBy: VERSION }, "and carries its own instant");
+
+      liftTvEverywhereLoginEndForRetry(SITE, "delay");
+
+      assert.equal(await recordTvEverywhereLoginStart(SITE, BASE_TIME_MS + 3000), true, "precondition: the retry's start lands");
+      assert.deepEqual(getLinkEntry(SITE), { end: "unfinished", endedAt: BASE_TIME_MS + 3000, endedBy: VERSION, retries: 1 }, "the start keeps the retries");
+      assert.equal(endTvEverywhereLogin(SITE, "needsPerson", BASE_TIME_MS + 4000), true, "the retry's stop is written");
+      assert.deepEqual(getLinkEntry(SITE), { end: "needsPerson", endedAt: BASE_TIME_MS + 4000, endedBy: VERSION, retries: 1 }, "and so does the end");
+
+      clock.advance(5000);
+      endTvEverywhereLogin(SITE, "noAnswer");
+
+      assert.equal(getLinkEntry(SITE)?.endedAt, BASE_TIME_MS + 5000, "an end handed no instant reads the store's clock");
+    });
+
+  test("the end's instant, its version and the retries round-trip a write and a load, and the load leaves out each that reads otherwise", async () => {
+
+    noteTvEverywhereLoginProvider(SITE, "hulu", "linked");
+    endTvEverywhereLogin(SITE, "noService", BASE_TIME_MS + 1000);
+    liftTvEverywhereLoginEndForRetry(SITE, "delay");
+    endTvEverywhereLogin(SITE, "unrecognized", BASE_TIME_MS + 2000);
+    await flushHealthStateNow();
+
+    const written = { end: "unrecognized", endedAt: BASE_TIME_MS + 2000, endedBy: VERSION, linkedBy: "hulu", retries: 1 };
+
+    assert.deepEqual((await readWritten()).sites[DOMAIN], { link: written }, "the write carries every field");
+
+    await loadHealthState(null, clock);
+
+    assert.deepEqual(getLinkEntry(SITE), written, "and the load keeps every field the write wrote");
+
+    await writeFile(getHealthFilePath(), JSON.stringify({
+
+      deliveredSizes: {},
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      signIns: {},
+      sites: {
+
+        "invalid.test": { link: { end: "noAnswer", endedAt: -1, endedBy: "", retries: 1.5 } },
+        "mistyped.test": { link: { end: "noService", endedAt: "soon", endedBy: 7, retries: -1 } },
+        "zero.test": { link: { end: "needsPerson", endedAt: 0, endedBy: "0.1.0", retries: 0 } }
+      },
+      sources: {}
+    }), "utf8");
+
+    await loadHealthState(null, clock);
+
+    assert.deepEqual(getLinkEntry(site("invalid.test")), { end: "noAnswer" }, "a negative instant, an empty version and a fractional count are left out");
+    assert.deepEqual(getLinkEntry(site("mistyped.test")), { end: "noService" }, "and so are fields of the wrong type and a negative count");
+    assert.deepEqual(getLinkEntry(site("zero.test")), { end: "needsPerson", endedAt: 0, endedBy: "0.1.0" }, "the epoch is an instant, and no retries reads absent");
+  });
+
+  test("a verified mark and the person's lift each clear the end, its stamp and the retries, leaving the linked provider and the notes", () => {
+
+    for(const lift of [ (): void => { markSignInVerified(SITE); }, (): void => { liftTvEverywhereLoginEnd(SITE); } ]) {
+
+      noteTvEverywhereLoginProvider(SITE, "hulu", "linked");
+      endTvEverywhereLogin(SITE, "noService", BASE_TIME_MS);
+      liftTvEverywhereLoginEndForRetry(SITE, "delay");
+      endTvEverywhereLogin(SITE, "unrecognized", BASE_TIME_MS);
+      noteTvEverywhereLoginProvider(SITE, "cox", "refused");
+
+      assert.equal(getLinkEntry(SITE)?.retries, 1, "precondition: a retry was counted");
+
+      lift();
+
+      assert.deepEqual(getLinkEntry(SITE), { linkedBy: "hulu", refused: ["cox"] }, "the end and the whole schedule are gone");
+
+      liftTvEverywhereLoginEndForRetry(SITE, "version");
+      endTvEverywhereLogin(SITE, "noService", BASE_TIME_MS);
+      liftTvEverywhereLoginEndForRetry(SITE, "delay");
+
+      assert.deepEqual(getLinkEntry(SITE), { linkedBy: "hulu", retries: 1 }, "precondition: a count stands with no end");
+
+      lift();
+
+      assert.deepEqual(getLinkEntry(SITE), { linkedBy: "hulu" }, "and a count standing with no end is cleared too");
+
+      clearTvEverywhereLoginNotes(SITE);
+    }
+  });
+
+  test("the clear of the provider notes keeps the end, its stamp and the retries", () => {
+
+    endTvEverywhereLogin(SITE, "noService", BASE_TIME_MS);
+    liftTvEverywhereLoginEndForRetry(SITE, "delay");
+    endTvEverywhereLogin(SITE, "needsPerson", BASE_TIME_MS + 1000);
+    noteTvEverywhereLoginProvider(SITE, "cox", "refused");
+    noteTvEverywhereLoginProvider(SITE, "sling", "needsPerson");
+    clearTvEverywhereLoginNotes(SITE);
+
+    assert.deepEqual(getLinkEntry(SITE), { end: "needsPerson", endedAt: BASE_TIME_MS + 1000, endedBy: VERSION, retries: 1 });
+  });
+
+  test("a retry's lift clears the end, its stamp and the provider notes, keeps the linked provider and counts the retry, a version's retry restarting the count",
+    async () => {
+
+      const captured: HealthEvent[] = [];
+      const unsubscribe = subscribeToHealth((event) => {
+
+        captured.push(event);
+      });
+
+      try {
+
+        noteTvEverywhereLoginProvider(SITE, "hulu", "linked");
+        noteTvEverywhereLoginProvider(SITE, "cox", "refused");
+        noteTvEverywhereLoginProvider(SITE, "sling", "needsPerson");
+        endTvEverywhereLogin(SITE, "noService", BASE_TIME_MS);
+        liftTvEverywhereLoginEndForRetry(SITE, "delay");
+
+        assert.deepEqual(getLinkEntry(SITE), { linkedBy: "hulu", retries: 1 }, "the first retry is counted and the refused and needs-person lists are cleared");
+
+        endTvEverywhereLogin(SITE, "noService", BASE_TIME_MS);
+        liftTvEverywhereLoginEndForRetry(SITE, "delay");
+
+        assert.equal(getLinkEntry(SITE)?.retries, 2, "the next retry counts one more");
+
+        assert.equal(await recordTvEverywhereLoginStart(SITE, BASE_TIME_MS), true, "precondition: a start lands");
+
+        liftTvEverywhereLoginEndForRetry(SITE, "delay");
+
+        assert.equal(getLinkEntry(SITE)?.retries, 3, "an unfinished start is lifted for a retry as a stop is");
+
+        endTvEverywhereLogin(SITE, "noService", BASE_TIME_MS);
+        liftTvEverywhereLoginEndForRetry(SITE, "version");
+
+        assert.deepEqual(getLinkEntry(SITE), { linkedBy: "hulu" }, "a version's retry restarts the count");
+
+        liftTvEverywhereLoginEndForRetry(SITE, "delay");
+
+        assert.deepEqual(getLinkEntry(SITE), { linkedBy: "hulu" }, "with no end standing, a retry's lift changes nothing");
+        assert.equal(captured.length, 0, "and no verb emitted a health event");
+
+        await flushHealthStateNow();
+
+        assert.deepEqual((await readWritten()).sites[DOMAIN], { link: { linkedBy: "hulu" } }, "the lift reaches health.json");
+      } finally {
+
+        unsubscribe();
+      }
+    });
+
+  test("the subjects with a TV Everywhere login's end are listed records first, an unfinished start among them", async () => {
+
+    endTvEverywhereLogin(SITE, "noService");
+    noteTvEverywhereLoginProvider(site("noted.test"), "cox", "refused");
+    endTvEverywhereLogin(signInOf("foxone"), "needsPerson");
+
+    assert.equal(await recordTvEverywhereLoginStart(site("started.test")), true, "precondition: a start lands");
+    assert.deepEqual(getSubjectsWithTvEverywhereLoginEnds(), [ signInOf("foxone"), SITE, site("started.test") ], "an entry holding no end is not listed");
   });
 });
 

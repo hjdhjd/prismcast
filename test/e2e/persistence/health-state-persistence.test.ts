@@ -8,12 +8,12 @@
  * could also reach. The file-store framework's behavior (atomic writes, backup rotation, etc.) is owned by persistence.test.ts; we exercise only what's specific
  * to health.ts on top of that framework.
  */
+import { LOG, getPackageVersion } from "../../../src/utils/index.ts";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import { clearLoginAttempt, endLoginAttempt, endTvEverywhereLogin, flushHealthStateNow, getHealthSnapshot, getLearnedSize, getLinkEntry, getLoginAttemptEnd,
   getSignInState, isHealthStateLoaded, loadHealthState, markSignInNeedsLogin, markSignInVerified, markSourcePlayed, noteTvEverywhereLoginProvider, readChannelTune,
   recordLoginAttempt, recordTvEverywhereLoginStart } from "../../../src/config/health.ts";
 import { createIntegrationContext, initializePersistence, pathInDataDir, waitForHealthFlush, writePersistedJson } from "../../helpers/integration.helpers.ts";
-import { LOG } from "../../../src/utils/index.ts";
 import type { SignInSubject } from "../../../src/types/index.ts";
 import assert from "node:assert/strict";
 import { fiosSignIn } from "../../../src/providers/fios/signIn.ts";
@@ -702,16 +702,24 @@ describe("loadHealthState - the TV provider link entry", () => {
     assert.equal(await recordTvEverywhereLoginStart(site("tv-everywhere-login.test")), false, "the reloaded start refuses another");
 
     noteTvEverywhereLoginProvider(site("tv-everywhere-login.test"), "cox", "refused");
+
+    const before = Date.now();
+
     endTvEverywhereLogin(site("tv-everywhere-login.test"), "noService");
 
+    const after = Date.now();
+    const endedAt = getLinkEntry(site("tv-everywhere-login.test"))?.endedAt ?? Number.NaN;
+
+    assert.ok((endedAt >= before) && (endedAt <= after), "precondition: the end is stamped on the system clock as it was written");
     assert.equal(await flushHealthStateNow(), true, "the shutdown's flush wrote the end and the note");
 
     await loadHealthState(null);
 
     const persisted = JSON.parse(await readFile(pathInDataDir(ctx, "health.json"), "utf8")) as { sites?: Record<string, unknown> };
+    const stamped = { end: "noService", endedAt, endedBy: getPackageVersion(), refused: ["cox"] };
 
-    assert.deepEqual(getLinkEntry(site("tv-everywhere-login.test")), { end: "noService", refused: ["cox"] }, "the reloaded entry keeps its end and its note");
-    assert.deepEqual(persisted.sites?.["tv-everywhere-login.test"], { link: { end: "noService", refused: ["cox"] } }, "as health.json holds it, the site's link alone");
+    assert.deepEqual(getLinkEntry(site("tv-everywhere-login.test")), stamped, "the reloaded entry keeps its end, its stamp and its note");
+    assert.deepEqual(persisted.sites?.["tv-everywhere-login.test"], { link: stamped }, "as health.json holds it, the site's link alone");
   });
 });
 

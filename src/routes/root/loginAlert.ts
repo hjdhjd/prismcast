@@ -36,13 +36,14 @@ import { resolveSiteIcon } from "../../config/profiles.ts";
  *
  * The view changes when the sign-in records and sites needing login change, which the health store announces with an event for every such change, when the running
  * service list changes, which the service list's observer announces, when an automatic login writes a stop or its too-slow line starts or ends, which the automatic
- * login's stop observer announces, and when a TV Everywhere login writes a stop, which its stop observer announces. The bridge refreshes on the first, and the
- * composition root wires refreshLoginAlert to the others. A switch's change to a service's automatic login is announced by the automatic login list's observer, which the
- * composition root wires as well; a settings import that changes the list reloads the page that made it, whose snapshot is itself a refresh, so every other open
- * page shows the change as that page reconnects. Nothing announces a record's lift, and nothing needs to, because the confirmed login check that lifts it marks
- * the record verified first, and a verified entry already hides the stop. Nor does a TV Everywhere login's stop need an announcement at its lift: the verified
- * mark lifts it inside the event that mark emits, and a site's login check lifts it only once it has cleared the flag the site's row stands on, or where no flag
- * stands. Every health event refreshes, a tune's success among them, so the refresh sends only a view that differs from the last one it sent.
+ * login's stop observer announces, and when a TV Everywhere login writes a stop or a walk of its retries lifts an end, which its stop observer announces. The
+ * bridge refreshes on the first, and the composition root wires refreshLoginAlert to the others. A switch's change to a service's automatic login is announced by
+ * the automatic login list's observer, which the composition root wires as well; a settings import that changes the list reloads the page that made it, whose
+ * snapshot is itself a refresh, so every other open page shows the change as that page reconnects. Nothing announces a record's lift, and nothing needs to,
+ * because the confirmed login check that lifts it marks the record verified first, and a verified entry already hides the stop. Nor does a TV Everywhere login's
+ * stop need an announcement at any other lift: the verified mark lifts it inside the event that mark emits, and a site's login check lifts it only once it has
+ * cleared the flag the site's row stands on, or where no flag stands. Every health event refreshes, a tune's success among them, so the refresh sends only a
+ * view that differs from the last one it sent.
  *
  * A service's line and its logged-out pop-up say one thing for a needs-login entry with no ask and another for one carrying an ask. For the first they say the
  * service needs you to log in, and for the second, raised by a page asking a person for something besides a login, they say the login is unfinished and its page
@@ -61,13 +62,14 @@ import { resolveSiteIcon } from "../../config/profiles.ts";
  *
  * A line has words of its own for a subject whose linking through a TV provider could not finish, while the switch the TV Everywhere login reads is on, Channel Website's
  * for a site and the record's own for a sign-in record: it needs you to log in, PrismCast couldn't finish linking it to your TV provider automatically, and the reason
- * the linking stopped. collectLoginAlerts reads the stop from the subject's link entry, which stands until a verified mark of the subject lifts it, or for a site the
- * check the person's own login of it runs, and bars the next TV Everywhere login meanwhile. A sign-in record's row follows its automatic login's pattern: the alert walks
- * every record whose link entry ends in a stop, the row offers Log in alone while the stop shows, and the record's automatic login stop shows ahead of its TV Everywhere
- * login's. A site's row shows only while the site needs login, as every site's row does, and keeps its Dismiss: a dismissal clears the flag and leaves the stop, so the
- * site's next mark at its TV provider link shows the stop's words again and no TV Everywhere login runs until the stop lifts. A site's line carries the stop only while
- * its mark records a TV provider link, as the TV Everywhere login reads the mark, so a site marked at its own account's sign-in over an old stop reads a login's words.
- * An ask's words take the line's place first, as they do ahead of an automatic login's stop.
+ * the linking stopped. collectLoginAlerts reads the stop from the subject's link entry, which stands until a verified mark of the subject lifts it, for a site the
+ * check the person's own login of it runs, or its retry once the walk of the retries finds it due, and bars the next TV Everywhere login meanwhile, so the line
+ * drops the stop's words at the retry's lift. A sign-in record's row follows its automatic login's pattern: the alert walks every record whose link entry ends in
+ * a stop, the row offers Log in alone while the stop shows, and the record's automatic login stop shows ahead of its TV Everywhere login's. A site's row shows only
+ * while the site needs login, as every site's row does, and keeps its Dismiss: a dismissal clears the flag and leaves the stop, so the site's next mark at its TV
+ * provider link shows the stop's words again and no TV Everywhere login runs until the stop lifts. A site's line carries the stop only while its mark records a TV
+ * provider link, as the TV Everywhere login reads the mark, so a site marked at its own account's sign-in over an old stop reads a login's words. An ask's words
+ * take the line's place first, as they do ahead of an automatic login's stop.
  *
  * A line whose subject could use an automatic login switch that is off links to that switch's row on the Services tab, after its words and ahead of its buttons: a
  * sign-in record's line where the record has a switch, and a site's line where its mark was raised at a TV provider link, as the TV Everywhere login's own reading of a
@@ -367,10 +369,10 @@ function renderServiceButtons({ closesDropdown, entry }: { closesDropdown: boole
     "data-click-close-dropdown": closesDropdown, ...(("tag" in entry) ? { "data-service": entry.tag } : { "data-url": "https://" + entry.domain + "/" }),
     type: "button" });
 
-  // A dismissal never lifts a stop, which only a confirmed login check or a verified mark does, so a record's row showing a stopped automatic login or TV
-  // Everywhere login offers Log in alone. The row reads the stops its entry carries, which collectLoginAlerts sets only while the record's automatic login is on, so a
-  // stopped record with the setting off keeps its Dismiss. A site's row keeps its Dismiss whatever stop it shows: it stands only while the site needs login, and the
-  // dismissal clears that flag and leaves the stop.
+  // A dismissal never lifts a stop, which only a confirmed login check, a verified mark or, for a TV Everywhere login's stop, its retry does, so a record's row
+  // showing a stopped automatic login or TV Everywhere login offers Log in alone. The row reads the stops its entry carries, which collectLoginAlerts sets only while
+  // the record's automatic login is on, so a stopped record with the setting off keeps its Dismiss. A site's row keeps its Dismiss whatever stop it shows: it
+  // stands only while the site needs login, and the dismissal clears that flag and leaves the stop.
   const offersDismiss = !("tag" in entry) || ((entry.stop === undefined) && (entry.tvEverywhereLoginStop === undefined));
   const dismiss = offersDismiss ? "<button" + serializeAttrs({ "class": "btn btn-secondary btn-sm", "data-click-action": ACTIONS.dismissServiceLogin,
     ...(("tag" in entry) ? { "data-service": entry.tag } : { "data-domain": entry.domain }), type: "button" }) + ">Dismiss</button>" : "";

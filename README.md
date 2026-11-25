@@ -238,16 +238,17 @@ your TV provider, whether for the first time or after its link lapses. This is o
 row of the Services tab, and one switch covers every channel website. About once a day, while nothing is playing, PrismCast checks the channel websites it has signed
 you in to and signs you in again where a site has dropped its link. Some sites cannot be checked this way, and on those PrismCast notices only when a tune finds the
 site asking, so that tune falls back to another of the channel's sources, or fails when it has none to try, and PrismCast then tries to sign you in for the next tune.
-To sign you in, PrismCast makes one attempt in the background: it clicks the site's TV provider button and chooses one of your services from the site's list, trying
-the services you are logged in to in the order of Your Services. It sends no password, and the only thing it ever types is your TV provider's name into a site's
-provider search box. When a site shows a terms prompt over its TV provider button or over your service in its list, PrismCast agrees to it the way you do when you link
-the site yourself. PrismCast declines a cookie banner it recognizes, as it does when it tunes, and stops at anything else that is in the way. If the site sends
+To sign you in, PrismCast works in the background: it clicks the site's TV provider button and chooses one of your services from the site's list, trying the services
+you are logged in to in the order of Your Services. It sends no password, and the only thing it ever types is your TV provider's name into a site's provider search
+box. When a site shows a terms prompt over its TV provider button or over your service in its list, PrismCast agrees to it the way you do when you link the site
+yourself. When a site asks whether one of your services is your TV provider, PrismCast answers yes for the service it is trying and no for any other. PrismCast
+declines a cookie banner it recognizes, as it does when it tunes, waits briefly for anything else in the way to clear, and stops if it does not. If the site sends
 PrismCast to a service's own login page, PrismCast checks that service's login and tries your next service, and it stops wherever the site's own page asks for a
 password or email. On Google's pages, when you link through YouTube TV, PrismCast chooses your Google account when Google shows only one, and continues past Google's
 request to share it with the site, the way you do when you link the site yourself. PrismCast remembers which service linked each site whose link it can confirm, and
-tries it first the next time. It makes no other attempt on that site until it confirms the site is linked or you log in to the site yourself, and an attempt it cannot
-finish leaves the login alert asking you to log in, where the site's row keeps its Dismiss button. PrismCast signs you in to Fox One the same way once its own
-Automatic TV Everywhere login switch is on.
+tries it first the next time. An attempt it cannot finish leaves the login alert asking you to log in, where the site's row keeps its Dismiss button, and PrismCast
+tries that site again on its own while nothing is playing: an hour later, then six hours later, then once a day, and right away after you update PrismCast, until the
+site is linked or you log in to it yourself. PrismCast signs you in to Fox One the same way once its own Automatic TV Everywhere login switch is on.
 
 ## Platform Support
 
