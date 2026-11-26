@@ -4,26 +4,24 @@
  */
 import { CHANNEL_BINDING_KEYS, CHANNEL_IDENTITY_KEYS, DELTA_ELIGIBLE_BINDING_KEYS, DELTA_ELIGIBLE_IDENTITY_KEYS } from "../types/index.ts";
 import { CONFIG, writeProcessFields } from "./index.ts";
+import { CUSTOM_SOURCE_TOKEN, PREDEFINED_SUFFIX, applyServiceOrder, buildServiceGroups, choiceNames, composeChannelSources, defaultServiceOrder, getCanonicalKey,
+  getChannelSources, getFirstSource, getResolvedChannel, getSourceSignInSubject, hasPredefinedSuffix, holdsCustomSource, isChannelAvailableByService, isSameNaming,
+  isSameService, isServiceTagEnabled, isServiceVariant, listChannelSources, mapChoiceSources, pruneChoice, rankListedSources, readEligibleSources, readNameCarry,
+  setChannelSources, shortestFirst, wouldBeCustomSource } from "./services.ts";
 import type { Channel, ChannelDelta, ChannelListingEntry, ChannelMap, ChannelSortField, ChannelSourceChoice, CustomizableField, Nullable, ResolvedChannel,
   ResolvedChannelMap, SortDirection, StoredChannel, StoredChannelMap } from "../types/index.ts";
 import { LOG, containsNonPrintable, extractDomain, isPlainObject, ownEntry, sanitizeString } from "../utils/index.ts";
 import type { Migration, MigrationNote, ValidationIssue } from "./persistence.ts";
-import { PREDEFINED_CHANNELS, PREDEFINED_TAGS } from "../channels/index.ts";
-import { applyServiceOrder, buildServiceGroups, choiceNames, defaultServiceOrder, getCanonicalKey, getChannelSources, getFirstSource, getResolvedChannel,
-  getSourceSignInSubject, hasPredefinedSuffix, isChannelAvailableByService, isSameService, isServiceTagEnabled, isServiceVariant, listChannelSources,
-  mapChoiceSources, pruneChoice, rankListedSources, setChannelSources, shortestFirst, wouldBeCustomSource } from "./services.ts";
+import { PREDEFINED_CHANNELS, PREDEFINED_TAGS, getCatalogVariantKeys } from "../channels/index.ts";
 import { pickBindingFields, pickIdentity, pickIdentityFields, tuningOf } from "./channelIdentity.ts";
 import type { ProcessFieldPath } from "./userConfig.ts";
 import type { ProcessWriteResult } from "./index.ts";
 import type { SourceEntry } from "./services.ts";
 import type { TagRegistry } from "./userChannels.shared.ts";
 import { createFileStore } from "./persistence.ts";
-import fs from "node:fs";
 import { getChannelsFilePath } from "./paths.ts";
 import { isDeepStrictEqual } from "node:util";
 import { migrateStoredProfileName } from "./sites.ts";
-
-const { promises: fsPromises } = fs;
 
 /* PrismCast allows users to define custom channels in channels.json inside the data directory. These user channels are merged with the predefined channels,
  * with user channels taking precedence when there are key conflicts. This allows users to:
@@ -312,47 +310,31 @@ function mapStoredChoice(data: ChannelsFileData, canonicalKey: string, rebuild: 
 }
 
 /**
- * Takes names out of a channel's choice wherever it holds them. A choice left holding nothing goes.
- * @param data - The channels file data, mutated in place.
- * @param canonicalKey - The canonical channel key.
- * @param names - The source keys to take out.
- */
-export function dropSourceNames(data: ChannelsFileData, canonicalKey: string, names: readonly string[]): void {
-
-  mapStoredChoice(data, canonicalKey, (choice) => mapChoiceSources(choice, (sourceKey) => (names.includes(sourceKey) ? undefined : sourceKey)));
-}
-
-/**
- * Reads a list of source names through a rename.
+ * Reads a list of source names a request asks in the naming of the sources it was validated against, through the rename a save's settle answers, so each names
+ * the source it meant in the naming the write leaves.
  * @param names - The source keys.
- * @param renames - The new key of each name that changes.
- * @returns The names as the rename leaves them, each keeping its place.
+ * @param rename - The key each name becomes, or undefined for a name that names no source the write leaves.
+ * @returns The names as the rename leaves them, each keeping its place, a name the rename answers undefined for gone.
  */
-export function renamedSourceKeys(names: readonly string[], renames: ReadonlyMap<string, string>): string[] {
+export function renamedSourceKeys(names: readonly string[], rename: (sourceKey: string) => string | undefined): string[] {
 
-  return names.map((name) => renames.get(name) ?? name);
+  return names.flatMap((name) => rename(name) ?? []);
 }
 
 /**
- * Reads a record of anchors keyed by source through a rename.
+ * Reads a record of anchors keyed by source a request asks through the rename a save's settle answers, as renamedSourceKeys reads a list.
  * @param anchors - Each source's anchor, keyed by its key.
- * @param renames - The new key of each name that changes.
- * @returns The anchors as the rename leaves them, each under its source's new key.
+ * @param rename - The key each name becomes, or undefined for a name that names no source the write leaves.
+ * @returns The anchors as the rename leaves them, each under its source's new key, an anchor whose name the rename answers undefined for gone.
  */
-export function renamedAnchors(anchors: Readonly<Record<string, boolean>>, renames: ReadonlyMap<string, string>): Record<string, boolean> {
+export function renamedAnchors(anchors: Readonly<Record<string, boolean>>, rename: (sourceKey: string) => string | undefined): Record<string, boolean> {
 
-  return Object.fromEntries(Object.entries(anchors).map(([ name, anchored ]) => [ renames.get(name) ?? name, anchored ]));
-}
+  return Object.fromEntries(Object.entries(anchors).flatMap(([ name, anchored ]) => {
 
-/**
- * Renames sources in a channel's choice wherever it holds them, as a custom source's add or removal moves the channel's own key to another source.
- * @param data - The channels file data, mutated in place.
- * @param canonicalKey - The canonical channel key.
- * @param renames - The new key of each name that changes.
- */
-export function renameSourceNames(data: ChannelsFileData, canonicalKey: string, renames: ReadonlyMap<string, string>): void {
+    const renamed = rename(name);
 
-  mapStoredChoice(data, canonicalKey, (choice) => mapChoiceSources(choice, (sourceKey) => renames.get(sourceKey) ?? sourceKey));
+    return (renamed === undefined) ? [] : [[ renamed, anchored ] as const];
+  }));
 }
 
 /**
@@ -892,9 +874,9 @@ export function intersectBindingDeltas(primary: ChannelDelta, criterion: Channel
  * channel to the sibling's service" - architecturally expressed via channelSources, not via overriding the canonical URL. Both call sites share this single
  * helper so the inference rule lives in exactly one place.
  *
- * Reads no channel store. Walks predefined and user-stored siblings, sorts by key for determinism (multiple variants with the same domain pick the
- * alphabetically-first one), and returns the first match. The effective URL and profile are the user-stored values when they are strings; a null or absent stored
- * value falls back to the predefined variant's.
+ * Reads no channel store. Reads the channel's catalog variants and walks its user-stored siblings, sorts by key for determinism (multiple variants with the same
+ * domain pick the alphabetically-first one), and returns the first match. The effective URL and profile are the user-stored values when they are strings; a null or
+ * absent stored value falls back to the predefined variant's.
  * @param canonicalKey - The canonical channel key whose siblings should be searched.
  * @param submittedUrl - The URL being matched. Empty/undefined returns undefined.
  * @param channels - The stored channels map snapshot for finding user-defined sibling variants.
@@ -913,15 +895,7 @@ export function inferTargetVariant(canonicalKey: string, submittedUrl: string | 
 
   // Enumerate sibling variant keys: predefined variants and user-stored variants whose canonicalKey points at this canonical. Excludes the canonical itself.
   // Dedupe via Set since a key may appear in both maps (user override of a predefined variant).
-  const siblingKeys = new Set<string>();
-
-  for(const [ predefinedKey, predefinedChannel ] of Object.entries(PREDEFINED_CHANNELS)) {
-
-    if((predefinedKey !== canonicalKey) && (predefinedChannel.canonicalKey === canonicalKey)) {
-
-      siblingKeys.add(predefinedKey);
-    }
-  }
+  const siblingKeys = new Set<string>(getCatalogVariantKeys(canonicalKey));
 
   for(const [ storedKey, storedChannel ] of Object.entries(channels)) {
 
@@ -1015,9 +989,14 @@ function hasCanonicalBindingOverlap(channels: StoredChannelMap): boolean {
  *
  * Entries whose normalized delta is empty collapse to nothing and get dropped - a redundant override carries no information, and resolution falls through to
  * the default.
+ *
+ * The heal moves the canonical's binding, so the channel's sources change their naming, and the write calls carry with each channel it moves once the canonical's
+ * entry and the sibling's binding are written, before the sibling is named first, so the choice the write found is carried into the naming the heal gives and the
+ * sibling is named in it. Called with no carry, the heal moves no name.
  * @param data - The full channels file data envelope. Channels and channelSources are both mutated in place.
+ * @param carry - Called with each channel the heal moves, before its sibling is named first.
  */
-function normalizeChannelDeltas(data: ChannelsFileData): void {
+function normalizeChannelDeltas(data: ChannelsFileData, carry?: (canonicalKey: string) => void): void {
 
   const resolvedCanonicals = buildResolvedCanonicals(data.channels);
 
@@ -1079,10 +1058,6 @@ function normalizeChannelDeltas(data: ChannelsFileData): void {
           }
         }
 
-        promoteSource(data, key, targetVariantKey);
-
-        LOG.info("Resolved canonical-binding overlap for '%s'; redirected default service to variant '%s'.", key, targetVariantKey);
-
         // Continue normalization with the binding-stripped canonical delta. If only identity remains and matches the predefined canonical, the entry collapses.
         const identityOnly = pickIdentityFields(canonicalDelta);
         const normalizedIdentity = normalizeEntryAgainstBase(identityOnly, classification.predefined);
@@ -1094,6 +1069,11 @@ function normalizeChannelDeltas(data: ChannelsFileData): void {
 
           Reflect.deleteProperty(data.channels, key);
         }
+
+        carry?.(key);
+        promoteSource(data, key, targetVariantKey);
+
+        LOG.info("Resolved canonical-binding overlap for '%s'; redirected default service to variant '%s'.", key, targetVariantKey);
 
         continue;
       }
@@ -1481,15 +1461,20 @@ function detectIdentityFieldLoss(before: StoredChannelMap, after: StoredChannelM
 
 /**
  * Serialized read-modify-write operation on channels.json. The mutation function receives the full file data (channels + channelSources + tagRegistry +
- * framework metadata) and modifies it in place. The store handles atomicity, serialization, corruption guard, backup, schema migrations, and pre-write
- * integrity validation. Delta normalization is applied to data.channels after the caller's mutation and before the file write so that the normalized result is
- * available for the post-write cache hydration.
+ * framework metadata) and modifies it in place, replacing each stored entry or choice it changes with a fresh one: a write that edits a stored entry or choice
+ * in place is refused before anything is written, because the store's own passes read an entry or a choice the write left standing as one it did not touch.
+ * The maps, the envelope and the tag registry are edited in place. The store handles atomicity, serialization, corruption guard, backup, schema migrations,
+ * and pre-write integrity validation. Delta normalization is applied to data.channels after the caller's mutation and before the file write so that the
+ * normalized result is available for the post-write cache hydration. Every write then keeps the switch names of each channel whose sources it moved meaning the
+ * sources the person set, and switches a predefined channel's original back on when the write took away every source that was on, so no caller translates a
+ * stored choice.
  *
  * After a successful write, the in-memory caches that mirror persisted state (loadedUserChannels, loadedTagRegistry, services.ts channelSources Map,
  * runtime service groups) are hydrated from the just-written normalized data. This is the single direction caches flow: data is the source of truth, caches
  * are derived. Callers must never poke caches directly and rely on a later save to pick up the change - all mutations go through this function.
- * @param fn - Mutation function. Receives the full file data. Modify in place; return value is ignored.
+ * @param fn - Mutation function. Receives the full file data. Modify the maps in place and replace each entry or choice it changes; return value is ignored.
  * @throws FileStoreParseError if channels.json contains invalid JSON and the .bak rotation is also unparseable.
+ * @throws Error naming the channel's key if the function edited a stored entry or choice in place, with nothing written.
  */
 export async function mutateChannels(fn: (data: ChannelsFileData) => void): Promise<void> {
 
@@ -1497,7 +1482,8 @@ export async function mutateChannels(fn: (data: ChannelsFileData) => void): Prom
 }
 
 /**
- * Runs mutateChannels and answers the record of what the write changed, read after the normalizer and the prune, so the record holds what the file holds.
+ * Runs mutateChannels and answers the record of what the write changed, read after the normalizer, the settle of the moved channels' names and the prune, so the
+ * record holds what the file holds.
  * @param fn - Mutation function, as mutateChannels takes it.
  * @returns The record of the write, empty for a write that changed nothing.
  * @throws FileStoreParseError if channels.json contains invalid JSON and the .bak rotation is also unparseable.
@@ -1506,15 +1492,10 @@ export async function mutateChannelsRecorded(fn: (data: ChannelsFileData) => voi
 
   let record = UNCHANGED_RECORD;
 
-  await writeChannels(fn, (before) => {
+  await writeChannels(fn, { recorder: (before) => (after): void => {
 
-    const recorded = structuredClone({ channelSources: before.channelSources, channels: before.channels, tagRegistry: before.tagRegistry });
-
-    return (after): void => {
-
-      record = recordChannelsWrite(recorded, after);
-    };
-  });
+    record = recordChannelsWrite(before, after);
+  } });
 
   return record;
 }
@@ -1524,7 +1505,9 @@ export async function mutateChannelsRecorded(fn: (data: ChannelsFileData) => voi
  * free, and one removed along with a channel, a variant naming it or its choice, only with that channel's own entry; a field returns to an entry only while the
  * entry stands, a catalog key's entry always standing; a choice returns merged over the choice its channel holds while the channel is held; a tags value returns
  * less any name the vocabulary no longer holds; and a registry name returns unless a tag of that name stands. Each field the write added goes, a channel's
- * entry left empty is dropped, and a choice left empty goes with the prune.
+ * entry left empty is dropped, and a choice left empty goes with the prune. A record keeps each changed field as it stood before its write, so the record's choices
+ * are in the naming the recorded write found, and each is merged once the entries put back have given its channel's sources that naming again. The write switches
+ * no original back on, because it puts a channel back as it stood.
  * @param record - The record, as the write that made it answered it.
  * @returns What went back and what was passed over.
  * @throws FileStoreParseError if channels.json contains invalid JSON and the .bak rotation is also unparseable.
@@ -1533,32 +1516,293 @@ export async function restoreChannelsWrite(record: ChannelsWriteRecord): Promise
 
   let restore: ChannelsRestore = { choices: [], entries: [], fields: [], passedOver: 0, registry: false, restored: 0, whole: false };
 
-  await mutateChannels((data) => {
+  await writeChannels((data) => {
 
     restore = putBackChannelsWrite(data, record);
-  });
+  }, { restore: true });
 
   return restore;
 }
 
-// The write behind mutateChannels and mutateChannelsRecorded. A recorder is handed the data as read, before the caller's change, and answers what to run on the
-// data as written, after the normalizer and the prune.
-async function writeChannels(fn: (data: ChannelsFileData) => void, recorder?: (before: ChannelsFileData) => (after: ChannelsFileData) => void): Promise<void> {
+// How a write behind mutateChannels, mutateChannelsRecorded and restoreChannelsWrite runs beside the caller's function.
+interface ChannelsWriteOptions {
+
+  // Handed the store's snapshot of the data as read, before the caller's change, which it reads and never edits, it answers what to run on the data as
+  // written, after the normalizer, the settle and the prune.
+  readonly recorder?: (before: ChannelsFileData) => (after: ChannelsFileData) => void;
+
+  // Whether the write puts back a record, whose choices hold the naming they go back to, so the settle switches no original back on.
+  readonly restore?: boolean;
+}
+
+/* What a write of the channels file found, kept for that write alone: made before the caller's function, read by the walk of what the function touched, the heal's
+ * carry and the settle, and dropped when the write returns or throws, so nothing of it outlives the write, and a boot, a restart, a failed write and a profile or
+ * service list change have nothing of it to invalidate. The choices map and each stored choice are kept by reference, because every writer assigns a fresh choice,
+ * so a choice the draft holds as found is one no writer touched, in the naming the write found. The stored map is a shallow copy, because every writer that changes
+ * an entry assigns a fresh one, so the copy's entries hold the bindings the write found. refuseEditsInPlace refuses a write whose function edits a found entry
+ * or choice in place.
+ */
+interface FoundChannels {
+
+  // The stored map as found.
+  readonly channels: StoredChannelMap;
+
+  // Each stored choice as found, by canonical key.
+  readonly choices: Readonly<Record<string, ChannelSourceChoice>>;
+
+  // The choices map as found.
+  readonly map: Record<string, ChannelSourceChoice>;
+
+  // A channel's sources as found, composed from the copy.
+  readonly sources: (canonicalKey: string) => SourceEntry[];
+}
+
+// Reads what a write finds, before the caller's function. The copy's own variants are indexed on the first composition, so a write that moves no channel holding a
+// choice walks the copy no further.
+function readFoundChannels(data: ChannelsFileData): FoundChannels {
+
+  const channels = { ...data.channels };
+  let variants: ReadonlyMap<string, readonly string[]> | undefined;
+
+  return {
+
+    channels,
+    choices: { ...data.channelSources },
+    map: data.channelSources,
+    sources: (canonicalKey: string): SourceEntry[] => {
+
+      variants ??= indexStoredVariants(channels);
+
+      return composeStoredSources(channels, canonicalKey, variants);
+    }
+  };
+}
+
+// A channel's choice when the draft still holds it as the write found it, in the naming the write found, or undefined for a choice a writer assigned or a map a
+// writer replaced, each already in the naming the write leaves.
+function readCarriedChoice(data: ChannelsFileData, found: FoundChannels, canonicalKey: string): ChannelSourceChoice | undefined {
+
+  const choice = ownEntry(data.channelSources, canonicalKey);
+
+  return ((data.channelSources === found.map) && (choice !== undefined) && (choice === ownEntry(found.choices, canonicalKey))) ? choice : undefined;
+}
+
+// The channels a caller's function touched: each channel at whose own key, or at a key whose canonical it is, the map the function leaves holds another entry than
+// the write found, compared by reference over every key the copy or the map holds, the canonical read as each side holds the key. The map is read as the function
+// leaves it, so a map it replaced is the one walked.
+function readTouchedChannels(found: StoredChannelMap, channels: StoredChannelMap): Set<string> {
+
+  const touched = new Set<string>();
+
+  const compare = (key: string): void => {
+
+    const was = ownEntry(found, key);
+    const now = ownEntry(channels, key);
+
+    if(was === now) {
+
+      return;
+    }
+
+    for(const stored of [ was, now ]) {
+
+      if(stored) {
+
+        touched.add(storedCanonicalOf(key, stored));
+      }
+    }
+  };
+
+  for(const key of Object.keys(found)) {
+
+    compare(key);
+  }
+
+  for(const key of Object.keys(channels)) {
+
+    if(!Object.hasOwn(found, key)) {
+
+      compare(key);
+    }
+  }
+
+  return touched;
+}
+
+// Whether a source a write found on a channel has ended in the draft: the draft's map no longer holds its key as a source of the channel, the key absent or its
+// canonical another channel, or the key no longer reads as custom. A copy folded into a catalog variant has not ended, since the map still holds it as the channel's.
+function hasSourceEnded(channels: StoredChannelMap, canonicalKey: string, source: SourceEntry, now: readonly SourceEntry[]): boolean {
+
+  const stored = ownEntry(channels, source.key);
+
+  return !stored || (storedCanonicalOf(source.key, stored) !== canonicalKey) || (source.custom && !holdsCustomSource(now, canonicalKey));
+}
+
+/**
+ * Switches a predefined channel's original back on when a write took away every source that was on: a source of the person's own that was on as found has
+ * ended, nothing is on in the draft, and no source that was on as found stands switched off in the draft, each found source read through the carry's name
+ * function. A source that ended stands off nowhere, so a write that ends the last source of the person's own brings the original back, while one that also
+ * switches off the original or another source that was on keeps each as the person set it, and a write that ends no source of the person's own never reaches
+ * the original.
+ * @param data - The channels file data, mutated in place.
+ * @param canonicalKey - The canonical channel key.
+ * @param reading - The write's reading of the channel.
+ * @param reading.carry - The name each found name carries to.
+ * @param reading.found - The channel's sources as the write found them.
+ * @param reading.foundChoice - The channel's choice as the write found it.
+ * @param reading.now - The channel's sources as the write leaves them.
+ */
+function restoreOriginalSource(data: ChannelsFileData, canonicalKey: string, { carry, found, foundChoice, now }: {
+  readonly carry: (sourceKey: string) => string | undefined; readonly found: readonly SourceEntry[]; readonly foundChoice: Readonly<ChannelSourceChoice>;
+  readonly now: readonly SourceEntry[]; }): void {
+
+  if(!isPredefinedChannel(canonicalKey)) {
+
+    return;
+  }
+
+  const choice = ownEntry(data.channelSources, canonicalKey);
+  const onAsFound = readEligibleSources(found, foundChoice);
+  const off = new Set(choice?.off);
+  const stillOff = (source: SourceEntry): boolean => {
+
+    const name = carry(source.key);
+
+    return (name !== undefined) && off.has(name);
+  };
+
+  if(!onAsFound.some((source) => isRemovableSource(canonicalKey, source) && hasSourceEnded(data.channels, canonicalKey, source, now)) ||
+    (readEligibleSources(now, choice).length > 0) || onAsFound.some(stillOff)) {
+
+    return;
+  }
+
+  const original = holdsCustomSource(now, canonicalKey) ? canonicalKey + PREDEFINED_SUFFIX : canonicalKey;
+
+  mapStoredChoice(data, canonicalKey, (stored) => mapChoiceSources({ ...stored,
+    ...(stored.off ? { off: stored.off.filter((sourceKey) => sourceKey !== original) } : {}) }));
+}
+
+/**
+ * Keeps the switch names of every channel a write touched meaning the sources the person set, once the normalizer has written the draft. Each touched channel
+ * that held a choice as found and is held has its sources composed as found and as the draft leaves them, and one whose naming moved has its choice carried, when
+ * the draft holds it as found, or kept to the names of the sources left, when a writer assigned it in that naming, and the original switched back on where the
+ * write took away every source that was on. A choices map the write replaced names its own sources and stands as written.
+ * @param data - The channels file data, mutated in place.
+ * @param found - What the write found.
+ * @param touched - The channels the write touched.
+ * @param restore - Whether the write puts back a record, which switches no original back on.
+ */
+function settleTouchedChoices(data: ChannelsFileData, found: FoundChannels, touched: ReadonlySet<string>, restore: boolean): void {
+
+  if(data.channelSources !== found.map) {
+
+    return;
+  }
+
+  let variants: ReadonlyMap<string, readonly string[]> | undefined;
+
+  for(const canonicalKey of touched) {
+
+    const foundChoice = ownEntry(found.choices, canonicalKey);
+
+    if(!foundChoice || !isHeldChannel(canonicalKey, data.channels)) {
+
+      continue;
+    }
+
+    const was = found.sources(canonicalKey);
+
+    variants ??= indexStoredVariants(data.channels);
+
+    const now = composeStoredSources(data.channels, canonicalKey, variants);
+
+    if(isSameNaming(was, now)) {
+
+      continue;
+    }
+
+    const carry = readNameCarry(canonicalKey, was, now);
+    const left = new Set(now.map((source) => source.key));
+    const keepLeft = (sourceKey: string): string | undefined => (left.has(sourceKey) ? sourceKey : undefined);
+
+    // A choice the draft holds as found is in the naming the write found, so its names carry, and one a writer assigned is in the naming the write leaves, so it
+    // keeps the names of the sources left.
+    mapStoredChoice(data, canonicalKey, (choice) => mapChoiceSources(choice, (readCarriedChoice(data, found, canonicalKey) === undefined) ? keepLeft : carry));
+
+    if(!restore) {
+
+      restoreOriginalSource(data, canonicalKey, { carry, found: was, foundChoice, now });
+    }
+  }
+}
+
+/* Refuses a write whose function edited in place a stored entry or a stored choice it left standing, before the store's own passes read the draft, so the
+ * refusal throws before the store writes and the file, its backup and the caches stand as they were. Each entry and each choice the draft still holds as the
+ * object the write found is compared with its copy in the store's snapshot, taken before the function ran, and the first that differs throws, naming its key.
+ * The maps themselves, the envelope and the tag registry are edited in place by design and are not compared.
+ */
+function refuseEditsInPlace(found: FoundChannels, snapshot: ChannelsFileData, data: ChannelsFileData): void {
+
+  // Each map's stored values as the write found them, as the draft holds them and as the snapshot copied them, under the name a refusal gives its values.
+  const maps: readonly (readonly [ string, Readonly<Record<string, object>>, Readonly<Record<string, object>>, Readonly<Record<string, object>> ])[] = [
+    [ "entry", found.channels, data.channels, snapshot.channels ], [ "choice", found.choices, data.channelSources, snapshot.channelSources ] ];
+
+  for(const [ kind, asFound, draft, before ] of maps) {
+
+    for(const key of Object.keys(asFound)) {
+
+      const value = ownEntry(asFound, key);
+
+      if((value !== undefined) && (ownEntry(draft, key) === value) && !isDeepStrictEqual(value, ownEntry(before, key))) {
+
+        throw new Error("The channels write changed the stored " + kind + " of " + key + " in place. A write replaces a stored entry or choice and never edits " +
+          "one in place.");
+      }
+    }
+  }
+}
+
+// The write behind mutateChannels, mutateChannelsRecorded and restoreChannelsWrite.
+async function writeChannels(fn: (data: ChannelsFileData) => void, { recorder, restore = false }: ChannelsWriteOptions = {}): Promise<void> {
 
   // Captured from inside the callback so the post-write cache hydration sees the same normalized data the framework wrote to disk. Captured before the await
   // returns, but the assignments below only run if the store mutation (including atomic file write) completed without error.
   let writtenData: ChannelsFileData | undefined;
 
-  await channelsStore.mutate((data: ChannelsFileData) => {
+  await channelsStore.mutate((data: ChannelsFileData, snapshot) => {
 
-    const recorded = recorder?.(data);
+    // The store takes its snapshot only for a validator it is configured with, so a store with none hands null, and the write throws rather than skip its check.
+    if(snapshot === null) {
+
+      throw new Error("The channel store's check of a write reads the snapshot the store takes for its validator, and the store handed the write none.");
+    }
+
+    const recorded = recorder?.(snapshot);
+    const found = readFoundChannels(data);
 
     fn(data);
+    refuseEditsInPlace(found, snapshot, data);
+
+    // What the function touched is read before the normalizer, which assigns every stored entry afresh.
+    const touched = readTouchedChannels(found.channels, data.channels);
 
     // Normalize channel deltas before the beforeWrite hook serializes the data. This ensures the in-memory cache and the on-disk representation are
     // identical. The normalizer mutates data in place (channels and channelSources both - the canonical-binding overlap heal touches both), matching the
-    // migration `apply` convention so all in-place writes share one shape.
-    normalizeChannelDeltas(data);
+    // migration `apply` convention so all in-place writes share one shape. Each channel the heal moves is touched, and a choice it finds as the write found it is
+    // carried into the naming the heal gives before the heal names the sibling first.
+    normalizeChannelDeltas(data, (canonicalKey) => {
+
+      touched.add(canonicalKey);
+
+      if(readCarriedChoice(data, found, canonicalKey)) {
+
+        mapStoredChoice(data, canonicalKey, (choice) => mapChoiceSources(choice, readNameCarry(canonicalKey, found.sources(canonicalKey),
+          readStoredSources(data.channels, canonicalKey))));
+      }
+    });
+
+    settleTouchedChoices(data, found, touched, restore);
 
     // A channel a write removed takes its choices with it, so a channel recreated under the key starts with none, and a choice holding nothing is no choice.
     for(const [ key, choice ] of Object.entries(data.channelSources)) {
@@ -1724,8 +1968,24 @@ function putBackChannelsWrite(data: ChannelsFileData, record: ChannelsWriteRecor
   let restored = 0;
   let whole = false;
 
+  /* A record naming an entry of channels puts sources back, so the sources of each channel whose choice it names are read as the restore finds them, before any
+   * entry goes back, and the choice the channel holds is settled into the naming the entries put back leave before the record's fields merge over it. A record of
+   * choices alone moves no source and settles nothing.
+   */
+  const foundSources = new Map<string, SourceEntry[]>();
+
+  if(Object.keys(record.channels).length > 0) {
+
+    const variantIndex = indexStoredVariants(data.channels);
+
+    for(const key of Object.keys(record.channelSources)) {
+
+      foundSources.set(key, composeStoredSources(data.channels, key, variantIndex));
+    }
+  }
+
   // Count an entry as gone back or passed over, answering whether it goes back.
-  const settle = (back: boolean): boolean => {
+  const tally = (back: boolean): boolean => {
 
     if(back) {
 
@@ -1747,7 +2007,7 @@ function putBackChannelsWrite(data: ChannelsFileData, record: ChannelsWriteRecor
     for(const [ name, returnsToList ] of [ ...record.tagRegistry[list].removed.map((name) => [ name, true ] as const),
       ...record.tagRegistry[list].added.map((name) => [ name, false ] as const) ]) {
 
-      if(!settle(!stands(name))) {
+      if(!tally(!stands(name))) {
 
         continue;
       }
@@ -1805,7 +2065,7 @@ function putBackChannelsWrite(data: ChannelsFileData, record: ChannelsWriteRecor
 
       const channel = goneWith(change);
 
-      if(!settle(((channel === null) || returnedWhole.has(channel)) && !Object.hasOwn(channels, key))) {
+      if(!tally(((channel === null) || returnedWhole.has(channel)) && !Object.hasOwn(channels, key))) {
 
         continue;
       }
@@ -1824,7 +2084,7 @@ function putBackChannelsWrite(data: ChannelsFileData, record: ChannelsWriteRecor
     }
 
     // A field returns only while its entry stands, and a catalog key's entry always stands.
-    if(!settle(Object.hasOwn(channels, key) || isPredefinedChannel(key))) {
+    if(!tally(Object.hasOwn(channels, key) || isPredefinedChannel(key))) {
 
       continue;
     }
@@ -1851,9 +2111,16 @@ function putBackChannelsWrite(data: ChannelsFileData, record: ChannelsWriteRecor
   // prune drops a choice left holding nothing.
   for(const [ key, change ] of Object.entries(record.channelSources)) {
 
-    if(!settle(removedWhole.has(key) ? returnedWhole.has(key) : isHeldChannel(key, data.channels))) {
+    if(!tally(removedWhole.has(key) ? returnedWhole.has(key) : isHeldChannel(key, data.channels))) {
 
       continue;
+    }
+
+    const found = foundSources.get(key);
+
+    if(found) {
+
+      settleChannelSources(data, key, found);
     }
 
     data.channelSources[key] = merged(ownEntry(data.channelSources as Record<string, StoredFields>, key), change);
@@ -1994,31 +2261,6 @@ export function hasChannelOverrides(canonicalKey: string): boolean {
 export function applyChannelDelta(stored: StoredChannel | undefined, delta: ChannelDelta): StoredChannel {
 
   return { ...stored, ...delta };
-}
-
-/**
- * Resets all user channels by deleting the channels file.
- * @throws If the file exists but cannot be deleted.
- */
-export async function resetUserChannels(): Promise<void> {
-
-  try {
-
-    await fsPromises.unlink(getChannelsFilePath());
-
-    LOG.info("Channels file deleted, using predefined channels only.");
-  } catch(error) {
-
-    // File doesn't exist - already using predefined channels.
-    if((error as NodeJS.ErrnoException).code === "ENOENT") {
-
-      LOG.info("Channels file does not exist, already using predefined channels only.");
-
-      return;
-    }
-
-    throw error;
-  }
 }
 
 /* User channels are loaded at server startup and stored in module-level state. This avoids repeated file reads during request handling.
@@ -2472,6 +2714,134 @@ function getMergedChannelMap(): ResolvedChannelMap {
   }
 
   return result;
+}
+
+/* A write names a channel's sources from its own data, the draft it holds or the stored map as it found it, rather than from the service groups the last write
+ * built, so no naming leans on the cache being in step with the file. Each reading merges the channel by getMergedChannelMap's rule and composes it through
+ * composeChannelSources, the composition the service groups are built with, so a write and the build read one channel alike.
+ */
+
+// The channel a stored key is a source of, as classifyEntry reads it: the entry's stored canonicalKey, else the catalog's, a standalone entry's being its own key.
+function storedCanonicalOf(key: string, stored: StoredChannel | undefined): string {
+
+  if(!stored && !isPredefinedChannel(key)) {
+
+    return key;
+  }
+
+  const classification = classifyEntry(key, stored);
+
+  return (classification.kind === "variant") ? classification.canonicalKey : key;
+}
+
+// Each channel's variants of the person's own in a stored map, by the channel's key: every stored entry naming another channel as its canonicalKey. One walk of
+// the map serves a reading of any number of channels.
+function indexStoredVariants(channels: StoredChannelMap): ReadonlyMap<string, readonly string[]> {
+
+  const index = new Map<string, string[]>();
+
+  for(const [ key, stored ] of Object.entries(channels)) {
+
+    const canonicalKey = (stored as Channel).canonicalKey;
+
+    if(!canonicalKey || (canonicalKey === key)) {
+
+      continue;
+    }
+
+    const keys = index.get(canonicalKey);
+
+    if(keys) {
+
+      keys.push(key);
+    } else {
+
+      index.set(canonicalKey, [key]);
+    }
+  }
+
+  return index;
+}
+
+// A channel's merged entry in a stored map by getMergedChannelMap's rule: the stored entry resolved over the catalog's for a key the map holds, the catalog's own
+// object for a catalog key it does not, or undefined when the map lacks the key as a channel, a key neither holds or one that reads as a variant.
+function readStoredCanonical(channels: StoredChannelMap, key: string): ResolvedChannel | undefined {
+
+  const stored = ownEntry(channels, key);
+  const predefined = ownEntry(PREDEFINED_CHANNELS, key);
+
+  if((!stored && !predefined) || (classifyEntry(key, stored).kind === "variant")) {
+
+    return undefined;
+  }
+
+  return stored ? resolveStoredChannel(key, stored) : predefined;
+}
+
+// A channel's sources in a stored map, its own variants read from the map's index. A channel's variants are its catalog variants a stored entry does not redirect
+// and every stored entry naming it, each resolved over the channel's merged entry. A variant key answers its canonical's sources while the map holds that
+// canonical, and its own entry, composed as a channel of its own with no variants, while it does not, which is what the build answers for such a key.
+function composeStoredSources(channels: StoredChannelMap, key: string, variantIndex: ReadonlyMap<string, readonly string[]>): SourceEntry[] {
+
+  const canonical = readStoredCanonical(channels, key);
+
+  if(canonical) {
+
+    const variantKeys = new Set([ ...getCatalogVariantKeys(key), ...(variantIndex.get(key) ?? []) ]);
+    const variants = Array.from(variantKeys).filter((variantKey) => storedCanonicalOf(variantKey, ownEntry(channels, variantKey)) === key)
+      .map((variantKey) => [ variantKey, resolveVariant(canonical, ownEntry(PREDEFINED_CHANNELS, variantKey), ownEntry(channels, variantKey)) ] as const);
+
+    return composeChannelSources(key, canonical, variants);
+  }
+
+  const stored = ownEntry(channels, key);
+  const predefined = ownEntry(PREDEFINED_CHANNELS, key);
+
+  if(!stored && !predefined) {
+
+    return composeChannelSources(key, undefined, []);
+  }
+
+  const canonicalKey = storedCanonicalOf(key, stored);
+
+  return readStoredCanonical(channels, canonicalKey) ? composeStoredSources(channels, canonicalKey, variantIndex) :
+    composeChannelSources(key, stored ? resolveStoredChannel(key, stored) : predefined, []);
+}
+
+/**
+ * Reads a channel's sources from a stored map, the draft a write holds or the stored map as a write found it: the channel's own entry merged by
+ * getMergedChannelMap's rule, each variant resolved through resolveVariant over it, and the whole composed through composeChannelSources, so the reading answers
+ * what listChannelSources answers once a write leaves the map. A variant key answers its canonical's sources, and a key that resolves to no channel the unlabeled
+ * entry. The labels and tags read the profile and domain lookups, which inside a write hold that write's profiles, as the hydration reads them.
+ * @param channels - The stored map.
+ * @param canonicalKey - The channel's key.
+ * @returns The channel's sources in group order.
+ */
+export function readStoredSources(channels: StoredChannelMap, canonicalKey: string): SourceEntry[] {
+
+  return composeStoredSources(channels, canonicalKey, indexStoredVariants(channels));
+}
+
+/**
+ * Settles a channel's choice over a draft whose entries a write has just written: composes the sources the draft leaves the channel, carries the channel's choice
+ * from the naming of the sources the write found to theirs, and answers how the names a request asks, which name the sources as the write found them, read in
+ * the naming the write leaves. A custom source the write begins takes the channel's key, so a request's row for it, named by the custom source token, reads as
+ * the key.
+ * @param data - The channels file data, mutated in place.
+ * @param canonicalKey - The canonical channel key.
+ * @param found - The channel's sources as the write found them.
+ * @returns The name each found name and the custom source token become, undefined for one that names no source the write leaves, and the sources it leaves.
+ */
+export function settleChannelSources(data: ChannelsFileData, canonicalKey: string, found: readonly SourceEntry[]): {
+  readonly rename: (sourceKey: string) => string | undefined; readonly sources: SourceEntry[]; } {
+
+  const sources = readStoredSources(data.channels, canonicalKey);
+  const carry = readNameCarry(canonicalKey, found, sources);
+  const begun = !holdsCustomSource(found, canonicalKey) && holdsCustomSource(sources, canonicalKey);
+
+  mapStoredChoice(data, canonicalKey, (choice) => mapChoiceSources(choice, carry));
+
+  return { rename: (sourceKey: string): string | undefined => ((begun && (sourceKey === CUSTOM_SOURCE_TOKEN)) ? canonicalKey : carry(sourceKey)), sources };
 }
 
 /* The getChannelListing() function is the single source of truth for merging predefined channels with user channels. It returns enriched entries with source
@@ -3070,12 +3440,10 @@ export async function transformChannelTags(
         continue;
       }
 
-      // Set the new tags on the stored entry. Callers use null uniformly for "clear/empty" - the normalizer in mutateChannels() handles the storage
-      // conventions: delta normalization for predefined channels (comparing against raw definitions), null-stripping for user channels.
-      const existing = ownEntry(data.channels, entry.key) ?? {};
-
-      (existing as Record<string, unknown>)["tags"] = (newTags.length > 0) ? newTags : null;
-      data.channels[entry.key] = existing;
+      // A fresh entry carries the new tags, since a write replaces a stored entry it changes. Callers use null uniformly for "clear/empty" - the normalizer in
+      // mutateChannels() handles the storage conventions: delta normalization for predefined channels (comparing against raw definitions), null-stripping for
+      // user channels.
+      data.channels[entry.key] = { ...(ownEntry(data.channels, entry.key) ?? {}), tags: (newTags.length > 0) ? newTags : null };
       affectedKeys.push(entry.key);
     }
   });

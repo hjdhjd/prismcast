@@ -611,7 +611,8 @@ describe("importServicePack and exportServicePack - direct orchestrator coverage
     const { channelKey, domainKey, profileKey } = await seedFixture();
 
     /* Override the seeded channel to carry hdhrEnabled=false so the strip is observable in the exported result. Channel definitions in the production catalog
-     * default to hdhrEnabled=true; the seed function adds the channel as a user channel so we mutate it directly here.
+     * default to hdhrEnabled=true; the seed function adds the channel as a user channel, so the write here replaces its entry with one carrying the flag, as
+     * every channel write replaces an entry it changes.
      */
     await mutateChannels((data) => {
 
@@ -619,7 +620,7 @@ describe("importServicePack and exportServicePack - direct orchestrator coverage
 
       if(ch) {
 
-        (ch as { hdhrEnabled?: boolean }).hdhrEnabled = false;
+        data.channels[channelKey] = { ...ch, hdhrEnabled: false };
       }
     });
 

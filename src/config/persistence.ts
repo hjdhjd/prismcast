@@ -21,6 +21,7 @@
  * the default fs-backed adapter lives in persistence.context.ts. Production stores get the shared default backend when options.backend is omitted.
  */
 import { LOG, formatError, stringifySorted } from "../utils/index.ts";
+import type { Nullable } from "../types/index.ts";
 import { createDefaultStorageBackend } from "./persistence.context.ts";
 import { getDataDir } from "./paths.ts";
 import path from "node:path";
@@ -305,12 +306,14 @@ export interface FileStore<T> {
   /**
    * Serialized read-modify-write operation. The mutation function receives the current data (already migrated to the latest schema version) and modifies it in
    * place. The store handles atomicity, serialization, corruption guard, backup, validation, and beforeWrite transforms.
-   * @param fn - Mutation function. Receives current data. Modify in place; return value is ignored.
+   * @param fn - Mutation function. Receives current data and, for a store with a validator, the snapshot of that data the store took before the function runs,
+   *   or null for a store with none. Modify the data in place; return value is ignored. The snapshot is the state the validator compares the data against once
+   *   the function returns, so the function reads it and never edits it.
    * @throws FileStoreParseError if the file contains invalid JSON and no usable backup is available (corruption guard), and FileStoreReadError if the main file
    * exists but could not be read (read-failure guard), each a FileStoreRefusalError.
    * @throws Error if the post-write integrity check finds the file does not match the write, or if the write or its readback fails with an I/O error.
    */
-  mutate(fn: (current: T) => void): Promise<void>;
+  mutate(fn: (current: T, snapshot: Nullable<T>) => void): Promise<void>;
 
   /**
    * Serialized read-modify-write operation that holds the store's queue through a follow-up. The mutation function modifies the current data in place, as
@@ -320,13 +323,14 @@ export interface FileStore<T> {
    *
    * The held queue imposes one rule on the follow-up: nothing it awaits may write this store, because that write would wait on the queue the follow-up holds
    * and never settle.
-   * @param fn - Mutation function. Receives current data, modifies it in place, and returns the follow-up to run once the write has landed.
+   * @param fn - Mutation function. Receives current data and the snapshot mutate()'s function receives, which it reads and never edits, modifies the data in
+   *   place, and returns the follow-up to run once the write has landed.
    * @returns The follow-up's result.
    * @throws FileStoreParseError if the file contains invalid JSON and no usable backup is available (corruption guard), and FileStoreReadError if the main file
    * exists but could not be read (read-failure guard), each a FileStoreRefusalError; and whatever the follow-up rejects with.
    * @throws Error if the post-write integrity check finds the file does not match the write, or if the write or its readback fails with an I/O error.
    */
-  mutateThen<R>(fn: (current: T) => () => Promise<R>): Promise<R>;
+  mutateThen<R>(fn: (current: T, snapshot: Nullable<T>) => () => Promise<R>): Promise<R>;
 
   /**
    * Read-only access to the current file contents. Returns the parsed data with parse status, recovery status, and migration result. Does not acquire the
@@ -400,7 +404,8 @@ export async function ensureAllMigrated(): Promise<void> {
  *   the boot step's peek does not announce an upgrade its own write is about to make. Migrations are version-keyed and safe to call more than once across
  *   boots. The lines a migration writes about what it changed are logged by the write that persists it, after the readback, so a line means the file changed.
  * - **Pre-write validation:** when `validate` is provided, `mutate()` invokes it with the pre-mutation snapshot and post-mutation state, surfacing integrity
- *   issues via the log.
+ *   issues via the log. The mutation function receives the same snapshot beside the data, to read and never edit, so a store's own check of a write reads
+ *   the data as it stood before the write with no second copy.
  * - **Post-write integrity check:** after every successful rename, the file is read back and byte-compared against what was written. On mismatch, the .bak is
  *   restored and the call throws - catches encoder bugs, partial writes, and any filesystem-level corruption that happened during the write.
  *
@@ -886,7 +891,7 @@ export function createFileStore<T>(options: FileStoreOptions<T>): FileStore<T> {
    * the serialization queue. It answers the follow-up the mutation function returned once the write is verified, and runs none of it, so the caller decides
    * where in the queue the follow-up runs.
    */
-  async function doMutate<R>(fn: (current: T) => () => Promise<R>): Promise<() => Promise<R>> {
+  async function doMutate<R>(fn: (current: T, snapshot: Nullable<T>) => () => Promise<R>): Promise<() => Promise<R>> {
 
     const filePath = options.path();
 
@@ -912,8 +917,9 @@ export function createFileStore<T>(options: FileStoreOptions<T>): FileStore<T> {
     // Capture pre-mutation state for the validator. Skip the clone when no validator is configured to avoid the overhead.
     const prevState = options.validate ? structuredClone(result.data) : null;
 
-    // Apply the caller's mutation. Callbacks modify data in place and answer the follow-up to run once the write has landed.
-    const followUp = fn(result.data);
+    // Apply the caller's mutation. Callbacks modify data in place and answer the follow-up to run once the write has landed, and read the validator's snapshot,
+    // taken with nothing between it and this call, as the data stood before them.
+    const followUp = fn(result.data, prevState);
 
     // Run the validator if one is configured. Issues are logged without aborting the write.
     if(options.validate && prevState) {
@@ -1008,7 +1014,7 @@ export function createFileStore<T>(options: FileStoreOptions<T>): FileStore<T> {
    * queued operation, after the write and its readback, so the next operation reads the file only once the follow-up has settled. Errors propagate to the
    * caller but do not break the chain for subsequent callers.
    */
-  async function mutateThen<R>(fn: (current: T) => () => Promise<R>): Promise<R> {
+  async function mutateThen<R>(fn: (current: T, snapshot: Nullable<T>) => () => Promise<R>): Promise<R> {
 
     const operation = queue.then(async () => {
 
@@ -1027,11 +1033,11 @@ export function createFileStore<T>(options: FileStoreOptions<T>): FileStore<T> {
   /**
    * Enqueues a mutation onto the serialization queue: a mutateThen() whose follow-up resolves at once, so the queue is released as soon as the write has landed.
    */
-  async function mutate(fn: (current: T) => void): Promise<void> {
+  async function mutate(fn: (current: T, snapshot: Nullable<T>) => void): Promise<void> {
 
-    return mutateThen((current) => {
+    return mutateThen((current, snapshot) => {
 
-      fn(current);
+      fn(current, snapshot);
 
       return async (): Promise<void> => Promise.resolve();
     });

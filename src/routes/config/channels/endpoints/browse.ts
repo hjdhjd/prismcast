@@ -9,7 +9,7 @@
 import type { Express, Request, Response } from "express";
 import { LOG, generateChannelKey, isPlainObject, ownEntry, readTextField, sanitizeString } from "../../../../utils/index.ts";
 import { UNSAVED_CHANGE_WARNING, readRequestBody, sendSuccess, sendValidationError } from "../../http/envelope.ts";
-import { dropSourceNames, enablePredefinedChannels, isHeldChannel, isPredefinedChannel, mutateChannels, removeUserChannel, validateChannelKey,
+import { enablePredefinedChannels, isHeldChannel, isPredefinedChannel, mutateChannels, removeUserChannel, validateChannelKey,
   validateChannelUrl } from "../../../../config/userChannels.ts";
 import { findServiceEntries, findServiceEntry, getResolvedChannel, hasAlternativeService, resolveServiceTag } from "../../../../config/services.ts";
 import { PREDEFINED_CHANNELS } from "../../../../channels/index.ts";
@@ -252,8 +252,7 @@ export function registerBrowseRoutes(app: Express): void {
 
             // If no variant exists for this service, create one as a user channel. The canonicalKey parameter tells buildUserChannel to produce a variant
             // (service-specific fields only, no identity fields). The variant is the channel's tuning on the service, so an entry whose URL cannot tune skips
-            // before it stores the variant. A composed key already sitting on another service writes nothing, so it needs no URL. A name the choice still holds for
-            // the key, which an import that removed the variant leaves until a boot, goes with the creation, so the variant comes back on and unranked.
+            // before it stores the variant. A composed key already sitting on another service writes nothing, so it needs no URL.
             if(!allKeys.has(variantKey)) {
 
               const urlRefusal = describeUnusableUrl(name, url);
@@ -270,7 +269,6 @@ export function registerBrowseRoutes(app: Express): void {
               data.channels[variantKey] = variant;
               warningChannel ??= variant;
               allKeys.add(variantKey);
-              dropSourceNames(data, canonicalKey, [variantKey]);
               changed = true;
             }
           }
@@ -423,12 +421,6 @@ export function registerBrowseRoutes(app: Express): void {
         addedChannels.set(key, newChannel);
         added++;
         warningChannel ??= newChannel;
-
-        // A name the choice still holds for a variant this creates goes with the creation, as it does on a switch, so the variant comes back on and unranked.
-        if(key !== baseKey) {
-
-          dropSourceNames(data, baseKey, [key]);
-        }
 
         // Variants are not rendered as separate rows in the channel table (getChannelListing() skips them), so when this add created a variant, the key the
         // UI needs to refresh is the canonical baseKey, not the variant key that was actually written to data.channels.

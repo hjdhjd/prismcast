@@ -2742,6 +2742,38 @@ const CHANNELS = flattenChannelDefinitions(allDefinitions);
 
 export { CHANNELS, CHANNELS as PREDEFINED_CHANNELS };
 
+// Each canonical's catalog variants, the keys of the catalog entries naming it as their canonicalKey, built once with the catalog.
+const CATALOG_VARIANT_KEYS = new Map<string, string[]>();
+
+for(const [ key, channel ] of Object.entries(CHANNELS)) {
+
+  if(channel.canonicalKey === undefined) {
+
+    continue;
+  }
+
+  const keys = CATALOG_VARIANT_KEYS.get(channel.canonicalKey);
+
+  if(keys) {
+
+    keys.push(key);
+  } else {
+
+    CATALOG_VARIANT_KEYS.set(channel.canonicalKey, [key]);
+  }
+}
+
+/**
+ * Gets the catalog's variants of a channel, the one statement of which catalog entries are a canonical's variants. A stored entry can redirect a catalog variant to
+ * another channel, so a reader of a channel's variants in a stored map reads each key's stored canonicalKey beside this.
+ * @param canonicalKey - The canonical channel key.
+ * @returns The keys of the catalog entries naming the channel as their canonicalKey, in catalog order, or none for a key the catalog holds no variant of.
+ */
+export function getCatalogVariantKeys(canonicalKey: string): readonly string[] {
+
+  return CATALOG_VARIANT_KEYS.get(canonicalKey) ?? [];
+}
+
 // The channels whose catalog definition has a site entry, which the flattener makes their canonical.
 const SITE_CANONICAL_KEYS: ReadonlySet<string> = new Set(Object.entries(allDefinitions)
   .filter(([ , definition ]) => Object.hasOwn(definition.services, SITE_KEY)).map(([key]) => key));

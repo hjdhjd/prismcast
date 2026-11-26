@@ -564,7 +564,7 @@ describe("a custom URL and a revert in the channel's choices", () => {
 
     await onAbcNews(put, CUSTOM_BODY);
 
-    assert.deepEqual(getChannelSources()["abcnews"], { first: [ "abcnews-hulu", "abcnews" ] });
+    assert.deepEqual(getChannelSources()["abcnews"], { first: [ "abcnews-hulu", "abcnews:predefined" ] }, "the original keeps the own row's place under its new key");
   });
 
   test("a custom URL on a channel with a switched-off source leaves each switch as it stands", async () => {
@@ -578,7 +578,7 @@ describe("a custom URL and a revert in the channel's choices", () => {
 
     await onAbcNews(put, CUSTOM_BODY);
 
-    assert.deepEqual(getChannelSources()["abcnews"], { off: [ "abcnews", "abcnews-hulu" ] });
+    assert.deepEqual(getChannelSources()["abcnews"], { off: [ "abcnews:predefined", "abcnews-hulu" ] }, "the original keeps the own row's switch under its new key");
   });
 
   test("a revert keeps the custom source and the original it stands beside, each with its names, and a switched-off website stays off", async () => {
@@ -605,7 +605,7 @@ describe("a custom URL and a revert in the channel's choices", () => {
     assert.deepEqual(getChannelSources()["abcnews"], { first: [ "abcnews", "abcnews-hulu" ], off: ["abcnews:predefined"] });
   });
 
-  test("a save of the catalog's URL ends the custom source and drops the name of the original it stood beside, keeping the other names", async () => {
+  test("a save of the catalog's URL ends the custom source, taking its names, and gives the original's names the channel's key, keeping the other names", async () => {
 
     await mutateChannels((data) => {
 
@@ -618,8 +618,9 @@ describe("a custom URL and a revert in the channel's choices", () => {
     await put(req, res, () => undefined);
 
     assert.equal((json.mock.calls[0]?.arguments[0] as { message: string }).message, "Channel 'abc' updated successfully.");
-    assert.deepEqual((await readChannels()).channelSources["abc"], { first: [ "abc", "abc-hulu" ] }, "the file drops the name");
-    assert.deepEqual(getChannelSources()["abc"], { first: [ "abc", "abc-hulu" ] }, "and so do the running choices");
+    assert.deepEqual((await readChannels()).channelSources["abc"], { first: ["abc-hulu"], off: ["abc"] },
+      "the file drops the custom source's abc and gives the original's switch the key");
+    assert.deepEqual(getChannelSources()["abc"], { first: ["abc-hulu"], off: ["abc"] }, "and so do the running choices");
   });
 
   test("a revert keeps a user-keyed variant and every name, and clears a catalog variant's binding", async () => {

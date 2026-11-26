@@ -4,10 +4,10 @@
  * isChannelWebsite, getCanonicalKey, isServiceTagEnabled, isAutomaticLoginSwitchOn, isAutomaticLoginInEffect, offersAutomaticLogin, linksThroughTvProvider,
  * isChannelAvailableByService, getAllServiceTags, getSourceDomain, the sign-in subject resolvers resolveSignInSubject and getSourceSignInSubject with the subject guard
  * sameSignInSubject, resolvePredefinedVariant, findPredefinedByDomain, getChannelServiceLabel, isSameService, isServiceVariant, getServiceOrder defensive copy, and
- * getServiceTagForChannel, getSourceSignInSubject, getChannelServiceTags and hasAlternativeService over user override groups, findServiceEntry, plus the in-memory cache
- * mutators (setServiceOrder, setChannelSources), the restriction rule that makes a persisted service list the running list (applyServiceOrder), and the persisting
- * mutators mutateServiceOrder, mutateServiceAnchor and mutateAutomaticLoginService against a temp data directory, with the observer the last one tells. Service-group
- * construction lives in services.serviceGroups.test.ts; sort-key computation lives in channelSort.test.ts.
+ * getServiceTagForChannel, getSourceSignInSubject, getChannelServiceTags and hasAlternativeService over user override groups, findServiceEntry, the name carry a write
+ * takes (readNameCarry), plus the in-memory cache mutators (setServiceOrder, setChannelSources), the restriction rule that makes a persisted service list the running
+ * list (applyServiceOrder), and the persisting mutators mutateServiceOrder, mutateServiceAnchor and mutateAutomaticLoginService against a temp data directory, with the
+ * observer the last one tells. Service-group construction lives in services.serviceGroups.test.ts; sort-key computation lives in channelSort.test.ts.
  */
 import { CONFIG, initializeConfiguration } from "./index.ts";
 import { CUSTOM_SOURCE_TOKEN, PREDEFINED_SUFFIX, applyServiceOrder, buildServiceGroups, countOwnOrders, defaultServiceOrder, findPredefinedByDomain, findServiceEntry,
@@ -15,16 +15,15 @@ import { CUSTOM_SOURCE_TOKEN, PREDEFINED_SUFFIX, applyServiceOrder, buildService
   getEffectiveOrder, getFirstSource, getProfilePicker, getResolvedChannel, getServiceDisplayName, getServiceGroup, getServiceOrder, getServiceTagForChannel,
   getSiteAskPages, getSourceDomain, getSourceLabel, getSourceRows, getSourceSignInSubject, getTuneWalk, getUnlistedSources, hasAlternativeService, hasOwnOrder,
   hasPredefinedSuffix, isAutomaticLoginInEffect, isAutomaticLoginSwitchOn, isAutomaticRanking, isChannelAvailableByService, isChannelWebsite, isSameService,
-  isServiceAnchored, isServiceTagEnabled, isServiceVariant, isSourceAnchored, linksThroughTvProvider, listChannelSources, mutateAutomaticLoginService,
-  mutateServiceAnchor, mutateServiceOrder, offersAutomaticLogin, rankListedSources, readTuneWalk, resolvePredefinedVariant, resolveServiceTag, resolveSignInSubject,
-  resolveSourceIcon, setAutomaticLoginListObserver, setChannelSources, setServiceOrder, setServiceOrderObserver, shortestFirst,
+  isServiceAnchored, isServiceTagEnabled, isServiceVariant, isSourceAnchored, linksThroughTvProvider, listChannelSources, mapChoiceSources, mutateAutomaticLoginService,
+  mutateServiceAnchor, mutateServiceOrder, offersAutomaticLogin, rankListedSources, readNameCarry, readTuneWalk, resolvePredefinedVariant, resolveServiceTag,
+  resolveSignInSubject, resolveSourceIcon, setAutomaticLoginListObserver, setChannelSources, setServiceOrder, setServiceOrderObserver, shortestFirst,
   wouldBeCustomSource } from "./services.ts";
 import type { ChannelSourceChoice, Nullable, PixelSize, ResolvedChannelMap, SignInSubject } from "../types/index.ts";
 import { DOMAIN_CONFIG, SIGN_INS, getSignInForDomain } from "../providers/index.ts";
 import { LOG, extractDomain } from "../utils/index.ts";
 import type { ServiceOrderChange, SourceEntry } from "./services.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { applySourceOrder, dropSourceNames, renameSourceNames } from "./userChannels.ts";
 import { firstOf, withTempDir } from "../testing.helpers.ts";
 import { getDataDir, initializeDataDir } from "./paths.ts";
 import { markSourceFailed, readSourceBand, recordDeliveredSize, recordSourceDelivery } from "./health.ts";
@@ -35,6 +34,7 @@ import type { ConfigStore } from "./index.ts";
 import { PREDEFINED_CHANNELS } from "../channels/index.ts";
 import type { SourceRead } from "./health.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
+import { applySourceOrder } from "./userChannels.ts";
 import assert from "node:assert/strict";
 import { getDomainConfig } from "./profiles.ts";
 import { join } from "node:path";
@@ -2144,21 +2144,26 @@ describe("applySourceOrder", () => {
     assert.deepEqual(data.channelSources["cnn"], { anchors: { "cnn-yttv": true }, automaticRanking: true });
   });
 
-  test("a drop of names takes their anchors, a choice left with an anchor stands, and a rename moves an anchor to its source's new key", () => {
+});
 
-    const data = draft({ anchors: { cnn: true, "cnn-hulu": false }, first: ["cnn"] });
+describe("readNameCarry", () => {
 
-    dropSourceNames(data, "cnn", ["cnn"]);
+  /* A write that ends a channel's custom source carries the choice's names from the sources it found to the ones it leaves: the custom source, at the channel's
+   * key, goes with its names, and the original beside it takes the key, its `:predefined` names with it. Each choice is rebuilt through mapChoiceSources, the
+   * rebuild the store's carry takes.
+   */
+  const entry = (key: string, custom = false): SourceEntry => ({ custom, key, label: key, listTag: "direct", tag: "direct" });
+  const FOUND = [ entry("cnn", true), entry("cnn:predefined"), entry("cnn-hulu") ];
+  const LEFT = [ entry("cnn"), entry("cnn-hulu") ];
+  const carry = readNameCarry("cnn", FOUND, LEFT);
 
-    assert.deepEqual(data.channelSources["cnn"], { anchors: { "cnn-hulu": false } }, "the dropped source's anchor and name go, and the other anchor holds the choice");
+  test("a carry takes an ended custom source's names and anchors, gives the original's the key, and keeps a choice left with an anchor", () => {
 
-    renameSourceNames(data, "cnn", new Map([[ "cnn-hulu", "cnn" ]]));
-
-    assert.deepEqual(data.channelSources["cnn"], { anchors: { cnn: false } });
-
-    dropSourceNames(data, "cnn", ["cnn"]);
-
-    assert.equal(data.channelSources["cnn"], undefined, "a choice left holding nothing goes");
+    assert.deepEqual(mapChoiceSources({ anchors: { cnn: true, "cnn:predefined": false }, first: [ "cnn", "cnn-hulu" ], off: ["cnn:predefined"] }, carry),
+      { anchors: { cnn: false }, first: ["cnn-hulu"], off: ["cnn"] }, "the custom source's names go, and the original's switch, place and anchor take the key");
+    assert.deepEqual(mapChoiceSources({ anchors: { "cnn:predefined": true }, first: ["cnn"] }, carry), { anchors: { cnn: true } },
+      "a choice left with the original's anchor stands");
+    assert.equal(mapChoiceSources({ first: ["cnn"] }, carry), null, "a choice left holding nothing goes");
   });
 });
 

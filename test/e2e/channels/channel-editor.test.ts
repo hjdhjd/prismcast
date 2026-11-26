@@ -711,7 +711,7 @@ describe("PUT /config/channels/:key - the order a save stores", () => {
     }
   });
 
-  test("a save ending a custom source drops the name of the original, whichever list holds it", async () => {
+  test("a save ending a custom source gives the original's names the channel's key, whichever list holds them", async () => {
 
     await using ctx = await createIntegrationContext();
 
@@ -726,7 +726,7 @@ describe("PUT /config/channels/:key - the order a save stores", () => {
     });
 
     assert.equal((await putSave(app, "abc", abcIdentity({ sources: [abcRow()] }))).status, 200);
-    assert.deepEqual((await readPersistedJson(ctx, "channels.json") as ChannelsFile).channelSources?.["abc"], { off: ["abc-hulu"] });
+    assert.deepEqual((await readPersistedJson(ctx, "channels.json") as ChannelsFile).channelSources?.["abc"], { first: ["abc"], off: ["abc-hulu"] });
   });
 });
 

@@ -15,19 +15,20 @@
  *   PATCH  /config/channels/:key             - Partial update (inline cell edits: channelNumber, stationId, hdhrEnabled, tags).
  */
 import { CUSTOM_SOURCE_TOKEN, NEW_CUSTOM_SOURCE, PREDEFINED_SUFFIX, getCanonicalKey, getChannelAvailability, getChannelSource, getResolvedChannel, hasPredefinedSuffix,
-  isSameChoice, isServiceTagEnabled, listChannelSources, sourceEntry, wouldBeCustomSource } from "../../../../config/services.ts";
+  holdsCustomSource, isSameChoice, isSameNaming, isServiceTagEnabled, listChannelSources, readAnchor, sourceEntry,
+  wouldBeCustomSource } from "../../../../config/services.ts";
 import type { ChannelBindingValues, ChannelFormValues } from "../../../../config/channelForm.ts";
-import type { ChannelDelta, ResolvedChannel, StoredChannel } from "../../../../types/index.ts";
+import type { ChannelDelta, ChannelSourceChoice, ResolvedChannel, StoredChannel } from "../../../../types/index.ts";
 import type { ChannelEditForm, ChannelSave } from "./crud.shared.ts";
-import type { ChannelsFileData, UserChannel } from "../../../../config/userChannels.ts";
+import type { ChannelsFileData, SourceOrderWrite, UserChannel } from "../../../../config/userChannels.ts";
 import type { Express, Request, Response } from "express";
 import { LOG, isPlainObject, ownEntry, readTextField, sanitizeString } from "../../../../utils/index.ts";
 import { M3U_FIELDS, playlistHintForChange, playlistHintForDelta, playlistHintForStored } from "../http/playlistHint.ts";
 import { NotFoundRefusalError, readRequestBody, sendFormErrors, sendNotFoundError, sendSuccess, sendValidationError } from "../../http/envelope.ts";
-import { applyChannelDelta, applySourceOrder, clearSourceOverrides, dropSourceNames, getPredefinedChannel, getUserChannels, hasChannelOverrides, inferTargetVariant,
+import { applyChannelDelta, applySourceOrder, clearSourceOverrides, getPredefinedChannel, getUserChannels, hasChannelOverrides, inferTargetVariant,
   intersectBindingDeltas, isHeldChannel, isPredefinedChannel, isRemovableSource, isUserChannel, mutateChannels, mutateChannelsRecorded, normalizeTags, parseTagInput,
-  promoteSource, readSourceOrderWrite, removeUserChannel, renameSourceNames, renamedAnchors, renamedSourceKeys, replaceVariantBinding, validateChannelKey,
-  validateChannelName, validateChannelNumber, validateChannelProfile, validateChannelUrl } from "../../../../config/userChannels.ts";
+  promoteSource, readSourceOrderWrite, readStoredSources, removeUserChannel, renamedAnchors, renamedSourceKeys, replaceVariantBinding, settleChannelSources,
+  validateChannelKey, validateChannelName, validateChannelNumber, validateChannelProfile, validateChannelUrl } from "../../../../config/userChannels.ts";
 import { bindingMatches, channelMatches, computePredefinedDelta } from "../../../../config/channelForm.ts";
 import { pickBindingFields, pickIdentityFields } from "../../../../config/channelIdentity.ts";
 import { ConfigurationRejectedError } from "../../../../config/index.ts";
@@ -650,45 +651,63 @@ function writeCatalogChannel(data: ChannelsFileData, { base, key, tags, values }
 }
 
 /**
- * Builds a channel's entries as a save leaves them, in group order, so the order it stores ranks what the write leaves and a changed URL names nothing on its own. The
- * channel's own entry reads as a custom source when its binding makes one, with the predefined source beside it. The rank reads no label, so each entry carries none.
- * @param options - The entries' parts.
- * @param options.base - The channel's catalog entry, undefined for a channel the user added.
+ * Reads the names a save's request asks in the naming the write leaves, through the settle's rename, because the request names the rows as the form showed them, in
+ * the naming the write found. An address typed over a predefined channel's own row, with no custom source posted beside it, turns that row into the channel's
+ * custom source, so the request's own-key names read as the address, while the store's carry gives the original what the row showed of it. What the form showed
+ * on that row was set on the original, so it stays there: the row's off switch leaves the request when the original was off as found, and the row's anchor leaves
+ * a sent anchor record when it equals the original's anchor as found, so the original keeps its switch and anchor and the address starts on, following its own
+ * service's anchor. Where the request sends switches or anchors, the original's carried switch and anchor stand beside them, and a sent order places the
+ * address at the row's place, the original following in rank.
+ * @param data - The channels file data, as the settle left it.
+ * @param options - The reading.
+ * @param options.found - The channel's sources as the write found them.
+ * @param options.foundChoice - The channel's choice as the write found it.
  * @param options.key - The canonical channel key.
- * @param options.listed - The channel's entries as the write found them.
- * @param options.own - The binding the channel's own entry leaves.
- * @param options.written - The binding each source the write changed leaves.
- * @returns The entries.
+ * @param options.rename - The settle's rename.
+ * @param options.tookOwnRow - Whether the save's custom source took the channel's own row, with no custom source posted.
+ * @param options.write - The sources half of the body.
+ * @returns The request's anchors, switches and order in the naming the write leaves, each present when the request sends it.
  */
-function buildDraftSources({ base, key, listed, own, written }: { readonly base: ResolvedChannel | undefined; readonly key: string;
-  readonly listed: readonly SourceEntry[]; readonly own: ChannelBindingValues; readonly written: ReadonlyMap<string, ChannelBindingValues>; }): SourceEntry[] {
+function readRequestNames(data: ChannelsFileData, { found, foundChoice, key, rename, tookOwnRow, write }: { readonly found: readonly SourceEntry[];
+  readonly foundChoice: Readonly<ChannelSourceChoice> | undefined; readonly key: string; readonly rename: (sourceKey: string) => string | undefined;
+  readonly tookOwnRow: boolean; readonly write: SourcesWrite; }): Pick<SourceOrderWrite, "anchors" | "off" | "order"> {
 
-  const custom = wouldBeCustomSource(key, own);
+  const { anchors, off, order } = write;
 
-  return listed.filter((source) => !hasPredefinedSuffix(source.key)).flatMap((source) => {
+  if(!tookOwnRow) {
 
-    if(source.key === key) {
+    return { ...(anchors ? { anchors: renamedAnchors(anchors, rename) } : {}), ...(off ? { off: renamedSourceKeys(off, rename) } : {}),
+      ...(order ? { order: renamedSourceKeys(order, rename) } : {}) };
+  }
 
-      return [ sourceEntry(key, "", own, custom), ...((custom && base) ? [sourceEntry(key + PREDEFINED_SUFFIX, "", base, false)] : []) ];
-    }
+  const original = key + PREDEFINED_SUFFIX;
+  const readName = (sourceKey: string): string | undefined => ((sourceKey === key) ? key : rename(sourceKey));
+  const carried = ownEntry(data.channelSources, key);
+  const carriedAnchor = carried?.anchors ? ownEntry(carried.anchors, original) : undefined;
+  const offAsFound = foundChoice?.off?.includes(key) ?? false;
+  const anchorAsFound = readAnchor(foundChoice?.anchors, key, found.find((source) => source.key === key)?.listTag ?? "");
 
-    const binding = written.get(source.key) ?? getResolvedChannel(source.key);
+  return {
 
-    return binding ? [sourceEntry(source.key, "", binding, false)] : [];
-  });
+    ...(anchors ? { anchors: { ...renamedAnchors(Object.fromEntries(Object.entries(anchors).filter(([ sourceKey, anchored ]) => (sourceKey !== key) ||
+      (anchored !== anchorAsFound))), readName), ...((carriedAnchor === undefined) ? {} : { [original]: carriedAnchor }) } } : {}),
+    ...(off ? { off: [ ...renamedSourceKeys(off.filter((sourceKey) => (sourceKey !== key) || !offAsFound), readName),
+      ...((carried?.off?.includes(original) ?? false) ? [original] : []) ] } : {}),
+    ...(order ? { order: renamedSourceKeys(order, readName) } : {})
+  };
 }
 
 /**
- * Writes a save over a draft, the one write of a channel, its sources and its order: the channel's own values, each other changed row, then the order and switches, which
- * rank what the first two leave. A write that leaves the channel no predefined source drops the names of it, because the rebuild would only prune them again at every
- * later write. A custom source's add or removal moves the channel's own key to another source, so the names the choice holds and the names the save asks move with it,
- * ahead of that drop. The channel is read as held inside the write, so a channel a concurrent delete removed is refused, and a user-keyed source one removed is refused
- * too rather than coming back as a channel of its own.
+ * Writes a save over a draft, the one write of a channel, its sources and its order: the channel's own values, each other changed row and each removal, then the order
+ * and switches, which rank what those leave. The channel's sources are read from the draft as the write found it, and a save validated against other sources, which
+ * a write queued ahead of it moved, is sent back to the form. Once the entries are written, the store settles the channel's choice into the naming of the sources the
+ * write leaves, and the names the request asks read through the same rename, so one place translates a stored choice. The channel is read as held inside the write,
+ * so a channel a concurrent delete removed is refused, and a user-keyed source one removed is refused too rather than coming back as a channel of its own.
  * @param data - The channels file data, mutated in place.
  * @param options - The save.
  * @param options.changedRows - The rows of the channel's other sources that differ from what those sources resolve to.
  * @param options.key - The canonical channel key.
- * @param options.listed - The channel's entries as the write found them.
+ * @param options.listed - The channel's entries the request was validated against.
  * @param options.tags - The tags the save holds.
  * @param options.values - The channel's values as the save leaves them.
  * @param options.write - The sources half of the body.
@@ -702,11 +721,17 @@ function writeChannelSave(data: ChannelsFileData, { changedRows, key, listed, ta
     throw new NotFoundRefusalError(UNHELD_CHANNEL_MESSAGE);
   }
 
+  const found = readStoredSources(data.channels, key);
+
+  if(!isSameNaming(found, listed)) {
+
+    throw new ConfigurationRejectedError(SOURCES_CHANGED_MESSAGE);
+  }
+
+  const foundChoice = ownEntry(data.channelSources, key);
   const base = getPredefinedChannel(key);
-  const written = new Map<string, ChannelBindingValues>();
   const previous = ownEntry(data.channels, key);
   const addsCustom = write.rows.some((row) => row.key === CUSTOM_SOURCE_TOKEN);
-  let own: ChannelBindingValues = values;
   let hint: string;
 
   if(base) {
@@ -718,12 +743,6 @@ function writeChannelSave(data: ChannelsFileData, { changedRows, key, listed, ta
     if(addsCustom && (sibling || holdsBinding(previous))) {
 
       throw new ConfigurationRejectedError(SOURCES_CHANGED_MESSAGE);
-    }
-
-    if(sibling) {
-
-      written.set(sibling, values);
-      own = { channelSelector: base.channelSelector ?? "", profile: base.profile ?? "", url: base.url };
     }
 
     hint = playlistHintForDelta(delta) || playlistHintForStored(previous);
@@ -751,48 +770,27 @@ function writeChannelSave(data: ChannelsFileData, { changedRows, key, listed, ta
 
       throw new ConfigurationRejectedError(SOURCES_CHANGED_MESSAGE);
     }
-
-    written.set(row.key, row);
   }
 
-  const sources = buildDraftSources({ base, key, listed: listed.filter((source) => (source.key === key) || !write.remove.includes(source.key)), own, written });
-
-  // The custom source being added takes the channel's key and the original takes the suffix, and a custom source going leaves its key to the original. Names of the
-  // custom source go first, so the original taking its key does not read as it.
-  const renames = new Map<string, string>();
-
-  if(addsCustom) {
-
-    renames.set(CUSTOM_SOURCE_TOKEN, key).set(key, key + PREDEFINED_SUFFIX);
-  }
-
-  if(write.remove.includes(key)) {
-
-    renames.set(key + PREDEFINED_SUFFIX, key);
-  }
-
+  // A removal takes each source's entry, and the channel's own custom source goes with the binding the channel's values leave off it.
   for(const removed of write.remove) {
 
-    if(removed === key) {
-
-      dropSourceNames(data, key, [key]);
-    } else {
+    if(removed !== key) {
 
       Reflect.deleteProperty(data.channels, removed);
     }
   }
 
-  renameSourceNames(data, key, renames);
+  const { rename, sources } = settleChannelSources(data, key, found);
 
   if(write.anchors || write.off || write.order || write.reset || (write.automaticRanking !== undefined)) {
 
-    const { anchors, automaticRanking, off, order, reset } = write;
+    const { automaticRanking, reset } = write;
+    const tookOwnRow = !addsCustom && !holdsCustomSource(found, key) && holdsCustomSource(sources, key);
 
-    applySourceOrder(data, key, { ...(anchors ? { anchors: renamedAnchors(anchors, renames) } : {}), ...((automaticRanking === undefined) ? {} : { automaticRanking }),
-      ...(off ? { off: renamedSourceKeys(off, renames) } : {}), ...(order ? { order: renamedSourceKeys(order, renames) } : {}), reset, sources });
+    applySourceOrder(data, key, { ...readRequestNames(data, { found, foundChoice, key, rename, tookOwnRow, write }),
+      ...((automaticRanking === undefined) ? {} : { automaticRanking }), reset, sources });
   }
-
-  dropSourceNames(data, key, listed.map((source) => source.key).filter((sourceKey) => !sources.some((source) => source.key === sourceKey)));
 
   return hint;
 }

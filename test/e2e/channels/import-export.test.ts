@@ -233,7 +233,7 @@ describe("the export's source choices and user variants", () => {
     assert.equal(getChannelSources()["mine"], undefined, "and the running choices agree");
   });
 
-  test("a kept choice naming a variant the import removed is pruned in the running choices, and in the file at the next boot", async () => {
+  test("a kept choice naming a variant the import removed drops the name in the file and the running choices, and the next boot keeps it so", async () => {
 
     await using ctx = await createIntegrationContext();
 
@@ -247,7 +247,7 @@ describe("the export's source choices and user variants", () => {
 
     const held = await readPersistedJson(ctx, "channels.json") as { channelSources?: Record<string, unknown> };
 
-    assert.deepEqual(held.channelSources?.["abc"], { first: [ "abc-yttv", "abc-own" ], off: ["abc-hulu"] }, "the file keeps the name until a boot persists the prune");
+    assert.deepEqual(held.channelSources?.["abc"], { first: ["abc-yttv"], off: ["abc-hulu"] }, "the import moved the channel, so its own write drops the name");
 
     await initializeUserChannels();
 
