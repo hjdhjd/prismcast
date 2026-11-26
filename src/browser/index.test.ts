@@ -26,6 +26,7 @@
  *   - makeFocusReaffirmCallback (the pure factory behind the tab-activation heal, driven with an injected re-issue and an injected clock)
  *   - installStreamPageLogging (the listeners that log what a stream's page hits, driven by emitting on the page double from outside any stream's context)
  *   - observeCaptureExtensionClosed (the capture extension's closed reader, driven against connected and disconnected browser doubles with an injected mark)
+ *   - chromeInstallPaths (the install locations the executable search tries, a Windows install for one user among them where the environment names its folder)
  *   - getExecutablePath (the env-var-or-search executable resolver)
  *   - emitCurrentSystemStatus (the status emitter wrapper - we drain the resulting SSE event)
  *   - composeSystemStatus (the pure status composition the emitter wrapper calls, driven with a connected browser double)
@@ -57,24 +58,22 @@ import type { BrowserAdapter, BrowserAdapterPorts, EncoderFacts, RestartOwner, S
 import { CONFIG, getCustomCaptureCodecAllowlist } from "../config/index.ts";
 import type { CaptureBrowser, CaptureExtension, LaunchPort } from "../capture/index.ts";
 import type { CaptureBrowserDouble, ChildProcessDouble, FakePage } from "../testing.helpers.ts";
-import { CaptureLaunchError, SHARED_WINDOW_TOPOLOGY, applyStalePageCleanupChanges, buildLaunchOptions, cleanStaleProfileFiles, cleanupStalePages, closeBrowser,
-  composeSystemStatus, createBrowserAdapter, createDiscoveryPage, createRestartOwner, decideBrowserRestart, decideHardwareEncoding,
-  defaultBrowserAdapterPorts, describeAllowlistWithoutHardware, describeConstantModeWithoutHold,
-  emitCurrentSystemStatus, emulateCaptureSurface, emulateLayoutSurface, ensureDataDirectory, findChromeProcessesUsingProfile, findProfileHolder, getBrowserInstance,
-  getBrowserPages, getCaptureImpairment, getChromeVersion, getCurrentBrowser, getExecutablePath, hardwareSupportQueries, installActivationHeal,
-  installBrowserAdapter, installStreamPageLogging,
-  isBrowserConnected, isBrowserIdleForRestart, isGracefulShutdown, isSavedLoginApprovalOn, makeFocusReaffirmCallback, noteBrowserCaptureImpaired,
-  noteBrowserCaptureRestored, noteSharedWindow,
-  observeCaptureExtensionClosed, openLoginPage, prepareLoginPage, reaffirmCaptureSurface, registerManagedPage, resolveSharedWindow,
-  restartBrowserIfImpairedAndIdle, seedProfilePreferences, setGracefulShutdown, startBrowserRestartChecking, startStalePageCleanup, stopBrowserRestartChecking,
-  stopStalePageCleanup, syncWindowVisibility, unregisterManagedPage } from "./index.ts";
+import { CaptureLaunchError, SHARED_WINDOW_TOPOLOGY, applyStalePageCleanupChanges, buildLaunchOptions, chromeInstallPaths, cleanStaleProfileFiles, cleanupStalePages,
+  closeBrowser, composeSystemStatus, createBrowserAdapter, createDiscoveryPage, createRestartOwner, decideBrowserRestart, decideHardwareEncoding,
+  defaultBrowserAdapterPorts, describeAllowlistWithoutHardware, describeConstantModeWithoutHold, emitCurrentSystemStatus, emulateCaptureSurface, emulateLayoutSurface,
+  ensureDataDirectory, findChromeProcessesUsingProfile, findProfileHolder, getBrowserInstance, getBrowserPages, getCaptureImpairment, getChromeVersion, getCurrentBrowser,
+  getExecutablePath, hardwareSupportQueries, installActivationHeal, installBrowserAdapter, installStreamPageLogging, isBrowserConnected, isBrowserIdleForRestart,
+  isGracefulShutdown, isSavedLoginApprovalOn, makeFocusReaffirmCallback, noteBrowserCaptureImpaired, noteBrowserCaptureRestored, noteSharedWindow,
+  observeCaptureExtensionClosed, openLoginPage, prepareLoginPage, reaffirmCaptureSurface, registerManagedPage, resolveSharedWindow, restartBrowserIfImpairedAndIdle,
+  seedProfilePreferences, setGracefulShutdown, startBrowserRestartChecking, startStalePageCleanup, stopBrowserRestartChecking, stopStalePageCleanup, syncWindowVisibility,
+  unregisterManagedPage } from "./index.ts";
 import type { Config, Nullable } from "../types/index.ts";
 import { EvaluateAbortError, EvaluateTimeoutError, LOG, formatError, formatProseDuration, getStreamContext, runWithStreamContext } from "../utils/index.ts";
 import { FakeCdpSession, firstOf, makeCaptureBrowserDouble, makeChildProcessDouble, makeFakePage, nthOf, withTempDir } from "../testing.helpers.ts";
 import { TestClock, drainClock } from "homebridge-plugin-utils/testing";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { clearLoginState, isLoginOnScreen, setLoginDeps, startLoginMode } from "./login.ts";
+import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { getGpuCapabilities, setGpuCapabilities } from "./display.ts";
 import { registerStream, unregisterStream } from "../streaming/registry.ts";
 import { systemClock, waitWithSignal } from "homebridge-plugin-utils";
@@ -675,6 +674,27 @@ describe("cleanStaleProfileFiles", () => {
   });
 });
 
+describe("chromeInstallPaths", () => {
+
+  test("lists a Windows install for one user under the local application data folder, after the installs for every user", () => {
+
+    // A Chrome installed for one user alone lives under that user's local application data folder, which only the environment names. The folder here is invented.
+    const paths = chromeInstallPaths({ LOCALAPPDATA: "C:\\Users\\viewer\\AppData\\Local" });
+    const perUser = paths.indexOf("C:\\Users\\viewer\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe");
+
+    assert.equal(perUser, paths.length - 1, "the per-user location is the last candidate");
+  });
+
+  test("lists no per-user location when the environment names no local application data folder", () => {
+
+    // Negative test: macOS and Linux set no such variable, so the list there is the fixed locations alone.
+    const paths = chromeInstallPaths({});
+
+    assert.deepEqual(chromeInstallPaths({ LOCALAPPDATA: "C:\\Users\\viewer\\AppData\\Local" }).slice(0, -1), paths, "the fixed locations stand on their own");
+    assert.ok(paths.every((candidate) => !candidate.includes("AppData")), "no candidate names a user's folder");
+  });
+});
+
 describe("getExecutablePath", () => {
 
   let originalExecutablePath: string | null;
@@ -707,6 +727,33 @@ describe("getExecutablePath", () => {
 
       getExecutablePath();
     }, "explicit override is not stat-checked");
+  });
+
+  test("with no configured path, finds a Windows install for one user among the locations chromeInstallPaths lists", (t) => {
+
+    /* With no path configured the search tries each location the list holds, so a Chrome installed for one user alone is found under the local application data
+     * folder the environment names. The folder is invented, and the filesystem answers yes for that location alone, so no Chrome this machine holds can answer.
+     */
+    const original = process.env["LOCALAPPDATA"];
+    const perUser = "C:\\Users\\viewer\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe";
+
+    CONFIG.browser.executablePath = null;
+    process.env["LOCALAPPDATA"] = "C:\\Users\\viewer\\AppData\\Local";
+    t.mock.method(fs, "existsSync", (candidate: string) => candidate === perUser);
+
+    try {
+
+      assert.equal(getExecutablePath(), perUser, "the search finds the install for one user");
+    } finally {
+
+      if(original === undefined) {
+
+        Reflect.deleteProperty(process.env, "LOCALAPPDATA");
+      } else {
+
+        process.env["LOCALAPPDATA"] = original;
+      }
+    }
   });
 });
 

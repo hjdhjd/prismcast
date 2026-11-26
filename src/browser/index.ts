@@ -1583,21 +1583,13 @@ export function seedProfilePreferences(profileDir: string, approval: boolean): b
 }
 
 /**
- * Locates the Google Chrome executable on the system. The CHROME_BIN environment variable takes precedence, allowing operators to specify a non-standard
- * installation. Otherwise, we search common installation paths across macOS, Linux, and Windows.
+ * Lists where a Google Chrome installation puts its executable on macOS, Linux, and Windows, in the order the search tries them.
  *
- * @returns Path to the Chrome executable.
- * @throws If no Chrome installation is found.
+ * @param env - The environment that names a Windows user's local application data folder.
+ * @returns The candidate paths.
  */
-export function getExecutablePath(): string {
+export function chromeInstallPaths(env: NodeJS.ProcessEnv = process.env): string[] {
 
-  // Environment variable override takes precedence. This is useful for containerized deployments or non-standard installations.
-  if(CONFIG.browser.executablePath) {
-
-    return CONFIG.browser.executablePath;
-  }
-
-  // Check standard Google Chrome installation paths across platforms.
   const paths = [
 
     // macOS. Applications are typically in /Applications with .app bundles containing the actual executable.
@@ -1612,8 +1604,35 @@ export function getExecutablePath(): string {
     "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe"
   ];
 
+  // Windows. An installation for one user alone lands under that user's local application data folder, which only the environment names...we try it last, so an
+  // installation for every user of the machine wins where both exist.
+  const localAppData = env["LOCALAPPDATA"];
+
+  if(localAppData) {
+
+    paths.push(path.win32.join(localAppData, "Google", "Chrome", "Application", "chrome.exe"));
+  }
+
+  return paths;
+}
+
+/**
+ * Locates the Google Chrome executable on the system. The CHROME_BIN environment variable takes precedence, allowing operators to specify a non-standard
+ * installation. Otherwise, we search the locations chromeInstallPaths lists.
+ *
+ * @returns Path to the Chrome executable.
+ * @throws If no Chrome installation is found.
+ */
+export function getExecutablePath(): string {
+
+  // Environment variable override takes precedence. This is useful for containerized deployments or non-standard installations.
+  if(CONFIG.browser.executablePath) {
+
+    return CONFIG.browser.executablePath;
+  }
+
   // Return the first path that exists on the filesystem.
-  const found = paths.find(fs.existsSync);
+  const found = chromeInstallPaths().find(fs.existsSync);
 
   if(found) {
 
