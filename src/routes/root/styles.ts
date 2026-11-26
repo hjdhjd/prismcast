@@ -39,12 +39,12 @@ export function generateLandingPageStyles(): string {
     // edge and stays on the screen.
     "@media (max-width: 768px) { .header-status { flex-wrap: wrap; justify-content: flex-end; margin-left: auto; } }",
 
-    // Stream count popover. Clickable when streams are active; popover drops from the right edge of the header. The browser health panel drops from its own
-    // button's right edge and sets its rows the same way, so it shares the menu's anchor and the row's form here.
+    // Stream count popover. Clickable when streams are active; the popover opens under its button, its right edge at the button's, toward the header's left. The
+    // browser health panel opens from its own button's right edge and sets its rows the same way, so it shares the menu's placement and the row's form here.
     "#stream-count { background: none; border: none; color: inherit; font: inherit; padding: 0; }",
     "#stream-count.clickable { cursor: pointer; }",
     "#stream-count.clickable:hover { color: var(--text-primary); }",
-    ".stream-popover .dropdown-menu, .health-popover .dropdown-menu { right: 0; left: auto; min-width: 220px; }",
+    ".stream-popover .dropdown-menu, .health-popover .dropdown-menu { position-area: bottom span-left; min-width: 220px; }",
     ".stream-popover-row, .health-popover-row { display: flex; align-items: center; gap: 8px; padding: 6px 12px; font-size: 13px; white-space: nowrap; " +
       "cursor: default; user-select: none; }",
     ".stream-popover-logo { height: 18px; width: auto; max-width: 80px; vertical-align: middle; }",
@@ -63,13 +63,11 @@ export function generateLandingPageStyles(): string {
       ".stream-popover-show { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; } }",
 
     // Browser health indicator and its panel. The indicator is a plain button holding the health dot and text, as the stream count is, and its panel names the
-    // state the indicator shows above what each of its colors means. Where the device has a pointer the panel opens on hover as well as on a click; a touch
-    // screen never hovers, so there a tap opens it, and the hover rule stays inside the pointer query so a tap's emulated hover cannot hold the panel open.
+    // state the indicator shows above what each of its colors means. The panel opens on a click or a tap, as every menu does.
     "#health-popover-toggle, #theme-toggle { background: none; border: none; color: inherit; cursor: pointer; font: inherit; padding: 0; }",
     "#health-popover-toggle:hover, #theme-toggle:hover { color: var(--text-primary); }",
     ".health-popover-title { color: var(--text-primary); font-weight: 600; }",
     "#health-popover-state { color: var(--text-primary); }",
-    "@media (hover: hover) { .health-popover:hover .dropdown-menu { display: block; } }",
 
     // The theme control ends the header's links, a plain button as the health indicator is, whose rules above it shares for its bare chrome and its hover. It
     // reads as one of the links, in their muted color with their fade, which its own rule here sets over the shared rule's inherited color by following it in
@@ -83,13 +81,13 @@ export function generateLandingPageStyles(): string {
 
     // Login alert badge and menu. The badge reads as the group's other status items do, an orange dot before its text in the group's own color, its dot drawn by
     // the stylesheet so the badge holds only the server's text. The alert hides here while that text is empty, so the script that writes it never toggles
-    // visibility. The menu drops from the right edge as the stream popover does. The Overview's lines are the menu's rows, drawn with the streams container's border
-    // and the badge's dot, so a lapsed login reads as one more row of the page and the Log in button is its one strong color.
+    // visibility. The menu opens from the badge's right edge as the stream popover does. The Overview's lines are the menu's rows, drawn with the streams
+    // container's border and the badge's dot, so a lapsed login reads as one more row of the page and the Log in button is its one strong color.
     "#login-alert:has(> #login-alert-badge:empty) { display: none; }",
     "#login-alert-badge { background: none; border: none; color: inherit; cursor: pointer; font: inherit; padding: 0; }",
     "#login-alert-badge::before, #login-alert-lines .login-alert-row::before { content: \"\\25CF\"; color: var(--stream-recovering); margin-right: 4px; }",
     "#login-alert-badge:hover { color: var(--text-primary); }",
-    ".login-alert .dropdown-menu { right: 0; left: auto; min-width: 260px; }",
+    ".login-alert .dropdown-menu { position-area: bottom span-left; min-width: 260px; }",
     ".login-alert-row { display: flex; align-items: center; gap: 12px; padding: 6px 12px; font-size: 13px; white-space: nowrap; }",
     ".login-alert-service { color: var(--text-primary); font-weight: 600; }",
     ".login-alert-actions { display: inline-flex; gap: 6px; margin-left: auto; }",
@@ -107,15 +105,16 @@ export function generateLandingPageStyles(): string {
       "#login-alert-lines .login-alert-service .provider-display > :not(.provider-icon-text-sm) { align-self: center; } }",
 
     // At phone width the login alert's menu, the health panel and the stream popover anchor to the status group's end rather than to their own buttons, so each
-    // opens at the screen's right edge wherever its button sits on the group's wrapped lines, and below the group's last line. The group positions the menus,
-    // and each dropdown's own position is static under a selector that outranks the shared dropdown rule the sheet sets later. The login alert's menu and the
-    // health panel are each as wide as their content, with no floor, up to the body's width, the stream popover's width set in its own block above, and their
-    // text wraps to fit, breaking within a word only when that word alone is too wide. The menus sit inside the status group, whose span rule keeps every span
-    // in it on one line, so the login alert's wrap names the service name's spans and outranks that rule, and the health panel's wrap is set on its rows, whose
-    // text is the row's own. The Log in and Dismiss buttons stay whole, because a small button never wraps its label. An Overview line wraps its buttons below
-    // its words.
+    // opens at the screen's right edge wherever its button sits on the group's wrapped lines, and below the group's last line: the group carries the anchor's
+    // name and each menu takes it in place of its button's, under a selector that outranks the shared menu rule. The login alert's menu and the health panel are
+    // each as wide as their content, with no floor, up to the body's width, the stream popover's width set in its own block above, and their text wraps to fit,
+    // breaking within a word only when that word alone is too wide. The menus sit inside the status group, whose span rule keeps every span in it on one line,
+    // so the login alert's wrap names the service name's spans and outranks that rule, and the health panel's wrap is set on its rows, whose text is the row's
+    // own. The Log in and Dismiss buttons stay whole, because a small button never wraps its label. An Overview line wraps its buttons below its words.
     "@media (max-width: 768px) { .login-alert .dropdown-menu, .health-popover .dropdown-menu { max-width: calc(100vw - 40px); min-width: 0; width: max-content; } " +
-      ".header-status { position: relative; } .header-status .login-alert, .header-status .health-popover, .header-status .stream-popover { position: static; } " +
+      ".header-status { anchor-name: --header-status; } " +
+      ".header-status .login-alert .dropdown-menu, .header-status .health-popover .dropdown-menu, .header-status .stream-popover .dropdown-menu { " +
+      "position-anchor: --header-status; } " +
       ".login-alert-row .login-alert-service span, .health-popover-row { white-space: normal; overflow-wrap: anywhere; } " +
       "#login-alert-lines .login-alert-row { flex-wrap: wrap; } }",
 
@@ -150,11 +149,17 @@ export function generateLandingPageStyles(): string {
     ".empty-state-title { font-size: 16px; font-weight: 600; color: var(--text-primary); margin: 0 0 8px 0; }",
     ".empty-state-text { font-size: 14px; margin: 0; max-width: 500px; margin-left: auto; margin-right: auto; line-height: 1.5; }",
 
-    // Wizard modal styles.
-    ".wizard-modal { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: var(--surface-backdrop); z-index: 1000; ",
-    "justify-content: center; align-items: center; }",
-    ".wizard-modal-content { background: var(--surface-overlay); border-radius: var(--radius-lg); box-shadow: 0 8px 32px var(--shadow-modal); ",
-    "width: 640px; max-width: 90vw; max-height: 85vh; display: flex; flex-direction: column; overflow: hidden; }",
+    // The page's modal dialogs. Each dialog element is its own box on the overlay surface, with no border of the browser's and the page's own text color, and its
+    // backdrop is the page's dim. A closed dialog keeps the browser's hidden display, so no rule here gives a dialog a display unless it is open. The page under an
+    // open modal dialog does not scroll.
+    "dialog { background: var(--surface-overlay); border: none; border-radius: var(--radius-lg); color: inherit; }",
+    "dialog::backdrop { background: var(--surface-backdrop); }",
+    ":root:has(dialog:modal) { overflow: hidden; }",
+
+    // Wizard modal styles. The box lays out its header, content and footer as a column while it is open.
+    ".wizard-modal { box-shadow: 0 8px 32px var(--shadow-modal); width: 640px; max-width: 90vw; max-height: 85vh; flex-direction: column; overflow: hidden; ",
+    "padding: 0; }",
+    ".wizard-modal[open] { display: flex; }",
     ".wizard-header { display: flex; justify-content: space-between; align-items: center; padding: 16px 20px; ",
     "border-bottom: 1px solid var(--border-default); }",
     ".wizard-header-wrap { flex-wrap: wrap; align-items: flex-start; }",
@@ -339,8 +344,8 @@ export function generateLandingPageStyles(): string {
     ".log-connecting { color: var(--dark-text-muted); }",
 
     // Channel table styles. The wrapper uses fit-content so it shrinks when columns are hidden, with max-width: 100% to prevent viewport overflow. We use
-    // border-collapse: separate so that border-radius works on the header cells. Overflow is auto so the table scrolls on narrow screens; dropdown menus escape
-    // the container via portal to <body>.
+    // border-collapse: separate so that border-radius works on the header cells. Overflow is auto so the table scrolls on narrow screens; its menus are popovers,
+    // which the top layer draws outside its clipping.
     ".channel-table-wrapper { width: fit-content; max-width: 100%; margin: 0 auto 20px; border: 1px solid var(--border-default); " +
       "border-radius: var(--radius-lg); overflow: auto; }",
 
@@ -392,7 +397,6 @@ export function generateLandingPageStyles(): string {
 
     // Column picker dropdown. The Actions header uses flex layout to push the ellipsis button to the far right.
     ".channel-table th.col-actions { display: flex; align-items: center; justify-content: space-between; }",
-    ".column-picker { position: relative; }",
     ".btn-col-picker { font-size: 16px; line-height: 1; vertical-align: middle; }",
     ".btn-col-picker:hover { color: var(--text-primary); }",
 
@@ -446,9 +450,10 @@ export function generateLandingPageStyles(): string {
     ".tag-checkbox-label input { margin: 0; }",
     ".tag-checkbox-label .badge { cursor: pointer; }",
 
-    // Inline tag edit portal - shared dropdown portaled to <body> via JS. The td has the dropdown class so the document click handler recognizes it as a dropdown
-    // context. The display override preserves table-cell layout (the .dropdown class defaults to display: inline-block for div-based dropdowns).
-    "td.dropdown { display: table-cell; }",
+    // The tags cell's button opens the tag menu every row shares, and its press covers the whole cell, so a press anywhere in the cell, its padding included, is a
+    // press on the button the browser opens the menu from. The cell is the box the press stretches over.
+    ".channel-table td.col-tags { position: relative; }",
+    ".col-tags .editable-cell-button::after { content: \"\"; position: absolute; inset: 0; }",
 
     // A Tag Manager pill is a button, drawn as its badge in the page's font family and line height rather than a button's own.
     ".tag-editable { cursor: pointer; font-family: inherit; line-height: inherit; }",
@@ -548,12 +553,14 @@ export function generateLandingPageStyles(): string {
     // interactive-primary color on hover.
     ".btn-icon-login.health-failed:hover { color: var(--interactive-delete); }",
 
-    // JS tooltip styling. The tooltip element is appended to <body> and positioned via getBoundingClientRect() so it's immune to overflow and stacking contexts.
-    // Only activated when the primary input can't hover (hover: none), targeting iPadOS where Safari doesn't show native title tooltips. On pure-touch
-    // devices without a trackpad, the JS loads but mouseenter never fires so the tooltip stays hidden. Desktop (hover: hover) skips initialization entirely.
-    ".btn-icon-tooltip { position: absolute; padding: 4px 8px; border-radius: var(--radius-sm); background: var(--surface-overlay); color: var(--text-primary); ",
-    "font-size: 12px; white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity 0.5s; z-index: 10000; ",
-    "box-shadow: 0 2px 6px var(--shadow-raised); }",
+    // JS tooltip styling. The tooltip element is a manual popover appended to <body>, shown anew in the top layer at each hover so it stands above a dialog or a
+    // menu opened since, and positioned at page coordinates via getBoundingClientRect(). The browser's own popover inset, margin and border are set aside so it
+    // keeps that place and its look. Only activated when the primary input can't hover (hover: none), targeting iPadOS where Safari doesn't show native title
+    // tooltips. On pure-touch devices without a trackpad, the JS loads but mouseenter never fires so the tooltip stays hidden. Desktop (hover: hover) skips
+    // initialization entirely.
+    ".btn-icon-tooltip { position: absolute; inset: auto; margin: 0; border: none; padding: 4px 8px; border-radius: var(--radius-sm); ",
+    "background: var(--surface-overlay); color: var(--text-primary); font-size: 12px; white-space: nowrap; pointer-events: none; opacity: 0; ",
+    "transition: opacity 0.5s; box-shadow: 0 2px 6px var(--shadow-raised); }",
     ".btn-icon-tooltip.visible { opacity: 1; transition: opacity 0.1s; }",
 
     // Channel toolbar with dropdown menus. Each dropdown button has an inline SVG icon + label + chevron.
@@ -566,14 +573,17 @@ export function generateLandingPageStyles(): string {
     // At phone width a toolbar group's buttons wrap within the screen, in the Custom Profiles toolbar as in the channel table's.
     "@media (max-width: 768px) { .channel-toolbar .toolbar-group { flex-wrap: wrap; } }",
 
-    // The shared dropdown primitive used by every toolbar and popover menu on the page.
-    ".dropdown { position: relative; display: inline-block; }",
-    ".dropdown-menu { display: none; position: absolute; top: 100%; left: 0; z-index: 1000; min-width: 180px; padding: 4px 0; margin-top: 2px; ",
-    "background: var(--surface-overlay); border: 1px solid var(--border-default); border-radius: var(--radius-md); ",
-    "box-shadow: 0 4px 12px var(--shadow-raised); }",
-    ".dropdown-menu.show { display: block; }",
+    // The shared menu primitive every toolbar, header and row menu on the page uses: an auto popover, which the browser keeps hidden until its button invokes
+    // it, placed by CSS anchor positioning under its button with its left edge at the button's, flipping above or leftward for want of room and following the
+    // button as the page scrolls. The browser's own popover box, its inset, margin, border, padding, background, color and scroll, is set aside for the menu's,
+    // its color inherited from where the menu stands in the page. A menu taller than the window less its edges scrolls inside itself, and a scroll that reaches its
+    // end stays in it.
+    ".dropdown { display: inline-block; }",
+    ".dropdown-menu { inset: auto; margin: 2px 0 0; position-area: bottom span-right; position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline; ",
+    "box-sizing: border-box; min-width: 180px; max-height: calc(100dvh - 8px); overflow-y: auto; overscroll-behavior: contain; padding: 4px 0; color: inherit; ",
+    "background: var(--surface-overlay); border: 1px solid var(--border-default); border-radius: var(--radius-md); box-shadow: 0 4px 12px var(--shadow-raised); }",
 
-    // The Log in and Channel health panels: one portal under a row icon, wide enough for a source row, with the row itself the login alert row.
+    // The Log in and Channel health panels: one popover under a row icon, wide enough for a source row, with the row itself the login alert row.
     ".source-panel { max-width: calc(100vw - 40px); min-width: 300px; padding: 8px 0; }",
     ".source-panel-heading { padding: 4px 12px 8px; font-size: 12px; font-weight: 600; color: var(--text-secondary); }",
     ".source-panel-health { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 4px 12px; }",
@@ -670,15 +680,16 @@ export function generateLandingPageStyles(): string {
     ".source-foot-line { margin: 0 0 12px 0; font-size: 13px; color: var(--text-secondary); }",
     "@media (max-width: 768px) { .source-row-main { flex-wrap: wrap; } .source-row-text { flex-basis: 100%; order: 1; } .source-settings-toggle { margin-left: auto; } }",
 
-    // The add form's Show Advanced Options button stands on a line of its own in the page's font and line height, as the form's other lines do, and .btn-link
-    // draws it as link text.
-    ".advanced-toggle { display: block; font-family: inherit; font-size: 13px; line-height: inherit; margin-top: 5px; margin-bottom: 15px; padding: 0; }",
-    ".advanced-fields { display: none; }",
-    ".advanced-fields.show { display: block; }",
+    /* The add form's Show Advanced Options summary stands on a line of its own as wide as its label, so a press beside the label opens nothing, and .btn-link
+     * draws it as link text. A block summary draws no disclosure marker. It shows the label of its section's state, read from the open attribute.
+     */
+    ".advanced-toggle { display: block; width: fit-content; font-size: 13px; margin-top: 5px; margin-bottom: 15px; }",
+    ".advanced-fields[open] > .advanced-toggle .advanced-label-closed, .advanced-fields:not([open]) > .advanced-toggle .advanced-label-open { display: none; }",
 
-    // Profile reference section styles.
-    ".profile-reference { background: var(--surface-elevated); border: 1px solid var(--border-default); border-radius: var(--radius-lg); margin: 20px 0; ",
-    "padding: 20px; }",
+    // Profile reference section styles. The panel shows while its expanded class stands.
+    ".profile-reference { display: none; background: var(--surface-elevated); border: 1px solid var(--border-default); border-radius: var(--radius-lg); ",
+    "margin: 20px 0; padding: 20px; }",
+    ".profile-reference.profile-reference-expanded { display: block; }",
     ".profile-reference-header { display: flex; justify-content: space-between; align-items: flex-start; }",
     ".profile-reference h3 { margin: 0 0 10px 0; color: var(--text-heading-secondary); }",
     ".profile-reference-close { color: var(--text-secondary); font-size: 18px; background: none; border: none; cursor: pointer; padding: 0 5px; }",
@@ -733,31 +744,31 @@ export function generateLandingPageStyles(): string {
     "padding: 10px 20px; border-radius: var(--radius-md); font-size: 14px; cursor: pointer; transition: all 0.15s ease; }",
     ".btn-import:hover { border-color: var(--interactive-primary); color: var(--interactive-primary); }",
 
-    // Login modal styles for channel authentication.
-    ".login-modal { position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: var(--surface-backdrop); display: flex; ",
-    "align-items: center; justify-content: center; z-index: 1000; }",
-    ".login-modal-content { background: var(--surface-overlay); padding: 30px; border-radius: var(--radius-lg); max-width: 450px; width: 90%; ",
-    "box-shadow: 0 4px 20px var(--shadow-modal); }",
-    ".login-modal-content h3 { margin-top: 0; margin-bottom: 15px; color: var(--text-heading); }",
-    ".login-modal-content p { color: var(--text-secondary); margin-bottom: 15px; font-size: 14px; line-height: 1.5; }",
+    // Login dialog styles for channel authentication, which the profile test's dialog shares.
+    ".login-modal { padding: 30px; max-width: 450px; width: 90%; box-shadow: 0 4px 20px var(--shadow-modal); }",
+    ".login-modal h3 { margin-top: 0; margin-bottom: 15px; color: var(--text-heading); }",
+    ".login-modal p { color: var(--text-secondary); margin-bottom: 15px; font-size: 14px; line-height: 1.5; }",
     ".login-modal-buttons { margin-top: 20px; text-align: right; }",
 
-    // Restart dialog modal styles for pending restart notification.
-    ".restart-modal { position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: var(--surface-backdrop); display: none; ",
-    "align-items: center; justify-content: center; z-index: 1000; }",
-    ".restart-modal-content { background: var(--surface-overlay); padding: 30px; border-radius: var(--radius-lg); max-width: 400px; width: 90%; ",
-    "box-shadow: 0 4px 20px var(--shadow-modal); text-align: center; }",
-    ".restart-modal-content h3 { margin-top: 0; margin-bottom: 15px; color: var(--text-heading); }",
-    ".restart-modal-content p { color: var(--text-secondary); margin-bottom: 0; font-size: 14px; line-height: 1.5; }",
+    // Restart dialog styles for pending restart notification.
+    ".restart-modal { padding: 30px; max-width: 400px; width: 90%; box-shadow: 0 4px 20px var(--shadow-modal); text-align: center; }",
+    ".restart-modal h3 { margin-top: 0; margin-bottom: 15px; color: var(--text-heading); }",
+    ".restart-modal p { color: var(--text-secondary); margin-bottom: 0; font-size: 14px; line-height: 1.5; }",
     ".restart-modal-status { margin: 16px 0; color: var(--text-muted); font-size: 13px; }",
     ".restart-modal-buttons { display: flex; gap: 12px; justify-content: center; margin-top: 20px; }",
 
-    // Toast notification container: fixed top-right, above all modals.
-    ".toast-container { position: fixed; top: 20px; right: 20px; z-index: 1001; display: flex; flex-direction: column; gap: 8px; pointer-events: none; }",
+    // Toast notification container: fixed top-right, a manual popover in the top layer, which the page moves into the dialog it serves so its toasts stand above
+    // that dialog. The browser's own popover box, its inset, margin, border, padding, background and scroll, is set aside so the container keeps its place and
+    // look, and its text keeps its own alignment inside a dialog that centers its own. A closed popover keeps the browser's hidden display, so the column's display
+    // is the open container's alone.
+    ".toast-container { position: fixed; inset: 20px 20px auto auto; margin: 0; border: none; padding: 0; background: none; overflow: visible; text-align: left; ",
+    "flex-direction: column; gap: 8px; pointer-events: none; }",
+    ".toast-container:popover-open { display: flex; }",
 
-    // Individual toast: themed colors, slide-in animation, close button.
+    // Individual toast: themed colors, slide-in animation, close button. A toast the container's move carried keeps its place with no second entrance.
     ".toast { padding: 12px 36px 12px 16px; border-radius: var(--radius-md); box-shadow: 0 4px 12px var(--shadow-raised); min-width: 280px; max-width: 420px; ",
     "font-size: 13px; line-height: 1.4; white-space: pre-line; position: relative; pointer-events: auto; animation: toastIn 0.3s ease-out; }",
+    ".toast.toast-shown { animation: none; }",
     ".toast.toast-exit { animation: toastOut 0.3s ease-in forwards; }",
 
     // Type variants using existing theme status variables.
@@ -807,12 +818,9 @@ export function generateLandingPageStyles(): string {
     ".version-check.check-error { color: var(--stream-error); opacity: 1; }",
     "@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }",
 
-    // Changelog modal styles.
-    ".changelog-modal { position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: var(--surface-backdrop); display: none; ",
-    "align-items: center; justify-content: center; z-index: 1000; }",
-    ".changelog-modal-content { background: var(--surface-overlay); padding: 30px; border-radius: var(--radius-lg); max-width: 500px; width: 90%; ",
-    "max-height: 80vh; overflow-y: auto; box-shadow: 0 4px 20px var(--shadow-modal); }",
-    ".changelog-modal-content h3 { margin-top: 0; margin-bottom: 20px; color: var(--text-heading); }",
+    // Changelog dialog styles.
+    ".changelog-modal { padding: 30px; max-width: 500px; width: 90%; max-height: 80vh; overflow-y: auto; box-shadow: 0 4px 20px var(--shadow-modal); }",
+    ".changelog-modal h3 { margin-top: 0; margin-bottom: 20px; color: var(--text-heading); }",
     ".changelog-list { margin: 0 0 20px 0; padding: 0 0 0 20px; color: var(--text-secondary); font-size: 14px; line-height: 1.6; }",
     ".changelog-list li { margin-bottom: 8px; }",
     ".changelog-list li:last-child { margin-bottom: 0; }",

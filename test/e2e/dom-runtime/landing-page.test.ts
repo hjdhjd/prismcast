@@ -265,8 +265,8 @@ describe("the landing page whole, once its entry has run", () => {
 
     /* Each start-up after the throw shows it ran by what it leaves standing: an action it registers, read through the registry, a subtab button its bar marks,
      * which the server renders unmarked, the service icons it draws, which nothing else draws as the page loads, the end of a located Services row's highlight at
-     * its animation's end, which nothing else ends, the queued toast it shows, the fill a quality preset's change brings, which its listener alone makes, or the
-     * address the row step writes back less its row.
+     * its animation's end, which nothing else ends, the queued toast it shows, the fill a quality preset's change brings, which its listener alone makes, the
+     * state an Advanced section's press stores, which its listener alone keeps, or the address the row step writes back less its row.
      */
     const handled = (action: string): string => "(window.harnessExports.registeredHandler(" + JSON.stringify(action) + ") !== null)";
     const located = "(() => { const row = document.querySelector('#channels-subtab-services .service-row'); row.classList.add('service-row-located'); " +
@@ -275,16 +275,18 @@ describe("the landing page whole, once its entry has run", () => {
     const presetFilled = "(() => { const [preset] = Object.keys(JSON.parse(document.getElementById('settings-data').text).presets); " +
       "const select = document.getElementById('streaming-qualityPreset'); const field = document.getElementById('streaming-frameRate'); select.value = preset; " +
       "field.value = ''; select.dispatchEvent(new Event('change', { bubbles: true })); return field.value !== ''; })()";
+    const sectionStored = "(() => { const section = document.querySelector('.advanced-section'); section.querySelector('summary').click(); " +
+      "return JSON.parse(localStorage.getItem('prismcast-advanced-sections') ?? '{}')[section.dataset.section] === true; })()";
     const probes = [ handled(ACTIONS.cycleTheme), handled(ACTIONS.reloadLogs), handled(ACTIONS.switchMainTab),
       "(document.querySelector('.channels-subtab-btn[aria-selected=\"true\"]') !== null)", handled(ACTIONS.deleteUserProfile), handled(ACTIONS.startServiceImport),
       handled(ACTIONS.openWizard), handled(ACTIONS.checkSelectors), handled(ACTIONS.openBrowseModal), handled(ACTIONS.openSetupWizard), handled(ACTIONS.openTagManager),
       "(document.querySelector('.provider-display[data-processed]') !== null)", handled(ACTIONS.showEditForm), handled(ACTIONS.toggleSource),
       handled(ACTIONS.startInlineEdit), handled(ACTIONS.toggleInlineTagDropdown), handled(ACTIONS.toggleChannelHealthPanel), handled(ACTIONS.saveServiceOrder),
       handled(ACTIONS.resetSourceOrders), handled(ACTIONS.saveAutomaticRanking), located, handled(ACTIONS.deleteChannel), handled(ACTIONS.toggleColumn),
-      handled(ACTIONS.showAddChannelForm), handled(ACTIONS.useSuggestedUrl), handled(ACTIONS.saveServicesPrompt), handled(ACTIONS.toggleSection),
+      handled(ACTIONS.showAddChannelForm), handled(ACTIONS.useSuggestedUrl), handled(ACTIONS.saveServicesPrompt), sectionStored,
       "(document.querySelector('.subtab-btn[aria-selected=\"true\"]') !== null)", toasted, handled(ACTIONS.endLogin), handled(ACTIONS.resetSetting), presetFilled,
       handled(ACTIONS.submitSettingsForm), handled(ACTIONS.importConfig), handled(ACTIONS.forceRestart), handled(ACTIONS.openChangelogModal),
-      handled(ACTIONS.startUpgrade), handled(ACTIONS.toggleStreamPopover), "(window.location.hash === '#channels/services')" ];
+      handled(ACTIONS.startUpgrade), handled(ACTIONS.toggleStreamDetails), "(window.location.hash === '#channels/services')" ];
 
     assert.deepEqual(ctx.evaluateJson("[ " + probes.join(", ") + " ]"), [ true, true, true, true, true, true, true, true, true, true, true,
       true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,

@@ -49,10 +49,10 @@ import { startUpgradeButton } from "./system/upgrade.ts";
  * theme, then each tab group's selection, which removes the load notice, then the kit, whose listeners stand ahead of every feature's. The log viewer starts before
  * the tabs, so its tabactivated listener hears the tabs' first switch. The Channels tab's features start after the tabs: its subtab bar, Custom Profiles, Browse,
  * the Setup Wizard, which a first visit opens as its start-up ends, and the tags, then the drawing of every logo and service icon, ahead of the Services tab's
- * copy of its panel. The channel table's features follow, in the order their hooks and listeners run, since each runs in the order it was added: the channel
- * editor and its Sources tab, the edits in a row's own cells, the inline tag menu and the source panels, whose before-close hooks run in that order, then the
- * Services tab, its reset, its controls that save as they change and its row locator, then the channel actions, the columns, the add form and the selector
- * suggestions it and the editor offer, and the upgrade prompt, which opens as its start-up ends. The Configuration tab's features and the page's own flows follow
+ * copy of its panel. The channel table's features follow, in the order their listeners run, since each runs in the order it was added: the channel editor and
+ * its Sources tab, the edits in a row's own cells, the inline tag menu and the source panels, then the Services tab, its reset, its controls that save as they
+ * change and its row locator, then the channel actions, the columns, the add form and the selector suggestions it and the editor offer, and the upgrade prompt,
+ * which opens as its start-up ends. The Configuration tab's features and the page's own flows follow
  * in the same way: the Advanced subtab's sections kept open, the subtab bar, the toast queued before a reload, the login client, the settings fields and the
  * quality presets, whose listeners stand in that order, the save, the backup, the restart dialog, the version display and the upgrade. The status display starts
  * after them, above the restart dialog and the Browse window it reaches. The row step runs last, once every feature has started and the Services tab's rows stand.

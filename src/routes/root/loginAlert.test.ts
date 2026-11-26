@@ -427,9 +427,10 @@ describe("renderLoginAlert", () => {
   test("closes the dropdown from the menu's Log in alone", () => {
 
     const { lines, menu } = renderLoginAlert([{ name: "Fios TV", tag: "fios" }]);
-    const closers = (html: string): string[] => buttonsOf(html).filter(({ attrs }) => attrs.includes("data-click-close-dropdown")).map(({ label }) => label);
+    const closers = (html: string): string[] => buttonsOf(html).filter(({ attrs }) => attrs.includes("popovertarget=\"login-alert-menu\" popovertargetaction=\"hide\""))
+      .map(({ label }) => label);
 
-    assert.deepEqual(closers(menu), ["Log in"], "the menu's Log in closes the dropdown and its Dismiss leaves it open");
+    assert.deepEqual(closers(menu), ["Log in"], "the menu's Log in carries the menu's hide action and its Dismiss leaves it open");
     assert.deepEqual(closers(lines), [], "no line's button closes a dropdown");
   });
 

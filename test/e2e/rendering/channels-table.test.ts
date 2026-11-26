@@ -453,7 +453,8 @@ describe("generateChannelRowHtml - the Sources cell's icon run", () => {
 
 describe("generateChannelRowHtml - the number, station ID and tags cells", () => {
 
-  test("each cell keeps its attributes and action and holds a button with none, which a screen reader reads by its field, its channel and its value", async () => {
+  test("each cell keeps its attributes and holds a button a screen reader reads by its field, its channel and its value, with the action on the cell for a " +
+    "number or a station ID and on the button for tags", async () => {
 
     await using ctx = await createIntegrationContext();
 
@@ -468,22 +469,26 @@ describe("generateChannelRowHtml - the number, station ID and tags cells", () =>
     const cell = (row: string, cssClass: string): string => new RegExp("<td class=\"" + cssClass + " [^\"]*\"[^>]*>(?:(?!</td>).)*</td>", "u").exec(row)?.[0] ?? "";
     const filled = generateChannelRowHtml("filled-channel");
     const empty = generateChannelRowHtml("empty-channel");
+    const tagsAction = " data-click-action=\"" + ACTIONS.toggleInlineTagDropdown + "\"";
 
-    for(const [ row, cssClass, opening, label, content ] of [
-      [ filled, "col-chnum", "data-value=\"5\" data-click-action=\"" + ACTIONS.startInlineEdit + "\"", "Channel number for A &amp; B: 5", "5" ],
-      [ filled, "col-stationid", "data-value=\"12345\" data-click-action=\"" + ACTIONS.startInlineEdit + "\"", "Station ID for A &amp; B: 12345", "12345" ],
-      [ filled, "col-tags", "data-tags=\"Documentary,Local\" data-click-action=\"" + ACTIONS.toggleInlineTagDropdown + "\"", "Tags for A &amp; B: Documentary, Local",
-        null ],
-      [ empty, "col-chnum", "data-value=\"\" data-click-action=\"" + ACTIONS.startInlineEdit + "\"", "Channel number for Plain: none", null ],
-      [ empty, "col-stationid", "data-value=\"\" data-click-action=\"" + ACTIONS.startInlineEdit + "\"", "Station ID for Plain: none", null ],
-      [ empty, "col-tags", "data-tags=\"\" data-click-action=\"" + ACTIONS.toggleInlineTagDropdown + "\"", "Tags for Plain: none", null ]
+    // A number or station ID cell carries its action and its button none, while the tags cell's button carries the action, since that button is the invoker of
+    // the tag menu every row shares and the cell carries none of its own.
+    for(const [ row, cssClass, opening, label, buttonAction, content ] of [
+      [ filled, "col-chnum", "data-value=\"5\" data-click-action=\"" + ACTIONS.startInlineEdit + "\"", "Channel number for A &amp; B: 5", "", "5" ],
+      [ filled, "col-stationid", "data-value=\"12345\" data-click-action=\"" + ACTIONS.startInlineEdit + "\"", "Station ID for A &amp; B: 12345", "", "12345" ],
+      [ filled, "col-tags", "data-tags=\"Documentary,Local\"", "Tags for A &amp; B: Documentary, Local", tagsAction, null ],
+      [ empty, "col-chnum", "data-value=\"\" data-click-action=\"" + ACTIONS.startInlineEdit + "\"", "Channel number for Plain: none", "", null ],
+      [ empty, "col-stationid", "data-value=\"\" data-click-action=\"" + ACTIONS.startInlineEdit + "\"", "Station ID for Plain: none", "", null ],
+      [ empty, "col-tags", "data-tags=\"\"", "Tags for Plain: none", tagsAction, null ]
     ] as const) {
 
       const html = cell(row, cssClass);
       const button = /<button [^>]*>/u.exec(html)?.[0] ?? "";
 
-      assert.ok(html.includes(opening + "><button "), "the " + cssClass + " cell keeps its attributes and its action, its button opening its content");
-      assert.equal(button, "<button type=\"button\" class=\"editable-cell-button\" aria-label=\"" + label + "\">", "the " + cssClass + " button reads " + label);
+      assert.ok(html.includes(opening + "><button "), "the " + cssClass + " cell keeps the attributes the row names for it, its button opening its content");
+      assert.equal(/^<td [^>]*data-click-action=/u.test(html), buttonAction === "", "the " + cssClass + " cell carries an action only where its button carries none");
+      assert.equal(button, "<button type=\"button\" class=\"editable-cell-button\" aria-label=\"" + label + "\"" + buttonAction + ">", "the " + cssClass +
+        " button reads " + label + " and carries the action the row names for it");
       assert.ok(html.endsWith("</button></td>"), "the button holds the whole of the cell's content");
 
       if(content) {
@@ -534,12 +539,12 @@ describe("generateChannelRowHtml - Profile column explicit vs auto-resolved bran
 
 describe("generateChannelRowHtml - the login and health icons open the panels", () => {
 
-  // Reads one of a row's panel icons, its opening tag and the wrapper around it.
+  // Reads one of a row's panel icons, its opening tag.
   const icon = (row: string, name: "health" | "login"): RegExpExecArray => {
 
-    const match = new RegExp("<div class=\"dropdown\"><button ([^>]*btn-icon-" + name + "[^>]*)>").exec(row);
+    const match = new RegExp("<button ([^>]*btn-icon-" + name + "[^>]*)>").exec(row);
 
-    assert.ok(match, "the " + name + " icon sits directly in a .dropdown, so the outside closer leaves the panel it opens");
+    assert.ok(match, "the row holds the " + name + " icon");
 
     return match;
   };
@@ -889,7 +894,7 @@ describe("the login panel a row opens", () => {
 
     for(const { attrs } of rows) {
 
-      assert.match(attrs, /data-click-close-dropdown/, "each button closes the panel, so the login box is not left beneath it");
+      assert.match(attrs, / popovertarget="channel-source-panel" popovertargetaction="hide"$/, "each button closes the panel, so the login box is not left beneath it");
     }
   });
 
@@ -1978,8 +1983,8 @@ describe("generateChannelsPanel - the table's wrapper and the channel editor's s
   test("the table opens directly inside its scrolling wrapper, and one empty editor shell sits outside it, with an X and no footer", async () => {
 
     /* The dialog holds no row and no column count, so the table carries nothing for an editor, and the shell stays empty until a channel's form lands. The form carries
-     * its own footer, so the shell's content closes directly into the box and the root. The panel joins its lines with "\n", so each of these tags sits on a line of its
-     * own.
+     * its own footer, so the shell's content closes directly into the dialog, which is the box. The panel joins its lines with "\n", so each of these tags sits on a
+     * line of its own.
      */
     await using ctx = await createIntegrationContext();
 
@@ -1987,23 +1992,23 @@ describe("generateChannelsPanel - the table's wrapper and the channel editor's s
 
     const panel = generateChannelsPanel();
     const wrapperOpen = panel.indexOf("<div class=\"channel-table-wrapper\">");
-    const shellOpen = panel.indexOf("<div id=\"channel-editor\" class=\"wizard-modal\"");
+    const shellOpen = panel.indexOf("<dialog id=\"channel-editor\" class=\"wizard-modal\"");
     const shell = panel.slice(shellOpen, panel.indexOf("id=\"channel-editor-content\""));
 
     assert.ok(panel.startsWith("<div class=\"channel-table-wrapper\">\n<table ", wrapperOpen), "the table should open directly inside the wrapper");
     assert.ok(panel.startsWith("</table>\n</div>", panel.indexOf("</table>", wrapperOpen)), "the wrapper should close right behind the table");
     assert.equal(panel.includes("colspan"), false, "no cell should span the table");
     assert.ok(shellOpen > panel.indexOf("</table>", wrapperOpen), "the shell should sit outside the table");
-    assert.match(shell, /role="dialog" aria-modal="true" aria-labelledby="channel-editor-title"/, "the shell should be a dialog named by its title");
+    assert.match(shell, /closedby="none" aria-labelledby="channel-editor-title"/, "the shell should be a dialog named by its title");
     assert.ok(shell.includes("data-click-action=\"" + ACTIONS.closeChannelEditor + "\""), "the X should run the editor's close, which asks about a changed form");
-    assert.ok(panel.includes("id=\"channel-editor-content\"></div>\n</div>\n</div>\n"), "the shell's content should be empty until a form lands, with no footer");
+    assert.ok(panel.includes("id=\"channel-editor-content\"></div>\n</dialog>\n"), "the shell's content should be empty until a form lands, with no footer");
     assert.equal(panel.split("id=\"channel-editor\"").length, 2, "the panel should carry one shell");
 
-    const discardOpen = panel.indexOf("<div id=\"channel-discard\"");
-    const discard = panel.slice(discardOpen, panel.indexOf("</div>\n</div>\n</div>\n</div>", discardOpen));
+    const discardOpen = panel.indexOf("<dialog id=\"channel-discard\"");
+    const discard = panel.slice(discardOpen, panel.indexOf("</dialog>", discardOpen));
 
     assert.ok(discardOpen > shellOpen, "the discard question should sit beside the shell, after it, so it stacks over it");
-    assert.match(discard, /role="dialog" aria-modal="true" aria-labelledby="channel-discard-title"/, "the question should be a dialog named by its title");
+    assert.match(discard, /closedby="none" aria-labelledby="channel-discard-title"/, "the question should be a dialog named by its title");
     assert.match(discard, /class="wizard-close" data-click-action="keep-editing-channel"/, "its X should keep editing");
     assert.match(discard, /data-click-action="keep-editing-channel" id="channel-discard-keep"[^>]*>Keep Editing</, "it should offer Keep Editing");
     assert.match(discard, /data-click-action="discard-channel-edits"[^>]*>Discard</, "it should offer Discard");
@@ -2012,31 +2017,44 @@ describe("generateChannelsPanel - the table's wrapper and the channel editor's s
 
 describe("generateChannelsPanel - the add form's Show Advanced Options control", () => {
 
-  test("the control is a button of type button drawn as link text, collapsed and naming the section it opens", async () => {
+  test("the control is the summary of a closed details element, drawn as link text and holding a label for each state", async () => {
 
-    // A button is what the keyboard reaches, and its type keeps a press from submitting the form around it.
+    // A summary is what the keyboard reaches, and the browser opens its section and states whether it is open, so the control carries no action or state of its own.
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
 
     const panel = generateChannelsPanel();
     const control = /<\w+ [^>]*class="[^"]*\badvanced-toggle\b[^"]*"[^>]*>/.exec(panel)?.[0] ?? "";
-    const attribute = (name: string): null | string => new RegExp(" " + name + "=\"([^\"]*)\"").exec(control)?.[1] ?? null;
 
-    assert.ok(control.startsWith("<button "), "the control should be a button");
-    assert.equal(attribute("type"), "button", "of type button");
-    assert.deepEqual(attribute("class")?.split(" "), [ "btn-link", "advanced-toggle" ], "drawn as link text beside its own class");
-    assert.equal(attribute("aria-expanded"), "false", "collapsed");
-    assert.equal(attribute("aria-controls"), "add-advanced", "naming its section");
-    assert.ok(panel.includes("<div id=\"add-advanced\" class=\"advanced-fields\">"), "which the add form holds under that id");
-    assert.equal(attribute("data-click-action"), ACTIONS.toggleAdvancedFields, "its click action standing");
+    assert.equal(control, "<summary class=\"btn-link advanced-toggle\">", "the control should be a summary drawn as link text beside its own class");
+    assert.ok(panel.includes("<details id=\"add-advanced\" class=\"advanced-fields\">\n" + control + "<span class=\"advanced-label-closed\">Show Advanced Options" +
+      "</span><span class=\"advanced-label-open\">Hide Advanced Options</span></summary>"), "first in its closed section, under the id the add form holds it by");
+  });
+});
+
+describe("generateChannelsPanel - the profile reference and the link that shows it", () => {
+
+  test("the profile dropdown's link renders collapsed and naming the panel, and the panel renders with no display of its own", async () => {
+
+    // The editor's source rows render their links through the same profile dropdown as the add form.
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const panel = generateChannelsPanel();
+    const link = "<a href=\"#\" data-click-action=\"" + ACTIONS.toggleProfileReference + "\" data-click-prevent-default aria-expanded=\"false\" " +
+      "aria-controls=\"profile-reference\">View profile reference</a>";
+
+    assert.deepEqual(panel.match(/<a [^>]*>View profile reference<\/a>/g), [link], "the add form's one link");
+    assert.ok(panel.includes("<div id=\"profile-reference\" class=\"profile-reference\">"), "and the panel, which the stylesheet hides until it opens");
   });
 });
 
 describe("generateChannelsPanel - every menu item is a button", () => {
 
-  test("each item of the toolbar's menus, the tag filter's menu and a row's copy menu opens a button of type button, and the copy toggle names its own action " +
-    "and its channel", async () => {
+  test("each item of the toolbar's menus, the tag filter's menu and the copy menu every row shares opens a button of type button, and a row's copy toggle names " +
+    "its own action and its channel", async () => {
 
     // A button is what the keyboard reaches in a menu, and its type keeps a press from submitting a form around it.
     await using ctx = await createIntegrationContext();
@@ -2054,10 +2072,14 @@ describe("generateChannelsPanel - every menu item is a button", () => {
       assert.ok(panelItems.some((item) => item.endsWith(" " + label)), "the toolbar offers " + label);
     }
 
-    assert.deepEqual(filterItems.map((item) => item.replace(/^.*>/, "")), ["Show None"], "the tag filter offers Show None over a vocabulary");
-    assert.deepEqual(rowItems.map((item) => item.replace(/^.*>/, "")), [ "Copy HLS URL", "Copy MPEG-TS URL" ], "a row offers its copy pair");
+    const copyItems = panelItems.filter((item) => item.includes(ACTIONS.copyStreamUrl));
 
-    for(const item of [ ...panelItems, ...filterItems, ...rowItems ]) {
+    assert.deepEqual(filterItems.map((item) => item.replace(/^.*>/, "")), ["Show None"], "the tag filter offers Show None over a vocabulary");
+    assert.deepEqual(copyItems.map((item) => item.replace(/^.*>/, "")), [ "Copy HLS URL", "Copy MPEG-TS URL" ], "the copy menu every row shares offers its copy pair");
+    assert.equal(copyItems.some((item) => item.includes("data-channel-key")), false, "its items name no channel, reading the one it is open for");
+    assert.deepEqual(rowItems, [], "a row holds no menu item of its own");
+
+    for(const item of [ ...panelItems, ...filterItems ]) {
 
       assert.ok(item.startsWith("<button type=\"button\" class=\"dropdown-item"), "a menu item is a button of type button: " + item.slice(0, 120));
     }

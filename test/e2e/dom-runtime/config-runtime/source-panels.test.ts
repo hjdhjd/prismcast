@@ -1,7 +1,7 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * source-panels.test.ts: DOM-runtime coverage for the Log in and Channel health panels a channel's row opens: the one portal on the body, what each view holds, how a
- * rebuilt row and a late answer leave it, and where its Log in goes. The harness and the guidance for adding tests sit in config-runtime.helpers.ts.
+ * source-panels.test.ts: DOM-runtime coverage for the Log in and Channel health panels a channel's row opens: the one panel every row shares, what each view holds,
+ * how a rebuilt row and a late answer leave it, and where its Log in goes. The harness and the guidance for adding tests sit in config-runtime.helpers.ts.
  */
 import { describe, test } from "node:test";
 import type { CapturedFetchCall } from "./config-runtime.helpers.ts";
@@ -12,7 +12,7 @@ import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
 usePageTestCatalog();
 
-const { clickRowAction, excludeFromHdhr, failHeld, getDisplay, holdRequests, installFetchSpy, openEditor, releaseHeld, routeFetch, settled, showChannelsTab } =
+const { clickRowAction, dialogOpen, excludeFromHdhr, failHeld, holdRequests, installFetchSpy, openEditor, releaseHeld, routeFetch, settled, showChannelsTab } =
   await import("./config-runtime.helpers.ts");
 const { openLandingPage } = await import("../../../helpers/dom.helpers.ts");
 const { ACTIONS } = await import("../../../../src/routes/clientActions.shared.ts");
@@ -67,7 +67,7 @@ async function pressIcon(ctx: DisposableDomTestContext, key: string, view: "heal
  */
 function panelOpen(ctx: DisposableDomTestContext): boolean {
 
-  return ctx.evaluate(PANEL + ".classList.contains('show')") as boolean;
+  return ctx.evaluate(PANEL + ".matches(':popover-open')") as boolean;
 }
 
 /**
@@ -104,7 +104,7 @@ async function answerPanel(ctx: DisposableDomTestContext, key: string, panelHtml
 
 describe("the login panel", () => {
 
-  test("the icon opens the one portal on the body, listing each usable source with its state and button, and the icon pass runs over what landed", async () => {
+  test("the icon opens the one panel every row shares, listing each usable source with its state and button, and the icon pass runs over what landed", async () => {
 
     await using ctx = await openLandingPage();
     using _services = listServices([ "direct", "hulu" ]);
@@ -114,7 +114,6 @@ describe("the login panel", () => {
     await pressIcon(ctx, "cnn", "login");
 
     assert.equal(panelOpen(ctx), true, "the panel shows");
-    assert.equal(ctx.evaluate(PANEL + ".parentElement === document.body"), true, "and sits on the body, outside every row");
     assert.equal(ctx.evaluate("document.querySelectorAll('#channel-source-panel').length"), 1);
     assert.match(loginText(ctx), /Login for CNN's Sources/);
 
@@ -130,30 +129,6 @@ describe("the login panel", () => {
     assert.equal(ctx.evaluate(PANEL + ".getAttribute('aria-label')"), "Login status for CNN", "the panel takes its name from the icon that opened it");
     assert.equal(ctx.evaluate("document.activeElement === " + PANEL + ".querySelector('.source-panel-login button')"), true,
       "the focus goes into the panel, whose buttons a keyboard could not otherwise reach");
-  });
-
-  test("a press on the same icon closes it, a press on another row's moves it, and a click inside it leaves it open while one outside closes it", async () => {
-
-    await using ctx = await openLandingPage();
-
-    await pressIcon(ctx, "cnn", "login");
-    await pressIcon(ctx, "cnn", "login");
-
-    assert.equal(panelOpen(ctx), false, "the same icon closes it");
-
-    await pressIcon(ctx, "cnn", "login");
-    await pressIcon(ctx, "abc", "login");
-
-    assert.equal(panelOpen(ctx), true, "another row's icon leaves it open");
-    assert.match(loginText(ctx), /Login for ABC's Sources/, "on that row's channel");
-
-    ctx.evaluate(PANEL + ".querySelector('.source-panel-heading').click();");
-
-    assert.equal(panelOpen(ctx), true, "a click inside it leaves it open");
-
-    ctx.evaluate("document.querySelector('.channel-table').click();");
-
-    assert.equal(panelOpen(ctx), false, "a click outside it closes it");
   });
 
   test("a patch rebuilding the row leaves the open panel open with what it fetched, and the rebuilt icon closes it", async () => {
@@ -278,68 +253,6 @@ describe("the login panel", () => {
     assert.equal(loginText(ctx), "Newer", "the answer of the open the user left is dropped");
   });
 
-  test("a landing places the panel against the box its icon had as it opened, in place, after a rebuild whose new icon answers another box, and after a rebuild " +
-    "that leaves the row no login icon", async () => {
-
-    /* The DOM lays nothing out, so the row plants the box of the icon it presses, and each landing's placement records the box its anchor answers. A rebuild is a copy of
-     * the row put in its place, so each icon the copy holds is a new element standing where the row's stood. The landings are read together, so a reading shows
-     * every case that differs.
-     */
-    await using ctx = await openLandingPage({ standIns: { "webui/kit/portal.ts": "export function positionPortal(menu, anchor) { if(!(anchor instanceof Element)) " +
-      "{ window.harnessBoxes.push(anchor.getBoundingClientRect()); } }\n" } });
-
-    const openedBox = { bottom: 130, left: 40, right: 60, top: 110 };
-    const movedBox = { bottom: 930, left: 40, right: 60, top: 910 };
-    const landings: { boxes: unknown; open: boolean; text: string }[] = [];
-
-    holdPanelAnswers(ctx);
-    ctx.evaluate("window.harnessBoxes = [];");
-
-    // Closes the panel, empties the placements, plants the box of a row's login icon, keeps the icon, and presses it.
-    const open = async (key: string): Promise<void> => {
-
-      ctx.evaluate("window.harnessExports.dropdowns.close(); window.harnessBoxes = []; window.harnessOpener = " + iconOf(key, "login") + "; " +
-        "window.harnessOpener.getBoundingClientRect = () => (" + JSON.stringify(openedBox) + ");");
-      await pressIcon(ctx, key, "login");
-    };
-
-    // Answers the row's held request with a panel naming the case, and reads the placements, whether the panel shows and the text the landing leaves.
-    const land = async (key: string, text: string): Promise<void> => {
-
-      await answerPanel(ctx, key, "<div class=\"source-panel-heading\">" + text + "</div>");
-      landings.push({ boxes: ctx.evaluateJson("window.harnessBoxes"), open: panelOpen(ctx), text: loginText(ctx) });
-    };
-
-    // A rebuild of a row, as a script expression answering the copy it puts in the row's place. The icon it takes off the page answers the zero box a browser
-    // gives an element off the page, so a landing that measured that icon rather than the box kept at the open reads zeros.
-    const rebuilt = (key: string): string => "(() => { const row = document.getElementById('display-row-" + key + "'); const copy = row.cloneNode(true); " +
-      "row.replaceWith(copy); window.harnessOpener.getBoundingClientRect = () => ({ bottom: 0, left: 0, right: 0, top: 0 }); return copy; })()";
-
-    await open("cnn");
-    await land("cnn", "In place");
-
-    await open("abc");
-    ctx.evaluate(rebuilt("abc") + ".querySelector('.btn-icon-login').getBoundingClientRect = () => (" + JSON.stringify(movedBox) + ");");
-
-    assert.equal(ctx.evaluate("window.harnessOpener.isConnected"), false, "precondition: the rebuild took the icon that opened the panel off the page");
-
-    await land("abc", "Moved");
-
-    await open("cnn");
-    ctx.evaluate(rebuilt("cnn") + ".querySelector('.btn-icon-login').remove();");
-
-    assert.equal(ctx.evaluate(iconOf("cnn", "login") + " === null"), true, "precondition: the rebuilt row holds no login icon");
-
-    await land("cnn", "Iconless");
-
-    assert.deepEqual(landings, [
-
-      { boxes: [openedBox], open: true, text: "In place" },
-      { boxes: [openedBox], open: true, text: "Moved" },
-      { boxes: [openedBox], open: true, text: "Iconless" }
-    ], "each landing places the panel once against the box its icon had as it opened, never the rebuilt icon's, and the open panel takes the answer each time");
-  });
-
   test("a refusal and a failed request close the panel and say so", async () => {
 
     await using ctx = await openLandingPage();
@@ -378,7 +291,7 @@ describe("the login panel's Log in", () => {
     await ctx.flushAsync();
 
     assert.equal(panelOpen(ctx), false, "the Log in closes the panel, so the login box is not left beneath it");
-    assert.equal(getDisplay(ctx, "login-modal"), "flex", "and the box shows");
+    assert.equal(dialogOpen(ctx, "login-modal"), true, "and the box shows");
 
     ctx.evaluate("window.harnessExports.modalDialog.close(document.getElementById('login-modal'));");
     ctx.evaluate(PANEL + ".querySelector('button[data-service=\"hulu\"]').click();");

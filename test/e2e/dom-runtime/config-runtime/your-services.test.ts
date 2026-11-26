@@ -18,7 +18,7 @@ import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 usePageTestCatalog();
 
 const { answerListSaves, failHeld, heldRequestCount, holdRequests, installFetchSpy, installHoldRig, installSettleRig, openEditForm, pointerEvent, readGlides, readSheets,
-  releaseHeld, routeFetch, rowTop, runSettle, settleTimers, settled } = await import("./config-runtime.helpers.ts");
+  releaseHeld, routeFetch, rowTop, runSettle, servedDialog, settleTimers, settled } = await import("./config-runtime.helpers.ts");
 const { dispatchPageTransition, openLandingPage, setPageHidden } = await import("../../../helpers/dom.helpers.ts");
 const { ACTIONS } = await import("../../../../src/routes/clientActions.shared.ts");
 const { ROW_LIFT_SHADOW, ROW_SLIDE_EASING, ROW_SLIDE_MS } = await import("../../../../src/routes/root/rowLanding.shared.ts");
@@ -3712,14 +3712,12 @@ describe("a profile write on an open page", () => {
 
     await pickPack(ctx, pack);
 
-    assert.equal(ctx.evaluate("window.harnessExports.modalDialog._served === document.getElementById('import-modal')"), true,
-      "precondition: the import's modal is the served one");
+    assert.equal(servedDialog(ctx), "import-modal", "precondition: the import's modal is the served one");
 
     ctx.evaluate("window.harnessExports.executeImport();");
     await ctx.flushAsync();
 
-    assert.equal(ctx.evaluate("window.harnessExports.modalDialog._served !== null"), false, "no detached modal holds the keys");
-    assert.equal(ctx.evaluate("document.body.style.overflow"), "", "no detached modal holds the scroll lock");
+    assert.equal(ctx.evaluate("window.harnessExports.modalDialog.isServing()"), false, "no detached modal holds the keys");
     assert.ok((ctx.evaluate(row + ".textContent") as string).includes("MyService"), "the row follows the service the pack maps");
     assert.ok(rowsIn(ctx, "other").includes("myservice"), "the panel offers the service the pack brought");
     assert.equal(ctx.evaluate(one(".service-row[data-tag=\"myservice\"] .provider-display") + ".getAttribute('data-processed')"), "1",
@@ -4225,7 +4223,7 @@ describe("one save queue for every write that places the Services panel", () => 
       await releaseHeld(ctx, SAVE);
 
       assert.deepEqual(getServiceOrder(), promptList, "the server ends on the prompt's list");
-      assert.equal(ctx.evaluate(PROMPT + ".style.display"), "none", "and the prompt closes");
+      assert.equal(ctx.evaluate(PROMPT + ".open"), false, "and the prompt closes");
     });
   });
 
@@ -4342,7 +4340,7 @@ describe("one save queue for every write that places the Services panel", () => 
 
       assert.equal(heldRequestCount(ctx, SAVE), 1, "the prompt's save never goes");
       assert.equal(ctx.evaluate(PROMPT_ERROR + ".textContent"), "Failed to save your services: An earlier save failed.", "the prompt says why");
-      assert.notEqual(ctx.evaluate(PROMPT + ".style.display"), "none", "and stays open");
+      assert.equal(ctx.evaluate(PROMPT + ".open"), true, "and stays open");
 
       ctx.evaluate(PROMPT_SAVE + ".click();");
       await ctx.flushAsync();
@@ -4352,7 +4350,7 @@ describe("one save queue for every write that places the Services panel", () => 
       await releaseHeld(ctx, SAVE);
 
       assert.deepEqual(getServiceOrder(), promptList, "the server ends on the prompt's list");
-      assert.equal(ctx.evaluate(PROMPT + ".style.display"), "none", "and the prompt closes");
+      assert.equal(ctx.evaluate(PROMPT + ".open"), false, "and the prompt closes");
     });
   });
 
@@ -4377,7 +4375,7 @@ describe("one save queue for every write that places the Services panel", () => 
       await releaseHeld(ctx, SAVE);
 
       assert.deepEqual(getServiceOrder(), promptList, "the server ends on the prompt's list");
-      assert.equal(ctx.evaluate(PROMPT + ".style.display"), "none", "and the prompt closes");
+      assert.equal(ctx.evaluate(PROMPT + ".open"), false, "and the prompt closes");
     });
   });
 

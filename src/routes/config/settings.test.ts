@@ -183,15 +183,16 @@ describe("generateAdvancedTabContent", () => {
     // The Advanced tab uses collapsible sections (advanced-section class). Verify at least one is rendered.
     const html = generateAdvancedTabContent(NO_CONTEXT);
 
-    assert.match(html, /class="advanced-section"/, "advanced-section divs are present");
+    assert.match(html, /class="advanced-section"/, "advanced-section elements are present");
   });
 
   test("each advanced-section has a clickable header to toggle collapse", () => {
 
     const html = generateAdvancedTabContent(NO_CONTEXT);
 
-    assert.match(html, /<button type="button" class="section-header"[^>]* data-click-action="toggle-section"/,
-      "section headers are buttons wired to the toggle-section action");
+    assert.match(html, /<details class="advanced-section" data-section="[^"]+">\n<summary class="section-header">/,
+      "each section is a details element whose summary is its header");
+    assert.equal(html.includes("data-click-action=\"toggle-section\""), false, "and no header carries a click action of its own");
     assert.match(html, /class="section-chevron"/, "chevron indicator is rendered");
   });
 
@@ -242,19 +243,21 @@ describe("generateCollapsibleSection", () => {
 
   test("escapes HTML in the section id used as the data attribute", () => {
 
-    // Boundary: the id is interpolated into both the outer data-section= wrapper attribute and the inner data-section-id= header attribute - both must escape.
+    // Boundary: the id is interpolated into the section's data-section= attribute, which must escape it.
     const tricky: AdvancedSection = { displayName: "Tricky", id: "id\"with-quote", settings: [] };
     const html = generateCollapsibleSection(tricky, NO_CONTEXT);
 
     assert.match(html, /data-section="id&quot;with-quote"/, "id is escaped in data-section attribute");
   });
 
-  test("renders the section-header data-click-action wired to toggle-section with the section id", () => {
+  test("renders the section as a details element carrying the section id, whose summary is its header", () => {
 
     const section: AdvancedSection = { displayName: "Foo", id: "foo", settings: [] };
     const html = generateCollapsibleSection(section, NO_CONTEXT);
 
-    assert.match(html, /<button type="button" class="section-header"[^>]* data-click-action="toggle-section" data-section-id="foo">/, "toggle-section action is wired");
+    assert.ok(html.startsWith("<details class=\"advanced-section\" data-section=\"foo\">\n<summary class=\"section-header\">"),
+      "the section carries its id, and its summary opens it");
+    assert.ok(html.endsWith("</div>\n</details>"), "the section's content closes inside it");
   });
 
   test("the header's chevron is hidden from a screen reader, which reads the header by its title and count", () => {
@@ -874,11 +877,8 @@ describe("the pending view of the gap", () => {
     const inside = generateCollapsibleSection(section, { envOverrides: new Map(), pending: new Map([[ "hls.maxSegments", entry("hls.maxSegments") ]]) });
     const outside = generateCollapsibleSection(section, { envOverrides: new Map(), pending: new Map([[ "server.port", entry("server.port") ]]) });
 
-    assert.ok(inside.includes("class=\"section-header\" aria-expanded=\"true\" aria-controls=\"advanced-section-hls\""),
-      "the section's header renders open, naming its content");
-    assert.ok(inside.includes("<div id=\"advanced-section-hls\" class=\"section-content expanded\">"), "the section's content renders open under that id");
-    assert.ok(outside.includes("class=\"section-header\" aria-expanded=\"false\""), "a section whose own settings hold nothing pending renders its header closed");
-    assert.equal(outside.includes("section-content expanded"), false, "and its content collapsed");
+    assert.ok(inside.startsWith("<details class=\"advanced-section\" data-section=\"hls\" open>"), "the section renders open");
+    assert.ok(outside.startsWith("<details class=\"advanced-section\" data-section=\"hls\">"), "a section whose own settings hold nothing pending renders closed");
   });
 
   test("the response builder maps every bucket by path, each refusal with its reason, and the restart members", () => {

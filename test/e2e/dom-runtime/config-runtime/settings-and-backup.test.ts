@@ -14,7 +14,7 @@ import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
 usePageTestCatalog();
 
-const { appendFormField, getDisplay, installFetchSpy, resetAllWithService, routeFetch, saveResponse, setStreamCount, settled, stubReloadAndPoll } =
+const { appendFormField, dialogOpen, installFetchSpy, resetAllWithService, routeFetch, saveResponse, setStreamCount, settled, stubReloadAndPoll } =
   await import("./config-runtime.helpers.ts");
 const { PLAYLIST_HINT } = await import("../../../../src/routes/config/channels/http/playlistHint.shared.ts");
 const { RESTART_SETTINGS_SENTENCE } = await import("../../../../src/routes/config/vocabulary.ts");
@@ -228,19 +228,31 @@ describe("settings/fields: resetAllToDefaults / resetTabToDefaults", () => {
 
 describe("settings/sections: the Advanced tab's collapsible sections", () => {
 
-  /* Each row works on the page's first collapsible section, read from the page, and reads its header's aria-expanded, whether its content carries the open
-   * class, and the section state the page stored, one boolean per section id.
+  /* Each row works on the page's first collapsible section, read from the page, and reads whether its details element is open and the section state the page
+   * stored, one boolean per section id. A press lands on the section's summary, as a person's does.
    */
   const SECTION = "document.querySelector('.advanced-section')";
-  const READ = "({ expanded: " + SECTION + ".querySelector('.section-header').getAttribute('aria-expanded'), open: " + SECTION +
-    ".querySelector('.section-content').classList.contains('expanded'), stored: JSON.parse(localStorage.getItem('prismcast-advanced-sections')) })";
+  const READ = "({ open: " + SECTION + ".open, stored: JSON.parse(localStorage.getItem('prismcast-advanced-sections')) })";
   const sectionId = (ctx: DisposableDomTestContext): string => ctx.evaluate(SECTION + ".dataset.section") as string;
   const storeState = (ctx: DisposableDomTestContext, open: boolean): void => {
 
     ctx.evaluate("localStorage.setItem('prismcast-advanced-sections', JSON.stringify({ [" + SECTION + ".dataset.section]: " + String(open) + " }));");
   };
 
-  test("a press on a section's header opens the section and a second closes it, its aria-expanded and the stored state following", async () => {
+  // Plants the page's first section as the server renders it for a context holding one of its settings pending, in the page's own section's place.
+  const plantPendingSection = (page: DisposableDomTestContext): void => {
+
+    const section = getAdvancedSections().find((candidate) => candidate.id === sectionId(page));
+    const path = section?.settings[0]?.path;
+
+    assert.ok(section && path, "precondition: the page's first section is an Advanced section holding a setting");
+
+    const pending = new Map<string, PendingSetting>([[ path, { kind: "unrealized", path, text: "Held." } ]]);
+
+    page.evaluate(SECTION + ".outerHTML = " + JSON.stringify(generateCollapsibleSection(section, { envOverrides: new Map(), pending })) + ";");
+  };
+
+  test("a press on a section's header opens the section and a second closes it, the stored state following", async () => {
 
     await using ctx = await openLandingPage();
 
@@ -248,11 +260,11 @@ describe("settings/sections: the Advanced tab's collapsible sections", () => {
 
     ctx.evaluate(SECTION + ".querySelector('.section-header').click();");
 
-    assert.deepEqual(ctx.evaluateJson(READ), { expanded: "true", open: true, stored: { [id]: true } }, "a press opens the section and stores it open");
+    assert.deepEqual(ctx.evaluateJson(READ), { open: true, stored: { [id]: true } }, "a press opens the section and stores it open");
 
     ctx.evaluate(SECTION + ".querySelector('.section-header').click();");
 
-    assert.deepEqual(ctx.evaluateJson(READ), { expanded: "false", open: false, stored: { [id]: false } }, "and a second closes it and stores it closed");
+    assert.deepEqual(ctx.evaluateJson(READ), { open: false, stored: { [id]: false } }, "and a second closes it and stores it closed");
   });
 
   test("a press keeps the state the page stored for every other section", async () => {
@@ -266,33 +278,51 @@ describe("settings/sections: the Advanced tab's collapsible sections", () => {
 
     ctx.evaluate(SECTION + ".querySelector('.section-header').click();");
 
-    assert.deepEqual(ctx.evaluateJson(READ), { expanded: "true", open: true, stored: { [id]: true, other: true } });
+    assert.deepEqual(ctx.evaluateJson(READ), { open: true, stored: { [id]: true, other: true } });
   });
 
   test("a section stored open opens on load", async () => {
 
     await using ctx = await openLandingPage({ beforeScripts: (page) => storeState(page, true) });
 
-    assert.deepEqual(ctx.evaluateJson(READ), { expanded: "true", open: true, stored: { [sectionId(ctx)]: true } });
+    assert.deepEqual(ctx.evaluateJson(READ), { open: true, stored: { [sectionId(ctx)]: true } });
   });
 
   test("a section the server opens for a pending setting stays open on load under a stored closed state", async () => {
 
-    // The section is planted as the server renders it for a context holding one of its settings pending, in the page's own section's place.
     await using ctx = await openLandingPage({ beforeScripts: (page) => {
 
-      const section = getAdvancedSections().find((candidate) => candidate.id === sectionId(page));
-      const path = section?.settings[0]?.path;
-
-      assert.ok(section && path, "precondition: the page's first section is an Advanced section holding a setting");
-
-      const pending = new Map<string, PendingSetting>([[ path, { kind: "unrealized", path, text: "Held." } ]]);
-
-      page.evaluate(SECTION + ".outerHTML = " + JSON.stringify(generateCollapsibleSection(section, { envOverrides: new Map(), pending })) + ";");
+      plantPendingSection(page);
       storeState(page, false);
     } });
 
-    assert.deepEqual(ctx.evaluateJson(READ), { expanded: "true", open: true, stored: { [sectionId(ctx)]: false } });
+    assert.deepEqual(ctx.evaluateJson(READ), { open: true, stored: { [sectionId(ctx)]: false } });
+  });
+
+  test("the toggle a browser fires after the start-up, for a section the server opened or the start-up opened, stores nothing, and a person's toggle after it " +
+    "stores the section", async () => {
+
+    /* A browser fires a details element's toggle after the change that caused it, so the toggles of the server's open and of the start-up's own arrive once the
+     * start-up has run. The tier fires each at once, so the row dispatches them as the browser does. The first section is the server's, the second the start-up's.
+     */
+    const SECOND = "document.querySelectorAll('.advanced-section')[1]";
+
+    await using ctx = await openLandingPage({ beforeScripts: (page) => {
+
+      plantPendingSection(page);
+      page.evaluate("localStorage.setItem('prismcast-advanced-sections', JSON.stringify({ [" + SECOND + ".dataset.section]: true }));");
+    } });
+
+    const [ first, second ] = ctx.evaluateJson("[ " + SECTION + ".dataset.section, " + SECOND + ".dataset.section ]") as [ string, string ];
+
+    ctx.evaluate(SECTION + ".dispatchEvent(new Event('toggle')); " + SECOND + ".dispatchEvent(new Event('toggle'));");
+
+    assert.deepEqual(ctx.evaluateJson("[ " + SECTION + ".open, " + SECOND + ".open ]"), [ true, true ], "precondition: each section opens");
+    assert.deepEqual((ctx.evaluateJson(READ) as { stored: unknown }).stored, { [second]: true }, "the late toggles store nothing");
+
+    ctx.evaluate(SECTION + ".querySelector('.section-header').click();");
+
+    assert.deepEqual(ctx.evaluateJson(READ), { open: false, stored: { [first]: false, [second]: true } }, "and a person's close of the server's section stores it");
   });
 });
 
@@ -566,7 +596,7 @@ describe("settings/form: submitSettingsForm", () => {
     ctx.evaluate("window.harnessExports.submitSettingsForm({ preventDefault: () => {} })");
     await ctx.flushAsync();
 
-    assert.equal(getDisplay(ctx, "restart-dialog"), "flex", "restart-dialog must be visible after deferred willRestart");
+    assert.equal(dialogOpen(ctx, "restart-dialog"), true, "restart-dialog must be visible after deferred willRestart");
     assert.equal(ctx.document.getElementById("restart-stream-count")?.textContent, "2",
       "stream count must mirror activeStreamCount (the live client-side count), not the server's activeStreams snapshot");
   });

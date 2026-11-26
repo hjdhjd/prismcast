@@ -8,6 +8,7 @@ import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { FailureSentences } from "../kit/answers.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import type { ToastType } from "../kit/toast.ts";
+import { modalDialog } from "../kit/modal.ts";
 import { pageElement } from "../kit/dom.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 import { settingsData } from "../settings/data.ts";
@@ -78,7 +79,7 @@ export function settleInPlace(message: string, type: ToastType): void {
   showToast(message, { type });
 }
 
-// Ends the dialog's pending restart: hides the dialog and hands back the opener's settle step, or null when no restart is pending.
+// Ends the dialog's pending restart: closes the dialog and hands back the opener's settle step, or null when no restart is pending.
 function endPendingRestart(): Nullable<RestartSettle> {
 
   const settle = pendingRestart;
@@ -89,7 +90,7 @@ function endPendingRestart(): Nullable<RestartSettle> {
   }
 
   pendingRestart = null;
-  pageElement("#restart-dialog", HTMLElement).style.display = "none";
+  modalDialog.close(pageElement("#restart-dialog", HTMLDialogElement));
 
   return settle;
 }
@@ -194,7 +195,8 @@ export function updateRestartDialogStatus(): void {
 }
 
 /**
- * Opens the restart dialog for a restart the server deferred for running streams, holding the opener's settle step for whichever way the dialog ends.
+ * Opens the restart dialog for a restart the server deferred for running streams, holding the opener's settle step for whichever way the dialog ends. The dialog
+ * goes on the page's dialog stack with no opener, since a save or an import that has finished opens it, and its Escape is its Cancel.
  * @param streamCount - The streams the server counted running.
  * @param settle - The opener's settle step.
  */
@@ -202,7 +204,7 @@ export function showPendingRestartDialog(streamCount: number, settle: RestartSet
 
   pendingRestart = settle;
   pageElement("#restart-stream-count", HTMLElement).textContent = String(streamCount);
-  pageElement("#restart-dialog", HTMLElement).style.display = "flex";
+  modalDialog.open(pageElement("#restart-dialog", HTMLDialogElement));
   updateRestartDialogStatus();
 }
 

@@ -1,9 +1,15 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * loginAlert.shared.ts: The login alert's view and a login check's view, which the server renders for the status stream and the page writes into its places, and
- * what the Browse window's login card hears of a login check.
+ * loginAlert.shared.ts: The login alert's view and a login check's view, which the server renders for the status stream and the page writes into its places,
+ * what the Browse window's login card hears of a login check, and the id of the badge's menu.
  */
 import type { LoginCheckState } from "../../browser/precaching.shared.ts";
+
+/**
+ * The id of the login alert's menu, which the server renders beside the badge with its rows' Log in closing it, and which the page names on the badge while the
+ * badge names a service.
+ */
+export const LOGIN_ALERT_MENU = "login-alert-menu";
 
 /**
  * The login alert as the page shows it: strings the server renders, the alert's each empty while the alert names no service, and the Services tab's login

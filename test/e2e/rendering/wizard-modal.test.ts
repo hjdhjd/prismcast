@@ -41,23 +41,22 @@ const FOUR_STEP_OPTIONS = {
 
 describe("generateWizardModal - shell HTML structure", () => {
 
-  test("renders the standard regions: root, content box, header with title and X close, content area, error display, footer buttons", async () => {
+  test("renders the standard regions: the dialog that is its own box, header with title and X close, content area, error display, footer buttons", async () => {
 
-    /* The shell-builder's structural contract. Every emitted modal must include: a root <div> with class wizard-modal and the supplied id, a content box
-     * (wizard-modal-content), a header (wizard-header) containing an <h3> title and a wizard-close X button with aria-label="Close", a content area
-     * (wizard-content), the optional error display when errorId is supplied, and a footer (wizard-buttons) with the right-side button container.
+    /* The shell-builder's structural contract. Every emitted modal must include: a <dialog> with class wizard-modal and the supplied id, which is the box
+     * itself, a header (wizard-header) containing an <h3> title and a wizard-close X button with aria-label="Close", a content area (wizard-content), the
+     * optional error display when errorId is supplied, and a footer (wizard-buttons) with the right-side button container.
      *
      * Each region is asserted via a focused regex that captures the structural attribute, not the precise byte sequence - the renderer can change incidental
      * spacing or attribute order and tests still pass, but a missing region or a renamed structural class fails loudly.
      */
     const html = generateWizardModal(FOUR_STEP_OPTIONS);
 
-    // Root element with id and the wizard-modal class. Initial display:none is part of the contract - the controller toggles visibility.
-    assert.match(html, /<div [^>]*id="test-wizard"[^>]*class="wizard-modal"[^>]*style="display: none;"[^>]*>/,
-      "root <div> carries id, wizard-modal class, and display:none");
-
-    // Content box.
-    assert.match(html, /<div class="wizard-modal-content"/, "content box carries the wizard-modal-content class");
+    // The dialog with id and the wizard-modal class, closed until the page's dialog stack shows it, with no inline display and no box of its own inside it.
+    assert.match(html, /^<dialog [^>]*id="test-wizard"[^>]*class="wizard-modal"[^>]*closedby="none"[^>]*>/,
+      "the <dialog> carries id, wizard-modal class, and closedby none");
+    assert.doesNotMatch(/^<dialog [^>]*>/.exec(html)?.[0] ?? "", /display/, "the dialog carries no inline display");
+    assert.doesNotMatch(html, /wizard-modal-content/, "the dialog is the box, with no content box inside it");
 
     // Header with title and the X close button.
     assert.match(html, /<div class="wizard-header[^"]*">/, "header carries the wizard-header class");
@@ -69,6 +68,7 @@ describe("generateWizardModal - shell HTML structure", () => {
     assert.ok(closeMatch, "X close button is rendered");
     assert.match(closeMatch[0], /aria-label="Close"/, "X close button carries aria-label=\"Close\"");
     assert.match(closeMatch[0], /class="wizard-close"/, "X close button carries class=\"wizard-close\"");
+    assert.match(closeMatch[0], / data-dialog-escape>/, "X close button is the control the dialog's Escape presses, marked after its own attributes");
 
     // Content area. The 4-step wizard does NOT use the compact variant.
     assert.match(html, /<div class="wizard-content"[^>]*id="test-wizard-content"/, "content area carries wizard-content class and the derived content id");
@@ -142,7 +142,7 @@ describe("generateWizardModal - shell HTML structure", () => {
     });
 
     // Wizard root and basic structure are present.
-    assert.match(html, /<div [^>]*id="test-dialog"[^>]*class="wizard-modal"/, "dialog still has the modal root");
+    assert.match(html, /<dialog [^>]*id="test-dialog"[^>]*class="wizard-modal"/, "dialog still has the modal root");
     assert.match(html, /<h3 id="test-dialog-title">Test Dialog<\/h3>/, "dialog has the title");
 
     // Step indicator block is absent.
@@ -165,13 +165,13 @@ describe("generateWizardModal - shell HTML structure", () => {
 
 describe("generateWizardModal - the dialog's roles and optional chrome", () => {
 
-  test("the root is a modal dialog labeled by its title, whose id defaults to the modal's id with -title", () => {
+  test("the root is a dialog labeled by its title, whose id defaults to the modal's id with -title", () => {
 
     const html = generateWizardModal(FOUR_STEP_OPTIONS);
 
-    assert.match(html, /<div [^>]*id="test-wizard"[^>]*role="dialog"[^>]*>/, "the root takes the dialog role");
-    assert.match(html, /<div [^>]*id="test-wizard"[^>]*aria-modal="true"[^>]*>/, "the root is modal");
-    assert.match(html, /<div [^>]*id="test-wizard"[^>]*aria-labelledby="test-wizard-title"[^>]*>/, "the root names its title");
+    assert.match(html, /<dialog [^>]*id="test-wizard"[^>]*>/, "the root is a dialog element, which carries the dialog role itself");
+    assert.doesNotMatch(html, /role="dialog"|aria-modal/, "the root writes no role and no modal mark of its own");
+    assert.match(html, /<dialog [^>]*id="test-wizard"[^>]*aria-labelledby="test-wizard-title"[^>]*>/, "the root names its title");
     assert.match(html, /<h3 id="test-wizard-title">/, "the title carries the id the root names");
   });
 
@@ -179,14 +179,14 @@ describe("generateWizardModal - the dialog's roles and optional chrome", () => {
 
     const html = generateWizardModal({ ...FOUR_STEP_OPTIONS, titleId: "own-title" });
 
-    assert.match(html, /<div [^>]*id="test-wizard"[^>]*aria-labelledby="own-title"[^>]*>/);
+    assert.match(html, /<dialog [^>]*id="test-wizard"[^>]*aria-labelledby="own-title"[^>]*>/);
     assert.match(html, /<h3 id="own-title">/);
     assert.doesNotMatch(html, /test-wizard-title/, "the default id is not used beside a given one");
   });
 
   test("describedBy names the root's description, and a dialog with none names no description", () => {
 
-    assert.match(generateWizardModal({ ...FOUR_STEP_OPTIONS, describedBy: "own-message" }), /<div [^>]*id="test-wizard"[^>]*aria-describedby="own-message"[^>]*>/);
+    assert.match(generateWizardModal({ ...FOUR_STEP_OPTIONS, describedBy: "own-message" }), /<dialog [^>]*id="test-wizard"[^>]*aria-describedby="own-message"[^>]*>/);
     assert.doesNotMatch(generateWizardModal(FOUR_STEP_OPTIONS), /aria-describedby/);
   });
 

@@ -1102,28 +1102,26 @@ export function generateCollapsibleSection(section: AdvancedSection, context: Se
    * to remember it. The client's stored section state only ever opens a section, so one opened here stays open on load.
    */
   const open = section.settings.some((setting) => context.pending.has(setting.path));
-  const contentId = "advanced-section-" + escapeHtml(section.id);
 
-  // Section container.
-  lines.push("<div class=\"advanced-section\" data-section=\"" + escapeHtml(section.id) + "\">");
+  // The section is a details element, so the browser opens and closes it by its summary, from the keyboard and for find in page, and states whether it is open.
+  lines.push("<details class=\"advanced-section\" data-section=\"" + escapeHtml(section.id) + "\"" + (open ? " open" : "") + ">");
 
-  // The header is a button holding the chevron, title and count, so the keyboard reaches it, and it says whether its section is open.
-  lines.push("<button type=\"button\" class=\"section-header\" aria-expanded=\"" + String(open) + "\" aria-controls=\"" + contentId + "\" data-click-action=\"" +
-    ACTIONS.toggleSection + "\" data-section-id=\"" + escapeHtml(section.id) + "\">");
+  // The summary is the header, holding the chevron, title and count.
+  lines.push("<summary class=\"section-header\">");
   lines.push("<span class=\"section-chevron\" aria-hidden=\"true\">&#9654;</span>");
   lines.push("<span class=\"section-title\">" + escapeHtml(section.displayName) + "</span>");
   lines.push("<span class=\"section-count\">(" + formatSettingCount(section.settings.length) + ")</span>");
-  lines.push("</button>");
+  lines.push("</summary>");
 
-  // Section content, collapsed unless the section holds a pending setting.
-  lines.push("<div id=\"" + contentId + "\" class=\"section-content" + (open ? " expanded" : "") + "\">");
+  // Section content, which the browser shows while the section is open.
+  lines.push("<div class=\"section-content\">");
 
   // Generate setting fields for this section.
   lines.push(...generateSettingFields(section.settings, context));
 
-  // Close section-content, then advanced-section, in reverse order of the opens above.
+  // Close section-content, then the section, in reverse order of the opens above.
   lines.push("</div>");
-  lines.push("</div>");
+  lines.push("</details>");
 
   return lines.join("\n");
 }

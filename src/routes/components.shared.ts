@@ -1,8 +1,15 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * components.shared.ts: The badge builder and its styles, which the server's markup and the page's stream table draw a badge through.
+ * components.shared.ts: The badge builder and its styles, which the server's markup and the page's stream table draw a badge through, and the attribute that
+ * names a dialog's Escape control, which the server's markup writes and the page's dialog stack reads.
  */
 import { escapeHtml, serializeAttrs } from "../utils/markup.shared.ts";
+
+/**
+ * The attribute that marks the control a dialog's Escape presses: the shell's X, or the button of a dialog with no X that says what Escape means. A dialog that
+ * marks none keeps Escape to itself.
+ */
+export const DIALOG_ESCAPE_ATTRIBUTE = "data-dialog-escape";
 
 /**
  * The badge styles. Every badge the page draws takes one of these styles, and each variant's stylesheet rule and its color tokens derive from this tuple, so a

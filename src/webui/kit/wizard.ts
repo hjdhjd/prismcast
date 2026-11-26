@@ -95,7 +95,7 @@ export function createWizardController<State extends object>(options: WizardOpti
   let currentStep = 1;
   let highestStep = 1;
 
-  const modal = pageElement("#" + options.modalId, HTMLElement);
+  const modal = pageElement("#" + options.modalId, HTMLDialogElement);
   const stepsContainerId = options.stepsId ?? (options.modalId + "-steps");
 
   // The step markers the modal renders, none when it has no steps container.
@@ -287,7 +287,7 @@ export function createWizardController<State extends object>(options: WizardOpti
       }
 
       render();
-      modalDialog.open(modal, openOptions?.opener);
+      modalDialog.open(modal, { opener: openOptions?.opener });
     },
 
     setError(message: string): void {

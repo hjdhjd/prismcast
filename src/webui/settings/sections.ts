@@ -1,19 +1,22 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * sections.ts: The Advanced subtab's collapsible sections, each opened or closed by its header, with the open ones kept in the browser's storage.
+ * sections.ts: The Advanced subtab's collapsible sections, each a details element its summary opens and closes, with the open state a person chose kept in the
+ * browser's storage.
  */
-import { attributeOf, elementIn } from "../kit/dom.ts";
+import { attributeOf, pageElement } from "../kit/dom.ts";
 import { safeStorageGet, safeStorageSet } from "../kit/storage.ts";
-import { ACTIONS } from "../../routes/clientActions.shared.ts";
-import type { Nullable } from "../../types/common.shared.ts";
-import { registerAction } from "../kit/actionRegistry.ts";
-import { setDisclosure } from "../kit/controls.ts";
 
 // The storage key the sections' open state is kept under, one boolean a section id.
 const SECTIONS_KEY = "prismcast-advanced-sections";
 
+/* The open state the page last knew for each section, by its id: as the server rendered it or the start-up opened it, then as each person's toggle left it. The
+ * browser fires a section's toggle after the change that caused it, so the toggle of a rendered open or of the start-up's own open arrives with the section as the
+ * page already knows it, and writes nothing, as neither writes. The sections are rendered once and live as long as the page, so nothing else resets this.
+ */
+const knownOpen = new Map<string, boolean>();
+
 // Reads the kept open state of each section, by its id, or none when the kept state is missing or does not parse. The one reading of the key, which a toggle reads
-// before it writes and the load reads alone.
+// before it writes and the start-up reads alone.
 function readSectionState(): Record<string, boolean> {
 
   const stored = safeStorageGet(SECTIONS_KEY);
@@ -36,55 +39,50 @@ function readSectionState(): Record<string, boolean> {
   }
 }
 
-// Reads the collapsible section a section id names, or null when the page holds none.
-function sectionOf(sectionId: string): Nullable<HTMLElement> {
+// Keep the state a person's toggle left a section in, beside every other section's, unless the section stands as the page already knew it.
+function storeToggle(section: HTMLDetailsElement): void {
 
-  return document.querySelector<HTMLElement>(".advanced-section[data-section=\"" + sectionId + "\"]");
-}
+  const sectionId = attributeOf(section, "data-section");
 
-/**
- * Opens a collapsible section that is closed, or closes one that is open, and keeps its state beside every other section's.
- * @param sectionId - The section's id.
- */
-export function toggleSection(sectionId: string): void {
-
-  const section = sectionOf(sectionId);
-
-  if(!section) {
+  if(knownOpen.get(sectionId) === section.open) {
 
     return;
   }
 
-  const content = elementIn(section, ".section-content", HTMLElement);
-  const open = !content.classList.contains("expanded");
-
-  setDisclosure(content, { button: elementIn(section, ".section-header", HTMLElement), open, openClass: "expanded" });
+  knownOpen.set(sectionId, section.open);
 
   const state = readSectionState();
 
-  state[sectionId] = open;
+  state[sectionId] = section.open;
   safeStorageSet(SECTIONS_KEY, JSON.stringify(state));
 }
 
 /**
- * Starts the collapsible sections: opens each section the kept state holds open, and registers the action of each section's header. A section kept closed is
- * passed over rather than closed, so one the server opened for a pending setting stays open.
+ * Starts the collapsible sections: keeps the state of each section a person opens or closes, and opens each section the kept state holds open. A section kept
+ * closed is passed over rather than closed, so one the server opened for a pending setting stays open.
+ * @param signal - The page's signal, which owns the settings form's toggle listener.
  */
-export function startSettingsSections(): void {
+export function startSettingsSections(signal: AbortSignal): void {
 
-  for(const [ sectionId, open ] of Object.entries(readSectionState())) {
+  const form = pageElement("#settings-form", HTMLFormElement);
 
-    const section = open ? sectionOf(sectionId) : null;
+  // A toggle does not bubble, so the form hears each section's in its capture phase.
+  form.addEventListener("toggle", (event) => {
 
-    if(section) {
+    if((event.target instanceof HTMLDetailsElement) && event.target.matches(".advanced-section")) {
 
-      setDisclosure(elementIn(section, ".section-content", HTMLElement), { button: elementIn(section, ".section-header", HTMLElement), open: true,
-        openClass: "expanded" });
+      storeToggle(event.target);
     }
+  }, { capture: true, signal });
+
+  const stored = readSectionState();
+
+  for(const section of form.querySelectorAll<HTMLDetailsElement>("details.advanced-section")) {
+
+    const sectionId = attributeOf(section, "data-section");
+    const open = section.open || (stored[sectionId] === true);
+
+    knownOpen.set(sectionId, open);
+    section.open = open;
   }
-
-  registerAction(ACTIONS.toggleSection, (target) => {
-
-    toggleSection(attributeOf(target, "data-section-id"));
-  });
 }

@@ -185,21 +185,19 @@ export function generateBaseStyles(): string {
     "border-bottom: 1px solid var(--border-light); }",
     ".panel-reset { font-size: 13px; }",
 
-    /* Collapsible sections for Advanced tab. Each header is a button drawn as a full-width row, in the page's font and line height rather than a button's own.
-     * The section clips its overflow, so the header's focus ring is drawn inside its edge.
+    /* Collapsible sections for Advanced tab. Each is a details element whose summary is its header, drawn as a full-width flex row, which draws no disclosure
+     * marker beside the chevron. The section clips its overflow, so the header's focus ring is drawn inside its edge.
      */
     ".advanced-section { margin-bottom: 16px; border: 1px solid var(--border-default); border-radius: var(--radius-lg); overflow: hidden; }",
     ".section-header { display: flex; align-items: center; padding: 14px 18px; cursor: pointer; background: var(--surface-elevated); ",
-    "transition: background 0.15s; user-select: none; width: 100%; box-sizing: border-box; border: none; font-family: inherit; line-height: inherit; ",
-    "text-align: left; }",
+    "transition: background 0.15s; user-select: none; }",
     ".section-header:hover { background: var(--surface-code); }",
     ".section-header:focus-visible { outline: 2px solid var(--interactive-primary); outline-offset: -2px; }",
     ".section-chevron { margin-right: 12px; font-size: 10px; color: var(--text-secondary); transition: transform 0.2s; }",
-    ".section-header[aria-expanded=\"true\"] .section-chevron { transform: rotate(90deg); }",
+    ".advanced-section[open] > .section-header .section-chevron { transform: rotate(90deg); }",
     ".section-title { font-weight: 600; font-size: 14px; color: var(--text-primary); }",
     ".section-count { margin-left: 10px; color: var(--text-muted); font-size: 13px; font-weight: normal; }",
-    ".section-content { display: none; padding: 20px; border-top: 1px solid var(--border-default); background: var(--surface-page); }",
-    ".section-content.expanded { display: block; }",
+    ".section-content { padding: 20px; border-top: 1px solid var(--border-default); background: var(--surface-page); }",
     ".section-content .form-group:last-child { margin-bottom: 0; }",
 
     // Non-collapsible sections for Settings tab.

@@ -44,12 +44,12 @@ describe("generateLandingPageStyles", () => {
 
   test("includes the wizard modal class hierarchy", () => {
 
-    // Wizard modals share a documented shell architecture (.wizard-modal -> .wizard-modal-content -> .wizard-header etc.). The shell builder relies on these
-    // classes being styled. Locking the core shell classes keeps a refactor from removing one and silently breaking modal layout.
+    // Wizard modals share a documented shell architecture (the .wizard-modal dialog, its ::backdrop, then .wizard-header etc.). The shell builder relies on
+    // these classes being styled. Locking the core shell classes keeps a refactor from removing one and silently breaking modal layout.
     const css = generateLandingPageStyles();
 
     assert.match(css, /\.wizard-modal\s*\{/);
-    assert.match(css, /\.wizard-modal-content\s*\{/);
+    assert.match(css, /dialog::backdrop\s*\{/);
     assert.match(css, /\.wizard-header\s*\{/);
     assert.match(css, /\.wizard-content\s*\{/);
   });
@@ -108,9 +108,10 @@ describe("generateLandingPageStyles", () => {
       "the stream popover's show name takes only the room its row leaves and truncates");
     assert.ok(rule(".login-alert").includes(".login-alert .dropdown-menu, .health-popover .dropdown-menu { max-width: calc(100vw - 40px); min-width: 0; " +
       "width: max-content; }"), "the login alert's menu and the health panel are as wide as their content, with no floor, up to the body's width");
-    assert.ok(rule(".login-alert").includes(".header-status { position: relative; } .header-status .login-alert, .header-status .health-popover, " +
-      ".header-status .stream-popover { position: static; }"), "the status group positions the login alert's menu, the health panel and the stream popover, each " +
-      "dropdown's own position static under a selector that outranks the dropdown rule");
+    assert.ok(rule(".login-alert").includes(".header-status { anchor-name: --header-status; } .header-status .login-alert .dropdown-menu, " +
+      ".header-status .health-popover .dropdown-menu, .header-status .stream-popover .dropdown-menu { position-anchor: --header-status; }"),
+    "the status group is the anchor of the login alert's menu, the health panel and the stream popover, each menu taking its name under a selector that " +
+    "outranks the menu rule");
     assert.ok(rule(".login-alert").includes("#login-alert-lines .login-alert-row { flex-wrap: wrap; }"), "an Overview login line wraps its buttons below its words");
     assert.ok(rule(".login-alert").includes(".login-alert-row .login-alert-service span, .health-popover-row { white-space: normal; overflow-wrap: anywhere; }"),
       "the login alert's service name and the health panel's rows wrap, breaking within a word only when that word alone is too wide");
@@ -138,11 +139,11 @@ describe("generateLandingPageStyles", () => {
       "the channel text wraps, breaking within a word only when that word alone is too wide");
   });
 
-  test("styles the login alert badge as the status group's other items and opens the health panel on hover only where the device has a pointer", () => {
+  test("styles the login alert badge as the status group's other items and the health panel as the stream popover", () => {
 
     /* The badge is a plain button in the group's own color, its orange dot drawn by the stylesheet, so the badge's element holds only the server's text and the
-     * alert's hide rule still reads it empty while it names no service. The health panel takes the stream popover's right-edge anchor and row form from the
-     * rules it shares with it, and its hover rule sits inside the pointer query alone, since a tap's emulated hover would otherwise hold the panel open.
+     * alert's hide rule still reads it empty while it names no service. The health panel takes the stream popover's right-edge placement and row form from
+     * the rules it shares with it.
      */
     const lines = generateLandingPageStyles().split("\n");
 
@@ -151,12 +152,10 @@ describe("generateLandingPageStyles", () => {
     assert.ok(lines.includes("#login-alert-badge::before, #login-alert-lines .login-alert-row::before { content: \"\\25CF\"; " +
       "color: var(--stream-recovering); margin-right: 4px; }"), "the stylesheet draws one orange dot before the badge's text and before each Overview line");
     assert.ok(lines.includes(".login-alert-service { color: var(--text-primary); font-weight: 600; }"), "the menu's service names take the primary text color");
-    assert.ok(lines.includes(".stream-popover .dropdown-menu, .health-popover .dropdown-menu { right: 0; left: auto; min-width: 220px; }"),
-      "the health panel drops from its button's right edge as the stream popover does");
+    assert.ok(lines.includes(".stream-popover .dropdown-menu, .health-popover .dropdown-menu { position-area: bottom span-left; min-width: 220px; }"),
+      "the health panel opens from its button's right edge as the stream popover does");
     assert.ok(lines.some((line) => line.startsWith(".stream-popover-row, .health-popover-row { display: flex;")),
       "the health panel's rows take the stream popover's row form");
-    assert.deepEqual(lines.filter((line) => line.includes(".health-popover:hover")),
-      ["@media (hover: hover) { .health-popover:hover .dropdown-menu { display: block; } }"], "the panel opens on hover only inside the pointer query");
   });
 
   test("above phone width an Overview login line keeps its service name whole and sets its pieces on the reason's first line", () => {
@@ -285,13 +284,25 @@ describe("generateLandingPageStyles", () => {
     assert.equal(lines.some((line) => line.includes(".wizard-add-domain:hover")), false, "and takes its underline from the class");
   });
 
-  test("the add form's Show Advanced Options button stands on its own line in the page's font at 13px with its margins, and takes its look from the class", () => {
+  test("the add form's Show Advanced Options summary stands on its own line as wide as its label at 13px with its margins, takes its look from the class, and " +
+    "shows the label of its section's state", () => {
 
     const lines = generateLandingPageStyles().split("\n");
 
-    assert.equal(lines.find((line) => line.startsWith(".advanced-toggle {")), ".advanced-toggle { display: block; font-family: inherit; font-size: 13px; " +
-      "line-height: inherit; margin-top: 5px; margin-bottom: 15px; padding: 0; }", "a block in the page's font and line height, its size and margins, and no color");
+    assert.equal(lines.find((line) => line.startsWith(".advanced-toggle {")), ".advanced-toggle { display: block; width: fit-content; font-size: 13px; " +
+      "margin-top: 5px; margin-bottom: 15px; }", "a block as wide as its label, its size and margins, and no color");
     assert.equal(lines.some((line) => line.includes(".advanced-toggle:hover")), false, "and no hover rule of its own");
+    assert.ok(lines.includes(".advanced-fields[open] > .advanced-toggle .advanced-label-closed, .advanced-fields:not([open]) > .advanced-toggle " +
+      ".advanced-label-open { display: none; }"), "the label of the other state hidden by the section's open attribute");
+    assert.equal(lines.some((line) => line.includes(".advanced-fields.show")), false, "and no rule reads a state class of the page's own");
+  });
+
+  test("the profile reference panel stays hidden until its expanded class stands", () => {
+
+    const lines = generateLandingPageStyles().split("\n");
+
+    assert.ok(lines.find((line) => line.startsWith(".profile-reference {"))?.startsWith(".profile-reference { display: none; "), "hidden by its own rule");
+    assert.ok(lines.includes(".profile-reference.profile-reference-expanded { display: block; }"), "and shown by its expanded class");
   });
 
   test("includes login modal and restart modal styling", () => {

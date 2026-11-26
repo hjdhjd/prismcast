@@ -67,7 +67,6 @@ interface ExternalsRecorder {
   copyToClipboardCalls: { message: string; text: string }[];
   dismissToastCalls: HTMLElement[];
   dropdownsCloseCount: number;
-  dropdownsOpeners: { menu: Element; opener: () => HTMLElement | null }[];
   processServiceDisplaysCalls: { lines: number; menu: number }[];
   showToastCalls: { duration: number | undefined; message: string; toast: HTMLElement; type: string }[];
   updateBrowseLoginCardCalls: BrowseLoginCardUpdate[];
@@ -100,7 +99,6 @@ function makeHandlerContext(document: Document, options?: {
     copyToClipboardCalls: [],
     dismissToastCalls: [],
     dropdownsCloseCount: 0,
-    dropdownsOpeners: [],
     processServiceDisplaysCalls: [],
     showToastCalls: [],
     updateBrowseLoginCardCalls: [],
@@ -126,8 +124,7 @@ function makeHandlerContext(document: Document, options?: {
     dismissToast: (toast: HTMLElement): void => { recorder.dismissToastCalls.push(toast); },
     dropdowns: {
 
-      close: (): void => { recorder.dropdownsCloseCount++; },
-      setOpener: (menu: Element, opener: () => HTMLElement | null): void => { recorder.dropdownsOpeners.push({ menu, opener }); }
+      close: (): void => { recorder.dropdownsCloseCount++; }
     },
     processServiceDisplays(): void {
 
@@ -259,9 +256,8 @@ function asDomDocument(ctx: DisposableDomTestContext): Document {
 }
 
 /**
- * Gives a harness's context a dropdowns.close that does what production's does, removing .show from every open dropdown menu, and counts its calls. The
- * recording stub only counts, which cannot show which menus a toggle or an apply leaves open; the rows that read the menus themselves use this instead. The
- * harness's recording setOpener stays beside it, so a row reads the openers a toggle records on the harness's recorder.
+ * Gives a harness's context a dropdowns.close that does what production's does, hiding every open dropdown menu, and counts its calls. The recording stub only
+ * counts, which cannot show which menus an apply leaves open; the rows that read the menus themselves use this instead.
  * @param harness - The harness whose context the closer joins.
  * @returns The context with the closer, and a reader of how many times it ran.
  */
@@ -273,14 +269,13 @@ function withClosingDropdowns(harness: HandlerContextHarness): { closes: () => n
 
     count++;
 
-    for(const menu of Array.from(harness.ctx.document.querySelectorAll(".dropdown-menu.show"))) {
+    for(const menu of Array.from(harness.ctx.document.querySelectorAll<HTMLElement>(".dropdown-menu:popover-open"))) {
 
-      menu.classList.remove("show");
+      menu.hidePopover();
     }
   };
 
-  return { closes: (): number => count,
-    ctx: { ...harness.ctx, externals: { ...harness.ctx.externals, dropdowns: { close, setOpener: harness.ctx.externals.dropdowns.setOpener } } } };
+  return { closes: (): number => count, ctx: { ...harness.ctx, externals: { ...harness.ctx.externals, dropdowns: { close } } } };
 }
 
 /**
@@ -1168,21 +1163,21 @@ describe("status/handlers: updateSystemStatus (DOM mutator)", () => {
 
   test("closes an open stream popover when transitioning to zero streams", () => {
 
-    /* The active = 0 branch removes 'show' from the popover menu so a hover-opened popover doesn't linger after the last stream ends. We open the menu first
-     * (.classList.add('show')) so the assertion has a positive starting state.
+    /* The active = 0 branch hides the popover menu so an open popover doesn't linger after the last stream ends. We open the menu first (showPopover) so the
+     * assertion has a positive starting state.
      */
     return (async (): Promise<void> => {
 
       await using ctx = await createDomTestContext();
 
-      ctx.document.getElementById("stream-popover-menu")?.classList.add("show");
+      asDomDocument(ctx).getElementById("stream-popover-menu")?.showPopover();
 
       const harness = makeHandlerContext(asDomDocument(ctx), { state: { systemData: { browser: { captureImpaired: false, connected: true },
         streams: { active: 0, limit: 5 } } } });
 
       handlers.updateSystemStatus(harness.ctx);
 
-      assert.equal(ctx.document.getElementById("stream-popover-menu")?.classList.contains("show"), false,
+      assert.equal(ctx.document.getElementById("stream-popover-menu")?.matches(":popover-open"), false,
         "popover menu must be closed when streams transition to zero");
     })();
   });
@@ -1352,14 +1347,14 @@ describe("status/handlers: buildStreamPopoverContent (DOM mutator)", () => {
 
 describe("status/handlers: updateStreamPopover (DOM mutator)", () => {
 
-  test("no-op when the popover is closed (the menu does not carry .show)", () => {
+  test("no-op when the popover is closed (the menu does not read :popover-open)", () => {
 
     return (async (): Promise<void> => {
 
       await using ctx = await createDomTestContext();
-      const menu = ctx.document.getElementById("stream-popover-menu");
+      const menu = asDomDocument(ctx).getElementById("stream-popover-menu");
 
-      menu?.classList.remove("show");
+      menu?.hidePopover();
 
       const harness = makeHandlerContext(asDomDocument(ctx), { state: { streamData: { "1": makeStream({ id: "1" }) } } });
 
@@ -1376,15 +1371,15 @@ describe("status/handlers: updateStreamPopover (DOM mutator)", () => {
     return (async (): Promise<void> => {
 
       await using ctx = await createDomTestContext();
-      const menu = ctx.document.getElementById("stream-popover-menu");
+      const menu = asDomDocument(ctx).getElementById("stream-popover-menu");
 
-      menu?.classList.add("show");
+      menu?.showPopover();
 
       const harness = makeHandlerContext(asDomDocument(ctx), { state: { streamData: {} } });
 
       handlers.updateStreamPopover(harness.ctx);
 
-      assert.equal(menu?.classList.contains("show"), false, "popover must auto-close when no streams remain");
+      assert.equal(menu?.matches(":popover-open"), false, "popover must auto-close when no streams remain");
     })();
   });
 
@@ -1393,16 +1388,16 @@ describe("status/handlers: updateStreamPopover (DOM mutator)", () => {
     return (async (): Promise<void> => {
 
       await using ctx = await createDomTestContext();
-      const menu = ctx.document.getElementById("stream-popover-menu");
+      const menu = asDomDocument(ctx).getElementById("stream-popover-menu");
 
-      menu?.classList.add("show");
+      menu?.showPopover();
 
       const harness = makeHandlerContext(asDomDocument(ctx), { state: { streamData: { "1": makeStream({ channel: "NBC", id: "1" }) } } });
 
       handlers.updateStreamPopover(harness.ctx);
 
       assert.match(menu?.innerHTML ?? "", /NBC/);
-      assert.equal(menu?.classList.contains("show"), true, "popover stays open when content is rebuilt");
+      assert.equal(menu?.matches(":popover-open"), true, "popover stays open when content is rebuilt");
     })();
   });
 });
@@ -1482,6 +1477,30 @@ describe("status/handlers: renderStreamsTable (DOM mutator)", () => {
         { action: "toggle-stream-details", expanded: "false", label: "Details for NBC", streamId: "alpha", tag: "BUTTON", text: "▶", type: "button" },
         { action: "toggle-stream-details", expanded: "true", label: "Details for News \"Live\" & More", streamId: "beta", tag: "BUTTON", text: "▼", type: "button" }
       ]);
+    })();
+  });
+
+  test("a stream's button names its details row while that row is rendered, and names none while its details are closed", () => {
+
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx), {
+
+        state: { expandedStreams: { "beta": true }, streamData: { "alpha": makeStream({ id: "alpha" }), "beta": makeStream({ id: "beta" }) } }
+      });
+      const controls = (id: string): unknown => ctx.evaluate("(() => { const named = document.querySelector('.stream-row[data-stream-id=\"" + id +
+        "\"] .stream-details-toggle').getAttribute('aria-controls'); return named && (document.getElementById(named)?.matches('.stream-details[data-id=\"" + id +
+        "\"]') ? 'its details row' : named); })()");
+
+      handlers.renderStreamsTable(harness.ctx);
+
+      assert.deepEqual([ controls("alpha"), controls("beta") ], [ null, "its details row" ], "the open stream's button names the row the render placed");
+
+      handlers.toggleStreamDetails("beta", harness.ctx);
+      handlers.toggleStreamDetails("alpha", harness.ctx);
+
+      assert.deepEqual([ controls("alpha"), controls("beta") ], [ "its details row", null ], "and each toggle moves the name with its row");
     })();
   });
 
@@ -2205,7 +2224,7 @@ describe("status/handlers: updateDurations (DOM mutator)", () => {
 
       await using ctx = await createDomTestContext();
 
-      ctx.document.getElementById("stream-popover-menu")?.classList.add("show");
+      asDomDocument(ctx).getElementById("stream-popover-menu")?.showPopover();
 
       const harness = makeHandlerContext(asDomDocument(ctx), {
 
@@ -2321,11 +2340,11 @@ describe("status/handlers: applyLoginAlert (DOM mutator)", () => {
       const closing = withClosingDropdowns(makeHandlerContext(asDomDocument(ctx)));
 
       handlers.applyLoginAlert(renderLoginAlert([{ name: "Fios TV", tag: "fios" }]), closing.ctx);
-      ctx.document.getElementById("login-alert-menu")?.classList.add("show");
+      asDomDocument(ctx).getElementById("login-alert-menu")?.showPopover();
       handlers.applyLoginAlert(EMPTY_LOGIN_ALERT, closing.ctx);
 
       assert.equal(closing.closes(), 1, "the open menu closes through the dropdowns");
-      assert.equal(ctx.document.getElementById("login-alert-menu")?.classList.contains("show"), false, "the menu is closed");
+      assert.equal(ctx.document.getElementById("login-alert-menu")?.matches(":popover-open"), false, "the menu is closed");
       assert.equal(ctx.document.getElementById("login-alert-badge")?.textContent, "", "the badge is empty");
       assert.equal(ctx.document.getElementById("login-alert-menu")?.innerHTML, "", "the menu is empty");
       assert.equal(ctx.document.getElementById("login-alert-lines")?.innerHTML, "", "the lines are empty");
@@ -3039,177 +3058,6 @@ describe("status/handlers: handleSseError (SSE handler)", () => {
   });
 });
 
-describe("status/handlers: toggleStreamPopover (action handler)", () => {
-
-  test("does nothing when streamData is empty", () => {
-
-    return (async (): Promise<void> => {
-
-      await using ctx = await createDomTestContext();
-      const harness = makeHandlerContext(asDomDocument(ctx));
-
-      handlers.toggleStreamPopover(harness.ctx);
-
-      assert.equal(harness.recorder.dropdownsCloseCount, 0, "no streams means no popover work");
-      assert.equal(ctx.document.getElementById("stream-popover-menu")?.classList.contains("show"), false);
-    })();
-  });
-
-  test("opens the popover when closed: closes other dropdowns first, then builds content and adds .show", () => {
-
-    /* The opening sequence: dropdowns.close (so other open dropdowns dismiss before the popover takes over) -> buildStreamPopoverContent (populates the menu) ->
-     * .classList.add('show') (reveals it). We assert all three side effects in order via the recorder + DOM state.
-     */
-    return (async (): Promise<void> => {
-
-      await using ctx = await createDomTestContext();
-      const harness = makeHandlerContext(asDomDocument(ctx), {
-
-        state: { streamData: { "x": makeStream({ channel: "NBC", id: "x" }) } }
-      });
-
-      handlers.toggleStreamPopover(harness.ctx);
-
-      assert.equal(harness.recorder.dropdownsCloseCount, 1, "dropdowns.close must fire before opening");
-      assert.equal(ctx.document.getElementById("stream-popover-menu")?.classList.contains("show"), true);
-      assert.match(ctx.document.getElementById("stream-popover-menu")?.innerHTML ?? "", /NBC/);
-    })();
-  });
-
-  test("closes the popover when already open (delegates to dropdowns.close, does NOT re-open)", () => {
-
-    return (async (): Promise<void> => {
-
-      await using ctx = await createDomTestContext();
-      const menu = ctx.document.getElementById("stream-popover-menu");
-
-      menu?.classList.add("show");
-
-      const harness = makeHandlerContext(asDomDocument(ctx), {
-
-        state: { streamData: { "x": makeStream({ channel: "NBC", id: "x" }) } }
-      });
-
-      handlers.toggleStreamPopover(harness.ctx);
-
-      assert.equal(harness.recorder.dropdownsCloseCount, 1, "dropdowns.close must fire to dismiss");
-
-      // Note: dropdowns.close() in production removes .show; the stub does not, but the !isOpen guard means we don't re-add it. We assert that reopening does not happen.
-      assert.equal(menu?.classList.contains("show"), true,
-        "stub dropdowns.close does not remove .show; the test asserts the no-re-open rule via the absence of buildStreamPopoverContent (no channelDisplayCalls)");
-      assert.equal(harness.recorder.channelDisplayCalls.length, 0,
-        "buildStreamPopoverContent must NOT fire on the close path");
-    })();
-  });
-});
-
-describe("status/handlers: toggleHealthPopover (action handler)", () => {
-
-  test("opens the panel when closed, after closing the stream popover with every other dropdown", () => {
-
-    // The panel always holds its state line and the colors' meaning, so it opens in every state, the stream popover closing first as it does for the popover's
-    // own toggle.
-    return (async (): Promise<void> => {
-
-      await using ctx = await createDomTestContext();
-      const closing = withClosingDropdowns(makeHandlerContext(asDomDocument(ctx)));
-
-      ctx.document.getElementById("stream-popover-menu")?.classList.add("show");
-      handlers.toggleHealthPopover(closing.ctx);
-
-      assert.equal(closing.closes(), 1, "the toggle closes the dropdowns once");
-      assert.equal(ctx.document.getElementById("stream-popover-menu")?.classList.contains("show"), false, "the stream popover is closed");
-      assert.equal(ctx.document.getElementById("health-popover-menu")?.classList.contains("show"), true, "the health panel is open");
-    })();
-  });
-
-  test("closes the panel when already open, and does not reopen it", () => {
-
-    return (async (): Promise<void> => {
-
-      await using ctx = await createDomTestContext();
-      const closing = withClosingDropdowns(makeHandlerContext(asDomDocument(ctx)));
-
-      handlers.toggleHealthPopover(closing.ctx);
-      handlers.toggleHealthPopover(closing.ctx);
-
-      assert.equal(closing.closes(), 2, "each toggle closes the dropdowns once");
-      assert.equal(ctx.document.getElementById("health-popover-menu")?.classList.contains("show"), false, "the second toggle leaves the panel closed");
-    })();
-  });
-});
-
-describe("status/handlers: toggleLoginAlert (action handler)", () => {
-
-  test("does nothing while the badge is empty", () => {
-
-    // An empty badge means the alert names no service, so there is no menu to open and no other dropdown to close for it.
-    return (async (): Promise<void> => {
-
-      await using ctx = await createDomTestContext();
-      const harness = makeHandlerContext(asDomDocument(ctx));
-
-      handlers.toggleLoginAlert(harness.ctx);
-
-      assert.equal(harness.recorder.dropdownsCloseCount, 0, "an empty badge closes nothing");
-      assert.equal(ctx.document.getElementById("login-alert-menu")?.classList.contains("show"), false, "and opens nothing");
-    })();
-  });
-
-  test("opens the menu when closed, after closing every other dropdown", () => {
-
-    // The stream popover stands in for any other open dropdown: the toggle closes it before the login alert's menu opens, as the stream popover's toggle does.
-    return (async (): Promise<void> => {
-
-      await using ctx = await createDomTestContext();
-      const closing = withClosingDropdowns(makeHandlerContext(asDomDocument(ctx)));
-
-      handlers.applyLoginAlert(renderLoginAlert([{ name: "Fios TV", tag: "fios" }]), closing.ctx);
-      ctx.document.getElementById("stream-popover-menu")?.classList.add("show");
-      handlers.toggleLoginAlert(closing.ctx);
-
-      assert.equal(closing.closes(), 1, "the toggle closes the dropdowns once");
-      assert.equal(ctx.document.getElementById("stream-popover-menu")?.classList.contains("show"), false, "the other dropdown is closed");
-      assert.equal(ctx.document.getElementById("login-alert-menu")?.classList.contains("show"), true, "the login alert's menu is open");
-    })();
-  });
-
-  test("closes the menu when already open, and does not reopen it", () => {
-
-    return (async (): Promise<void> => {
-
-      await using ctx = await createDomTestContext();
-      const closing = withClosingDropdowns(makeHandlerContext(asDomDocument(ctx)));
-
-      handlers.applyLoginAlert(renderLoginAlert([{ name: "Fios TV", tag: "fios" }]), closing.ctx);
-      ctx.document.getElementById("login-alert-menu")?.classList.add("show");
-      handlers.toggleLoginAlert(closing.ctx);
-
-      assert.equal(closing.closes(), 1, "the toggle closes the dropdowns once");
-      assert.equal(ctx.document.getElementById("login-alert-menu")?.classList.contains("show"), false, "the menu stays closed");
-    })();
-  });
-
-  test("an open records the badge as the menu's opener, so a close or a login box an item opens gives the focus back to the badge", () => {
-
-    return (async (): Promise<void> => {
-
-      await using ctx = await createDomTestContext();
-      const harness = makeHandlerContext(asDomDocument(ctx));
-      const closing = withClosingDropdowns(harness);
-
-      handlers.applyLoginAlert(renderLoginAlert([{ name: "Fios TV", tag: "fios" }]), closing.ctx);
-      handlers.toggleLoginAlert(closing.ctx);
-
-      const records = harness.recorder.dropdownsOpeners;
-
-      assert.equal(records.length, 1, "the open records one opener");
-      assert.ok(records[0]!.menu === asDomDocument(ctx).getElementById("login-alert-menu"), "for the login alert's menu");
-      assert.ok(records[0]!.opener() === asDomDocument(ctx).getElementById("login-alert-badge"), "answering the badge");
-    })();
-  });
-});
-
 describe("status/handlers: copyOverviewPlaylistUrl (action handler)", () => {
 
   test("delegates to externals.copyToClipboard with the textContent of #overview-playlist-url", () => {
@@ -3585,10 +3433,7 @@ describe("status/handlers: module export inventory", () => {
     "renderStreamsTable",
     "schedulePopoverRender",
     "scheduleTableRender",
-    "toggleHealthPopover",
-    "toggleLoginAlert",
     "toggleStreamDetails",
-    "toggleStreamPopover",
     "updateDurations",
     "updateStreamPopover",
     "updateStreamRow",

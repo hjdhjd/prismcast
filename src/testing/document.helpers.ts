@@ -13,8 +13,10 @@
  */
 import type { Element } from "happy-dom";
 import type { Nullable } from "../types/index.ts";
+import { TopLayer } from "./topLayer.helpers.ts";
 import { Window } from "happy-dom";
 import assert from "node:assert/strict";
+import { noop } from "./fn.helpers.ts";
 
 /**
  * Seeds the page-side video selector an in-page callback reads. happy-dom's Window carries no declaration for the binding production injects via
@@ -76,20 +78,44 @@ export interface TopLayerShim {
 /**
  * Installs a stand-in for the browser's top layer on the given elements. happy-dom renders no top layer: an element carries the popover property but no
  * showPopover or hidePopover, and :popover-open never matches. A row that runs an in-page function raising or lowering an element would otherwise exercise only
- * the throw an absent method raises. The shim is opt-in and lives on the element instances rather than on a prototype, because happy-dom shares its classes
- * across every window, so a prototype patch would outlive the row.
+ * the throw an absent method raises. The shim answers from the top layer's one model (topLayer.helpers.ts), whose elements are the shim's showing list, with a
+ * host that fires no event and writes no mark, since the in-page functions it serves read neither. It is opt-in and lives on the element instances, which
+ * shadow the DOM tier stand-in's prototype methods, those acting only for a window the DOM tier builds, so an element of any other window answers only here.
  * @param elements - The elements whose popover methods the shim answers.
  * @returns The shim's state, which every answer reads and writes.
  */
 export function installTopLayerShim(elements: Element[]): TopLayerShim {
 
   const shim: TopLayerShim = { calls: [], showing: [], throwOnShow: false };
-  const isShowing = (element: Element): boolean => shim.showing.includes(element);
+
+  // A show while throwOnShow holds is refused as the browser refuses one, once the model's own checks have passed and before the layer changes.
+  const layer = new TopLayer({
+
+    elements: shim.showing,
+    host: {
+
+      beforeToggle: (_element, { newState }): boolean => {
+
+        if(shim.throwOnShow && (newState === "open")) {
+
+          throw new DOMException("The popover cannot be shown.", "InvalidStateError");
+        }
+
+        return true;
+      },
+      mark: noop,
+      refuse: (name, message): never => {
+
+        throw new DOMException(message, name);
+      },
+      toggle: noop
+    }
+  });
 
   // Records a call with the popover state of the element it names before the call acts on it.
   const record = (method: TopLayerCall["method"], element: Element): void => {
 
-    shim.calls.push({ hadPopoverAttribute: element.hasAttribute("popover"), method, showing: isShowing(element), target: element });
+    shim.calls.push({ hadPopoverAttribute: element.hasAttribute("popover"), method, showing: layer.isOpen(element), target: element });
   };
 
   for(const element of elements) {
@@ -97,42 +123,26 @@ export function installTopLayerShim(elements: Element[]): TopLayerShim {
     const matches = element.matches.bind(element);
     const removeAttribute = element.removeAttribute.bind(element);
 
-    // Takes the element out of the top layer, a no-op for one that does not show.
-    const hide = (): void => {
-
-      if(isShowing(element)) {
-
-        shim.showing.splice(shim.showing.indexOf(element), 1);
-      }
-    };
-
     Object.defineProperties(element, {
 
-      // The browser throws on an element with no popover attribute and does nothing for one already hidden.
       hidePopover: {
 
         configurable: true,
         value: (): void => {
 
           record("hidePopover", element);
-
-          if(!element.hasAttribute("popover")) {
-
-            throw new DOMException("The element is not a popover.", "NotSupportedError");
-          }
-
-          hide();
+          layer.hidePopover(element);
         }
       },
 
-      // happy-dom's selector engine never matches :popover-open, so that one selector answers from the shim and every other goes to the real matcher.
+      // happy-dom's selector engine never matches :popover-open, so that one selector answers from the layer and every other goes to the real matcher.
       matches: {
 
         configurable: true,
-        value: (selector: string): boolean => (selector === ":popover-open") ? isShowing(element) : matches(selector)
+        value: (selector: string): boolean => (selector === ":popover-open") ? layer.isOpen(element) : matches(selector)
       },
 
-      // Removing the popover attribute hides a showing popover in the browser, which is how a lowering takes the video out of the top layer.
+      // Removing the popover attribute takes a showing popover out of the top layer in the browser, which is how a lowering takes the video out of it.
       removeAttribute: {
 
         configurable: true,
@@ -140,35 +150,20 @@ export function installTopLayerShim(elements: Element[]): TopLayerShim {
 
           if(name === "popover") {
 
-            hide();
+            layer.remove(element);
           }
 
           removeAttribute(name);
         }
       },
 
-      // The browser throws on an element with no popover attribute, does nothing for one already showing, and otherwise adds it to the top of the top layer.
       showPopover: {
 
         configurable: true,
         value: (): void => {
 
           record("showPopover", element);
-
-          if(!element.hasAttribute("popover")) {
-
-            throw new DOMException("The element is not a popover.", "NotSupportedError");
-          }
-
-          if(shim.throwOnShow) {
-
-            throw new DOMException("The popover cannot be shown.", "InvalidStateError");
-          }
-
-          if(!isShowing(element)) {
-
-            shim.showing.push(element);
-          }
+          layer.showPopover(element);
         }
       }
     });

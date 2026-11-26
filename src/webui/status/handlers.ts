@@ -11,8 +11,10 @@ import { captureSurfaceReasonLabels, clientTypeLabels, healthColorVars, healthLa
 import type { channelDisplayHtml, processServiceDisplays, serviceIconHtml } from "../kit/render.ts";
 import type { dismissToast, showToast } from "../kit/toast.ts";
 import { formatCaptureRate, formatMegabits } from "../../utils/rates.shared.ts";
+import { LOGIN_ALERT_MENU } from "../../routes/root/loginAlert.shared.ts";
 import { MAIN_TAB_GROUP } from "../../routes/root/tabGroups.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
+import { STREAM_MENU } from "../../routes/root/streamMenu.shared.ts";
 import type { SnapshotEvent } from "../../routes/streams.shared.ts";
 import { TAB_ACTIVATED } from "../kit/tabActivated.ts";
 import type { TabActivated } from "../tabs/tabs.ts";
@@ -71,9 +73,9 @@ export interface ClientState {
 
 /**
  * The collaborators the handlers reach, each typed as the function or the part of the object the display calls, so a row records what a handler asks of each:
- * the channel table's patch, the kit's channel display and service icon drawing, its pass that draws each service display span's icon, its menus' close and
- * opener, its toasts, which hold and dismiss every pop-up, its clipboard, the Browse window's login card, which follows a login check, and the restart dialog,
- * which a stream's removal advances. The shared escaper is an import rather than a collaborator, because it is a pure function no row stands in for and the pure
+ * the channel table's patch, the kit's channel display and service icon drawing, its pass that draws each service display span's icon, its menus' close, its
+ * toasts, which hold and dismiss every pop-up, its clipboard, the Browse window's login card, which follows a login check, and the restart dialog, which a
+ * stream's removal advances. The shared escaper is an import rather than a collaborator, because it is a pure function no row stands in for and the pure
  * formatters read it with no context.
  */
 export interface ClientExternals {
@@ -82,7 +84,7 @@ export interface ClientExternals {
   readonly channelTable: Pick<typeof channelTable, "applyPatch">;
   readonly copyToClipboard: typeof copyToClipboard;
   readonly dismissToast: typeof dismissToast;
-  readonly dropdowns: Pick<typeof dropdowns, "close" | "setOpener">;
+  readonly dropdowns: Pick<typeof dropdowns, "close">;
   readonly processServiceDisplays: typeof processServiceDisplays;
   readonly serviceIconHtml: typeof serviceIconHtml;
   readonly showToast: typeof showToast;
@@ -542,21 +544,18 @@ function updateSystemStatus(ctx: HandlerContext): void {
   const active = ctx.state.systemData.streams.active;
   const limit = ctx.state.systemData.streams.limit;
 
+  // The count names the stream list as its menu only while a stream runs, so no press opens an empty list, and the list closes as the last stream ends.
   if(active === 0) {
 
     streamEl.textContent = "0 streams";
     streamEl.classList.remove("clickable");
-
-    const popMenu = ctx.document.getElementById("stream-popover-menu");
-
-    if(popMenu) {
-
-      popMenu.classList.remove("show");
-    }
+    streamEl.removeAttribute("popovertarget");
+    ctx.document.getElementById(STREAM_MENU)?.hidePopover();
   } else {
 
     streamEl.textContent = String(active) + "/" + String(limit) + " streams";
     streamEl.classList.add("clickable");
+    streamEl.setAttribute("popovertarget", STREAM_MENU);
   }
 }
 
@@ -588,9 +587,9 @@ function buildStreamPopoverContent(menu: Element, ctx: HandlerContext): void {
 // Refresh an already-open stream popover with current data. No-op if the popover is closed or there are no streams (in which case it auto-closes).
 function updateStreamPopover(ctx: HandlerContext): void {
 
-  const menu = ctx.document.getElementById("stream-popover-menu");
+  const menu = ctx.document.getElementById(STREAM_MENU);
 
-  if(!menu?.classList.contains("show")) {
+  if(!menu?.matches(":popover-open")) {
 
     return;
   }
@@ -599,7 +598,7 @@ function updateStreamPopover(ctx: HandlerContext): void {
 
   if(ids.length === 0) {
 
-    menu.classList.remove("show");
+    menu.hidePopover();
 
     return;
   }
@@ -674,11 +673,12 @@ function renderStreamsTable(ctx: HandlerContext): void {
     const channelDisplay = ctx.externals.channelDisplayHtml({ logoClass: "channel-logo", logoUrl: s.logoUrl, name: streamChannelText(s), textClass: "channel-text" });
 
     // The row keeps its click for the mouse, and its chevron is a button the keyboard reaches. The button carries no action of its own, so the dispatcher resolves
-    // a press on it to the row's action once.
+    // a press on it to the row's action once. It names the details row while that row is rendered.
     html += "<tr class=\"stream-row\" data-id=\"" + id + "\" data-click-action=\"toggle-stream-details\" data-stream-id=\"" + id +
       "\" style=\"background-color: " + rowTint + ";\">";
-    html += "<td class=\"chevron\"><button type=\"button\" class=\"stream-details-toggle\" aria-expanded=\"" + String(Boolean(isExpanded)) + "\" aria-label=\"" +
-      escapeHtml("Details for " + streamChannelText(s)) + "\">" + chevron + "</button></td>";
+    html += "<td class=\"chevron\"><button type=\"button\" class=\"stream-details-toggle\" aria-expanded=\"" + String(Boolean(isExpanded)) + "\"" +
+      (isExpanded ? " aria-controls=\"stream-details-" + id + "\"" : "") + " aria-label=\"" + escapeHtml("Details for " + streamChannelText(s)) + "\">" + chevron +
+      "</button></td>";
 
     let nativeBadge = "";
 
@@ -715,7 +715,7 @@ function renderStreamsTable(ctx: HandlerContext): void {
 
     if(isExpanded) {
 
-      html += "<tr class=\"stream-details\" data-id=\"" + id + "\">";
+      html += "<tr id=\"stream-details-" + id + "\" class=\"stream-details\" data-id=\"" + id + "\">";
       html += "<td colspan=\"4\">";
       html += "<div class=\"details-content\">";
       html += "<div class=\"details-header\">";
@@ -870,18 +870,18 @@ function updateDurations(ctx: HandlerContext): void {
 
 /* Write the login alert's view into its places: the header badge's text, the badge menu's rows, the Overview's lines and each Services tab row's login button,
  * which the view carries for every sign-in record. Every string is the server's render, so nothing here composes a row, and the badge's container hides by CSS
- * while the badge is empty, so nothing here toggles visibility. A view that empties the badge while the menu is open closes the dropdowns: the view empties on a
- * login, a dismissal or a list change, and an emptied view must not leave the menu marked open, to reopen by itself when a later view names a service. Each
- * service in the menu and the lines arrives as a service display span with no icon drawn yet, on every snapshot and every event alike, so the shared
- * service-display pass runs once the strings are written and draws each icon as it draws the Sources cell's.
+ * while the badge is empty, so nothing here toggles visibility. The badge names its menu only while it names a service, so no press opens an empty menu, and a
+ * view that empties the badge while the menu is open closes the dropdowns: the view empties on a login, a dismissal or a list change, and an emptied menu must
+ * not stand open. Each service in the menu and the lines arrives as a service display span with no icon drawn yet, on every snapshot and every event alike, so
+ * the shared service-display pass runs once the strings are written and draws each icon as it draws the Sources cell's.
  */
 function applyLoginAlert(view: LoginAlertView, ctx: HandlerContext): void {
 
   const badge = ctx.document.getElementById("login-alert-badge");
-  const menu = ctx.document.getElementById("login-alert-menu");
+  const menu = ctx.document.getElementById(LOGIN_ALERT_MENU);
   const lines = ctx.document.getElementById("login-alert-lines");
 
-  if(!view.badge && menu?.classList.contains("show")) {
+  if(!view.badge && menu?.matches(":popover-open")) {
 
     ctx.externals.dropdowns.close();
   }
@@ -889,6 +889,14 @@ function applyLoginAlert(view: LoginAlertView, ctx: HandlerContext): void {
   if(badge) {
 
     badge.textContent = view.badge;
+
+    if(view.badge) {
+
+      badge.setAttribute("popovertarget", LOGIN_ALERT_MENU);
+    } else {
+
+      badge.removeAttribute("popovertarget");
+    }
   }
 
   if(menu) {
@@ -1116,82 +1124,8 @@ function handleSseError(ctx: HandlerContext): void {
   writeBrowserHealth({ color: "var(--stream-stalled)", label: " Updates paused", name: "Updates paused" }, ctx);
 }
 
-// The header's controls, each the handler of an action the status display's start-up registers, and its lifecycle helpers, which the start-up calls.
-
-// Toggle the stream popover open/closed. Triggered by the project-wide action dispatcher via data-click-action on the header stream-count button.
-function toggleStreamPopover(ctx: HandlerContext): void {
-
-  const ids = Object.keys(ctx.state.streamData);
-
-  if(ids.length === 0) {
-
-    return;
-  }
-
-  const menu = ctx.document.getElementById("stream-popover-menu");
-
-  if(!menu) {
-
-    return;
-  }
-
-  const isOpen = menu.classList.contains("show");
-
-  ctx.externals.dropdowns.close();
-
-  if(!isOpen) {
-
-    buildStreamPopoverContent(menu, ctx);
-    menu.classList.add("show");
-  }
-}
-
-// Toggle the browser health panel open or closed. Triggered by the project-wide action dispatcher via data-click-action on the header's health indicator. The
-// panel always holds its state line and the colors' meaning, so it opens in every state; every other dropdown closes first, as the stream popover's toggle
-// closes them.
-function toggleHealthPopover(ctx: HandlerContext): void {
-
-  const menu = ctx.document.getElementById("health-popover-menu");
-
-  if(!menu) {
-
-    return;
-  }
-
-  const isOpen = menu.classList.contains("show");
-
-  ctx.externals.dropdowns.close();
-
-  if(!isOpen) {
-
-    menu.classList.add("show");
-  }
-}
-
-// Toggle the login alert's menu open or closed. Triggered by the project-wide action dispatcher via data-click-action on the header badge. An empty badge means
-// the alert names no service, so there is no menu to open; otherwise every other dropdown closes first, as the stream popover's toggle closes them. An open
-// records the badge as the menu's opener, so a close finding the focus in the menu, and the login box a row's Log in opens, give the focus back to the badge
-// rather than to a button the menu has hidden.
-function toggleLoginAlert(ctx: HandlerContext): void {
-
-  const badge = ctx.document.getElementById("login-alert-badge");
-  const menu = ctx.document.getElementById("login-alert-menu");
-
-  if(!badge?.textContent || !menu) {
-
-    return;
-  }
-
-  const isOpen = menu.classList.contains("show");
-
-  ctx.externals.dropdowns.close();
-
-  if(!isOpen) {
-
-    ctx.externals.dropdowns.setOpener(menu, () => badge);
-    menu.classList.add("show");
-  }
-}
+// The header's controls, each the handler of an action the status display's start-up registers, and its lifecycle helpers, which the start-up calls. The
+// header's menus are popovers their buttons invoke, so the stream list's rows are drawn as it shows, through the hook the start-up registers for it.
 
 // Copy the Quick Start playlist URL to the clipboard. Triggered by the project-wide action dispatcher via data-click-action on the Copy button.
 function copyOverviewPlaylistUrl(ctx: HandlerContext): void {
@@ -1230,7 +1164,9 @@ function handleVisibilityChange(ctx: HandlerContext, reconnect: () => void): voi
 }
 
 // Initialize hover-emulating tooltips for devices whose primary input cannot hover (iPadOS Safari). A single shared tooltip element is positioned via
-// getBoundingClientRect on hover and hidden on leave; immune to overflow containers and stacking contexts. The page's signal owns the document's listeners.
+// getBoundingClientRect on hover and hidden on leave. It is a manual popover shown anew at each hover, which puts it on top of the top layer, so it stands above a
+// dialog or a menu opened since its last show, a source row's Settings inside the channel editor among the buttons it names. The page's signal owns the document's
+// listeners.
 function initIPadTooltips(ctx: HandlerContext, signal: AbortSignal): void {
 
   if(!window.matchMedia("(hover: none)").matches) {
@@ -1241,6 +1177,7 @@ function initIPadTooltips(ctx: HandlerContext, signal: AbortSignal): void {
   const tip = ctx.document.createElement("div");
 
   tip.className = "btn-icon-tooltip";
+  tip.setAttribute("popover", "manual");
   ctx.document.body.appendChild(tip);
   ctx.document.addEventListener("mouseenter", (e: Event) => {
 
@@ -1262,6 +1199,8 @@ function initIPadTooltips(ctx: HandlerContext, signal: AbortSignal): void {
     const rect = btn.getBoundingClientRect();
 
     tip.textContent = label;
+    tip.hidePopover();
+    tip.showPopover();
     tip.classList.add("visible");
     tip.style.top = String(rect.bottom + 6 + (window.scrollY || 0)) + "px";
     tip.style.left = String(rect.left + (rect.width / 2) + (window.scrollX || 0)) + "px";
@@ -1323,10 +1262,7 @@ export {
   renderStreamsTable,
   schedulePopoverRender,
   scheduleTableRender,
-  toggleHealthPopover,
-  toggleLoginAlert,
   toggleStreamDetails,
-  toggleStreamPopover,
   updateDurations,
   updateStreamPopover,
   updateStreamRow,

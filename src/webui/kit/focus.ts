@@ -4,8 +4,10 @@
  */
 import type { Nullable } from "../../types/common.shared.ts";
 
-// Every element that can take a place in the tab order.
-const FOCUSABLE = "a[href], button, input, select, textarea, [tabindex]";
+/**
+ * Every element that can take a place in the tab order, which tabStops narrows to the ones Tab reaches.
+ */
+export const FOCUSABLE = "a[href], button, input, select, textarea, [tabindex]";
 
 /**
  * Lists the controls Tab reaches inside a container, in document order: enabled, not taken out of the tab order, and shown, which a stylesheet can decide as well

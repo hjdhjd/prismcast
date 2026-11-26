@@ -12,7 +12,8 @@ import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
 usePageTestCatalog();
 
-const { getDisplay, holdRequests, installFetchSpy, installHoldRig, pointerEvent, releaseHeld, routeFetch, rowTop, settled } = await import("./config-runtime.helpers.ts");
+const { dialogOpen, getDisplay, holdRequests, installFetchSpy, installHoldRig, pointerEvent, releaseHeld, routeFetch, rowTop, settled } =
+  await import("./config-runtime.helpers.ts");
 const { openLandingPage } = await import("../../../helpers/dom.helpers.ts");
 const { ACTIONS } = await import("../../../../src/routes/clientActions.shared.ts");
 const { CONFIG } = await import("../../../../src/config/index.ts");
@@ -147,13 +148,12 @@ describe("the prompt's open", () => {
 
     await withPrompt(LIST, async (ctx) => {
 
-      assert.equal(getDisplay(ctx, PROMPT), "flex");
+      assert.equal(dialogOpen(ctx, PROMPT), true);
       assert.equal(ctx.evaluate("document.getElementById('" + PROMPT + "').contains(document.activeElement)"), true, "it takes the focus");
-      assert.equal(ctx.evaluate("document.body.style.overflow"), "hidden", "and the scroll lock");
 
       ctx.evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' }));");
 
-      assert.equal(getDisplay(ctx, PROMPT), "flex");
+      assert.equal(dialogOpen(ctx, PROMPT), true);
     });
   });
 
@@ -161,7 +161,7 @@ describe("the prompt's open", () => {
 
     await withPrompt(LIST, async (ctx) => {
 
-      assert.equal(getDisplay(ctx, PROMPT), "none");
+      assert.equal(dialogOpen(ctx, PROMPT), false);
     }, (ctx) => {
 
       ctx.evaluate("document.getElementById('setup-modal').setAttribute('data-setup-completed', 'false');");
@@ -185,7 +185,7 @@ describe("the prompt's answers", () => {
         JSON.stringify([{ count: 2, tags: ["hulu"] }]) + "');");
       ctx.evaluate("document.querySelector('#" + PROMPT + " .service-row[data-tag=\"cox\"] [data-service-control=\"box\"]').click();");
 
-      assert.equal(getDisplay(ctx, PROMPT), "flex", "a check leaves the prompt open");
+      assert.equal(dialogOpen(ctx, PROMPT), true, "a check leaves the prompt open");
       assert.equal(ctx.evaluate("document.querySelector('#" + PROMPT + " .service-leave-notice').hidden"), true, "a list leaving nothing out says nothing");
 
       ctx.evaluate("document.querySelector('#" + PROMPT + " .service-row[data-tag=\"hulu\"] [data-service-control=\"box\"]').click();");
@@ -240,8 +240,7 @@ describe("the prompt's answers", () => {
       ctx.evaluate("document.querySelector('" + SAVE + "').click();");
       await ctx.flushAsync();
 
-      assert.equal(getDisplay(ctx, PROMPT), "none");
-      assert.equal(ctx.evaluate("document.body.style.overflow"), "", "the scroll lock goes with it");
+      assert.equal(dialogOpen(ctx, PROMPT), false);
       assert.deepEqual(settled(ctx).toasts.map(({ text }) => text), ["Your order is saved."]);
       assert.deepEqual(ctx.evaluateJson("window.harnessExports.readSavedServiceOrder()"), [ "direct", "cox", "hulu" ], "the record takes the list from the answer");
       assert.deepEqual(ctx.evaluateJson("Array.from(document.querySelectorAll('#channels-subtab-services .service-list-ranked .service-row')).map((row) => " +
@@ -257,7 +256,7 @@ describe("the prompt's answers", () => {
       ctx.evaluate("document.querySelector('" + SAVE + "').click();");
       await ctx.flushAsync();
 
-      assert.equal(getDisplay(ctx, PROMPT), "flex", "the prompt stays");
+      assert.equal(dialogOpen(ctx, PROMPT), true, "the prompt stays");
       assert.equal(promptError(ctx), "Each service on the list must be one PrismCast offers.");
       assert.deepEqual(settled(ctx).toasts, [], "the reason shows where the user answers");
 
@@ -265,7 +264,7 @@ describe("the prompt's answers", () => {
       ctx.evaluate("document.querySelector('" + SAVE + "').click();");
       await ctx.flushAsync();
 
-      assert.equal(getDisplay(ctx, PROMPT), "none", "the press after a refusal goes");
+      assert.equal(dialogOpen(ctx, PROMPT), false, "the press after a refusal goes");
     });
   });
 
@@ -277,7 +276,7 @@ describe("the prompt's answers", () => {
       ctx.evaluate("document.querySelector('" + SAVE + "').click();");
       await ctx.flushAsync();
 
-      assert.equal(getDisplay(ctx, PROMPT), "flex");
+      assert.equal(dialogOpen(ctx, PROMPT), true);
       assert.equal(promptError(ctx), "Failed to save your services: Network down.");
     });
   });
@@ -293,11 +292,11 @@ describe("the prompt's answers", () => {
       await ctx.flushAsync();
 
       assert.equal(ctx.evaluate("window.harnessHolds.length"), 1, "one answer is out");
-      assert.equal(getDisplay(ctx, PROMPT), "flex", "and the prompt waits for it");
+      assert.equal(dialogOpen(ctx, PROMPT), true, "and the prompt waits for it");
 
       await releaseHeld(ctx, { method: "POST", urlEnd: "/config/service-order" });
 
-      assert.equal(getDisplay(ctx, PROMPT), "none");
+      assert.equal(dialogOpen(ctx, PROMPT), false);
     });
   });
 
@@ -311,7 +310,7 @@ describe("the prompt's answers", () => {
       await ctx.flushAsync();
 
       assert.deepEqual((ctx.evaluateJson("window.harnessSent") as SentRequest[]).map(({ url }) => url), ["/config/channels/services-prompt-closed"]);
-      assert.equal(getDisplay(ctx, PROMPT), "none");
+      assert.equal(dialogOpen(ctx, PROMPT), false);
       assert.equal(CONFIG.channels.servicesUpgrade, "done", "the route closed the prompt");
       assert.deepEqual(ctx.evaluateJson("window.harnessExports.readSavedServiceOrder()"), LIST);
       assert.deepEqual(settled(ctx).toasts, []);
@@ -326,7 +325,7 @@ describe("the prompt's answers", () => {
       ctx.evaluate("document.querySelector('" + KEEP + "').click();");
       await ctx.flushAsync();
 
-      assert.equal(getDisplay(ctx, PROMPT), "none");
+      assert.equal(dialogOpen(ctx, PROMPT), false);
       assert.deepEqual(settled(ctx).toasts.map(({ text }) => text), ["Not saved."]);
     });
 
@@ -336,7 +335,7 @@ describe("the prompt's answers", () => {
       ctx.evaluate("document.querySelector('" + KEEP + "').click();");
       await ctx.flushAsync();
 
-      assert.equal(getDisplay(ctx, PROMPT), "none");
+      assert.equal(dialogOpen(ctx, PROMPT), false);
       assert.equal(CONFIG.channels.servicesUpgrade, "prompt", "the state stands, so the next visit asks again");
     });
   });

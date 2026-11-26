@@ -67,7 +67,7 @@ interface FrameState {
   readonly ariaChannels: string | null;
   readonly ariaConfig: string | null;
 
-  // The stored-open Advanced sections shown expanded, with their headers marked so.
+  // The stored-open Advanced sections shown open.
   readonly advanced: number;
 
   // The Quick Actions boxes not drawn from their counts.
@@ -91,9 +91,9 @@ interface FrameState {
   // Whether the load notice shows.
   readonly notice: boolean;
 
-  // The services prompt's and the setup wizard's display, open as flex, and null where the server renders no such dialog.
-  readonly prompt: string | null;
-  readonly wizard: string | null;
+  // Whether the services prompt and the setup wizard are open, null where the server renders no such dialog.
+  readonly prompt: boolean | null;
+  readonly wizard: boolean | null;
 
   // Show disabled: the table showing disabled rows and the toggle checked.
   readonly showDisabled: readonly [ boolean, boolean ] | null;
@@ -142,11 +142,11 @@ async function recordLoads(row: BrowserRow): Promise<void> {
 
     const one = (selector: string): Element | null => document.querySelector(selector);
     const selected = (selector: string, attribute: string): string | null => one(selector + "[aria-selected=\"true\"]")?.getAttribute(attribute) ?? null;
-    const display = (selector: string): string | null => {
+    const open = (selector: string): boolean | null => {
 
-      const element = one(selector);
+      const dialog = one(selector);
 
-      return (element instanceof HTMLElement) ? element.style.display : null;
+      return (dialog instanceof HTMLDialogElement) ? dialog.open : null;
     };
 
     const record = (at: number): void => {
@@ -172,9 +172,8 @@ async function recordLoads(row: BrowserRow): Promise<void> {
 
       recording.frames.push({
 
-        advanced: document.querySelectorAll(".advanced-section[data-section=\"logging\"] .section-content.expanded, " +
-          ".advanced-section[data-section=\"hls\"] .section-content.expanded").length + document.querySelectorAll(".advanced-section[data-section=\"logging\"] " +
-          ".section-header[aria-expanded=\"true\"], .advanced-section[data-section=\"hls\"] .section-header[aria-expanded=\"true\"]").length,
+        advanced: Array.from(document.querySelectorAll<HTMLDetailsElement>(".advanced-section[data-section=\"logging\"], .advanced-section[data-section=\"hls\"]"))
+          .filter((section) => section.open).length,
         ariaChannels: selected(".channels-subtab-btn", "data-channels-subtab"),
         ariaConfig: selected(".subtab-btn", "data-subtab"),
         ariaMain: selected(".tab-btn", "data-category"),
@@ -187,13 +186,13 @@ async function recordLoads(row: BrowserRow): Promise<void> {
         logosUndrawn: document.querySelectorAll("td[data-logo]:not([data-logo-processed])").length,
         mainTab: root.getAttribute(attributes.main),
         notice: Array.from(document.querySelectorAll("." + notice)).some((element) => element.checkVisibility()),
-        prompt: display("#services-prompt"),
+        prompt: open("#services-prompt"),
         servicesUndrawn: document.querySelectorAll(".provider-display:not([data-processed])").length,
         showDisabled: (table && (toggle instanceof HTMLInputElement)) ? [ !table.classList.contains("hide-disabled"), toggle.checked ] : null,
         tabStop: one(".tab-btn[tabindex=\"0\"]")?.getAttribute("data-category") ?? null,
         theme: root.getAttribute(attributes.theme),
         toast: Array.from(document.querySelectorAll("#toast-container .toast")).some((element) => element.textContent.includes(toast)),
-        wizard: display("#setup-modal")
+        wizard: open("#setup-modal")
       });
 
       if(afterLoad >= 0) {
@@ -288,22 +287,24 @@ interface EveryFrameLoad {
   readonly channelsSubtab: string;
   readonly hash: string;
   readonly mainTab: string;
-  readonly prompt: string | null;
+  readonly prompt: boolean | null;
   readonly variant: "first visit" | "seeded" | "Services prompt";
-  readonly wizard: string;
+  readonly wizard: boolean;
 }
 
+// A first visit's wizard stands in the Channels tab, so a first visit at the Overview leaves it closed until that tab shows, while the Services prompt stands at
+// page level and opens over any tab.
 const EVERY_FRAME_LOADS: readonly EveryFrameLoad[] = [
 
-  { address: "/", channelsSubtab: "channels", hash: "#overview", mainTab: "overview", prompt: null, variant: "seeded", wizard: "none" },
-  { address: "/#channels", channelsSubtab: "channels", hash: "#channels", mainTab: "channels", prompt: null, variant: "seeded", wizard: "none" },
-  { address: "/#channels/services", channelsSubtab: "services", hash: "#channels/services", mainTab: "channels", prompt: null, variant: "seeded", wizard: "none" },
-  { address: "/#config", channelsSubtab: "channels", hash: "#config", mainTab: "config", prompt: null, variant: "seeded", wizard: "none" },
-  { address: "/#logs", channelsSubtab: "channels", hash: "#logs", mainTab: "logs", prompt: null, variant: "seeded", wizard: "none" },
-  { address: "/", channelsSubtab: "channels", hash: "#overview", mainTab: "overview", prompt: null, variant: "first visit", wizard: "flex" },
-  { address: "/#channels", channelsSubtab: "channels", hash: "#channels", mainTab: "channels", prompt: null, variant: "first visit", wizard: "flex" },
-  { address: "/", channelsSubtab: "channels", hash: "#overview", mainTab: "overview", prompt: "flex", variant: "Services prompt", wizard: "none" },
-  { address: "/#channels", channelsSubtab: "channels", hash: "#channels", mainTab: "channels", prompt: "flex", variant: "Services prompt", wizard: "none" }
+  { address: "/", channelsSubtab: "channels", hash: "#overview", mainTab: "overview", prompt: null, variant: "seeded", wizard: false },
+  { address: "/#channels", channelsSubtab: "channels", hash: "#channels", mainTab: "channels", prompt: null, variant: "seeded", wizard: false },
+  { address: "/#channels/services", channelsSubtab: "services", hash: "#channels/services", mainTab: "channels", prompt: null, variant: "seeded", wizard: false },
+  { address: "/#config", channelsSubtab: "channels", hash: "#config", mainTab: "config", prompt: null, variant: "seeded", wizard: false },
+  { address: "/#logs", channelsSubtab: "channels", hash: "#logs", mainTab: "logs", prompt: null, variant: "seeded", wizard: false },
+  { address: "/", channelsSubtab: "channels", hash: "#overview", mainTab: "overview", prompt: null, variant: "first visit", wizard: false },
+  { address: "/#channels", channelsSubtab: "channels", hash: "#channels", mainTab: "channels", prompt: null, variant: "first visit", wizard: true },
+  { address: "/", channelsSubtab: "channels", hash: "#overview", mainTab: "overview", prompt: true, variant: "Services prompt", wizard: false },
+  { address: "/#channels", channelsSubtab: "channels", hash: "#channels", mainTab: "channels", prompt: true, variant: "Services prompt", wizard: false }
 ];
 
 /**
@@ -458,7 +459,7 @@ describe("how the pages load in Chrome", () => {
 
       assert.deepEqual(state, {
 
-        advanced: 4,
+        advanced: 2,
         ariaChannels: load.channelsSubtab,
         ariaConfig: "advanced",
         ariaMain: load.mainTab,

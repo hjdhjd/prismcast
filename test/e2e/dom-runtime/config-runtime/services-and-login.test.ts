@@ -14,8 +14,8 @@ import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
 usePageTestCatalog();
 
-const { SERVICE_BOXES, answerListSaves, excludeFromHdhr, failHeld, getDisplay, holdRequests, installFetchSpy, installSettleRig, openEditForm, releaseHeld, routeFetch,
-  rowHdhrRendered, runSettle, settled } = await import("./config-runtime.helpers.ts");
+const { SERVICE_BOXES, answerListSaves, dialogOpen, excludeFromHdhr, failHeld, holdRequests, installFetchSpy, installSettleRig, openEditForm, releaseHeld, routeFetch,
+  rowHdhrRendered, runSettle, settled, showChannelsTab } = await import("./config-runtime.helpers.ts");
 const { ACTIONS } = await import("../../../../src/routes/clientActions.shared.ts");
 const { UNKNOWN_SERVICE_MESSAGE } = await import("../../../../src/routes/config/channels/endpoints/service.ts");
 const { checkThrowingSetupClosesPage, openLandingPage } = await import("../../../helpers/dom.helpers.ts");
@@ -649,12 +649,14 @@ describe("channels/setup: the Setup Wizard's service save and the service list",
    */
 
   /**
-   * Opens the Setup Wizard, leaves its first service alone checked, and saves the service step through its Next button.
+   * Opens the Setup Wizard over the Channels tab, as a user's open shows it, leaves its first service alone checked, and saves the service step through its Next
+   * button.
    * @param ctx - The page.
    * @returns The tag of the service the step saved.
    */
   const saveFirstService = async (ctx: DisposableDomTestContext): Promise<string> => {
 
+    showChannelsTab(ctx);
     ctx.evaluate("window.harnessExports.openSetupWizard()");
 
     const tag = ctx.evaluate("(() => { const rows = Array.from(document.querySelectorAll('#setup-service-list .service-row:not([data-tag=\"direct\"])')); " +
@@ -697,7 +699,7 @@ describe("channels/setup: the Setup Wizard's service save and the service list",
         await ctx.flushAsync();
       }
 
-      assert.equal(getDisplay(ctx, "setup-modal"), "none", "precondition: " + name + " closed the wizard");
+      assert.equal(dialogOpen(ctx, "setup-modal"), false, "precondition: " + name + " closed the wizard");
       assert.deepEqual(ctx.evaluateJson("window.harnessExports.readSavedServiceOrder()"), [ "direct", tag ], "the record should still hold it");
       assert.equal(linkText(), "Landed", "the link should stay");
 
@@ -727,7 +729,7 @@ describe("channels/setup: the Setup Wizard's service save and the service list",
 
     const tag = await saveFirstService(ctx);
 
-    assert.equal(getDisplay(ctx, "setup-modal"), "flex", "precondition: the wizard is still open");
+    assert.equal(dialogOpen(ctx, "setup-modal"), true, "precondition: the wizard is still open");
     assert.deepEqual(summaryCounts(ctx), PATCHED_SUMMARY, "the summary should read the counts the save answered with");
     assert.deepEqual(ctx.evaluateJson("window.harnessPatchFilters"), [[ "direct", tag ]],
       "the patch should apply once, with the list last accepted naming the saved service and Channel Website alone");
@@ -790,7 +792,7 @@ describe("channels/setup: the Setup Wizard opens on the service list last accept
     ctx.evaluate("document.querySelector('#setup-modal .wizard-close').click();");
     await ctx.flushAsync();
 
-    assert.equal(getDisplay(ctx, "setup-modal"), "none", "precondition: the close closed the wizard");
+    assert.equal(dialogOpen(ctx, "setup-modal"), false, "precondition: the close closed the wizard");
 
     ctx.evaluate("window.harnessExports.openSetupWizard()");
     assert.deepEqual(wizardCards(ctx), saved, "the wizard should rank the saved services again rather than the rows it was closed on");
@@ -938,7 +940,7 @@ describe("system/login: the login client", () => {
     assert.equal(calls[0]!.method, "POST");
 
     assert.deepEqual(JSON.parse(calls[0]!.body ?? "{}"), { url: "https://www.nbc.com/live" }, "the body names the URL alone");
-    assert.equal(getDisplay(ctx, "login-modal"), "flex", "login-modal must be visible after a successful login start");
+    assert.equal(dialogOpen(ctx, "login-modal"), true, "login-modal must be visible after a successful login start");
     assert.deepEqual(settled(ctx).toasts, [{ text: "Browser window opened. Finish logging in.", type: "info" }]);
   });
 
@@ -961,7 +963,7 @@ describe("system/login: the login client", () => {
     assert.equal(calls[0]!.url, "/auth/login");
     assert.equal(calls[0]!.method, "POST");
     assert.deepEqual(JSON.parse(calls[0]!.body ?? "{}"), { service: "fios" }, "the body names the service alone");
-    assert.equal(getDisplay(ctx, "login-modal"), "flex", "login-modal must be visible after a successful login start");
+    assert.equal(dialogOpen(ctx, "login-modal"), true, "login-modal must be visible after a successful login start");
   });
 
   test("dismiss POSTs /auth/dismiss with the service and toasts nothing when the dismissal lands", async () => {
@@ -1001,7 +1003,7 @@ describe("system/login: the login client", () => {
       "each failure toasts its reason after the one prefix");
   });
 
-  test("a login started over Browse serves the box above it: Tab reaches Done, Escape leaves both open, and hiding it gives the focus to its opener", async () => {
+  test("a login started over Browse serves the box above it: Escape leaves both open, and hiding it gives the focus to its opener", async () => {
 
     await using ctx = await openLandingPage();
 
@@ -1013,23 +1015,17 @@ describe("system/login: the login client", () => {
     ctx.evaluate("window.harnessExports.login.startForService('fios', document.getElementById('la-card'));");
     await ctx.flushAsync();
 
-    assert.equal(getDisplay(ctx, "login-modal"), "flex", "the box shows over Browse");
-
-    ctx.evaluate("document.activeElement.blur();");
-    ctx.evaluate("document.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Tab' }));");
-
-    assert.equal(ctx.evaluate("document.activeElement.getAttribute('data-click-action')"), ACTIONS.endLogin, "Tab brings the focus to Done, inside the box");
+    assert.equal(dialogOpen(ctx, "login-modal"), true, "the box shows over Browse");
 
     ctx.evaluate("document.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' }));");
 
-    assert.equal(getDisplay(ctx, "login-modal"), "flex", "a box with no X keeps Escape to itself");
-    assert.equal(getDisplay(ctx, "browse-modal"), "flex", "and Escape never reaches Browse beneath it");
+    assert.equal(dialogOpen(ctx, "login-modal"), true, "a box with no X keeps Escape to itself");
+    assert.equal(dialogOpen(ctx, "browse-modal"), true, "and Escape never reaches Browse beneath it");
 
     ctx.evaluate("window.harnessExports.modalDialog.close(document.getElementById('login-modal'));");
 
-    assert.equal(getDisplay(ctx, "login-modal"), "none");
+    assert.equal(dialogOpen(ctx, "login-modal"), false);
     assert.equal(ctx.evaluate("document.activeElement.id"), "la-card", "the focus returns to the button that started the login");
-    assert.equal(ctx.evaluate("document.body.style.overflow"), "hidden", "Browse still holds the scroll lock");
   });
 
   test("a login box a menu's control opens gives the focus on its close to the control the menu's opener answers", async () => {
@@ -1039,13 +1035,19 @@ describe("system/login: the login client", () => {
     ctx.evaluate("window.setInterval = () => 0;");
     installFetchSpy(ctx);
     ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<button id=\"lm-opener\">Opener</button><div class=\"dropdown\"><button id=\"lm-btn\">Menu</button>" +
-      "<div class=\"dropdown-menu\"><button id=\"lm-item\">Log in</button></div></div>');");
-    ctx.evaluate("window.harnessExports.toggleDropdown(document.getElementById('lm-btn'), { opener: () => document.getElementById('lm-opener') }); " +
-      "window.harnessExports.dropdowns.close();");
+      "<div class=\"dropdown-menu\" id=\"lm-menu\" popover><button id=\"lm-item\">Log in</button></div></div>');");
+    ctx.evaluate("(() => { const button = document.getElementById('lm-btn'); button.addEventListener('click', (event) => { " +
+      "window.harnessExports.dropdowns.press(button, event, { draw: () => {}, here: false, menu: document.getElementById('lm-menu'), " +
+      "opener: () => document.getElementById('lm-opener') }); }); button.click(); })();");
+    await ctx.flushAsync();
+
+    assert.equal(ctx.evaluate("document.getElementById('lm-menu').matches(':popover-open')"), true, "precondition: the press opens the menu");
+
+    ctx.evaluate("window.harnessExports.dropdowns.close();");
     ctx.evaluate("window.harnessExports.login.startForService('fios', document.getElementById('lm-item'));");
     await ctx.flushAsync();
 
-    assert.equal(getDisplay(ctx, "login-modal"), "flex", "precondition: the box shows");
+    assert.equal(dialogOpen(ctx, "login-modal"), true, "precondition: the box shows");
 
     ctx.evaluate("window.harnessExports.modalDialog.close(document.getElementById('login-modal'));");
 
@@ -1069,12 +1071,12 @@ describe("system/login: the login client", () => {
     ctx.evaluate("(() => { const icon = " + icon("abc") + "; icon.focus(); icon.click(); })();");
     await ctx.flushAsync();
 
-    assert.equal(ctx.evaluate("document.getElementById('channel-source-panel').classList.contains('show')"), true, "precondition: the second row's panel is open");
+    assert.equal(ctx.evaluate("document.getElementById('channel-source-panel').matches(':popover-open')"), true, "precondition: the second row's panel is open");
 
     ctx.evaluate("window.harnessLoginAnswer();");
     await ctx.flushAsync();
 
-    assert.equal(getDisplay(ctx, "login-modal"), "flex", "precondition: the box shows once the login answers");
+    assert.equal(dialogOpen(ctx, "login-modal"), true, "precondition: the box shows once the login answers");
 
     ctx.evaluate("window.harnessExports.modalDialog.close(document.getElementById('login-modal'));");
 
@@ -1098,7 +1100,7 @@ describe("system/login: the login client", () => {
 
     assert.equal(calls[0]!.url, "/auth/done");
     assert.equal(calls[0]!.method, "POST");
-    assert.equal(getDisplay(ctx, "login-modal"), "none");
+    assert.equal(dialogOpen(ctx, "login-modal"), false);
     assert.equal(ctx.evaluate("document.querySelectorAll('#toast-container .toast').length"), 0, "no toast shows");
   });
 
@@ -1117,16 +1119,18 @@ describe("system/login: the login client", () => {
     ctx.evaluate("window.harnessExports.login.startForService('fios')");
     await ctx.flushAsync();
 
-    const shown = ctx.evaluate("document.querySelectorAll('#toast-container .toast').length");
     const [poll] = armed().filter((handle) => !before.includes(handle));
 
-    assert.equal(getDisplay(ctx, "login-modal"), "flex", "the login-modal shows while the session runs");
+    // Each toast standing before the poll is marked, so a toast the poll added is one with no mark, whatever toast left the page meanwhile.
+    ctx.evaluate("for(const toast of document.querySelectorAll('#toast-container .toast')) { toast.setAttribute('data-harness-before', ''); }");
+
+    assert.equal(dialogOpen(ctx, "login-modal"), true, "the login-modal shows while the session runs");
 
     ctx.evaluate("window.harnessIntervals.get(" + String(poll) + ").callback()");
     await ctx.flushAsync();
 
-    assert.equal(getDisplay(ctx, "login-modal"), "none", "the poll hides the login-modal");
-    assert.equal(ctx.evaluate("document.querySelectorAll('#toast-container .toast').length"), shown, "the poll adds no toast");
+    assert.equal(dialogOpen(ctx, "login-modal"), false, "the poll hides the login-modal");
+    assert.equal(ctx.evaluate("document.querySelectorAll('#toast-container .toast:not([data-harness-before])').length"), 0, "the poll adds no toast");
     assert.deepEqual(armed(), before, "and the poll stopped itself");
   });
 
@@ -1162,7 +1166,7 @@ describe("system/login: the login client", () => {
       [ [ "/auth/login", { url: "https://www.nbc.com/live" } ], [ "/auth/login", { service: "fios" } ], [ "/auth/dismiss", { service: "fios" } ],
         [ "/auth/done", null ] ],
       "each click posts what its method posts, with the data attribute its control carries");
-    assert.equal(getDisplay(ctx, "login-modal"), "none", "and Done hid the modal the starts showed");
+    assert.equal(dialogOpen(ctx, "login-modal"), false, "and Done hid the modal the starts showed");
   });
 
   test("a site row's Dismiss, as the server renders it, posts the site's domain", async () => {

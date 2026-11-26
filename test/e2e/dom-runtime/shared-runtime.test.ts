@@ -32,6 +32,9 @@ import { usePageTestCatalog } from "../../helpers/catalog.helpers.ts";
 usePageTestCatalog();
 
 const { ACTIONS } = await import("../../../src/routes/clientActions.shared.ts");
+const { DIALOG_ESCAPE_ATTRIBUTE } = await import("../../../src/routes/components.shared.ts");
+const { dialogOpen } = await import("./config-runtime/config-runtime.helpers.ts");
+const { readTopLayer } = await import("../../../src/testing.helpers.ts");
 const { UNKNOWN_SORT_FIELD_MESSAGE } = await import("../../../src/config/channelSort.ts");
 const { UNKNOWN_COLUMN_MESSAGE } = await import("../../../src/routes/config/channels/endpoints/prefs.ts");
 const { checkThrowingSetupClosesPage, openLandingPage } = await import("../../helpers/dom.helpers.ts");
@@ -174,27 +177,6 @@ function takeFocusCalls(ctx: DisposableDomTestContext): { id: string; preventScr
     { id: string; preventScroll: boolean | null }[];
 }
 
-/**
- * Plants a button and the menu it toggles at the end of the page and shows the menu through toggleDropdown with no event, as a mouse's open does, so no focus
- * moves and a row reads what the page does while a menu is shown.
- * @param ctx - The DOM test context.
- */
-function showMenu(ctx: DisposableDomTestContext): void {
-
-  ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<button id=\"sm-btn\">Menu</button><div class=\"dropdown-menu\" id=\"sm-menu\"><button>Item</button>" +
-    "</div>'); window.harnessExports.toggleDropdown(document.getElementById('sm-btn'), { menu: document.getElementById('sm-menu') });");
-}
-
-/**
- * Reads whether the menu showMenu planted shows.
- * @param ctx - The DOM test context.
- * @returns Whether it does.
- */
-function plantedMenuShown(ctx: DisposableDomTestContext): boolean {
-
-  return ctx.evaluate("document.getElementById('sm-menu').classList.contains('show')") as boolean;
-}
-
 describe("kit/toast: showToast", () => {
 
   test("appends a toast element to #toast-container with the message text and the type class", async () => {
@@ -333,50 +315,55 @@ describe("kit/answers: extractErrorMessage", () => {
 
 describe("kit/dropdowns: the dropdowns object", () => {
 
-  test("addHook deduplicates so the same callback registered twice fires once", async () => {
+  test("a menu's hooks register once under its id, so a second registration is refused and its hook runs once at each close", async () => {
 
-    /* The addHook implementation guards against double-registration via includes(). Without this guard, components that register a hook on every render would
-     * accumulate duplicates and fire the same flush logic N times per close. We register the same callback twice and assert close fires it once.
+    /* A menu's hooks are registered by its id, and a second registration under the same id throws, as the action registry does, so a feature that registered
+     * twice would fail at its start-up rather than run its flush twice at each close. We register one menu's hook, try a second, and assert a close runs it once.
      */
     await using ctx = await openLandingPage();
 
-    ctx.evaluate("window.harnessHookCalls = 0;");
-    ctx.evaluate("const h = () => { window.harnessHookCalls += 1; }; window.harnessExports.dropdowns.addHook(h); window.harnessExports.dropdowns.addHook(h);");
-    ctx.evaluate("window.harnessExports.dropdowns.close();");
+    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<div class=\"dropdown-menu\" id=\"hk-menu\" popover></div>'); window.harnessHookCalls = 0;");
+    ctx.evaluate("window.harnessExports.dropdowns.register('hk-menu', { beforeHide: () => { window.harnessHookCalls += 1; } });");
 
-    assert.equal(ctx.evaluate("window.harnessHookCalls"), 1, "duplicate addHook should result in a single hook call on close");
+    assert.throws(() => ctx.evaluate("window.harnessExports.dropdowns.register('hk-menu', { beforeHide: () => { window.harnessHookCalls += 1; } });"),
+      /already registered/, "a second registration under the menu's id is refused");
+
+    ctx.evaluate("document.getElementById('hk-menu').showPopover(); window.harnessExports.dropdowns.close();");
+
+    assert.equal(ctx.evaluate("window.harnessHookCalls"), 1, "the menu's hook runs once at its close");
   });
 
   test("close fires every distinct registered hook", async () => {
 
-    /* Multiple distinct hooks register independently (e.g., the inline tag editor and a hypothetical other component). close must fire every one. We register
-     * three callbacks that each push into an array and assert all three pushed.
+    /* Each menu registers its own hook, the inline tag editor's save among them, and every close of a menu runs that menu's hook before it hides, whatever
+     * closes it: here a menu another menu's show closes, as an auto popover's show closes the open one, and then the page's close. We register a hook for
+     * each of a set of menus that pushes into an array, open each in turn and close the last, and assert each pushed in order.
      */
     await using ctx = await openLandingPage();
 
-    ctx.evaluate("window.harnessHookOrder = []; window.harnessExports.dropdowns.addHook(() => window.harnessHookOrder.push('a'));");
-    ctx.evaluate("window.harnessExports.dropdowns.addHook(() => window.harnessHookOrder.push('b'));");
-    ctx.evaluate("window.harnessExports.dropdowns.addHook(() => window.harnessHookOrder.push('c'));");
-    ctx.evaluate("window.harnessExports.dropdowns.close();");
+    ctx.evaluate("window.harnessHookOrder = []; for(const id of [ 'a', 'b', 'c' ]) { document.body.insertAdjacentHTML('beforeend', " +
+      "'<div class=\"dropdown-menu\" id=\"hk-' + id + '\" popover></div>'); window.harnessExports.dropdowns.register('hk-' + id, " +
+      "{ beforeHide: () => window.harnessHookOrder.push(id) }); }");
+    ctx.evaluate("for(const id of [ 'a', 'b', 'c' ]) { document.getElementById('hk-' + id).showPopover(); } window.harnessExports.dropdowns.close();");
 
     assert.deepEqual(ctx.evaluateJson("window.harnessHookOrder"), [ "a", "b", "c" ]);
   });
 
-  test("close removes the .show class from every open dropdown menu in the DOM", async () => {
+  test("close hides every open dropdown menu in the DOM", async () => {
 
-    /* The visible "open" state is encoded in the .show class on .dropdown-menu elements. close iterates every such element and strips the class. We seed two
-     * open menus, call close, and confirm both lose .show.
+    /* The open state is each menu's own, read from the page as :popover-open. close hides every menu that reads open. We seed menus, show each, call close, and
+     * confirm none reads open.
      */
     await using ctx = await openLandingPage();
 
     ctx.evaluate(
-      "document.body.insertAdjacentHTML('beforeend', '<div class=\"dropdown-menu show\" id=\"m1\"></div><div class=\"dropdown-menu show\" id=\"m2\"></div>');"
+      "document.body.insertAdjacentHTML('beforeend', '<div class=\"dropdown-menu\" id=\"m1\" popover></div><div class=\"dropdown-menu\" id=\"m2\" popover></div>');"
     );
 
-    ctx.evaluate("window.harnessExports.dropdowns.close();");
+    ctx.evaluate("document.getElementById('m1').showPopover(); document.getElementById('m2').showPopover(); window.harnessExports.dropdowns.close();");
 
-    assert.equal(ctx.document.getElementById("m1")?.classList.contains("show"), false);
-    assert.equal(ctx.document.getElementById("m2")?.classList.contains("show"), false);
+    assert.equal(ctx.document.getElementById("m1")?.matches(":popover-open"), false);
+    assert.equal(ctx.document.getElementById("m2")?.matches(":popover-open"), false);
   });
 });
 
@@ -624,236 +611,60 @@ describe("kit/subtabs: createSubtabSwitch", () => {
   });
 });
 
-describe("kit/portal: positionPortal", () => {
+describe("kit/dropdowns: a menu its button invokes", () => {
 
-  test("writes top/left as pixel strings on the menu's inline style with scrollX/scrollY offsets", async () => {
+  test("a first press on the button opens its menu and a second closes it", async () => {
 
-    /* positionPortal computes a viewport-clamped position for the menu relative to the anchor's bounding rect, then writes the absolute-positioned coordinates
-     * with scroll offsets baked in (so the menu stays attached as the page scrolls). We seed minimal fixtures with known dimensions and assert the inline style
-     * lands as pixel strings in the expected shape.
-     */
-    await using ctx = await openLandingPage();
-
-    ctx.evaluate(
-      "document.body.insertAdjacentHTML('beforeend', '<button id=\"pp-anchor\" style=\"position:absolute;top:50px;left:60px;width:80px;height:30px;\"></button>" +
-      "<div id=\"pp-menu\" style=\"position:absolute;width:100px;height:50px;\"></div>');"
-    );
-
-    ctx.evaluate("window.harnessExports.positionPortal(document.getElementById('pp-menu'), document.getElementById('pp-anchor'));");
-
-    /* The exact computed values depend on happy-dom's layout (which is best-effort, not pixel-precise like a real browser), so we assert structural shape -
-     * the style values are pixel strings - rather than specific numbers. The contract that matters is that positionPortal wrote SOMETHING to top/left in the
-     * pixel-string format.
-     */
-    const top = ctx.evaluate("document.getElementById('pp-menu').style.top") as string;
-    const left = ctx.evaluate("document.getElementById('pp-menu').style.left") as string;
-
-    assert.match(top, /^-?\d+px$/, "menu.style.top should be a pixel string");
-    assert.match(left, /^-?\d+px$/, "menu.style.left should be a pixel string");
-  });
-
-  // The geometry a placement row stubs: the menu's height, the page's vertical scroll and the window's height.
-  interface Geometry {
-
-    readonly menuHeight: number;
-    readonly scrollY: number;
-    readonly windowHeight: number;
-  }
-
-  // The style a placement writes on the menu, each property read as its inline value.
-  interface PlacedStyle {
-
-    readonly boxSizing: string;
-    readonly left: string;
-    readonly maxHeight: string;
-    readonly overflowY: string;
-    readonly overscrollBehavior: string;
-    readonly top: string;
-  }
-
-  /**
-   * Plants an anchor and a menu whose geometry the page cannot lay out, each stubbed: the anchor's box, the menu's height, the window's height and its scroll.
-   * The menu carries 4px of vertical padding and a 1px border, the frame the page's dropdown menu draws with.
-   * @param ctx - The DOM test context.
-   * @param geometry - The menu's height, the window's height and the page's vertical scroll.
-   * @returns The style the placement wrote on the menu.
-   */
-  function placeMenu(ctx: DisposableDomTestContext, geometry: Geometry): PlacedStyle {
-
-    ctx.evaluate(
-      "document.body.insertAdjacentHTML('beforeend', '<button id=\"pp-anchor\"></button><div id=\"pp-menu\" style=\"padding: 4px 0; border: 1px solid;\"></div>');" +
-      "document.getElementById('pp-anchor').getBoundingClientRect = () => ({ bottom: 330, height: 30, left: 60, right: 140, top: 300, width: 80 });" +
-      "Object.defineProperty(document.getElementById('pp-menu'), 'offsetHeight', { configurable: true, value: " + String(geometry.menuHeight) + " });" +
-      "Object.defineProperty(window, 'innerHeight', { configurable: true, value: " + String(geometry.windowHeight) + " });" +
-      "Object.defineProperty(window, 'scrollY', { configurable: true, value: " + String(geometry.scrollY) + " });" +
-      "window.harnessExports.positionPortal(document.getElementById('pp-menu'), document.getElementById('pp-anchor'));"
-    );
-
-    return ctx.evaluateJson("(() => { const style = document.getElementById('pp-menu').style; return { boxSizing: style.boxSizing ?? '', left: style.left, " +
-      "maxHeight: style.maxHeight, overflowY: style.overflowY, overscrollBehavior: style.overscrollBehavior ?? '', top: style.top }; })()") as PlacedStyle;
-  }
-
-  test("a menu taller than the room below and above its anchor opens 4px inside the window's top, its whole box capped at the window less 4px at each edge, " +
-    "and scrolls inside itself with its end contained", async () => {
-
-    await using ctx = await openLandingPage();
-
-    // The window is 600px and the menu 900px, so it fits neither below the anchor's bottom at 330 nor above its top at 300. The cap is the window less 8px for the
-    // edges and 10px for the menu's padding and border, and the menu's own box model is left as the page draws it.
-    const style = placeMenu(ctx, { menuHeight: 900, scrollY: 100, windowHeight: 600 });
-
-    assert.equal(style.top, "104px", "the menu's top is held 4px inside the window, the page's scroll added");
-    assert.equal(style.maxHeight, "582px", "the menu's whole box, its padding and border among it, fits the window less 4px at each edge");
-    assert.equal(style.boxSizing, "", "and the box model is the page's own");
-    assert.equal(style.overflowY, "auto", "a menu taller than its cap scrolls inside itself");
-    assert.equal(style.overscrollBehavior, "contain", "and a scroll that reaches its end stays in the menu");
-  });
-
-  test("a menu that fits below its anchor opens just under it", async () => {
-
-    await using ctx = await openLandingPage();
-
-    const style = placeMenu(ctx, { menuHeight: 100, scrollY: 0, windowHeight: 600 });
-
-    assert.equal(style.top, "332px", "the menu opens 2px under the anchor's bottom");
-    assert.equal(style.left, "60px", "at the anchor's left edge");
-  });
-});
-
-describe("kit/dropdowns: toggleDropdown", () => {
-
-  test("first call adds .show to the menu and registers scroll/resize listeners; second call closes it", async () => {
-
-    /* toggleDropdown is the user-facing dropdown lifecycle. First click on the trigger button: portal the menu under document.body, add .show, wire scroll
-     * + resize listeners that close the menu when the page moves. Second click: closeAllDropdowns runs (which strips .show and removes the listeners). We
-     * assert the show-class transition; listener wire-up is harder to verify directly but is exercised by the dropdowns.close test elsewhere in this suite.
+    /* A menu's button names it through popovertarget, so a press opens the menu and a second press closes it, the page's script running for neither. We assert
+     * the open state the page reads after each press.
      */
     await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "document.body.insertAdjacentHTML('beforeend', " +
-      "'<button id=\"td-btn\">trigger</button>' + " +
-      "'<div class=\"dropdown-menu\" id=\"td-menu\"></div>');"
+      "'<button id=\"td-btn\" popovertarget=\"td-menu\">trigger</button>' + " +
+      "'<div class=\"dropdown-menu\" id=\"td-menu\" popover></div>');"
     );
 
-    // First call - menu opens.
-    ctx.evaluate(
-      "window.harnessExports.toggleDropdown(document.getElementById('td-btn'), { menu: document.getElementById('td-menu') });"
-    );
+    ctx.evaluate("document.getElementById('td-btn').click();");
 
-    assert.equal(ctx.document.getElementById("td-menu")?.classList.contains("show"), true, "first toggle should add .show to the menu");
+    assert.equal(ctx.document.getElementById("td-menu")?.matches(":popover-open"), true, "the first press opens the menu");
 
-    // Second call on the same trigger - menu closes (closeAllDropdowns strips the class before the early-return).
-    ctx.evaluate(
-      "window.harnessExports.toggleDropdown(document.getElementById('td-btn'), { menu: document.getElementById('td-menu') });"
-    );
+    ctx.evaluate("document.getElementById('td-btn').click();");
 
-    assert.equal(ctx.document.getElementById("td-menu")?.classList.contains("show"), false, "second toggle should remove .show from the menu");
-  });
-
-  test("onOpen callback fires after show but before final positioning so content can size correctly", async () => {
-
-    /* The onOpen lifecycle hook lets the caller populate menu content before positionPortal measures the menu's offsetWidth/offsetHeight. The contract: onOpen
-     * receives the menu element AFTER show is added (so display:block is computed and measurement is possible) and BEFORE positionPortal runs (so the new
-     * dimensions feed into clamping). We confirm the call shape via a captured argument.
-     */
-    await using ctx = await openLandingPage();
-
-    ctx.evaluate(
-      "document.body.insertAdjacentHTML('beforeend', " +
-      "'<button id=\"td2-btn\">trigger</button>' + " +
-      "'<div class=\"dropdown-menu\" id=\"td2-menu\"></div>');"
-    );
-
-    ctx.evaluate(
-      "window.harnessOnOpenSawShow = null;" +
-      "window.harnessExports.toggleDropdown(document.getElementById('td2-btn'), {" +
-      "  menu: document.getElementById('td2-menu')," +
-      "  onOpen: (m) => { window.harnessOnOpenSawShow = m.classList.contains('show'); }" +
-      " });"
-    );
-
-    assert.equal(ctx.evaluate("window.harnessOnOpenSawShow"), true, "onOpen should observe the menu with .show already added");
-  });
-
-  test("a closed menu leaves no window listener", async () => {
-
-    // A shown menu closes on a resize of the window through a listener its close ends. A before-close hook counts the closes, so a resize after the close that
-    // still reached a listener would run one more.
-    await using ctx = await openLandingPage();
-
-    ctx.evaluate("window.harnessCloses = 0; window.harnessExports.dropdowns.addHook(() => { window.harnessCloses++; });");
-    showMenu(ctx);
-    ctx.evaluate("window.harnessExports.dropdowns.close();");
-
-    const closes = ctx.evaluate("window.harnessCloses");
-
-    assert.ok(Number(closes) > 0, "precondition: the hook counts the closes");
-
-    ctx.evaluate("window.dispatchEvent(new Event('resize'));");
-
-    assert.equal(ctx.evaluate("window.harnessCloses"), closes, "a resize after the close runs no close");
-  });
-
-  test("a scroll inside the shown menu leaves it open, and a scroll of the page or of another element closes it", async () => {
-
-    await using ctx = await openLandingPage();
-
-    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<button id=\"sc-btn\">trigger</button><div class=\"dropdown-menu\" id=\"sc-menu\">" +
-      "<div id=\"sc-inner\"></div></div><div id=\"sc-other\"></div>');");
-
-    const open = (): void => {
-
-      ctx.evaluate("window.harnessExports.toggleDropdown(document.getElementById('sc-btn'), { menu: document.getElementById('sc-menu') });");
-    };
-    const shown = (): boolean => ctx.document.getElementById("sc-menu")?.classList.contains("show") ?? false;
-
-    open();
-    ctx.evaluate("document.getElementById('sc-menu').dispatchEvent(new Event('scroll'));");
-
-    assert.equal(shown(), true, "the menu's own scroll leaves it open");
-
-    ctx.evaluate("document.getElementById('sc-inner').dispatchEvent(new Event('scroll'));");
-
-    assert.equal(shown(), true, "and so does a scroll of an element inside it");
-
-    ctx.evaluate("document.dispatchEvent(new Event('scroll'));");
-
-    assert.equal(shown(), false, "a scroll of the page closes it");
-
-    open();
-    ctx.evaluate("document.getElementById('sc-other').dispatchEvent(new Event('scroll'));");
-
-    assert.equal(shown(), false, "and so does a scroll of an element outside every menu");
+    assert.equal(ctx.document.getElementById("td-menu")?.matches(":popover-open"), false, "the second press closes it");
   });
 
   /**
-   * Plants a toggle carrying the shared toggle action with its menu after it, holding a disabled button, a hidden one and three enabled, and a button outside
-   * them, and records every focus call from there on.
+   * Plants a toggle naming its menu after it, holding a disabled button, a hidden one and three enabled, and a button outside them, and records every focus
+   * call from there on.
    * @param ctx - The DOM test context.
    */
   function plantKeyMenu(ctx: DisposableDomTestContext): void {
 
     ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<button id=\"km-out\">Outside</button><div class=\"dropdown\"><button id=\"km-btn\" " +
-      "data-click-action=\"" + ACTIONS.toggleDropdown + "\">Menu</button><div class=\"dropdown-menu\" id=\"km-menu\"><button id=\"km-off\" disabled>Off</button>" +
+      "popovertarget=\"km-menu\">Menu</button><div class=\"dropdown-menu\" id=\"km-menu\" popover><button id=\"km-off\" disabled>Off</button>" +
       "<button id=\"km-hidden\" style=\"display: none;\">Hidden</button><button id=\"km-a\">A</button><button id=\"km-b\">B</button><button id=\"km-c\">C</button>" +
       "</div></div>');");
     recordFocusCalls(ctx);
   }
 
-  // A key's press on the toggle: the focus on it and the click a browser makes of Enter or Space, whose detail reads 0.
-  const openByKey = (ctx: DisposableDomTestContext): void => {
+  // A key's press on the toggle: the focus on it and the click a browser makes of Enter or Space, whose detail reads 0, then the task in which the menu's toggle
+  // places its first focus.
+  const openByKey = async (ctx: DisposableDomTestContext): Promise<void> => {
 
     ctx.evaluate("document.getElementById('km-btn').focus(); document.getElementById('km-btn').click();");
+    await ctx.flushAsync();
   };
 
-  // A mouse's click on the toggle, whose detail reads 1.
-  const openByMouse = (ctx: DisposableDomTestContext): void => {
+  // A mouse's click on the toggle, whose detail reads 1, then the task its toggle runs in.
+  const openByMouse = async (ctx: DisposableDomTestContext): Promise<void> => {
 
     ctx.evaluate("document.getElementById('km-btn').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));");
+    await ctx.flushAsync();
   };
 
-  const menuShown = (ctx: DisposableDomTestContext): boolean => ctx.evaluate("document.getElementById('km-menu').classList.contains('show')") as boolean;
+  const menuShown = (ctx: DisposableDomTestContext): boolean => ctx.evaluate("document.getElementById('km-menu').matches(':popover-open')") as boolean;
   const focusedId = (ctx: DisposableDomTestContext): string => ctx.evaluate("document.activeElement ? document.activeElement.id : ''") as string;
 
   test("a key's press opens the menu with the focus on its first enabled shown control, the page left unscrolled", async () => {
@@ -861,7 +672,7 @@ describe("kit/dropdowns: toggleDropdown", () => {
     await using ctx = await openLandingPage();
 
     plantKeyMenu(ctx);
-    openByKey(ctx);
+    await openByKey(ctx);
 
     assert.equal(menuShown(ctx), true);
     assert.equal(focusedId(ctx), "km-a", "the disabled and hidden controls are passed over");
@@ -875,7 +686,7 @@ describe("kit/dropdowns: toggleDropdown", () => {
     plantKeyMenu(ctx);
     ctx.evaluate("document.getElementById('km-out').focus();");
     takeFocusCalls(ctx);
-    openByMouse(ctx);
+    await openByMouse(ctx);
 
     assert.equal(menuShown(ctx), true);
     assert.deepEqual(takeFocusCalls(ctx), [], "no control is focused");
@@ -887,7 +698,7 @@ describe("kit/dropdowns: toggleDropdown", () => {
     await using ctx = await openLandingPage();
 
     plantKeyMenu(ctx);
-    openByKey(ctx);
+    await openByKey(ctx);
 
     assert.equal(press(ctx, "key: 'Escape'"), true, "the Escape is marked handled");
     assert.equal(menuShown(ctx), false, "the menu closes");
@@ -901,7 +712,7 @@ describe("kit/dropdowns: toggleDropdown", () => {
 
     plantKeyMenu(ctx);
     ctx.evaluate("document.activeElement?.blur();");
-    openByMouse(ctx);
+    await openByMouse(ctx);
 
     assert.equal(press(ctx, "key: 'Escape'", "document.body"), true, "the Escape is marked handled");
     assert.equal(menuShown(ctx), false, "the menu closes");
@@ -913,7 +724,7 @@ describe("kit/dropdowns: toggleDropdown", () => {
     await using ctx = await openLandingPage();
 
     plantKeyMenu(ctx);
-    openByMouse(ctx);
+    await openByMouse(ctx);
     ctx.evaluate("document.getElementById('km-a').focus();");
     press(ctx, "key: 'Escape', isComposing: true");
 
@@ -931,13 +742,13 @@ describe("kit/dropdowns: toggleDropdown", () => {
     await using ctx = await openLandingPage();
 
     plantKeyMenu(ctx);
-    openByKey(ctx);
+    await openByKey(ctx);
 
     assert.equal(press(ctx, "key: 'Tab', shiftKey: true"), true, "Shift+Tab on the first stop is marked handled");
     assert.equal(menuShown(ctx), false, "and closes the menu");
     assert.equal(focusedId(ctx), "km-btn", "onto its toggle");
 
-    openByKey(ctx);
+    await openByKey(ctx);
     ctx.evaluate("document.getElementById('km-c').focus();");
 
     assert.equal(press(ctx, "key: 'Tab'"), true, "Tab on the last stop is marked handled");
@@ -950,7 +761,7 @@ describe("kit/dropdowns: toggleDropdown", () => {
     await using ctx = await openLandingPage();
 
     plantKeyMenu(ctx);
-    openByKey(ctx);
+    await openByKey(ctx);
     ctx.evaluate("document.getElementById('km-b').focus();");
 
     assert.equal(press(ctx, "key: 'Tab'"), false, "the step is the browser's");
@@ -963,7 +774,7 @@ describe("kit/dropdowns: toggleDropdown", () => {
     await using ctx = await openLandingPage();
 
     plantKeyMenu(ctx);
-    openByKey(ctx);
+    await openByKey(ctx);
 
     assert.equal(focusedId(ctx), "km-a", "precondition: the key's open put the focus in the menu");
 
@@ -972,7 +783,7 @@ describe("kit/dropdowns: toggleDropdown", () => {
     assert.equal(focusedId(ctx), "km-btn", "a focus the menu held goes to its toggle");
 
     ctx.evaluate("document.getElementById('km-out').focus();");
-    openByMouse(ctx);
+    await openByMouse(ctx);
     takeFocusCalls(ctx);
     ctx.evaluate("window.harnessExports.dropdowns.close();");
 
@@ -985,11 +796,12 @@ describe("kit/dropdowns: toggleDropdown", () => {
 
     await using ctx = await openLandingPage();
 
-    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<div class=\"dropdown\"><button id=\"em-btn\" data-click-action=\"" + ACTIONS.toggleDropdown +
-      "\">Menu</button><div class=\"dropdown-menu\" id=\"em-menu\"><div class=\"dropdown-divider\"></div></div></div>');");
+    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<div class=\"dropdown\"><button id=\"em-btn\" popovertarget=\"em-menu\">Menu</button>" +
+      "<div class=\"dropdown-menu\" id=\"em-menu\" popover><div class=\"dropdown-divider\"></div></div></div>');");
     ctx.evaluate("document.getElementById('em-btn').focus(); document.getElementById('em-btn').click();");
+    await ctx.flushAsync();
 
-    assert.equal(ctx.evaluate("document.getElementById('em-menu').classList.contains('show')"), true, "the menu opens");
+    assert.equal(ctx.evaluate("document.getElementById('em-menu').matches(':popover-open')"), true, "the menu opens");
     assert.equal(focusedId(ctx), "em-btn", "and the focus stays on its toggle");
   });
 
@@ -999,7 +811,7 @@ describe("kit/dropdowns: toggleDropdown", () => {
 
     plantKeyMenu(ctx);
     ctx.evaluate("document.getElementById('km-out').focus();");
-    openByMouse(ctx);
+    await openByMouse(ctx);
 
     assert.equal(press(ctx, "key: 'Escape'"), true, "the Escape is marked handled");
     assert.equal(menuShown(ctx), false, "the menu closes");
@@ -1022,7 +834,7 @@ describe("kit/dropdowns: toggleDropdown", () => {
     await using ctx = await openLandingPage();
 
     plantKeyMenu(ctx);
-    openByKey(ctx);
+    await openByKey(ctx);
 
     assert.deepEqual(step(ctx, "ArrowDown"), { focused: "km-b", handled: true }, "Down moves to the next stop");
     assert.deepEqual(step(ctx, "ArrowDown"), { focused: "km-c", handled: true }, "and again");
@@ -1035,7 +847,7 @@ describe("kit/dropdowns: toggleDropdown", () => {
     await using ctx = await openLandingPage();
 
     plantKeyMenu(ctx);
-    openByKey(ctx);
+    await openByKey(ctx);
 
     assert.deepEqual(step(ctx, "ArrowUp"), { focused: "km-a", handled: true }, "Up on the first stop stays there");
 
@@ -1049,7 +861,7 @@ describe("kit/dropdowns: toggleDropdown", () => {
     await using ctx = await openLandingPage();
 
     plantKeyMenu(ctx);
-    openByKey(ctx);
+    await openByKey(ctx);
     ctx.evaluate("document.getElementById('km-b').focus();");
 
     assert.deepEqual(step(ctx, "End"), { focused: "km-c", handled: true }, "End moves to the last stop");
@@ -1057,23 +869,24 @@ describe("kit/dropdowns: toggleDropdown", () => {
   });
 
   /**
-   * Plants a toggle carrying the shared toggle action with its menu after it, holding a text input, a number input, a checkbox and a button, and opens it by key,
-   * the focus on its text input.
+   * Plants a toggle naming its menu after it, holding a text input, a number input, a checkbox and a button, and opens it by key, the focus on its text input
+   * once the menu shows.
    * @param ctx - The DOM test context.
    */
-  function openInputMenu(ctx: DisposableDomTestContext): void {
+  async function openInputMenu(ctx: DisposableDomTestContext): Promise<void> {
 
-    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<div class=\"dropdown\"><button id=\"im-btn\" data-click-action=\"" + ACTIONS.toggleDropdown +
-      "\">Menu</button><div class=\"dropdown-menu\" id=\"im-menu\"><input type=\"text\" id=\"im-text\"><input type=\"number\" id=\"im-number\">" +
+    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<div class=\"dropdown\"><button id=\"im-btn\" popovertarget=\"im-menu\">Menu</button>" +
+      "<div class=\"dropdown-menu\" id=\"im-menu\" popover><input type=\"text\" id=\"im-text\"><input type=\"number\" id=\"im-number\">" +
       "<input type=\"checkbox\" id=\"im-check\"><button id=\"im-a\">A</button></div></div>');");
     ctx.evaluate("document.getElementById('im-btn').focus(); document.getElementById('im-btn').click();");
+    await ctx.flushAsync();
   }
 
   test("a text input and a number input in a menu keep Down, Up, Home and End as their own, unhandled", async () => {
 
     await using ctx = await openLandingPage();
 
-    openInputMenu(ctx);
+    await openInputMenu(ctx);
 
     for(const id of [ "im-text", "im-number" ]) {
 
@@ -1090,7 +903,7 @@ describe("kit/dropdowns: toggleDropdown", () => {
 
     await using ctx = await openLandingPage();
 
-    openInputMenu(ctx);
+    await openInputMenu(ctx);
     ctx.evaluate("document.getElementById('im-check').focus();");
 
     assert.deepEqual(step(ctx, "ArrowDown"), { focused: "im-a", handled: true });
@@ -1102,7 +915,7 @@ describe("kit/dropdowns: toggleDropdown", () => {
 
     plantKeyMenu(ctx);
     ctx.evaluate("document.getElementById('km-btn').focus();");
-    openByMouse(ctx);
+    await openByMouse(ctx);
 
     for(const [ key, stop ] of ENTRY_STOPS) {
 
@@ -1118,7 +931,7 @@ describe("kit/dropdowns: toggleDropdown", () => {
 
     plantKeyMenu(ctx);
     ctx.evaluate("document.activeElement?.blur();");
-    openByMouse(ctx);
+    await openByMouse(ctx);
 
     for(const [ key, stop ] of ENTRY_STOPS) {
 
@@ -1133,9 +946,10 @@ describe("kit/dropdowns: toggleDropdown", () => {
 
     await using ctx = await openLandingPage();
 
-    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<div class=\"dropdown\"><button id=\"em-btn\" data-click-action=\"" + ACTIONS.toggleDropdown +
-      "\">Menu</button><div class=\"dropdown-menu\" id=\"em-menu\"><div class=\"dropdown-divider\"></div></div></div>');");
+    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<div class=\"dropdown\"><button id=\"em-btn\" popovertarget=\"em-menu\">Menu</button>" +
+      "<div class=\"dropdown-menu\" id=\"em-menu\" popover><div class=\"dropdown-divider\"></div></div></div>');");
     ctx.evaluate("document.getElementById('em-btn').focus(); document.getElementById('em-btn').click();");
+    await ctx.flushAsync();
 
     for(const key of [ "ArrowDown", "ArrowUp", "Home", "End" ]) {
 
@@ -1148,7 +962,7 @@ describe("kit/dropdowns: toggleDropdown", () => {
     await using ctx = await openLandingPage();
 
     plantKeyMenu(ctx);
-    openByKey(ctx);
+    await openByKey(ctx);
 
     for(const init of [ "key: 'ArrowDown', altKey: true", "key: 'ArrowDown', ctrlKey: true", "key: 'ArrowDown', metaKey: true", "key: 'End', isComposing: true" ]) {
 
@@ -1168,14 +982,14 @@ describe("kit/dropdowns: toggleDropdown", () => {
   });
 
   /**
-   * Plants a button outside every menu and a toggle carrying the shared toggle action with its menu after it, holding a text input, a textarea, a select, a
-   * checkbox and a button, opens the menu as a mouse's click does, and plants the menu's height as a browser would measure it, since the DOM lays nothing out.
+   * Plants a button outside every menu and a toggle naming its menu after it, holding a text input, a textarea, a select, a checkbox and a button, opens the
+   * menu as a mouse's click does, and plants the menu's height as a browser would measure it, since the DOM lays nothing out.
    * @param ctx - The DOM test context.
    */
   function openFormMenu(ctx: DisposableDomTestContext): void {
 
     ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<button id=\"fm-out\">Outside</button><div class=\"dropdown\"><button id=\"fm-btn\" " +
-      "data-click-action=\"" + ACTIONS.toggleDropdown + "\">Menu</button><div class=\"dropdown-menu\" id=\"fm-menu\"><input type=\"text\" id=\"fm-text\">" +
+      "popovertarget=\"fm-menu\">Menu</button><div class=\"dropdown-menu\" id=\"fm-menu\" popover><input type=\"text\" id=\"fm-text\">" +
       "<textarea id=\"fm-area\"></textarea><select id=\"fm-select\"><option>One</option></select><input type=\"checkbox\" id=\"fm-check\">" +
       "<button id=\"fm-a\">A</button></div></div>');");
     ctx.evaluate("document.getElementById('fm-btn').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));");
@@ -1196,7 +1010,7 @@ describe("kit/dropdowns: toggleDropdown", () => {
     return { focused: focusedId(ctx), handled, scrollTop: ctx.evaluate("document.getElementById('fm-menu').scrollTop") as number };
   };
 
-  const formMenuShown = (ctx: DisposableDomTestContext): boolean => ctx.evaluate("document.getElementById('fm-menu').classList.contains('show')") as boolean;
+  const formMenuShown = (ctx: DisposableDomTestContext): boolean => ctx.evaluate("document.getElementById('fm-menu').matches(':popover-open')") as boolean;
 
   test("Page Down and Page Up from a stop, a text input, the toggle and the page's body scroll the menu down and up by its height, each marked handled and " +
     "moving no focus", async () => {
@@ -1653,41 +1467,38 @@ describe("kit/render: processServiceDisplays", () => {
 describe("kit/modal: modalDialog", () => {
 
   /**
-   * Inserts a modal of the shell's shape at the end of the body, its X counting the clicks that reach it, so a row can tell Escape reached the X.
+   * Inserts a dialog of the shell's shape at the end of the body, its X the control its Escape presses and counting the clicks that reach it, so a row can tell
+   * Escape reached the X.
    * @param ctx - The DOM test context.
-   * @param id - The modal's id.
+   * @param id - The dialog's id.
    * @param content - The markup of its content.
    */
   function seedModal(ctx: DisposableDomTestContext, id: string, content = ""): void {
 
     ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '" +
-      "<div id=\"" + id + "\" class=\"wizard-modal\" style=\"display: none;\">" +
-      "<div class=\"wizard-header\"><button class=\"wizard-close\" id=\"" + id + "-x\">X</button></div>" +
-      "<div class=\"wizard-content\">" + content + "</div></div>');" +
+      "<dialog id=\"" + id + "\" class=\"wizard-modal\" closedby=\"none\">" +
+      "<div class=\"wizard-header\"><button class=\"wizard-close\" id=\"" + id + "-x\" " + DIALOG_ESCAPE_ATTRIBUTE + ">X</button></div>" +
+      "<div class=\"wizard-content\">" + content + "</div></dialog>');" +
       "window.harnessXClicks = window.harnessXClicks || {}; window.harnessXClicks['" + id + "'] = 0;" +
       "document.getElementById('" + id + "-x').addEventListener('click', () => { window.harnessXClicks['" + id + "']++; });");
   }
 
   const activeId = (ctx: DisposableDomTestContext): string => ctx.evaluate("document.activeElement ? document.activeElement.id : ''") as string;
-  const displayOf = (ctx: DisposableDomTestContext, id: string): string => ctx.evaluate("document.getElementById('" + id + "').style.display") as string;
-  const scrollLock = (ctx: DisposableDomTestContext): string => ctx.evaluate("document.body.style.overflow") as string;
 
-  test("open shows the modal with the scroll lock and the focus on its content; close hides it, releases the lock and gives the focus to the opener", async () => {
+  test("open shows the modal with the focus on its content; close hides it and gives the focus to the opener", async () => {
 
     await using ctx = await openLandingPage();
 
     seedModal(ctx, "m1", "<input id=\\\"m1-first\\\">");
     ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<button id=\"opener\">Open</button>');");
-    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('m1'), document.getElementById('opener'));");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('m1'), { opener: document.getElementById('opener') });");
 
-    assert.equal(displayOf(ctx, "m1"), "flex");
-    assert.equal(scrollLock(ctx), "hidden");
+    assert.equal(dialogOpen(ctx, "m1"), true);
     assert.equal(activeId(ctx), "m1-first", "the first control in the content takes the focus ahead of the X");
 
     ctx.evaluate("window.harnessExports.modalDialog.close(document.getElementById('m1'));");
 
-    assert.equal(displayOf(ctx, "m1"), "none");
-    assert.equal(scrollLock(ctx), "");
+    assert.equal(dialogOpen(ctx, "m1"), false);
     assert.equal(activeId(ctx), "opener");
   });
 
@@ -1710,19 +1521,17 @@ describe("kit/modal: modalDialog", () => {
     ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<button id=\"opener-a\">A</button><button id=\"opener-b\">B</button>');");
     ctx.evaluate("window.harnessExports.modalDialog.close(document.getElementById('m2'));");
 
-    assert.equal(displayOf(ctx, "m2"), "none", "a close with none open leaves the modal as it was");
-    assert.equal(scrollLock(ctx), "", "and no lock is touched");
+    assert.equal(dialogOpen(ctx, "m2"), false, "a close with none open leaves the modal as it was");
 
-    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('m1'), document.getElementById('opener-a'));");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('m1'), { opener: document.getElementById('opener-a') });");
     ctx.evaluate("document.getElementById('m1-x').focus();");
-    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('m1'), document.getElementById('opener-b'));");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('m1'), { opener: document.getElementById('opener-b') });");
 
     assert.equal(activeId(ctx), "m1-x", "a repeat open moves no focus");
 
     ctx.evaluate("window.harnessExports.modalDialog.close(document.getElementById('m2'));");
 
-    assert.equal(displayOf(ctx, "m1"), "flex", "closing a modal that is not open leaves the open one");
-    assert.equal(scrollLock(ctx), "hidden", "and its lock");
+    assert.equal(dialogOpen(ctx, "m1"), true, "closing a modal that is not open leaves the open one");
     assert.equal(activeId(ctx), "m1-x", "and the focus");
 
     ctx.evaluate("window.harnessExports.modalDialog.close(document.getElementById('m1'));");
@@ -1736,17 +1545,19 @@ describe("kit/modal: modalDialog", () => {
 
   test("a dialog a menu's item opens gives the focus on its close to that menu's toggle, because the menu has hidden the item", async () => {
 
-    // The item closes its menu as its close modifier does and then opens the dialog from itself, the order the dispatcher runs a menu item's modifier and action in.
+    // The item opens the dialog from itself, its own action running before its menu hides, and the dialog's open closes the menus first.
     await using ctx = await openLandingPage();
 
     seedModal(ctx, "m1", "<input id=\\\"m1-first\\\">");
-    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<div class=\"dropdown\"><button id=\"dm-btn\" data-click-action=\"" + ACTIONS.toggleDropdown +
-      "\">Menu</button><div class=\"dropdown-menu\"><button id=\"dm-item\">Open</button></div></div>');");
+    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<div class=\"dropdown\"><button id=\"dm-btn\" popovertarget=\"dm-menu\">Menu</button>" +
+      "<div class=\"dropdown-menu\" id=\"dm-menu\" popover><button id=\"dm-item\">Open</button></div></div>');");
     ctx.evaluate("document.getElementById('dm-btn').focus(); document.getElementById('dm-btn').click();");
+    await ctx.flushAsync();
 
     assert.equal(activeId(ctx), "dm-item", "precondition: a key opened the menu onto its item");
 
-    ctx.evaluate("window.harnessExports.dropdowns.close(); window.harnessExports.modalDialog.open(document.getElementById('m1'), document.getElementById('dm-item'));");
+    ctx.evaluate("window.harnessExports.dropdowns.close(); " +
+      "window.harnessExports.modalDialog.open(document.getElementById('m1'), { opener: document.getElementById('dm-item') });");
     ctx.evaluate("window.harnessExports.modalDialog.close(document.getElementById('m1'));");
 
     assert.equal(activeId(ctx), "dm-btn", "the dialog's close lands on the menu's toggle");
@@ -1757,10 +1568,12 @@ describe("kit/modal: modalDialog", () => {
     await using ctx = await openLandingPage();
 
     seedModal(ctx, "m1", "<input id=\\\"m1-first\\\">");
-    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<div class=\"dropdown\"><button id=\"de-btn\" data-click-action=\"" + ACTIONS.toggleDropdown +
-      "\">Menu</button><div class=\"dropdown-menu\"><button id=\"de-item\">Open</button></div></div>');");
+    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<div class=\"dropdown\"><button id=\"de-btn\" popovertarget=\"de-menu\">Menu</button>" +
+      "<div class=\"dropdown-menu\" id=\"de-menu\" popover><button id=\"de-item\">Open</button></div></div>');");
     ctx.evaluate("document.getElementById('de-btn').focus(); document.getElementById('de-btn').click();");
-    ctx.evaluate("window.harnessExports.dropdowns.close(); window.harnessExports.modalDialog.open(document.getElementById('m1'), document.getElementById('de-item'));");
+    await ctx.flushAsync();
+    ctx.evaluate("window.harnessExports.dropdowns.close(); " +
+      "window.harnessExports.modalDialog.open(document.getElementById('m1'), { opener: document.getElementById('de-item') });");
 
     assert.equal(activeId(ctx), "m1-first", "precondition: the dialog holds the focus");
 
@@ -1776,38 +1589,11 @@ describe("kit/modal: modalDialog", () => {
     seedModal(ctx, "m1");
     ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<button id=\"opener\">Open</button>');");
     ctx.evaluate("window.harnessOpener = document.getElementById('opener'); " +
-      "window.harnessExports.modalDialog.open(document.getElementById('m1'), window.harnessOpener);");
+      "window.harnessExports.modalDialog.open(document.getElementById('m1'), { opener: window.harnessOpener });");
     ctx.evaluate("window.harnessOpener.remove(); window.harnessExports.modalDialog.close(document.getElementById('m1'));");
 
     assert.notEqual(activeId(ctx), "opener");
-    assert.equal(displayOf(ctx, "m1"), "none", "the close still lands");
-  });
-
-  test("Tab and Shift+Tab wrap at the modal's ends, skip what Tab cannot reach, bring back a focus that left, and leave every other step to the browser", async () => {
-
-    await using ctx = await openLandingPage();
-
-    seedModal(ctx, "m1", "<input id=\\\"a\\\"><input type=\\\"hidden\\\" id=\\\"gone-hidden\\\"><button id=\\\"gone-disabled\\\" disabled>D</button>" +
-      "<button id=\\\"gone-negative\\\" tabindex=\\\"-1\\\">N</button><div style=\\\"display: none;\\\"><button id=\\\"gone-shown\\\">S</button></div>" +
-      "<button id=\\\"b\\\">B</button>");
-    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<button id=\"outside\">Outside</button>');");
-    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('m1'));");
-    ctx.evaluate("document.getElementById('b').focus();");
-
-    assert.equal(press(ctx, "key: 'Tab'"), true, "Tab at the last stop is the namespace's");
-    assert.equal(activeId(ctx), "m1-x", "and wraps to the first, the X");
-    assert.equal(press(ctx, "key: 'Tab', shiftKey: true"), true, "Shift+Tab at the first stop is the namespace's");
-    assert.equal(activeId(ctx), "b", "and wraps to the last control Tab reaches");
-
-    ctx.evaluate("document.getElementById('a').focus();");
-
-    assert.equal(press(ctx, "key: 'Tab'"), false, "a step between the ends is the browser's");
-    assert.equal(activeId(ctx), "a");
-
-    ctx.evaluate("document.getElementById('outside').focus();");
-
-    assert.equal(press(ctx, "key: 'Tab'"), true, "a focus outside the modal comes back");
-    assert.equal(activeId(ctx), "m1-x");
+    assert.equal(dialogOpen(ctx, "m1"), false, "the close still lands");
   });
 
   test("Escape clicks the X, unless a control already handled it or an input method is composing, and a modal with no X keeps it to itself", async () => {
@@ -1837,10 +1623,11 @@ describe("kit/modal: modalDialog", () => {
     ctx.evaluate("document.getElementById('m1-x').remove();");
 
     assert.equal(press(ctx, "key: 'Escape'"), false, "with no X Escape does nothing");
-    assert.equal(displayOf(ctx, "m1"), "flex", "and the modal stays");
+    assert.equal(dialogOpen(ctx, "m1"), true, "and the modal stays");
   });
 
-  test("a modal in a hidden tab holds no scroll lock, focus or keys until tabactivated finds it shown, and hiding it again lets go", async () => {
+  test("a modal in a hidden tab shows and holds the focus and the keys only once tabactivated finds its tab shown, and hiding the tab again closes it until " +
+    "the tab returns", async () => {
 
     await using ctx = await openLandingPage();
 
@@ -1852,17 +1639,15 @@ describe("kit/modal: modalDialog", () => {
       ".replaceWith(copy); })();");
     ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('setup-modal'));");
 
-    assert.equal(displayOf(ctx, "setup-modal"), "flex", "the open stands");
-    assert.equal(scrollLock(ctx), "", "the served page's Overview shows, so no lock");
+    assert.equal(dialogOpen(ctx, "setup-modal"), false, "the open waits while the served page's Overview shows");
     assert.equal(ctx.evaluate("document.getElementById('setup-modal').contains(document.activeElement)"), false, "and no focus");
     assert.equal(press(ctx, "key: 'Escape'"), false, "Escape on the Overview is not the wizard's");
     assert.equal(ctx.evaluate("window.harnessX"), 0, "so the hidden X is not clicked");
-    assert.equal(press(ctx, "key: 'Tab'"), false, "Tab is not held inside the hidden modal");
 
     ctx.evaluate("document.documentElement.setAttribute('data-active-tab', 'channels');");
     ctx.evaluate("document.dispatchEvent(new CustomEvent('tabactivated', { detail: { category: 'channels' } }));");
 
-    assert.equal(scrollLock(ctx), "hidden", "the shown modal takes the lock");
+    assert.equal(dialogOpen(ctx, "setup-modal"), true, "the shown tab shows the modal");
     assert.equal(ctx.evaluate("document.getElementById('setup-modal').contains(document.activeElement)"), true, "and the focus");
     assert.equal(press(ctx, "key: 'Escape'"), true, "and the keys");
     assert.equal(ctx.evaluate("window.harnessX"), 1);
@@ -1870,9 +1655,13 @@ describe("kit/modal: modalDialog", () => {
     ctx.evaluate("document.documentElement.setAttribute('data-active-tab', 'overview');");
     ctx.evaluate("document.dispatchEvent(new CustomEvent('tabactivated', { detail: { category: 'overview' } }));");
 
-    assert.equal(scrollLock(ctx), "", "a browser Back that hides the tab releases the lock");
-    assert.equal(press(ctx, "key: 'Escape'"), false, "and the keys");
-    assert.equal(displayOf(ctx, "setup-modal"), "flex", "the modal stays open for its tab's return");
+    assert.equal(dialogOpen(ctx, "setup-modal"), false, "a browser Back that hides the tab closes the modal");
+    assert.equal(press(ctx, "key: 'Escape'"), false, "and lets go of the keys");
+
+    ctx.evaluate("document.documentElement.setAttribute('data-active-tab', 'channels');");
+    ctx.evaluate("document.dispatchEvent(new CustomEvent('tabactivated', { detail: { category: 'channels' } }));");
+
+    assert.equal(dialogOpen(ctx, "setup-modal"), true, "the modal stays on the stack for its tab's return");
   });
 
   test("a subtab switch re-reads the served modal, so a modal in a hidden subtab holds nothing", async () => {
@@ -1882,17 +1671,17 @@ describe("kit/modal: modalDialog", () => {
     ctx.evaluate("document.documentElement.setAttribute('data-active-tab', 'channels');");
     ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('setup-modal'));");
 
-    assert.equal(scrollLock(ctx), "hidden", "precondition: the Channels subtab shows the wizard");
+    assert.equal(dialogOpen(ctx, "setup-modal"), true, "precondition: the Channels subtab shows the wizard");
 
     ctx.evaluate("window.harnessSwitch = window.harnessExports.createSubtabSwitch({ buttonSelector: '.channels-subtab-btn', " +
       "buttonAttribute: 'data-channels-subtab', addressOf: (s) => '#channels/' + s, storageKey: 'harness-subtab', attribute: 'data-active-channels-subtab' });");
     ctx.evaluate("window.harnessSwitch('custom-profiles', false);");
 
-    assert.equal(scrollLock(ctx), "", "a hidden subtab's modal lets go of the lock");
+    assert.equal(dialogOpen(ctx, "setup-modal"), false, "a hidden subtab's modal closes");
 
     ctx.evaluate("window.harnessSwitch('channels', false);");
 
-    assert.equal(scrollLock(ctx), "hidden", "and takes it back when its subtab shows");
+    assert.equal(dialogOpen(ctx, "setup-modal"), true, "and shows again when its subtab shows");
   });
 
   test("the login box over Browse is the served modal: the keys are the box's, and closing it serves Browse again with the focus on the box's opener", async () => {
@@ -1906,19 +1695,16 @@ describe("kit/modal: modalDialog", () => {
 
     assert.equal(activeId(ctx), "card-login", "Browse's content takes the first focus");
 
-    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('login-modal'), document.getElementById('card-login'));");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('login-modal'), { opener: document.getElementById('card-login') });");
 
     assert.equal(ctx.evaluate("document.getElementById('login-modal').contains(document.activeElement)"), true, "the box takes the focus");
-    assert.equal(press(ctx, "key: 'Tab'"), true, "Done is the box's one stop, so Tab stays on it");
-    assert.equal(ctx.evaluate("document.getElementById('login-modal').contains(document.activeElement)"), true, "the focus stays in the box");
     assert.equal(press(ctx, "key: 'Escape'"), false, "the box has no X, so Escape stays its own");
     assert.equal(ctx.evaluate("window.harnessX"), 0, "and it never reaches Browse's X beneath it");
 
     ctx.evaluate("window.harnessExports.modalDialog.close(document.getElementById('login-modal'));");
 
     assert.equal(activeId(ctx), "card-login", "the focus returns to the card's Log in");
-    assert.equal(scrollLock(ctx), "hidden", "Browse keeps the lock");
-    assert.equal(press(ctx, "key: 'Escape'"), true, "and takes the keys again");
+    assert.equal(press(ctx, "key: 'Escape'"), true, "and Browse, served again, takes the keys");
     assert.equal(ctx.evaluate("window.harnessX"), 1);
   });
 
@@ -1929,7 +1715,7 @@ describe("kit/modal: modalDialog", () => {
     seedModal(ctx, "low");
     seedModal(ctx, "high");
     ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<button id=\"opener\">Open</button>');");
-    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('low'), document.getElementById('opener'));");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('low'), { opener: document.getElementById('opener') });");
     ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('high'));");
 
     assert.equal(activeId(ctx), "high-x");
@@ -1937,7 +1723,6 @@ describe("kit/modal: modalDialog", () => {
     ctx.evaluate("window.harnessExports.modalDialog.close(document.getElementById('low'));");
 
     assert.equal(activeId(ctx), "high-x", "the served modal keeps the focus");
-    assert.equal(scrollLock(ctx), "hidden", "and the lock");
   });
 
   test("a dialog whose content holds no control opens on its X, ahead of a shown primary button in its footer", async () => {
@@ -1950,16 +1735,6 @@ describe("kit/modal: modalDialog", () => {
     ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('m1'));");
 
     assert.equal(activeId(ctx), "m1-x");
-  });
-
-  test("a dialog served while the focus sits inside it on an element Tab cannot reach keeps the focus there", async () => {
-
-    await using ctx = await openLandingPage();
-
-    seedModal(ctx, "m1", "<input id=\\\"m1-first\\\"><div id=\\\"m1-region\\\" tabindex=\\\"-1\\\">Region</div>");
-    ctx.evaluate("document.getElementById('m1-region').focus(); window.harnessExports.modalDialog.open(document.getElementById('m1'));");
-
-    assert.equal(activeId(ctx), "m1-region");
   });
 
   /**
@@ -2013,13 +1788,13 @@ describe("kit/modal: modalDialog", () => {
 
     seedModal(ctx, "m1");
     ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<button id=\"opener\">Open</button>');");
-    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('m1'), document.getElementById('opener'));");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('m1'), { opener: document.getElementById('opener') });");
 
     assert.equal(activeId(ctx), "m1-x", "precondition: the first open falls back to the X");
 
     ctx.evaluate("window.harnessExports.modalDialog.close(document.getElementById('m1'));");
     ctx.evaluate("document.querySelector('#m1 .wizard-content').innerHTML = '<input id=\"m1-list\">'; " +
-      "window.harnessExports.modalDialog.open(document.getElementById('m1'), document.getElementById('opener'));");
+      "window.harnessExports.modalDialog.open(document.getElementById('m1'), { opener: document.getElementById('opener') });");
 
     assert.equal(activeId(ctx), "m1-list", "the open again focuses its content's first control");
 
@@ -2098,6 +1873,177 @@ describe("kit/modal: modalDialog", () => {
 
     assert.equal(activeId(ctx), "m1-x", "the X is no fallback once the focus was placed, so a focus brought back to it stays");
   });
+
+  /**
+   * Reads the ids of the dialogs the top layer holds, lowest first, as the stand-in holds the layer.
+   * @param ctx - The DOM test context.
+   * @returns The ids.
+   */
+  const layerDialogs = (ctx: DisposableDomTestContext): string[] => readTopLayer(ctx.document).elements.filter((element) => element.tagName === "DIALOG")
+    .map((element) => element.id);
+
+  /**
+   * Shows the Channels tab on one of its subtabs and has the stack read the page, as the subtab switch does.
+   * @param ctx - The DOM test context.
+   * @param subtab - The subtab.
+   */
+  const showSubtab = (ctx: DisposableDomTestContext, subtab: string): void => {
+
+    ctx.evaluate("document.documentElement.setAttribute('data-active-tab', 'channels'); " +
+      "document.documentElement.setAttribute('data-active-channels-subtab', '" + subtab + "'); window.harnessExports.modalDialog.refresh();");
+  };
+
+  test("a dialog that returns beneath another stays beneath it: the dialogs above close and show again in the stack's order, and the served one keeps its focus",
+    async () => {
+
+      await using ctx = await openLandingPage();
+
+      showSubtab(ctx, "channels");
+      ctx.evaluate("document.getElementById('browse-content').innerHTML = '<button id=\"card-login\" type=\"button\">Log in</button>';");
+      ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('browse-modal'));");
+      ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('login-modal'), { opener: document.getElementById('card-login') });");
+
+      assert.deepEqual(layerDialogs(ctx), [ "browse-modal", "login-modal" ], "precondition: the login box stands over Browse");
+
+      showSubtab(ctx, "custom-profiles");
+
+      assert.deepEqual(layerDialogs(ctx), ["login-modal"], "Browse closes with its subtab and the page-level box stays");
+
+      ctx.evaluate("document.querySelector('#login-modal .btn-primary').focus();");
+      showSubtab(ctx, "channels");
+
+      assert.deepEqual(layerDialogs(ctx), [ "browse-modal", "login-modal" ], "Browse returns beneath the box");
+      assert.equal(ctx.evaluate("document.activeElement === document.querySelector('#login-modal .btn-primary')"), true, "the box keeps the focus it held");
+      assert.equal(press(ctx, "key: 'Escape'"), false, "and the keys, its Escape reaching no X beneath it");
+    });
+
+  test("a question shows only while the dialog that asked it does, above it, and closes before it", async () => {
+
+    await using ctx = await openLandingPage();
+
+    seedModal(ctx, "m1");
+    showSubtab(ctx, "channels");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('browse-modal'));");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('m1'), { owner: document.getElementById('browse-modal') });");
+
+    assert.deepEqual(layerDialogs(ctx), [ "browse-modal", "m1" ], "precondition: the question stands over its asker");
+
+    showSubtab(ctx, "custom-profiles");
+
+    assert.deepEqual(layerDialogs(ctx), [], "the page-level question hides with its asker");
+    assert.equal(ctx.evaluate("window.harnessExports.modalDialog.isServing()"), false, "and no dialog is served");
+
+    showSubtab(ctx, "channels");
+
+    assert.deepEqual(layerDialogs(ctx), [ "browse-modal", "m1" ], "both return, the question above");
+    assert.equal(activeId(ctx), "m1-x", "the question takes its first focus");
+
+    ctx.evaluate("window.harnessExports.modalDialog.close(document.getElementById('browse-modal'));");
+
+    assert.deepEqual(layerDialogs(ctx), [], "closing the asker closes its question first");
+
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('browse-modal'));");
+
+    assert.deepEqual(layerDialogs(ctx), ["browse-modal"], "and the question left the stack with it");
+  });
+
+  test("the stack prevents the cancel of every dialog it holds, and leaves another dialog's cancel alone", async () => {
+
+    await using ctx = await openLandingPage();
+
+    seedModal(ctx, "m1");
+    seedModal(ctx, "m2");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('m1'));");
+
+    const cancelled = (id: string): boolean => ctx.evaluate("(() => { const event = new Event('cancel', { cancelable: true }); " +
+      "document.getElementById('" + id + "').dispatchEvent(event); return event.defaultPrevented; })()") as boolean;
+
+    assert.equal(cancelled("m1"), true, "a close request never closes a dialog the stack holds");
+    assert.equal(cancelled("m2"), false, "a dialog the stack does not hold keeps its own cancel");
+    assert.equal(dialogOpen(ctx, "m1"), true, "and the held dialog stays open");
+  });
+
+  test("a dialog's show closes the menus first, each menu's hook running", async () => {
+
+    await using ctx = await openLandingPage();
+
+    seedModal(ctx, "m1");
+    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<div class=\"dropdown\"><button id=\"ds-btn\" popovertarget=\"ds-menu\">Menu</button>" +
+      "<div class=\"dropdown-menu\" id=\"ds-menu\" popover><button id=\"ds-item\">Item</button></div></div>');");
+    ctx.evaluate("window.harnessHooks = 0; window.harnessExports.dropdowns.register('ds-menu', { beforeHide: () => { window.harnessHooks++; } }); " +
+      "document.getElementById('ds-btn').click();");
+
+    assert.equal(ctx.evaluate("document.querySelectorAll('.dropdown-menu:popover-open').length"), 1, "precondition: the menu shows");
+
+    ctx.evaluate("window.harnessHooks = 0; window.harnessExports.modalDialog.open(document.getElementById('m1'));");
+
+    assert.equal(ctx.evaluate("document.querySelectorAll('.dropdown-menu:popover-open').length"), 0, "the menu closes");
+    assert.ok((ctx.evaluate("window.harnessHooks") as number) > 0, "and its hook runs as it does on every close");
+    assert.equal(dialogOpen(ctx, "m1"), true, "then the dialog shows");
+  });
+
+  test("the toast host stands in the served dialog as its last child, above it, and on the body with none; a moved toast keeps its place, a leaving one goes",
+    async () => {
+
+      await using ctx = await openLandingPage();
+
+      // Where the host stands, the body or a dialog it is the last child of, whether it shows, and whether it is the top of the layer.
+      const host = (): { holder: string; open: boolean; top: boolean } => {
+
+        const element = ctx.document.getElementById("toast-container");
+        const parent = element?.parentElement;
+        const holder = (parent?.tagName === "BODY") ? "body" : ((parent?.lastElementChild === element) ? parent.id : "");
+
+        return { holder, open: element?.matches(":popover-open") ?? false, top: readTopLayer(ctx.document).elements.at(-1) === element };
+      };
+
+      seedModal(ctx, "m1");
+      seedModal(ctx, "m2");
+      ctx.evaluate("window.harnessExports.showToast('Standing', { duration: 0 }); " +
+        "window.harnessExports.dismissToast(window.harnessExports.showToast('Leaving', { duration: 0 }));");
+
+      assert.deepEqual(host(), { holder: "body", open: true, top: true }, "a toast shows the host on the body");
+
+      ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('m1'));");
+
+      assert.deepEqual(host(), { holder: "m1", open: true, top: true }, "the served dialog holds the host as its last child, shown above it");
+      assert.deepEqual(ctx.evaluateJson("Array.from(document.querySelectorAll('#toast-container .toast'), (toast) => [ toast.firstChild.textContent, " +
+        "toast.classList.contains('toast-shown') ])"), [[ "Standing", true ]], "the standing toast moves with no second entrance, and the leaving one goes");
+
+      ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('m2'));");
+
+      assert.deepEqual(host(), { holder: "m2", open: true, top: true }, "a dialog served above takes the host");
+
+      ctx.evaluate("window.harnessExports.modalDialog.close(document.getElementById('m2'));");
+
+      assert.deepEqual(host(), { holder: "m1", open: true, top: true }, "the dialog served again takes it back");
+
+      ctx.evaluate("window.harnessExports.modalDialog.close(document.getElementById('m1'));");
+
+      assert.deepEqual(host(), { holder: "body", open: true, top: true }, "and the body holds it with no dialog served");
+    });
+
+  test("a dialog that leaves the page with its section leaves the stack, and a toast shown before the stack reads the page puts the host back on the body", async () => {
+
+    await using ctx = await openLandingPage();
+
+    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<div id=\"section\"></div>');");
+    seedModal(ctx, "m1");
+    ctx.evaluate("document.getElementById('section').append(document.getElementById('m1')); " +
+      "window.harnessExports.modalDialog.open(document.getElementById('m1'));");
+
+    assert.equal(ctx.evaluate("document.getElementById('toast-container').parentElement.id"), "m1", "precondition: the served dialog holds the host");
+
+    ctx.evaluate("document.getElementById('section').remove();");
+
+    assert.equal(ctx.evaluate("window.harnessExports.showToast('After the rewrite', { duration: 0 }) !== null"), true, "the toast is shown");
+    assert.equal(ctx.evaluate("document.getElementById('toast-container').parentElement === document.body"), true, "on the body");
+
+    ctx.evaluate("window.harnessExports.modalDialog.refresh();");
+
+    assert.equal(ctx.evaluate("window.harnessExports.modalDialog.isServing()"), false, "the stack lets the dialog go");
+    assert.deepEqual(layerDialogs(ctx), [], "and shows it nowhere");
+  });
 });
 
 describe("kit/wizard: createWizardController", () => {
@@ -2119,14 +2065,14 @@ describe("kit/wizard: createWizardController", () => {
 
     ctx.evaluate(
       "document.body.insertAdjacentHTML('beforeend', '" +
-      "<div id=\"" + id + "\" style=\"display:none;\">" +
+      "<dialog id=\"" + id + "\">" +
       "<div class=\"wizard-steps\" id=\"" + id + "-steps\">" + stepsHtml.join("") + "</div>" +
       "<div class=\"wizard-content\" id=\"" + id + "-content\"></div>" +
       "<div id=\"" + id + "-error\" style=\"display:none\"></div>" +
       "<button data-wizard-role=\"back\" id=\"" + id + "-back\">Back</button>" +
       "<button data-wizard-role=\"next\" id=\"" + id + "-next\">Next</button>" +
       "<button class=\"wizard-close\" id=\"" + id + "-x\">X</button>" +
-      "</div>');"
+      "</dialog>');"
     );
   }
 
@@ -2148,11 +2094,11 @@ describe("kit/wizard: createWizardController", () => {
     ctx.evaluate("window.harnessCtrl.open({ opener: document.getElementById('wizF-opener') });");
 
     assert.equal(ctx.evaluate("document.activeElement.id"), "wizF-field-1", "the rendered step's control holds the focus");
-    assert.equal(ctx.evaluate("document.getElementById('wizF').style.display"), "flex");
+    assert.equal(dialogOpen(ctx, "wizF"), true);
 
     ctx.evaluate("window.harnessCtrl.close();");
 
-    assert.equal(ctx.evaluate("document.getElementById('wizF').style.display"), "none");
+    assert.equal(dialogOpen(ctx, "wizF"), false);
     assert.equal(ctx.evaluate("document.activeElement.id"), "wizF-opener", "the close gives the focus to the opener the open passed");
   });
 
@@ -2179,7 +2125,7 @@ describe("kit/wizard: createWizardController", () => {
     ctx.evaluate("window.harnessCtrl.open();");
 
     assert.equal(ctx.evaluate("window.harnessCtrl.getStep()"), 1);
-    assert.equal(ctx.evaluate("document.getElementById('wizA').style.display"), "flex");
+    assert.equal(dialogOpen(ctx, "wizA"), true);
 
     ctx.evaluate("window.harnessCtrl.next();");
     await ctx.flushAsync();
@@ -2240,7 +2186,7 @@ describe("kit/wizard: createWizardController", () => {
     ctx.evaluate("window.harnessCtrl.close();");
 
     assert.equal(ctx.evaluate("window.harnessClosed"), true, "onClose callback should fire");
-    assert.equal(ctx.evaluate("document.getElementById('wizC').style.display"), "none");
+    assert.equal(dialogOpen(ctx, "wizC"), false);
     assert.equal(ctx.evaluate("window.harnessCtrl.state.persisted"), undefined, "state should be reset on close");
   });
 
@@ -2577,22 +2523,6 @@ describe("kit/channelTable: the channelTable object", () => {
     assert.deepEqual(focusRowControl(ctx, "gone"), { focus: [], scroll: [] }, "and so does a row the page does not hold");
   });
 
-  test("focusRowControl with a menu shown gives the control the focus and scrolls nothing, and a call once the menu has closed scrolls to its control", async () => {
-
-    await using ctx = await openLandingPage();
-
-    plantRows(ctx, [ { control: true, filtered: false, letter: "a" }, { control: true, filtered: false, letter: "b" } ]);
-    showMenu(ctx);
-
-    assert.deepEqual(focusRowControl(ctx, "a"), { focus: [{ id: "fr-a-control", preventScroll: true }], scroll: [] }, "a shown menu holds the page still");
-    assert.equal(plantedMenuShown(ctx), true, "and stays open");
-
-    ctx.evaluate("window.harnessExports.dropdowns.close();");
-
-    assert.deepEqual(focusRowControl(ctx, "b"), { focus: [{ id: "fr-b-control", preventScroll: true }], scroll: [{ block: "nearest", id: "fr-b-control" }] },
-      "with the menu closed the page follows the control");
-  });
-
   test("removeRow detaches the display row and closes the editor the shell holds for the given key, saying why", async () => {
 
     /* Each must go: display-row-{key} AND the shell's form. Leaving the form would let a save write the removed channel back. The page carries a form only while
@@ -2611,7 +2541,7 @@ describe("kit/channelTable: the channelTable object", () => {
 
     assert.ok(ctx.document.getElementById("display-row-abc") === null);
     assert.ok(ctx.document.getElementById("edit-channel-form-abc") === null);
-    assert.equal(displayOf(ctx, "channel-editor"), "none", "the dialog should close with its channel");
+    assert.equal(dialogOpen(ctx, "channel-editor"), false, "the dialog should close with its channel");
     assert.equal(ctx.evaluate("document.querySelector('#toast-container .toast.info').firstChild.nodeValue"), "This channel was removed, so its editor closed.",
       "the toast should say why the dialog closed");
   });
@@ -3659,11 +3589,11 @@ describe("kit/channelTable: channelTable.applyTagColumnFilter and the rows a pat
 
     await using ctx = await openLandingPage();
 
-    // The dialog's tab shows, so the stack serves it, and the scroll lock tells an open dialog from a closed one.
+    // The dialog's tab shows, so the stack shows it.
     ctx.evaluate("document.documentElement.setAttribute('data-active-tab', 'channels');");
     await openEditForm(ctx, "abc");
 
-    assert.equal(ctx.evaluate("document.body.style.overflow"), "hidden", "the placed form should open the dialog, which takes the scroll lock");
+    assert.equal(dialogOpen(ctx, "channel-editor"), true, "the placed form should open the dialog");
 
     await openEditForm(ctx, "abc");
 
@@ -3680,8 +3610,7 @@ describe("kit/channelTable: channelTable.applyTagColumnFilter and the rows a pat
 
     assert.ok(!ctx.document.getElementById("edit-channel-form-abc"), "removeEditForm should take the form away");
     assert.equal(ctx.evaluate("window.harnessExports.channelTable.editorKey()"), null, "the shell should name no channel");
-    assert.equal(displayOf(ctx, "channel-editor"), "none", "removeEditForm should close the dialog");
-    assert.equal(ctx.evaluate("document.body.style.overflow"), "", "the closed dialog should release the scroll lock");
+    assert.equal(dialogOpen(ctx, "channel-editor"), false, "removeEditForm should close the dialog");
     assert.ok(ctx.document.getElementById("display-row-abc"), "removeEditForm should leave the display row");
   });
 
@@ -3770,23 +3699,6 @@ describe("kit/channelTable: channelTable carries a focus through the row a patch
         assert.equal(ctx.evaluate("window.harnessScrolls"), scrolls, "at " + String(top) + ", the times the page scrolled to it");
       }
     });
-
-  test("a patch rebuilding the row of a focused control the window shows, a menu shown, lands the focus, scrolls nothing and leaves the menu open", async () => {
-
-    // The DOM lays nothing out, so the row places the held control's box inside the window by hand, where with no menu shown the page would follow it.
-    await using ctx = await openLandingPage();
-
-    countScrolls(ctx);
-    holdFocus(ctx, rowControl("abc", EDIT_BUTTON));
-    showMenu(ctx);
-    ctx.evaluate("window.harnessHeld.getBoundingClientRect = () => ({ bottom: 30, top: 10 });");
-    applyPatch(ctx, buildChannelTablePatch(["abc"]));
-
-    assert.equal(ctx.evaluate("window.harnessHeld.isConnected"), false, "precondition: the patch rebuilt the row");
-    assert.equal(ctx.evaluate("document.activeElement === " + rowControl("abc", EDIT_BUTTON)), true, "the rebuilt row's Edit holds the focus");
-    assert.equal(ctx.evaluate("window.harnessScrolls"), 0, "the page does not scroll to it");
-    assert.equal(plantedMenuShown(ctx), true, "and the menu stays open");
-  });
 
   test("a focus outside the row a patch rebuilds stays where it is, and nothing is focused", async () => {
 
@@ -3883,7 +3795,7 @@ describe("kit/actions: action dispatcher modifier scoping", () => {
 
   /* This block guards the class of bug that escaped string-shape tests in the past: an event modifier on an ancestor element (e.g., a form's preventDefault
    * intended for its submit event) silently breaking unrelated events (e.g., keydown on input fields inside the form). The dispatcher uses event-type-prefixed
-   * modifier attributes (data-<event>-prevent-default, data-<event>-close-dropdown) so each modifier fires only for its own event type. We assert this
+   * modifier attributes (data-<event>-prevent-default) so each modifier fires only for its own event type. We assert this
    * property by dispatching synthetic events and reading event.defaultPrevented or the open state of a seeded dropdown menu.
    */
 
@@ -3970,37 +3882,37 @@ describe("kit/actions: action dispatcher modifier scoping", () => {
     assert.equal(submitPrevented, false, "submit on an inner form must NOT have its default prevented by an outer data-CLICK-prevent-default");
   });
 
-  test("data-click-close-dropdown closes the open menus on click but does not close them on keydown through the same element", async () => {
+  test("an item carrying its menu's hide action closes the open menu on click but does not close it on keydown through the same element", async () => {
 
-    /* Same scoping property for the close-dropdown modifier: a click-scoped close must not fire for a keydown travelling through the same element, so typing
-     * in a field inside an open menu leaves that menu open. We seed an open .dropdown-menu next to the trigger and read its show class after each event.
+    /* Same scoping property for an item that closes its menu: the hide action is the press's alone and must not fire for a keydown travelling through the same
+     * element, so a key reaching an item inside an open menu leaves that menu open. We seed an open menu holding the item and read its open state after each
+     * event.
      */
     await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "document.body.insertAdjacentHTML('beforeend', " +
-      "'<div class=\"dropdown-menu show\" id=\"close-menu\"></div>' +" +
-      "'<div id=\"close-trigger\" data-click-close-dropdown>' +" +
-      "'<input id=\"close-input\" />' +" +
-      "'</div>');"
+      "'<div class=\"dropdown-menu\" id=\"close-menu\" popover>' +" +
+      "'<button id=\"close-item\" popovertarget=\"close-menu\" popovertargetaction=\"hide\">Item</button>' +" +
+      "'</div>'); document.getElementById('close-menu').showPopover();"
     );
 
-    // Click on the trigger - the close-dropdown modifier routes through window.dropdowns.close(), which strips show from every open menu.
+    // Click on the item - its hide action closes the menu it names.
     ctx.evaluate(
-      "document.getElementById('close-trigger').dispatchEvent(new window.Event('click', { bubbles: true, cancelable: true }));"
+      "document.getElementById('close-item').dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));"
     );
 
-    assert.equal(ctx.evaluate("document.getElementById('close-menu').classList.contains('show')"), false,
-      "click on the data-click-close-dropdown element should close the open menu");
+    assert.equal(ctx.evaluate("document.getElementById('close-menu').matches(':popover-open')"), false,
+      "click on the item carrying the hide action should close the open menu");
 
-    // Re-open the menu and send a keydown through the same element. The click-scoped modifier must NOT fire for it.
-    ctx.evaluate("document.getElementById('close-menu').classList.add('show');");
+    // Re-open the menu and send a keydown through the same element. The press's hide action must NOT fire for it.
+    ctx.evaluate("document.getElementById('close-menu').showPopover();");
     ctx.evaluate(
-      "document.getElementById('close-input').dispatchEvent(new window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'a' }));"
+      "document.getElementById('close-item').dispatchEvent(new window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'a' }));"
     );
 
-    assert.equal(ctx.evaluate("document.getElementById('close-menu').classList.contains('show')"), true,
-      "keydown on an input inside data-CLICK-close-dropdown must NOT close the open menu");
+    assert.equal(ctx.evaluate("document.getElementById('close-menu').matches(':popover-open')"), true,
+      "keydown on the item carrying the hide action must NOT close the open menu");
   });
 
   test("registerAction throws on a duplicate action name", async () => {

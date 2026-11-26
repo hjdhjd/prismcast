@@ -204,13 +204,12 @@ describe("setupRootEndpoint", () => {
 
   test("renders the browser health indicator as a button opening the panel that explains it, its state line naming the Connecting state", async () => {
 
-    // The indicator's dot and text sit inside the button the panel's action is on, so a tap on the dot or the text reaches the toggle, and the server renders
-    // the Connecting state in the indicator and in the panel's state line, which the status display rewrites with each state it writes.
+    // The indicator's dot and text sit inside the button that names the panel, a popover, so a tap on the dot or the text opens it, and the server renders the
+    // Connecting state in the indicator and in the panel's state line, which the status display rewrites with each state it writes.
     const body = await (await fetch(urlFor("/"))).text();
-    const button = "<button type=\"button\" id=\"health-popover-toggle\" aria-label=\"PrismCast Chrome browser health\" data-click-action=\"" +
-      ACTIONS.toggleHealthPopover + "\">" +
+    const button = "<button type=\"button\" id=\"health-popover-toggle\" aria-label=\"PrismCast Chrome browser health\" popovertarget=\"health-popover-menu\">" +
       "<span id=\"system-health\"><span class=\"status-dot\" style=\"color: var(--text-muted);\">&#9679;</span> Connecting...</span></button>";
-    const menu = body.slice(body.indexOf("<div class=\"dropdown-menu\" id=\"health-popover-menu\">"), body.indexOf("<div class=\"dropdown stream-popover\">"));
+    const menu = body.slice(body.indexOf("<div class=\"dropdown-menu\" id=\"health-popover-menu\" popover>"), body.indexOf("<div class=\"dropdown stream-popover\">"));
     const text = menu.replaceAll(/<[^>]*>/g, "").split("\n").filter((line) => line.length > 0);
 
     assert.ok(body.includes("<div class=\"dropdown health-popover\">\n" + button), "the health dropdown opens with its button holding the indicator");
@@ -229,12 +228,12 @@ describe("setupRootEndpoint", () => {
 
   test("renders the login alert first in the status group with an empty badge and menu while no sign-in needs login", async () => {
 
-    // The badge renders with nothing between its tags, which is what lets the stylesheet hide the alert while the badge is empty, and the Overview's lines
-    // container renders empty, so the status display has every place to write a later view into. The group reads the login alert, then the browser's health,
-    // then the stream count.
+    // The badge renders with nothing between its tags, which is what lets the stylesheet hide the alert while the badge is empty, and names no menu while it
+    // names no service, and the Overview's lines container renders empty, so the status display has every place to write a later view into. The group reads the
+    // login alert, then the browser's health, then the stream count.
     const body = await (await fetch(urlFor("/"))).text();
     const alert = "<div id=\"login-alert\" class=\"dropdown login-alert\">\n<button type=\"button\" id=\"login-alert-badge\" aria-label=\"Services that need " +
-      "login\" data-click-action=\"" + ACTIONS.toggleLoginAlert + "\"></button>\n<div class=\"dropdown-menu\" id=\"login-alert-menu\"></div>\n</div>";
+      "login\"></button>\n<div class=\"dropdown-menu\" id=\"login-alert-menu\" popover></div>\n</div>";
     const order = [ "id=\"system-status\"", "id=\"login-alert\"", "id=\"system-health\"", "id=\"stream-count\"" ].map((marker) => body.indexOf(marker));
 
     assert.ok(body.includes(alert), "the alert renders its empty badge and menu");
@@ -250,8 +249,8 @@ describe("setupRootEndpoint", () => {
     const view = renderLoginAlert([{ domain: "tv.verizon.com", iconUrl: "https://tv.verizon.com/favicon.ico", name: "Fios TV", tag: "fios" }]);
     const body = await fetchPageWithLoginAlert();
 
-    assert.ok(body.includes("data-click-action=\"" + ACTIONS.toggleLoginAlert + "\">" + view.badge + "</button>"), "the badge carries the view's text alone");
-    assert.ok(body.includes("<div class=\"dropdown-menu\" id=\"login-alert-menu\">" + view.menu + "</div>"), "the menu carries the view's rows");
+    assert.ok(body.includes("popovertarget=\"login-alert-menu\">" + view.badge + "</button>"), "the badge names its menu and carries the view's text alone");
+    assert.ok(body.includes("<div class=\"dropdown-menu\" id=\"login-alert-menu\" popover>" + view.menu + "</div>"), "the menu carries the view's rows");
     assert.ok(body.includes("<div id=\"login-alert-lines\">" + view.lines + "</div>"), "the Overview carries the view's lines");
 
     for(const action of [ ACTIONS.startServiceLogin, ACTIONS.dismissServiceLogin ]) {
@@ -279,7 +278,8 @@ describe("setupRootEndpoint", () => {
     const body = await (await fetch(urlFor("/"))).text();
 
     assert.match(body, /id="changelog-modal"/);
-    assert.match(body, /class="changelog-modal-content"/);
+    assert.match(body, /<dialog id="changelog-modal" class="changelog-modal" closedby="none" aria-labelledby="changelog-modal-title">/,
+      "the changelog is a dialog, its own box, named by its title");
     assert.match(body, /class="changelog-loading"/, "loading placeholder before async fetch");
     assert.match(body, /data-click-action="close-changelog-modal"/, "close button wired to the close-changelog-modal action");
   });
@@ -303,17 +303,17 @@ describe("setupRootEndpoint", () => {
      * where a tab panel opens, which holds only for an element that is a sibling of the panels rather than inside one.
      */
     const body = await (await fetch(urlFor("/"))).text();
-    const modal = body.slice(body.indexOf("<div id=\"login-modal\""), body.indexOf("data-click-action=\"" + ACTIONS.endLogin + "\""));
+    const modal = body.slice(body.indexOf("<dialog id=\"login-modal\""), body.indexOf("data-click-action=\"" + ACTIONS.endLogin + "\""));
     const sentence = "<p>PrismCast starts no new streams, recordings included, until you click Done.</p>";
 
-    assert.match(body, /<div id="login-modal" class="login-modal" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="login-modal-title">/,
-      "the modal renders hidden as a modal dialog its title names");
+    assert.match(body, /<dialog id="login-modal" class="login-modal" closedby="none" aria-labelledby="login-modal-title">/,
+      "the modal renders closed as a dialog its title names");
     assert.ok(modal.includes("<h3 id=\"login-modal-title\">Channel Login</h3>"), "the modal carries its heading");
     assert.ok(modal.includes(sentence), "the modal says new streams wait for Done");
     assert.ok(modal.includes("This login session will automatically close after 15 minutes.</p>\n" + sentence), "the sentence follows the modal's existing paragraph");
     assert.match(body, /data-click-action="end-login">Done<\/button>/, "Done button wired to the end-login action");
-    assert.equal(divDepthAt(body, "<div id=\"login-modal\""), divDepthAt(body, "<div id=\"panel-overview\""), "the modal sits beside the tab panels");
-    assert.equal(divDepthAt(body, "<div id=\"login-modal\""), divDepthAt(body, "<div id=\"restart-dialog\""), "the modal sits beside the restart dialog");
+    assert.equal(divDepthAt(body, "<dialog id=\"login-modal\""), divDepthAt(body, "<div id=\"panel-overview\""), "the modal sits beside the tab panels");
+    assert.equal(divDepthAt(body, "<dialog id=\"login-modal\""), divDepthAt(body, "<dialog id=\"restart-dialog\""), "the modal sits beside the restart dialog");
   });
 
   test("includes the toast container for client-side notifications", async () => {
@@ -423,19 +423,19 @@ describe("setupRootEndpoint", () => {
     assert.match(body, /id="system-status"/);
   });
 
-  test("every emitted data-<event>-(action|prevent-default|close-dropdown) attribute uses a supported event type", async () => {
+  test("every emitted data-<event>-(action|prevent-default) attribute uses a supported event type", async () => {
 
     /* The dispatcher listens for exactly four event types: click, change, keydown, submit. A typo (data-keydon-action, missing "w") or an unsupported event
      * type (data-pointerdown-prevent-default) silently no-ops at runtime - the modifier or action never fires, and nothing catches it. This test walks every
-     * data-*-(action|prevent-default|close-dropdown) attribute in the rendered HTML and in the page modules' sources, since a module writes markup the page
-     * shows as the served HTML does, and asserts the event prefix is in the supported set. Class of bug it catches: any future emission of an attribute name
-     * whose event word is misspelled or out of scope for the dispatcher. The page is read while a provider's sign-in needs login, so the login alert menu's
-     * close-dropdown attribute is among those read.
+     * data-*-(action|prevent-default) attribute in the rendered HTML and in the page modules' sources, since a module writes markup the page shows as the
+     * served HTML does, and asserts the event prefix is in the supported set. Class of bug it catches: any future emission of an attribute name whose event
+     * word is misspelled or out of scope for the dispatcher. The page is read while a provider's sign-in needs login, so the login alert menu's rows are among
+     * those read.
      */
     const body = [ await fetchPageWithLoginAlert(), ...(await readPageModules([ "webui/loadGuard.ts", "webui/landing.ts" ])).values() ].join("\n");
 
     const SUPPORTED_EVENTS = new Set([ "change", "click", "keydown", "submit" ]);
-    const attrRegex = /data-([a-z]+)-(action|prevent-default|close-dropdown)\b/g;
+    const attrRegex = /data-([a-z]+)-(action|prevent-default)\b/g;
     const offenders = new Set<string>();
     let m: RegExpExecArray | null;
 

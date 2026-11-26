@@ -2,11 +2,11 @@
  *
  * landing.browser.ts: The landing page in the installed Google Chrome. The rows hold what the page does as a user meets it: a clean load, every tab and subtab
  * opening by click, by key and by address, the addressed tab in every frame of a load, the Manage Channels menu's keys and the tag manager it opens, a user
- * channel's tint over the table's reset, a setting saved through the page, and the log viewer's stream. Each row asserts the page as it stands and reads no
- * script's text, so the same rows judge the page whatever form its scripts take.
+ * channel's tint over the table's reset, a setting saved through the page, the Advanced sections' open state, and the log viewer's stream. Each row asserts the
+ * page as it stands and reads no script's text, so the same rows judge the page whatever form its scripts take.
  */
 import { CHANNELS_SUBTABS, CHANNELS_SUBTAB_GROUP, CONFIG_SUBTABS, CONFIG_SUBTAB_GROUP, MAIN_TABS, MAIN_TAB_GROUP } from "../../src/routes/root/tabGroups.shared.ts";
-import { assertCleanLoad, openRow, useChrome } from "./browser.helpers.ts";
+import { assertCleanLoad, openRow, reachableControls, settleFrames, useChrome } from "./browser.helpers.ts";
 import { describe, test } from "node:test";
 import { ACTIONS } from "../../src/routes/clientActions.shared.ts";
 import type { BrowserRow } from "./browser.helpers.ts";
@@ -259,8 +259,8 @@ describe("the landing page in Chrome", () => {
     }
   });
 
-  test("the Manage Channels menu takes Escape, the arrows, Home and End, and the tag manager it opens traps Tab, closes on Escape and gives the focus back to " +
-    "the menu's opener", async () => {
+  test("the Manage Channels menu takes Escape, the arrows, Home and End, and the tag manager it opens keeps Tab off the page behind it, closes on Escape and " +
+    "gives the focus back to the menu's opener", async () => {
 
     await using row = await openRow(chrome());
 
@@ -269,7 +269,7 @@ describe("the landing page in Chrome", () => {
     // The shown menu, the index of its item holding the focus, and whether the focus is on the menu's button.
     const readMenu = async (): Promise<{ focus: number; items: number; onOpener: boolean; shown: boolean }> => row.page.evaluate((action) => {
 
-      const menu = document.querySelector(".dropdown-menu.show");
+      const menu = document.querySelector(".dropdown-menu:popover-open");
       const items = menu ? Array.from(menu.querySelectorAll("button")) : [];
 
       return {
@@ -307,7 +307,7 @@ describe("the landing page in Chrome", () => {
     // Manage Tags is reached by the arrows and pressed by Enter, as a keyboard reaches it.
     await row.page.click("#manage-channels-btn");
 
-    const manageTags = await row.page.evaluate((action) => Array.from(document.querySelectorAll(".dropdown-menu.show button"))
+    const manageTags = await row.page.evaluate((action) => Array.from(document.querySelectorAll(".dropdown-menu:popover-open button"))
       .findIndex((item) => item.getAttribute("data-click-action") === action), ACTIONS.openTagManager);
 
     for(let step = 0; step <= manageTags; step++) {
@@ -317,53 +317,41 @@ describe("the landing page in Chrome", () => {
     }
 
     await row.page.keyboard.press("Enter");
-    await row.page.waitForFunction(() => document.getElementById("tag-manager-modal")?.style.display === "flex");
+    await row.page.waitForFunction(() => (document.getElementById("tag-manager-modal") as HTMLDialogElement | null)?.open ?? false);
 
-    // Whether the tag manager is open, whether it holds the focus, and whether the focus is on the menu's button.
-    const readDialog = async (): Promise<{ inside: boolean; onOpener: boolean; open: boolean }> => row.page.evaluate(() => {
+    // Whether the tag manager is open, whether it holds the focus, whether a control of the page behind it does, and whether the focus is on the menu's button.
+    const readDialog = async (): Promise<{ behind: boolean; inside: boolean; onOpener: boolean; open: boolean }> => row.page.evaluate(() => {
 
-      const modal = document.getElementById("tag-manager-modal");
+      const modal = document.getElementById("tag-manager-modal") as HTMLDialogElement | null;
+      const active = document.activeElement;
 
       return {
 
-        inside: modal?.contains(document.activeElement) ?? false,
-        onOpener: document.activeElement?.id === "manage-channels-btn",
-        open: modal?.style.display === "flex"
+        behind: (active !== null) && (active !== document.body) && !(modal?.contains(active) ?? false),
+        inside: modal?.contains(active) ?? false,
+        onOpener: active?.id === "manage-channels-btn",
+        open: modal?.open ?? false
       };
     });
 
-    const stops = await row.page.evaluate(() => document.getElementById("tag-manager-modal")?.querySelectorAll("button, input").length ?? 0);
+    assert.deepEqual(await readDialog(), { behind: false, inside: true, onOpener: false, open: true }, "the tag manager opens holding the focus");
 
-    assert.deepEqual(await readDialog(), { inside: true, onOpener: false, open: true }, "the tag manager opens holding the focus");
+    // Tab from the dialog's last control leaves the page behind it alone, since the browser holds that page inert, wherever else the focus goes.
+    await using controls = await reachableControls(row.page, "#tag-manager-modal");
 
-    // More presses than the dialog has controls, each way, so the focus wraps at both ends, and after every press it is still inside.
-    for(const shift of [ false, true ]) {
+    await row.page.evaluate((stops) => { stops.at(-1)?.focus(); }, controls);
 
-      for(let press = 0; press <= stops; press++) {
+    assert.equal((await readDialog()).inside, true, "precondition: the tag manager's last control holds the focus");
 
-        if(shift) {
+    await row.page.keyboard.press("Tab");
 
-          // eslint-disable-next-line no-await-in-loop -- Shift is held for this press alone.
-          await row.page.keyboard.down("Shift");
-        }
-
-        // eslint-disable-next-line no-await-in-loop -- Each press moves from the control the press before it reached.
-        await row.page.keyboard.press("Tab");
-
-        if(shift) {
-
-          // eslint-disable-next-line no-await-in-loop -- Shift is let go before the next press.
-          await row.page.keyboard.up("Shift");
-        }
-
-        // eslint-disable-next-line no-await-in-loop -- The dialog is read once its press has landed.
-        assert.equal((await readDialog()).inside, true, (shift ? "Shift+Tab" : "Tab") + " press " + String(press + 1) + " keeps the focus in the tag manager");
-      }
-    }
+    assert.equal((await readDialog()).behind, false, "Tab from the tag manager's last control lands on no control of the page behind it");
 
     await row.page.keyboard.press("Escape");
 
-    assert.deepEqual(await readDialog(), { inside: false, onOpener: true, open: false }, "Escape closes the tag manager and gives the focus back to the menu's button");
+    const { behind: _behind, ...closed } = await readDialog();
+
+    assert.deepEqual(closed, { inside: false, onOpener: true, open: false }, "Escape closes the tag manager and gives the focus back to the menu's button");
   });
 
   test("a user channel created through the page's own route shows a row whose computed background is its tint over the table's reset", async () => {
@@ -423,6 +411,45 @@ describe("the landing page in Chrome", () => {
     await row.load("/#config/advanced");
 
     assert.equal(await readLevel(), "all", "the reloaded page shows the saved level");
+  });
+
+  test("an Advanced section opens by its summary and stays open across a reload, and a section the server opened for a pending setting is not in storage " +
+    "after the load", async () => {
+
+    await using row = await openRow(chrome());
+
+    const section = (id: string): string => ".advanced-section[data-section=\"" + id + "\"]";
+
+    // The sections as the page shows them, read once the toggles Chrome fires after a load or a press have arrived, and the open state the page stored by section id.
+    const read = async (): Promise<{ logging: boolean; paths: boolean; stored: Record<string, boolean> }> => {
+
+      await settleFrames(row);
+
+      return row.page.evaluate((selectors) => {
+
+        const open = (selector: string): boolean => document.querySelector<HTMLDetailsElement>(selector)?.open ?? false;
+
+        return { logging: open(selectors.logging), paths: open(selectors.paths),
+          stored: JSON.parse(localStorage.getItem("prismcast-advanced-sections") ?? "{}") as Record<string, boolean> };
+      }, { logging: section("logging"), paths: section("paths") });
+    };
+
+    // A restart-class setting saved while no restart runs is held for one, so the server renders its section open for the pending setting.
+    const held = await postJson(row, "/config", { paths: { logFile: path.join(row.dataDir, "held.log") } });
+
+    assert.equal(held.status, 200, "precondition: the save is held");
+
+    await row.load("/#config/advanced");
+
+    assert.deepEqual(await read(), { logging: false, paths: true, stored: {} }, "the server's section opens and nothing is stored for it");
+
+    await row.page.click(section("logging") + " > summary");
+
+    assert.deepEqual(await read(), { logging: true, paths: true, stored: { logging: true } }, "a press on a summary opens its section and stores it");
+
+    await row.load("/#config/advanced");
+
+    assert.deepEqual(await read(), { logging: true, paths: true, stored: { logging: true } }, "and each stands open across a reload, the server's still unstored");
   });
 
   test("the log viewer opens its stream when the page loads at the Logs address", async () => {

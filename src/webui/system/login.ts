@@ -70,13 +70,13 @@ async function dismissAlert(target: DismissTarget): Promise<void> {
 // Hides the login box.
 function hideModal(): void {
 
-  modalDialog.close(pageElement("#login-modal", HTMLElement));
+  modalDialog.close(pageElement("#login-modal", HTMLDialogElement));
 }
 
 // Shows the login box on the page's modal stack, so a login started from Browse's card serves the box above Browse and its Done takes the keyboard.
 function showModal(opener?: Nullable<HTMLElement>): void {
 
-  modalDialog.open(pageElement("#login-modal", HTMLElement), opener);
+  modalDialog.open(pageElement("#login-modal", HTMLDialogElement), { opener });
 }
 
 // Stops polling the login session's status.

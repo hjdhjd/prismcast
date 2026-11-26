@@ -15,8 +15,31 @@
  *      the page's code resolve against the production server.
  *   5. Load the served HTML into the Window. happy-dom evaluates no script of its own, and a module tag the parser meets is refused by happy-dom itself, which
  *      writes the refusal to the Window's console, where no row reads it.
- *   6. Run the page's entry modules through runEntryModules(), or one module through importModule(path), each loaded from its TypeScript source under src/
+ *   6. Install the top layer stand-in on the Window's document, described below.
+ *   7. Run the page's entry modules through runEntryModules(), or one module through importModule(path), each loaded from its TypeScript source under src/
  *      through Node's module linker (test/helpers/modules.helpers.ts), which needs node --experimental-vm-modules.
+ *
+ * happy-dom renders no top layer, so every Window the context builds carries one stand-in for it (src/testing/topLayer.helpers.ts), which models what the
+ * page's code calls or reads:
+ *
+ *   - showPopover and hidePopover, each firing beforetoggle at once and queuing toggle a task later, a hide and a show in one task making one toggle, each event
+ *     a ToggleEvent naming its states and its source. A call on an element with no popover attribute is refused, as is a show off the page, and a canceled
+ *     beforetoggle keeps a show from happening. An auto popover's show hides every other open auto popover, a manual one leaves them open, and an open popover
+ *     leaving the page leaves the top layer with no event.
+ *   - A press on a button carrying popovertarget, or on anything inside it, run by its popovertargetaction once the press's dispatch ends, unless it was
+ *     canceled.
+ *   - showModal, marking the dialog modal until its close: refused on a dialog off the page or open and not modal, returning on one already modal, and hiding
+ *     every open auto popover with no event, as Safari does, so a page that leaves a menu for the browser to close fails a row.
+ *   - :popover-open and :modal, answered through matches, closest, querySelector and querySelectorAll, and a closed popover computing as not displayed under a
+ *     rule ahead of the page's sheets, which a display the page gives a popover wins over. A page rule keyed on :popover-open or :modal is dead in this tier,
+ *     because happy-dom's cascade reads the page's sheets as written.
+ *   - ariaNotify on a document and an element, each call recorded for a row to read through readTopLayer, which also reads the top layer's order.
+ *
+ * It models no light dismiss, no key, no inertness and no focus move, which the browser tier holds, and no popover nested in another. The stand-in is held to
+ * Chrome by the scenario table in test/helpers/topLayer.helpers.ts, which runs in this tier and in the browser tier alike, and each place it differs from Chrome
+ * on purpose is a row of that table with its reason: a modal show hides the open auto popovers with no event, a popover removed and shown again in one task
+ * reads as never hidden, the mark of an element that left the page stands until the stand-in's observer runs a microtask later, and a dialog's close event
+ * fires inside its close.
  *
  * The landing page's suites open it through openLandingPage, the one landing loader: it plants the doubles the page's code needs in a synthetic DOM, marks the
  * setup wizard as seen unless a row asks otherwise, gives the row a moment to plant what the page meets as it starts, runs the page's real entry, and hands the
@@ -31,8 +54,9 @@
  *   - reportError, which happy-dom lacks and the entry hands a start-up's throw to. A reported error rejects the setup as that error itself, and a row that
  *     watches a report and the start-ups after it plants its own reportError, since its plants run after the doubles.
  *
- * Why happy-dom and not jsdom: the page's DOM usage is narrow and standard (querySelector, classList, addEventListener, getBoundingClientRect, localStorage,
- * fetch). happy-dom resolves these ~3-5x faster than jsdom and has no Custom Elements or Shadow DOM dependencies that would require jsdom's wider coverage.
+ * Why happy-dom and not jsdom: beyond the top layer, which neither renders, the page's DOM usage is narrow and standard (querySelector, classList,
+ * addEventListener, getBoundingClientRect, localStorage, fetch). happy-dom resolves these ~3-5x faster than jsdom and has no Custom Elements or Shadow DOM
+ * dependencies that would require jsdom's wider coverage.
  *
  * Disposal: composed from createIntegrationContext. The Window is registered as a cleanup hook so it closes BEFORE the bootApp listener tears down - happy-dom
  * has open async tasks (microtasks, timers) that need to settle before the surrounding context completes - and each entry's page controller is aborted ahead of
@@ -49,6 +73,7 @@ import { checkPageTestCatalogRows } from "./catalog.helpers.ts";
 import { createModuleLoader } from "./modules.helpers.ts";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { installTopLayer } from "../../src/testing.helpers.ts";
 
 // The source root page modules are imported from, which a static route address's path names beneath.
 const SOURCE_ROOT = fileURLToPath(new URL("../../src/", import.meta.url));
@@ -304,6 +329,9 @@ export async function createDomTestContext(options?: DomTestContextOptions): Pro
   // Load the served HTML. We use document.write() because it accepts a full HTML document (DOCTYPE + html + head + body), parses it, and replaces the
   // current document tree in one call.
   window.document.write(html);
+
+  // The stand-in's rule goes into the head the served HTML wrote, ahead of the page's own sheets.
+  installTopLayer(window);
 
   // The page's time limits, each the controller behind the signal the stand-in handed out and the delay it was asked for, until runTimeLimits ends them. A
   // stand-in replaces the static on this Window's own AbortSignal alone, so the page still calls AbortSignal.timeout as it does in a browser.

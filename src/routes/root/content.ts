@@ -1024,8 +1024,7 @@ export function generateChannelsTabContent(): string {
     generateProfileWizardModal(),
 
     // Test flow dialog. Shown when the user starts a profile test to check selectors against a live page.
-    "<div id=\"test-modal\" class=\"login-modal\" style=\"display: none;\" role=\"dialog\" aria-modal=\"true\" aria-labelledby=\"test-modal-title\">",
-    "<div class=\"login-modal-content\">",
+    "<dialog id=\"test-modal\" class=\"login-modal\" closedby=\"none\" aria-labelledby=\"test-modal-title\">",
     "<h3 id=\"test-modal-title\">Profile Test</h3>",
     "<p id=\"test-modal-status\">A Chrome window has been opened on the PrismCast server. Navigate to the site and verify that your profile works.</p>",
     "<div id=\"test-selector-results\" style=\"display: none;\"></div>",
@@ -1033,8 +1032,7 @@ export function generateChannelsTabContent(): string {
     "<button type=\"button\" class=\"btn btn-secondary\" id=\"test-check-btn\" data-click-action=\"" + ACTIONS.checkSelectors + "\">Check Selectors</button>",
     "<button type=\"button\" class=\"btn btn-primary\" data-click-action=\"" + ACTIONS.endProfileTest + "\">Done</button>",
     "</div>",
-    "</div>",
-    "</div>"
+    "</dialog>"
   ].join("\n");
 }
 

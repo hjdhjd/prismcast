@@ -10,11 +10,12 @@ import type { ChannelSortEntry } from "../../config/channelSort.shared.ts";
 import type { ChannelTablePatch } from "../../routes/config/channels/table.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { compareChannels } from "../../config/channelSort.shared.ts";
-import { menuShown } from "./dropdowns.ts";
+import { dropdowns } from "./dropdowns.ts";
 import { modalDialog } from "./modal.ts";
 import { ownOrderLabel } from "../../routes/config/channels/servicesPanel.shared.ts";
 import { persistDisplayPrefs } from "./displayPrefs.ts";
 import { registerAction } from "./actionRegistry.ts";
+import { setDisclosure } from "./controls.ts";
 import { showToast } from "./toast.ts";
 import { tabStops } from "./focus.ts";
 
@@ -100,7 +101,9 @@ export interface ChannelTable {
   removeEditForm(key: string): void;
   removeRow(key: string): void;
   rowControl(key: string, selector: string): Nullable<HTMLElement>;
+  setProfileReference(link: Nullable<Element>): void;
   showProfileReferenceAt(hint: Element): void;
+  shownRowControl(key: string, selector: string): Nullable<HTMLElement>;
   sort(field: string): void;
 }
 
@@ -186,6 +189,14 @@ let ownOrders: Nullable<number> = null;
 
 // Where the one profile reference panel goes back to, marked as a link in the editor moves it, and null while it stands at home.
 let profileReferenceHome: Nullable<Comment> = null;
+
+/**
+ * The class that shows the profile reference panel.
+ */
+export const PROFILE_REFERENCE_EXPANDED = "profile-reference-expanded";
+
+// A link that shows the profile reference panel, which names the panel.
+const PROFILE_REFERENCE_LINK = "[aria-controls=\"profile-reference\"]";
 
 // The action a press on a control inside a row's cell dispatches, read as the dispatcher reads a press: the nearest element at or above the control carrying a
 // click or change action, inside the cell, or null with none there.
@@ -285,10 +296,9 @@ function editorForm(key: string): Nullable<HTMLFormElement> {
 
 /* Give the control controlOf finds in a channel's display row the focus while the row shows, and have the page follow it unless follow is false: the focus asks for
  * no scroll of its own, so a browser that centers a focused control does not, and scrollIntoView at the nearest edge then moves the page only when the control is
- * out of view, as a row a change re-sorted can be. The page follows only while no menu is shown, because a scroll of the page closes a shown menu, so a menu a
- * person has open stays open as the focus lands. A row the stylesheet hides, as Show disabled and the tag filter do, hands the focus to the control controlOf finds
- * in the nearest shown row after it that holds one, else in the nearest shown row before it that holds one, else nothing moves, and a row a patch removed has no
- * place among the rows, so nothing moves. A row shows when its own computed display is not none, which is how the stylesheet hides one.
+ * out of view, as a row a change re-sorted can be. An open menu follows its button through the scroll. A row the stylesheet hides, as Show disabled and the tag
+ * filter do, hands the focus to the control controlOf finds in the nearest shown row after it that holds one, else in the nearest shown row before it that holds
+ * one, else nothing moves, and a row a patch removed has no place among the rows, so nothing moves.
  */
 function focusInRows(key: string, controlOf: (row: Element) => Nullable<HTMLElement>, follow = true): void {
 
@@ -299,7 +309,6 @@ function focusInRows(key: string, controlOf: (row: Element) => Nullable<HTMLElem
     return;
   }
 
-  const shows = (each: Element): boolean => window.getComputedStyle(each).display !== "none";
   const rows = Array.from(row.parentElement.children);
   const at = rows.indexOf(row);
   const order = shows(row) ? [row] : [ ...rows.slice(at + 1), ...rows.slice(0, at).toReversed() ];
@@ -312,7 +321,7 @@ function focusInRows(key: string, controlOf: (row: Element) => Nullable<HTMLElem
 
       control.focus({ preventScroll: true });
 
-      if(follow && !menuShown()) {
+      if(follow) {
 
         control.scrollIntoView({ block: "nearest" });
       }
@@ -354,6 +363,27 @@ function readSortEntry(row: Element, field: string): ChannelSortEntry {
   return { key: row.id.slice("display-row-".length), name: (field === "name") ? value : getSortValue(row, "name"), value };
 }
 
+/* Show the profile reference beside a link, or close it where it stands with none, the one writer of its state. The link it stands open beside reads expanded and
+ * every other link collapsed, so the link a close or a move leaves reads collapsed.
+ */
+function setProfileReference(link: Nullable<Element>): void {
+
+  const reference = pageElement("#profile-reference", HTMLElement);
+
+  for(const other of document.querySelectorAll(PROFILE_REFERENCE_LINK)) {
+
+    if(other !== link) {
+
+      setDisclosure(reference, { button: other, open: false, openClass: PROFILE_REFERENCE_EXPANDED });
+    }
+  }
+
+  if(link) {
+
+    setDisclosure(reference, { button: link, open: true, openClass: PROFILE_REFERENCE_EXPANDED });
+  }
+}
+
 // Send the profile reference back to its place, closed, ahead of the form it sits in going away with it.
 function sendProfileReferenceHome(): void {
 
@@ -362,11 +392,16 @@ function sendProfileReferenceHome(): void {
     return;
   }
 
-  const reference = pageElement("#profile-reference", HTMLElement);
-
-  reference.style.display = "none";
-  profileReferenceHome.replaceWith(reference);
+  setProfileReference(null);
+  profileReferenceHome.replaceWith(pageElement("#profile-reference", HTMLElement));
   profileReferenceHome = null;
+}
+
+// A row or a cell shows while its own computed display is not none, which is how the stylesheet hides one: Show disabled and the tag filter hide a row, and a
+// hidden column hides its cells.
+function shows(element: Element): boolean {
+
+  return window.getComputedStyle(element).display !== "none";
 }
 
 // Whether a render stands above another, the one comparison the order makes: every render of a run the page saw later stands above every render of a run it saw
@@ -411,7 +446,9 @@ export const channelTable: ChannelTable = {
    * A focus on a control of a row the patch rebuilds goes to the control of the same cell and action in the row that replaces it, which insertRow notes before it
    * removes the row the patch rebuilds. The note lands once the post-update has run, because the tag filter's class reaches a rebuilt row only at the refilter, and
    * a landing ahead of it would focus a row the filter then hides. An apply nested in another, the held entry an older arrival applies in its place, lands the
-   * note at its own end, after its own refilter over every row, so the enclosing apply finds none.
+   * note at its own end, after its own refilter over every row, so the enclosing apply finds none. A row menu open over a rebuilt row moves to the row's control
+   * at the same point and for the same reason: the menus read whether the control shows only once the filter has reached the rows the patch placed, so a menu
+   * whose row the filter hides closes rather than standing beside a row no one sees.
    */
   applyPatch(patch: ChannelPatch | undefined): void {
 
@@ -536,6 +573,8 @@ export const channelTable: ChannelTable = {
 
       this.processLogos();
     }
+
+    dropdowns.follow();
 
     // Land the focus insertRow noted on the control of the same cell and action, through the walk a hidden row hands the focus to its neighbor by, the page
     // following it only where the window showed the control as its row went.
@@ -696,7 +735,7 @@ export const channelTable: ChannelTable = {
    * A focus on a control of the row this removes is noted before it goes, for applyPatch to land on the new row's control of the same cell and action. The cell and
    * the action name the control rather than its place among the row's controls, because a row's controls change between renders, Disable giving way to Enable in a
    * cell that holds fewer controls once the channel is disabled. The action is the one a press on the control dispatches, read the dispatcher's way, because the
-   * number, station ID and tags cells' buttons carry none of their own and a press on one reaches its cell's. The note keeps whether the window showed the
+   * number and station ID cells' buttons carry none of their own and a press on one reaches its cell's. The note keeps whether the window showed the
    * control, so the page follows a focus a person can see and never brings back one a person scrolled away from, as a background redraw of the row would.
    */
   insertRow(displayRow: string, key: string): void {
@@ -753,7 +792,7 @@ export const channelTable: ChannelTable = {
 
     const shell = document.getElementById("channel-editor");
 
-    if(!shell || !document.getElementById("display-row-" + key) || !html) {
+    if(!(shell instanceof HTMLDialogElement) || !document.getElementById("display-row-" + key) || !html) {
 
       return;
     }
@@ -834,10 +873,10 @@ export const channelTable: ChannelTable = {
       return;
     }
 
-    const shell = pageElement("#channel-editor", HTMLElement);
+    const shell = pageElement("#channel-editor", HTMLDialogElement);
     const discard = document.getElementById("channel-discard");
 
-    if(discard) {
+    if(discard instanceof HTMLDialogElement) {
 
       modalDialog.close(discard);
     }
@@ -872,6 +911,13 @@ export const channelTable: ChannelTable = {
     return (control instanceof HTMLElement) ? control : null;
   },
 
+  // Show the profile reference beside a link where it stands, or close it there with none, the add form's link and the panel's own close button reaching it
+  // through here.
+  setProfileReference(link: Nullable<Element>): void {
+
+    setProfileReference(link);
+  },
+
   // Show the profile reference beside a link in the editor, because the page behind the dialog is out of reach, leaving a mark where it stands.
   showProfileReferenceAt(hint: Element): void {
 
@@ -884,7 +930,18 @@ export const channelTable: ChannelTable = {
     }
 
     hint.after(reference);
-    reference.style.display = "block";
+    setProfileReference(elementIn(hint, PROFILE_REFERENCE_LINK, HTMLElement));
+  },
+
+  // The control a selector names in a channel's display row while its row and its own cell show, read as focusInRows reads a row, or null otherwise. A row menu's
+  // opener reads its control through here, so a menu whose row a filter hid or whose column was hidden closes rather than standing beside nothing.
+  shownRowControl(key: string, selector: string): Nullable<HTMLElement> {
+
+    const control = this.rowControl(key, selector);
+    const row = control?.closest("tr");
+    const cell = control?.closest("td");
+
+    return (control && row && cell && shows(row) && shows(cell)) ? control : null;
   },
 
   // Sort the channel table by a field, a second press on the same field turning the direction, and save the sort as a display preference.

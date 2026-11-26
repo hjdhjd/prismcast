@@ -14,9 +14,9 @@ import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
 usePageTestCatalog();
 
-const { EDIT_FORM_REQUEST, SERVICE_BOXES, advancedExpanded, advancedLabel, advancedOpen, clickRowAction, createUserChannel, excludeFromHdhr, getDisplay, hdhrBoxChecked,
-  heldRequestCount, holdRequests, installFetchSpy, isFocused, openEditForm, openEditor, readSheets, releaseHeld, routeFetch, rowHdhrRendered, saveCellEditor, settled,
-  showChannelsTab, valueOf } = await import("./config-runtime.helpers.ts");
+const { EDIT_FORM_REQUEST, SERVICE_BOXES, advancedLabel, advancedOpen, clickRowAction, createUserChannel, dialogOpen, excludeFromHdhr, getDisplay,
+  hdhrBoxChecked, heldRequestCount, holdRequests, installFetchSpy, isFocused, openEditForm, openEditor, readSheets, releaseHeld, routeFetch, rowHdhrRendered,
+  saveCellEditor, servedDialog, settled, showChannelsTab, valueOf } = await import("./config-runtime.helpers.ts");
 const { openLandingPage } = await import("../../../helpers/dom.helpers.ts");
 const { ACTIONS } = await import("../../../../src/routes/clientActions.shared.ts");
 const { UNKNOWN_COLUMN_MESSAGE } = await import("../../../../src/routes/config/channels/endpoints/prefs.ts");
@@ -405,7 +405,8 @@ describe("channels/tagDropdown: toggleInlineTagDropdown (the tags cell)", () => 
     await using ctx = await openLandingPage();
 
     installFetchSpy(ctx);
-    ctx.evaluate("window.harnessExports.toggleInlineTagDropdown(document.querySelector('#display-row-abc td.col-tags'));");
+    ctx.evaluate(TAGS_BUTTON + ".click();");
+    await ctx.flushAsync();
 
     const tag = ctx.evaluate("(() => { const box = Array.from(document.querySelectorAll('#inline-tag-portal .inline-tag-checkbox')).find((b) => !b.checked); " +
       "box.checked = true; box.focus(); return box.getAttribute('data-tag'); })()") as string;
@@ -415,15 +416,19 @@ describe("channels/tagDropdown: toggleInlineTagDropdown (the tags cell)", () => 
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
 
-    assert.equal(ctx.evaluate("document.getElementById('inline-tag-portal').classList.contains('show')"), false, "Escape closes the dropdown");
+    assert.equal(ctx.evaluate("document.getElementById('inline-tag-portal').matches(':popover-open')"), false, "Escape closes the dropdown");
     assert.equal(calls.length, 1, "the close sends one save");
     assert.equal(calls[0]!.url, "/config/channels/abc");
     assert.equal(calls[0]!.method, "PATCH");
     assert.ok((JSON.parse(calls[0]!.body ?? "{}") as { tags: string[] }).tags.includes(tag), "carrying the tag the box added");
   });
 
-  // A key's press on the abc row's tags button: the focus on it and the click a browser makes of the key, whose detail reads 0.
-  const pressTags = "(() => { const button = " + TAGS_BUTTON + "; button.focus(); button.click(); })();";
+  /* A key's press on the abc row's tags button: the focus on it and the click a browser makes of the key, whose detail reads 0. The page hides the Tags column
+   * until the column picker shows it, and a menu's close gives the focus back only to a control the page renders, so the column shows first, as the picker
+   * leaves it.
+   */
+  const pressTags = "(() => { document.querySelector('.channel-table').classList.remove('hide-col-tags'); const button = " + TAGS_BUTTON + "; button.focus(); " +
+    "button.click(); })();";
   const escape = "document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' }));";
 
   test("a key's press on the cell's button opens the dropdown onto its first box, and Escape with no change lands on the button", async () => {
@@ -432,6 +437,7 @@ describe("channels/tagDropdown: toggleInlineTagDropdown (the tags cell)", () => 
 
     installFetchSpy(ctx);
     ctx.evaluate(pressTags);
+    await ctx.flushAsync();
 
     assert.equal(ctx.evaluate("document.activeElement === document.querySelector('#inline-tag-portal .inline-tag-checkbox')"), true, "the first box takes the focus");
 
@@ -447,6 +453,7 @@ describe("channels/tagDropdown: toggleInlineTagDropdown (the tags cell)", () => 
     await using ctx = await openLandingPage();
 
     ctx.evaluate(pressTags + "window.harnessOldTags = " + TAGS_BUTTON + ";");
+    await ctx.flushAsync();
     ctx.evaluate("(() => { const box = document.querySelector('#inline-tag-portal .inline-tag-checkbox[data-tag=\"News\"]'); box.checked = true; box.focus(); })();");
     ctx.evaluate(escape);
     await ctx.flushAsync();
@@ -465,6 +472,7 @@ describe("channels/tagDropdown: toggleInlineTagDropdown (the tags cell)", () => 
     ctx.evaluate("for(const box of document.querySelectorAll('.tag-filter-checkbox')) box.checked = box.getAttribute('data-tag') === 'Local'; " +
       "window.harnessExports.channelTable.applyTagColumnFilter();");
     ctx.evaluate(pressTags);
+    await ctx.flushAsync();
     ctx.evaluate("(() => { const box = document.querySelector('#inline-tag-portal .inline-tag-checkbox[data-tag=\"Local\"]'); box.checked = false; box.focus(); })();");
     ctx.evaluate(escape);
     await ctx.flushAsync();
@@ -479,10 +487,82 @@ describe("channels/tagDropdown: toggleInlineTagDropdown (the tags cell)", () => 
     await using ctx = await openLandingPage();
 
     recordFocusCalls(ctx);
-    ctx.evaluate("document.querySelector('#display-row-abc td.col-tags').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));");
+    ctx.evaluate(TAGS_BUTTON + ".dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));");
+    await ctx.flushAsync();
 
-    assert.equal(ctx.evaluate("document.getElementById('inline-tag-portal').classList.contains('show')"), true, "precondition: the dropdown opened");
+    assert.equal(ctx.evaluate("document.getElementById('inline-tag-portal').matches(':popover-open')"), true, "precondition: the dropdown opened");
     assert.deepEqual(ctx.evaluateJson("window.harnessFocusCalls"), [], "no control is focused");
+  });
+
+  // A row's tags button, whether the menu shows, and the boxes it holds checked, as script expressions, with the Tags column shown as the picker leaves it.
+  const tagsButtonOf = (key: string): string => "document.querySelector('#display-row-" + key + " .col-tags .editable-cell-button')";
+  const tagMenuOpen = "document.getElementById('inline-tag-portal').matches(':popover-open')";
+  const checkedBoxes = "Array.from(document.querySelectorAll('#inline-tag-portal .inline-tag-checkbox:checked'), (box) => box.getAttribute('data-tag'))";
+  const showTagsColumn = "document.querySelector('.channel-table').classList.remove('hide-col-tags');";
+
+  // The tag saves the page sent, each as its channel's address and the tags it carries, sorted.
+  const tagSaves = (ctx: DisposableDomTestContext): { tags: string[]; url: string }[] => (ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[])
+    .filter(({ method }) => method === "PATCH").map(({ body, url }) => ({ tags: (JSON.parse(body ?? "{}") as { tags: string[] }).tags.toSorted(), url }));
+
+  test("a press on another row's tags button saves the change the menu holds before that row's boxes are drawn, and a second press on it closes " +
+    "the menu", async () => {
+
+    /* The stand-in fires a hide's beforetoggle at once and queues its toggle, as a browser does, so the save, which runs before the menu hides, reads the first
+     * row's boxes ahead of the press drawing the second row's, where a save run at the toggle would read the second row's and send nothing.
+     */
+    await using ctx = await openLandingPage();
+
+    installFetchSpy(ctx, { patch: {}, success: true });
+    ctx.evaluate(showTagsColumn + tagsButtonOf("abc") + ".click();");
+    await ctx.flushAsync();
+    ctx.evaluate("document.querySelector('#inline-tag-portal .inline-tag-checkbox[data-tag=\"News\"]').checked = true;");
+    ctx.evaluate(tagsButtonOf("nbc") + ".click();");
+    await ctx.flushAsync();
+
+    assert.deepEqual(tagSaves(ctx), [{ tags: [ "Local", "News" ], url: "/config/channels/abc" }], "the first row's change is sent once, from its own boxes");
+    assert.equal(ctx.evaluate(tagMenuOpen), true, "the menu stands open for the second row");
+    assert.deepEqual(ctx.evaluateJson(checkedBoxes), ctx.evaluateJson("document.querySelector('#display-row-nbc .col-tags').getAttribute('data-tags').split(',')"),
+      "with the second row's tags checked");
+    assert.equal(ctx.evaluate(tagsButtonOf("nbc") + ".getAttribute('popovertarget')"), "inline-tag-portal", "the second row's button names the menu");
+    assert.equal(ctx.evaluate(tagsButtonOf("abc") + ".hasAttribute('popovertarget')"), false, "and the first row's names none");
+
+    ctx.evaluate(tagsButtonOf("nbc") + ".click();");
+    await ctx.flushAsync();
+
+    assert.equal(ctx.evaluate(tagMenuOpen), false, "a second press on the second row's button closes the menu");
+    assert.equal(tagSaves(ctx).length, 1, "and a menu holding no change sends nothing");
+  });
+
+  test("an open tag menu follows its row through a patch that rebuilds it, and closes, its change sent, once the Tags filter hides the rebuilt row", async () => {
+
+    // The filter shows the Local rows alone. A change arriving as a patch rebuilds abc's row twice: first as it stands, then with Local gone, after the menu's box
+    // holds a change.
+    await using ctx = await openLandingPage();
+
+    installFetchSpy(ctx, { patch: {}, success: true });
+    ctx.evaluate(showTagsColumn + "for(const box of document.querySelectorAll('.tag-filter-checkbox')) box.checked = box.getAttribute('data-tag') === 'Local'; " +
+      "window.harnessExports.channelTable.applyTagColumnFilter(); window.harnessOldTags = " + tagsButtonOf("abc") + "; window.harnessOldTags.click();");
+    await ctx.flushAsync();
+    ctx.evaluate("document.querySelector('#inline-tag-portal .inline-tag-checkbox[data-tag=\"News\"]').checked = true;");
+    ctx.evaluate("window.harnessExports.channelTable.applyPatch(" + JSON.stringify(buildChannelTablePatch(["abc"])) + ");");
+    await ctx.flushAsync();
+
+    assert.equal(ctx.evaluate("window.harnessOldTags.isConnected"), false, "precondition: the patch rebuilt the row");
+    assert.equal(ctx.evaluate(tagMenuOpen), true, "the menu stays open");
+    assert.equal(ctx.evaluate(tagsButtonOf("abc") + ".getAttribute('popovertarget')"), "inline-tag-portal", "named on the rebuilt row's button");
+    assert.equal(ctx.evaluate(tagsButtonOf("abc") + ".style.getPropertyValue('anchor-name')"), "--inline-tag-portal", "which carries the anchor it stands against");
+    assert.deepEqual(tagSaves(ctx), [], "its change waiting for its close");
+
+    await mutateChannels((data) => {
+
+      data.channels["abc"] = { tags: ["News"] };
+    });
+    ctx.evaluate("window.harnessExports.channelTable.applyPatch(" + JSON.stringify(buildChannelTablePatch(["abc"])) + ");");
+    await ctx.flushAsync();
+
+    assert.equal(ctx.evaluate("document.getElementById('display-row-abc').classList.contains('tag-filtered')"), true, "precondition: the filter hides the rebuilt row");
+    assert.equal(ctx.evaluate(tagMenuOpen), false, "the menu closes");
+    assert.deepEqual(tagSaves(ctx), [{ tags: [ "Local", "News" ], url: "/config/channels/abc" }], "its hook sending the change it held");
   });
 });
 
@@ -490,52 +570,53 @@ describe("channels/addForm: the Show Advanced Options toggle and toggleProfileRe
 
   test("the Show Advanced Options toggle opens and closes its section, its label following", async () => {
 
-    /* The toggle the server renders in the add form, clicked through the page's delegated dispatcher, so the section it names and its label are the server's markup. The
-     * editor lays the same fields flat.
+    /* The summary the server renders in the add form, pressed as a person presses it, so the section it opens and its labels are the server's markup. The editor
+     * lays the same fields flat.
      */
     await using ctx = await openLandingPage();
 
-    clickRowAction(ctx, "add-channel-form", ACTIONS.toggleAdvancedFields);
+    ctx.evaluate("document.querySelector('#add-advanced > summary').click();");
 
     assert.equal(advancedOpen(ctx), true, "the first click should open the section");
     assert.equal(advancedLabel(ctx), "Hide Advanced Options", "the label should offer to hide the open section");
-    assert.equal(advancedExpanded(ctx), "true", "the toggle should say its section is open");
 
-    clickRowAction(ctx, "add-channel-form", ACTIONS.toggleAdvancedFields);
+    ctx.evaluate("document.querySelector('#add-advanced > summary').click();");
 
     assert.equal(advancedOpen(ctx), false, "the second click should close the section");
     assert.equal(advancedLabel(ctx), "Show Advanced Options", "the label should offer to show the closed section");
-    assert.equal(advancedExpanded(ctx), "false", "the toggle should say its section is closed");
   });
 
-  test("a service pill opens the Show Advanced Options section through its toggle's path, its label and aria-expanded following, and keeps it open", async () => {
+  test("a service pill opens the Show Advanced Options section, its label following, and keeps it open", async () => {
 
     await using ctx = await openLandingPage();
 
     clickRowAction(ctx, "add-channel-form", ACTIONS.selectServicePill);
 
-    assert.deepEqual([ advancedOpen(ctx), advancedLabel(ctx), advancedExpanded(ctx) ], [ true, "Hide Advanced Options", "true" ],
-      "a pill opens the closed section");
+    assert.deepEqual([ advancedOpen(ctx), advancedLabel(ctx) ], [ true, "Hide Advanced Options" ], "a pill opens the closed section");
 
     clickRowAction(ctx, "add-channel-form", ACTIONS.selectServicePill);
     clickRowAction(ctx, "add-channel-form", ACTIONS.selectServicePill);
 
-    assert.deepEqual([ advancedOpen(ctx), advancedLabel(ctx), advancedExpanded(ctx) ], [ true, "Hide Advanced Options", "true" ],
-      "and a pill chosen again leaves it open");
+    assert.deepEqual([ advancedOpen(ctx), advancedLabel(ctx) ], [ true, "Hide Advanced Options" ], "and a pill chosen again leaves it open");
   });
 
-  test("toggleProfileReference toggles display between 'block' and 'none'", async () => {
+  test("the add form's link opens the profile reference beside itself, reading expanded, and the panel's close closes it, the link reading collapsed", async () => {
 
     await using ctx = await openLandingPage();
 
-    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<div id=\"profile-reference\" style=\"display:none\"><button id=\"reference-control\"></button>" +
-      "</div>');");
+    const link = "document.querySelector('#add-channel-form [data-click-action=\"" + ACTIONS.toggleProfileReference + "\"]')";
+    const read = (): unknown => ctx.evaluateJson("({ expanded: " + link + ".getAttribute('aria-expanded'), open: document.getElementById('profile-reference')" +
+      ".classList.contains('profile-reference-expanded') })");
 
-    ctx.evaluate("window.harnessExports.toggleProfileReference(document.getElementById('reference-control'))");
-    assert.equal(getDisplay(ctx, "profile-reference"), "block");
+    ctx.evaluate(link + ".click();");
+    assert.deepEqual(read(), { expanded: "true", open: true }, "the link opens the panel");
 
-    ctx.evaluate("window.harnessExports.toggleProfileReference(document.getElementById('reference-control'))");
-    assert.equal(getDisplay(ctx, "profile-reference"), "none");
+    ctx.evaluate("document.querySelector('#profile-reference .profile-reference-close').click();");
+    assert.deepEqual(read(), { expanded: "false", open: false }, "and the panel's close closes it");
+
+    ctx.evaluate(link + ".click();");
+    ctx.evaluate(link + ".click();");
+    assert.deepEqual(read(), { expanded: "false", open: false }, "as a second press on the link does");
   });
 });
 
@@ -623,6 +704,7 @@ describe("channels/actions: copyStreamUrl", () => {
     const copyButton = "document.querySelector('#display-row-abc .btn-icon-copy')";
 
     ctx.evaluate("(() => { window.harnessOldCopy = " + copyButton + "; window.harnessOldCopy.focus(); window.harnessOldCopy.click(); })();");
+    await ctx.flushAsync();
 
     assert.equal(ctx.evaluate("document.activeElement.textContent"), "Copy HLS URL", "precondition: a key's open gives the menu's first item the focus");
 
@@ -660,7 +742,7 @@ describe("channels/editor: showEditForm and hideEditForm", () => {
     await openEditForm(ctx, "abc");
     ctx.evaluate("window.harnessExports.hideEditForm('abc')");
 
-    assert.equal(getDisplay(ctx, "channel-editor"), "none", "the dialog should close");
+    assert.equal(dialogOpen(ctx, "channel-editor"), false, "the dialog should close");
     assert.equal(ctx.evaluate("document.getElementById('channel-editor').getAttribute('data-channel-key')"), null, "the shell should name no channel");
     assert.equal(ctx.evaluate("document.getElementById('channel-editor-content').innerHTML"), "", "the form should leave the shell");
     assert.equal(getDisplay(ctx, "display-row-abc"), "", "the display row should stay shown");
@@ -823,7 +905,7 @@ describe("channels/editor: one channel editor shell serves every channel", () =>
     ctx.evaluate("window.harnessExports.channelTable.applyPatch({ rows: [{ action: 'remove', key: 'abc' }] });");
 
     assert.equal(openEditor(ctx), null, "a remove for the shell's channel should close the dialog");
-    assert.equal(getDisplay(ctx, "channel-editor"), "none", "the dialog should leave the screen");
+    assert.equal(dialogOpen(ctx, "channel-editor"), false, "the dialog should leave the screen");
     assert.deepEqual(settled(ctx).toasts, [{ text: "This channel was removed, so its editor closed.", type: "info" }], "the close should say why");
   });
 
@@ -935,7 +1017,7 @@ describe("channels/editor: Escape and the focus in the edit form", () => {
       ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
       close(ctx);
 
-      assert.equal(getDisplay(ctx, "channel-discard"), "flex", "the question should open");
+      assert.equal(dialogOpen(ctx, "channel-discard"), true, "the question should open");
       assert.equal(ctx.document.getElementById("channel-discard-title")?.textContent, "Discard Changes?", "the title should read as the other dialogs' do");
       assert.equal(ctx.document.getElementById("channel-discard-message")?.textContent, "Your changes to " + opened + " have not been saved.",
         "the message should name the channel");
@@ -944,7 +1026,7 @@ describe("channels/editor: Escape and the focus in the edit form", () => {
       assert.equal(ctx.document.getElementById("channel-discard-keep")?.className, "btn btn-secondary", "Keep Editing takes the default size");
       assert.equal(ctx.document.getElementById("channel-discard-yes")?.className, "btn btn-danger", "Discard takes the default size");
       assert.equal(isFocused(ctx, "channel-discard-keep"), true, "the focus should start on Keep Editing");
-      assert.equal(ctx.evaluate("window.harnessExports.modalDialog._served.id"), "channel-discard", "the question should stack over the editor and hold the keys");
+      assert.equal(servedDialog(ctx), "channel-discard", "the question should stack over the editor and hold the keys");
       assert.equal(openEditor(ctx), "abc", "the editor should stay open beneath it");
       assert.deepEqual(ctx.evaluateJson("window.harnessAsked"), [], "the question should be the page's own");
     });
@@ -964,11 +1046,11 @@ describe("channels/editor: Escape and the focus in the edit form", () => {
       ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
       pressKey(ctx, "edit-name-abc", "Escape");
 
-      assert.equal(getDisplay(ctx, "channel-discard"), "flex", "precondition: the question is open");
+      assert.equal(dialogOpen(ctx, "channel-discard"), true, "precondition: the question is open");
 
       keep(ctx);
 
-      assert.equal(getDisplay(ctx, "channel-discard"), "none", "the question should close");
+      assert.equal(dialogOpen(ctx, "channel-discard"), false, "the question should close");
       assert.equal(openEditor(ctx), "abc", "the editor should stay open");
       assert.equal(valueOf(ctx, "edit-name-abc"), "Typed Name", "the typing should stand");
       assert.equal(isFocused(ctx, "edit-name-abc"), true, "the focus should go back where it was");
@@ -988,7 +1070,7 @@ describe("channels/editor: Escape and the focus in the edit form", () => {
     clickRowAction(ctx, "channel-discard", ACTIONS.keepEditingChannel);
 
     assert.deepEqual(ctx.evaluateJson("window.harnessFocused"), ["wizard-close"], "the focus goes to the X with no detour");
-    assert.equal(ctx.evaluate("window.harnessExports.modalDialog._served.id"), "channel-editor", "the editor holds the keys");
+    assert.equal(servedDialog(ctx), "channel-editor", "the editor holds the keys");
 
     ctx.evaluate("window.harnessFocused = [];");
     ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('channel-discard'));");
@@ -1010,9 +1092,9 @@ describe("channels/editor: Escape and the focus in the edit form", () => {
     clickRowAction(ctx, "channel-editor", ACTIONS.closeChannelEditor);
     clickRowAction(ctx, "channel-discard", ACTIONS.discardChannelEdits);
 
-    assert.equal(getDisplay(ctx, "channel-discard"), "none", "the question should close");
+    assert.equal(dialogOpen(ctx, "channel-discard"), false, "the question should close");
     assert.equal(openEditor(ctx), null, "the editor should close");
-    assert.equal(ctx.evaluate("window.harnessExports.modalDialog._served !== null"), false, "no modal should hold the keys");
+    assert.equal(ctx.evaluate("window.harnessExports.modalDialog.isServing()"), false, "no modal should hold the keys");
     assert.equal(editButtonFocused(ctx, "abc"), true, "the focus should go back to Edit");
   });
 
@@ -1025,9 +1107,9 @@ describe("channels/editor: Escape and the focus in the edit form", () => {
     clickRowAction(ctx, "channel-editor", ACTIONS.closeChannelEditor);
     ctx.evaluate("window.harnessExports.channelTable.removeRow('abc');");
 
-    assert.equal(getDisplay(ctx, "channel-discard"), "none", "the question should close");
+    assert.equal(dialogOpen(ctx, "channel-discard"), false, "the question should close");
     assert.equal(openEditor(ctx), null, "the editor should close");
-    assert.equal(ctx.evaluate("window.harnessExports.modalDialog._served !== null"), false, "no modal should hold the keys");
+    assert.equal(ctx.evaluate("window.harnessExports.modalDialog.isServing()"), false, "no modal should hold the keys");
   });
 
   test("the question closes with the editor when the editor is hidden under it, and the focus goes back to what opened the editor", async () => {
@@ -1043,7 +1125,7 @@ describe("channels/editor: Escape and the focus in the edit form", () => {
     recordFocusCalls(ctx);
     ctx.evaluate("window.harnessExports.hideEditForm('abc');");
 
-    assert.equal(getDisplay(ctx, "channel-discard"), "none", "the question should close");
+    assert.equal(dialogOpen(ctx, "channel-discard"), false, "the question should close");
     assert.equal(openEditor(ctx), null, "the editor should close");
     assert.equal(editButtonFocused(ctx, "abc"), true, "the focus should go back to Edit");
   });
@@ -1227,15 +1309,17 @@ describe("channels/editor: Escape and the focus in the edit form", () => {
     ctx.evaluate("window.harnessExports.showEditForm('abc');");
     await ctx.flushAsync();
 
-    assert.equal(openEditor(ctx), "abc", "precondition: the form landed");
+    assert.equal(ctx.evaluate("window.harnessExports.channelTable.editorKey()"), "abc", "precondition: the form landed");
+    assert.equal(dialogOpen(ctx, "channel-editor"), false, "precondition: its dialog waits while its tab is hidden");
 
     ctx.evaluate("document.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' }));");
 
-    assert.equal(openEditor(ctx), "abc", "an Escape on another tab should leave the editor open");
+    assert.equal(ctx.evaluate("window.harnessExports.channelTable.editorKey()"), "abc", "an Escape on another tab should leave the editor as it was");
 
     showChannelsTab(ctx);
 
-    assert.equal(isFocused(ctx, "edit-name-abc"), true, "the form's first field should take the focus as its tab shows");
+    assert.equal(ctx.evaluate("window.harnessExports.tabStops(document.querySelector('#channel-editor .wizard-content'))[0] === document.activeElement"), true,
+      "the focus should stand on the first tab stop of the editor's content as its tab shows");
     pressKey(ctx, "edit-name-abc", "Escape");
     assert.equal(openEditor(ctx), null, "an Escape on its own tab should close the editor");
   });
@@ -1355,7 +1439,8 @@ describe("channels: every way a channel editor closes applies the update its row
 
     await using ctx = await openLandingPage();
 
-    ctx.evaluate("window.harnessExports.toggleInlineTagDropdown(document.querySelector('#display-row-abc td.col-tags'));");
+    showChannelsTab(ctx);
+    ctx.evaluate(TAGS_BUTTON + ".click();");
 
     const tag = ctx.evaluate(
       "(() => { const box = Array.from(document.querySelectorAll('#inline-tag-portal .inline-tag-checkbox')).find((b) => !b.checked); box.checked = true;" +
@@ -1381,6 +1466,7 @@ describe("channels: every way a channel editor closes applies the update its row
 
     await using ctx = await openLandingPage();
 
+    showChannelsTab(ctx);
     ctx.evaluate("window.harnessExports.startInlineEdit(document.querySelector('#display-row-abc .col-chnum'));");
     saveCellEditor(ctx, "abc", "502");
     clickRowAction(ctx, "display-row-abc", ACTIONS.showEditForm);
@@ -1488,6 +1574,7 @@ describe("channels/editor: the edit form the server builds when the user opens E
 
     await using ctx = await openLandingPage();
 
+    showChannelsTab(ctx);
     holdRequests(ctx, [EDIT_FORM_REQUEST]);
     clickRowAction(ctx, "display-row-abc", ACTIONS.showEditForm);
     await ctx.flushAsync();
@@ -2147,12 +2234,13 @@ describe("the channel table's look against the base sheet", () => {
     assert.equal(read(showName, "flexBasis"), "0px", "the show name should start from no width, so it gives way first");
     assert.equal(read(showName, "overflow"), "hidden", "the show name should clip the text that passes its room");
     assert.equal(read(showName, "textOverflow"), "ellipsis", "the show name should end in an ellipsis");
-    assert.equal(read(byId("system-status"), "position"), "relative", "the status group should position the login alert's menu and the health panel");
-    assert.equal(read(byId("login-alert"), "position"), "static", "the login alert should leave its menu to the status group");
+    assert.equal(read(byId("system-status"), "anchorName"), "--header-status",
+      "the status group should name the anchor the login alert's menu and the health panel take");
+    assert.equal(read(byId("login-alert-menu"), "positionAnchor"), "--header-status", "the login alert's menu should take the status group's anchor");
     assert.equal(read(byId("login-alert-menu"), "maxWidth"), "calc(600px - 40px)", "the login alert's menu should be no wider than the body");
     assert.equal(read(byId("login-alert-menu"), "width"), "max-content", "the login alert's menu should be as wide as its content");
     assert.equal(read(byId("login-alert-menu"), "minWidth"), "0", "the login alert's menu should carry no floor");
-    assert.equal(read(byId("health-popover-menu") + ".parentElement", "position"), "static", "the health indicator should leave its panel to the status group");
+    assert.equal(read(byId("health-popover-menu"), "positionAnchor"), "--header-status", "the health panel should take the status group's anchor");
     assert.equal(read(byId("health-popover-menu"), "maxWidth"), "calc(600px - 40px)", "the health panel should be no wider than the body");
     assert.equal(read(byId("health-popover-menu"), "width"), "max-content", "the health panel should be as wide as its content");
     assert.equal(read(byId("health-popover-menu"), "minWidth"), "0", "the health panel should carry no floor");
@@ -2536,36 +2624,6 @@ describe("channels/columns: the columns and the service list a page is served wi
       await postJson(ctx, "/config/channels/display-prefs", { visibleColumns: [] });
       await postJson(ctx, "/config/service-order", { services: [] });
     }
-  });
-});
-
-describe("channels/actions: the outside-click closer decides by containment", () => {
-
-  test("a click inside an open menu leaves it open and a click outside closes it", async () => {
-
-    /* The document-level closer the channel actions install is what keeps an open menu open while the operator works inside it, and the only thing that closes it on a
-     * click elsewhere. It tests both .dropdown and .dropdown-menu because toggleDropdown portals an opened menu onto body, away from its .dropdown container -
-     * so the seeded markup below puts the open menu directly under body beside its container, the state every opened menu is actually in. Seeded back inside
-     * its container the row would pass on the .dropdown check alone and never exercise the .dropdown-menu one.
-     */
-    await using ctx = await openLandingPage();
-
-    ctx.evaluate(
-      "document.body.insertAdjacentHTML('beforeend', " +
-      "'<div class=\"dropdown\"><button id=\"oc-btn\"></button></div>' +" +
-      "'<div class=\"dropdown-menu show\" id=\"oc-menu\"><label id=\"oc-label\"><input type=\"checkbox\"></label></div>' +" +
-      "'<div id=\"oc-outside\"></div>');"
-    );
-
-    ctx.evaluate("document.getElementById('oc-label').click();");
-
-    assert.equal(ctx.document.getElementById("oc-menu")?.classList.contains("show"), true,
-      "a click on a control inside an open menu must leave the menu open");
-
-    ctx.evaluate("document.getElementById('oc-outside').click();");
-
-    assert.equal(ctx.document.getElementById("oc-menu")?.classList.contains("show"), false,
-      "a click outside every dropdown and menu must close the open menu");
   });
 });
 

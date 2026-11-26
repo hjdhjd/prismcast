@@ -27,7 +27,7 @@ import { showToast } from "../kit/toast.ts";
 interface ServicesPrompt {
 
   readonly list: ServiceList;
-  readonly modal: HTMLElement;
+  readonly modal: HTMLDialogElement;
 }
 
 // The prompt, once its start-up has found it on the page, and null while the page holds none.
@@ -147,7 +147,7 @@ export function startServicesPrompt(signal: AbortSignal): void {
 
   const modal = document.getElementById("services-prompt");
 
-  if(modal) {
+  if(modal instanceof HTMLDialogElement) {
 
     prompt = { list: createServiceList(modal, { onChange: (_change, services) => {
 
@@ -165,7 +165,7 @@ export function startServicesPrompt(signal: AbortSignal): void {
     void saveServicesPrompt();
   });
 
-  if(modal && (document.getElementById("setup-modal")?.getAttribute("data-setup-completed") !== "false")) {
+  if((modal instanceof HTMLDialogElement) && (document.getElementById("setup-modal")?.getAttribute("data-setup-completed") !== "false")) {
 
     modalDialog.open(modal);
   }

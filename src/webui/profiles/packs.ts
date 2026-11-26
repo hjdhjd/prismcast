@@ -105,7 +105,7 @@ export function startServiceImport(opener?: HTMLElement): void {
         }
 
         pageElement("#import-modal-body", HTMLElement).innerHTML = html;
-        modalDialog.open(pageElement("#import-modal", HTMLElement), opener);
+        modalDialog.open(pageElement("#import-modal", HTMLDialogElement), { opener });
       } catch(error) {
 
         // eslint-disable-next-line no-console -- The toast says the file is no pack, so the console alone carries why.
@@ -125,7 +125,7 @@ export function startServiceImport(opener?: HTMLElement): void {
  */
 export function closeImportModal(): void {
 
-  modalDialog.close(pageElement("#import-modal", HTMLElement));
+  modalDialog.close(pageElement("#import-modal", HTMLDialogElement));
   pendingImport = null;
 }
 
@@ -215,7 +215,7 @@ export async function startServiceExport(opener?: HTMLElement): Promise<void> {
     pageElement("#export-select-all", HTMLInputElement).checked = true;
     pageElement("#export-select-all-row", HTMLElement).style.display = (profiles.length > 1) ? "" : "none";
     pageElement("#export-include-channels", HTMLInputElement).checked = false;
-    modalDialog.open(pageElement("#export-modal", HTMLElement), opener);
+    modalDialog.open(pageElement("#export-modal", HTMLDialogElement), { opener });
   } catch(error) {
 
     // eslint-disable-next-line no-console -- The toast says the profiles failed to load, so the console alone carries why.
@@ -241,7 +241,7 @@ export function toggleExportAll(master: HTMLInputElement): void {
  */
 export function closeExportModal(): void {
 
-  modalDialog.close(pageElement("#export-modal", HTMLElement));
+  modalDialog.close(pageElement("#export-modal", HTMLDialogElement));
 }
 
 /**

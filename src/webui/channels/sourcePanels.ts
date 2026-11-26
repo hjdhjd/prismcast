@@ -1,22 +1,22 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * sourcePanels.ts: A channel row's Log in and Channel health panels, one shared panel a row's icon opens.
+ * sourcePanels.ts: A channel row's Log in and Channel health panels, one panel every row shares, which a row's icon opens.
  */
 import { attributeOf, elementIn } from "../kit/dom.ts";
-import { dropdowns, toggleDropdown } from "../kit/dropdowns.ts";
 import { extractErrorMessage, readAnswer, thrownMessage } from "../kit/answers.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { LoginPanel } from "../../routes/config/channels/endpoints/service.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { channelTable } from "../kit/channelTable.ts";
-import { positionPortal } from "../kit/portal.ts";
+import { dropdowns } from "../kit/dropdowns.ts";
 import { processServiceDisplays } from "../kit/render.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 import { showToast } from "../kit/toast.ts";
 
-/* The panel sits on the body rather than in the row, so a patch rebuilding the row while it is open leaves it open with what it holds. The record of what it shows
- * names the channel and the view rather than resting on the icon, which that rebuild replaces, and a landing compares the record it opened under, so every close
- * path, through the before-close hook, drops an answer still out, and so does the next open.
+/* The panel is one menu every row shares, rendered after the table rather than in a row, so a patch rebuilding the row while it is open leaves it open with what
+ * it holds, standing beside the rebuilt row's icon. The record of what it shows names the channel and the view rather than resting on the icon, which that rebuild
+ * replaces, and a landing compares the record it opened under, so every close, through the hook that runs before the panel hides, drops an answer still out, and
+ * so does the next open.
  */
 
 /**
@@ -25,28 +25,31 @@ import { showToast } from "../kit/toast.ts";
 type SourcePanelView = "health" | "login";
 
 /**
- * What the shown panel shows: the box its icon had as it opened, the channel and the view.
+ * What the shown panel shows: the channel and the view.
  */
 interface ShownSourcePanel {
 
-  readonly box: DOMRect;
   readonly key: string;
   readonly view: SourcePanelView;
 }
+
+// The panel's id.
+const SOURCE_PANEL = "channel-source-panel";
 
 // What the panel shows, null while it is closed.
 let shownSourcePanel: Nullable<ShownSourcePanel> = null;
 
 /**
- * Opens the panel beside a row's icon in a view, or closes it when that view of that channel shows. The panel takes no press, because each view places its own
- * focus on every open, and its opener finds the row's icon anew, because a rebuild can put a new icon in the place of the one that opened it.
+ * Opens the panel beside a row's icon in a view, or closes it when that view of that channel shows, so the row's other icon switches the view. Its opener finds
+ * the row's icon anew, because a rebuild can put a new icon in the place of the one that opened it.
  * @param button - The row's icon.
+ * @param event - The press.
  * @param view - The view.
  * @param fill - What fills the panel as it opens.
  */
-function toggleSourcePanel(button: HTMLElement, view: SourcePanelView, fill: (panel: HTMLElement, shown: ShownSourcePanel) => void): void {
+function toggleSourcePanel(button: HTMLElement, event: Event, view: SourcePanelView, fill: (panel: HTMLElement, shown: ShownSourcePanel) => void): void {
 
-  const panel = document.getElementById("channel-source-panel");
+  const panel = document.getElementById(SOURCE_PANEL);
 
   if(!panel) {
 
@@ -54,51 +57,49 @@ function toggleSourcePanel(button: HTMLElement, view: SourcePanelView, fill: (pa
   }
 
   const key = attributeOf(button, "data-channel-key");
-  const isOpen = (shownSourcePanel?.key === key) && (shownSourcePanel.view === view);
 
-  dropdowns.close();
+  dropdowns.press(button, event, {
 
-  if(isOpen) {
+    draw: () => {
 
-    return;
-  }
+      const shown = { key, view };
 
-  toggleDropdown(button, { menu: panel, onOpen: () => {
-
-    const shown = { box: button.getBoundingClientRect(), key, view };
-
-    shownSourcePanel = shown;
-    panel.setAttribute("aria-label", attributeOf(button, "aria-label"));
-    fill(panel, shown);
-  }, opener: () => channelTable.rowControl(key, ".btn-icon-" + view) });
+      shownSourcePanel = shown;
+      panel.setAttribute("aria-label", attributeOf(button, "aria-label"));
+      fill(panel, shown);
+    },
+    here: (shownSourcePanel?.key === key) && (shownSourcePanel.view === view),
+    menu: panel,
+    opener: () => channelTable.shownRowControl(key, ".btn-icon-" + view)
+  });
 }
 
 /**
  * Opens a row's health panel, the row's own sentence and the way to the channel's sources, or closes it when it shows.
  * @param button - The row's health icon.
+ * @param event - The press.
  */
-export function toggleChannelHealthPanel(button: HTMLElement): void {
+export function toggleChannelHealthPanel(button: HTMLElement, event: Event): void {
 
-  toggleSourcePanel(button, "health", (panel) => {
+  toggleSourcePanel(button, event, "health", (panel) => {
 
     const health = elementIn(panel, ".source-panel-health", HTMLElement);
-    const open = elementIn(health, "button", HTMLButtonElement);
 
     elementIn(panel, ".source-panel-login", HTMLElement).innerHTML = "";
     health.hidden = false;
     elementIn(panel, ".source-panel-sentence", HTMLElement).textContent = button.getAttribute("title");
-    open.setAttribute("data-channel-key", attributeOf(button, "data-channel-key"));
-    open.focus({ preventScroll: true });
+    elementIn(health, "button", HTMLButtonElement).setAttribute("data-channel-key", attributeOf(button, "data-channel-key"));
   });
 }
 
 /**
  * Opens a row's login panel, which asks the server each time it opens, so it shows each source's login as it stands, or closes it when it shows.
  * @param button - The row's login icon.
+ * @param event - The press.
  */
-export function toggleChannelLoginPanel(button: HTMLElement): void {
+export function toggleChannelLoginPanel(button: HTMLElement, event: Event): void {
 
-  toggleSourcePanel(button, "login", (panel, shown) => {
+  toggleSourcePanel(button, event, "login", (panel, shown) => {
 
     elementIn(panel, ".source-panel-health", HTMLElement).hidden = true;
     elementIn(panel, ".source-panel-login", HTMLElement).innerHTML = "";
@@ -106,11 +107,8 @@ export function toggleChannelLoginPanel(button: HTMLElement): void {
   });
 }
 
-/* Fill the login view with the server's panel for the channel. The panel was positioned while empty, so every landing positions it again against the box its icon
- * had as the panel opened, which the record keeps, and the panel grows where it was drawn whatever a rebuild has done to the row or its icon while the answer was
- * out. A scroll of the page or a resize closes the panel, so while it is open that box still marks the place in the window it was drawn against. positionPortal
- * reads its anchor only through getBoundingClientRect, so an object answering the kept box stands in for the icon. The focus goes into the panel so a keyboard
- * reaches its buttons, which sit at the end of the body rather than beside the icon.
+/* Fill the login view with the server's panel for the channel. The stylesheet places the panel against its row's icon, so a landing grows it there and a rebuild
+ * of the row moves it with the icon. The focus goes into the panel so a keyboard reaches its buttons, which sit after the table rather than beside the icon.
  */
 async function loadLoginPanel(panel: HTMLElement, shown: ShownSourcePanel): Promise<void> {
 
@@ -125,7 +123,7 @@ async function loadLoginPanel(panel: HTMLElement, shown: ShownSourcePanel): Prom
 
     if(!answer.success) {
 
-      dropdowns.close();
+      panel.hidePopover();
       showToast("Failed to load the login panel: " + extractErrorMessage(answer, "Unknown error."), { type: "error" });
 
       return;
@@ -133,8 +131,7 @@ async function loadLoginPanel(panel: HTMLElement, shown: ShownSourcePanel): Prom
 
     elementIn(panel, ".source-panel-login", HTMLElement).innerHTML = answer.panelHtml;
     processServiceDisplays();
-    positionPortal(panel, { getBoundingClientRect: () => shown.box });
-    panel.querySelector<HTMLElement>(".source-panel-login button")?.focus({ preventScroll: true });
+    focusSourcePanel(panel);
   } catch(error) {
 
     // eslint-disable-next-line no-console -- The toast says the panel did not load, so the console alone carries what failed.
@@ -145,29 +142,42 @@ async function loadLoginPanel(panel: HTMLElement, shown: ShownSourcePanel): Prom
       return;
     }
 
-    dropdowns.close();
+    panel.hidePopover();
     showToast("Failed to load the login panel: " + thrownMessage(error), { type: "error" });
   }
 }
 
+// Place the panel's own focus, each view's on every open: the health view's way to the channel's sources, and the login view's first Log in once its rows have
+// landed, which their landing places for itself when they land after the panel shows.
+function focusSourcePanel(panel: HTMLElement): void {
+
+  const view = (shownSourcePanel?.view === "health") ? ".source-panel-health" : ".source-panel-login";
+
+  panel.querySelector<HTMLElement>(view + " button")?.focus({ preventScroll: true });
+}
+
 /**
- * Starts the source panels: the before-close hook that drops the record of what the panel shows, so an answer still out lands nowhere once it closes, and the
- * actions of each view's icon.
+ * Starts the source panels: the hook that drops the record of what the panel shows before it hides, so an answer still out lands nowhere once it closes, the
+ * panel's own focus, and the actions of each view's icon.
  */
 export function startSourcePanels(): void {
 
-  dropdowns.addHook(() => {
+  dropdowns.register(SOURCE_PANEL, {
 
-    shownSourcePanel = null;
+    beforeHide: () => {
+
+      shownSourcePanel = null;
+    },
+    focus: focusSourcePanel
   });
 
-  registerAction(ACTIONS.toggleChannelHealthPanel, (target) => {
+  registerAction(ACTIONS.toggleChannelHealthPanel, (target, event) => {
 
-    toggleChannelHealthPanel(target);
+    toggleChannelHealthPanel(target, event);
   });
 
-  registerAction(ACTIONS.toggleChannelLoginPanel, (target) => {
+  registerAction(ACTIONS.toggleChannelLoginPanel, (target, event) => {
 
-    toggleChannelLoginPanel(target);
+    toggleChannelLoginPanel(target, event);
   });
 }

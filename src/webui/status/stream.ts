@@ -1,22 +1,23 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * stream.ts: The status display's start-up: the status stream it opens and reads, the timers that keep its durations and its connection current, the reconnect
- * of a page shown again, the stream's close as the page is left and its reopen as the browser restores the page, the actions of the header's controls and the
- * stream table, and the stream count the restart dialog and the upgrade read.
+ * of a page shown again, the stream's close as the page is left and its reopen as the browser restores the page, the stream list's rows drawn as its menu shows,
+ * the actions of the Overview's Copy and the stream table, and the stream count the restart dialog and the upgrade read.
  */
 import type { LoginAlertView, LoginCheckView } from "../../routes/root/loginAlert.shared.ts";
 import type { StatusEventType, StreamRemoval, StreamStatus, SystemStatus } from "../../streaming/statusEmitter.shared.ts";
 import { armStalenessCheck, closeWhileLeft, readStreamEvent } from "../kit/eventStream.ts";
+import { buildStreamPopoverContent, copyOverviewPlaylistUrl, createInitialState, handleChannelUpdate, handleLoginAlert, handleLoginCheck, handleSnapshot,
+  handleSseError, handleStreamAdded, handleStreamHealthChanged, handleStreamRemoved, handleSystemStatusChanged, handleVisibilityChange, initIPadTooltips,
+  toggleStreamDetails, updateDurations } from "./handlers.ts";
 import { channelDisplayHtml, processServiceDisplays, serviceIconHtml } from "../kit/render.ts";
-import { copyOverviewPlaylistUrl, createInitialState, handleChannelUpdate, handleLoginAlert, handleLoginCheck, handleSnapshot, handleSseError, handleStreamAdded,
-  handleStreamHealthChanged, handleStreamRemoved, handleSystemStatusChanged, handleVisibilityChange, initIPadTooltips, toggleHealthPopover, toggleLoginAlert,
-  toggleStreamDetails, toggleStreamPopover, updateDurations } from "./handlers.ts";
 import { dismissToast, showToast } from "../kit/toast.ts";
 import { registerStreamCount, updateRestartDialogStatus } from "../system/restart.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { ChannelUpdate } from "../../routes/config/channels/table.shared.ts";
 import type { HandlerContext } from "./handlers.ts";
 import type { Nullable } from "../../types/common.shared.ts";
+import { STREAM_MENU } from "../../routes/root/streamMenu.shared.ts";
 import type { SnapshotEvent } from "../../routes/streams.shared.ts";
 import { attributeOf } from "../kit/dom.ts";
 import { channelTable } from "../kit/channelTable.ts";
@@ -104,8 +105,8 @@ function connect(ctx: HandlerContext): void {
 
 /**
  * Starts the status display: opens the status stream, ticks the stream durations each second, arms the stream's staleness check and the reconnect of a page shown
- * again, closes the stream as the page is left and opens it again as the browser restores the page, draws the iPad's tooltips, registers the actions of the
- * Overview's Copy, the header's health indicator, login alert badge and stream count, and each stream's details, and last registers the stream count.
+ * again, closes the stream as the page is left and opens it again as the browser restores the page, draws the iPad's tooltips, draws the stream list's rows as
+ * its menu shows, registers the actions of the Overview's Copy and each stream's details, and last registers the stream count.
  * @param signal - The page's signal, which owns the display's listeners on the document and the window.
  */
 export function startStatusDisplay(signal: AbortSignal): void {
@@ -158,29 +159,22 @@ export function startStatusDisplay(signal: AbortSignal): void {
 
   initIPadTooltips(ctx, signal);
 
+  dropdowns.register(STREAM_MENU, {
+
+    beforeShow: (menu) => {
+
+      buildStreamPopoverContent(menu, ctx);
+    }
+  });
+
   registerAction(ACTIONS.copyOverviewPlaylistUrl, () => {
 
     copyOverviewPlaylistUrl(ctx);
   });
 
-  registerAction(ACTIONS.toggleHealthPopover, () => {
-
-    toggleHealthPopover(ctx);
-  });
-
-  registerAction(ACTIONS.toggleLoginAlert, () => {
-
-    toggleLoginAlert(ctx);
-  });
-
   registerAction(ACTIONS.toggleStreamDetails, (target) => {
 
     toggleStreamDetails(Number(attributeOf(target, "data-stream-id")), ctx);
-  });
-
-  registerAction(ACTIONS.toggleStreamPopover, () => {
-
-    toggleStreamPopover(ctx);
   });
 
   registerStreamCount(() => Object.keys(ctx.state.streamData).length);

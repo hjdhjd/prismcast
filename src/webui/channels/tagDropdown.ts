@@ -1,32 +1,34 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * tagDropdown.ts: The channel table's inline tag menu, one shared menu a row's tags cell opens, which saves the tags it changed as it closes.
+ * tagDropdown.ts: The channel table's inline tag menu, one menu every row shares, which a row's tags cell opens and which saves the tags it changed as it closes.
  */
-import { dropdowns, toggleDropdown } from "../kit/dropdowns.ts";
+import { ancestorOf, attributeOf } from "../kit/dom.ts";
 import { extractErrorMessage, thrownMessage } from "../kit/answers.ts";
 import { patchChannel, trackRowSave } from "./inlineEdit.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
-import { attributeOf } from "../kit/dom.ts";
 import { channelTable } from "../kit/channelTable.ts";
+import { dropdowns } from "../kit/dropdowns.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 import { showToast } from "../kit/toast.ts";
 
-/* One menu serves every row: its boxes are drawn from the cell's data-tags attribute before toggleDropdown shows it beside the cell, and the before-close hook, which
- * runs on every close, saves the change it holds.
+/* One menu serves every row: a press on a row's tags cell, whose button fills the cell, draws the boxes from the cell's data-tags attribute and names that button
+ * as the menu's, and the hook that runs before the menu hides, on every close, saves the change it holds.
  */
 
 /**
- * The menu's open state: the channel it edits, the tags it opened with, sorted and joined, and the cell that opened it.
+ * The menu's open state: the channel it edits and the tags it opened with, sorted and joined.
  */
 interface OpenTagDropdown {
 
   readonly key: string;
   readonly original: string;
-  readonly td: HTMLElement;
 }
 
-// The cell's button the menu's close hands the focus back to, which a rebuild of the row can replace.
+// The menu's id.
+const TAG_MENU = "inline-tag-portal";
+
+// The cell's button, which opens the menu and takes the focus back as it closes, and which a rebuild of the row can replace.
 const TAGS_BUTTON = ".col-tags .editable-cell-button";
 
 // The menu's open state, null while it is closed.
@@ -49,15 +51,15 @@ export function tagDropdownKey(): Nullable<string> {
  */
 export async function saveTagDropdownIfChanged(): Promise<void> {
 
-  const portal = document.getElementById("inline-tag-portal");
+  const menu = document.getElementById(TAG_MENU);
 
-  if(!activeTagDropdown || !portal) {
+  if(!activeTagDropdown || !menu) {
 
     return;
   }
 
   const { key, original } = activeTagDropdown;
-  const tags = Array.from(portal.querySelectorAll<HTMLInputElement>(".inline-tag-checkbox"), (box) => box.checked ? attributeOf(box, "data-tag") : null)
+  const tags = Array.from(menu.querySelectorAll<HTMLInputElement>(".inline-tag-checkbox"), (box) => box.checked ? attributeOf(box, "data-tag") : null)
     .filter((tag) => tag !== null);
   const newValue = tags.toSorted().join(",");
 
@@ -92,50 +94,54 @@ export async function saveTagDropdownIfChanged(): Promise<void> {
 }
 
 /**
- * Opens the inline tag menu beside a row's tags cell, its boxes drawn from the cell's data-tags attribute, or closes it when that cell opened it. The press is
- * handed on, so a key's open gives the menu's first box the focus, and the menu's close hands the focus back to the cell's button the row holds as it closes.
- * @param td - The tags cell.
- * @param event - The press that opened it, none for an open no press made.
+ * Opens the inline tag menu beside a row's tags cell, its boxes drawn from the cell's data-tags attribute, or closes it when it is open for that row. The menu's
+ * close hands the focus back to the cell's button the row holds as it closes.
+ * @param button - The tags cell's button.
+ * @param event - The press.
  */
-export function toggleInlineTagDropdown(td: HTMLElement, event?: Event): void {
+export function toggleInlineTagDropdown(button: HTMLElement, event: Event): void {
 
-  const portal = document.getElementById("inline-tag-portal");
+  const menu = document.getElementById(TAG_MENU);
 
-  if(!portal) {
-
-    return;
-  }
-
-  const isOpen = activeTagDropdown?.td === td;
-
-  dropdowns.close();
-
-  if(isOpen) {
+  if(!menu) {
 
     return;
   }
 
-  const key = attributeOf(td, "data-key");
-  const currentTags = (td.getAttribute("data-tags") ?? "").split(",").filter((tag) => tag.length > 0);
-  const tagSet = new Set(currentTags);
+  const cell = ancestorOf(button, "td", HTMLTableCellElement);
+  const key = attributeOf(cell, "data-key");
 
-  for(const box of portal.querySelectorAll<HTMLInputElement>(".inline-tag-checkbox")) {
+  dropdowns.press(button, event, {
 
-    box.checked = tagSet.has(attributeOf(box, "data-tag"));
-  }
+    draw: () => {
 
-  toggleDropdown(td, { event, menu: portal, opener: () => channelTable.rowControl(key, TAGS_BUTTON) });
-  activeTagDropdown = { key, original: currentTags.toSorted().join(","), td };
+      const currentTags = (cell.getAttribute("data-tags") ?? "").split(",").filter((tag) => tag.length > 0);
+      const tagSet = new Set(currentTags);
+
+      for(const box of menu.querySelectorAll<HTMLInputElement>(".inline-tag-checkbox")) {
+
+        box.checked = tagSet.has(attributeOf(box, "data-tag"));
+      }
+
+      activeTagDropdown = { key, original: currentTags.toSorted().join(",") };
+    },
+    here: activeTagDropdown?.key === key,
+    menu,
+    opener: () => channelTable.shownRowControl(key, TAGS_BUTTON)
+  });
 }
 
 /**
- * Starts the inline tag menu: the before-close hook that saves its change, which runs on every close so whatever closes the menu saves it, and its action.
+ * Starts the inline tag menu: the hook that saves its change before it hides, which runs on every close so whatever closes the menu saves it, and its action.
  */
 export function startTagDropdown(): void {
 
-  dropdowns.addHook(() => {
+  dropdowns.register(TAG_MENU, {
 
-    void saveTagDropdownIfChanged();
+    beforeHide: () => {
+
+      void saveTagDropdownIfChanged();
+    }
   });
 
   registerAction(ACTIONS.toggleInlineTagDropdown, (target, event) => {

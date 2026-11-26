@@ -5,9 +5,7 @@
 import type { ActionName } from "../../routes/clientActions.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 
-/* Each feature registers a named handler through registerAction as it starts, the menus among them, and the dispatcher in actions.ts reads the handler a
- * trigger names. The registry stands apart from the dispatcher because the dispatcher imports the menus, to close them for a close-dropdown modifier, while the
- * menus register their own action, so the menus import the registry rather than the dispatcher and the import graph holds no cycle.
+/* Each feature registers a named handler through registerAction as it starts, and the dispatcher in actions.ts reads the handler a trigger names.
  *
  * A name registers once, and a second registration throws, so no registration silently replaces another.
  */

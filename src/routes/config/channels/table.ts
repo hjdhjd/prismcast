@@ -16,7 +16,7 @@ import { countOwnOrders, getAllServiceTags, getChannelAvailability, getChannelSe
   resolveSourceRead } from "../../../config/services.ts";
 import { describeSourceLogin, generateServiceList, generateServicesLink, generateSourcePanelShell, offeredServiceOrder } from "./servicesPanel.ts";
 import { escapeHtml, formatTimeAgo, serializeAttrs } from "../../../utils/index.ts";
-import { generateDataBlock, generateWizardModal, loginStateClass, serviceDisplaySpan } from "../../components.ts";
+import { generateDataBlock, generateWizardModal, loginStateClass, menuHideAttributes, serviceDisplaySpan } from "../../components.ts";
 import { getCachedProviderChannels, getProviderDomainMap, getProviderGuideUrls, getProviderModuleInfo } from "../../../browser/channelSelection.ts";
 import { getChannelSortKey, getSourcesSortKey, sortChannels } from "../../../config/channelSort.ts";
 import { ACTIONS } from "../../clientActions.shared.ts";
@@ -229,7 +229,9 @@ export function generateProfileDropdown(id: string, selectedProfile: string, pro
 
     lines.push("<div class=\"hint\">Autodetect uses predefined profiles for known sites. If the video doesn't play or doesn't fill the picture, " +
       "try experimenting with different profiles. ");
-    lines.push("<a href=\"#\" data-click-action=\"" + ACTIONS.toggleProfileReference + "\" data-click-prevent-default>View profile reference</a></div>");
+    // The link names the one profile reference panel and says whether that panel stands open beside it.
+    lines.push("<a href=\"#\" data-click-action=\"" + ACTIONS.toggleProfileReference + "\" data-click-prevent-default aria-expanded=\"false\" " +
+      "aria-controls=\"profile-reference\">View profile reference</a></div>");
   }
 
   return lines;
@@ -247,7 +249,7 @@ function generateProfileReference(profiles: ProfileInfo[]): string {
 
   const groups = categorizeProfiles(profiles);
 
-  lines.push("<div id=\"profile-reference\" class=\"profile-reference\" style=\"display: none;\">");
+  lines.push("<div id=\"profile-reference\" class=\"profile-reference\">");
   lines.push("<div class=\"profile-reference-header\">");
   lines.push("<h3>Profile Reference</h3>");
   lines.push("<button type=\"button\" class=\"profile-reference-close\" aria-label=\"Close\" data-click-action=\"" +
@@ -564,17 +566,19 @@ function generateAdvancedFields(idPrefix: string, options: AdvancedFieldOptions 
   const { channelNumber, guide, lineup } = generateChannelFieldGroups(idPrefix, options);
   const advancedId = idPrefix + "-advanced";
 
-  // The control is a button, so the keyboard reaches it, and it says whether its section is open. The page's script finds the section by data-advanced-id.
+  /* The section is a details element, so the browser opens and closes it by its summary, from the keyboard, and states whether it is open. The summary holds a
+   * label for each state, and the stylesheet shows the one its section's open attribute names, so no script writes it.
+   */
   return [
-    "<button type=\"button\" class=\"btn-link advanced-toggle\" aria-expanded=\"false\" aria-controls=\"" + advancedId + "\" data-click-action=\"" +
-      ACTIONS.toggleAdvancedFields + "\" data-advanced-id=\"" + advancedId + "\">Show Advanced Options</button>",
-    "<div id=\"" + advancedId + "\" class=\"advanced-fields\">",
+    "<details id=\"" + advancedId + "\" class=\"advanced-fields\">",
+    "<summary class=\"btn-link advanced-toggle\"><span class=\"advanced-label-closed\">Show Advanced Options</span><span class=\"advanced-label-open\">" +
+      "Hide Advanced Options</span></summary>",
     ...guide,
     ...generateChannelSelectorField(idPrefix, options.channelSelectorValue ?? "", { defaultValue: options.defaults?.channelSelector,
       isCustomized: options.customizedFields?.has("channelSelector"), showHints: options.showHints }),
     ...channelNumber,
     ...lineup,
-    "</div>"
+    "</details>"
   ];
 }
 
@@ -921,20 +925,23 @@ export function channelHealthSentence({ availability, record }: { readonly avail
 
 /**
  * Generates the button a number, station ID or tags cell holds: what the cell shows, under a label naming the field, the channel and the value, or none for an
- * empty cell, which a screen reader reads in place of the content as the Sources cell's label stands for its badges. The button carries no action, so a press on
- * it reaches the cell's action once through the dispatcher's closest trigger, and the cell stays the mouse's target. Every render of the row builds the label
- * anew, so it follows the value.
+ * empty cell, which a screen reader reads in place of the content as the Sources cell's label stands for its badges. A number or station ID cell's button carries
+ * no action, so a press on it reaches the cell's action once through the dispatcher's closest trigger, and the cell stays the mouse's target. The tags cell's
+ * button carries the action itself, because it is the invoker of the tag menu every row shares, which the browser opens from the button a press lands on, and the
+ * stylesheet stretches its press over the whole cell. Every render of the row builds the label anew, so it follows the value.
  * @param options - The button's options.
+ * @param options.action - The button's own action, for the tags cell's alone.
  * @param options.content - What the cell shows, as HTML.
  * @param options.field - The field, as the label names it.
  * @param options.name - The channel's name, HTML-escaped.
  * @param options.value - The value, HTML-escaped, empty for an empty cell.
  * @returns The button's HTML.
  */
-function generateCellButton({ content, field, name, value }: { readonly content: string; readonly field: string; readonly name: string;
-  readonly value: string; }): string {
+function generateCellButton({ action, content, field, name, value }: { readonly action?: string; readonly content: string; readonly field: string;
+  readonly name: string; readonly value: string; }): string {
 
-  return "<button type=\"button\" class=\"editable-cell-button\" aria-label=\"" + field + " for " + name + ": " + (value || "none") + "\">" + content + "</button>";
+  return "<button type=\"button\" class=\"editable-cell-button\" aria-label=\"" + field + " for " + name + ": " + (value || "none") + "\"" +
+    ((action === undefined) ? "" : " data-click-action=\"" + action + "\"") + ">" + content + "</button>";
 }
 
 /**
@@ -1083,8 +1090,8 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry,
     generateSourcesCell({ channel, key, ranked, safeName, serviceMeta, walk }) + "</td>");
 
   // Optional columns: Number, HDHR, Station ID, Profile, Selector - every optional column except Tags is rendered here individually; Tags is rendered
-  // separately below because it needs dropdown/portal markup. All are always rendered here; visibility is controlled by CSS classes on the table element. The
-  // number, station ID and tags cells each hold their cell button, which the keyboard reaches while the cell keeps its action for the mouse.
+  // separately below because its button opens the tag menu. All are always rendered here; visibility is controlled by CSS classes on the table element. The
+  // number and station ID cells each hold their cell button, which the keyboard reaches while the cell keeps its action for the mouse.
   const channelNumber = channel.channelNumber ? escapeHtml(String(channel.channelNumber)) : "";
   const stationId = channel.stationId ? escapeHtml(channel.stationId) : "";
 
@@ -1129,15 +1136,15 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry,
   displayLines.push("<td class=\"col-selector\" data-sort-value=\"" + escapeHtml(getChannelSortKey(channel, key, "channelSelector")) + "\">" +
     (channel.channelSelector ? escapeHtml(channel.channelSelector) : "<span class=\"text-muted\">&ndash;</span>") + "</td>");
 
-  // Tags column: render effective tags as pills. Clicking the cell opens a shared portal dropdown (rendered in <body>, positioned via getBoundingClientRect)
-  // for inline tag editing. The cell carries data-key and data-tags so the dropdown can populate the correct checked state.
+  // Tags column: render effective tags as pills. A press anywhere in the cell is a press on its button, which opens the tag menu every row shares for inline tag
+  // editing. The cell carries data-key and data-tags so the menu can draw the correct checked state.
   const tagsHtml = (effectiveTags.length > 0) ?
     effectiveTags.map((tag) => generateBadge(tag, { variant: "tag" })).join(" ") :
     "<span class=\"text-muted\">&ndash;</span>";
 
-  displayLines.push("<td class=\"col-tags editable-cell dropdown\" data-sort-value=\"" + escapeHtml(getChannelSortKey(channel, key, "tags")) +
-    "\" data-key=\"" + escapedKey + "\" data-tags=\"" + escapeHtml(effectiveTags.join(",")) + "\" data-click-action=\"" + ACTIONS.toggleInlineTagDropdown + "\">" +
-    generateCellButton({ content: tagsHtml, field: "Tags", name: safeName, value: effectiveTags.map((tag) => escapeHtml(tag)).join(", ") }) + "</td>");
+  displayLines.push("<td class=\"col-tags editable-cell\" data-sort-value=\"" + escapeHtml(getChannelSortKey(channel, key, "tags")) +
+    "\" data-key=\"" + escapedKey + "\" data-tags=\"" + escapeHtml(effectiveTags.join(",")) + "\">" + generateCellButton({ action: ACTIONS.toggleInlineTagDropdown,
+    content: tagsHtml, field: "Tags", name: safeName, value: effectiveTags.map((tag) => escapeHtml(tag)).join(", ") }) + "</td>");
 
   // Actions column with icon buttons, one entry per position below: Edit (always), Login/placeholder, Health/placeholder, context-sensitive, and Copy URL.
   displayLines.push("<td>");
@@ -1151,7 +1158,7 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry,
   // hidden row already says it cannot tune and whose panel would list nothing. The icon opens the panel listing each source a tune of the channel can use, and it
   // reads the panel's answer for the source the channel's record names while the panel lists that source, and otherwise for the head of the channel's rank, the
   // source the user ranked first even while a tune tries it last, so the two agree: green verified, red needs login, neutral not yet verified, and neutral with
-  // no state named for a URL with no service behind it. Its .dropdown wrapper is what the outside closer leaves open, as the copy menu's is.
+  // no state named for a URL with no service behind it.
   if(!isDisabled && (walk.length > 0)) {
 
     const recorded = ((record !== null) && walk.includes(record.source)) ? record : null;
@@ -1167,24 +1174,24 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry,
       (login.status === "verified") ? " verified " + formatTimeAgo(login.timestamp) + "." : " not yet verified.";
     const loginTitle = "Click to log in to this channel's sources." + ((login.status === "untracked") ? "" : " " + loginLabel + loginState);
 
-    displayLines.push("<div class=\"dropdown\"><button type=\"button\" class=\"btn-icon btn-icon-login" + loginColorClass + "\" title=\"" + escapeHtml(loginTitle) +
+    displayLines.push("<button type=\"button\" class=\"btn-icon btn-icon-login" + loginColorClass + "\" title=\"" + escapeHtml(loginTitle) +
       "\" aria-label=\"Login status for " + safeName + "\" aria-haspopup=\"dialog\" data-click-action=\"" + ACTIONS.toggleChannelLoginPanel + "\" data-channel-key=\"" +
-      escapedKey + "\">" + ICON_LOGIN + "</button></div>");
+      escapedKey + "\">" + ICON_LOGIN + "</button>");
   } else {
 
     displayLines.push("<span class=\"btn-icon-placeholder\"></span>");
   }
 
-  // Position 3: Channel health. Shows the last tune result via color and opens the panel saying so, in the same .dropdown wrapper as the login icon. A channel with no
-  // source a tune could try says why rather than what its last tune did. Disabled channels get a placeholder instead.
+  // Position 3: Channel health. Shows the last tune result via color and opens the panel saying so, the same panel the login icon opens. A channel with no source a
+  // tune could try says why rather than what its last tune did. Disabled channels get a placeholder instead.
   if(!isDisabled) {
 
     const healthColorClass = (record?.status === "success") ? " health-success" : (record?.status === "failed") ? " health-failed" : "";
     const healthTitle = channelHealthSentence({ availability, record });
 
-    displayLines.push("<div class=\"dropdown\"><button type=\"button\" class=\"btn-icon btn-icon-health" + healthColorClass + "\" title=\"" + escapeHtml(healthTitle) +
+    displayLines.push("<button type=\"button\" class=\"btn-icon btn-icon-health" + healthColorClass + "\" title=\"" + escapeHtml(healthTitle) +
       "\" aria-label=\"Health for " + safeName + "\" aria-haspopup=\"dialog\" data-click-action=\"" + ACTIONS.toggleChannelHealthPanel + "\" data-channel-key=\"" +
-      escapedKey + "\">" + ICON_HEALTH + "</button></div>");
+      escapedKey + "\">" + ICON_HEALTH + "</button>");
   } else {
 
     displayLines.push("<span class=\"btn-icon-placeholder\"></span>");
@@ -1209,18 +1216,10 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry,
       "data-click-action=\"" + ACTIONS.deleteChannel + "\" data-channel-key=\"" + escapedKey + "\">" + ICON_DELETE + "</button>");
   }
 
-  // Position 5: Copy URL dropdown (all channels). The button carries the channel's key, as the login and health icons do, so its menu's close finds the copy
-  // button the row holds at that moment, a rebuilt row's among them.
-  displayLines.push("<div class=\"dropdown copy-dropdown\">");
+  // Position 5: Copy URL (all channels), which opens the copy menu every row shares. The button carries the channel's key, as the login and health icons do, so
+  // the menu copies that channel's addresses and its close finds the copy button the row holds at that moment, a rebuilt row's among them.
   displayLines.push("<button type=\"button\" class=\"btn-icon btn-icon-copy\" title=\"Copy stream URL\" aria-label=\"Copy the stream URL for " + safeName + "\" " +
     "data-click-action=\"" + ACTIONS.toggleCopyMenu + "\" data-channel-key=\"" + escapedKey + "\">" + ICON_COPY + "</button>");
-  displayLines.push("<div class=\"dropdown-menu copy-url-menu\">");
-  displayLines.push("<button type=\"button\" class=\"dropdown-item\" data-click-action=\"" + ACTIONS.copyStreamUrl + "\" data-protocol=\"hls\" data-channel-key=\"" +
-    escapedKey + "\">Copy HLS URL</button>");
-  displayLines.push("<button type=\"button\" class=\"dropdown-item\" data-click-action=\"" + ACTIONS.copyStreamUrl + "\" data-protocol=\"mpegts\" data-channel-key=\"" +
-    escapedKey + "\">Copy MPEG-TS URL</button>");
-  displayLines.push("</div>");
-  displayLines.push("</div>");
 
   displayLines.push("</div>");
   displayLines.push("</td>");
@@ -1469,7 +1468,7 @@ export function generateChannelsPanel(channelMessage?: string, channelError?: bo
 
   // Toolbar dropdown menus: Manage Channels (primary actions), Import/Export (data I/O), and Quick Actions (bulk operations). Each dropdown has an
   // inline SVG icon + label + chevron for visual discoverability. Grouped menus reduce visual clutter and separate channel management from data I/O and bulk
-  // operations.
+  // operations. Each button names its menu, a popover, and an item that closes its menu carries the menu's hide action, which runs once the item's own action has.
 
   // A toggle's chevron is drawn for the eye alone, in a span a screen reader passes over, so the toggle reads as its label. The span is a flex item of its own,
   // so the button's gap rather than a space sets it off from the label.
@@ -1481,33 +1480,33 @@ export function generateChannelsPanel(channelMessage?: string, channelError?: bo
   // Manage Channels dropdown - primary channel creation and setup actions.
   lines.push("<div class=\"dropdown\">");
   lines.push("<button type=\"button\" class=\"btn btn-primary btn-sm toolbar-icon-btn\" id=\"manage-channels-btn\" title=\"Add, browse, or set up channels\" " +
-    "data-click-action=\"" + ACTIONS.toggleDropdown + "\">" + ICON_MANAGE + " Manage Channels" + chevron + "</button>");
-  lines.push("<div class=\"dropdown-menu\">");
+    "popovertarget=\"manage-channels-menu\">" + ICON_MANAGE + " Manage Channels" + chevron + "</button>");
+  lines.push("<div class=\"dropdown-menu\" id=\"manage-channels-menu\" popover>");
   // The menus' items draw their icons in the item's color, and a class on each item gives its icon one of the brand's hues, so the items read apart at a glance.
   lines.push("<button type=\"button\" class=\"dropdown-item dropdown-item-icon icon-jade\" data-click-action=\"" + ACTIONS.showAddChannelForm + "\" " +
-    "data-click-close-dropdown>" + ICON_ADD + " Add Channel</button>");
+    menuHideAttributes("manage-channels-menu") + ">" + ICON_ADD + " Add Channel</button>");
   lines.push("<button type=\"button\" class=\"dropdown-item dropdown-item-icon icon-azure\" data-click-action=\"" + ACTIONS.openBrowseModal + "\" " +
-    "data-click-close-dropdown>" + ICON_BROWSE + " Browse Service Channels</button>");
+    menuHideAttributes("manage-channels-menu") + ">" + ICON_BROWSE + " Browse Service Channels</button>");
   lines.push("<button type=\"button\" class=\"dropdown-item dropdown-item-icon icon-violet\" data-click-action=\"" + ACTIONS.openTagManager + "\" " +
-    "data-click-close-dropdown>" + ICON_TAG + " Manage Tags</button>");
+    menuHideAttributes("manage-channels-menu") + ">" + ICON_TAG + " Manage Tags</button>");
   lines.push("<button type=\"button\" class=\"dropdown-item dropdown-item-icon icon-indigo\" data-click-action=\"" + ACTIONS.openSetupWizard + "\" " +
-    "data-click-close-dropdown>" + ICON_SETUP + " Service Setup</button>");
+    menuHideAttributes("manage-channels-menu") + ">" + ICON_SETUP + " Service Setup</button>");
   lines.push("</div>");
   lines.push("</div>");
 
   // Import / Export dropdown - data I/O operations.
   lines.push("<div class=\"dropdown\">");
   lines.push("<button type=\"button\" class=\"btn btn-secondary btn-sm toolbar-icon-btn\" title=\"Import or export channel data\" " +
-    "data-click-action=\"" + ACTIONS.toggleDropdown + "\">" + ICON_TRANSFER + " Import / Export" + chevron + "</button>");
-  lines.push("<div class=\"dropdown-menu\">");
+    "popovertarget=\"import-export-menu\">" + ICON_TRANSFER + " Import / Export" + chevron + "</button>");
+  lines.push("<div class=\"dropdown-menu\" id=\"import-export-menu\" popover>");
   lines.push("<button type=\"button\" class=\"dropdown-item dropdown-item-icon icon-azure\" data-click-action=\"" + ACTIONS.triggerChannelsImport + "\" " +
-    "data-click-close-dropdown>" + ICON_IMPORT + " Import Channels (JSON)</button>");
+    menuHideAttributes("import-export-menu") + ">" + ICON_IMPORT + " Import Channels (JSON)</button>");
   lines.push("<button type=\"button\" class=\"dropdown-item dropdown-item-icon icon-azure\" data-click-action=\"" + ACTIONS.triggerM3uImport + "\" " +
-    "data-click-close-dropdown>" + ICON_IMPORT + " Import M3U Playlist</button>");
+    menuHideAttributes("import-export-menu") + ">" + ICON_IMPORT + " Import M3U Playlist</button>");
   lines.push("<label class=\"dropdown-option\"><input type=\"checkbox\" id=\"m3u-replace-duplicates\"> Replace duplicates on M3U import</label>");
   lines.push("<div class=\"dropdown-divider\"></div>");
   lines.push("<button type=\"button\" class=\"dropdown-item dropdown-item-icon icon-jade\" data-click-action=\"" + ACTIONS.exportChannels + "\" " +
-    "data-click-close-dropdown>" + ICON_EXPORT + " Export Channels (JSON)</button>");
+    menuHideAttributes("import-export-menu") + ">" + ICON_EXPORT + " Export Channels (JSON)</button>");
   lines.push("</div>");
   lines.push("</div>");
   lines.push("<input type=\"file\" id=\"import-m3u-file\" accept=\".m3u,.m3u8\" style=\"display: none;\" data-change-action=\"" + ACTIONS.importM3u + "\">");
@@ -1518,8 +1517,8 @@ export function generateChannelsPanel(channelMessage?: string, channelError?: bo
   // Quick Actions dropdown - bulk operations for predefined channels.
   lines.push("<div class=\"dropdown quick-actions-dropdown\">");
   lines.push("<button type=\"button\" class=\"btn btn-secondary btn-sm toolbar-icon-btn\" title=\"Bulk operations for predefined channels\" " +
-    "data-click-action=\"" + ACTIONS.toggleDropdown + "\">" + ICON_BOLT + " Quick Actions" + chevron + "</button>");
-  lines.push("<div class=\"dropdown-menu\">");
+    "popovertarget=\"quick-actions-menu\">" + ICON_BOLT + " Quick Actions" + chevron + "</button>");
+  lines.push("<div class=\"dropdown-menu\" id=\"quick-actions-menu\" popover>");
 
   // Compute initial toggle counts for predefined channel scopes. The server is the single source of truth - the client renders what we return here.
   const scopeCounts = getPredefinedScopeCounts();
@@ -1552,7 +1551,7 @@ export function generateChannelsPanel(channelMessage?: string, channelError?: bo
   lines.push("<input type=\"number\" id=\"auto-number-start\" class=\"auto-number-input\" value=\"1\" min=\"0\" max=\"99999\" " +
     "placeholder=\"Clear\">");
   lines.push("<button type=\"button\" class=\"btn btn-sm btn-secondary\" data-click-action=\"" + ACTIONS.autoNumberChannels +
-    "\" data-click-close-dropdown>Apply</button>");
+    "\" " + menuHideAttributes("quick-actions-menu") + ">Apply</button>");
   lines.push("</div>");
   lines.push("</div>");
 
@@ -1789,7 +1788,7 @@ export function generateChannelsPanel(channelMessage?: string, channelError?: bo
     "<span id=\"disabled-count\">" + String(totalHiddenCount) + "</span> disabled</div>");
 
   // Channels table. The wrapper uses fit-content so it shrinks when columns are hidden, with max-width: 100% to prevent viewport overflow. Centered via auto
-  // margins. Dropdown menus escape the container via portal to <body>.
+  // margins. Its menus are popovers, which the top layer draws outside the wrapper's clipping.
   lines.push("<div class=\"channel-table-wrapper\">");
   lines.push("<table class=\"" + tableClasses.join(" ") + "\" data-sort-field=\"" + sortField + "\" data-sort-dir=\"" + sortDir + "\">");
   lines.push("<thead>");
@@ -1809,8 +1808,7 @@ export function generateChannelsPanel(channelMessage?: string, channelError?: bo
    * its arrow. The button carries no action, so a press on it reaches the header's sort once through the dispatcher's closest trigger, and a click anywhere else
    * on the header sorts the same way. The arrow sits in a span hidden from screen readers, which hear the order through the sorted header's aria-sort, and the
    * client's sort writes the arrow and aria-sort alone, never the label, so a focused button keeps its focus. The Tags header's filter and hint buttons sit
-   * outside the label's button, and a click on one of them never sorts, because the dispatcher resolves the nearest trigger - the button itself - rather than the
-   * header.
+   * outside the label's button, and a click on one of them never sorts, because the dispatcher resolves no trigger outside a button that invokes a popover.
    */
   for(const hdr of sortableHeaders) {
 
@@ -1822,25 +1820,17 @@ export function generateChannelsPanel(channelMessage?: string, channelError?: bo
       "\" data-click-action=\"" + ACTIONS.channelTableSort + "\" data-field=\"" + hdr.field + "\"" + sortAttr + ">");
     lines.push("<button type=\"button\" class=\"sort-label\">" + hdr.label + "<span class=\"sort-arrow\" aria-hidden=\"true\">" + arrow + "</span></button>");
 
-    // Tags header: additional filter dropdown alongside the sort label. The dropdown is a client-side-only view filter (transient, not persisted) that
-    // shows/hides rows based on their data-channel-tags attribute. The dropdown content comes from generateTagFilterContent() - the single source of truth
-    // shared with the tag CRUD incremental update path.
+    // Tags header: the filter's button alongside the sort label. The filter is a client-side-only view filter (transient, not persisted) that shows/hides rows
+    // based on their data-channel-tags attribute. Its menu renders after the table, outside this header, so a press inside it never sorts, and its content
+    // comes from generateTagFilterContent() - the single source of truth shared with the tag CRUD incremental update path.
     if(hdr.field === "tags") {
 
-      lines.push("<div class=\"dropdown tag-filter-dropdown\" style=\"display: inline;\">");
-      lines.push("<button type=\"button\" class=\"btn-icon btn-tag-filter\" title=\"Filter by tag\" " +
-        "data-click-action=\"" + ACTIONS.toggleDropdown + "\">" + ICON_FILTER + "</button>");
-      lines.push("<div class=\"dropdown-menu\" id=\"tag-filter-menu\">" + generateTagFilterContent() + "</div>");
-      lines.push("</div>");
+      lines.push("<button type=\"button\" class=\"btn-icon btn-tag-filter\" title=\"Filter by tag\" popovertarget=\"tag-filter-menu\">" + ICON_FILTER + "</button>");
 
       // Playlist hint icon. Hidden by default, shown by channelTable.applyTagColumnFilter() when the filter is active. Clicking opens a popover with the
-      // playlist URL that corresponds to the current tag filter, so users can copy it for Channels DVR configuration.
-      lines.push("<div class=\"dropdown\" style=\"display: inline;\">");
+      // playlist URL that corresponds to the current tag filter, so users can copy it for Channels DVR configuration. Its menu renders after the table too.
       lines.push("<button type=\"button\" class=\"btn-icon btn-playlist-hint\" id=\"playlist-hint-btn\" " +
-        "title=\"Playlist URL for this filter\" style=\"display: none;\" " +
-        "data-click-action=\"" + ACTIONS.showPlaylistHint + "\">" + ICON_LINK + "</button>");
-      lines.push("<div class=\"dropdown-menu playlist-hint-menu\"></div>");
-      lines.push("</div>");
+        "title=\"Playlist URL for this filter\" style=\"display: none;\" popovertarget=\"playlist-hint-menu\">" + ICON_LINK + "</button>");
     }
 
     lines.push("</th>");
@@ -1850,8 +1840,8 @@ export function generateChannelsPanel(channelMessage?: string, channelError?: bo
   lines.push("<th class=\"col-actions\"><span>Actions</span>");
   lines.push("<div class=\"dropdown column-picker\">");
   lines.push("<button type=\"button\" class=\"btn-icon btn-col-picker\" title=\"Table options\" aria-label=\"Table options\" " +
-    "data-click-action=\"" + ACTIONS.toggleDropdown + "\">&#8942;</button>");
-  lines.push("<div class=\"dropdown-menu column-picker-menu\">");
+    "popovertarget=\"column-picker-menu\">&#8942;</button>");
+  lines.push("<div class=\"dropdown-menu column-picker-menu\" id=\"column-picker-menu\" popover>");
   lines.push("<label class=\"provider-option\"><input type=\"checkbox\" id=\"show-disabled-toggle\" data-change-action=\"" + ACTIONS.toggleDisabledVisibility + "\"> " +
     "Show disabled channels</label>");
   lines.push("<div class=\"dropdown-divider\"></div>");
@@ -1921,14 +1911,14 @@ export function generateChannelsPanel(channelMessage?: string, channelError?: bo
     width: "420px"
   }));
 
-  // Inline tag edit portal - a shared dropdown portaled to <body> on first use by getTagPortal() in config.ts. One instance shared across all channel rows;
-  // populated dynamically from the clicked cell's data-tags attribute. Positioned via getBoundingClientRect() to escape the table wrapper's overflow:auto clipping.
+  // The menus every row shares, each rendered once here beside the others, outside every row, so a patch that rebuilds a row leaves an open one open: the Log in
+  // and Channel health panels, the inline tag menu, whose boxes the page checks from the pressed cell's data-tags attribute, and the copy menu, whose items copy
+  // the channel it is open for. A row's button names the menu from the press that opens it, so none names one as served.
   const vocabulary = getActiveTagVocabulary();
 
-  // The Log in and Channel health panels' one portal, which a rebuilt row leaves open because it sits outside every row.
   lines.push(generateSourcePanelShell());
 
-  lines.push("<div id=\"inline-tag-portal\" class=\"dropdown-menu inline-tag-menu\">");
+  lines.push("<div id=\"inline-tag-portal\" class=\"dropdown-menu inline-tag-menu\" popover>");
 
   for(const tag of vocabulary) {
 
@@ -1937,6 +1927,17 @@ export function generateChannelsPanel(channelMessage?: string, channelError?: bo
   }
 
   lines.push("</div>");
+
+  lines.push("<div id=\"channel-copy-menu\" class=\"dropdown-menu copy-url-menu\" popover>");
+  lines.push("<button type=\"button\" class=\"dropdown-item\" data-click-action=\"" + ACTIONS.copyStreamUrl + "\" data-protocol=\"hls\" " +
+    menuHideAttributes("channel-copy-menu") + ">Copy HLS URL</button>");
+  lines.push("<button type=\"button\" class=\"dropdown-item\" data-click-action=\"" + ACTIONS.copyStreamUrl + "\" data-protocol=\"mpegts\" " +
+    menuHideAttributes("channel-copy-menu") + ">Copy MPEG-TS URL</button>");
+  lines.push("</div>");
+
+  // The Tags header's menus, the filter's and the playlist address's, beside the row menus rather than in the sortable header that holds their buttons.
+  lines.push("<div class=\"dropdown-menu\" id=\"tag-filter-menu\" popover>" + generateTagFilterContent() + "</div>");
+  lines.push("<div class=\"dropdown-menu playlist-hint-menu\" id=\"playlist-hint-menu\" popover></div>");
 
   return lines.join("\n");
 }

@@ -7,6 +7,7 @@ import type { Changelog, VersionCheck } from "../../routes/root/version.shared.t
 import { elementIn, pageElement } from "../kit/dom.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import { escapeHtml } from "../../utils/markup.shared.ts";
+import { modalDialog } from "../kit/modal.ts";
 import { readBody } from "../kit/answers.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 
@@ -15,22 +16,24 @@ const CHECK_OUTCOME_MS = 2000;
 
 /**
  * Opens the changelog and fills it with the changes of the version an update would bring, or of the running one, through the one escaper the server and the page
- * share. The upgrade button shows when an update is available.
+ * share. The upgrade button shows when an update is available. The dialog goes on the page's dialog stack once its loading state is drawn, so its first focus
+ * lands on a control it shows, and its close gives the focus back to the control that opened it.
+ * @param opener - The control that opened it, the header's version link.
  */
-export async function openChangelogModal(): Promise<void> {
+export async function openChangelogModal(opener?: HTMLElement): Promise<void> {
 
-  const modal = pageElement("#changelog-modal", HTMLElement);
+  const modal = pageElement("#changelog-modal", HTMLDialogElement);
   const title = elementIn(modal, ".changelog-title", HTMLElement);
   const loading = elementIn(modal, ".changelog-loading", HTMLElement);
   const content = elementIn(modal, ".changelog-content", HTMLElement);
   const unavailable = elementIn(modal, ".changelog-error", HTMLElement);
   const upgradeButton = pageElement("#changelog-upgrade-btn", HTMLElement);
 
-  modal.style.display = "flex";
   loading.style.display = "block";
   content.style.display = "none";
   unavailable.style.display = "none";
   upgradeButton.style.display = "none";
+  modalDialog.open(modal, { opener });
 
   try {
 
@@ -67,7 +70,7 @@ export async function openChangelogModal(): Promise<void> {
  */
 export function closeChangelogModal(): void {
 
-  pageElement("#changelog-modal", HTMLElement).style.display = "none";
+  modalDialog.close(pageElement("#changelog-modal", HTMLDialogElement));
 }
 
 /**
@@ -138,8 +141,8 @@ export function startChangelog(): void {
     closeChangelogModal();
   });
 
-  registerAction(ACTIONS.openChangelogModal, () => {
+  registerAction(ACTIONS.openChangelogModal, (target) => {
 
-    void openChangelogModal();
+    void openChangelogModal(target);
   });
 }

@@ -3,17 +3,13 @@
  * addForm.ts: The add channel form: its open and close, the service pills that fill its address, its advanced fields, the hints its address raises, the station ID
  * its selector fills, and the profile reference it and the channel editor show.
  */
-import { attributeOf, elementIn, pageElement } from "../kit/dom.ts";
+import { PROFILE_REFERENCE_EXPANDED, channelTable } from "../kit/channelTable.ts";
+import { elementIn, pageElement } from "../kit/dom.ts";
 import { selectorData, updateSelectorSuggestions } from "./suggestions.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
-import { channelTable } from "../kit/channelTable.ts";
 import { escapeHtml } from "../../utils/markup.shared.ts";
 import { plural } from "../kit/words.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
-import { setDisclosure } from "../kit/controls.ts";
-
-// The add form's advanced fields toggle.
-const ADVANCED_TOGGLE = ".advanced-toggle[data-advanced-id=\"add-advanced\"]";
 
 /**
  * Selects a service pill in the add form. A press on an inactive pill highlights it, fills the address, sets the profile to autodetect, disabled, and opens the
@@ -55,11 +51,11 @@ export function selectServicePill(button: HTMLElement): void {
     profileSelect.disabled = !wasActive;
   }
 
-  const advancedToggle = document.querySelector<HTMLElement>(ADVANCED_TOGGLE);
+  const advanced = document.getElementById("add-advanced");
 
-  if(!wasActive && advancedToggle) {
+  if(!wasActive && (advanced instanceof HTMLDetailsElement)) {
 
-    setAdvancedFields(advancedToggle, true);
+    advanced.open = true;
   }
 }
 
@@ -127,14 +123,6 @@ export function hideAddForm(): void {
   }
 }
 
-// Open or close the add form's advanced fields, its toggle's label and aria-expanded following. The toggle's press flips them through this, and a service pill opens
-// them through this.
-function setAdvancedFields(toggle: HTMLElement, open: boolean): void {
-
-  setDisclosure(pageElement("#" + attributeOf(toggle, "data-advanced-id"), HTMLElement), { button: toggle, open, openClass: "show" });
-  toggle.textContent = open ? "Hide Advanced Options" : "Show Advanced Options";
-}
-
 /**
  * Shows or hides the profile reference. A link in the channel editor shows the one panel beside itself, because the page behind the dialog is out of reach, and a
  * press on the link it already sits beside closes it, as the panel's own close button and the add form's link do wherever it stands.
@@ -150,7 +138,7 @@ export function toggleProfileReference(control: Element): void {
   }
 
   const hint = control.closest("#channel-editor .hint");
-  const isOpen = reference.style.display !== "none";
+  const isOpen = reference.classList.contains(PROFILE_REFERENCE_EXPANDED);
 
   if(hint && !(isOpen && (hint.nextElementSibling === reference))) {
 
@@ -159,7 +147,7 @@ export function toggleProfileReference(control: Element): void {
     return;
   }
 
-  reference.style.display = isOpen ? "none" : "block";
+  channelTable.setProfileReference(isOpen ? null : control);
 }
 
 /* Follow the address the user types: the selector suggestions it names, the active pill deselected once the address reads other than its, which means the user has
@@ -265,7 +253,7 @@ function fillStationId(selectorInput: HTMLInputElement, stationInput: HTMLInputE
 
 /**
  * Starts the add form: the listeners that follow its address, with the suggestions its served address names, and that fill its station ID, and the actions of its
- * open, its close, its pills, its advanced fields and the profile reference.
+ * open, its close, its pills and the profile reference.
  * @param signal - The page's signal, which owns the form's listeners.
  */
 export function startAddForm(signal: AbortSignal): void {
@@ -323,11 +311,6 @@ export function startAddForm(signal: AbortSignal): void {
   registerAction(ACTIONS.showAddChannelForm, (_target, event) => {
 
     showAddChannelForm(event);
-  });
-
-  registerAction(ACTIONS.toggleAdvancedFields, (target) => {
-
-    setAdvancedFields(target, !document.getElementById(attributeOf(target, "data-advanced-id"))?.classList.contains("show"));
   });
 
   registerAction(ACTIONS.toggleProfileReference, (target) => {

@@ -6,15 +6,27 @@
  */
 import { describe, test } from "node:test";
 import type { CapturedFetchCall } from "./config-runtime.helpers.ts";
+import type { DisposableDomTestContext } from "../../../helpers/dom.helpers.ts";
 import assert from "node:assert/strict";
 import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
 usePageTestCatalog();
 
-const { appendFormField, drivePolls, failStatusStart, getDisplay, installFetchSpy, routeFetch, saveResponse, sendThrough, setStreamCount, settled,
-  streamCountScript, stubReloadAndPoll } = await import("./config-runtime.helpers.ts");
+const { appendFormField, dialogOpen, drivePolls, failStatusStart, installFetchSpy, routeFetch, saveResponse, sendThrough, setStreamCount, settled, streamCountScript,
+  stubReloadAndPoll } = await import("./config-runtime.helpers.ts");
 const { openLandingPage } = await import("../../../helpers/dom.helpers.ts");
+
+/**
+ * Presses Escape where the focus stands, as a key reaches the page.
+ * @param ctx - The DOM test context.
+ * @returns Whether the page took the key, marking it handled.
+ */
+function pressEscape(ctx: DisposableDomTestContext): boolean {
+
+  return ctx.evaluate("!(document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, " +
+    "key: 'Escape' }))") as boolean;
+}
 
 describe("system/changelog: openChangelogModal and closeChangelogModal", () => {
 
@@ -33,7 +45,7 @@ describe("system/changelog: openChangelogModal and closeChangelogModal", () => {
     ctx.evaluate("window.harnessExports.openChangelogModal()");
     await ctx.flushAsync();
 
-    assert.equal(getDisplay(ctx, "changelog-modal"), "flex", "openChangelogModal must show the modal");
+    assert.equal(dialogOpen(ctx, "changelog-modal"), true, "openChangelogModal must show the modal");
 
     const title = ctx.document.querySelector(".changelog-title");
 
@@ -49,10 +61,13 @@ describe("system/changelog: openChangelogModal and closeChangelogModal", () => {
 
     await using ctx = await openLandingPage();
 
-    ctx.evaluate("document.getElementById('changelog-modal').style.display = 'flex';");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('changelog-modal'));");
+
+    assert.equal(dialogOpen(ctx, "changelog-modal"), true, "precondition: the stack shows the changelog");
+
     ctx.evaluate("window.harnessExports.closeChangelogModal()");
 
-    assert.equal(getDisplay(ctx, "changelog-modal"), "none");
+    assert.equal(dialogOpen(ctx, "changelog-modal"), false);
   });
 
   test("an empty items array shows the .changelog-error text instead of populating .changelog-content", async () => {
@@ -71,6 +86,21 @@ describe("system/changelog: openChangelogModal and closeChangelogModal", () => {
 
     assert.equal(ctx.evaluate("document.querySelector('.changelog-error').style.display"), "block",
       "empty items must show the error message");
+  });
+
+  test("Escape on What's new presses its Close, and the version link that opened it takes the focus back", async () => {
+
+    await using ctx = await openLandingPage();
+
+    ctx.evaluate("window.fetch = () => Promise.resolve({ ok: true, json: () => Promise.resolve({ displayVersion: '1.5.0', items: [], updateAvailable: false }) });");
+    ctx.evaluate("document.querySelector('.version-container .version').click();");
+    await ctx.flushAsync();
+
+    assert.equal(dialogOpen(ctx, "changelog-modal"), true, "precondition: the version link opens What's new");
+    assert.equal(ctx.evaluate("document.getElementById('changelog-modal').contains(document.activeElement)"), true, "precondition: What's new holds the focus");
+    assert.equal(pressEscape(ctx), true, "the page takes the key");
+    assert.equal(dialogOpen(ctx, "changelog-modal"), false, "Escape closes What's new");
+    assert.equal(ctx.evaluate("document.activeElement === document.querySelector('.version-container .version')"), true, "the version link takes the focus");
   });
 });
 
@@ -127,16 +157,34 @@ describe("system/restart: restart-dialog cancel and force flows", () => {
     );
     ctx.evaluate("window.harnessExports.submitSettingsForm({ preventDefault: () => {} })");
     await ctx.flushAsync();
-    assert.equal(getDisplay(ctx, "restart-dialog"), "flex");
+    assert.equal(dialogOpen(ctx, "restart-dialog"), true);
 
     ctx.evaluate("window.harnessExports.cancelPendingRestart()");
 
-    assert.equal(getDisplay(ctx, "restart-dialog"), "none", "cancelPendingRestart must hide the dialog");
+    assert.equal(dialogOpen(ctx, "restart-dialog"), false, "cancelPendingRestart must hide the dialog");
 
     const toast = ctx.document.querySelector("#toast-container .toast");
 
     assert.ok(toast, "an info toast must surface confirming the cancel");
     assert.match(toast.textContent, /Restart cancelled/);
+  });
+
+  test("Escape on Restart Required is its Cancel, which restarts nothing and says so", async () => {
+
+    await using ctx = await openLandingPage();
+
+    setStreamCount(ctx, 2);
+    ctx.evaluate("document.getElementById('settings-form').innerHTML = '';");
+    appendFormField(ctx, "<input name=\"x\" type=\"text\" value=\"1\">");
+    installFetchSpy(ctx, saveResponse({ activeStreams: 2, deferred: true, willRestart: true }));
+    ctx.evaluate("window.harnessExports.submitSettingsForm({ preventDefault: () => {} })");
+    await ctx.flushAsync();
+
+    assert.equal(dialogOpen(ctx, "restart-dialog"), true, "precondition: the deferred restart waits in its dialog");
+    assert.equal(pressEscape(ctx), true, "the page takes the key");
+    assert.equal(dialogOpen(ctx, "restart-dialog"), false, "Escape closes the dialog");
+    assert.deepEqual((ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[]).map(({ url }) => url), ["/config"], "and starts no restart");
+    assert.match(ctx.document.querySelector("#toast-container .toast")?.textContent ?? "", /Restart cancelled/, "the cancel's sentence shows");
   });
 
   test("forceRestart hides the dialog and POSTs /config/restart-now", async () => {
@@ -169,7 +217,7 @@ describe("system/restart: restart-dialog cancel and force flows", () => {
     assert.ok(calls.length >= 1, "forceRestart must fire at least one fetch");
     assert.equal(calls[0]!.url, "/config/restart-now", "the first call from forceRestart must be the restart POST");
     assert.equal(calls[0]!.method, "POST");
-    assert.equal(getDisplay(ctx, "restart-dialog"), "none", "forceRestart must hide the dialog before posting");
+    assert.equal(dialogOpen(ctx, "restart-dialog"), false, "forceRestart must hide the dialog before posting");
   });
 
   test("updateRestartDialogStatus auto-triggers restart when the stream count drops to zero with a pending restart", async () => {
@@ -206,7 +254,7 @@ describe("system/restart: restart-dialog cancel and force flows", () => {
 
     assert.ok(restartCall, "a POST /config/restart-now must fire when transitioning to 0 streams with pending restart");
     assert.equal(restartCall.method, "POST");
-    assert.equal(getDisplay(ctx, "restart-dialog"), "none", "the auto-restart path must hide the dialog");
+    assert.equal(dialogOpen(ctx, "restart-dialog"), false, "the auto-restart path must hide the dialog");
   });
 
   test("each stream's removal over the status stream advances a deferred restart, the last one starting it", async () => {
@@ -223,7 +271,7 @@ describe("system/restart: restart-dialog cancel and force flows", () => {
     ctx.evaluate("window.harnessExports.submitSettingsForm({ preventDefault: () => {} })");
     await ctx.flushAsync();
 
-    assert.equal(getDisplay(ctx, "restart-dialog"), "flex", "precondition: the deferred restart waits in its dialog");
+    assert.equal(dialogOpen(ctx, "restart-dialog"), true, "precondition: the deferred restart waits in its dialog");
 
     installFetchSpy(ctx, { success: true });
     setStreamCount(ctx, 1);
@@ -238,7 +286,7 @@ describe("system/restart: restart-dialog cancel and force flows", () => {
     await ctx.flushAsync();
 
     assert.equal(restarts(), 1, "the last removal starts the restart");
-    assert.equal(getDisplay(ctx, "restart-dialog"), "none", "and hides the dialog");
+    assert.equal(dialogOpen(ctx, "restart-dialog"), false, "and hides the dialog");
   });
 
   test("with the status client failed to start, a deferred restart waits, and no failure toast shows for the save", async () => {
@@ -256,7 +304,7 @@ describe("system/restart: restart-dialog cancel and force flows", () => {
       "window.harnessRejections.push(error.message); });");
     await ctx.flushAsync();
 
-    assert.equal(getDisplay(ctx, "restart-dialog"), "flex", "the deferred restart waits in its dialog");
+    assert.equal(dialogOpen(ctx, "restart-dialog"), true, "the deferred restart waits in its dialog");
     assert.equal(ctx.document.getElementById("restart-stream-count")?.textContent, "2", "which shows the server's count");
     assert.deepEqual((ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[]).map(({ url }) => url), ["/config"], "and starts no restart");
     assert.deepEqual(settled(ctx).toasts, [], "no toast shows, the save's failure sentence among them");
@@ -273,7 +321,10 @@ describe("system/upgrade: startUpgrade", () => {
      */
     await using ctx = await openLandingPage();
 
-    ctx.evaluate("document.getElementById('changelog-modal').style.display = 'flex';");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('changelog-modal'));");
+
+    assert.equal(dialogOpen(ctx, "changelog-modal"), true, "precondition: the stack shows the changelog");
+
     ctx.evaluate(
       "window.fetch = () => Promise.resolve({ ok: true, json: () => Promise.resolve({" +
       "  upgradeable: false, method: 'docker', upgradeCommand: 'docker pull foo'" +
@@ -282,7 +333,7 @@ describe("system/upgrade: startUpgrade", () => {
     ctx.evaluate("window.harnessExports.startUpgrade()");
     await ctx.flushAsync();
 
-    assert.equal(getDisplay(ctx, "changelog-modal"), "none", "non-upgradeable path must close the changelog modal");
+    assert.equal(dialogOpen(ctx, "changelog-modal"), false, "non-upgradeable path must close the changelog modal");
 
     const toast = ctx.document.querySelector("#toast-container .toast");
 
@@ -457,7 +508,7 @@ describe("system/outcome: a save or import outcome placed from the server's resp
       routeFetch(ctx, { "/config": { body: saveResponse({ activeStreams: 2, deferred: true, message: "Not shown.", willRestart: true }) } });
       await sendThrough(ctx, "save");
 
-      assert.equal(getDisplay(ctx, "restart-dialog"), "flex", "the dialog opens");
+      assert.equal(dialogOpen(ctx, "restart-dialog"), true, "the dialog opens");
       assert.deepEqual(settled(ctx).toasts, [], "the response's message is not toasted");
 
       ctx.evaluate("window.harnessExports.cancelPendingRestart()");
@@ -496,7 +547,7 @@ describe("system/outcome: a save or import outcome placed from the server's resp
     routeFetch(ctx, { "/config/import": { body: saveResponse({ activeStreams: 2, deferred: true, willRestart: true }) } });
     await sendThrough(ctx, "import");
 
-    assert.equal(getDisplay(ctx, "restart-dialog"), "flex", "the dialog opens");
+    assert.equal(dialogOpen(ctx, "restart-dialog"), true, "the dialog opens");
     assert.deepEqual(settled(ctx), { reloads: 0, stored: null, toasts: [] }, "nothing is stored and no reload is requested while the dialog is open");
 
     ctx.evaluate("window.harnessExports.cancelPendingRestart()");
@@ -544,7 +595,7 @@ describe("system/restart: every restart path settles the way its opener would", 
           "/config/restart-now": failure.route });
         await sendThrough(ctx, flow);
 
-        assert.equal(getDisplay(ctx, "restart-dialog"), "flex", "precondition: the dialog is open");
+        assert.equal(dialogOpen(ctx, "restart-dialog"), true, "precondition: the dialog is open");
 
         ctx.evaluate(failure.act);
         await ctx.flushAsync();

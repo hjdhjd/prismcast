@@ -23,11 +23,12 @@
  * failing row too. A launch that fails rejects with a sentence naming the installed Google Chrome, so a machine without it fails the file rather than skipping
  * it.
  */
-import type { Browser, Page } from "puppeteer-core";
+import type { Browser, JSHandle, Page } from "puppeteer-core";
 import { after, before } from "node:test";
 import { bootApp, createIntegrationContext, initializePersistence, postJson } from "../helpers/integration.helpers.ts";
 import { execFile, spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
+import { FOCUSABLE } from "../../src/webui/kit/focus.ts";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { initializeConfiguration } from "../../src/config/index.ts";
@@ -37,6 +38,21 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { setStaticRoot } from "../../src/routes/static.ts";
+
+/**
+ * Reads the controls Tab reaches inside an element of a page, in document order: the kit's own selector of every element that can take a place in the tab
+ * order, narrowed in the page to the ones Chrome renders, enabled and not taken out of the tab order. This is the tier's one reading of them. The narrowing runs
+ * in the page, where no function of this process can pass, so the controls come back as a handle a row passes into its own page read. The selector's module
+ * declares the selector and a function over the page and runs no page code as it loads, so Node imports it as it stands.
+ * @param page - The page.
+ * @param root - The selector of the element the controls stand in.
+ * @returns The controls, none where the selector matches nothing, as a handle the caller disposes.
+ */
+export async function reachableControls(page: Page, root: string): Promise<JSHandle<HTMLElement[]>> {
+
+  return page.evaluateHandle((rootSelector, focusable) => Array.from(document.querySelector(rootSelector)?.querySelectorAll<HTMLElement>(focusable) ?? [])
+    .filter((control) => control.checkVisibility() && !control.matches(":disabled") && (control.tabIndex >= 0)), root, FOCUSABLE);
+}
 
 /**
  * The oldest Chrome the web interface supports, which a clean load holds the installed browser to.
@@ -423,4 +439,25 @@ export async function assertCleanLoad(chrome: Chrome, row: BrowserRow): Promise<
 
   assert.ok(major >= CHROME_FLOOR, "the installed Chrome is " + String(CHROME_FLOOR) + " or later; it reports " + String(major));
   assert.deepEqual(row.ownIssues(), { consoleErrors: [], failedRequests: [], pageErrors: [] }, "the page reports nothing wrong of its own origin");
+}
+
+/**
+ * Waits for the browser's next frames, so it has laid the page out as it last stood, a menu placed against its anchor among it, and has delivered the events it
+ * queued before them, a details element's toggle among them.
+ * @param row - The row.
+ */
+export async function settleFrames(row: BrowserRow): Promise<void> {
+
+  await row.page.evaluate(async () => {
+
+    for(let frame = 0; frame < 2; frame++) {
+
+      const { promise, resolve } = Promise.withResolvers<number>();
+
+      requestAnimationFrame(resolve);
+
+      // eslint-disable-next-line no-await-in-loop -- Each frame follows the one before it.
+      await promise;
+    }
+  });
 }

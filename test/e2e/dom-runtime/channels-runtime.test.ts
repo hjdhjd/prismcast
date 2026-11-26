@@ -40,7 +40,7 @@ const { ACTIONS } = await import("../../../src/routes/clientActions.shared.ts");
 const { PLAYLIST_HINT } = await import("../../../src/routes/config/channels/http/playlistHint.shared.ts");
 const { UNKNOWN_SERVICE_MESSAGE } = await import("../../../src/routes/config/channels/endpoints/service.ts");
 const { checkThrowingSetupClosesPage, openLandingPage } = await import("../../helpers/dom.helpers.ts");
-const { installHoldRig, pointerEvent, rowTop } = await import("./config-runtime/config-runtime.helpers.ts");
+const { dialogOpen, installHoldRig, pointerEvent, rowTop, showChannelsTab } = await import("./config-runtime/config-runtime.helpers.ts");
 const { generateBadge } = await import("../../../src/routes/components.shared.ts");
 const { escapeHtml } = await import("../../../src/utils/markup.shared.ts");
 const { renderLoginCheck } = await import("../../../src/routes/root/loginAlert.ts");
@@ -490,6 +490,7 @@ describe("profiles/wizard: editUserProfile", () => {
      */
     await using ctx = await setupChannelsRuntime();
 
+    showChannelsTab(ctx);
     ctx.evaluate(
       "window.fetch = () => Promise.resolve({ ok: true, json: () => Promise.resolve({" +
       "  success: true," +
@@ -509,7 +510,7 @@ describe("profiles/wizard: editUserProfile", () => {
     ctx.evaluate("window.harnessExports.editUserProfile('myProfile')");
     await ctx.flushAsync();
 
-    assert.equal(getDisplay(ctx, "wizard-modal"), "flex", "wizard modal should be open after editUserProfile resolves");
+    assert.equal(dialogOpen(ctx, "wizard-modal"), true, "wizard modal should be open after editUserProfile resolves");
 
     // Step 1 renders the profile name input. In edit mode the step-1 renderer adds 'readonly' so the user cannot change the identity field after creation.
     assert.equal(ctx.evaluate("(document.getElementById('wizard-profile-name') || {}).value"), "myProfile",
@@ -529,7 +530,7 @@ describe("profiles/wizard: editUserProfile", () => {
     ctx.evaluate("window.harnessExports.editUserProfile('any')");
     await ctx.flushAsync();
 
-    assert.equal(getDisplay(ctx, "wizard-modal"), "none",
+    assert.equal(dialogOpen(ctx, "wizard-modal"), false,
       "wizard modal must NOT open when the profile load fails");
 
     const toast = ctx.document.querySelector("#toast-container .toast");
@@ -548,6 +549,7 @@ describe("profiles/wizard: openWizard (create mode)", () => {
      */
     await using ctx = await setupChannelsRuntime();
 
+    showChannelsTab(ctx);
     // First open the wizard in edit mode so we can confirm openWizard wipes the prior state. Use editUserProfile with a stub fetch.
     ctx.evaluate(
       "window.fetch = () => Promise.resolve({ ok: true, json: () => Promise.resolve({" +
@@ -563,7 +565,7 @@ describe("profiles/wizard: openWizard (create mode)", () => {
 
     ctx.evaluate("window.harnessExports.openWizard()");
 
-    assert.equal(getDisplay(ctx, "wizard-modal"), "flex", "wizard should be visible after openWizard");
+    assert.equal(dialogOpen(ctx, "wizard-modal"), true, "wizard should be visible after openWizard");
     assert.equal(ctx.evaluate("document.getElementById('wizard-profile-name').value"), "", "profile name input must be cleared");
     assert.equal(ctx.evaluate("document.getElementById('wizard-profile-name').hasAttribute('readonly')"), false,
       "create mode must remove the readonly attribute so the user can type");
@@ -573,9 +575,10 @@ describe("profiles/wizard: openWizard (create mode)", () => {
 
     await using ctx = await setupChannelsRuntime();
 
+    showChannelsTab(ctx);
     ctx.evaluate("document.querySelector('[data-click-action=\"" + ACTIONS.openWizard + "\"]').click();");
 
-    assert.equal(getDisplay(ctx, "wizard-modal"), "flex", "the wizard opens");
+    assert.equal(dialogOpen(ctx, "wizard-modal"), true, "the wizard opens");
     assert.equal(ctx.evaluate("document.getElementById('wizard-profile-name').value"), "", "on a blank profile name");
     assert.equal(ctx.evaluate("document.getElementById('wizard-profile-name').hasAttribute('readonly')"), false, "which create mode leaves open to typing");
   });
@@ -681,6 +684,7 @@ describe("profiles/wizard: saveProfile", () => {
      */
     await using ctx = await setupChannelsRuntime();
 
+    showChannelsTab(ctx);
     await seedProfileWizardEdit(ctx, {
 
       domains: [{ domain: "example.test", service: "Example", serviceTag: "example" }],
@@ -692,7 +696,7 @@ describe("profiles/wizard: saveProfile", () => {
     ctx.evaluate("window.harnessExports.saveProfile(false)");
     await ctx.flushAsync();
 
-    assert.equal(getDisplay(ctx, "wizard-modal"), "flex", "wizard must remain open on save failure");
+    assert.equal(dialogOpen(ctx, "wizard-modal"), true, "wizard must remain open on save failure");
     assert.equal(ctx.document.getElementById("wizard-error")?.textContent, "Conflict.");
   });
 
@@ -774,7 +778,7 @@ describe("profiles/wizard: saveProfile", () => {
     await ctx.flushAsync();
 
     // The link is compared as the page parses it, which writes a bare attribute with an empty value.
-    assert.equal(getDisplay(ctx, "wizard-modal"), "none", "precondition: the save landed and closed the wizard");
+    assert.equal(dialogOpen(ctx, "wizard-modal"), false, "precondition: the save landed and closed the wizard");
     assert.equal(ctx.document.getElementById("services-link-row")?.innerHTML, ctx.evaluate("(() => { const parsed = document.createElement('div'); " +
       "parsed.innerHTML = " + JSON.stringify(link) + "; return parsed.innerHTML; })()"), "the answer's link stands in its place");
   });
@@ -1316,6 +1320,23 @@ describe("profiles: profile test flow handlers", () => {
     assert.equal(body.selectors["hideSelector"], ".overlay", "the hide selector is still offered alongside it");
   });
 
+  test("Save & Test of a profile with no selectors opens the test box with Done focused and Check Selectors not shown", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    await seedProfileWizardEdit(ctx, { key: "p1", profile: { extends: "default" } });
+    showChannelsPanel(ctx);
+    ctx.evaluate("document.documentElement.setAttribute('data-active-channels-subtab', 'custom-profiles');");
+    installFetchSpy(ctx, { success: true });
+    ctx.evaluate("window.harnessExports.startProfileTest('example.test')");
+    await ctx.flushAsync();
+
+    assert.equal(dialogOpen(ctx, "test-modal"), true, "precondition: the test box opened");
+    assert.equal(ctx.evaluate("document.activeElement === document.querySelector('#test-modal [data-click-action=\"" + ACTIONS.endProfileTest + "\"]')"), true,
+      "Done holds the first focus");
+    assert.equal(ctx.evaluate("document.getElementById('test-check-btn').style.display"), "none", "Check Selectors is not shown");
+  });
+
   test("endProfileTest POSTs /config/profiles/test/done and hides the test modal", async () => {
 
     await using ctx = await setupChannelsRuntime();
@@ -1334,7 +1355,7 @@ describe("profiles: profile test flow handlers", () => {
 
     assert.equal(call.url, "/config/profiles/test/done");
     assert.equal(call.method, "POST");
-    assert.equal(getDisplay(ctx, "test-modal"), "none", "test modal must be hidden after endProfileTest");
+    assert.equal(dialogOpen(ctx, "test-modal"), false, "test modal must be hidden after endProfileTest");
   });
 });
 
@@ -1355,7 +1376,7 @@ describe("profiles/packs: import/export modal handlers", () => {
 
     ctx.evaluate("window.harnessExports.closeImportModal()");
 
-    assert.equal(getDisplay(ctx, "import-modal"), "none");
+    assert.equal(dialogOpen(ctx, "import-modal"), false);
 
     // Cross-check by attempting executeImport - with pendingImportData null, it must early-return without firing fetch.
     installFetchSpy(ctx);
@@ -1375,14 +1396,14 @@ describe("profiles/packs: import/export modal handlers", () => {
      */
     await using ctx = await setupChannelsRuntime();
 
-    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<div id=\"export-modal\" style=\"display:none;\"></div>');");
+    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<dialog id=\"export-modal\"></dialog>');");
     ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('export-modal'));");
 
-    assert.equal(getDisplay(ctx, "export-modal"), "flex", "precondition: the modal is open");
+    assert.equal(dialogOpen(ctx, "export-modal"), true, "precondition: the modal is open");
 
     ctx.evaluate("window.harnessExports.closeExportModal()");
 
-    assert.equal(getDisplay(ctx, "export-modal"), "none");
+    assert.equal(dialogOpen(ctx, "export-modal"), false);
   });
 
   test("Export opens its dialog over the custom profiles, each checked with its service and counts, Select all only for more than one, channels left out", async () => {
@@ -1401,6 +1422,10 @@ describe("profiles/packs: import/export modal handlers", () => {
       await using stack = new AsyncDisposableStack();
 
       const page = stack.use(await setupChannelsRuntime());
+
+      // The dialog stands in the Custom Profiles subtab, which shows, as it does for a user pressing Export.
+      showChannelsTab(page);
+      page.evaluate("document.documentElement.setAttribute('data-active-channels-subtab', 'custom-profiles');");
 
       await mutateProfiles((data) => {
 
@@ -1425,7 +1450,7 @@ describe("profiles/packs: import/export modal handlers", () => {
 
       await using ctx = await openExport([ "exportAlpha", "exportBeta" ]);
 
-      assert.equal(getDisplay(ctx, "export-modal"), "flex", "the dialog opens");
+      assert.equal(dialogOpen(ctx, "export-modal"), true, "the dialog opens");
       assert.deepEqual(ctx.evaluateJson("Array.from(document.querySelectorAll('#export-profile-list .export-profile-item'), (item) => [ " +
         "item.querySelector('.export-profile-cb').value, item.querySelector('.export-profile-cb').checked, item.querySelector('.export-profile-name').textContent, " +
         "item.querySelector('.export-profile-meta').textContent ])"), [ [ "exportAlpha", true, "exportAlpha", "Alpha TV · 1 domain · 0 channels" ],
@@ -1437,7 +1462,7 @@ describe("profiles/packs: import/export modal handlers", () => {
 
     await using ctx = await openExport(["exportAlpha"]);
 
-    assert.equal(getDisplay(ctx, "export-modal"), "flex", "precondition: the dialog opens for one profile");
+    assert.equal(dialogOpen(ctx, "export-modal"), true, "precondition: the dialog opens for one profile");
     assert.equal(getDisplay(ctx, "export-select-all-row"), "none", "which hides Select all");
   });
 
@@ -1513,9 +1538,10 @@ describe("channels/browse: openBrowseModal", () => {
      */
     await using ctx = await setupChannelsRuntime();
 
+    showChannelsTab(ctx);
     ctx.evaluate("window.harnessExports.openBrowseModal()");
 
-    assert.equal(getDisplay(ctx, "browse-modal"), "flex");
+    assert.equal(dialogOpen(ctx, "browse-modal"), true);
     assert.notEqual(ctx.evaluate("(document.getElementById('browse-content').innerHTML || '').length"), 0,
       "browse-content must be populated by the open call (either picker grid or step-2 spinner)");
   });
@@ -1645,7 +1671,7 @@ describe("channels/browse: openBrowseModal", () => {
 
     showChannelsPanel(ctx);
     await openBrowseAndSelectFirstService(ctx, [], { "X-PrismCast-Login": "needed" });
-    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('login-modal'), document.querySelector('#browse-content .btn-primary'));");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('login-modal'), { opener: document.querySelector('#browse-content .btn-primary') });");
 
     assert.equal(ctx.evaluate("document.getElementById('login-modal').contains(document.activeElement)"), true, "precondition: the box holds the focus");
 
@@ -1981,7 +2007,7 @@ describe("channels/browse: the browse view's login card", () => {
 
     ctx.evaluate("document.querySelector('#browse-modal .wizard-close').click();");
 
-    assert.equal(getDisplay(ctx, "browse-modal"), "none", "precondition: the window closed");
+    assert.equal(dialogOpen(ctx, "browse-modal"), false, "precondition: the window closed");
 
     await assertUpdatesChangeNothing(ctx, { content: card, slug, updates: loginCardUpdates(slug), what: "the closed window's content" });
   });
@@ -2612,14 +2638,16 @@ describe("channels/tags: tag manager modal lifecycle", () => {
 
     await using ctx = await setupChannelsRuntime();
 
-    /* The server-rendered tag-manager-modal has style.display='none' initially. openTagManager flips it to 'flex'. Assert both endpoints so a regression in either
-     * direction surfaces here.
+    /* The server renders the tag-manager-modal closed, and openTagManager shows it over the Channels tab, which shows first, as a user's open does. Assert both
+     * endpoints so a regression in either direction surfaces here.
      */
-    assert.equal(getDisplay(ctx, "tag-manager-modal"), "none", "modal starts hidden");
+    showChannelsTab(ctx);
+
+    assert.equal(dialogOpen(ctx, "tag-manager-modal"), false, "modal starts hidden");
 
     ctx.evaluate("window.harnessExports.openTagManager()");
 
-    assert.equal(getDisplay(ctx, "tag-manager-modal"), "flex");
+    assert.equal(dialogOpen(ctx, "tag-manager-modal"), true);
   });
 
   test("closeTagManager hides the tag-manager-modal element", async () => {
@@ -2630,13 +2658,13 @@ describe("channels/tags: tag manager modal lifecycle", () => {
 
     ctx.evaluate("window.harnessExports.closeTagManager()");
 
-    assert.equal(getDisplay(ctx, "tag-manager-modal"), "none");
+    assert.equal(dialogOpen(ctx, "tag-manager-modal"), false);
   });
 });
 
 describe("kit/modal: the modals on the page's modal stack", () => {
 
-  test("the Tag Manager opens over the channels panel with the scroll lock, and Escape closes it and gives the focus back to its opener", async () => {
+  test("the Tag Manager opens over the channels panel, and Escape closes it and gives the focus back to its opener", async () => {
 
     await using ctx = await setupChannelsRuntime();
 
@@ -2644,14 +2672,12 @@ describe("kit/modal: the modals on the page's modal stack", () => {
     plantOpener(ctx, ACTIONS.openTagManager);
     ctx.evaluate("document.getElementById('harness-opener').click();");
 
-    assert.equal(getDisplay(ctx, "tag-manager-modal"), "flex", "the action opens the modal");
-    assert.equal(ctx.evaluate("document.body.style.overflow"), "hidden", "the open modal holds the page's scroll");
+    assert.equal(dialogOpen(ctx, "tag-manager-modal"), true, "the action opens the modal");
     assert.equal(ctx.evaluate("document.getElementById('tag-manager-modal').contains(document.activeElement)"), true, "the modal takes the focus");
 
     pressKey(ctx, "Escape");
 
-    assert.equal(getDisplay(ctx, "tag-manager-modal"), "none", "Escape is the X");
-    assert.equal(ctx.evaluate("document.body.style.overflow"), "", "the lock goes with the modal");
+    assert.equal(dialogOpen(ctx, "tag-manager-modal"), false, "Escape is the X");
     assert.equal(ctx.evaluate("document.activeElement.id"), "harness-opener", "the focus returns to the control the action passed");
   });
 
@@ -2663,36 +2689,35 @@ describe("kit/modal: the modals on the page's modal stack", () => {
     plantOpener(ctx, ACTIONS.openBrowseModal);
     ctx.evaluate("document.getElementById('harness-opener').click();");
 
-    assert.equal(getDisplay(ctx, "browse-modal"), "flex");
+    assert.equal(dialogOpen(ctx, "browse-modal"), true);
     assert.equal(ctx.evaluate("document.getElementById('browse-modal').contains(document.activeElement)"), true, "the focus is in the wizard");
 
     ctx.evaluate("document.querySelector('#browse-modal .wizard-close').click();");
 
-    assert.equal(getDisplay(ctx, "browse-modal"), "none");
+    assert.equal(dialogOpen(ctx, "browse-modal"), false);
     assert.equal(ctx.evaluate("document.activeElement.id"), "harness-opener");
   });
 
-  test("the first visit's wizard, opened on the Overview, holds no scroll, keys or focus until the Channels tab shows it", async () => {
+  test("the first visit's wizard, opened on the Overview, shows and holds the keys and the focus only once the Channels tab shows it", async () => {
 
     await using ctx = await setupChannelsRuntime({ leaveSetupIncomplete: true });
 
-    assert.equal(getDisplay(ctx, "setup-modal"), "flex", "precondition: the first visit opens the wizard");
-    assert.equal(ctx.evaluate("document.body.style.overflow"), "", "the hidden modal holds no scroll lock");
+    assert.equal(dialogOpen(ctx, "setup-modal"), false, "precondition: the first visit opens the wizard, which waits while its tab is hidden");
     assert.equal(ctx.evaluate("document.getElementById('setup-modal').contains(document.activeElement)"), false, "and no focus");
 
     pressKey(ctx, "Escape");
 
-    assert.equal(getDisplay(ctx, "setup-modal"), "flex", "Escape on the Overview leaves the pending wizard open");
+    assert.equal(dialogOpen(ctx, "setup-modal"), false, "Escape on the Overview leaves the pending wizard as it was");
 
     showChannelsPanel(ctx);
     ctx.evaluate("document.dispatchEvent(new CustomEvent('tabactivated', { detail: { category: 'channels' } }));");
 
-    assert.equal(ctx.evaluate("document.body.style.overflow"), "hidden", "the shown wizard takes the scroll lock");
+    assert.equal(dialogOpen(ctx, "setup-modal"), true, "the Channels tab shows the wizard");
     assert.equal(ctx.evaluate("document.getElementById('setup-modal').contains(document.activeElement)"), true, "and the focus");
 
     pressKey(ctx, "Escape");
 
-    assert.equal(getDisplay(ctx, "setup-modal"), "none", "and Escape closes it once it shows");
+    assert.equal(dialogOpen(ctx, "setup-modal"), false, "and Escape closes it once it shows");
   });
 
   test("the profile test box has no X, so it keeps Escape to itself and closes through its Done", async () => {
@@ -2705,15 +2730,13 @@ describe("kit/modal: the modals on the page's modal stack", () => {
 
     pressKey(ctx, "Escape");
 
-    assert.equal(getDisplay(ctx, "test-modal"), "flex", "Escape leaves the box open");
-    assert.equal(ctx.evaluate("document.body.style.overflow"), "hidden", "the box holds the scroll lock");
+    assert.equal(dialogOpen(ctx, "test-modal"), true, "Escape leaves the box open");
 
     installFetchSpy(ctx, { success: true });
     ctx.evaluate("window.harnessExports.endProfileTest()");
     await ctx.flushAsync();
 
-    assert.equal(getDisplay(ctx, "test-modal"), "none", "Done closes it");
-    assert.equal(ctx.evaluate("document.body.style.overflow"), "");
+    assert.equal(dialogOpen(ctx, "test-modal"), false, "Done closes it");
   });
 });
 
@@ -3048,10 +3071,10 @@ describe("channels/tags: toggleTagColumnFilter", () => {
 
 describe("channels/tags: playlist hint dropdown", () => {
 
-  test("showPlaylistHint constructs the playlist URL using the include form when fewer tags are checked than unchecked", async () => {
+  test("the playlist hint constructs the playlist URL using the include form when fewer tags are checked than unchecked", async () => {
 
-    /* The handler picks the shorter URL form: include (?tag=a,b) vs exclude (?tag=-c,-d). When the checked set is smaller, include wins. We seed a state with
-     * 2 checked and 5 unchecked tags, open the popover, and verify the URL inside the dropdown content uses the include form.
+    /* The hint picks the shorter URL form: include (?tag=a,b) vs exclude (?tag=-c,-d). When the checked set is smaller, include wins. We seed a state with
+     * 2 checked and 5 unchecked tags, open the popover by a press on its button, and verify the URL inside the dropdown content uses the include form.
      */
     await using ctx = await setupChannelsRuntime();
 
@@ -3064,16 +3087,11 @@ describe("channels/tags: playlist hint dropdown", () => {
       "'<input type=\"checkbox\" class=\"tag-filter-checkbox\" data-tag=\"b\">' + " +
       "'<input type=\"checkbox\" class=\"tag-filter-checkbox\" data-tag=\"c\">' + " +
       "'<input type=\"checkbox\" class=\"tag-filter-checkbox\" data-tag=\"d\">' + " +
-      "'<input type=\"checkbox\" class=\"tag-filter-checkbox\" data-tag=\"e\">' + " +
-      "'<button id=\"plh-btn\">Hint</button>' + " +
-      "'<div class=\"dropdown-menu\" id=\"plh-menu\"></div>');"
+      "'<input type=\"checkbox\" class=\"tag-filter-checkbox\" data-tag=\"e\">');"
     );
 
-    /* showPlaylistHint delegates to toggleDropdown(btn, { onOpen }) which adds .show to the menu and runs onOpen with the menu element. We need to wire btn.menu
-     * by passing { menu: ... } - but production calls toggleDropdown(btn, { onOpen }) without a menu option, so toggleDropdown finds the menu via DOM convention.
-     * For this test, the most reliable surface is to call showPlaylistHint and then read the popover content from any rendered .playlist-hint-content node.
-     */
-    ctx.evaluate("window.harnessExports.showPlaylistHint(document.getElementById('plh-btn'))");
+    // The hint's menu draws its content from the page's filter boxes as it shows, so the press on its button reads the boxes the row seeded.
+    ctx.evaluate("document.getElementById('playlist-hint-btn').click()");
 
     const content = ctx.document.querySelector(".playlist-hint-content");
 
@@ -3085,7 +3103,7 @@ describe("channels/tags: playlist hint dropdown", () => {
     assert.match(codeEl.textContent, /\/playlist\?tag=x,y/, "URL must use the include form (shorter side)");
   });
 
-  test("showPlaylistHint constructs the exclude form when fewer tags are unchecked than checked", async () => {
+  test("the playlist hint constructs the exclude form when fewer tags are unchecked than checked", async () => {
 
     /* The reverse of the above: 4 checked, 1 unchecked -> exclude form (?tag=-c).
      */
@@ -3098,12 +3116,10 @@ describe("channels/tags: playlist hint dropdown", () => {
       "'<input type=\"checkbox\" class=\"tag-filter-checkbox\" data-tag=\"b\" checked>' + " +
       "'<input type=\"checkbox\" class=\"tag-filter-checkbox\" data-tag=\"c\">' + " +
       "'<input type=\"checkbox\" class=\"tag-filter-checkbox\" data-tag=\"d\" checked>' + " +
-      "'<input type=\"checkbox\" class=\"tag-filter-checkbox\" data-tag=\"e\" checked>' + " +
-      "'<button id=\"plh-btn2\">Hint</button>' + " +
-      "'<div class=\"dropdown-menu\" id=\"plh-menu2\"></div>');"
+      "'<input type=\"checkbox\" class=\"tag-filter-checkbox\" data-tag=\"e\" checked>');"
     );
 
-    ctx.evaluate("window.harnessExports.showPlaylistHint(document.getElementById('plh-btn2'))");
+    ctx.evaluate("document.getElementById('playlist-hint-btn').click()");
 
     const codeEl = ctx.document.querySelector(".playlist-hint-content code");
 
@@ -3156,6 +3172,7 @@ describe("channels/tags: playlist hint dropdown", () => {
     assert.equal(getDisplay(ctx, "playlist-hint-btn"), "", "precondition: the narrowed filter shows the hint");
 
     ctx.evaluate("document.getElementById('playlist-hint-btn').focus(); document.getElementById('playlist-hint-btn').click();");
+    await ctx.flushAsync();
 
     assert.equal(ctx.evaluate("document.activeElement === document.querySelector('.playlist-hint-content button')"), true, "the hint's Copy takes the focus");
     assert.deepEqual(ctx.evaluateJson("window.harnessFocusCalls.at(-1)"), { copy: true, preventScroll: true }, "without scrolling the page");
@@ -3189,10 +3206,31 @@ describe("channels/tags: the tag filter controls respond to clicks", () => {
     const menu = ctx.document.getElementById("tag-filter-menu");
 
     assert.ok(menu, "the tag filter menu should exist on the rendered page");
-    assert.equal(menu.classList.contains("show"), true, "clicking the funnel should open the tag filter menu");
+    assert.equal(menu.matches(":popover-open"), true, "clicking the funnel should open the tag filter menu");
 
-    // toggleDropdown portals an opened menu onto <body> so it escapes the header cell's clipping and positions against the viewport.
-    assert.equal(menu.parentElement?.tagName, "BODY", "an opened menu should be portaled onto body");
+    // The menu renders outside the sortable header that holds the funnel, so no press inside it reaches the header's sort.
+    assert.equal(menu.closest("th"), null, "the menu stands outside the header cell");
+  });
+
+  test("a press on the tag filter's button and inside its menu leaves the table's sort as it was", async () => {
+
+    /* The funnel sits inside the Tags header, whose own action sorts the table, and a press on a button that invokes a popover resolves no trigger outside it,
+     * so the open sorts nothing. The menu renders outside the header, so a press on its own controls sorts nothing as well.
+     */
+    await using ctx = await setupChannelsRuntime();
+
+    const sort = (): unknown => ctx.evaluateJson("(() => { const table = document.querySelector('.channel-table'); " +
+      "return [ table.getAttribute('data-sort-field'), table.getAttribute('data-sort-dir') ]; })()");
+    const before = sort();
+
+    ctx.evaluate("document.querySelector('.btn-tag-filter').click();");
+
+    assert.equal(ctx.evaluate("document.getElementById('tag-filter-menu').matches(':popover-open')"), true, "precondition: the press opened the menu");
+    assert.deepEqual(sort(), before, "the press on the funnel leaves the sort");
+
+    ctx.evaluate("document.querySelector('#tag-filter-menu .tag-filter-checkbox').click(); document.getElementById('tag-filter-toggle').click();");
+
+    assert.deepEqual(sort(), before, "and so do presses inside the menu");
   });
 
   test("a click on Show None unchecks every tag and reveals the playlist hint icon", async () => {
@@ -3224,7 +3262,7 @@ describe("channels/tags: the tag filter controls respond to clicks", () => {
     const menu = ctx.document.querySelector(".playlist-hint-menu");
 
     assert.ok(menu, "the playlist hint menu should exist on the rendered page");
-    assert.equal(menu.classList.contains("show"), true, "clicking the hint icon should open the popover");
+    assert.equal(menu.matches(":popover-open"), true, "clicking the hint icon should open the popover");
     assert.match(menu.textContent, /\/playlist\?tag=/, "the popover should carry the playlist URL for the active filter");
   });
 });
@@ -3235,9 +3273,10 @@ describe("channels/setup: setup wizard handlers", () => {
 
     await using ctx = await setupChannelsRuntime();
 
+    showChannelsTab(ctx);
     ctx.evaluate("window.harnessExports.openSetupWizard()");
 
-    assert.equal(getDisplay(ctx, "setup-modal"), "flex", "setup-modal must be visible after openSetupWizard");
+    assert.equal(dialogOpen(ctx, "setup-modal"), true, "setup-modal must be visible after openSetupWizard");
     assert.equal(ctx.document.querySelector("#setup-content .wizard-hint")?.textContent,
       "Check the streaming services you have and put them in the order you want. PrismCast tunes each channel from the first one that carries it.");
     assert.equal(ctx.document.querySelector("#setup-modal .wizard-description")?.textContent,
@@ -3253,6 +3292,7 @@ describe("channels/setup: setup wizard handlers", () => {
 
     await using ctx = await setupChannelsRuntime({ setupServices: LOGIN_STEP_SERVICES });
 
+    showChannelsTab(ctx);
     ctx.evaluate("window.harnessExports.openSetupWizard()");
     installFetchSpy(ctx, { success: true });
     checkSetupServices(ctx);
@@ -3360,7 +3400,7 @@ describe("channels/setup: setup wizard handlers", () => {
 
     assert.equal(call.url, "/config/channels/setup-completed");
     assert.equal(call.method, "POST");
-    assert.equal(getDisplay(ctx, "setup-modal"), "none", "setup-modal must close after skip");
+    assert.equal(dialogOpen(ctx, "setup-modal"), false, "setup-modal must close after skip");
   });
 
   test("finishSetup POSTs /config/channels/setup-completed, closes the wizard, and applies the returned patch via channelTable", async () => {
@@ -3382,7 +3422,7 @@ describe("channels/setup: setup wizard handlers", () => {
     ctx.evaluate("window.harnessExports.finishSetup()");
     await ctx.flushAsync();
 
-    assert.equal(getDisplay(ctx, "setup-modal"), "none");
+    assert.equal(dialogOpen(ctx, "setup-modal"), false);
     assert.equal(ctx.document.getElementById("total-count")?.textContent, "7", "patch.counts.total must land in #total-count");
     assert.equal(ctx.document.getElementById("user-count")?.textContent, ", 2 user", "patch.counts.user must land in #user-count with the 'user' suffix");
   });
@@ -3604,8 +3644,7 @@ describe("channels/setup: the Setup Wizard's login step", () => {
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
 
     assert.deepEqual(calls.map((c) => c.method + " " + c.url), ["POST /auth/done"], "the close ends the login and marks nothing complete");
-    assert.equal(getDisplay(ctx, "setup-modal"), "none", "Escape closes the wizard");
-    assert.equal(ctx.evaluate("document.body.style.overflow"), "", "the scroll lock goes with it");
+    assert.equal(dialogOpen(ctx, "setup-modal"), false, "Escape closes the wizard");
   });
 
   test("closing the wizard on the login step posts /auth/done", async () => {
@@ -3619,7 +3658,7 @@ describe("channels/setup: the Setup Wizard's login step", () => {
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
 
     assert.deepEqual(calls.map((c) => c.method + " " + c.url), ["POST /auth/done"]);
-    assert.equal(getDisplay(ctx, "setup-modal"), "none", "the close button should close the wizard");
+    assert.equal(dialogOpen(ctx, "setup-modal"), false, "the close button should close the wizard");
   });
 
   test("a service the list gives no domain is skipped without a request", async () => {
@@ -3865,11 +3904,15 @@ describe("channels/setup: auto-open of the Setup Wizard on first visit", () => {
 
     /* The setup-modal carries data-setup-completed='false' when CONFIG.channels.setupCompleted is false (the fresh-install default). The Setup Wizard's
      * start-up reads this attribute and calls openSetupWizard() as its last act. We confirm by NOT flipping the attribute (via the leaveSetupIncomplete option)
-     * and asserting the modal is visible after the page starts.
+     * and asserting the modal shows once its tab does, since the page starts on the Overview.
      */
     await using ctx = await setupChannelsRuntime({ leaveSetupIncomplete: true });
 
-    assert.equal(getDisplay(ctx, "setup-modal"), "flex",
+    assert.equal(dialogOpen(ctx, "setup-modal"), false, "the opened wizard waits while the Overview shows");
+
+    showChannelsTab(ctx);
+
+    assert.equal(dialogOpen(ctx, "setup-modal"), true,
       "setup-modal must auto-open on first visit when setupCompleted is false");
   });
 
@@ -3880,7 +3923,7 @@ describe("channels/setup: auto-open of the Setup Wizard on first visit", () => {
      */
     await using ctx = await setupChannelsRuntime();
 
-    assert.equal(getDisplay(ctx, "setup-modal"), "none",
+    assert.equal(dialogOpen(ctx, "setup-modal"), false,
       "setup-modal must NOT auto-open when setupCompleted is true");
   });
 
@@ -3902,7 +3945,10 @@ describe("channels/setup: auto-open of the Setup Wizard on first visit", () => {
 
     assert.equal(saved.length, 3, "precondition: the saved list ranks services of Other Services ahead of Channel Website");
     assert.deepEqual(ctx.evaluateJson("window.harnessExports.readSavedServiceOrder()"), saved, "precondition: the Services tab reads the planted list as the saved one");
-    assert.equal(getDisplay(ctx, "setup-modal"), "flex", "precondition: the load opened the wizard");
+
+    showChannelsTab(ctx);
+
+    assert.equal(dialogOpen(ctx, "setup-modal"), true, "precondition: the load opened the wizard, which shows with its tab");
     assert.deepEqual(ctx.evaluateJson("Array.from(document.querySelectorAll('#setup-service-list .service-list-ranked .service-row'), " +
       "(row) => row.getAttribute('data-tag'))"), ctx.evaluateJson("window.harnessOffered"), "the wizard ranks the rows the server offered");
   });

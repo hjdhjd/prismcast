@@ -17,11 +17,11 @@ describe("generateWizardModal", () => {
 
     const html = generateWizardModal({ buttons: [], id: "mywiz", title: "My Wizard" });
 
-    assert.match(html, /<div id="mywiz" class="wizard-modal" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="mywiz-title">/);
+    assert.match(html, /<dialog id="mywiz" class="wizard-modal" closedby="none" aria-labelledby="mywiz-title">/);
     assert.match(html, /<h3 id="mywiz-title">My Wizard<\/h3>/);
     // The X close button. Attributes are emitted in the order they appear in the alphabetically-authored object literal (serializeAttrs preserves insertion
-    // order), so the sequence is aria-label, class, type, and the button carries no inline onclick.
-    assert.match(html, /<button aria-label="Close" class="wizard-close" type="button">/);
+    // order), so the sequence is aria-label, class, type, then the marker of the control the dialog's Escape presses, and the button carries no inline onclick.
+    assert.match(html, /<button aria-label="Close" class="wizard-close" type="button" data-dialog-escape>/);
   });
 
   test("includes a step indicator when steps are provided", () => {
@@ -197,7 +197,7 @@ describe("generateWizardModal", () => {
       title: "T"
     });
 
-    assert.match(html, /<button aria-label="Close" class="wizard-close" data-click-action="my-close" type="button">/);
+    assert.match(html, /<button aria-label="Close" class="wizard-close" data-click-action="my-close" type="button" data-dialog-escape>/);
     assert.doesNotMatch(html, /onclick=/, "the X button must never carry an inline onclick attribute");
   });
 
@@ -244,13 +244,13 @@ describe("generateWizardModal", () => {
     assert.match(html, /<script type="application\/json" id="a">/);
     assert.match(html, /<script type="application\/json" id="b">/);
 
-    // Data blocks come after the closing of the modal root.
-    const modalEnd = html.lastIndexOf("</div>\n</div>");
+    // Data blocks come after the closing of the dialog.
+    const modalEnd = html.lastIndexOf("</dialog>");
 
-    assert.notEqual(modalEnd, -1, "should have a closing pair for content box and modal root");
+    assert.ok((modalEnd !== -1) && (modalEnd < html.indexOf("<script type=\"application/json\" id=\"a\">")), "the data blocks should follow the dialog's close");
   });
 
-  test("respects the width override on the content box", () => {
+  test("respects the width override on the dialog's box", () => {
 
     // The option sets the box's width, so the sheet's max-width on the box still caps it against the viewport.
     const html = generateWizardModal({
@@ -261,7 +261,7 @@ describe("generateWizardModal", () => {
       width: "500px"
     });
 
-    assert.match(html, /class="wizard-modal-content" style="width: 500px;"/);
+    assert.match(html, /<dialog id="w" class="wizard-modal" style="width: 500px;"/);
   });
 
   test("uses the default contentId of \"<id>-content\" when no contentId is provided", () => {

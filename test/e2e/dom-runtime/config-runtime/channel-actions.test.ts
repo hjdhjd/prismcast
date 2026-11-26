@@ -13,8 +13,8 @@ import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
 usePageTestCatalog();
 
-const { clickRowAction, createUserChannel, editSelectorData, failHeld, getDisplay, holdRequests, installFetchSpy, isFocused, openEditForm, releaseHeld, routeFetch,
-  valueOf } = await import("./config-runtime.helpers.ts");
+const { clickRowAction, createUserChannel, dialogOpen, editSelectorData, failHeld, getDisplay, holdRequests, installFetchSpy, isFocused, openEditForm, releaseHeld,
+  routeFetch, showChannelsTab, valueOf } = await import("./config-runtime.helpers.ts");
 const { openLandingPage } = await import("../../../helpers/dom.helpers.ts");
 const { ACTIONS } = await import("../../../../src/routes/clientActions.shared.ts");
 const { UNSAVED_CHANGE_WARNING } = await import("../../../../src/routes/config/http/envelope.ts");
@@ -238,7 +238,7 @@ describe("channels/editor: submitChannelForm", () => {
   });
 
   /* Manage Channels opens by a key's press, the focus on its button and the click a browser makes of the key, whose detail reads 0, so the menu opens onto Add
-   * Channel. Every focus call from there on is recorded with the preventScroll it asked for.
+   * Channel once it shows, a task later. Every focus call from there on is recorded with the preventScroll it asked for.
    */
   const openManageByKey = "(() => { window.harnessFocusCalls = []; const focus = HTMLElement.prototype.focus; HTMLElement.prototype.focus = function(options) { " +
     "window.harnessFocusCalls.push({ pill: this.classList.contains('provider-pill'), preventScroll: options?.preventScroll ?? null }); " +
@@ -249,6 +249,7 @@ describe("channels/editor: submitChannelForm", () => {
     await using ctx = await openLandingPage();
 
     ctx.evaluate(openManageByKey);
+    await ctx.flushAsync();
 
     assert.equal(ctx.evaluate("document.activeElement.getAttribute('data-click-action')"), ACTIONS.showAddChannelForm,
       "precondition: the menu opened onto Add Channel");
@@ -265,6 +266,7 @@ describe("channels/editor: submitChannelForm", () => {
     await using ctx = await openLandingPage();
 
     ctx.evaluate(openManageByKey);
+    await ctx.flushAsync();
     ctx.evaluate("document.querySelector('[data-click-action=\"" + ACTIONS.showAddChannelForm + "\"]')" +
       ".dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));");
 
@@ -305,17 +307,18 @@ describe("channels/suggestions: the add form's hint for a URL on a predefined ch
     // Browse's start-up registers the Browse action, so the row watches the Browse window open from the press.
     await using ctx = await openLandingPage();
 
+    showChannelsTab(ctx);
     editSelectorData(ctx, "data.predefinedByDomain = { 'example.test': [{ name: 'Planted', serviceCount: 3 }] };");
     ctx.evaluate("(() => { const input = document.getElementById('add-url'); input.value = 'https://www.example.test/live'; " +
       "input.dispatchEvent(new Event('input', { bubbles: true })); })();");
 
     const link = "document.querySelector('#add-predefined-hint a')";
 
-    assert.notEqual(getDisplay(ctx, "browse-modal"), "flex", "precondition: the Browse window is closed");
+    assert.equal(dialogOpen(ctx, "browse-modal"), false, "precondition: the Browse window is closed");
     assert.equal(ctx.evaluate(link + ".hasAttribute('data-click-prevent-default')"), true, "the link carries the attribute");
     assert.equal(ctx.evaluate("(() => { const event = new MouseEvent('click', { bubbles: true, cancelable: true }); " + link + ".dispatchEvent(event); " +
       "return event.defaultPrevented; })()"), true, "a click on it is prevented");
-    assert.equal(getDisplay(ctx, "browse-modal"), "flex", "and opens Browse");
+    assert.equal(dialogOpen(ctx, "browse-modal"), true, "and opens Browse");
   });
 });
 

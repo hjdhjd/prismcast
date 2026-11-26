@@ -224,7 +224,8 @@ function elementKey(element: Element, keys: WeakMap<Element, string>): string {
 }
 
 /**
- * Collects every declaration of every rule in a document's <style> sheets, splitting selector lists and recursing into media rules.
+ * Collects every declaration of every rule in a document's <style> sheets, splitting selector lists and recursing into media rules. The top layer stand-in's own
+ * style element is the harness's and no sheet the server serves, so it is set aside.
  * @param document - The rendered document.
  * @returns One entry per declaration per selector.
  */
@@ -290,7 +291,7 @@ function collectDeclarations(document: Document): Declaration[] {
     }
   };
 
-  for(const styleElement of Array.from(document.querySelectorAll("style"))) {
+  for(const styleElement of Array.from(document.querySelectorAll("style:not([data-harness-top-layer])"))) {
 
     const sheet = (styleElement as unknown as { sheet?: { cssRules: CSSRule[] } }).sheet;
 
@@ -516,7 +517,7 @@ describe("the served stylesheets against the cascade", () => {
      */
     const declarations = await (judged ??= judgePages());
     const surfaces = [
-      { label: "dialog", rule: "#channel-editor .channel-form", under: ">div#channel-editor." },
+      { label: "dialog", rule: "#channel-editor .channel-form", under: ">dialog#channel-editor." },
       { label: "login panel", rule: ".source-panel-heading", under: ">div#channel-source-panel." },
       { label: "health panel", rule: ".source-panel-sentence", under: ">div#channel-source-panel." },
       { label: "ranked list", rule: ".service-list-ranked .service-row", under: ">div#channels-subtab-services." },

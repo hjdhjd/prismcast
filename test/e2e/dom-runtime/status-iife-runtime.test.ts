@@ -49,16 +49,16 @@ function streamPayload(id: string, overrides: Readonly<Record<string, unknown>> 
 
 describe("status/stream: the actions the status display registers", () => {
 
-  test("a click on the health indicator opens its panel through the dispatcher, and a second click closes it", async () => {
+  test("a click on the health indicator opens its panel through the button that names it, and a second click closes it", async () => {
 
-    /* The click lands on the indicator's dot, inside the button that carries the action, and travels the page's own path: the shared dispatcher finds the
-     * button's action, the status display's registration hands it to toggleHealthPopover over the display's context, and the handler toggles the panel. The
-     * second click closes it through the shared dropdowns.close, so the row shows the panel open and closed by the page's real collaborators rather than by stubs.
+    /* The click lands on the indicator's dot, inside the button that names the panel, and travels the page's own path: the button invokes the panel, a popover,
+     * and the second click closes it, so the row shows the panel open and closed by the page's real markup and the browser's invoker rather than by stubs.
      */
     await using ctx = await openLandingPage();
-    const isOpen = (): unknown => ctx.evaluate("document.getElementById('health-popover-menu').classList.contains('show')");
+    const isOpen = (): unknown => ctx.evaluate("document.getElementById('health-popover-menu').matches(':popover-open')");
 
-    assert.equal(ctx.evaluate("typeof window.harnessExports.toggleHealthPopover"), "function", "toggleHealthPopover must be wired as a function on window");
+    assert.equal(ctx.evaluate("document.getElementById('health-popover-toggle').getAttribute('popovertarget')"), "health-popover-menu",
+      "the indicator names its panel");
     assert.equal(isOpen(), false, "precondition: the panel starts closed");
 
     ctx.evaluate("document.querySelector('#system-health .status-dot').click()");
@@ -70,16 +70,20 @@ describe("status/stream: the actions the status display registers", () => {
     assert.equal(isOpen(), false, "the second click closes it");
   });
 
-  test("the login alert's menu, which opens in place beside its badge, stays open through Escape", async () => {
+  test("the login alert's menu, which opens beside its badge, closes on Escape with the focus on the badge", async () => {
 
-    // The shared keys serve only the menus toggleDropdown places at the end of the page. A header menu opens in place, where Tab reaches it, so Escape leaves it be.
+    // Every menu takes the kit's keys, the header's among them, so Escape closes the login alert's menu and the focus stands on the badge that opened it.
     await using ctx = await openLandingPage();
 
-    ctx.evaluate("document.getElementById('login-alert-badge').textContent = " + JSON.stringify(renderLoginAlert([{ name: "Fios TV", tag: "fios" }]).badge));
+    ctx.evaluate("window.harnessDispatch('loginAlert', " + JSON.stringify(renderLoginAlert([{ name: "Fios TV", tag: "fios" }])) + ")");
     ctx.evaluate("document.getElementById('login-alert-badge').focus(); document.getElementById('login-alert-badge').click();");
+
+    assert.equal(ctx.evaluate("document.getElementById('login-alert-menu').matches(':popover-open')"), true, "precondition: the badge opened its menu");
+
     ctx.evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' }));");
 
-    assert.equal(ctx.evaluate("document.getElementById('login-alert-menu').classList.contains('show')"), true, "Escape leaves the menu open");
+    assert.equal(ctx.evaluate("document.getElementById('login-alert-menu').matches(':popover-open')"), false, "Escape closes the menu");
+    assert.equal(ctx.evaluate("document.activeElement === document.getElementById('login-alert-badge')"), true, "with the focus on the badge");
   });
 
   test("a stream's focused button opens the stream's details once at Enter and the click a browser makes of it, and keeps the focus", async () => {
@@ -139,6 +143,134 @@ describe("status/stream: the actions the status display registers", () => {
     assert.equal(firstCall, "http://example.test/playlist.m3u", "copyToClipboard should receive the textContent of #overview-playlist-url");
     assert.match(String(ctx.evaluate("document.querySelector('#toast-container .toast')?.firstChild.textContent")), /Playlist URL copied/,
       "copyToClipboard should receive the operator-facing success message");
+  });
+});
+
+describe("status/stream: the header's menus, each a popover its button names", () => {
+
+  // The system status the header's count reads, with the number of streams running.
+  const systemStatus = (active: number): string => JSON.stringify({ browser: { captureImpaired: false, connected: true }, streams: { active, limit: 5 } });
+
+  // Whether a header menu reads open.
+  const isOpen = (ctx: DisposableDomTestContext, id: string): boolean => ctx.evaluate("document.getElementById('" + id + "').matches(':popover-open')") as boolean;
+
+  test("does nothing when streamData is empty", async () => {
+
+    // The stream count names its list only while a stream runs, so a press on it with none opens nothing.
+    await using ctx = await openLandingPage();
+
+    ctx.evaluate("window.harnessDispatch('systemStatusChanged', " + systemStatus(0) + ")");
+    ctx.evaluate("document.getElementById('stream-count').click();");
+
+    assert.equal(isOpen(ctx, "stream-popover-menu"), false, "no streams means no popover");
+    assert.equal(ctx.evaluate("document.getElementById('stream-popover-menu').innerHTML"), "", "and no rows are drawn");
+  });
+
+  test("opens the popover when closed: closes other dropdowns first, then builds content and shows it", async () => {
+
+    // The health panel stands in for any other open menu: the stream list's show closes it, as one menu's show closes another, and the list's rows are drawn as
+    // it shows.
+    await using ctx = await openLandingPage();
+
+    ctx.evaluate("window.harnessDispatch('streamAdded', " + streamPayload("x", { channel: "NBC" }) + ")");
+    ctx.evaluate("window.harnessDispatch('systemStatusChanged', " + systemStatus(1) + ")");
+    ctx.evaluate("document.getElementById('health-popover-toggle').click();");
+
+    assert.equal(isOpen(ctx, "health-popover-menu"), true, "precondition: another menu is open");
+
+    ctx.evaluate("document.getElementById('stream-count').click();");
+
+    assert.equal(isOpen(ctx, "health-popover-menu"), false, "the other menu closes");
+    assert.equal(isOpen(ctx, "stream-popover-menu"), true, "the popover opens");
+    assert.match(String(ctx.evaluate("document.getElementById('stream-popover-menu').innerHTML")), /NBC/, "with its rows drawn");
+  });
+
+  test("closes the popover when already open, and does not re-open it", async () => {
+
+    await using ctx = await openLandingPage();
+
+    ctx.evaluate("window.harnessDispatch('streamAdded', " + streamPayload("x", { channel: "NBC" }) + ")");
+    ctx.evaluate("window.harnessDispatch('systemStatusChanged', " + systemStatus(1) + ")");
+    ctx.evaluate("document.getElementById('stream-count').click();");
+
+    assert.equal(isOpen(ctx, "stream-popover-menu"), true, "precondition: the first press opens it");
+
+    ctx.evaluate("document.getElementById('stream-popover-menu').innerHTML = ''; document.getElementById('stream-count').click();");
+
+    assert.equal(isOpen(ctx, "stream-popover-menu"), false, "the second press closes it");
+    assert.equal(ctx.evaluate("document.getElementById('stream-popover-menu').innerHTML"), "", "and its rows are not drawn again");
+  });
+
+  test("opens the panel when closed, after closing the stream popover with every other dropdown", async () => {
+
+    // The panel always holds its state line and the colors' meaning, so it opens in every state, the stream popover closing as it opens.
+    await using ctx = await openLandingPage();
+
+    ctx.evaluate("window.harnessDispatch('streamAdded', " + streamPayload("x") + ")");
+    ctx.evaluate("window.harnessDispatch('systemStatusChanged', " + systemStatus(1) + ")");
+    ctx.evaluate("document.getElementById('stream-count').click();");
+    ctx.evaluate("document.getElementById('health-popover-toggle').click();");
+
+    assert.equal(isOpen(ctx, "stream-popover-menu"), false, "the stream popover is closed");
+    assert.equal(isOpen(ctx, "health-popover-menu"), true, "the health panel is open");
+  });
+
+  test("closes the panel when already open, and does not reopen it", async () => {
+
+    await using ctx = await openLandingPage();
+
+    ctx.evaluate("document.getElementById('health-popover-toggle').click(); document.getElementById('health-popover-toggle').click();");
+
+    assert.equal(isOpen(ctx, "health-popover-menu"), false, "the second press leaves the panel closed");
+  });
+
+  test("does nothing while the badge is empty", async () => {
+
+    // An empty badge means the alert names no service, so the badge names no menu and a press on it opens nothing.
+    await using ctx = await openLandingPage();
+
+    ctx.evaluate("document.getElementById('login-alert-badge').click();");
+
+    assert.equal(isOpen(ctx, "login-alert-menu"), false, "an empty badge opens nothing");
+  });
+
+  test("opens the menu when closed, after closing every other dropdown", async () => {
+
+    // The stream popover stands in for any other open dropdown: the login alert's menu closes it as it opens.
+    await using ctx = await openLandingPage();
+
+    ctx.evaluate("window.harnessDispatch('loginAlert', " + JSON.stringify(renderLoginAlert([{ name: "Fios TV", tag: "fios" }])) + ")");
+    ctx.evaluate("window.harnessDispatch('streamAdded', " + streamPayload("x") + ")");
+    ctx.evaluate("window.harnessDispatch('systemStatusChanged', " + systemStatus(1) + ")");
+    ctx.evaluate("document.getElementById('stream-count').click(); document.getElementById('login-alert-badge').click();");
+
+    assert.equal(isOpen(ctx, "stream-popover-menu"), false, "the other dropdown is closed");
+    assert.equal(isOpen(ctx, "login-alert-menu"), true, "the login alert's menu is open");
+  });
+
+  test("closes the menu when already open, and does not reopen it", async () => {
+
+    await using ctx = await openLandingPage();
+
+    ctx.evaluate("window.harnessDispatch('loginAlert', " + JSON.stringify(renderLoginAlert([{ name: "Fios TV", tag: "fios" }])) + ")");
+    ctx.evaluate("document.getElementById('login-alert-badge').click(); document.getElementById('login-alert-badge').click();");
+
+    assert.equal(isOpen(ctx, "login-alert-menu"), false, "the menu stays closed");
+  });
+
+  test("an open records the badge as the menu's opener, so a close or a login box an item opens gives the focus back to the badge", async () => {
+
+    await using ctx = await openLandingPage();
+
+    ctx.evaluate("window.harnessDispatch('loginAlert', " + JSON.stringify(renderLoginAlert([{ name: "Fios TV", tag: "fios" }])) + ")");
+    ctx.evaluate("document.getElementById('login-alert-badge').click(); document.querySelector('#login-alert-menu button').focus();");
+
+    assert.equal(ctx.evaluate("window.harnessExports.dropdowns.openerOf(document.querySelector('#login-alert-menu button')) === " +
+      "document.getElementById('login-alert-badge')"), true, "a login box an item opens takes the badge as its opener");
+
+    ctx.evaluate("window.harnessExports.dropdowns.close();");
+
+    assert.equal(ctx.evaluate("document.activeElement === document.getElementById('login-alert-badge')"), true, "and a close gives the focus to the badge");
   });
 });
 

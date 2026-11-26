@@ -42,9 +42,10 @@ export async function runProfileTest(url: string, selectors: TestSelectors): Pro
       return;
     }
 
-    modalDialog.open(pageElement("#test-modal", HTMLElement));
+    // What the dialog shows is set before it opens, because its open places the focus on its first control that shows.
     pageElement("#test-selector-results", HTMLElement).style.display = "none";
     pageElement("#test-check-btn", HTMLElement).style.display = (Object.keys(testSelectors).length > 0) ? "" : "none";
+    modalDialog.open(pageElement("#test-modal", HTMLDialogElement));
   } catch(error) {
 
     // eslint-disable-next-line no-console -- The toast says the test failed to start, so the console alone carries why.
@@ -104,7 +105,7 @@ export async function checkSelectors(): Promise<void> {
  */
 export async function endProfileTest(): Promise<void> {
 
-  const modal = pageElement("#test-modal", HTMLElement);
+  const modal = pageElement("#test-modal", HTMLDialogElement);
 
   try {
 

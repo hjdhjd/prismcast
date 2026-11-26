@@ -1,22 +1,29 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * actions.ts: The channel table's actions: a channel's delete, enable and disable and its stream address copied, the Quick Actions over every visible channel, and
- * the close of the toolbar's menus on a press outside them.
+ * actions.ts: The channel table's actions: a channel's delete, enable and disable, the copy menu every row shares, which copies a channel's stream address, and
+ * the Quick Actions over every visible channel.
  */
-import { dropdowns, toggleDropdown } from "../kit/dropdowns.ts";
 import { extractErrorMessage, postJson, readAnswer, thrownMessage } from "../kit/answers.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { ChannelSave } from "../../routes/config/channels/endpoints/crud.shared.ts";
+import type { Nullable } from "../../types/common.shared.ts";
 import { PLAYLIST_HINT } from "../../routes/config/channels/http/playlistHint.shared.ts";
 import { applyTagResponse } from "./tags.ts";
 import { attributeOf } from "../kit/dom.ts";
 import { channelTable } from "../kit/channelTable.ts";
 import { copyToClipboard } from "../kit/clipboard.ts";
+import { dropdowns } from "../kit/dropdowns.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 import { showToast } from "../kit/toast.ts";
 
 // The words a predefined channel scope's toggle names its channels by.
 const SCOPE_LABELS: Readonly<Record<string, string>> = { all: "All predefined", east: "East predefined", pacific: "Pacific predefined" };
+
+// The copy menu's id.
+const COPY_MENU = "channel-copy-menu";
+
+// The channel the copy menu is open for, which its items copy, null while it is closed.
+let copyMenuKey: Nullable<string> = null;
 
 /* Each Quick Actions toggle runs its action toward the direction its box shows, one request at a time. The direction a press asks for is recorded against its box
  * while the request runs, and a press on a box with a record sets the box back to that direction and sends nothing, so a second press during the wait never sends
@@ -272,36 +279,62 @@ async function runBulkToggle(box: HTMLInputElement, action: (on: boolean) => Pro
  */
 export function copyStreamUrl(type: string, key: string): void {
 
-  dropdowns.close();
   void copyToClipboard((type === "hls") ? (location.origin + "/hls/" + key + "/stream.m3u8") : (location.origin + "/stream/" + key), "Stream URL copied to clipboard.");
 }
 
 /**
+ * Opens the copy menu beside a row's copy button, or closes it when it is open for that row. Its items copy the channel the menu is open for, and its close hands
+ * the focus back to the copy button the row holds as it closes.
+ * @param button - The row's copy button.
+ * @param event - The press.
+ */
+function toggleCopyMenu(button: HTMLElement, event: Event): void {
+
+  const menu = document.getElementById(COPY_MENU);
+
+  if(!menu) {
+
+    return;
+  }
+
+  const key = attributeOf(button, "data-channel-key");
+
+  dropdowns.press(button, event, {
+
+    draw: () => {
+
+      copyMenuKey = key;
+    },
+    here: copyMenuKey === key,
+    menu,
+    opener: () => channelTable.shownRowControl(key, ".btn-icon-copy")
+  });
+}
+
+/**
  * Starts the channel table's actions: the Quick Actions boxes drawn from their counts, because HTML has no attribute for a partial box, so the page draws each box
- * once it loads, by the rule every other writer of a box draws by, from the numbers its count carries rather than its text; the close of every menu on a press
- * outside one, which reads the menus on the body too, since a shown menu moves there, so a press on a menu's own item, as a column picker's box, closes nothing;
- * and the actions of a row and of Quick Actions.
+ * once it loads, by the rule every other writer of a box draws by, from the numbers its count carries rather than its text; the copy menu's hook, which drops the
+ * channel it is open for before it hides; and the actions of a row and of Quick Actions.
  *
  * A Quick Actions toggle answers its box's change, which a press on the box, on its row and Space each give with the box already flipped, so its action runs toward
  * the state the box shows, one request at a time. Once the request settles, whatever the outcome, the box is drawn from its count, which stands as the last applied
  * patch left it: a success that changed a channel carries a patch, and a success with nothing to change, a refusal, a failed request and a declined question carry
  * none.
- * @param signal - The page's signal, which owns the press listener.
  */
-export function startChannelActions(signal: AbortSignal): void {
+export function startChannelActions(): void {
 
   for(const box of document.querySelectorAll<HTMLInputElement>(".scope-toggle, #hdhr-bulk-toggle, .tag-bulk-toggle")) {
 
     channelTable.drawBulkToggle(box);
   }
 
-  document.addEventListener("click", (event) => {
+  dropdowns.register(COPY_MENU, {
 
-    if((event.target instanceof Element) && !event.target.closest(".dropdown") && !event.target.closest(".dropdown-menu")) {
+    beforeHide: () => {
 
-      dropdowns.close();
+      copyMenuKey = null;
     }
-  }, { signal });
+  });
 
   registerAction(ACTIONS.autoNumberChannels, () => {
 
@@ -332,9 +365,13 @@ export function startChannelActions(signal: AbortSignal): void {
     }
   });
 
+  // A copy item runs before the menu hides, so the channel the menu is open for still stands.
   registerAction(ACTIONS.copyStreamUrl, (target) => {
 
-    copyStreamUrl(attributeOf(target, "data-protocol"), attributeOf(target, "data-channel-key"));
+    if(copyMenuKey !== null) {
+
+      copyStreamUrl(attributeOf(target, "data-protocol"), copyMenuKey);
+    }
   });
 
   registerAction(ACTIONS.deleteChannel, (target) => {
@@ -344,9 +381,7 @@ export function startChannelActions(signal: AbortSignal): void {
 
   registerAction(ACTIONS.toggleCopyMenu, (target, event) => {
 
-    const key = attributeOf(target, "data-channel-key");
-
-    toggleDropdown(target, { event, opener: () => channelTable.rowControl(key, ".btn-icon-copy") });
+    toggleCopyMenu(target, event);
   });
 
   registerAction(ACTIONS.togglePredefinedChannel, (target) => {

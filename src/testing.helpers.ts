@@ -38,6 +38,8 @@
  *                             teardown signals and waits on, recording each signal and exiting on the ones it is told to)
  *   - server.helpers.ts       closeServer (a test server's close, every open connection ended first)
  *   - status.helpers.ts       collectStreamStatuses, StreamStatusCollector (one stream's health statuses, collected until the collector is disposed)
+ *   - topLayer.helpers.ts     installTopLayer (the top layer stand-in the DOM tier installs on every window it builds), readTopLayer, TopLayerAnnouncement,
+ *                             TopLayerReading (what a document's stand-in recorded of its announcements and holds in its top layer)
  *   - tune.helpers.ts         makeAfterSetupDeps (the collaborators a tune reaches after its setup returns), makePlayedSetupResult (the result a played
  *                             attempt's setup answers with, and its unwinding)
  *
@@ -54,6 +56,7 @@ export type { FakeExecFile, FakeExecFileResult } from "./testing/exec.helpers.ts
 export type { FrameChain, FrameChainLevel, FrameEvaluate } from "./testing/frameChain.helpers.ts";
 export type { PauseSettle, SettleOnMockTimersOptions } from "./testing/mockTimers.helpers.ts";
 export type { StreamStatusCollector } from "./testing/status.helpers.ts";
+export type { TopLayerAnnouncement, TopLayerReading } from "./testing/topLayer.helpers.ts";
 export type { TopLayerCall, TopLayerShim } from "./testing/document.helpers.ts";
 export { FakeCdpSession, FakeConnection } from "./testing/cdp.helpers.ts";
 export { PUPPETEER_TARGET_WAIT_TIMEOUT_MS, makeCaptureBrowserDouble, makeTargetWait } from "./testing/browser.helpers.ts";
@@ -67,6 +70,7 @@ export { capturingLog, silentLog } from "./testing/loggers.helpers.ts";
 export { collectStreamStatuses } from "./testing/status.helpers.ts";
 export { firstOf, nthOf } from "./testing/narrowing.helpers.ts";
 export { flushMicrotasks, noop } from "./testing/fn.helpers.ts";
+export { installTopLayer, readTopLayer } from "./testing/topLayer.helpers.ts";
 export { isDocumentReadinessRead, loadedUrlsOf, makeDocumentResponse, makeFakePage, makePageRequest, makePageResponse, registeredScript } from
   "./testing/page.helpers.ts";
 export { closeServer } from "./testing/server.helpers.ts";

@@ -529,8 +529,8 @@ export function hideEditForm(key: string, patch?: ChannelPatch): void {
 /**
  * Answers the dialog's X, which its Escape clicks. A stray press of a key or a corner should lose no typing, so a changed editor asks first, and Cancel, which says
  * what it does, discards at once. The question is a modal of the page's own rather than a native confirm, because Safari drops a confirm opened from an Escape keydown
- * as soon as it shows. It stacks over the editor and starts on Keep Editing, so a second stray key still loses nothing, and the focus goes back to what held it in
- * the editor, or with nothing there, as a Safari click on the X leaves it, to the X.
+ * as soon as it shows. It stacks over the editor as the editor's own, showing only while the editor does, and starts on Keep Editing, so a second stray key still
+ * loses nothing, and the focus goes back to what held it in the editor, or with nothing there, as a Safari click on the X leaves it, to the X.
  */
 export function closeChannelEditor(): void {
 
@@ -548,13 +548,13 @@ export function closeChannelEditor(): void {
     return;
   }
 
-  const editor = pageElement("#channel-editor", HTMLElement);
+  const editor = pageElement("#channel-editor", HTMLDialogElement);
   const active = document.activeElement;
   const name = attributeOf(pageElement("#edit-channel-form-" + key, HTMLFormElement), "data-channel-name");
 
   pageElement("#channel-discard-message", HTMLElement).textContent = "Your changes to " + name + " have not been saved.";
-  modalDialog.open(pageElement("#channel-discard", HTMLElement), ((active instanceof HTMLElement) && editor.contains(active)) ? active :
-    editor.querySelector<HTMLElement>(".wizard-close"));
+  modalDialog.open(pageElement("#channel-discard", HTMLDialogElement), { opener: ((active instanceof HTMLElement) && editor.contains(active)) ? active :
+    editor.querySelector<HTMLElement>(".wizard-close"), owner: editor });
   pageElement("#channel-discard-keep", HTMLElement).focus();
 }
 
@@ -720,7 +720,7 @@ export async function submitChannelForm(event: SubmitPress, action: "add" | "edi
 
     if((action === "edit") && (typeof errors === "object") && (errors !== null) && form.isConnected) {
 
-      modalDialog.close(pageElement("#channel-discard", HTMLElement));
+      modalDialog.close(pageElement("#channel-discard", HTMLDialogElement));
       revealFirstError(form, errors);
     }
   } catch(error) {
@@ -810,7 +810,7 @@ export function startChannelEditor(): void {
 
   registerAction(ACTIONS.keepEditingChannel, () => {
 
-    modalDialog.close(pageElement("#channel-discard", HTMLElement));
+    modalDialog.close(pageElement("#channel-discard", HTMLDialogElement));
   });
 
   registerAction(ACTIONS.moveEditorTab, (target, event) => {

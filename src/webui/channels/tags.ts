@@ -9,11 +9,11 @@ import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { SuccessEnvelope } from "../../routes/config/http/envelope.shared.ts";
 import { channelTable } from "../kit/channelTable.ts";
 import { copyToClipboard } from "../kit/clipboard.ts";
+import { dropdowns } from "../kit/dropdowns.ts";
 import { escapeHtml } from "../../utils/markup.shared.ts";
 import { modalDialog } from "../kit/modal.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 import { showToast } from "../kit/toast.ts";
-import { toggleDropdown } from "../kit/dropdowns.ts";
 
 /**
  * A rename's names, which the answer's filter and the Tag Manager's focus follow.
@@ -117,7 +117,7 @@ export function applyTagResponse(answer: SuccessEnvelope, toastMessage: string, 
  */
 export function openTagManager(opener?: HTMLElement): void {
 
-  modalDialog.open(pageElement("#tag-manager-modal", HTMLElement), opener);
+  modalDialog.open(pageElement("#tag-manager-modal", HTMLDialogElement), { opener });
 }
 
 /**
@@ -125,7 +125,7 @@ export function openTagManager(opener?: HTMLElement): void {
  */
 export function closeTagManager(): void {
 
-  modalDialog.close(pageElement("#tag-manager-modal", HTMLElement));
+  modalDialog.close(pageElement("#tag-manager-modal", HTMLDialogElement));
 }
 
 /**
@@ -234,12 +234,11 @@ export function toggleTagColumnFilter(): void {
 }
 
 /**
- * Shows the playlist address the tag filter names in a menu beside its button, handing on the press, so a key's open gives the focus to its Copy. The address takes
- * whichever form is shorter, the tags shown or the tags hidden, and the menu names the tags so the user sees what the address holds.
- * @param button - The menu's button.
- * @param event - The press that opened it, none for an open no press made.
+ * Draws the playlist address the tag filter names into its menu as the menu shows. The address takes whichever form is shorter, the tags shown or the tags hidden,
+ * and the menu names the tags so the user sees what the address holds.
+ * @param menu - The playlist address's menu.
  */
-export function showPlaylistHint(button: HTMLElement, event?: Event): void {
+function drawPlaylistHint(menu: HTMLElement): void {
 
   const checked: string[] = [];
   const unchecked: string[] = [];
@@ -254,12 +253,9 @@ export function showPlaylistHint(button: HTMLElement, event?: Event): void {
   const label = useExclude ? "all channels except those tagged <strong>" + unchecked.map((tag) => escapeHtml(tag)).join(", ") + "</strong>" :
     "channels tagged <strong>" + checked.map((tag) => escapeHtml(tag)).join(", ") + "</strong>";
 
-  toggleDropdown(button, { event, onOpen: (menu) => {
-
-    menu.innerHTML = "<div class=\"playlist-hint-content\"><p>Playlist URL for Channels DVR: " + label + ".</p><div class=\"playlist-hint-url\"><code>" +
-      escapeHtml(url) + "</code><button type=\"button\" class=\"btn btn-primary btn-sm\" data-click-action=\"" + ACTIONS.copyPlaylistHintUrl + "\">Copy</button>" +
-      "</div></div>";
-  } });
+  menu.innerHTML = "<div class=\"playlist-hint-content\"><p>Playlist URL for Channels DVR: " + label + ".</p><div class=\"playlist-hint-url\"><code>" +
+    escapeHtml(url) + "</code><button type=\"button\" class=\"btn btn-primary btn-sm\" data-click-action=\"" + ACTIONS.copyPlaylistHintUrl + "\">Copy</button>" +
+    "</div></div>";
 }
 
 /**
@@ -376,9 +372,12 @@ export function startTagRename(pill: HTMLElement, oldTag: string): void {
 }
 
 /**
- * Starts the tags: the actions of the Tag Manager, the tag filter's toggle, the playlist address's menu and its Copy, and a pill's rename.
+ * Starts the tags: the drawing of the playlist address's menu as it shows, and the actions of the Tag Manager, the tag filter's toggle, the playlist address's
+ * Copy and a pill's rename.
  */
 export function startTags(): void {
+
+  dropdowns.register("playlist-hint-menu", { beforeShow: drawPlaylistHint });
 
   registerAction(ACTIONS.closeTagManager, () => {
 
@@ -418,11 +417,6 @@ export function startTags(): void {
   registerAction(ACTIONS.restoreTag, (target) => {
 
     void restoreTag(attributeOf(target, "data-tag-name"));
-  });
-
-  registerAction(ACTIONS.showPlaylistHint, (target, event) => {
-
-    showPlaylistHint(target, event);
   });
 
   registerAction(ACTIONS.startTagRename, (target) => {

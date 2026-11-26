@@ -34,6 +34,7 @@ import type { SettingsSaveData } from "../../../../src/routes/config/settings.ts
 import assert from "node:assert/strict";
 import { openLandingPage } from "../../../helpers/dom.helpers.ts";
 import { postJson } from "../../../helpers/integration.helpers.ts";
+import { readTopLayer } from "../../../../src/testing.helpers.ts";
 
 /**
  * The selector of the Services tab's service boxes: every box but Channel Website's own, which the server renders checked and disabled.
@@ -146,14 +147,35 @@ export function getDisplay(ctx: DisposableDomTestContext, id: string): string {
 }
 
 /**
+ * Reads whether a dialog is open, from the dialog's own open state, which the page's dialog stack sets by showing it and clears by closing it.
+ * @param ctx - The DOM test context.
+ * @param id - The dialog's id.
+ * @returns Whether the dialog is open, false when the page holds no element under the id.
+ */
+export function dialogOpen(ctx: DisposableDomTestContext, id: string): boolean {
+
+  return ctx.evaluate("document.getElementById(" + JSON.stringify(id) + ")?.open === true") as boolean;
+}
+
+/**
+ * Reads the dialog the page serves: the topmost modal dialog in the top layer, which stands above every other dialog the page shows and holds the keys.
+ * @param ctx - The DOM test context.
+ * @returns The dialog's id, or null while no modal dialog shows.
+ */
+export function servedDialog(ctx: DisposableDomTestContext): string | null {
+
+  return readTopLayer(ctx.document).elements.findLast((element) => element.matches(":modal"))?.id ?? null;
+}
+
+/**
  * Reads the text of every style element the page holds, in document order, for a row that asserts a rule's text where happy-dom resolves no light-dark() or
- * color-mix() color for the computed style to show.
+ * color-mix() color for the computed style to show. The top layer stand-in's own style element is the harness's and no sheet of the page's, so it is set aside.
  * @param ctx - The DOM test context.
  * @returns The page's style text, one element's after another.
  */
 export function readSheets(ctx: DisposableDomTestContext): string {
 
-  return ctx.evaluate("Array.from(document.querySelectorAll('style'), (style) => style.textContent).join('\\n')") as string;
+  return ctx.evaluate("Array.from(document.querySelectorAll('style:not([data-harness-top-layer])'), (style) => style.textContent).join('\\n')") as string;
 }
 
 /**
@@ -236,14 +258,14 @@ export async function openEditForm(ctx: DisposableDomTestContext, key: string): 
 }
 
 /**
- * Reads the channel whose form the open channel editor holds: the shell shown, naming a channel, and holding that channel's form.
+ * Reads the channel whose form the open channel editor holds: the shell open, naming a channel, and holding that channel's form.
  * @param ctx - The DOM test context.
  * @returns The channel key, or null while the dialog is closed.
  */
 export function openEditor(ctx: DisposableDomTestContext): string | null {
 
   return ctx.evaluate("(() => { const shell = document.getElementById('channel-editor'); const key = shell.dataset.channelKey ?? null; " +
-    "return ((shell.style.display === 'flex') && document.getElementById('edit-channel-form-' + key)) ? key : null; })()") as string | null;
+    "return (shell.open && document.getElementById('edit-channel-form-' + key)) ? key : null; })()") as string | null;
 }
 
 /**
@@ -396,31 +418,24 @@ export function saveCellEditor(ctx: DisposableDomTestContext, key: string, value
 /**
  * Reads whether the add form shows its Show Advanced Options section open.
  * @param ctx - The DOM test context.
- * @returns Whether the section carries its open class.
+ * @returns Whether the section's details element is open.
  */
 export function advancedOpen(ctx: DisposableDomTestContext): boolean {
 
-  return ctx.evaluate("document.getElementById('add-advanced').classList.contains('show')") as boolean;
+  return ctx.evaluate("document.getElementById('add-advanced').open") as boolean;
 }
 
 /**
- * Reads the label of the add form's Show Advanced Options toggle.
+ * Reads the label the add form's Show Advanced Options summary shows: the text of each label the stylesheet leaves displayed for its section's state. happy-dom keeps
+ * an element's computed style until the element or its parent changes, where a browser restyles the labels as their section opens, so each label is marked
+ * afresh before it is read.
  * @param ctx - The DOM test context.
- * @returns The toggle's text.
+ * @returns The label shown.
  */
 export function advancedLabel(ctx: DisposableDomTestContext): string {
 
-  return ctx.evaluate("document.querySelector('#add-channel-form .advanced-toggle').textContent") as string;
-}
-
-/**
- * Reads whether the add form's Show Advanced Options toggle says its section is open.
- * @param ctx - The DOM test context.
- * @returns The toggle's aria-expanded, or null when it carries none.
- */
-export function advancedExpanded(ctx: DisposableDomTestContext): null | string {
-
-  return ctx.evaluate("document.querySelector('#add-channel-form .advanced-toggle').getAttribute('aria-expanded')") as null | string;
+  return ctx.evaluate("Array.from(document.querySelectorAll('#add-advanced > summary > span')).filter((label) => { label.toggleAttribute('data-harness-restyle'); " +
+    "return window.getComputedStyle(label).display !== 'none'; }).map((label) => label.textContent).join('')") as string;
 }
 
 /**

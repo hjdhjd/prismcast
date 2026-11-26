@@ -13,8 +13,8 @@ import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
 usePageTestCatalog();
 
-const { EDIT_FORM_REQUEST, editSelectorData, excludeFromHdhr, holdRequests, installFetchSpy, installHoldRig, isFocused, openEditForm, openEditor, pointerEvent,
-  releaseHeld, routeFetch, rowTop, settled, showChannelsTab, valueOf } = await import("./config-runtime.helpers.ts");
+const { EDIT_FORM_REQUEST, dialogOpen, editSelectorData, excludeFromHdhr, holdRequests, installFetchSpy, installHoldRig, isFocused, openEditForm, openEditor,
+  pointerEvent, releaseHeld, routeFetch, rowTop, servedDialog, settled, showChannelsTab, valueOf } = await import("./config-runtime.helpers.ts");
 const { openLandingPage } = await import("../../../helpers/dom.helpers.ts");
 const { ACTIONS } = await import("../../../../src/routes/clientActions.shared.ts");
 const { mutateChannels } = await import("../../../../src/config/userChannels.ts");
@@ -244,7 +244,7 @@ describe("the tabs", () => {
     const tabs = [ "edit-tab-details", "edit-tab-sources" ];
     const readStops = (): { attributes: (null | string)[]; stops: string[] } => ctx.evaluateJson("({ attributes: " + JSON.stringify(tabs) +
       ".map((id) => document.getElementById(id).getAttribute('tabindex')), " +
-      "stops: window.harnessExports.modalDialog._tabStops(document.getElementById('channel-editor'))" +
+      "stops: window.harnessExports.tabStops(document.getElementById('channel-editor'))" +
       ".filter((control) => control.getAttribute('role') === 'tab').map((control) => control.id) })") as { attributes: (null | string)[]; stops: string[] };
     const keyStays = (id: string, key: string): boolean => ctx.evaluate("(() => { const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, " +
       "key: '" + key + "' }); document.getElementById('" + id + "').dispatchEvent(event); return !event.defaultPrevented; })()") as boolean;
@@ -639,7 +639,7 @@ describe("the rows the tab derives from", () => {
 
       ctx.evaluate(FORM + ".closest('#channel-editor').querySelector('.wizard-close').click();");
 
-      assert.equal(ctx.evaluate("document.getElementById('channel-discard').style.display"), "flex", "the moved row is a change");
+      assert.equal(dialogOpen(ctx, "channel-discard"), true, "the moved row is a change");
       assert.equal(openEditor(ctx), "abc");
 
       ctx.evaluate("document.getElementById('channel-discard-keep').click();");
@@ -1449,14 +1449,14 @@ describe("a save refused under the discard question", () => {
     ctx.evaluate("document.getElementById('edit-url-abc').focus();");
     ctx.evaluate("window.harnessExports.closeChannelEditor();");
 
-    assert.equal(ctx.evaluate("window.harnessExports.modalDialog._served.id"), "channel-discard", "precondition: the question stands over the editor");
+    assert.equal(servedDialog(ctx), "channel-discard", "precondition: the question stands over the editor");
 
     ctx.evaluate("window.fetch = () => Promise.resolve({ ok: false, json: () => Promise.resolve(" + JSON.stringify({ errors: { name: "Display name is required." },
       success: false }) + ") });");
     await pressSave(ctx);
 
-    assert.equal(ctx.evaluate("document.getElementById('channel-discard').style.display"), "none", "the question closes");
-    assert.equal(ctx.evaluate("window.harnessExports.modalDialog._served.id"), "channel-editor", "the editor holds the keys");
+    assert.equal(dialogOpen(ctx, "channel-discard"), false, "the question closes");
+    assert.equal(servedDialog(ctx), "channel-editor", "the editor holds the keys");
     assert.equal(isFocused(ctx, "edit-name-abc"), true, "and the error's field the focus");
     assert.equal(openEditor(ctx), "abc", "the editor stays open");
   });
@@ -1635,6 +1635,8 @@ describe("the profile reference in the dialog", () => {
   const reference = "document.getElementById('profile-reference')";
   const inDialog = (ctx: DisposableDomTestContext): boolean => ctx.evaluate("Boolean(" + reference + ".closest('#channel-editor'))") as boolean;
   const link = (key: string): string => row(key) + ".querySelector('[data-click-action=\"" + ACTIONS.toggleProfileReference + "\"]')";
+  const isOpen = (ctx: DisposableDomTestContext): boolean => ctx.evaluate(reference + ".classList.contains('profile-reference-expanded')") as boolean;
+  const expanded = (ctx: DisposableDomTestContext, key: string): unknown => ctx.evaluate(link(key) + ".getAttribute('aria-expanded')");
 
   test("a row's link shows the reference beside itself, a press on the same link closes it, and another row's moves it", async () => {
 
@@ -1644,17 +1646,25 @@ describe("the profile reference in the dialog", () => {
     ctx.evaluate(link("abc") + ".click();");
 
     assert.equal(inDialog(ctx), true, "the page behind the dialog is out of reach");
-    assert.equal(ctx.evaluate(reference + ".style.display"), "block");
+    assert.equal(isOpen(ctx), true);
     assert.equal(ctx.evaluate(link("abc") + ".closest('.hint').nextElementSibling === " + reference), true);
+    assert.equal(expanded(ctx, "abc"), "true", "the link it stands beside reads expanded");
 
     ctx.evaluate(link("abc") + ".click();");
 
-    assert.equal(ctx.evaluate(reference + ".style.display"), "none");
+    assert.equal(isOpen(ctx), false);
+    assert.equal(expanded(ctx, "abc"), "false", "and collapsed once it closes");
 
     ctx.evaluate(link("abc-hulu") + ".click();");
 
     assert.equal(ctx.evaluate(link("abc-hulu") + ".closest('.hint').nextElementSibling === " + reference), true);
-    assert.equal(ctx.evaluate(reference + ".style.display"), "block");
+    assert.equal(isOpen(ctx), true);
+    assert.equal(expanded(ctx, "abc-hulu"), "true");
+
+    ctx.evaluate(link("abc") + ".click();");
+
+    assert.equal(ctx.evaluate(link("abc") + ".closest('.hint').nextElementSibling === " + reference), true, "a press on another row's link moves it open");
+    assert.deepEqual([ expanded(ctx, "abc"), expanded(ctx, "abc-hulu") ], [ "true", "false" ], "and the link it left reads collapsed");
   });
 
   test("the reference goes home, closed, when the form closes and when it reloads, so the page keeps its one panel", async () => {
@@ -1662,12 +1672,13 @@ describe("the profile reference in the dialog", () => {
     await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
-    ctx.evaluate(link("abc") + ".click();");
+    ctx.evaluate(link("abc") + ".click(); window.harnessEditorLink = " + link("abc") + ";");
     ctx.evaluate("window.harnessExports.hideEditForm('abc');");
 
     assert.ok(ctx.document.getElementById("profile-reference"), "the panel survives the form");
     assert.equal(inDialog(ctx), false);
-    assert.equal(ctx.evaluate(reference + ".style.display"), "none");
+    assert.equal(isOpen(ctx), false);
+    assert.equal(ctx.evaluate("window.harnessEditorLink.getAttribute('aria-expanded')"), "false", "the link it left reads collapsed");
 
     await openEditForm(ctx, "abc");
     ctx.evaluate(link("abc") + ".click();");
@@ -1776,7 +1787,7 @@ describe("a custom source on the page", () => {
 
       assert.ok(ctx.document.getElementById("profile-reference"), "the panel survives the row");
       assert.equal(ctx.evaluate("Boolean(document.getElementById('profile-reference').closest('#channel-editor'))"), false, "and sits at its home, closed");
-      assert.equal(ctx.evaluate("document.getElementById('profile-reference').style.display"), "none");
+      assert.equal(ctx.evaluate("document.getElementById('profile-reference').classList.contains('profile-reference-expanded')"), false);
     });
   });
 
@@ -1800,7 +1811,7 @@ describe("a custom source on the page", () => {
 
         assert.equal(ctx.evaluate(row("abc-mine") + ".classList.contains('source-row-removed')"), true, "the removal stands");
         assert.equal(ctx.evaluate("Boolean(document.getElementById('profile-reference').closest('#channel-editor'))"), false, "the panel sits at its home");
-        assert.equal(ctx.evaluate("document.getElementById('profile-reference').style.display"), "none", "and it is closed");
+        assert.equal(ctx.evaluate("document.getElementById('profile-reference').classList.contains('profile-reference-expanded')"), false, "and it is closed");
         assert.equal(ctx.evaluate("document.querySelector('#profile-reference .profile-reference-close').disabled"), false, "and its close still works");
       } finally {
 

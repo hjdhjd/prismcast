@@ -4,6 +4,7 @@
  */
 import { ICON_ANCHOR, ICON_GRIP } from "./icons.ts";
 import { escapeHtml, serializeAttrs } from "../utils/index.ts";
+import { DIALOG_ESCAPE_ATTRIBUTE } from "./components.shared.ts";
 
 /* This module provides reusable HTML component generators for consistent UI across PrismCast. Each component returns an HTML string that can be included in page
  * generation. Components use CSS custom properties from theme.ts for styling, so each follows the theme's light and dark modes.
@@ -150,6 +151,17 @@ export const LOGIN_STATE_WORDS: Readonly<Record<LoginStatus, string>> = {
 export function loginStateClass(status: LoginStatus): string {
 
   return (status === "verified") ? " health-success" : (status === "needsLogin") ? " health-failed" : "";
+}
+
+/**
+ * Renders the attributes of a menu's item that closes the menu: the browser's hide action on the menu, which runs once the item's own action has, so an item that
+ * opens a dialog or copies a channel's address reads the menu's state before it hides.
+ * @param menu - The menu's id.
+ * @returns The attributes, to follow the item's other attributes.
+ */
+export function menuHideAttributes(menu: string): string {
+
+  return "popovertarget=\"" + menu + "\" popovertargetaction=\"hide\"";
 }
 
 /**
@@ -442,8 +454,8 @@ export interface WizardModalButton {
 }
 
 /**
- * Configuration for generating a wizard modal shell. The shell provides consistent structure (overlay, header, optional step indicator, content area, optional
- * error display, and footer buttons) across all wizard and dialog modals. Content rendering is handled by client-side JavaScript or by pre-filling the body
+ * Configuration for generating a wizard modal shell. The shell provides consistent structure (the dialog's box, header, optional step indicator, content area,
+ * optional error display, and footer buttons) across all wizard and dialog modals. Content rendering is handled by client-side JavaScript or by pre-filling the body
  * parameter for simple dialogs.
  */
 export interface WizardModalOptions {
@@ -461,13 +473,13 @@ export interface WizardModalOptions {
   // ID for the content div. Defaults to "{id}-content" when omitted.
   contentId?: string;
 
-  // Arbitrary data-* attributes on the modal root element. Keys are attribute names without the "data-" prefix.
+  // Arbitrary data-* attributes on the dialog element. Keys are attribute names without the "data-" prefix.
   dataAttributes?: Record<string, string>;
 
   // JSON data blocks to embed after the modal. Each entry is a complete <script type="application/json"> element string, as generateDataBlock writes it.
   dataBlocks?: string[];
 
-  // The ID of an element in the dialog that says what it asks, which the root's aria-describedby names, for a dialog whose title leaves that to its body.
+  // The ID of an element in the dialog that says what it asks, which the dialog's aria-describedby names, for a dialog whose title leaves that to its body.
   describedBy?: string;
 
   // Subtitle text rendered below the title inside the header. When present, the header uses flex-wrap to accommodate the description on a second line.
@@ -476,7 +488,7 @@ export interface WizardModalOptions {
   // ID for the validation error div. When provided, a .wizard-error div is rendered between the content area and footer buttons.
   errorId?: string;
 
-  // ID for the modal root element. Also used as a prefix for derived IDs (content, steps) when explicit IDs are not provided.
+  // ID for the dialog element. Also used as a prefix for derived IDs (content, steps) when explicit IDs are not provided.
   id: string;
 
   // The click action dispatched when the X close button is clicked. Required for non-controller modals (Import/Export) where the X needs an action to close
@@ -492,18 +504,18 @@ export interface WizardModalOptions {
   // Modal title text.
   title: string;
 
-  // ID for the title element, which the root's aria-labelledby names. Defaults to "{id}-title". The client can update the title dynamically through it (e.g., "New" vs.
+  // ID for the title element, which the dialog's aria-labelledby names. Defaults to "{id}-title". The client can update the title dynamically through it (e.g., "New" vs.
   // "Edit" mode).
   titleId?: string;
 
-  // The width of the modal content box in place of the default, for narrower dialogs like Import/Export. The sheet's max-width on the box still caps it.
+  // The width of the dialog's box in place of the default, for narrower dialogs like Import/Export. The sheet's max-width on the box still caps it.
   width?: string;
 }
 
 /**
- * Generates a wizard modal shell with consistent structure across all wizard and dialog modals. The shell includes an overlay, header (with optional description
- * and step indicator), a content area, an optional error display, and footer buttons. Content rendering is delegated to client-side JavaScript for stepped wizards,
- * or pre-filled via the body parameter for simple dialogs.
+ * Generates a wizard modal shell with consistent structure across all wizard and dialog modals. The shell is a dialog element holding a header (with optional
+ * description and step indicator), a content area, an optional error display, and footer buttons. Content rendering is delegated to client-side JavaScript for
+ * stepped wizards, or pre-filled via the body parameter for simple dialogs.
  *
  * @param options - Modal configuration.
  * @returns HTML string for the complete modal shell, including any embedded data blocks.
@@ -519,13 +531,16 @@ export function generateWizardModal(options: WizardModalOptions): string {
 
   const lines: string[] = [];
 
-  // Modal root. The data-* attributes are used by client code to pass server state to the client (e.g., setup-completed flag).
+  /* The dialog element is the modal's box, closed until the page's dialog stack shows it, and named by its title. Its closedby keeps the browser's own close
+   * requests from closing it behind the stack, which owns Escape. The optional width narrows the box for simpler dialogs like Import/Export under the sheet's
+   * max-width, which caps it against the viewport, so a narrow dialog keeps its gutters on a phone. The data-* attributes are used by client code to pass server
+   * state to the client (e.g., setup-completed flag).
+   */
   const rootAttrs: string[] = [
     "id=\"" + escapeHtml(id) + "\"",
     "class=\"wizard-modal\"",
-    "style=\"display: none;\"",
-    "role=\"dialog\"",
-    "aria-modal=\"true\"",
+    ...(width ? ["style=\"width: " + escapeHtml(width) + ";\""] : []),
+    "closedby=\"none\"",
     "aria-labelledby=\"" + escapeHtml(resolvedTitleId) + "\""
   ];
 
@@ -542,13 +557,7 @@ export function generateWizardModal(options: WizardModalOptions): string {
     }
   }
 
-  lines.push("<div " + rootAttrs.join(" ") + ">");
-
-  // Content box. The optional width narrows the dialog for simpler modals like Import/Export. It sets the box's width under the sheet's max-width, which caps
-  // the box against the viewport, so a narrow dialog keeps its gutters on a phone.
-  const contentBoxStyle = width ? " style=\"width: " + escapeHtml(width) + ";\"" : "";
-
-  lines.push("<div class=\"wizard-modal-content\"" + contentBoxStyle + ">");
+  lines.push("<dialog " + rootAttrs.join(" ") + ">");
 
   // Header. When a description is present, the header uses flex-wrap so the description can sit below the title row while the close button stays top-right.
   const headerClass = description ? "wizard-header wizard-header-wrap" : "wizard-header";
@@ -557,8 +566,9 @@ export function generateWizardModal(options: WizardModalOptions): string {
 
   lines.push("<h3 id=\"" + escapeHtml(resolvedTitleId) + "\">" + escapeHtml(title) + "</h3>");
 
-  // The X close button. Controller-managed modals omit closeAction and let the controller discover the button by class. Non-controller modals (Import/Export)
-  // pass closeAction; the renderer emits it as a data-click-action that the project-wide action dispatcher routes to a registered handler.
+  // The X close button, which the dialog's Escape presses. Controller-managed modals omit closeAction and let the controller discover the button by class.
+  // Non-controller modals (Import/Export) pass closeAction; the renderer emits it as a data-click-action that the project-wide action dispatcher routes to a
+  // registered handler.
   if(closable) {
 
     lines.push("<button" + serializeAttrs({
@@ -567,7 +577,7 @@ export function generateWizardModal(options: WizardModalOptions): string {
       "class": "wizard-close",
       "data-click-action": closeAction,
       type: "button"
-    }) + ">\u2715</button>");
+    }) + " " + DIALOG_ESCAPE_ATTRIBUTE + ">\u2715</button>");
   }
 
   if(description) {
@@ -638,11 +648,9 @@ export function generateWizardModal(options: WizardModalOptions): string {
     lines.push("</div>");
   }
 
-  // Close content box and modal root.
-  lines.push("</div>");
-  lines.push("</div>");
+  lines.push("</dialog>");
 
-  // Embedded JSON data blocks sit outside the modal div so they are always accessible to client JavaScript regardless of modal visibility.
+  // Embedded JSON data blocks sit outside the dialog so they are always accessible to client JavaScript regardless of whether it shows.
   if(dataBlocks) {
 
     for(const block of dataBlocks) {

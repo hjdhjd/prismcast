@@ -14,9 +14,12 @@ import { generateApiReferenceContent, generateChannelsTabContent, generateConfig
   generateOverviewContent } from "./content.ts";
 import { generateBaseStyles, generatePageWrapper, generateTabButton, generateTabPanel, generateTabStyles } from "../ui.ts";
 import { ACTIONS } from "../clientActions.shared.ts";
+import { DIALOG_ESCAPE_ATTRIBUTE } from "../components.shared.ts";
+import { LOGIN_ALERT_MENU } from "./loginAlert.shared.ts";
 import type { LoginAlertView } from "./loginAlert.shared.ts";
 import type { MainTabId } from "./tabGroups.shared.ts";
 import { RESTART_SETTINGS_SENTENCE } from "../config/vocabulary.ts";
+import { STREAM_MENU } from "./streamMenu.shared.ts";
 import type { SettingsData } from "./settingsData.shared.ts";
 import type { THEME_CHOICE } from "../theme.shared.ts";
 import { VIDEO_QUALITY_PRESETS } from "../../config/presets.ts";
@@ -61,20 +64,20 @@ function generateHeaderStatusHtml(view: LoginAlertView): string {
     "<div id=\"system-status\" class=\"header-status\">",
 
     // The login alert leads the group. The badge holds the server's text with nothing around it, so the stylesheet hides the alert while the badge is empty and
-    // no script toggles its visibility.
+    // no script toggles its visibility, and it names its menu only while it names a service, as the page keeps it.
     "<div id=\"login-alert\" class=\"dropdown login-alert\">",
-    "<button type=\"button\" id=\"login-alert-badge\" aria-label=\"Services that need login\" data-click-action=\"" + ACTIONS.toggleLoginAlert + "\">" +
-      escapeHtml(view.badge) + "</button>",
-    "<div class=\"dropdown-menu\" id=\"login-alert-menu\">" + view.menu + "</div>",
+    "<button type=\"button\" id=\"login-alert-badge\" aria-label=\"Services that need login\"" + (view.badge ? " popovertarget=\"" + LOGIN_ALERT_MENU + "\"" : "") +
+      ">" + escapeHtml(view.badge) + "</button>",
+    "<div class=\"dropdown-menu\" id=\"" + LOGIN_ALERT_MENU + "\" popover>" + view.menu + "</div>",
     "</div>",
 
     // The browser's health follows it, its indicator a button whose panel explains it: the state the indicator shows, which the status display writes into the
     // state line each time it writes the indicator, and what each of the indicator's colors means. The server renders the Connecting state in the indicator and
-    // in the state line, and the panel opens on a tap or a click, since a touch screen shows no hover text, and on hover where the device has a pointer.
+    // in the state line, and the panel opens on a tap or a click, since a touch screen shows no hover text.
     "<div class=\"dropdown health-popover\">",
-    "<button type=\"button\" id=\"health-popover-toggle\" aria-label=\"PrismCast Chrome browser health\" data-click-action=\"" + ACTIONS.toggleHealthPopover + "\">" +
+    "<button type=\"button\" id=\"health-popover-toggle\" aria-label=\"PrismCast Chrome browser health\" popovertarget=\"health-popover-menu\">" +
       "<span id=\"system-health\"><span class=\"status-dot\" style=\"color: var(--text-muted);\">&#9679;</span> Connecting...</span></button>",
-    "<div class=\"dropdown-menu\" id=\"health-popover-menu\">",
+    "<div class=\"dropdown-menu\" id=\"health-popover-menu\" popover>",
     "<div class=\"health-popover-row health-popover-title\">PrismCast Chrome browser health</div>",
     "<div class=\"health-popover-row\">Current status: <span id=\"health-popover-state\">Connecting</span></div>",
     "<div class=\"health-popover-row\"><span class=\"status-dot\" style=\"color: var(--stream-healthy);\">&#9679;</span>Chrome is connected and ready to capture.</div>",
@@ -86,10 +89,10 @@ function generateHeaderStatusHtml(view: LoginAlertView): string {
     "</div>",
     "</div>",
 
-    // The stream count ends the group, its popover listing the active streams.
+    // The stream count ends the group, its popover listing the active streams, which the page names on the count while a stream runs.
     "<div class=\"dropdown stream-popover\">",
-    "<button type=\"button\" id=\"stream-count\" aria-label=\"Active streams\" data-click-action=\"" + ACTIONS.toggleStreamPopover + "\">-</button>",
-    "<div class=\"dropdown-menu\" id=\"stream-popover-menu\"></div>",
+    "<button type=\"button\" id=\"stream-count\" aria-label=\"Active streams\">-</button>",
+    "<div class=\"dropdown-menu\" id=\"" + STREAM_MENU + "\" popover></div>",
     "</div>",
     "</div>"
   ].join("\n");
@@ -152,15 +155,14 @@ function generateThemeControlHtml(): string {
 }
 
 /**
- * Generates the changelog modal HTML with placeholder content. The actual changelog is fetched dynamically when the modal opens.
- * @returns HTML content for the changelog modal.
+ * Generates the changelog dialog HTML with placeholder content, whose Escape is its Close. The actual changelog is fetched dynamically when the dialog opens.
+ * @returns HTML content for the changelog dialog.
  */
 function generateChangelogModal(): string {
 
   return [
-    "<div id=\"changelog-modal\" class=\"changelog-modal\">",
-    "<div class=\"changelog-modal-content\">",
-    "<h3 class=\"changelog-title\">What's new</h3>",
+    "<dialog id=\"changelog-modal\" class=\"changelog-modal\" closedby=\"none\" aria-labelledby=\"changelog-modal-title\">",
+    "<h3 id=\"changelog-modal-title\" class=\"changelog-title\">What's new</h3>",
     "<div class=\"changelog-loading\">Loading...</div>",
     "<div class=\"changelog-content\" style=\"display: none;\"></div>",
     "<p class=\"changelog-error\" style=\"display: none;\">Unable to load changelog.</p>",
@@ -168,10 +170,9 @@ function generateChangelogModal(): string {
     "<button type=\"button\" id=\"changelog-upgrade-btn\" class=\"btn btn-success\" style=\"display: none;\" data-click-action=\"" +
       ACTIONS.startUpgrade + "\">Upgrade</button>",
     "<a href=\"https://github.com/hjdhjd/prismcast/releases\" target=\"_blank\" rel=\"noopener\" class=\"btn btn-primary\">View on GitHub</a>",
-    "<button type=\"button\" class=\"btn btn-secondary\" data-click-action=\"" + ACTIONS.closeChangelogModal + "\">Close</button>",
+    "<button type=\"button\" class=\"btn btn-secondary\" data-click-action=\"" + ACTIONS.closeChangelogModal + "\" " + DIALOG_ESCAPE_ATTRIBUTE + ">Close</button>",
     "</div>",
-    "</div>",
-    "</div>"
+    "</dialog>"
   ].join("\n");
 }
 
@@ -278,26 +279,23 @@ export function setupRootEndpoint(app: Express): void {
     // Combine all styles.
     const styles = [ generateBaseStyles(), generateTabStyles(MAIN_TAB_GROUP), generateLandingPageStyles() ].join("\n");
 
-    // Restart dialog modal HTML. This is rendered hidden and shown via JavaScript when a restart is deferred due to active streams.
+    // Restart dialog HTML. The dialog is closed until the page shows it when a restart is deferred due to active streams, and its Escape is its Cancel.
     const restartModal = [
-      "<div id=\"restart-dialog\" class=\"restart-modal\">",
-      "<div class=\"restart-modal-content\">",
-      "<h3>Restart Required</h3>",
+      "<dialog id=\"restart-dialog\" class=\"restart-modal\" closedby=\"none\" aria-labelledby=\"restart-dialog-title\">",
+      "<h3 id=\"restart-dialog-title\">Restart Required</h3>",
       "<p>Configuration saved. <span id=\"restart-stream-count\">0</span> active stream(s) will be interrupted if you restart now.</p>",
       "<div class=\"restart-modal-status\">Waiting for streams to end...</div>",
       "<div class=\"restart-modal-buttons\">",
-      "<button type=\"button\" class=\"btn btn-secondary\" data-click-action=\"" + ACTIONS.cancelPendingRestart + "\">Cancel</button>",
+      "<button type=\"button\" class=\"btn btn-secondary\" data-click-action=\"" + ACTIONS.cancelPendingRestart + "\" " + DIALOG_ESCAPE_ATTRIBUTE + ">Cancel</button>",
       "<button type=\"button\" class=\"btn btn-danger\" data-click-action=\"" + ACTIONS.forceRestart + "\">Restart Now</button>",
       "</div>",
-      "</div>",
-      "</div>"
+      "</dialog>"
     ].join("\n");
 
-    // Login modal for channel authentication. It is rendered hidden at page level rather than inside a tab panel, because a channel's login icon opens it from
-    // the Channels tab and the login alert's Log in opens it from whichever tab is showing, and a hidden tab panel would hide the modal with it.
+    // Login dialog for channel authentication. It is rendered at page level rather than inside a tab panel, because a channel's login icon opens it from the
+    // Channels tab and the login alert's Log in opens it from whichever tab is showing, and a hidden tab panel would hide the dialog with it.
     const loginModal = [
-      "<div id=\"login-modal\" class=\"login-modal\" style=\"display: none;\" role=\"dialog\" aria-modal=\"true\" aria-labelledby=\"login-modal-title\">",
-      "<div class=\"login-modal-content\">",
+      "<dialog id=\"login-modal\" class=\"login-modal\" closedby=\"none\" aria-labelledby=\"login-modal-title\">",
       "<h3 id=\"login-modal-title\">Channel Login</h3>",
       "<p id=\"login-modal-message\">Finish logging in through the Chrome window on the PrismCast server, then click Done.</p>",
       "<p>A Chrome window has been opened on the machine running PrismCast. ",
@@ -308,8 +306,7 @@ export function setupRootEndpoint(app: Express): void {
       "<div class=\"login-modal-buttons\">",
       "<button type=\"button\" class=\"btn btn-primary\" data-click-action=\"" + ACTIONS.endLogin + "\">Done</button>",
       "</div>",
-      "</div>",
-      "</div>"
+      "</dialog>"
     ].join("\n");
 
     /* The notice the page shows when its module files fail to load, which would otherwise leave the header and the tab bar with nothing under them. It follows the
@@ -319,9 +316,9 @@ export function setupRootEndpoint(app: Express): void {
      */
     const loadNotice = "<p class=\"" + LOAD_NOTICE_CLASS + "\" hidden>The PrismCast webUI didn't finish loading. Reload the page to try again.</p>";
 
-    // The settings data block ends the body.
+    // The settings data block ends the body. The toast container is a manual popover, which the page shows in the top layer above the dialog it serves.
     const bodyContent = [ header, tabBar, loadNotice, tabPanels, restartModal, loginModal, generateUpgradePromptModal(),
-      generateChangelogModal(), "<div id=\"toast-container\" class=\"toast-container\"></div>", generateSettingsData() ].join("\n");
+      generateChangelogModal(), "<div id=\"toast-container\" class=\"toast-container\" popover=\"manual\"></div>", generateSettingsData() ].join("\n");
 
     /* The head names the load guard ahead of the entry. The guard reloads the page once when the entry fails to run, and its tag names the attributes it reads and
      * writes on the root element, the main tab selection and its pending attribute, each from the one declaration the stylesheet's rule reads too.

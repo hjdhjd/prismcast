@@ -9,7 +9,8 @@
  * reads each source's login as the list reads each service's, and so does the link above the channel table, which draws the list's icons.
  */
 import type { ChannelListingEntry, Nullable, SignInSteps, SignInSubject } from "../../../types/index.ts";
-import { LOGIN_STATE_WORDS, generateAnchorToggle, generateRowGrip, generateWizardModal, loginStateClass, serviceDisplaySpan } from "../../components.ts";
+import { LOGIN_STATE_WORDS, generateAnchorToggle, generateRowGrip, generateWizardModal, loginStateClass, menuHideAttributes, serviceDisplaySpan }
+  from "../../components.ts";
 import { countOwnOrders, getAllServiceTags, getChannelServiceTags, getEffectiveOrder, getResolvedChannel, getServiceMeta, getServiceOrder, getSourceLabel,
   getSourceSignInSubject, getTuneWalk, isAutomaticLoginSwitchOn, isChannelWebsite, isServiceAnchored, isUntrackedSource, linksThroughTvProvider, listChannelSources,
   offersAutomaticLogin, readTuneCut, resolveSignInSubject, resolveSourceIcon } from "../../../config/services.ts";
@@ -52,6 +53,9 @@ const RANKING_NEEDS_LIST_HINT = "Save your order to use automatic ranking.";
 // sign in through a TV provider. linksThroughTvProvider places each, through automaticLoginLabel.
 const AUTOMATIC_LOGIN_LABEL = "Automatic login";
 const TV_EVERYWHERE_LOGIN_LABEL = "Automatic TV Everywhere login";
+
+// The id of the panel a channel's row opens, whose buttons each close it once their own action has run.
+const SOURCE_PANEL = "channel-source-panel";
 
 // The name a screen reader gives a switch: its label and the service's name.
 const switchName = (label: string, name: string): string => label + " for " + name;
@@ -484,8 +488,8 @@ function renderSourceLoginRow({ info, source }: { info: ReturnType<typeof getAll
   return "<div class=\"login-alert-row\"><span class=\"login-alert-service\">" +
     serviceDisplaySpan(source.label, icon.domain, icon.iconUrl, true) + "</span><span class=\"login-alert-words" + stateClass +
     "\">" + LOGIN_STATE_WORDS[status] + "</span><span class=\"login-alert-actions\"><button type=\"button\" class=\"btn " + buttonClass +
-    " btn-sm\" aria-label=\"Log in to " + escapeHtml(source.label) + "\" data-click-close-dropdown " + target +
-    ">" + ((status === "verified") ? "Log in again" : "Log in") + "</button></span></div>";
+    " btn-sm\" aria-label=\"Log in to " + escapeHtml(source.label) + "\" " + target + " " + menuHideAttributes(SOURCE_PANEL) + ">" +
+    ((status === "verified") ? "Log in again" : "Log in") + "</button></span></div>";
 }
 
 /**
@@ -518,16 +522,16 @@ export function generateLoginPanel(canonicalKey: string): string {
 }
 
 /**
- * Renders the shell of the panels a channel's row opens, one portal for them all: an empty place for a login panel's answer, and the health view, whose sentence and
- * channel the page sets from the icon that opened it, so the page composes no markup for it. The page shows one view at a time as it opens the panel, which the
- * stylesheet keeps out of sight until then.
+ * Renders the shell of the panels a channel's row opens, one popover for them all, which a row's icon names as it opens it: an empty place for a login panel's
+ * answer, and the health view, whose sentence and channel the page sets from the icon that opened it, so the page composes no markup for it. The page shows one
+ * view at a time as it opens the panel, and the browser keeps the panel out of sight until then.
  * @returns The shell's HTML.
  */
 export function generateSourcePanelShell(): string {
 
-  return "<div id=\"channel-source-panel\" class=\"dropdown-menu source-panel\" role=\"dialog\"><div class=\"source-panel-login\"></div>" +
+  return "<div id=\"" + SOURCE_PANEL + "\" class=\"dropdown-menu source-panel\" role=\"dialog\" popover><div class=\"source-panel-login\"></div>" +
     "<div class=\"source-panel-health\"><p class=\"source-panel-sentence\"></p><button type=\"button\" class=\"btn btn-secondary btn-sm\" data-click-action=\"" +
-    ACTIONS.openChannelSources + "\" data-click-close-dropdown>Open Sources</button></div></div>";
+    ACTIONS.openChannelSources + "\" " + menuHideAttributes(SOURCE_PANEL) + ">Open Sources</button></div></div>";
 }
 
 /**

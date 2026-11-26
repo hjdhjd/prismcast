@@ -1,23 +1,31 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * dropdowns.ts: The page's menus: closing every menu, the hooks that run before a close, each menu's opener, the menu a button shows, and the keys the shown menu
- * reads.
+ * dropdowns.ts: The page's menus, each an auto popover its button invokes: what each feature runs before its menu shows or hides, the button a row menu stands
+ * beside, the first focus and the focus back, closing every menu, and the keys the open menu reads.
  */
-import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
-import { positionPortal } from "./portal.ts";
-import { registerAction } from "./actionRegistry.ts";
 import { tabStops } from "./focus.ts";
 
-/* Every menu operation goes through here: closing every menu, registering a hook that runs before a close, and recording and reading each menu's opener. A hook
- * runs on every close before any menu hides, as the inline tag editor's batch save does, and a repeat registration is a no-op. Those operations are one object,
- * dropdowns, because the status display takes them as one collaborator. The scroll and resize listeners a shown menu adds end at its close, through the
- * controller the shown menu holds, joined to the page's signal.
+/* Every menu is an auto popover with an id, which its button invokes through popovertarget, so the browser shows it, closes it on a press outside it and as
+ * another opens, and the stylesheet places it beside its button through CSS anchor positioning. The kit holds what the browser leaves to the page.
  *
- * A menu's opener is a function answering the control the focus goes back to, read when it is needed because a rebuild can replace that control while the menu is
- * open. A record stands until the menu's next open writes another, so a control in a menu that has closed still answers its opener: a close that finds the focus in
- * a shown menu hands it to that menu's opener, and a dialog a menu's item opens reads the opener through openerOf, so its close gives the focus to the menu's button
- * rather than to an item the menu has hidden.
+ * Each feature registers by its menu's id what runs before the menu shows and before it hides. One capture listener hears every menu's beforetoggle, which does
+ * not bubble, so a hook runs before its menu hides on every close, the page's and the browser's alike, which the inline tag menu's save rests on.
+ *
+ * A menu every row shares, the inline tag menu, the source panel and the copy menu, names no button as served. A row's button names it from the press that opens
+ * it: the button's own action draws the menu for its row and writes popovertarget with the show action and the anchor's name on that button alone, so the
+ * browser's activation, which reads popovertarget after the press's handlers, shows the menu there and that button alone reads as expanded. The menu is placed
+ * against the named anchor rather than the implicit one, because a patch can rebuild the row under an open menu: the channel table then has the menus move the
+ * name and the attributes to the row's control as the patch left it, and the menu follows it, while a menu whose control is gone or hidden closes.
+ *
+ * A menu's opener is the control the focus goes back to as it closes: a row menu's is a function that finds the row's control anew, recorded at each open, and
+ * any other menu's is the button that invokes it. A record stands until the menu's next open writes another, so a control in a menu that has closed still answers
+ * its opener: a dialog a menu's item opens reads it through openerOf, so its close gives the focus to the menu's button rather than to an item the menu hid.
+ *
+ * The first focus is placed once a menu shows, at its toggle to open, because a focus placed in the press's handler or at beforetoggle lands nowhere while the
+ * menu is not yet displayed: the menu's first control for an open a key made, or the focus the menu's feature places for itself on every open.
+ *
+ * The operations a feature calls are one object, dropdowns, because the status display takes them as one collaborator.
  */
 
 /**
@@ -26,77 +34,114 @@ import { tabStops } from "./focus.ts";
 export type MenuOpener = () => Nullable<HTMLElement>;
 
 /**
- * How toggleDropdown shows a menu.
+ * What a feature runs for its menu, each optional.
  */
-export interface DropdownOptions {
+export interface MenuHooks {
 
-  // The click that opened the menu, whose detail reads 0 for a key's press, so the menu's first control takes the focus once the menu is placed, while a mouse's
-  // open moves none.
-  readonly event?: Event;
+  // Runs before the menu hides, on every close.
+  readonly beforeHide?: () => void;
 
-  // The menu, when it is not the button's next sibling.
-  readonly menu?: HTMLElement;
+  // Runs before the menu shows, so what it draws shows with the menu.
+  readonly beforeShow?: (menu: HTMLElement) => void;
 
-  // Called once the menu shows and before it is placed, so content written here is measured where the menu is held inside the window.
-  readonly onOpen?: (menu: HTMLElement) => void;
-
-  // The control the focus goes back to as the menu closes, the button when absent.
-  readonly opener?: MenuOpener;
+  // Places the focus once the menu shows, on every open, in place of the first control a key's open gives it.
+  readonly focus?: (menu: HTMLElement) => void;
 }
 
-// The hooks that run before every close, each once, in the order they were registered.
-const hooks = new Set<() => void>();
+/**
+ * How a row's button opens the menu every row shares.
+ */
+export interface RowMenuPress {
 
-// Each menu's opener, as its last open recorded it.
-const openers = new WeakMap<Element, MenuOpener>();
+  // Draws the menu for the button's row and records what it shows, once the menu has hidden from any other row.
+  readonly draw: () => void;
 
-// The menu each button shows, held from its first open, because the open moves the menu to the body, out of the place beside its button.
-const portalMenus = new WeakMap<Element, HTMLElement>();
+  // Whether the menu is open for the button's row, as the feature's record of it tells.
+  readonly here: boolean;
 
-// The menus already moved to the body.
-const portaled = new WeakSet<HTMLElement>();
+  // The menu.
+  readonly menu: HTMLElement;
 
-// The page's signal as startDropdowns is handed it, which ends each shown menu's window listeners with the page as well as at the menu's close, or null until then.
-let pageSignal: Nullable<AbortSignal> = null;
+  // Finds the row's control anew, null while the row or its control is not rendered.
+  readonly opener: MenuOpener;
+}
 
-// The menu toggleDropdown shows, with the controller its close aborts to end the window listeners it added, or null while it shows none.
-let shown: Nullable<{ readonly listening: AbortController; readonly menu: HTMLElement }> = null;
+// What each feature runs for its menu, by the menu's id.
+const menuHooks = new Map<string, MenuHooks>();
+
+// Each row menu's opener as its last open recorded it, by the menu's id.
+const rowOpeners = new Map<string, MenuOpener>();
+
+// The menus a key's press opened that have not yet shown, each taking its first control's focus once it does.
+const keyOpens = new WeakSet<Element>();
+
+// What the latest press landed on when a key made it, read as a menu opens, or null after a pointer's press.
+let keyPress: Nullable<Element> = null;
 
 // The input types that take no text, which leave a menu's keys to the menu.
 const NON_TEXT_INPUTS = [ "button", "checkbox", "radio", "reset", "submit" ];
 
-/**
- * Registers a hook that runs before every close, once however often it is registered.
- * @param hook - The hook.
- */
-function addDropdownHook(hook: () => void): void {
+// The open menu, read from the page at each call, so a menu that left the page with no event holds nothing.
+function openMenu(): Nullable<HTMLElement> {
 
-  hooks.add(hook);
+  return document.querySelector<HTMLElement>(".dropdown-menu:popover-open");
+}
+
+// The button that invokes a menu, the menu's own closing items aside.
+function invokerOf(menu: HTMLElement): Nullable<HTMLElement> {
+
+  return Array.from(document.querySelectorAll<HTMLElement>("[popovertarget=\"" + menu.id + "\"]")).find((control) => !menu.contains(control)) ?? null;
+}
+
+// The control a menu's opener answers at the call: a row menu's recorded opener, or the button that invokes any other.
+function openerControl(menu: HTMLElement): Nullable<HTMLElement> {
+
+  const opener = rowOpeners.get(menu.id);
+
+  return opener ? opener() : invokerOf(menu);
+}
+
+// Write popovertarget with the show action and the anchor's name on a row menu's control alone, taking each off the control that held them, and place the menu
+// against that name.
+function nameOpener(menu: HTMLElement, control: HTMLElement): void {
+
+  const anchor = "--" + menu.id;
+
+  for(const holder of document.querySelectorAll<HTMLElement>("[popovertarget=\"" + menu.id + "\"][popovertargetaction=\"show\"]")) {
+
+    if(holder !== control) {
+
+      holder.removeAttribute("popovertarget");
+      holder.removeAttribute("popovertargetaction");
+      holder.style.removeProperty("anchor-name");
+    }
+  }
+
+  control.setAttribute("popovertarget", menu.id);
+  control.setAttribute("popovertargetaction", "show");
+  control.style.setProperty("anchor-name", anchor);
+  menu.style.setProperty("position-anchor", anchor);
 }
 
 /**
- * Records the control the focus goes back to as a menu closes.
- * @param menu - The menu.
- * @param opener - Its opener.
+ * Registers what a feature runs for its menu, once for each menu.
+ * @param id - The menu's id.
+ * @param hooks - What runs.
+ * @throws An Error naming the menu when it already has a registration.
  */
-function setDropdownOpener(menu: Element, opener: MenuOpener): void {
+function registerMenu(id: string, hooks: MenuHooks): void {
 
-  openers.set(menu, opener);
+  if(menuHooks.has(id)) {
+
+    throw new Error("Menu \"" + id + "\" is already registered.");
+  }
+
+  menuHooks.set(id, hooks);
 }
 
 /**
- * Reads the control a menu's recorded opener answers at the call.
- * @param menu - The menu.
- * @returns The control, or null with no record or no control.
- */
-function openerControl(menu: Element): Nullable<HTMLElement> {
-
-  return openers.get(menu)?.() ?? null;
-}
-
-/**
- * Reads the control the recorded opener of the menu holding a control answers, or the control itself when no menu holding it has a record or the opener answers
- * none. A value that is no element passes as it is, because a dialog can open with no opener.
+ * Reads the control the opener of the menu holding a control answers, or the control itself when no menu holds it or its opener answers none. A value that is no
+ * element passes as it is, because a dialog can open with no opener.
  * @param control - The control.
  * @returns The control the focus goes back to.
  */
@@ -109,55 +154,76 @@ function dropdownOpenerOf(control: Nullable<HTMLElement>): Nullable<HTMLElement>
 
   const menu = control.closest(".dropdown-menu");
 
-  return (menu ? openerControl(menu) : null) ?? control;
+  return ((menu instanceof HTMLElement) ? openerControl(menu) : null) ?? control;
 }
 
 /**
- * Closes every shown menu once the hooks have run. A menu holding the focus as it closes hands it to its opener's control while that control stands on the page,
- * because the menu hides the control that held it.
+ * Hides every open menu, each one's hook running before it hides, for a close the page makes itself.
  */
 function closeAllDropdowns(): void {
 
-  for(const hook of hooks) {
+  for(const menu of document.querySelectorAll<HTMLElement>(".dropdown-menu:popover-open")) {
 
-    hook();
-  }
-
-  const listening = shown?.listening;
-
-  shown = null;
-
-  const menus = Array.from(document.querySelectorAll(".dropdown-menu.show"));
-  const holder = menus.find((menu) => menu.contains(document.activeElement));
-
-  for(const menu of menus) {
-
-    menu.classList.remove("show");
-  }
-
-  listening?.abort();
-
-  const opener = holder ? openerControl(holder) : null;
-
-  if(opener?.isConnected) {
-
-    opener.focus({ preventScroll: true });
+    menu.hidePopover();
   }
 }
 
 /**
- * Closes the menus on a scroll, because a menu moved to the body stays where it was placed while its button moves, unless the scroll is a shown menu's own, so a
- * menu taller than the window scrolls inside itself and stays open.
- * @param event - The scroll.
+ * Moves each open row menu to its row's control as the control stands after a patch, or closes the menu when the patch left no rendered control. The channel table
+ * calls this at the end of each patch it applies, once its filter has run over the rows it placed.
  */
-function closeOnScroll(event: Event): void {
+function followOpeners(): void {
 
-  if((event.target instanceof Element) && event.target.closest(".dropdown-menu.show")) {
+  for(const [ id, opener ] of rowOpeners) {
+
+    const menu = document.getElementById(id);
+
+    if(!menu?.matches(":popover-open")) {
+
+      continue;
+    }
+
+    const control = opener();
+
+    if(control) {
+
+      nameOpener(menu, control);
+
+      continue;
+    }
+
+    menu.hidePopover();
+  }
+}
+
+/**
+ * Runs a press on a row's button for the menu every row shares. On the button the menu is open for, the press is canceled, so the browser's activation does
+ * nothing, and the menu hides. On any other button, a menu open for another row hides first, so its hook runs, then the menu is drawn for this row, its opener
+ * recorded, and this button named, so the browser's activation shows the menu beside it.
+ * @param button - The row's button.
+ * @param event - The press.
+ * @param press - The menu, and how the row's feature draws it and finds its control.
+ */
+function pressRowMenu(button: HTMLElement, event: Event, { draw, here, menu, opener }: RowMenuPress): void {
+
+  const open = menu.matches(":popover-open");
+
+  if(open && here) {
+
+    event.preventDefault();
+    menu.hidePopover();
 
     return;
   }
 
-  closeAllDropdowns();
+  if(open) {
+
+    menu.hidePopover();
+  }
+
+  draw();
+  rowOpeners.set(menu.id, opener);
+  nameOpener(menu, button);
 }
 
 /**
@@ -165,95 +231,93 @@ function closeOnScroll(event: Event): void {
  */
 export const dropdowns = {
 
-  addHook: addDropdownHook,
   close: closeAllDropdowns,
+  follow: followOpeners,
   openerOf: dropdownOpenerOf,
-  setOpener: setDropdownOpener
+  press: pressRowMenu,
+  register: registerMenu
 };
 
-/**
- * Reads whether toggleDropdown shows a menu, for a focus that would scroll the page, which closes a shown menu.
- * @returns Whether a menu shows.
+/* Hear a menu's beforetoggle. Before it shows, its feature's drawing runs, and an open a key made is noted for the first focus. Before it hides, its feature's hook
+ * runs, then a focus the menu holds goes to its opener's control while that control stands on the page, ahead of the hide, so the browser's own return of the
+ * focus, which a rebuilt row leaves with nowhere to go, finds none to move.
  */
-export function menuShown(): boolean {
+function onBeforeToggle(event: Event): void {
 
-  return shown !== null;
+  const menu = event.target;
+
+  if(!(event instanceof ToggleEvent) || !(menu instanceof HTMLElement) || !menu.classList.contains("dropdown-menu")) {
+
+    return;
+  }
+
+  const hooks = menuHooks.get(menu.id);
+
+  keyOpens.delete(menu);
+
+  if(event.newState === "open") {
+
+    if(keyPress?.closest("[popovertarget=\"" + menu.id + "\"]")) {
+
+      keyOpens.add(menu);
+    }
+
+    keyPress = null;
+    hooks?.beforeShow?.(menu);
+
+    return;
+  }
+
+  hooks?.beforeHide?.();
+
+  if(menu.contains(document.activeElement)) {
+
+    openerControl(menu)?.focus({ preventScroll: true });
+  }
 }
 
-/**
- * Shows the menu a button opens, or closes it when it shows. Every other menu closes first. The menu moves to the body at its first open and stays there, placed
- * beside its button each time it shows, and it closes on a scroll of the page or a resize of the window, through listeners its close ends.
- * @param button - The button.
- * @param options - How the menu shows.
- * @throws An Error when the menus have not started, whose start hands them the page's signal.
- */
-export function toggleDropdown(button: HTMLElement, options: DropdownOptions): void {
+// Place a menu's first focus once it shows: its feature's own, or the first control for an open a key made, while a pointer's open moves none.
+function onToggle(event: Event): void {
 
-  if(!pageSignal) {
+  const menu = event.target;
 
-    throw new Error("The page's menus have not started.");
-  }
-
-  const menu = portalMenus.get(button) ?? options.menu ?? button.nextElementSibling;
-
-  if(!(menu instanceof HTMLElement)) {
+  if(!(event instanceof ToggleEvent) || (event.newState !== "open") || !(menu instanceof HTMLElement) || !menu.matches(".dropdown-menu:popover-open")) {
 
     return;
   }
 
-  const isOpen = menu.classList.contains("show");
+  const byKey = keyOpens.has(menu);
+  const focus = menuHooks.get(menu.id)?.focus;
 
-  closeAllDropdowns();
+  keyOpens.delete(menu);
 
-  if(isOpen) {
+  if(focus) {
+
+    focus(menu);
 
     return;
   }
 
-  portalMenus.set(button, menu);
-
-  if(!portaled.has(menu)) {
-
-    document.body.appendChild(menu);
-    menu.style.position = "absolute";
-    menu.style.marginTop = "0";
-    portaled.add(menu);
-  }
-
-  setDropdownOpener(menu, options.opener ?? ((): HTMLElement => button));
-
-  const listening = new AbortController();
-
-  shown = { listening, menu };
-  menu.classList.add("show");
-  options.onOpen?.(menu);
-  positionPortal(menu, button);
-
-  if(options.event && ("detail" in options.event) && (options.event.detail === 0)) {
+  if(byKey) {
 
     tabStops(menu)[0]?.focus({ preventScroll: true });
   }
-
-  const signal = AbortSignal.any([ listening.signal, pageSignal ]);
-
-  window.addEventListener("scroll", closeOnScroll, { capture: true, signal });
-  window.addEventListener("resize", closeAllDropdowns, { signal });
 }
 
 /**
- * Reads the keys of the menu toggleDropdown shows, in the capture phase so they reach the menu before any control's own listener.
+ * Reads the keys of the open menu, in the capture phase so they reach the menu before any control's own listener.
  *
- * Escape, unless an input method is composing or something already handled it, is marked handled, so a dialog's Escape leaves it alone, and closes the menus: the
- * close hands back a focus the menu held, and a focus on the page's body, where a Safari click leaves it, goes to the menu's opener too. Tab on the menu's last stop
- * or Shift+Tab on its first closes them the same way, because the menu sits at the end of the page and the browser's next stop would leave it open behind the focus.
+ * Escape, unless an input method is composing or something already handled it, is marked handled, so a dialog's Escape and the browser's own close leave it alone,
+ * and hides the menu: the hide hands back a focus the menu held, and a focus on the page's body, where a Safari press leaves it, goes to the menu's opener too. Tab
+ * on the menu's last stop or Shift+Tab on its first hides it the same way, so the focus goes back to the opener rather than on past a menu left open behind it.
  *
  * Down, Up, Home, End, Page Down, Page Up and Space are read while the focus is in the menu, on its opener's control or on the page's body, with no Alt, Control
- * or Meta held, unless an input method is composing or something already handled them, and each key it reads is marked handled, so the page never scrolls under a
- * menu its scroll would close. Down and Up move to the next and the previous stop and stay at either end, Home and End move to the first and the last, and from the
- * opener, the body or a control that is no stop, Down and Home enter at the first and Up and End at the last. The step is a plain focus, as Tab's is, so a menu
- * taller than the window scrolls inside itself. Page Down and Page Up scroll the menu down and up by its own height and move no focus, so a menu taller than the
- * window shows its next or its previous part and one that fits stays still. Space is read on the page's body alone, where the browser would scroll the page by it,
- * and does nothing there.
+ * or Meta held, unless an input method is composing or something already handled them, and each key it reads is marked handled, so the page never scrolls under an
+ * open menu. Down and Up move to the next and the previous stop and stay at either end, Home and End move to the first and the last, and from the opener, the body
+ * or a control that is no stop, Down and Home enter at the first and Up and End at the last. The step is a plain focus, as Tab's is, so a menu taller than its
+ * room scrolls inside itself. Page Down and Page Up scroll the menu down and up by its own height and move no focus, so a menu taller than its room shows its next
+ * or its previous part and one that fits stays still. Space is read on the page's body alone, where the browser would scroll the page by it, and does nothing
+ * there.
  *
  * A focused control keeps the keys it uses as its own: a text-like input, textarea or select keeps Down, Up, Home and End, so a number input in a menu keeps its
  * arrows, and a textarea or select keeps Page Down and Page Up, which a single-line input makes no use of and leaves to the menu. Every control keeps Space, so a
@@ -263,7 +327,7 @@ export function toggleDropdown(button: HTMLElement, options: DropdownOptions): v
  */
 function onMenuKeydown(event: KeyboardEvent): void {
 
-  const menu = shown?.menu;
+  const menu = openMenu();
 
   if(!menu) {
 
@@ -281,7 +345,7 @@ function onMenuKeydown(event: KeyboardEvent): void {
 
     const onBody = document.activeElement === document.body;
 
-    closeAllDropdowns();
+    menu.hidePopover();
 
     const opener = onBody ? openerControl(menu) : null;
 
@@ -381,21 +445,24 @@ function onMenuKeydown(event: KeyboardEvent): void {
   }
 
   event.preventDefault();
-  closeAllDropdowns();
+  menu.hidePopover();
 }
 
 /**
- * Starts the menus: the action a menu's button runs, and the shown menu's keys, read for the page's life.
- * @param signal - The page's signal, which owns the listener and each shown menu's window listeners.
+ * Starts the menus for the page's life: each menu's beforetoggle and toggle, which do not bubble and so are heard in the capture phase, the press that tells a
+ * key's open from a pointer's, and the open menu's keys.
+ * @param signal - The page's signal, which owns the listeners.
  */
 export function startDropdowns(signal: AbortSignal): void {
 
-  pageSignal = signal;
+  document.addEventListener("beforetoggle", onBeforeToggle, { capture: true, signal });
+  document.addEventListener("toggle", onToggle, { capture: true, signal });
 
-  registerAction(ACTIONS.toggleDropdown, (target, event) => {
+  // A key's press on a button is a click whose detail reads 0, which a pointer's never does.
+  document.addEventListener("click", (event) => {
 
-    toggleDropdown(target, { event });
-  });
+    keyPress = ((event.target instanceof Element) && (event.detail === 0)) ? event.target : null;
+  }, { capture: true, signal });
 
   document.addEventListener("keydown", onMenuKeydown, { capture: true, signal });
 }

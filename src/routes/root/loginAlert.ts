@@ -3,7 +3,7 @@
  * loginAlert.ts: The login alert and the login check's pop-ups for PrismCast: the enabled services and the listed sites whose login lapsed, and where each check
  * of a login stands, rendered on the server for the status stream and the page.
  */
-import { LOGIN_STATE_WORDS, loginStateClass, serviceDisplaySpan } from "../components.ts";
+import { LOGIN_STATE_WORDS, loginStateClass, menuHideAttributes, serviceDisplaySpan } from "../components.ts";
 import type { LoginAlertView, LoginCheckView } from "./loginAlert.shared.ts";
 import type { LoginAttemptStop, TvEverywhereLoginStop } from "../../config/health.ts";
 import type { Nullable, ServiceAsk, SignInSubject } from "../../types/index.ts";
@@ -17,6 +17,7 @@ import { getLinkEntry, getLoginAttemptEnd, getSignInState, getSignInsWithStopped
 import { ACTIONS } from "../clientActions.shared.ts";
 import { CHANNEL_WEBSITE_TAG } from "../../config/services.shared.ts";
 import { ICON_LOGIN } from "../icons.ts";
+import { LOGIN_ALERT_MENU } from "./loginAlert.shared.ts";
 import type { ListedSubjectChannels } from "../../config/userChannels.ts";
 import type { LoginCheck } from "../../browser/precaching.ts";
 import { isAutomaticLoginTooSlow } from "../../browser/automaticLogin.ts";
@@ -358,16 +359,16 @@ export function collectLoginAlerts(): LoginAlertEntry[] {
  * its service tag, whose page the server chooses for the login and whose state the dismissal clears by the record's id; a site's Log in opens the site's home
  * page through the source login action, as a login panel's row for a site's source does, and its Dismiss carries the site's domain.
  * @param options - The buttons' options.
- * @param options.closesDropdown - Whether the Log in closes the dropdown it sits in, as the badge menu's does, so the login box it opens is not left beneath an
- *   open menu. Dismiss never closes it, so the menu stays open for the next service.
+ * @param options.closesDropdown - Whether the Log in closes the badge's menu it sits in, by the menu's hide action once its own action has run, so the login box it
+ *   opens is not left beneath an open menu. Dismiss never closes it, so the menu stays open for the next service.
  * @param options.entry - The service.
  * @returns The buttons' HTML.
  */
 function renderServiceButtons({ closesDropdown, entry }: { closesDropdown: boolean; entry: LoginAlertEntry }): string {
 
   const login = serializeAttrs({ "class": "btn btn-primary btn-sm", "data-click-action": ("tag" in entry) ? ACTIONS.startServiceLogin : ACTIONS.startSourceLogin,
-    "data-click-close-dropdown": closesDropdown, ...(("tag" in entry) ? { "data-service": entry.tag } : { "data-url": "https://" + entry.domain + "/" }),
-    type: "button" });
+    ...(("tag" in entry) ? { "data-service": entry.tag } : { "data-url": "https://" + entry.domain + "/" }), type: "button" }) +
+    (closesDropdown ? " " + menuHideAttributes(LOGIN_ALERT_MENU) : "");
 
   // A dismissal never lifts a stop, which only a confirmed login check, a verified mark or, for a TV Everywhere login's stop, its retry does, so a record's row
   // showing a stopped automatic login or TV Everywhere login offers Log in alone. The row reads the stops its entry carries, which collectLoginAlerts sets only while

@@ -8,6 +8,7 @@ import { extractErrorMessage, readAnswer } from "../kit/answers.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { ChannelTablePatch } from "../../routes/config/channels/table.shared.ts";
 import type { ProfileWrite } from "../../routes/config/services.shared.ts";
+import { modalDialog } from "../kit/modal.ts";
 import { processServiceDisplays } from "../kit/render.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 import { showToast } from "../kit/toast.ts";
@@ -26,8 +27,8 @@ export interface ProfileLanding {
 /**
  * Shows the answer a profile write landed with, without a reload: the Custom Profiles panel with its service icons drawn, then the Services panel, its link and the
  * channel rows, whose service tags and labels read the profiles and domain mappings the write changed. The panel this writes holds the import and export dialogs,
- * and writing over one that is open would leave the modal stack serving a detached element, holding the scroll lock and the keys, so every caller closes its
- * dialog first.
+ * so every caller closes its dialog first, and the dialog stack reads the page anew once the panel is written, dropping a dialog that left the page with it, so
+ * no rewrite leaves the stack serving a dialog off the page.
  * @param answer - The write's answer.
  */
 export function applyProfilePanel(answer: ProfileLanding): void {
@@ -35,6 +36,7 @@ export function applyProfilePanel(answer: ProfileLanding): void {
   if(answer.panelHtml) {
 
     pageElement("#channels-subtab-custom-profiles .section", HTMLElement).innerHTML = answer.panelHtml;
+    modalDialog.refresh();
     processServiceDisplays();
   }
 
