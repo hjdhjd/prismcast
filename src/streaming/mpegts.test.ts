@@ -1,7 +1,7 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * mpegts.test.ts: Unit tests for the MPEG-TS stream route handler. mpegts.ts exposes one public function - handleMpegTsStream - which validates the channel,
- * flushes HTTP headers, calls into initializeStream() to start a new stream, and serves either FFmpeg-remuxed or native pass-through MPEG-TS bytes to the client.
+ * mpegts.test.ts: Unit tests for the MPEG-TS stream route handler, handleMpegTsStream, which validates the channel, calls into initializeStream() to start a new
+ * stream, flushes its HTTP headers once initializeStream has reserved the stream's slot, and serves either FFmpeg-remuxed or native pass-through MPEG-TS bytes.
  * The full happy path requires a real Chrome instance and FFmpeg subprocess and is deferred to e2e. The unit tests cover the synchronous validation branches:
  * missing channel name, channel name not present, the existing-stream fast path (validation bypass), and the disabled-channel rejection arm that flows through
  * sendValidationError. Login mode is validated through the same shared hls.ts validation path and is covered separately, not here; the service-list rejection arm is

@@ -1579,6 +1579,12 @@ type InitializeStreamOptions = StreamTarget & TuneRequest & {
   // cannot be natively streamed to MPEG-TS clients because the independent video and audio MPEG-TS segments have incompatible PAT/PMT tables from ad splicing.
   // These channels fall back to capture mode for MPEG-TS clients but use native streaming for HLS clients (Channels DVR).
   mpegTsClient?: boolean;
+
+  /* Called once the stream's capacity slot is reserved and before its pending entry is registered or any setup begins, in the same synchronous frame as the
+   * reservation. A route that commits its response before setup finishes, as the MPEG-TS route flushes its headers, commits it here: a refusal at the stream limit
+   * comes before this call and still reaches the client as a status, and only a failure after it meets a response already committed.
+   */
+  onSlotReserved?: () => void;
 };
 
 /* The collaborators a stream's setup reaches the browser boundary, the native relay and time through, injected as a default parameter, with the collaborators each
@@ -1638,6 +1644,9 @@ export async function initializeStream(options: InitializeStreamOptions,
       "Maximum concurrent streams (" + String(CONFIG.streaming.maxConcurrentStreams) + ") reached. Try again later."
     );
   }
+
+  // The slot is held, so a caller that commits its response early does so here, with the limit's refusal behind it.
+  options.onSlotReserved?.();
 
   // Allocate stream IDs. For predefined channels, use the channel name for the stream ID prefix. For ad-hoc streams, omit it so generateStreamId derives a prefix
   // from the URL (e.g., "foxsports-abc123"), which is more informative in logs.

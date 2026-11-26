@@ -647,6 +647,37 @@ describe("cleanupIdleStreams idle reclamation", () => {
     assert.match(await response.text(), /Maximum concurrent streams/, "with the limit's own message");
     assert.ok(settingUp.every((entry) => getStream(entry.id) !== undefined), "and no stream still in setup was reclaimed for it");
   });
+
+  test("answers an MPEG-TS request at the limit as a busy tuner, reclaiming no stream an MPEG-TS client is watching", async () => {
+
+    /* Every slot holds an established stream past the idle timeout whose MPEG-TS client is still connected, so the reclaim can take none of them for the new
+     * request. The MPEG-TS route answers the limit's refusal as a status, with the back-off headers an HDHomeRun client reads to tell a busy tuner apart from a
+     * broken one, before it flushes any of the headers a new stream's client is sent.
+     */
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const { urlFor } = await bootApp(ctx);
+    const limit = CONFIG.streaming.maxConcurrentStreams;
+    const staleTs = Date.now() - (CONFIG.hls.idleTimeout + 60000);
+
+    assert.equal(getStreamCount(), 0, "precondition: no stream is running");
+
+    const watched = Array.from({ length: limit }, (_unused, index) => makeRegistryEntry({ channelName: "watched-" + String(index),
+      info: { lastPlaylistRequest: staleTs, storeKey: "watched-" + String(index) }, mpegTsClientCount: 1, page: ESTABLISHED_PAGE }));
+
+    registerAll(ctx, watched);
+
+    const response = await fetch(urlFor("/stream/abc"), { redirect: "manual" });
+
+    assert.equal(response.status, 503, "the new stream is refused at the limit");
+    assert.equal(response.headers.get("retry-after"), "10", "with the back-off a busy tuner answers");
+    assert.equal(response.headers.get("x-hdhomerun-error"), "All Tuners In Use", "and the header that names a busy tuner to an HDHomeRun client");
+    assert.equal(await response.text(), "Maximum concurrent streams (" + String(limit) + ") reached. Try again later.", "with the limit's own message");
+    assert.ok(watched.every((entry) => getStream(entry.id) !== undefined), "and no stream a client is watching was reclaimed for it");
+    assert.equal(getStreamCount(), limit, "and the refused request registered no stream of its own");
+  });
 });
 
 describe("handlePlayStream request guards", () => {

@@ -34,14 +34,29 @@ import { systemClock } from "homebridge-plugin-utils";
  * player reconnect into the new pipeline through its own retry. A byte-identical initialization carries the same decoder parameters and changes nothing.
  */
 
+/**
+ * Sets the headers every MPEG-TS response carries: no caching, a connection that closes when the stream ends, the MPEG-TS content type and the DLNA streaming
+ * transfer mode an HDHomeRun client expects.
+ * @param res - Express response object.
+ */
+function setMpegTsHeaders(res: Response): void {
+
+  res.setHeader("Cache-Control", "no-cache");
+  res.setHeader("Connection", "close");
+  res.setHeader("Content-Type", "video/mpeg");
+  res.setHeader("transferMode.dlna.org", "Streaming");
+}
+
 // Public Endpoint Handler.
 
 /**
- * Handles MPEG-TS stream requests. Validates the channel, flushes HTTP headers early for new streams, then ensures a stream is running and delegates to the
+ * Handles MPEG-TS stream requests. Validates the channel, ensures a stream is running, flushing HTTP headers early for a new stream, and delegates to the
  * mode-appropriate serving path (FFmpeg remuxer for capture mode, direct pass-through for native mode).
  *
- * For new streams, headers are flushed before stream setup begins so the client sees an immediate 200 response. This prevents timeout failures during the 4-10+
- * second startup sequence. The trade-off is that error responses cannot be sent after the flush - failures are logged server-side and the connection is closed.
+ * For a new stream, headers are flushed once initializeStream has reserved the stream's slot and before its setup begins, so the client sees an immediate 200
+ * response. This prevents timeout failures during the 4-10+ second startup sequence. A refusal at the concurrent stream limit comes before the flush, so it is
+ * answered as a 503 with the busy-tuner headers an HDHomeRun client reads. The trade-off is that a failure after the reservation cannot carry a status - it is
+ * logged server-side and the flushed response is closed with no data.
  *
  * Route: GET /stream/:name
  *
@@ -94,16 +109,11 @@ export async function handleMpegTsStream(req: Request, res: Response): Promise<v
     return;
   }
 
-  // Flush HTTP 200 headers immediately. The client sees "connection accepted, data coming" and waits patiently. After this point, we cannot send error status codes -
-  // failures will close the connection with no data.
-  res.setHeader("Cache-Control", "no-cache");
-  res.setHeader("Connection", "close");
-  res.setHeader("Content-Type", "video/mpeg");
-  res.setHeader("transferMode.dlna.org", "Streaming");
-  res.flushHeaders();
-
-  // Start a new stream directly. initializeStream blocks until setup completes (no preroll for MPEG-TS clients). Since headers are already flushed, errors are logged
-  // and the connection is closed - the shared responder reads headersSent and ends the response rather than sending a status this client could never see.
+  /* Start a new stream directly. initializeStream blocks until setup completes (no preroll for MPEG-TS clients). A refusal at the stream limit throws before the
+   * headers are flushed, so the shared responder answers it as a 503 with the busy-tuner headers. Once the slot is reserved the headers go out, and a failure after
+   * that is logged and the connection is closed - the shared responder reads headersSent and ends the flushed response rather than sending a status this client
+   * could never see.
+   */
   let streamId: Nullable<number>;
 
   try {
@@ -115,6 +125,13 @@ export async function handleMpegTsStream(req: Request, res: Response): Promise<v
       clientWaiting: (): boolean => !req.destroyed,
       fallbackOff: tune.fallbackOff,
       mpegTsClient: true,
+      onSlotReserved: (): void => {
+
+        // Flush the headers of a 200 response the moment the slot is ours. The client sees "connection accepted, data coming" and waits patiently through setup.
+        // After this point we cannot send an error status - a failure closes the connection with no data.
+        setMpegTsHeaders(res);
+        res.flushHeaders();
+      },
       profileOverride: tune.profileOverride,
       sources: validation.sources
     });
@@ -555,10 +572,7 @@ function connectMpegTsClient({ beforeCatchup, endDelivery, extraCleanup, logLabe
   // Set response headers if they haven't been flushed yet (fast path for existing streams).
   if(!res.headersSent) {
 
-    res.setHeader("Cache-Control", "no-cache");
-    res.setHeader("Connection", "close");
-    res.setHeader("Content-Type", "video/mpeg");
-    res.setHeader("transferMode.dlna.org", "Streaming");
+    setMpegTsHeaders(res);
   }
 
   // Run any mode-specific initialization before writing catchup segments.
