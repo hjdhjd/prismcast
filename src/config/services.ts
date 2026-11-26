@@ -16,6 +16,7 @@ import { getDomainConfig, resolveSiteIcon } from "./profiles.ts";
 import { getUserDomains, subscribeToProfileWrites } from "./userProfiles.ts";
 import { pickIdentity, tuningOf } from "./channelIdentity.ts";
 import { readDeclaredStreamLimit, readSourceFailure, readStreamLimit } from "./demotion.ts";
+import { ENGLISH_COLLATION } from "../utils/collation.shared.ts";
 import type { ProcessWriteResult } from "./index.ts";
 import type { SourceBand } from "./health.shared.ts";
 import type { StreamLimitReading } from "./demotion.ts";
@@ -389,7 +390,8 @@ export function getAllServiceTags(): { displayName: string; domain?: string; ico
     result.push({ displayName: meta?.displayName ?? tag, domain: meta?.domain, iconUrl: meta?.iconUrl, tag });
   }
 
-  // Sort alphabetically by display name, but keep "direct" first.
+  // Sort by display name under the English collation the page places a row of Other Services by, so the two agree whatever locale each runs under, with
+  // "direct" kept first.
   result.sort((a, b) => {
 
     if(a.tag === CHANNEL_WEBSITE_TAG) {
@@ -402,7 +404,7 @@ export function getAllServiceTags(): { displayName: string; domain?: string; ico
       return 1;
     }
 
-    return a.displayName.localeCompare(b.displayName);
+    return ENGLISH_COLLATION.compare(a.displayName, b.displayName);
   });
 
   return result;

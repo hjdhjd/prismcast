@@ -414,9 +414,10 @@ describe("settings/form: submitSettingsForm", () => {
   test("a press on Save submits the settings form through the action the page registers, which posts the form once to /config", async () => {
 
     /* happy-dom answers a click of a submit button with its form's requestSubmit, whose submit reaches the dispatcher. The dispatcher prevents the submit's
-     * default whatever the handler does, so the post is what shows the handler ran. happy-dom's step check reads a served number field whose value stands a
-     * whole number of fractional steps above its minimum as a mismatch, which Chrome does not, so the row has the form skip constraint validation and the
-     * submit goes out as it does in Chrome.
+     * default whatever the handler does, so the post is what shows the handler ran. happy-dom's step check takes the floating-point remainder of a number
+     * field's value by its step, ignoring the minimum the steps count from, so a served field whose value stands a whole number of fractional steps above its
+     * minimum leaves a remainder and reads as a mismatch, which Chrome does not. The row has the form skip constraint validation, so the submit goes out as it
+     * does in Chrome.
      */
     await using ctx = await openLandingPage();
 

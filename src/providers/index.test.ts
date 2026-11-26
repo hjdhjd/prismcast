@@ -18,6 +18,7 @@ import { DOMAIN_CONFIG, SIGN_INS, TV_PROVIDERS, getSignIn, getSignInForDomain } 
 import { describe, test } from "node:test";
 import { getDomainConfig, validateProfiles } from "../config/profiles.ts";
 import { getProviderBySlug, getProviderForSignIn, getProviderSlugs } from "../browser/channelSelection.ts";
+import { ENGLISH_COLLATION } from "../utils/collation.shared.ts";
 import { SIGN_IN_ROWS } from "./signIns.ts";
 import { SITE_ROWS } from "./sites.ts";
 import type { SignIn } from "../types/index.ts";
@@ -268,7 +269,7 @@ describe("the TV provider table", () => {
       return name;
     });
 
-    assert.deepEqual(names, names.toSorted((left, right) => left.localeCompare(right)), "the display names in the table's order sort as the service list sorts them");
+    assert.deepEqual(names, names.toSorted(ENGLISH_COLLATION.compare), "the display names in the table's order sort as the service list sorts them");
   });
 
   test("refuses at import an id no record holds and an id it lists twice, naming the id", async () => {

@@ -16,6 +16,7 @@ import { getAllServiceTags, getChannelServiceLabel, getChannelSources, getResolv
   getServiceTagForChannel } from "../../../src/config/services.ts";
 import { getProfiles, resolveProfile } from "../../../src/config/profiles.ts";
 import { mkdir, rm, writeFile } from "node:fs/promises";
+import { ENGLISH_COLLATION } from "../../../src/utils/collation.shared.ts";
 import { FileStoreParseError } from "../../../src/config/persistence.ts";
 import { LOG } from "../../../src/utils/index.ts";
 import { PAGE_WAIT_LIMIT_MS } from "../../../src/types/index.ts";
@@ -212,7 +213,7 @@ describe("profile-derived accessors", () => {
     // Everything after direct is sorted by display name. A regression that stopped sorting, or sorted by tag instead of display name, would break this.
     const remainderNames = tags.slice(1).map((t) => t.displayName);
 
-    assert.deepEqual(remainderNames, [...remainderNames].toSorted((a, b) => a.localeCompare(b)), "non-direct service tags are sorted by display name");
+    assert.deepEqual(remainderNames, [...remainderNames].toSorted(ENGLISH_COLLATION.compare), "non-direct service tags are sorted by display name");
   });
 
   test("a channel assigned an explicit user profile derives its service tag and label from the profile's domain mapping", async () => {

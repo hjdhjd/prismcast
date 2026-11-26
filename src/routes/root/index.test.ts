@@ -78,15 +78,24 @@ async function fetchPageWithLoginAlert(): Promise<string> {
 }
 
 /**
- * Counts the div elements open where a marker opens in a page, every div opened before it less every div closed. The page's scripts are set aside first,
- * because their string literals carry markup the browser never parses as elements.
+ * Reads a page's markup with its scripts set aside, because their string literals carry markup the browser never parses as elements.
+ * @param body - The page's HTML.
+ * @returns The page's HTML less every script element.
+ */
+function pageMarkup(body: string): string {
+
+  return body.replace(/<script\b[^>]*>[\s\S]*?<\/script>/g, "");
+}
+
+/**
+ * Counts the div elements open where a marker opens in a page's markup, every div opened before it less every div closed.
  * @param body - The page's HTML.
  * @param marker - The text an element's opening tag starts with.
  * @returns The number of div elements enclosing the marked element.
  */
 function divDepthAt(body: string, marker: string): number {
 
-  const markup = body.replace(/<script\b[^>]*>[\s\S]*?<\/script>/g, "");
+  const markup = pageMarkup(body);
   const index = markup.indexOf(marker);
 
   assert.ok(index >= 0, "the page renders " + marker);
@@ -167,11 +176,10 @@ describe("setupRootEndpoint", () => {
 
   test("renders the theme control once, as the last of the header's links after More by HJD, and none in the status group", async () => {
 
-    /* The page's scripts are set aside first, because their string literals carry markup the browser never parses as elements. The links' span runs to the
-     * status group's opening tag, and the status group to the tab bar's, so the control's button closing just ahead of the span's and the left group's closing
-     * tags is the span's last child.
+    /* The links' span runs to the status group's opening tag, and the status group to the tab bar's, so the control's button closing just ahead of the span's
+     * and the left group's closing tags is the span's last child.
      */
-    const markup = (await (await fetch(urlFor("/"))).text()).replace(/<script\b[^>]*>[\s\S]*?<\/script>/g, "");
+    const markup = pageMarkup(await (await fetch(urlFor("/"))).text());
     const links = markup.slice(markup.indexOf("<span class=\"header-links\">"), markup.indexOf("<div id=\"system-status\""));
     const status = markup.slice(markup.indexOf("<div id=\"system-status\""), markup.indexOf("<div class=\"tab-bar\""));
     const link = links.indexOf(">More by HJD</a>");

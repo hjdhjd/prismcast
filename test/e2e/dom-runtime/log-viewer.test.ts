@@ -59,7 +59,7 @@ function plantLogsRoute(page: DisposableDomTestContext): void {
 }
 
 /**
- * Opens the landing page with the rows' stand-ins planted.
+ * Opens the landing page with the rows' logs route planted ahead of its entry, as plantLogsRoute plants it.
  * @param hash - The address the page loads at, none by default.
  * @returns The page.
  */

@@ -2304,21 +2304,23 @@ describe("kit/channelTable: a row the page places or sorts stands where the next
       assert.deepEqual(page, render, "the channel lands where the descending render places it, its key ahead of CNN's among the names that tie");
     });
 
-  test("channels sharing a name, their numbers ordering them opposite to their keys, sorted by number and then by name on the page, stand in the render's order",
-    async () => {
+  test("channels sharing a name, their numbers ordering them opposite to their keys, and one opening with an accented letter, sorted by number and then by " +
+    "name on the page, stand in the render's order", async () => {
 
-      await using ctx = await openLandingPage();
+    await using ctx = await openLandingPage();
 
-      await landChannel(ctx, { channelNumber: "20", key: "twin-a", name: "Twin" });
-      await landChannel(ctx, { channelNumber: "10", key: "twin-b", name: "Twin" });
-      await sortTable(ctx, "channelNumber", "asc");
+    await landChannel(ctx, { channelNumber: "20", key: "twin-a", name: "Twin" });
+    await landChannel(ctx, { channelNumber: "10", key: "twin-b", name: "Twin" });
+    await landChannel(ctx, ACCENT_CHANNEL);
+    await sortTable(ctx, "channelNumber", "asc");
 
-      assert.deepEqual(tableOrder(ctx).filter((key) => key.startsWith("twin-")), [ "twin-b", "twin-a" ], "precondition: the number sort puts twin-b ahead");
+    assert.deepEqual(tableOrder(ctx).filter((key) => key.startsWith("twin-")), [ "twin-b", "twin-a" ], "precondition: the number sort puts twin-b ahead");
 
-      await sortTable(ctx, "name", "asc");
+    await sortTable(ctx, "name", "asc");
 
-      assert.deepEqual(tableOrder(ctx), await renderedOrder(ctx), "the name sort stands the two where the render places them, by key");
-    });
+    assert.deepEqual(tableOrder(ctx), await renderedOrder(ctx), "the name sort stands the two where the render places them, by key, and the accented " +
+      "channel where the render places it");
+  });
 
   test("a catch-up patch over every channel, applied to a table holding an accented name where the render places it, leaves every row where the render placed it",
     async () => {

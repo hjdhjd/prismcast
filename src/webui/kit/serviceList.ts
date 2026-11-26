@@ -6,6 +6,7 @@ import { ancestorOf, attributeOf, elementIn } from "./dom.ts";
 import { announceRowMove, createRowReorder, writeRowRanks } from "./rowReorder.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import { CHANNEL_WEBSITE_TAG } from "../../config/services.shared.ts";
+import { ENGLISH_COLLATION } from "../../utils/collation.shared.ts";
 import { registerAction } from "./actionRegistry.ts";
 
 /* The server composes the rows, and this moves the row nodes between the ranked list and Other Services, where a stylesheet rule hides what only a ranked row
@@ -106,13 +107,14 @@ export function createServiceList(root: HTMLElement, { onChange, onHold, signal 
     signal
   });
 
-  // Put a row at its name's place in Other Services.
+  // Put a row at its name's place in Other Services, under the English collation the server orders that list by.
   const placeInOther = (row: HTMLElement): void => {
 
     const other = elementIn(root, ".service-list-other", HTMLElement);
     const name = attributeOf(row, "data-name");
+    const next = Array.from(other.children).find((sibling) => (sibling !== row) && (ENGLISH_COLLATION.compare(attributeOf(sibling, "data-name"), name) > 0));
 
-    other.insertBefore(row, Array.from(other.children).find((next) => (next !== row) && (attributeOf(next, "data-name").localeCompare(name) > 0)) ?? null);
+    other.insertBefore(row, next ?? null);
   };
 
   // Move a row across the lists as its box changes: a checked row to the bottom of the list, an unchecked one to its name's place in Other Services. Moving a node

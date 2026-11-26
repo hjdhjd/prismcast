@@ -10,6 +10,8 @@ import { describe, test } from "node:test";
 import type { DisposableDomTestContext } from "../../../helpers/dom.helpers.ts";
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
@@ -17,7 +19,7 @@ usePageTestCatalog();
 
 const { answerListSaves, failHeld, heldRequestCount, holdRequests, installFetchSpy, installHoldRig, installSettleRig, openEditForm, pointerEvent, readGlides, readSheets,
   releaseHeld, routeFetch, rowTop, runSettle, settleTimers, settled } = await import("./config-runtime.helpers.ts");
-const { openLandingPage } = await import("../../../helpers/dom.helpers.ts");
+const { dispatchPageTransition, openLandingPage, setPageHidden } = await import("../../../helpers/dom.helpers.ts");
 const { ACTIONS } = await import("../../../../src/routes/clientActions.shared.ts");
 const { ROW_LIFT_SHADOW, ROW_SLIDE_EASING, ROW_SLIDE_MS } = await import("../../../../src/routes/root/rowLanding.shared.ts");
 const { ANCHOR_NEEDS_LIST_MESSAGE, RANKING_NEEDS_LIST_MESSAGE, UNKNOWN_SERVICE_MESSAGE } = await import("../../../../src/routes/config/channels/endpoints/service.ts");
@@ -31,6 +33,16 @@ const { leaveNoticeLabel, ownOrderLabel } = await import("../../../../src/routes
 const { mutateChannels } = await import("../../../../src/config/userChannels.ts");
 const { mutateProfiles } = await import("../../../../src/config/userProfiles.ts");
 const { postJson } = await import("../../../helpers/integration.helpers.ts");
+const { ENGLISH_COLLATION } = await import("../../../../src/utils/collation.shared.ts");
+
+const execFileAsync = promisify(execFile);
+
+// The locale the host-locale row starts its child under, one whose alphabet places ä after z.
+const SWEDISH_LOCALE = "sv_SE.UTF-8";
+
+// The bound on that child, which loads the page's module graph and the booted server in a process of its own. It is many times what that takes, and it sits
+// under the runner's per-test timeout so the row reports a child that never ended itself.
+const CHILD_BOUND_MS = 60000;
 
 // The request a list save makes, and how many of it the held-answer harness has seen.
 const SAVE: HeldRequest = { method: "POST", urlEnd: "/config/service-order" };
@@ -132,6 +144,18 @@ function press(ctx: DisposableDomTestContext, tag: string, direction: "down" | "
 }
 
 /**
+ * The script that checks or unchecks a row's box through the page's delegated dispatcher, with the focus on it, as a click on a real box leaves it.
+ * @param tag - The row's service tag.
+ * @param checked - Whether the box ends checked.
+ * @returns The script.
+ */
+function boxScript(tag: string, checked: boolean): string {
+
+  return "(() => { const box = " + control(tag, "box") + "; box.focus(); box.checked = " + String(checked) + "; " +
+    "box.dispatchEvent(new Event('change', { bubbles: true })); })();";
+}
+
+/**
  * Checks or unchecks a row's box through the page's delegated dispatcher, with the focus on it, as a click on a real box leaves it.
  * @param ctx - The page.
  * @param tag - The row's service tag.
@@ -139,8 +163,7 @@ function press(ctx: DisposableDomTestContext, tag: string, direction: "down" | "
  */
 function setBox(ctx: DisposableDomTestContext, tag: string, checked: boolean): void {
 
-  ctx.evaluate("(() => { const box = " + control(tag, "box") + "; box.focus(); box.checked = " + String(checked) + "; " +
-    "box.dispatchEvent(new Event('change', { bubbles: true })); })();");
+  ctx.evaluate(boxScript(tag, checked));
 }
 
 /**
@@ -281,7 +304,7 @@ async function withAnchors(list: (tags: [ string, string, string, ...string[] ])
  */
 function hidePage(ctx: DisposableDomTestContext): void {
 
-  ctx.evaluate("window.dispatchEvent(new Event('pagehide'));");
+  dispatchPageTransition(ctx, "pagehide", false);
 }
 
 /**
@@ -413,11 +436,65 @@ describe("the Services tab as the server serves it", () => {
       const names = ctx.evaluateJson(all(".service-list-other .service-row", "el.getAttribute('data-name')")) as string[];
 
       assert.ok(!others.includes(first) && !others.includes(second) && !others.includes("direct"), "a ranked service is not also in Other Services");
-      assert.deepEqual(names, names.toSorted((left, right) => left.localeCompare(right)), "Other Services reads by name");
+      assert.deepEqual(names, names.toSorted(ENGLISH_COLLATION.compare), "Other Services reads by name");
       assert.equal(ctx.evaluate(one(".service-list-other .service-box") + ".checked"), false, "an other row's box is unchecked");
       assert.equal(ctx.evaluate(one(".services-save") + " !== null"), false, "with a list saved there is no Save My Order");
       assert.equal(ctx.evaluate(one(".service-leave-notice") + " !== null"), false, "with a list saved the tab shows no leave notice");
     });
+  });
+
+  test("Other Services reads in English order on a host whose own comparison places ä after z, as the server serves it and as the page places a row", async (t) => {
+
+    /* The child runs the page and the booted server in a process of its own, started under a Swedish locale, as a plain process rather than as one of the
+     * runner's test processes, so the runner's marker for those is not passed on. It maps a service whose name opens with ä and one whose name opens with z
+     * through the user profile store, places the Services panel the server then serves through the page's own landing of a panel read, and checks the ä
+     * service's box and unchecks it again, so the page moves its row into the ranked list and back to its name's place in Other Services. It reports each
+     * reading on a line of its own, apart from anything the server logs.
+     */
+    const env: NodeJS.ProcessEnv = { ...process.env, LC_ALL: SWEDISH_LOCALE };
+
+    delete env["NODE_TEST_CONTEXT"];
+
+    const importOf = (path: string): string => "await import(" + JSON.stringify(new URL(path, import.meta.url).href) + ")";
+    const otherNames = "page.evaluateJson(" + JSON.stringify(all(".service-list-other .service-row", "el.getAttribute('data-name')")) + ")";
+    const script = [
+      "const { usePageTestCatalog } = " + importOf("../../../helpers/catalog.helpers.ts") + ";",
+      "usePageTestCatalog();",
+      "const { openLandingPage } = " + importOf("../../../helpers/dom.helpers.ts") + ";",
+      "const { mutateProfiles } = " + importOf("../../../../src/config/userProfiles.ts") + ";",
+      "await using page = await openLandingPage();",
+      "await mutateProfiles((data) => { data.domains[\"zebra.test\"] = { profile: \"standard\", service: \"Zebra TV\", serviceTag: \"zebra\" }; " +
+        "data.domains[\"aepple.test\"] = { profile: \"standard\", service: \"Äpple TV\", serviceTag: \"aepple\" }; });",
+      "const read = await (await fetch(page.urlFor(\"/config/services-panel\"))).json();",
+      "page.window.harnessExports.applySavedServiceOrder(read);",
+      "const served = " + otherNames + ";",
+      "page.evaluate(" + JSON.stringify(boxScript("aepple", true)) + ");",
+      "page.evaluate(" + JSON.stringify(boxScript("aepple", false)) + ");",
+      "const placed = " + otherNames + ";",
+      "console.log(\"reading \" + JSON.stringify({ host: \"ä\".localeCompare(\"z\"), placed, served }));"
+    ].join("\n");
+    const { stdout } = await execFileAsync(process.execPath, [ "--experimental-vm-modules", "--disable-warning=ExperimentalWarning", "--input-type=module", "--eval",
+      script ], { env, timeout: CHILD_BOUND_MS });
+    const line = stdout.split("\n").find((text) => text.startsWith("reading "));
+
+    assert.ok(line, "the child reports its reading");
+
+    const reading = JSON.parse(line.slice("reading ".length)) as { host: number; placed: string[]; served: string[] };
+
+    // A host whose ICU reads no locale from the environment, or carries no Swedish, compares as English does, and there the row would check nothing.
+    if(reading.host <= 0) {
+
+      t.skip("The child's own comparison under " + SWEDISH_LOCALE + " places ä ahead of z, so this host cannot tell the English collation from its own.");
+
+      return;
+    }
+
+    for(const [ names, when ] of [ [ reading.served, "as the server serves it" ], [ reading.placed, "once the page places the unchecked row" ] ] as const) {
+
+      assert.ok(names.includes("Äpple TV") && names.includes("Zebra TV"), "precondition: Other Services holds Äpple TV and Zebra TV " + when);
+      assert.ok(names.indexOf("Äpple TV") < names.indexOf("Zebra TV"), "Äpple TV stands ahead of Zebra TV " + when);
+      assert.deepEqual(names, names.toSorted(ENGLISH_COLLATION.compare), "Other Services reads in English order " + when);
+    }
   });
 
   test("Channel Website takes the globe ahead of a span keeping its text, its note, and a box checked and disabled", async () => {
@@ -1106,7 +1183,7 @@ describe("the list control", () => {
       draws: true,
       end: (ctx: DisposableDomTestContext): void => {
 
-        ctx.evaluate("Object.defineProperty(document, 'hidden', { configurable: true, value: true }); document.dispatchEvent(new Event('visibilitychange'));");
+        setPageHidden(ctx, true);
       },
       name: "the tab hiding"
     },
@@ -1454,18 +1531,13 @@ describe("the list control", () => {
     await using ctx = await openLandingPage();
 
     const [ first, second, third ] = rigList(ctx);
-    const setHidden = (hidden: boolean): void => {
-
-      ctx.evaluate("Object.defineProperty(document, 'hidden', { configurable: true, value: " + String(hidden) + " }); " +
-        "document.dispatchEvent(new Event('visibilitychange'));");
-    };
 
     pickUp(ctx, third, rowTop(3));
-    setHidden(false);
+    setPageHidden(ctx, false);
 
     assert.equal(ctx.evaluate("window.harnessPendingFrames()"), 1, "showing the tab leaves the hold alone");
 
-    setHidden(true);
+    setPageHidden(ctx, true);
 
     assert.deepEqual(holdMarks(ctx), NO_HOLD, "the hold is gone");
 
@@ -2403,7 +2475,7 @@ describe("a change on the tab settles before it saves", () => {
 
       spyOnSaves(ctx);
       press(ctx, second, "up");
-      ctx.evaluate("window.dispatchEvent(Object.assign(new Event('pagehide'), { persisted: true }));");
+      dispatchPageTransition(ctx, "pagehide", true);
 
       assert.equal(ctx.evaluate("sessionStorage.getItem('unsentServiceOrder')"), null, "a kept page still holds the list");
 
@@ -2902,7 +2974,7 @@ describe("the service anchors", () => {
           "box.dispatchEvent(new Event('change', { bubbles: true })); })();");
       }
 
-      ctx.evaluate("window.dispatchEvent(new Event('pagehide'));");
+      hidePage(ctx);
 
       assert.deepEqual(keptAlive(ctx), [ { body: { anchored: true, service: second }, url: "/config/service-anchors" },
         { body: { enabled: false }, url: "/config/automatic-ranking" } ], "the waiting changes go in the queue's order, the newest per key, and no save out goes again");
@@ -4290,7 +4362,7 @@ describe("one save queue for every write that places the Services panel", () => 
 
       ctx.evaluate(PROMPT_SAVE + ".click();");
       await ctx.flushAsync();
-      ctx.evaluate("window.dispatchEvent(Object.assign(new Event('pagehide'), { persisted: true }));");
+      dispatchPageTransition(ctx, "pagehide", true);
       await ctx.flushAsync();
 
       assert.equal(heldRequestCount(ctx, SAVE), 2, "the page going sends the prompt's save");

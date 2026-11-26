@@ -24,7 +24,7 @@ export function generateLandingPageStyles(): string {
     // At phone width the header and its left group wrap, so the version and links line and the status line take lines of their own within the body's width.
     "@media (max-width: 768px) { .header, .header-left { flex-wrap: wrap; } }",
 
-    // Header links (GitHub, More by HJD).
+    // Header links (GitHub, More by HJD), the span the theme control ends, whose rules follow the health indicator's below.
     ".header-links { display: flex; align-items: center; gap: 8px; font-size: 13px; }",
     ".header-links a { color: var(--text-muted); text-decoration: none; transition: color 0.2s; }",
     ".header-links a:hover { color: var(--text-primary); }",
