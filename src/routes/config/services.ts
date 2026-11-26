@@ -13,7 +13,7 @@ import { categorizeProfiles, getProfiles } from "../../config/profiles.ts";
 import { deleteUserProfile, dropRetiredProfileFlags, getUserDomains, getUserProfiles, isKnownProfile, isUserProfile, mutateProfiles, restoreUserProfile,
   validateDomain, validateProfile, validateProfileKey } from "../../config/userProfiles.ts";
 import { endLoginMode, getLoginPage, startLoginMode } from "../../browser/index.ts";
-import { exportServicePack, importServicePack, parseServicePack } from "../../config/servicePacks.ts";
+import { exportServicePack, importServicePack, parseServicePack, readPackProfile } from "../../config/servicePacks.ts";
 import { generateDataBlock, generateWizardModal } from "../components.ts";
 import { generateServicesLink, generateServicesPanel } from "./channels/servicesPanel.ts";
 import { getChannelListing, validateChannelUrl } from "../../config/userChannels.ts";
@@ -30,7 +30,8 @@ import type { UndoableAnswer } from "./http/envelope.shared.ts";
 const everyListedChannel = (): string[] => getChannelListing().map((entry) => entry.key);
 
 /**
- * Counts channels per user profile key by scanning the channel listing. Returns a record mapping profile key to channel count.
+ * Counts channels per user profile key by scanning the channel listing: what a pack of each profile with its domain mappings takes, as readPackProfile reads it,
+ * so the Custom Profiles table and the export dialog count what an export carries. Returns a record mapping profile key to channel count.
  * @param profileKeys - The set of user profile keys to count channels for.
  * @returns Record of profile key to channel count.
  */
@@ -41,7 +42,7 @@ function countChannelsByProfile(profileKeys: Set<string>): Record<string, number
 
   for(const entry of listing) {
 
-    const prof = entry.channel.profile;
+    const prof = readPackProfile(entry);
 
     if(prof && profileKeys.has(prof)) {
 

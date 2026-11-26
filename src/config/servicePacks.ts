@@ -2,12 +2,13 @@
  *
  * servicePacks.ts: Service pack import/export logic for PrismCast.
  */
-import type { ChannelMap, DomainConfig, ProfilesValidationResult, ServicePack, SiteProfile } from "../types/index.ts";
+import type { ChannelListingEntry, ChannelMap, DomainConfig, ProfilesValidationResult, ServicePack, SiteProfile } from "../types/index.ts";
 import { INTRODUCED_PROFILE_NAMES, currentProfileName, migrateStoredProfileName } from "./sites.ts";
 import { dropRetiredProfileFlags, getUserDomains, getUserProfiles, mutateProfiles, normalizeLegacyProfileFlags, normalizeProfileCategories,
   validateImportedProfiles } from "./userProfiles.ts";
 import { getChannelListing, isUserChannel, mutateChannels, validateChannelKey, validateChannelUrl } from "./userChannels.ts";
 import { isPlainObject, ownEntry, sanitizeString } from "../utils/index.ts";
+import { getProfileForChannel } from "./profiles.ts";
 
 /* Service packs bundle a profile, domain mapping(s), and optionally channels into a single JSON file for distribution. On import, the contents are validated
  * and split into profiles.json and channels.json. On export, a user profile and its associated domain mappings and channels are packaged for sharing.
@@ -379,8 +380,29 @@ export async function importServicePack(pack: ServicePack, options: { skipChanne
 }
 
 /**
- * Exports one or more user profiles and their associated domain mappings as a service pack JSON object. Optionally includes channels that reference the
- * selected profiles.
+ * Reads which profile a channel plays through for a service pack, the one statement of which channels a pack of a profile takes. A pack is a recipe for reaching
+ * a site with the channels that go with it, so a channel the person created and left on Autodetect travels with the profile its first source resolves to through
+ * the profile's domain mapping, read through the resolver a tune uses, and every other channel travels by the profile it names, a predefined channel among them.
+ * A pack that leaves the domain mappings out carries nothing Autodetect could resolve through, so its channels travel by the profile they name alone.
+ * @param entry - The channel's listing entry, whose channel is its first source.
+ * @param includeDomains - Whether the pack carries the profile's domain mappings.
+ * @returns The profile the channel travels with, or undefined when it names none and the resolver is not read.
+ */
+export function readPackProfile(entry: ChannelListingEntry, includeDomains = true): string | undefined {
+
+  const named = entry.channel.profile;
+
+  if((entry.source !== "user") || !includeDomains || (named && (named !== "auto"))) {
+
+    return named;
+  }
+
+  return getProfileForChannel(entry.channel).profileName;
+}
+
+/**
+ * Exports one or more user profiles and their associated domain mappings as a service pack JSON object. Optionally includes channels that travel with the
+ * selected profiles, as readPackProfile reads them.
  * @param profileKeys - Array of user profile keys to export.
  * @param options - Export options controlling what to include.
  * @returns The service pack object, or null if none of the requested profiles exist.
@@ -439,7 +461,7 @@ export function exportServicePack(
     }
   }
 
-  // Include channels that reference any of the selected profiles.
+  // Include channels that travel with any of the selected profiles. A channel left on Autodetect is written as it stands, with no profile name put onto it.
   if(options.includeChannels) {
 
     const listing = getChannelListing();
@@ -447,7 +469,9 @@ export function exportServicePack(
 
     for(const entry of listing) {
 
-      if(entry.channel.profile && keySet.has(entry.channel.profile)) {
+      const profile = readPackProfile(entry, options.includeDomains !== false);
+
+      if(profile && keySet.has(profile)) {
 
         // Strip forceCapture and hdhrEnabled from exported channels - both are local deployment preferences, not service configuration properties.
         const exportChannel = { ...entry.channel };

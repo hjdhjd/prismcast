@@ -24,6 +24,8 @@
  *      provides for files but the export endpoint must equally provide for HTTP responses, since the export body is what gets re-imported elsewhere.
  *   5. A failed profile save answers by its class. A valid pack whose profile save the store refuses gets a 409, and one whose save fails any other way gets
  *      a 500 and a logged error; each error is the route's sentence with the failure's own message on the next line, named once.
+ *   6. Include channels takes the channels that travel with a profile: a channel the person created on Autodetect by the profile its first source resolves to
+ *      through the pack's mappings, and every other channel by the profile it names. The Custom Profiles table and the export dialog count what an export takes.
  *
  * Why end-to-end through bootApp instead of calling exportServicePack/importServicePack directly: the route layer is where parseServicePack runs, where the
  * content-type and body parsing happen, and where the validation-rejection envelope shape is determined. A unit-level call to importServicePack would skip
@@ -37,31 +39,44 @@
 import { bootApp, createIntegrationContext, initializePersistence, pathInDataDir, readPersistedJson } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
 import { exportServicePack, importServicePack } from "../../../src/config/servicePacks.ts";
+import { getChannelListing, mutateChannels } from "../../../src/config/userChannels.ts";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mutateProfiles, validateProfile } from "../../../src/config/userProfiles.ts";
+import type { BootedApp } from "../../helpers/integration.helpers.ts";
 import type { LogEntry } from "../../../src/utils/logEmitter.shared.ts";
 import { PREDEFINED_CHANNELS } from "../../../src/channels/index.ts";
 import assert from "node:assert/strict";
+import { getProfileForChannel } from "../../../src/config/profiles.ts";
 import { getServiceGroup } from "../../../src/config/services.ts";
-import { mutateChannels } from "../../../src/config/userChannels.ts";
-import { mutateProfiles } from "../../../src/config/userProfiles.ts";
 import { subscribeToLogs } from "../../../src/utils/logEmitter.ts";
 
 /**
- * Seeds a one-profile / one-domain / one-channel fixture and returns the seeded keys for cross-reference. standard is the canonical user-extensible base
- * profile; myservice.example.test does not collide with any builtin site row under src/providers/ so validateDomain accepts it.
- * @returns The seeded fixture's keys.
+ * Seeds a one-profile / one-domain fixture and returns the seeded keys. standard is the canonical user-extensible base profile; myservice.example.test does not
+ * collide with any builtin site row under src/providers/ so validateDomain accepts it.
+ * @returns The seeded profile's and domain's keys.
  */
-async function seedFixture(): Promise<{ channelKey: string; domainKey: string; profileKey: string }> {
+async function seedProfile(): Promise<{ domainKey: string; profileKey: string }> {
 
   const profileKey = "pack-test";
   const domainKey = "myservice.example.test";
-  const channelKey = "pack-test-channel";
 
   await mutateProfiles((data) => {
 
     data.profiles[profileKey] = { description: "pack test profile", extends: "standard", summary: "pack test" };
     data.domains[domainKey] = { profile: profileKey, service: "MyService", serviceTag: "myservice" };
   });
+
+  return { domainKey, profileKey };
+}
+
+/**
+ * Seeds a one-profile / one-domain / one-channel fixture, the profile and domain as seedProfile seeds them, and returns the seeded keys for cross-reference.
+ * @returns The seeded fixture's keys.
+ */
+async function seedFixture(): Promise<{ channelKey: string; domainKey: string; profileKey: string }> {
+
+  const { domainKey, profileKey } = await seedProfile();
+  const channelKey = "pack-test-channel";
 
   await mutateChannels((data) => {
 
@@ -432,6 +447,147 @@ describe("service pack export - determinism", () => {
     assert.equal(secondResponse.status, 200, "second export must succeed");
 
     assert.equal(firstBody, secondBody, "two consecutive exports of the same profile must produce byte-identical bodies - stringifySorted determinism contract");
+  });
+});
+
+describe("service pack Include channels - the channels that travel with a profile", () => {
+
+  /* A pack is a recipe for reaching a site with the channels that go with it. A channel the person created and left on Autodetect travels with the profile its
+   * first source resolves to through the pack's domain mappings, and every other channel travels by the profile it names. The Custom Profiles table's Channels
+   * count and the export dialog's count, which GET /config/profiles answers, read the same rule, so each counts what an export of the profile takes.
+   */
+  const AUTODETECT_CHANNEL = { name: "On My Service", url: "https://myservice.example.test/live" };
+
+  /**
+   * Exports a profile with its channels through the route the export dialog calls.
+   * @param app - The booted app.
+   * @param profileKey - The profile to export.
+   * @param query - More of the query string, such as the one that leaves the mappings out.
+   * @returns The pack's channels, keyed by channel key.
+   */
+  async function exportedChannels(app: Pick<BootedApp, "urlFor">, profileKey: string, query = ""): Promise<Record<string, Record<string, unknown>>> {
+
+    const response = await fetch(app.urlFor("/config/profiles/export?profile=" + profileKey + "&channels=1" + query));
+
+    assert.equal(response.status, 200, "the export succeeds");
+
+    return ((await response.json()) as { channels?: Record<string, Record<string, unknown>> }).channels ?? {};
+  }
+
+  /**
+   * Reads the counts a person sees for a profile: the Channels cell of its row in the Custom Profiles table the landing page draws, and the count GET
+   * /config/profiles answers the export dialog.
+   * @param app - The booted app.
+   * @param profileKey - The profile.
+   * @returns The table's count and the dialog's.
+   */
+  async function shownCounts(app: Pick<BootedApp, "urlFor">, profileKey: string): Promise<{ dialog: number | undefined; table: number | undefined }> {
+
+    const page = await (await fetch(app.urlFor("/"))).text();
+    const row = page.split("<tr>").find((part) => part.startsWith("\n<td class=\"profile-key\"><strong>" + profileKey + "</strong></td>")) ?? "";
+    const cell = /<td>([0-9]+)<\/td>\n<td class="col-actions">/.exec(row)?.[1];
+    const { profiles } = await (await fetch(app.urlFor("/config/profiles"))).json() as { profiles?: { channelCount?: number; key?: string }[] };
+
+    return { dialog: profiles?.find((profile) => profile.key === profileKey)?.channelCount, table: (cell === undefined) ? undefined : Number(cell) };
+  }
+
+  test("a channel the person created on Autodetect travels with the profile its mapping names, and stays home when the pack leaves the mappings out", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const { profileKey } = await seedProfile();
+
+    await mutateChannels((data) => {
+
+      data.channels["on-my-service"] = { ...AUTODETECT_CHANNEL };
+    });
+
+    const app = await bootApp(ctx);
+    const taken = await exportedChannels(app, profileKey);
+
+    assert.ok(taken["on-my-service"], "the channel travels with the profile its site resolves to");
+    assert.equal(taken["on-my-service"]["url"], AUTODETECT_CHANNEL.url, "as it stands");
+    assert.equal(taken["on-my-service"]["profile"], undefined, "with no profile name put onto it");
+    assert.equal("on-my-service" in await exportedChannels(app, profileKey, "&domains=0"), false, "a pack without the mappings leaves it home");
+  });
+
+  test("a predefined channel on Autodetect stays home though the mapping covers its first source", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const { profileKey } = await seedProfile();
+
+    await mutateProfiles((data) => {
+
+      data.domains["www.hulu.com"] = { profile: profileKey };
+    });
+
+    await mutateChannels((data) => {
+
+      data.channelSources["abc"] = { first: ["abc-hulu"] };
+    });
+
+    const app = await bootApp(ctx);
+    const abc = getChannelListing().find((entry) => entry.key === "abc");
+
+    assert.equal(abc?.source, "predefined", "precondition: ABC is a predefined channel the person left as the catalog has it");
+    assert.equal(getProfileForChannel(abc.channel).profileName, profileKey, "precondition: its first source, Hulu, resolves to the exported profile");
+    assert.equal("abc" in await exportedChannels(app, profileKey), false, "a predefined channel travels only by the profile it names");
+  });
+
+  test("the Custom Profiles table and the export dialog count what the pack takes", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const { profileKey } = await seedProfile();
+
+    await mutateChannels((data) => {
+
+      data.channels["on-my-service"] = { ...AUTODETECT_CHANNEL };
+    });
+
+    const app = await bootApp(ctx);
+    const counts = await shownCounts(app, profileKey);
+
+    assert.equal(counts.table, 1, "the table counts the channel the pack takes");
+    assert.equal(counts.dialog, 1, "and so does the export dialog");
+    assert.equal(Object.keys(await exportedChannels(app, profileKey)).length, counts.table, "each count is the export's");
+  });
+
+  test("a channel the person created that names its own channel-selecting profile travels by it", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const profile = { channelSelection: { matchSelector: "img[alt]", strategy: "tileClick" as const }, description: "my sling", extends: "standard",
+      summary: "my sling" };
+
+    assert.deepEqual(validateProfile("my-sling", profile), [], "precondition: the profile is one the validator admits");
+
+    await mutateProfiles((data) => {
+
+      data.profiles["my-sling"] = profile;
+    });
+
+    await mutateChannels((data) => {
+
+      data.channels["my-sling-channel"] = { name: "My Sling Channel", profile: "my-sling", url: "https://watch.sling.com/" };
+    });
+
+    const app = await bootApp(ctx);
+    const entry = getChannelListing().find((listed) => listed.key === "my-sling-channel");
+
+    assert.ok(entry, "precondition: the channel is listed");
+    assert.notEqual(getProfileForChannel(entry.channel).profileName, "my-sling", "precondition: with no selector the resolver tunes it through another profile");
+    assert.ok(await exportedChannels(app, "my-sling").then((channels) => channels["my-sling-channel"]), "the channel travels by the profile it names");
+    assert.equal((await shownCounts(app, "my-sling")).dialog, 1, "and the count counts it");
   });
 });
 
