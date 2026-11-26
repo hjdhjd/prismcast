@@ -51,6 +51,7 @@ import os from "node:os";
 import path from "node:path";
 import { resetSourceDemotion } from "../../src/config/demotion.ts";
 import { setupRoutes } from "../../src/routes/index.ts";
+import { stopPrecaching } from "../../src/browser/precaching.ts";
 
 /**
  * Prefix for integration-tier temp directory names. Distinct from the unit-tier `TMPDIR_PREFIX` in src/testing/fs.helpers.ts so orphaned temp dirs reveal
@@ -125,6 +126,11 @@ export async function createIntegrationContext(): Promise<DisposableIntegrationC
   // request still open rather than waiting for it.
   await setHdhrBindSurface({ http: { host: "127.0.0.1", port: 0 }, udp: { bindAddress: "127.0.0.1", port: 0 } });
   cleanups.push(stopHdhrServer);
+
+  // A lineup read that fails on a booted app's discovery route arms the precache scheduler's deferred re-attempt, a referenced timer that would hold the process
+  // open past its last row until it fired. The context registers the scheduler's stop, the step the app's exit sequence runs, beside the emulator's, so the LIFO
+  // drain runs it once a booted app's listener has closed and no request is left to arm another.
+  cleanups.push(stopPrecaching);
 
   return {
 
@@ -299,8 +305,8 @@ export interface BootedApp {
  * HTTP-level integration tests that exercise route handlers end-to-end without the full app.ts startup ceremony (signal handlers, intervals, browser launch). The
  * app listens on an OS-assigned port (port 0) so multiple suites can run concurrently without port collisions.
  *
- * Cleanup is automatic via ctx.registerCleanup: the listener is closed at context disposal in LIFO order, before the context's HDHomeRun stop and before the
- * temp dir is removed. The "trust proxy" Express setting is enabled because the playlist endpoint and others read req.protocol via X-Forwarded-Proto in
+ * Cleanup is automatic via ctx.registerCleanup: the listener is closed at context disposal in LIFO order, before the context's precache and HDHomeRun stops and
+ * before the temp dir is removed. The "trust proxy" Express setting is enabled because the playlist endpoint and others read req.protocol via X-Forwarded-Proto in
  * production behind reverse proxies; tests should see the same resolution path.
  *
  * @param ctx - The integration context. Persistence must already be initialized (initializePersistence) before calling bootApp because the route handlers

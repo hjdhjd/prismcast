@@ -285,36 +285,6 @@ describe("the tabs", () => {
     });
   });
 
-  test("Reset shows on Sources alone and Revert on Details alone", async () => {
-
-    await using ctx = await openLandingPage();
-
-    await mutateChannels((data) => {
-
-      data.channels["abc"] = { channelNumber: 7 };
-    });
-
-    try {
-
-      await openEditForm(ctx, "abc");
-
-      const shownButtons = (): string[] => ctx.evaluateJson("Array.from(" + FORM + ".querySelectorAll('.form-buttons button')).filter((button) => " +
-        "window.getComputedStyle(button).display !== 'none').map((button) => button.textContent)") as string[];
-
-      assert.deepEqual(shownButtons(), [ "Revert to Defaults", "Cancel", "Save Changes" ]);
-
-      ctx.evaluate("document.getElementById('edit-tab-sources').click();");
-
-      assert.deepEqual(shownButtons(), [ "Reset to Service Order", "Cancel", "Save Changes" ]);
-    } finally {
-
-      await mutateChannels((data) => {
-
-        delete data.channels["abc"];
-      });
-    }
-  });
-
   test("Open Sources opens on the Sources tab with the first row's box focused, and a plain open on Details with the name focused", async () => {
 
     await using ctx = await openLandingPage();
@@ -603,24 +573,6 @@ describe("the rows the tab derives from", () => {
       ctx.evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' }));");
 
       assert.equal(openEditor(ctx), null, "the next Escape closes the untouched dialog");
-    });
-  });
-
-  test("a row in the dialog scrolls the dialog's content near its edges, never the page behind it", async () => {
-
-    await withList([ "direct", "hulu", "cox" ], async (ctx) => {
-
-      await openEditForm(ctx, "abc");
-      ctx.evaluate("document.getElementById('edit-tab-sources').click();");
-      installHoldRig(ctx);
-      pointerEvent(ctx, "pointerdown", rowTop(2), { target: grip("abc-cox") });
-      pointerEvent(ctx, "pointermove", 800);
-      ctx.evaluate("window.harnessRunFrame();");
-
-      assert.ok((ctx.evaluate("document.getElementById('channel-editor-content').scrollTop") as number) > 0, "the dialog's content scrolls");
-      assert.equal(ctx.evaluate("document.scrollingElement.scrollTop"), 0, "the page stands");
-
-      pointerEvent(ctx, "pointercancel", 800);
     });
   });
 
@@ -1070,6 +1022,18 @@ describe("anchors in the Sources tab", () => {
   }
 
   /**
+   * Reads the lines beneath a row's name, each its words and the mark of its meaning, null for a fact of the source.
+   * @param ctx - The page.
+   * @param key - The row's source key.
+   * @returns The lines, in their order.
+   */
+  function linesOf(ctx: DisposableDomTestContext, key: string): { mark: string | null; text: string }[] {
+
+    return ctx.evaluateJson("Array.from(" + row(key) + ".querySelectorAll('.source-row-detail .source-line'), (line) => ({ mark: line.getAttribute('data-mark'), " +
+      "text: line.textContent }))") as { mark: string | null; text: string }[];
+  }
+
+  /**
    * Reads each row's toggle: whether it is checked and the service's anchor it carries.
    * @param ctx - The page.
    * @returns Each row's toggle, keyed by its source's key.
@@ -1306,11 +1270,13 @@ describe("anchors in the Sources tab", () => {
       });
       await openEditForm(ctx, "abc");
 
-      const detail = ctx.evaluate(row("abc-hulu") + ".querySelector('.source-row-detail').textContent") as string;
+      const lines = linesOf(ctx, "abc-hulu");
 
       assert.equal(ctx.evaluate(row("abc-hulu") + ".querySelector('.source-row-name').textContent.includes('Failing')"), true, "the chip stands");
-      assert.ok(detail.endsWith("Failed its last " + String(failures) + " tries. Anchored. Automatic ranking leaves it in this place."), detail);
-      assert.equal(detail.includes("Automatic ranking tries it after the others"), false, "the ranking moves no anchored row, so the row says nothing of a move");
+      assert.deepEqual(lines.slice(-2), [ { mark: "down", text: "Failed its last " + String(failures) + " tries." },
+        { mark: "held", text: "Anchored. Automatic ranking leaves it in this place." } ], "the failures on a line marked down, then the anchor on a line marked held");
+      assert.equal(lines.some(({ text }) => text.includes("Automatic ranking tries it after the others")), false,
+        "the ranking moves no anchored row, so the row says nothing of a move");
       assert.equal(sourcesWords(ctx).mode, "PrismCast ranks this channel's sources automatically and uses this channel's own order where they tie.",
         "the channel still reads as ranked");
     });
@@ -1321,11 +1287,11 @@ describe("anchors in the Sources tab", () => {
     await withAnchors(["hulu"], async (ctx) => {
 
       const failures = 2;
-      const failed = "Failed its last " + String(failures) + " tries. ";
-      const serviceAnchor = "Anchored on the Services tab. Automatic ranking leaves it in this place.";
-      const ownAnchor = "Anchored. Automatic ranking leaves it in this place.";
+      const failed = { mark: "down", text: "Failed its last " + String(failures) + " tries." };
+      const serviceAnchor = { mark: "held", text: "Anchored on the Services tab. Automatic ranking leaves it in this place." };
+      const ownAnchor = { mark: "held", text: "Anchored. Automatic ranking leaves it in this place." };
       const hulu = getResolvedChannel("abc-hulu");
-      const detail = (key: string): string => ctx.evaluate(row(key) + ".querySelector('.source-row-detail').textContent") as string;
+      const held = (key: string): boolean => linesOf(ctx, key).some(({ mark }) => mark === "held");
 
       assert.ok(hulu, "precondition: the catalog holds abc-hulu");
 
@@ -1340,25 +1306,29 @@ describe("anchors in the Sources tab", () => {
       });
       await openEditForm(ctx, "abc");
 
-      assert.ok(detail("abc-hulu").endsWith(failed + serviceAnchor), "precondition: Hulu's service anchor holds the failing row");
-      assert.equal(detail("abc-cox").includes("Anchored"), false, "precondition: Cox follows its service's release");
+      assert.deepEqual(linesOf(ctx, "abc-hulu").slice(-2), [ failed, serviceAnchor ], "precondition: Hulu's service anchor holds the failing row");
+      assert.equal(held("abc-cox"), false, "precondition: Cox follows its service's release");
 
       pressAnchor(ctx, "abc-hulu");
 
-      assert.ok(detail("abc-hulu").includes(failed + "Automatic ranking tries it after the others for up to "), "a release states the ranking's clause");
-      assert.match(detail("abc-hulu"), / for up to (1 more hour|\d+ more hours)\.$/, "and how long it tries the failing row after the others");
-      assert.equal(detail("abc-hulu").includes("Anchored"), false, "and names no anchor");
+      const released = linesOf(ctx, "abc-hulu").at(-1);
+
+      assert.ok(released, "precondition: the released row holds its lines");
+      assert.equal(released.mark, "down", "a release states the ranking's clause on the failures' line, marked down");
+      assert.match(released.text, new RegExp("^Failed its last " + String(failures) + " tries\\. Automatic ranking tries it after the others for up to " +
+        "(1 more hour|\\d+ more hours)\\.$"), "and how long it tries the failing row after the others");
+      assert.equal(held("abc-hulu"), false, "and names no anchor");
 
       pressAnchor(ctx, "abc-hulu");
       pressAnchor(ctx, "abc-cox");
 
-      assert.ok(detail("abc-hulu").endsWith(failed + serviceAnchor), "a toggle back at its service's anchor names the Services tab");
-      assert.ok(detail("abc-cox").endsWith(ownAnchor), "and an anchor of the channel's own names none");
+      assert.deepEqual(linesOf(ctx, "abc-hulu").slice(-2), [ failed, serviceAnchor ], "a toggle back at its service's anchor names the Services tab");
+      assert.deepEqual(linesOf(ctx, "abc-cox").at(-1), ownAnchor, "and an anchor of the channel's own names none");
 
       ctx.evaluate(FORM + ".querySelector('[data-click-action=\"" + ACTIONS.resetSourceRows + "\"]').click();");
 
-      assert.ok(detail("abc-hulu").endsWith(failed + serviceAnchor), "Reset leaves Hulu at its service's anchor");
-      assert.equal(detail("abc-cox").includes("Anchored"), false, "and returns Cox to its service's release, its detail with it");
+      assert.deepEqual(linesOf(ctx, "abc-hulu").slice(-2), [ failed, serviceAnchor ], "Reset leaves Hulu at its service's anchor");
+      assert.equal(held("abc-cox"), false, "and returns Cox to its service's release, its lines with it");
     });
   });
 
@@ -1583,7 +1553,7 @@ describe("a row's suggestions", () => {
     assert.equal(followed, false, "the press's default is prevented");
     assert.equal(ctx.evaluate("location.href"), address, "so the page's address stays as it was");
     assert.equal(valueOf(ctx, "edit-url-abc-hulu"), "https://watch.sling.com/dashboard/grid_guide", "the URL takes the guide page");
-    assert.deepEqual(ctx.evaluateJson("[ " + hint + ".textContent, " + hint + ".style.display ]"), [ "", "none" ], "the hint empties and hides");
+    assert.deepEqual(ctx.evaluateJson("[ " + hint + ".textContent, " + hint + ".hidden ]"), [ "", true ], "the hint empties and hides");
     assert.deepEqual(options(ctx, "abc-hulu"), [ "guide", "discovered" ], "the list fills for the guide page");
     assert.equal(ctx.evaluate("window.harnessDiscoveries"), discoveries + 1, "asking the discovery route once more");
   });
@@ -1615,7 +1585,7 @@ describe("a row's suggestions", () => {
 
     assert.deepEqual(ctx.evaluateJson("window.harnessFailures"), [], "the page reports no error");
     assert.equal(valueOf(ctx, "edit-url-+custom"), "https://watch.sling.com/dashboard/grid_guide", "the custom source's URL takes the guide page");
-    assert.deepEqual(ctx.evaluateJson("[ " + hint + ".textContent, " + hint + ".style.display ]"), [ "", "none" ], "the hint empties and hides");
+    assert.deepEqual(ctx.evaluateJson("[ " + hint + ".textContent, " + hint + ".hidden ]"), [ "", true ], "the hint empties and hides");
   });
 
   test("an input on another field asks nothing", async () => {

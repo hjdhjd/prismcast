@@ -4,14 +4,15 @@
  */
 import { CHANNELS_SUBTABS, CONFIG_SUBTABS } from "./tabGroups.shared.ts";
 import { REACTIVITY_BADGES, RESTART_TIMING } from "../config/vocabulary.ts";
-import { collectPendingSettings, generateAdvancedTabContent, generateChannelsPanel, generateCustomProfilesPanel, generateProfileWizardModal,
-  generateServicesPanel, generateSettingsFormFooter, generateSettingsTabContent } from "../config/index.ts";
+import { collectPendingSettings, generateAdvancedTabContent, generateChannelSummary, generateChannelToolbar, generateChannelsPanel, generateCustomProfilesPanel,
+  generateProfileToolbar, generateProfileWizardModal, generateServicesPanel, generateSettingsFormFooter, generateSettingsTabContent } from "../config/index.ts";
 import { ACTIONS } from "../clientActions.shared.ts";
 import { CONFIG } from "../../config/index.ts";
 import { LOG_LEVEL_FILTERS } from "../logs.shared.ts";
 import type { LoginAlertView } from "./loginAlert.shared.ts";
 import { SAVE_SETTINGS_LABEL } from "../config/vocabulary.shared.ts";
 import { escapeHtml } from "../../utils/index.ts";
+import { generateWizardModal } from "../components.ts";
 import { getEnvOverrides } from "../../config/userConfig.ts";
 import { getProviderModuleInfo } from "../../browser/channelSelection.ts";
 
@@ -21,6 +22,9 @@ const SERVICE_LIST_FORMAT = new Intl.ListFormat("en", { type: "conjunction" });
 // The link to the Services tab, which every sentence pointing a person there reads, so each points at one address under one name.
 const SERVICES_TAB_LINK = "<a href=\"#channels/services\">Services tab</a>";
 
+// The heading row of each API Reference table, its endpoint column sized by the stylesheet, so every table sets its columns alike.
+const ENDPOINT_TABLE_HEAD = "<tr><th class=\"endpoint\">Endpoint</th><th>Description</th></tr>";
+
 /**
  * Generates the active streams table for the Overview tab.
  * @returns HTML content for the active streams section.
@@ -28,10 +32,10 @@ const SERVICES_TAB_LINK = "<a href=\"#channels/services\">Services tab</a>";
 function generateActiveStreamsSection(): string {
 
   return [
-    "<div id=\"streams-container\">",
+    "<div id=\"streams-container\" class=\"card\">",
     "<table id=\"streams-table\" class=\"streams-table\">",
     "<tbody id=\"streams-tbody\">",
-    "<tr class=\"empty-row\"><td colspan=\"4\">No active streams</td></tr>",
+    "<tr class=\"empty-row\"><td colspan=\"4\" class=\"empty-state\">No active streams</td></tr>",
     "</tbody>",
     "</table>",
     "</div>"
@@ -49,45 +53,46 @@ function generateBackupPanel(): string {
   const importNote = "Imported settings apply when the import completes, except those marked " + REACTIVITY_BADGES.restart.label + ", which take effect " +
     RESTART_TIMING + ".";
 
+  /* A card for each backup, Settings Backup and Channels Backup, each holding its download and its import under their headings and their paragraphs, then its
+   * acts on one line, the download tinted and the import plain. Each import's file input stays hidden, its button pressing it on the person's behalf.
+   */
   return [
 
     // Panel description.
     "<p class=\"settings-panel-description\">Export and import configuration and channel data. See the ",
     "<a href=\"#help\">Backup and Migration</a> section in the Help tab for details on what is included, what is not, and how to migrate to ",
     "a new machine.</p>",
+    "<div class=\"backup-cards\">",
 
-    // Settings backup section.
-    "<div class=\"backup-group\">",
-    "<div class=\"backup-group-title\">Settings Backup</div>",
-    "<div class=\"backup-section\">",
+    // Settings backup card.
+    "<div class=\"backup-card card\">",
+    "<h2>Settings Backup</h2>",
     "<h3>Download Settings</h3>",
     "<p>Download your current server configuration as a JSON file. This includes all settings (server, browser, streaming, playback, etc.) ",
     "but does not include channel definitions.</p>",
-    "<button type=\"button\" class=\"btn btn-export\" data-click-action=\"" + ACTIONS.exportConfig + "\">Download Settings</button>",
-    "</div>",
-    "<div class=\"backup-section\">",
     "<h3>Import Settings</h3>",
     "<p>Import a previously saved settings file. " + escapeHtml(importNote) + "</p>",
-    "<button type=\"button\" class=\"btn btn-import\" data-click-action=\"" + ACTIONS.triggerSettingsImport + "\">Import Settings</button>",
-    "<input type=\"file\" id=\"import-settings-file\" accept=\".json\" data-change-action=\"" + ACTIONS.importConfig + "\">",
+    "<div class=\"backup-acts\">",
+    "<button type=\"button\" class=\"btn btn-tinted\" data-click-action=\"" + ACTIONS.exportConfig + "\">Download Settings</button>",
+    "<button type=\"button\" class=\"btn btn-secondary\" data-click-action=\"" + ACTIONS.triggerSettingsImport + "\">Import Settings</button>",
+    "<input type=\"file\" id=\"import-settings-file\" accept=\".json\" data-change-action=\"" + ACTIONS.importConfig + "\" hidden>",
     "</div>",
     "</div>",
 
-    // Channels backup section.
-    "<div class=\"backup-group\">",
-    "<div class=\"backup-group-title\">Channels Backup</div>",
-    "<div class=\"backup-section\">",
+    // Channels backup card.
+    "<div class=\"backup-card card\">",
+    "<h2>Channels Backup</h2>",
     "<h3>Download Channels</h3>",
     "<p>Download your channel definitions as a JSON file. This includes the channels you added, your changes to predefined channels, and each channel's source order, ",
     "switches and anchors.</p>",
-    "<button type=\"button\" class=\"btn btn-export\" data-click-action=\"" + ACTIONS.exportChannels + "\">Download Channels</button>",
-    "</div>",
-    "<div class=\"backup-section\">",
     "<h3>Import Channels</h3>",
     "<p>Import channel definitions from a previously saved file. This will <strong>replace all existing user channels</strong>, and their source orders when the file ",
     "holds them.</p>",
-    "<button type=\"button\" class=\"btn btn-import\" data-click-action=\"" + ACTIONS.triggerChannelsImport + "\">Import Channels</button>",
-    "<input type=\"file\" id=\"import-channels-file\" accept=\".json\" data-change-action=\"" + ACTIONS.importChannels + "\">",
+    "<div class=\"backup-acts\">",
+    "<button type=\"button\" class=\"btn btn-tinted\" data-click-action=\"" + ACTIONS.exportChannels + "\">Download Channels</button>",
+    "<button type=\"button\" class=\"btn btn-secondary\" data-click-action=\"" + ACTIONS.triggerChannelsImport + "\">Import Channels</button>",
+    "<input type=\"file\" id=\"import-channels-file\" accept=\".json\" data-change-action=\"" + ACTIONS.importChannels + "\" hidden>",
+    "</div>",
     "</div>",
     "</div>"
   ].join("\n");
@@ -157,7 +162,7 @@ export function generateOverviewContent(baseUrl: string, loginAlert: LoginAlertV
     "<li>Go to <strong>Settings &rarr; Custom Channels</strong> in your Channels DVR server.</li>",
     "<li>Click <strong>Add Source</strong> and select <strong>M3U Playlist</strong>.</li>",
     "<li>Enter the playlist URL: <code id=\"overview-playlist-url\">" + baseUrl + "/playlist</code> ",
-    "<button class=\"btn-copy-inline\" data-click-action=\"" + ACTIONS.copyOverviewPlaylistUrl + "\" title=\"Copy URL\">Copy</button></li>",
+    "<button class=\"btn btn-tinted btn-sm btn-copy-inline\" data-click-action=\"" + ACTIONS.copyOverviewPlaylistUrl + "\" title=\"Copy URL\">Copy</button></li>",
     "<li>Set <strong>Stream Format</strong> to <strong>HLS</strong>.</li>",
     "<li>Optionally, go to the " + SERVICES_TAB_LINK + " of the <a href=\"#channels\">Channels tab</a> and rank the streaming services you ",
     "subscribe to. This controls which channels Channels DVR sees in the playlist.</li>",
@@ -516,7 +521,8 @@ export function generateHelpContent(): string {
 }
 
 /**
- * Generates the API Reference tab content with endpoint documentation.
+ * Generates the API Reference tab content with endpoint documentation. The index links to each section's heading, which takes the focus a followed link gives
+ * it, so the next Tab goes on inside the section, and stays out of the Tab order.
  * @returns HTML content for the API Reference tab.
  */
 export function generateApiReferenceContent(): string {
@@ -616,10 +622,10 @@ export function generateApiReferenceContent(): string {
 
     // Streaming endpoints. Each endpoint table sits in the shared scroll box, which scrolls it sideways at phone width rather than widening the page.
     "<div class=\"section\">",
-    "<h3 id=\"api-streaming\">Streaming</h3>",
+    "<h3 id=\"api-streaming\" tabindex=\"-1\">Streaming</h3>",
     "<div class=\"table-scroll\">",
     "<table>",
-    "<tr><th style=\"width: 35%;\">Endpoint</th><th>Description</th></tr>",
+    ENDPOINT_TABLE_HEAD,
     "<tr>",
     "<td class=\"endpoint\"><code>GET /hls/:name/stream.m3u8</code></td>",
     "<td>HLS playlist for a named channel. Example: <code>/hls/nbc/stream.m3u8</code></td>",
@@ -649,10 +655,10 @@ export function generateApiReferenceContent(): string {
 
     // Playlist endpoints.
     "<div class=\"section\">",
-    "<h3 id=\"api-playlist\">Playlist</h3>",
+    "<h3 id=\"api-playlist\" tabindex=\"-1\">Playlist</h3>",
     "<div class=\"table-scroll\">",
     "<table>",
-    "<tr><th style=\"width: 35%;\">Endpoint</th><th>Description</th></tr>",
+    ENDPOINT_TABLE_HEAD,
     "<tr>",
     "<td class=\"endpoint\"><a href=\"/playlist\"><code>GET /playlist</code></a></td>",
     "<td>M3U playlist of all channels in Channels DVR format. Use this URL when adding PrismCast as a custom channel source. " +
@@ -674,11 +680,11 @@ export function generateApiReferenceContent(): string {
 
     // Channel endpoints.
     "<div class=\"section\">",
-    "<h3 id=\"api-channels\">Channels</h3>",
+    "<h3 id=\"api-channels\" tabindex=\"-1\">Channels</h3>",
     "<p>Channel definitions, import/export, and predefined channel management.</p>",
     "<div class=\"table-scroll\">",
     "<table>",
-    "<tr><th style=\"width: 35%;\">Endpoint</th><th>Description</th></tr>",
+    ENDPOINT_TABLE_HEAD,
     "<tr>",
     "<td class=\"endpoint\"><code>POST /config/channels</code></td>",
     "<td>Create a new user channel. Body is the channel object (<code>key</code>, <code>name</code>, <code>url</code>, and optional fields). " +
@@ -746,11 +752,11 @@ export function generateApiReferenceContent(): string {
 
     // Service endpoints.
     "<div class=\"section\">",
-    "<h3 id=\"api-services\">Services</h3>",
+    "<h3 id=\"api-services\" tabindex=\"-1\">Services</h3>",
     "<p>Channel discovery, the service list, and channel source orders.</p>",
     "<div class=\"table-scroll\">",
     "<table>",
-    "<tr><th style=\"width: 35%;\">Endpoint</th><th>Description</th></tr>",
+    ENDPOINT_TABLE_HEAD,
     "<tr>",
     "<td class=\"endpoint\"><code>GET /services/:slug/channels</code></td>",
     "<td>Discover all available channels for a service. Returns a JSON array of channel objects with <code>name</code>, <code>channelSelector</code>, " +
@@ -830,12 +836,12 @@ export function generateApiReferenceContent(): string {
 
     // Profile endpoints.
     "<div class=\"section\">",
-    "<h3 id=\"api-profiles\">Profiles</h3>",
+    "<h3 id=\"api-profiles\" tabindex=\"-1\">Profiles</h3>",
     "<p>Custom site profiles and service pack distribution. Profiles define how PrismCast interacts with a streaming site. " +
     "Service packs bundle profiles, domain mappings, and optional channels for sharing across instances.</p>",
     "<div class=\"table-scroll\">",
     "<table>",
-    "<tr><th style=\"width: 35%;\">Endpoint</th><th>Description</th></tr>",
+    ENDPOINT_TABLE_HEAD,
     "<tr>",
     "<td class=\"endpoint\"><code>GET /config/profiles</code></td>",
     "<td>List all user-defined profiles and domain mappings with associated channel counts.</td>",
@@ -871,10 +877,10 @@ export function generateApiReferenceContent(): string {
 
     // Authentication endpoints.
     "<div class=\"section\">",
-    "<h3 id=\"api-auth\">Login</h3>",
+    "<h3 id=\"api-auth\" tabindex=\"-1\">Login</h3>",
     "<div class=\"table-scroll\">",
     "<table>",
-    "<tr><th style=\"width: 35%;\">Endpoint</th><th>Description</th></tr>",
+    ENDPOINT_TABLE_HEAD,
     "<tr>",
     "<td class=\"endpoint\"><code>POST /auth/login</code></td>",
     "<td>Start login mode for a channel, a service or a URL. Body: <code>{ \"channel\": \"name\" }</code>, <code>{ \"service\": \"tag\" }</code> or " +
@@ -901,10 +907,10 @@ export function generateApiReferenceContent(): string {
 
     // Management endpoints.
     "<div class=\"section\">",
-    "<h3 id=\"api-management\">Management</h3>",
+    "<h3 id=\"api-management\" tabindex=\"-1\">Management</h3>",
     "<div class=\"table-scroll\">",
     "<table>",
-    "<tr><th style=\"width: 35%;\">Endpoint</th><th>Description</th></tr>",
+    ENDPOINT_TABLE_HEAD,
     "<tr>",
     "<td class=\"endpoint\"><a href=\"/channels\"><code>GET /channels</code></a></td>",
     "<td>List all channels (predefined + user) as JSON with source, enabled status, and channel metadata.</td>",
@@ -927,11 +933,11 @@ export function generateApiReferenceContent(): string {
 
     // Settings endpoints.
     "<div class=\"section\">",
-    "<h3 id=\"api-settings\">Settings</h3>",
+    "<h3 id=\"api-settings\" tabindex=\"-1\">Settings</h3>",
     "<p>Server configuration and backup.</p>",
     "<div class=\"table-scroll\">",
     "<table>",
-    "<tr><th style=\"width: 35%;\">Endpoint</th><th>Description</th></tr>",
+    ENDPOINT_TABLE_HEAD,
     "<tr>",
     "<td class=\"endpoint\"><code>POST /config</code></td>",
     "<td>Save configuration settings. Returns <code>{ success, message, willRestart, deferred, activeStreams, changes, pending }</code>: <code>changes</code> lists ",
@@ -957,10 +963,10 @@ export function generateApiReferenceContent(): string {
 
     // Diagnostics endpoints.
     "<div class=\"section\">",
-    "<h3 id=\"api-diagnostics\">Diagnostics</h3>",
+    "<h3 id=\"api-diagnostics\" tabindex=\"-1\">Diagnostics</h3>",
     "<div class=\"table-scroll\">",
     "<table>",
-    "<tr><th style=\"width: 35%;\">Endpoint</th><th>Description</th></tr>",
+    ENDPOINT_TABLE_HEAD,
     "<tr>",
     "<td class=\"endpoint\"><a href=\"/health\"><code>GET /health</code></a></td>",
     "<td>Health check returning JSON with browser status, memory usage, stream counts, and configuration.</td>",
@@ -997,20 +1003,28 @@ export function generateApiReferenceContent(): string {
 }
 
 /**
- * Generates the Channels tab content. This wraps the channels panel from routes/config/channels/table.ts, the Services panel from
- * routes/config/channels/servicesPanel.ts, the Custom Profiles panel and profile wizard modal from routes/config/services.ts, and includes the profile-test dialog.
+ * Generates the Channels tab content. This wraps the channel summary, the toolbar and the channels panel from routes/config/channels/table.ts, the Services
+ * panel from routes/config/channels/servicesPanel.ts, the Custom Profiles panel and profile wizard modal from routes/config/services.ts, and includes the
+ * profile-test dialog. The summary follows the tab's title, and the subtab bar heads a row that holds the Channels subtab's toolbar and Custom Profiles' beside
+ * the tab list, outside its element, the stylesheet showing the summary and each toolbar on its own subtab alone.
  * @returns HTML content for the Channels tab.
  */
 export function generateChannelsTabContent(): string {
 
   return [
 
+    generateChannelSummary(),
+
     // Channels subtab bar. Uses scoped CSS classes to avoid collision with Configuration tab subtabs. Each button renders unselected, because the root element
     // carries the selection, the stylesheet marks the selected button from it, and the subtab switcher sets aria-selected. A press and the bar's Left and Right
     // arrows reach the bar's switch through the action dispatcher.
+    "<div class=\"channels-subtab-row\">",
     "<div class=\"channels-subtab-bar\" role=\"tablist\" data-keydown-action=\"" + ACTIONS.moveChannelsSubtab + "\">",
     ...CHANNELS_SUBTABS.map((tab) => "<button type=\"button\" class=\"channels-subtab-btn\" data-channels-subtab=\"" + tab.id +
       "\" role=\"tab\" aria-selected=\"false\" data-click-action=\"" + ACTIONS.switchChannelsSubtab + "\">" + tab.label + "</button>"),
+    "</div>",
+    generateChannelToolbar(),
+    generateProfileToolbar(),
     "</div>",
 
     // Channels subtab panel.
@@ -1037,39 +1051,43 @@ export function generateChannelsTabContent(): string {
     // Profile builder wizard modal.
     generateProfileWizardModal(),
 
-    // Test flow dialog. Shown when the user starts a profile test to check selectors against a live page.
-    "<dialog id=\"test-modal\" class=\"login-modal\" closedby=\"none\" aria-labelledby=\"test-modal-title\">",
-    "<h3 id=\"test-modal-title\">Profile Test</h3>",
-    "<p id=\"test-modal-status\">A Chrome window has been opened on the PrismCast server. Navigate to the site and verify that your profile works.</p>",
-    "<div id=\"test-selector-results\" style=\"display: none;\"></div>",
-    "<div class=\"login-modal-buttons\" style=\"gap: 8px;\">",
-    "<button type=\"button\" class=\"btn btn-secondary\" id=\"test-check-btn\" data-click-action=\"" + ACTIONS.checkSelectors + "\">Check Selectors</button>",
-    "<button type=\"button\" class=\"btn btn-primary\" data-click-action=\"" + ACTIONS.endProfileTest + "\">Done</button>",
-    "</div>",
-    "</dialog>"
+    // Test flow dialog. Shown when the user starts a profile test to check selectors against a live page. Check Selectors stands under the sentence, with the
+    // check's counts beneath it, and Done alone in the foot closes the test. It has no X, so it keeps Escape to itself.
+    generateWizardModal({
+
+      body: [ "<p id=\"test-modal-status\">A Chrome window has been opened on the PrismCast server. Navigate to the site and verify that your profile works.</p>",
+        "<button type=\"button\" class=\"btn btn-tinted\" id=\"test-check-btn\" data-click-action=\"" + ACTIONS.checkSelectors + "\">Check Selectors</button>",
+        "<div id=\"test-selector-results\" hidden></div>" ].join("\n"),
+      buttons: [{ action: ACTIONS.endProfileTest, label: "Done", position: "right", variant: "primary" }],
+      closable: false,
+      id: "test-modal",
+      title: "Profile Test"
+    })
   ].join("\n");
 }
 
 /**
- * Generates the Logs tab content: the level filter, which offers every level the logs route filters on, the reload control, the log stream's state, and the area
- * the page's log viewer draws the log in, which it streams while the tab shows.
+ * Generates the Logs tab content: the level filter, the reload control, the log stream's state, and the area the page's log viewer draws the log in, which it
+ * streams while the tab shows. The level filter is a radio group drawn as the segmented control, offering All and every level the logs route filters on, with All
+ * chosen as the page is served, and each radio's change runs the one action that loads the history at the level chosen.
  * @returns HTML content for the Logs tab.
  */
 export function generateLogsContent(): string {
 
+  // All asks for no level, so its value is empty.
+  const choices = [ { label: "All", level: "" }, ...LOG_LEVEL_FILTERS ];
+
   return [
-    "<div class=\"section\">",
-    "<div class=\"log-controls\" style=\"display: flex; gap: 15px; align-items: center; margin-bottom: 15px; flex-wrap: wrap;\">",
-    "<div>",
-    "<label for=\"log-level\" style=\"margin-right: 5px;\">Level:</label>",
-    "<select id=\"log-level\" data-change-action=\"" + ACTIONS.logLevelChange + "\">",
-    "<option value=\"\">All</option>",
-    ...LOG_LEVEL_FILTERS.map(({ label, level }) => "<option value=\"" + level + "\">" + label + "</option>"),
-    "</select>",
+    "<div class=\"log-controls\">",
+    "<div class=\"log-level\">",
+    "<span id=\"log-level-label\" class=\"log-level-label\">Level:</span>",
+    "<div id=\"log-level\" class=\"log-level-choices\" role=\"radiogroup\" aria-labelledby=\"log-level-label\">",
+    ...choices.map(({ label, level }) => "<label class=\"log-level-choice\"><input type=\"radio\" class=\"log-level-radio\" name=\"log-level\" value=\"" + level +
+      "\"" + ((level === "") ? " checked" : "") + " data-change-action=\"" + ACTIONS.logLevelChange + "\">" + label + "</label>"),
     "</div>",
-    "<button class=\"btn btn-primary btn-sm\" data-click-action=\"" + ACTIONS.reloadLogs + "\">Reload History</button>",
-    "<span id=\"sse-status\" style=\"font-size: 13px; margin-left: auto;\"></span>",
     "</div>",
+    "<button class=\"btn btn-secondary\" data-click-action=\"" + ACTIONS.reloadLogs + "\">Reload History</button>",
+    "<span id=\"sse-status\" class=\"log-stream-state\"></span>",
     "</div>",
     "<div id=\"log-container\" class=\"log-viewer\">",
     "<div class=\"log-connecting\">Connecting...</div>",
@@ -1091,19 +1109,12 @@ export function generateConfigContent(): string {
   const context = { envOverrides: getEnvOverrides(), pending: collectPendingSettings() };
   const lines: string[] = [];
 
-  // Environment variable warning if applicable.
-  if(context.envOverrides.size > 0) {
-
-    lines.push("<div class=\"warning\">");
-    lines.push("<div class=\"warning-title\">Environment Variable Overrides</div>");
-    lines.push("Some settings are overridden by environment variables and cannot be changed through this interface. ");
-    lines.push("To modify these settings, update your environment variables and restart the server.");
-    lines.push("</div>");
-  }
-
-  // Subtab bar: Settings tabs plus Backup. Each button renders unselected, because the root element carries the selection, the stylesheet marks the selected
-  // button from it, and the subtab switcher sets aria-selected. A press and the bar's Left and Right arrows reach the bar's switch through the action
-  // dispatcher.
+  /* The subtab row: the subtab bar, settings tabs plus Backup, then beside the tab list and outside its element the one Reset to Defaults, which resets the
+   * subtab that shows and steps aside on Backup, where it resets nothing, as the settings buttons do. Each subtab button renders unselected, because the root
+   * element carries the selection, the stylesheet marks the selected button from it, and the subtab switcher sets aria-selected. A press and the bar's Left and
+   * Right arrows reach the bar's switch through the action dispatcher.
+   */
+  lines.push("<div class=\"subtab-row\">");
   lines.push("<div class=\"subtab-bar\" role=\"tablist\" data-keydown-action=\"" + ACTIONS.moveConfigSubtab + "\">");
 
   for(const tab of CONFIG_SUBTABS) {
@@ -1113,9 +1124,21 @@ export function generateConfigContent(): string {
   }
 
   lines.push("</div>");
+  lines.push("<button type=\"button\" class=\"btn btn-secondary subtab-reset\" data-click-action=\"" + ACTIONS.resetTabToDefaults + "\">Reset to Defaults</button>");
+  lines.push("</div>");
+
+  // Environment variable warning if applicable, under the subtab row on every subtab.
+  if(context.envOverrides.size > 0) {
+
+    lines.push("<div class=\"warning\">");
+    lines.push("<div class=\"warning-title\">Environment Variable Overrides</div>");
+    lines.push("Some settings are overridden by environment variables and cannot be changed through this interface. ");
+    lines.push("To modify these settings, update your environment variables and restart the server.");
+    lines.push("</div>");
+  }
 
   // Start the settings form (wraps the settings and advanced subtabs, not backup).
-  lines.push("<form id=\"settings-form\" data-submit-action=\"" + ACTIONS.submitSettingsForm + "\" data-submit-prevent-default>");
+  lines.push("<form id=\"settings-form\" class=\"settings-form\" data-submit-action=\"" + ACTIONS.submitSettingsForm + "\" data-submit-prevent-default>");
 
   // Settings subtab panel with non-collapsible section headers.
   lines.push("<div id=\"subtab-settings\" class=\"subtab-panel\" role=\"tabpanel\">");
@@ -1127,11 +1150,13 @@ export function generateConfigContent(): string {
   lines.push(generateAdvancedTabContent(context));
   lines.push("</div>");
 
-  // Settings buttons, which the stylesheet hides on the Backup subtab. The Save label is the same in every mode, because each field's badge carries when a save
-  // of it takes effect.
-  lines.push("<div id=\"settings-buttons\" class=\"button-row\">");
+  /* The settings buttons, the bar that floats at the window's foot over the form's subtabs, Reset All to Defaults first and Save last. The bar stands inside the
+   * form, so Save submits it, and the stylesheet hides it on the Backup subtab. The Save label is the same in every mode, because each field's badge carries when
+   * a save of it takes effect.
+   */
+  lines.push("<div id=\"settings-buttons\" class=\"save-bar\">");
+  lines.push("<button type=\"button\" class=\"btn btn-secondary\" data-click-action=\"" + ACTIONS.resetAllToDefaults + "\">Reset All to Defaults</button>");
   lines.push("<button type=\"submit\" class=\"btn btn-primary\" id=\"save-btn\">" + escapeHtml(SAVE_SETTINGS_LABEL) + "</button>");
-  lines.push("<button type=\"button\" class=\"btn btn-danger\" data-click-action=\"" + ACTIONS.resetAllToDefaults + "\">Reset All to Defaults</button>");
   lines.push("</div>");
 
   lines.push("</form>");

@@ -1,0 +1,127 @@
+/* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
+ *
+ * configuration.ts: The rules of the pages layer for Configuration: its subtab panels and the subtab row with its Reset to Defaults, a setting's row of its
+ * words beside its control with its marks, its lines and its waiting sentence, Settings' sections on their cards, Advanced's sections on one card, the save bar
+ * that floats at the window's foot, Backup's cards, the configuration file's path, and the line Restart Required shows beneath its sentence when a save waits
+ * for the streams to end.
+ */
+import { CHEVRON, CHEVRON_OPEN } from "./marks.ts";
+import { CONFIG_SUBTAB_GROUP } from "../root/tabGroups.shared.ts";
+import { MEDIA } from "./widths.ts";
+import { NO_TEXT_SELECTION } from "./base.ts";
+import { TAB_BAR_FOOT } from "./bar.ts";
+import { selectedTabSelector } from "./frame.ts";
+
+// The name of the container a card of settings is, whose width its rows lay out for.
+const SETTING_ROWS_CONTAINER = "setting-rows";
+
+// The widest a card of settings stands while its rows lay out for a narrow box, each row's control beneath its words, a phone's card among them.
+const NARROW_ROWS_WIDTH = "600px";
+
+// The room the save bar keeps above the phone's tab bar, from the window's foot less the tab bar's own room beneath its labels, the tallest the tab bar stands.
+const SAVE_BAR_PHONE_BOTTOM = "calc(87px + " + TAB_BAR_FOOT + ")";
+
+/**
+ * Generates Configuration's rules in the pages layer.
+ * @returns CSS rules as a string.
+ */
+export function generateConfigurationStyles(): string {
+
+  // The save bar and the one Reset to Defaults step aside on Backup, where neither has a setting to act on.
+  const onBackup = ":root[" + CONFIG_SUBTAB_GROUP.attribute + "=\"backup\"] ";
+
+  return [
+
+    // The tab's subtab panels, the selected subtab's panel following the group's root attribute.
+    ".subtab-panel { display: none; }",
+    selectedTabSelector(CONFIG_SUBTAB_GROUP, (id) => "#subtab-" + id) + " { display: block; }",
+
+    /* The subtab row holds the subtab bar and, at the row's end, the one Reset to Defaults, which wraps beneath the bar where the row has no room for it beside
+     * it, starting at the row's start at a phone's width. The environment notice stands under the row, set further apart from the panel's lede beneath it.
+     */
+    ".subtab-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 4px 16px; }",
+    ".subtab-reset { margin-left: auto; }",
+    MEDIA.phone + " { .subtab-reset { margin-left: 0; } }",
+    onBackup + ":is(.subtab-reset, .save-bar) { display: none; }",
+    ".subtab-row + .warning { margin-bottom: 22px; }",
+
+    // Settings' sections, each under its title on a card of its own, and Advanced's on one card, each card the container its rows read.
+    ".settings-section-header { margin: 32px 4px 12px; color: var(--text-heading); }",
+    ".settings-card, .advanced-sections { container: " + SETTING_ROWS_CONTAINER + " / inline-size; }",
+
+    /* A setting's row stands in columns: its words, the label over the description and the lines beneath it, then its control's column, the reset ahead of
+     * the control. The rows of a card stand on its hairline. A field and a select take one width and a long value's field a wider one, so the controls' column
+     * reads evenly, a unit standing inside its field. The waiting sentence and a refusal each stand in a band across the row beneath its columns. A row the
+     * checkbox it depends on turns off fades and takes no press.
+     */
+    ".form-group { padding: 14px 18px; }",
+    ".form-group + .form-group { border-top: 1px solid var(--border-hairline); }",
+    ".form-group > .form-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px 28px; }",
+    ".form-label { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; color: var(--text-heading); font-size: var(--type-row); font-weight: 600; }",
+    ".form-label > .modified-dot { margin-right: 0; }",
+    ".form-description { max-width: 64ch; margin-top: 2px; color: var(--text-secondary); font-size: var(--type-control); }",
+    ".form-warning, .form-default, .form-env { margin-top: 3px; color: var(--text-muted); font-size: var(--type-hint); }",
+    ".form-control { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }",
+    ".form-control > :is(.form-input, .form-select, .form-affix) { flex: none; box-sizing: border-box; width: 172px; }",
+    ".form-control > .field-wide { width: 300px; }",
+    ".form-group > :is(.form-pending, .form-error) { margin-top: 10px; padding: 7px 11px; border-radius: var(--radius-md); font-size: var(--type-hint); }",
+    ".form-group > .form-pending { background: var(--status-info-bg); color: var(--status-info-text); }",
+    ".form-group > .form-error { background: var(--status-error-bg); color: var(--status-error-text); }",
+    ".form-group.depends-disabled { pointer-events: none; }",
+    ".form-group.depends-disabled > * { opacity: 0.5; }",
+
+    /* A checkbox list's boxes stand in the control's column one to a line, each beside its label, and an item that takes no press says why in the muted text. The
+     * pointer and the refusal each name their own items, so neither rule overrides the other.
+     */
+    ".checkbox-list-grid { display: grid; gap: 8px; max-width: 300px; font-size: var(--type-row); }",
+    ".checkbox-list-item { display: flex; align-items: center; gap: 9px; }",
+    ".checkbox-list-item:not(.checkbox-list-item-disabled) { cursor: pointer; }",
+    ".checkbox-list-item-disabled { cursor: not-allowed; }",
+    ".checkbox-list-reason { color: var(--text-muted); font-size: var(--type-hint); }",
+
+    // In a narrow card a row's control stands beneath its words at its start, and a long value's field takes the room the row leaves it beside its reset. A
+    // checkbox row keeps its box beside its words, as the box is no wider than its mark.
+    "@container " + SETTING_ROWS_CONTAINER + " (max-width: " + NARROW_ROWS_WIDTH + ") { .form-group > .form-row:not(.form-row-checkbox) { " +
+      "grid-template-columns: minmax(0, 1fr); } .form-row:not(.form-row-checkbox) > .form-control { justify-content: flex-start; } " +
+      ".form-control > .field-wide { flex: 1 1 0; min-width: 0; } }",
+
+    /* Advanced's sections stand on its card one beneath the next on the hairline, each header a full-width row of its chevron, its title and its count, washed
+     * under the pointer, the chevron turning down while its section is open. An open section's settings stand beneath its header on half the sunken surface.
+     */
+    ".advanced-section + .advanced-section { border-top: 1px solid var(--border-hairline); }",
+    ".section-header { display: flex; align-items: center; gap: 12px; padding: 13px 18px; cursor: pointer; " + NO_TEXT_SELECTION +
+      " transition: background-color 0.15s; }",
+    ".section-header:hover { background: var(--surface-quiet); }",
+    ".section-chevron { flex: none; margin: 0 4px; color: var(--text-tertiary); " + CHEVRON + " }",
+    ".advanced-section[open] > .section-header .section-chevron { " + CHEVRON_OPEN + " }",
+    ".section-title { color: var(--text-heading); font-weight: 600; }",
+    ".section-count { margin-left: auto; color: var(--text-secondary); font-size: var(--type-control); }",
+    ".section-content { border-top: 1px solid var(--border-hairline); background: var(--surface-disclosure); }",
+
+    /* Reset All to Defaults and Save Settings float in a bar at the window's foot, at the form's end, over the settings that scroll beneath it, on the translucent
+     * card surface the page blurs beneath, ringed as a card is. On a phone it stands above the tab bar, which keeps the safe area's room, and elsewhere above the
+     * window's own safe area. A control the keys reach in the form is scrolled to stand above the bar with room for its ring.
+     */
+    ".save-bar { position: sticky; bottom: calc(18px + env(safe-area-inset-bottom)); z-index: 5; display: flex; align-items: center; gap: 8px; width: fit-content; " +
+      "margin: 28px 0 0 auto; padding: 8px; border-radius: var(--radius-card); background: var(--surface-save-bar); backdrop-filter: saturate(180%) blur(20px); " +
+      "box-shadow: 0 0 0 1px var(--border-hairline), 0 1px 2px var(--shadow-card-near), 0 6px 20px var(--shadow-card-far); }",
+    ".settings-form :focus-visible { scroll-margin-bottom: 80px; }",
+    MEDIA.phone + " { .save-bar { bottom: " + SAVE_BAR_PHONE_BOTTOM + "; } }",
+
+    // Backup's cards side by side, one above the other on a phone: each card's title, each act's heading and paragraph, then the card's acts on one line.
+    ".backup-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 20px; }",
+    MEDIA.phone + " { .backup-cards { grid-template-columns: minmax(0, 1fr); } }",
+    ".backup-card { padding: 16px 18px 18px; }",
+    ".backup-card h2 { margin: 0; color: var(--text-heading); font-size: var(--type-body); }",
+    ".backup-card h3 { margin: 14px 0 0; color: var(--text-heading); font-size: var(--type-control); font-weight: 600; }",
+    ".backup-card p { margin: 4px 0 0; color: var(--text-secondary); font-size: var(--type-control); }",
+    ".backup-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }",
+
+    // The configuration file's path, quiet beneath the panels, the path in the mono stack breaking where it must.
+    ".config-path { margin: 22px 4px 0; color: var(--text-muted); font-size: var(--type-hint); }",
+    ".config-path code { padding: 0; background: none; color: var(--text-secondary); overflow-wrap: anywhere; }",
+
+    // Restart Required's line that it waits for the streams to end, beneath its sentence, in the muted text.
+    ".restart-modal-status { margin: 16px 0; color: var(--text-muted); font-size: var(--type-control); }"
+  ].join("\n");
+}

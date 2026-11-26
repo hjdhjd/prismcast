@@ -97,13 +97,13 @@ export function channelDisplayHtml({ logoClass, logoUrl, mode = "logo", name, te
   }
 
   return "<img src=\"" + safeLogo + "\" class=\"" + logoClass + "\" alt=\"" + safeName + "\" title=\"" + safeName + "\" " + FALLBACK_ATTRIBUTE + ">" +
-    "<span class=\"" + textClass + "\" style=\"display:none\">" + safeName + "</span>";
+    "<span class=\"" + textClass + "\" hidden>" + safeName + "</span>";
 }
 
 /**
  * Runs an image that failed to load through its fallbacks: the next address of the pipe-separated list its data-fallbacks attribute holds, or, with every
- * fallback tried, the image hidden and the sibling logo mode hid revealed, its inline display cleared so it takes its own class's: a channel's name reads inline,
- * and a service's initial tile keeps the icon's box.
+ * fallback tried, the image hidden and the sibling logo mode hid revealed, its hidden attribute removed so it takes its own class's display: a channel's name
+ * reads inline, and a service's initial tile keeps the icon's box.
  * @param img - The image.
  */
 function imgFallback(img: HTMLImageElement): void {
@@ -120,13 +120,13 @@ function imgFallback(img: HTMLImageElement): void {
     return;
   }
 
-  img.style.display = "none";
+  img.hidden = true;
 
   const sibling = img.nextElementSibling;
 
-  if((sibling instanceof HTMLElement) && (sibling.style.display === "none")) {
+  if((sibling instanceof HTMLElement) && sibling.hidden) {
 
-    sibling.style.display = "";
+    sibling.hidden = false;
   }
 }
 
@@ -167,11 +167,12 @@ export function serviceIconHtml({ domain, eager = false, iconClass, iconUrl = ""
     return "<span class=\"" + textClass + "\">" + safeName + "</span>";
   }
 
-  const tile = (style: string): string => "<span class=\"provider-icon-tile\" title=\"" + safeLabel + "\"" + style + ">" + escapeHtml(name.charAt(0)) + "</span>";
+  const tile = (hidden: boolean): string => "<span class=\"provider-icon-tile\" title=\"" + safeLabel + "\"" + (hidden ? " hidden" : "") + ">" +
+    escapeHtml(name.charAt(0)) + "</span>";
 
   if(!domain) {
 
-    return tile("");
+    return tile(false);
   }
 
   const touchIcon = "https://" + domain + "/apple-touch-icon.png";
@@ -192,7 +193,7 @@ export function serviceIconHtml({ domain, eager = false, iconClass, iconUrl = ""
   }
 
   return "<img " + loading + "src=\"" + safeSrc + "\" class=\"" + iconClass + "\" alt=\"" + safeLabel + "\" title=\"" + safeLabel + "\" data-fallbacks=\"" +
-    safeFallbacks + "\" " + FALLBACK_ATTRIBUTE + ">" + tile(" style=\"display:none\"");
+    safeFallbacks + "\" " + FALLBACK_ATTRIBUTE + ">" + tile(true);
 }
 
 /**

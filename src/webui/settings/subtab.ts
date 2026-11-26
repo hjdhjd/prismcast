@@ -26,7 +26,8 @@ const configSubtabBar: SubtabBar = {
 let configSubtabSwitch: Nullable<SubtabSwitch> = null;
 
 /**
- * Switches the Configuration subtab bar to a subtab. The stylesheet hides the settings form's buttons on the Backup subtab from the root element's record of it.
+ * Switches the Configuration subtab bar to a subtab. The stylesheet hides the settings form's buttons and the subtab row's Reset to Defaults on the Backup
+ * subtab from the root element's record of it, and the Reset to Defaults resets the subtab that record names.
  * @param subtab - The subtab's id.
  * @param updateUrl - Whether the switch writes the address, as it does unless this is false.
  * @throws An Error when the bar has not started.

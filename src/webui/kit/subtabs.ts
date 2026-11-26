@@ -7,6 +7,7 @@ import type { Nullable } from "../../types/common.shared.ts";
 import { attributeOf } from "./dom.ts";
 import { modalDialog } from "./modal.ts";
 import { safeStorageSet } from "./storage.ts";
+import { writeAddress } from "./history.ts";
 
 /**
  * A tab bar as its arrow keys step it: the main tab bar and each subtab bar.
@@ -42,8 +43,9 @@ export type SubtabSwitch = (subtab: string, updateUrl?: boolean) => void;
 
 /**
  * Creates a subtab bar's switch, which records the selection on the root element, sets each button's aria-selected, keeps the choice in storage and writes the
- * address. The page's tab selection chose each group's subtab before the page drew, so creating the switch only marks that subtab's button for assistive
- * technology, and never resolves the selection a second time. Each bar's buttons carry their feature's action, which reaches the switch through the dispatcher.
+ * address as a history entry through the page's one writer. The page's tab selection chose each group's subtab before the page drew, so creating the switch
+ * only marks that subtab's button for assistive technology, and never resolves the selection a second time. Each bar's buttons carry their feature's action,
+ * which reaches the switch through the dispatcher.
  * @param bar - The bar.
  * @returns The switch.
  */
@@ -69,12 +71,7 @@ export function createSubtabSwitch(bar: SubtabBar): SubtabSwitch {
       return;
     }
 
-    const hash = bar.addressOf(subtab);
-
-    if(window.location.hash !== hash) {
-
-      window.location.hash = hash;
-    }
+    writeAddress(bar.addressOf(subtab));
   };
 
   markButtons(document.documentElement.getAttribute(bar.attribute));

@@ -2,21 +2,38 @@
  *
  * landing.browser.ts: The landing page in the installed Google Chrome. The rows hold what the page does as a user meets it: a clean load, every tab and subtab
  * opening by click, by key and by address, the addressed tab in every frame of a load, the Manage Channels menu's keys and the tag manager it opens, a user
- * channel's tint over the table's reset, a setting saved through the page, the Advanced sections' open state, and the log viewer's stream. Each row asserts the
- * page as it stands and reads no script's text, so the same rows judge the page whatever form its scripts take.
+ * channel's tint on a table no rule stripes, a column Table options turns off, the dimmed rows told apart, the marks a focused tag pill, a changed field and a
+ * customized row draw, a ranked row's grip alone holding a touch, a Services row located from a login line under reduced motion, a setting saved through the
+ * page, the Advanced sections' open state, the log viewer's stream and its height in the window, the login alert hidden while it names no service, the save
+ * bar on each Configuration subtab, every element carrying the hidden attribute left unrendered, the focus ring on every control Tab reaches, each health
+ * state's color on the status display's dots and rows, the health indicator's dot and words centred in its pill, and the theme control's choice with the mode
+ * it resolves the page to.
+ * Each row asserts the page as it stands and reads no script's text, so the same rows judge the page whatever form its scripts take.
  */
+import type * as HandlersModule from "../../src/webui/status/handlers.ts";
+import type * as RenderModule from "../../src/webui/kit/render.ts";
 import { CHANNELS_SUBTABS, CHANNELS_SUBTAB_GROUP, CONFIG_SUBTABS, CONFIG_SUBTAB_GROUP, MAIN_TABS, MAIN_TAB_GROUP } from "../../src/routes/root/tabGroups.shared.ts";
-import { assertCleanLoad, openRow, reachableControls, settleFrames, useChrome } from "./browser.helpers.ts";
+import { PHONE, assertCleanLoad, emulateTouch, openChannelEditor, openRow, pageModule, reachableControls, resolveInPage, settleFrames, useChrome } from
+  "./browser.helpers.ts";
+import { ROW_LOCATED_CLASS, ROW_LOCATED_MS } from "../../src/routes/root/rowLanding.shared.ts";
 import { describe, test } from "node:test";
+import { markSignInNeedsLogin, markSignInVerified } from "../../src/config/health.ts";
 import { ACTIONS } from "../../src/routes/clientActions.shared.ts";
 import type { BrowserRow } from "./browser.helpers.ts";
+import { CHANNEL_MENU_IDS } from "../../src/routes/config/channels/menus.shared.ts";
 import type { KeyInput } from "puppeteer-core";
+import { STREAM_HEALTH_COLORS } from "../../src/routes/theme.shared.ts";
 import assert from "node:assert/strict";
+import { createInitialStreamStatus } from "../../src/streaming/statusEmitter.ts";
+import { mutateChannels } from "../../src/config/userChannels.ts";
 import path from "node:path";
 import { postJson } from "../helpers/integration.helpers.ts";
 import { readFile } from "node:fs/promises";
 
 const chrome = useChrome();
+
+// The most Tabs a row takes from a form's logo address to a tag box the channel does not carry, past the number of tags a vocabulary holds.
+const MAX_TAG_STEPS = 40;
 
 /**
  * One tab group as a row drives it: the root attribute recording its selection, the tab its address opens under for a subtab group, its tab ids in the bar's
@@ -78,6 +95,171 @@ async function readGroup(row: BrowserRow, group: DrivenGroup): Promise<{ focused
     panels: Array.from(document.querySelectorAll(panels)).filter((panel) => panel.checkVisibility()).map((panel) => panel.id),
     selected: document.documentElement.getAttribute(attribute)
   }), { attribute: group.attribute, panels: group.panels, tabs: buttons });
+}
+
+/**
+ * Reads every element carrying the hidden attribute that Chrome renders, on the page as it stands and, where asked, with each dialog it holds opened in turn, a
+ * dialog whose container the page renders, as a person's own press would open it there. Each dialog is shown modal for the read and closed after it.
+ * @param row - The row.
+ * @param options - Where the page stands and what the read opens.
+ * @param options.dialogs - Whether the read opens each dialog in turn.
+ * @param options.where - Where the page stands, for the reading's lines.
+ * @returns How many elements carry the attribute, and a line for each one rendered, naming where and the element.
+ */
+async function renderedHidden(row: BrowserRow, { dialogs, where }: { readonly dialogs: boolean; readonly where: string }): Promise<{ carrying: number;
+  rendered: string[]; }> {
+
+  return row.page.evaluate((place, opens) => {
+
+    const rendered: string[] = [];
+    const name = (element: Element): string => element.tagName.toLowerCase() + ((element.id === "") ? "" : "#" + element.id) +
+      Array.from(element.classList, (token) => "." + token).join("");
+    const read = (at: string): void => {
+
+      rendered.push(...Array.from(document.querySelectorAll("[hidden]")).filter((element) => element.checkVisibility()).map((element) => at + ": " + name(element)));
+    };
+
+    read(place);
+
+    for(const dialog of opens ? Array.from(document.querySelectorAll("dialog")) : []) {
+
+      if(dialog.open || !(dialog.parentElement?.checkVisibility() ?? false)) {
+
+        continue;
+      }
+
+      dialog.showModal();
+      read(place + " with " + name(dialog) + " open");
+      dialog.close();
+    }
+
+    return { carrying: document.querySelectorAll("[hidden]").length, rendered };
+  }, where, dialogs);
+}
+
+/**
+ * Tab steps the focus past the page's last control and out of the document within this many presses on any tab.
+ */
+const TAB_WALK_LIMIT = 4000;
+
+/**
+ * Reads the control the focus has just reached, judged against the focus ring: whether the focus left the document, came back to a control already reached or
+ * stepped outside the element the walk keeps to, and otherwise the control's name with what keeps its ring from showing whole - no outline, a color other than
+ * the ring token's, or a box that clips its overflow cutting it - none when the ring shows.
+ * @param row - The row.
+ * @param options - The ring and the walk's bounds.
+ * @param options.ring - The ring token's color, as the page resolves it for the mode it shows.
+ * @param options.within - The selector of the element the walk keeps to, none for the whole page.
+ * @returns The reading.
+ */
+async function readFocusRing(row: BrowserRow, { ring, within = null }: { readonly ring: string; readonly within?: string | null }): Promise<{ control: string;
+  done: boolean; misses: string[]; }> {
+
+  return row.page.evaluate((token, bound) => {
+
+    const harness = window as unknown as { harnessRingReached?: WeakSet<Element> };
+    const reached = harness.harnessRingReached ??= new WeakSet<Element>();
+    const control = document.activeElement;
+
+    if(!control || (control === document.body) || reached.has(control) || ((bound !== null) && !control.closest(bound))) {
+
+      return { control: "", done: true, misses: [] };
+    }
+
+    reached.add(control);
+
+    const style = getComputedStyle(control);
+    const width = Number.parseFloat(style.outlineWidth);
+    const reach = Number.parseFloat(style.outlineOffset) + width;
+    const box = control.getBoundingClientRect();
+    const misses: string[] = [];
+
+    if(!control.matches(":focus-visible")) {
+
+      misses.push("the focus is not visible");
+    }
+
+    if((style.outlineStyle === "none") || !(width > 0)) {
+
+      misses.push("no outline");
+    }
+
+    if(style.outlineColor !== token) {
+
+      misses.push("an outline in " + style.outlineColor + " where the ring token is " + token);
+    }
+
+    /* Each ancestor that clips its overflow cuts what falls outside its padding box, so the ring's outer edge must stand inside that box. An open popover or a
+     * modal dialog stands in the top layer, where no box of the page around it clips it, so the walk up ends with it.
+     */
+    for(let ancestor = control.parentElement; ancestor && (ancestor !== document.body); ancestor = ancestor.parentElement) {
+
+      const clip = getComputedStyle(ancestor);
+
+      if((clip.overflowX !== "visible") || (clip.overflowY !== "visible")) {
+
+        const frame = ancestor.getBoundingClientRect();
+        const left = frame.left + ancestor.clientLeft;
+        const top = frame.top + ancestor.clientTop;
+
+        if(((box.left - reach) < (left - 0.5)) || ((box.top - reach) < (top - 0.5)) || ((box.right + reach) > (left + ancestor.clientWidth + 0.5)) ||
+          ((box.bottom + reach) > (top + ancestor.clientHeight + 0.5))) {
+
+          misses.push("a ring cut by " + ancestor.tagName.toLowerCase() + Array.from(ancestor.classList, (name) => "." + name).join(""));
+        }
+      }
+
+      if(ancestor.matches(":popover-open, :modal")) {
+
+        break;
+      }
+    }
+
+    const label = control.getAttribute("aria-label") ?? control.getAttribute("title") ?? control.textContent.trim().slice(0, 40);
+
+    return { control: control.tagName.toLowerCase() + ((control.id === "") ? "" : "#" + control.id) + Array.from(control.classList, (name) => "." + name).join("") +
+      " \"" + label + "\"", done: false, misses };
+  }, ring, within);
+}
+
+/**
+ * Walks the focus ring through the controls Tab reaches, reading each as the focus lands on it, until Tab steps out of the document, back to a control already
+ * read or outside the element the walk keeps to. A walk that starts on the control a key's open has just focused reads that control first.
+ * @param row - The row.
+ * @param options - Where the walk runs.
+ * @param options.first - Whether the focus already stands on the walk's first control. Defaults to false, the walk's first Tab reaching it.
+ * @param options.ring - The ring token's color, as the page resolves it.
+ * @param options.where - Where the walk runs, for its lines.
+ * @param options.within - The selector of the element the walk keeps to, none for the whole page.
+ * @returns How many controls the walk read, and a line for each ring that does not show whole.
+ */
+async function walkRing(row: BrowserRow, { first = false, ring, where, within = null }: { readonly first?: boolean; readonly ring: string; readonly where: string;
+  readonly within?: string | null; }): Promise<{ controls: number; misses: string[] }> {
+
+  const misses: string[] = [];
+  let controls = 0;
+
+  for(let press = 0; press < TAB_WALK_LIMIT; press++) {
+
+    if(!first || (press > 0)) {
+
+      // eslint-disable-next-line no-await-in-loop -- Each Tab moves from the control the Tab before it reached.
+      await row.page.keyboard.press("Tab");
+    }
+
+    // eslint-disable-next-line no-await-in-loop -- The control is read once its Tab has landed.
+    const reading = await readFocusRing(row, { ring, within });
+
+    if(reading.done) {
+
+      break;
+    }
+
+    controls++;
+    misses.push(...reading.misses.map((miss) => where + ": " + reading.control + " shows " + miss));
+  }
+
+  return { controls, misses };
 }
 
 /**
@@ -354,7 +536,7 @@ describe("the landing page in Chrome", () => {
     assert.deepEqual(closed, { inside: false, onOpener: true, open: false }, "Escape closes the tag manager and gives the focus back to the menu's button");
   });
 
-  test("a user channel created through the page's own route shows a row whose computed background is its tint over the table's reset", async () => {
+  test("a user channel created through the page's own route shows a row whose computed background is its tint, and a builtin channel's even row none", async () => {
 
     await using row = await openRow(chrome());
 
@@ -365,8 +547,7 @@ describe("the landing page in Chrome", () => {
 
     await row.load("/#channels");
 
-    // The reset clears every row of the table's wrapper, an even row's stripe among them, so a builtin channel's even row computes no background, and the user
-    // channel's row computes one only if its tint outranks the reset.
+    // No rule stripes the table's rows, so a builtin channel's even row computes no background, and the user channel's row computes its tint.
     const backgrounds = await row.page.evaluate(() => {
 
       const builtin = document.querySelector(".channel-table-wrapper .channel-table tbody tr:nth-child(even):not(.user-channel)");
@@ -375,9 +556,333 @@ describe("the landing page in Chrome", () => {
       return { builtin: builtin ? getComputedStyle(builtin).backgroundColor : null, user: user ? getComputedStyle(user).backgroundColor : null };
     });
 
-    assert.equal(backgrounds.builtin, "rgba(0, 0, 0, 0)", "precondition: the reset reaches a builtin channel's even row");
+    assert.equal(backgrounds.builtin, "rgba(0, 0, 0, 0)", "precondition: a builtin channel's even row draws no fill");
     assert.ok((backgrounds.user !== null) && (backgrounds.user !== "rgba(0, 0, 0, 0)"), "the user channel's row draws its tint; it computes " +
       String(backgrounds.user));
+  });
+
+  test("a column turned off in Table options is not rendered, its header and its cells, and turned on again is", async () => {
+
+    // The column is turned on first where the served preferences have it off, so each press reads the change it makes. A press on a box is a person's own.
+    await using row = await openRow(chrome());
+
+    await row.load("/#channels");
+
+    const box = "#column-picker-menu input[data-col-class=\"col-profile\"]";
+    const rendered = async (): Promise<{ cell: boolean; header: boolean }> => row.page.evaluate(() => {
+
+      const cell = document.querySelector(".channel-table tbody tr:not(.channel-disabled) td.col-profile");
+
+      return { cell: cell?.checkVisibility() ?? false, header: document.querySelector(".channel-table th.col-profile")?.checkVisibility() ?? false };
+    });
+    const press = async (): Promise<void> => {
+
+      await row.page.click(".btn-col-picker");
+      await row.page.waitForSelector("#column-picker-menu:popover-open");
+      await row.page.click(box);
+      await row.page.keyboard.press("Escape");
+      await settleFrames(row);
+    };
+
+    if(!await row.page.$eval(box, (input) => input.checked)) {
+
+      await press();
+    }
+
+    assert.deepEqual(await rendered(), { cell: true, header: true }, "precondition: the Profile column is drawn while it is on");
+
+    await press();
+
+    assert.deepEqual(await rendered(), { cell: false, header: false }, "the column turned off draws neither its header nor its cells");
+
+    await press();
+
+    assert.deepEqual(await rendered(), { cell: true, header: true }, "and turned on again draws its header and its cells");
+  });
+
+  test("a disabled row, a row the service list leaves out and a row whose every source is off each compute apart from a plain row and from each other", async () => {
+
+    /* The server names each state by a class of the row, which rows of the table carry here with Show disabled on, so the sheet's rules for each are read as
+     * Chrome computes them, by the name cell's opacity and its font's style.
+     */
+    await using row = await openRow(chrome());
+
+    await row.load("/#channels");
+
+    const looks = await row.page.evaluate(() => {
+
+      document.querySelector(".channel-table")?.classList.remove("hide-disabled");
+
+      const rows = Array.from(document.querySelectorAll(".channel-table tbody tr")).filter((tableRow) => !tableRow.className);
+      const states = [ "", "channel-disabled", "channel-unavailable", "channel-sources-off" ];
+
+      return states.map((state, index) => {
+
+        const tableRow = rows[index];
+
+        if(state && tableRow) {
+
+          tableRow.classList.add(state);
+        }
+
+        const cell = tableRow?.firstElementChild;
+        const style = cell ? getComputedStyle(cell) : null;
+
+        return { fontStyle: style?.fontStyle ?? "", opacity: style?.opacity ?? "", shown: cell?.checkVisibility() ?? false, state: state || "plain" };
+      });
+    });
+
+    assert.deepEqual(looks.map(({ shown }) => shown), [ true, true, true, true ], "precondition: each row shows");
+    assert.equal(new Set(looks.map(({ fontStyle, opacity }) => opacity + " " + fontStyle)).size, looks.length, "each state computes apart: " +
+      JSON.stringify(looks));
+  });
+
+  test("a channel's opened Login panel draws Verified in the success color and Needs login in the failed state's", async () => {
+
+    /* The panel is opened once to learn the site its row logs in to, then the site is marked verified, as a login check marks it, and then needing a login, as a
+     * tune that meets its login page marks it, the panel opened again after each mark, since each open reads the state anew from the server.
+     */
+    await using row = await openRow(chrome());
+
+    await row.load("/#channels");
+
+    const login = "#display-row-abc [data-click-action=\"" + ACTIONS.toggleChannelLoginPanel + "\"]";
+    const panel = "#" + CHANNEL_MENU_IDS.sourcePanel;
+    const read = async (): Promise<{ color: string; words: string }> => {
+
+      await row.page.click(login);
+      await row.page.waitForSelector(panel + ":popover-open .login-alert-row");
+
+      const state = await row.page.$eval(panel + " .login-alert-words", (span) => ({ color: getComputedStyle(span).color, words: span.textContent }));
+
+      await row.page.keyboard.press("Escape");
+
+      return state;
+    };
+
+    assert.equal((await read()).words, "Not yet verified", "precondition: the site's login is not yet verified");
+
+    const domain = await row.page.$eval(panel + " .login-alert-row [data-domain]", (display) => display.getAttribute("data-domain") ?? "");
+
+    markSignInVerified({ domain, kind: "site" });
+
+    const verified = await read();
+
+    markSignInNeedsLogin({ domain, kind: "site" });
+
+    const needsLogin = await read();
+    const failed = await resolveInPage(row, "color", "var(--interactive-danger)");
+    const success = await resolveInPage(row, "color", "var(--interactive-success)");
+
+    assert.deepEqual({ needsLogin, verified }, { needsLogin: { color: failed, words: "Needs login" }, verified: { color: success, words: "Verified" } },
+      "each state's words compute its meaning's color");
+  });
+
+  test("Tab reaches a tag pill's box in the add form and in Edit Channel's Details, Space toggles it, and the form's tags field gains the tag", async () => {
+
+    /* Each form's tags follow its logo address in the keys' order, so Tab from that field reaches the first tag's box, which its pill is drawn over, and each Tab
+     * after it the next tag's, until one the channel does not carry, whose Space the row reads.
+     */
+    await using row = await openRow(chrome());
+
+    await row.load("/#channels");
+
+    const tagByKeys = async (from: string, field: string): Promise<{ checked: boolean; gained: boolean; reached: boolean }> => {
+
+      await row.page.focus(from);
+
+      for(let step = 0; step < MAX_TAG_STEPS; step++) {
+
+        // eslint-disable-next-line no-await-in-loop -- Each Tab moves from the box the Tab before it reached.
+        await row.page.keyboard.press("Tab");
+
+        // eslint-disable-next-line no-await-in-loop -- The focus is read once its Tab has landed.
+        if(await row.page.evaluate(() => (document.activeElement instanceof HTMLInputElement) && document.activeElement.classList.contains("tag-checkbox") &&
+          !document.activeElement.checked)) {
+
+          break;
+        }
+      }
+
+      const tag = await row.page.evaluate(() => (document.activeElement?.classList.contains("tag-checkbox") ?? false) ?
+        document.activeElement?.getAttribute("data-tag") ?? "" : "");
+
+      await row.page.keyboard.press("Space");
+
+      return row.page.evaluate((id, name) => ({ checked: (document.activeElement as HTMLInputElement | null)?.checked ?? false,
+        gained: (name !== "") && ((document.getElementById(id) as HTMLInputElement | null)?.value.split(", ").includes(name) ?? false), reached: name !== "" }),
+      field, tag);
+    };
+
+    // The add form, opened as a person opens it, with its advanced section open.
+    await row.page.click("#manage-channels-btn");
+    await row.page.click("#manage-channels-menu [data-click-action=\"" + ACTIONS.showAddChannelForm + "\"]");
+    await row.page.click("#add-advanced > summary");
+
+    assert.deepEqual(await tagByKeys("#add-logoUrl", "add-tags-hidden"), { checked: true, gained: true, reached: true }, "the add form's tag");
+
+    await openChannelEditor(row, "#display-row-abc");
+
+    assert.deepEqual(await tagByKeys("#edit-abc-logoUrl", "edit-abc-tags-hidden"), { checked: true, gained: true, reached: true }, "Edit Channel's tag");
+  });
+
+  test("a tag pill reached with Tab draws the focus ring, a changed field shows its dot, and a customized row's first shown cell draws its bar", async () => {
+
+    /* abc carries a name of its own, so its row is a customized one and its editor's name field a changed one. The pill draws the ring for its box, which is
+     * clipped to nothing; the dot before the changed field's label is the one mark the field keeps; and the bar sets the customized row apart in the table. Each
+     * reads as the page computes it against the token it is drawn from.
+     */
+    await using row = await openRow(chrome());
+
+    await mutateChannels((data) => {
+
+      data.channels["abc"] = { name: "ABC Custom Name" };
+    });
+    await row.load("/#channels");
+
+    const bar = await row.page.$eval("#display-row-abc", (tableRow) => [ tableRow.classList.contains("channel-override"),
+      getComputedStyle(Array.from(tableRow.children).find((cell) => cell.checkVisibility()) ?? tableRow).boxShadow ]);
+
+    assert.deepEqual(bar, [ true, await resolveInPage(row, "box-shadow", "inset 3px 0 0 var(--interactive-primary)") ],
+      "the customized row's first shown cell draws the accent bar");
+
+    await openChannelEditor(row, "#display-row-abc");
+
+    const dot = await row.page.$eval("#channel-editor .modified-dot", (mark) => {
+
+      const { height, width } = mark.getBoundingClientRect();
+
+      return { color: getComputedStyle(mark).backgroundColor, height, shown: mark.checkVisibility(), width };
+    });
+
+    assert.deepEqual(dot, { color: await resolveInPage(row, "background-color", "var(--interactive-primary)"), height: 8, shown: true, width: 8 },
+      "the changed field shows its dot in the accent");
+
+    await row.page.focus("#edit-abc-logoUrl");
+
+    for(let step = 0; step < MAX_TAG_STEPS; step++) {
+
+      // eslint-disable-next-line no-await-in-loop -- Each Tab moves from the control the Tab before it reached.
+      await row.page.keyboard.press("Tab");
+
+      // eslint-disable-next-line no-await-in-loop -- The focus is read once its Tab has landed.
+      if(await row.page.evaluate(() => document.activeElement?.classList.contains("tag-checkbox") ?? false)) {
+
+        break;
+      }
+    }
+
+    const ring = await row.page.evaluate(() => {
+
+      const pill = document.activeElement?.classList.contains("tag-checkbox") ? document.activeElement.nextElementSibling : null;
+      const style = pill ? getComputedStyle(pill) : null;
+
+      return style ? [ style.outlineStyle, style.outlineWidth, style.outlineColor ] : [];
+    });
+
+    assert.deepEqual(ring, [ "solid", "2px", await resolveInPage(row, "outline-color", "var(--focus-ring)") ], "the pill of the tag box Tab reached draws the ring");
+  });
+
+  test("the Profile Reference panel renders only once its link expands it", async () => {
+
+    await using row = await openRow(chrome());
+
+    await row.load("/#channels");
+    await row.page.click("#manage-channels-btn");
+    await row.page.click("#manage-channels-menu [data-click-action=\"" + ACTIONS.showAddChannelForm + "\"]");
+
+    const rendered = async (): Promise<boolean> => row.page.evaluate(() => document.getElementById("profile-reference")?.checkVisibility() ?? false);
+
+    assert.equal(await rendered(), false, "the panel stays unrendered beside the open add form");
+
+    await row.page.click("#add-channel-form [data-click-action=\"" + ACTIONS.toggleProfileReference + "\"]");
+
+    assert.equal(await rendered(), true, "its link expands it");
+
+    await row.page.click("#profile-reference .profile-reference-close");
+
+    assert.equal(await rendered(), false, "and its X closes it");
+  });
+
+  test("on a touch screen a ranked row's grip alone computes touch-action: none, so a touch on any other part of the row scrolls the page", async () => {
+
+    // A saved list with Hulu's automatic login on gives its row every part a ranked row draws: grip, rank, box, name, count, login, anchor and switch.
+    await using row = await openRow(chrome());
+
+    await emulateTouch(row);
+    await postJson(row, "/config/service-order", { services: [ "hulu", "direct" ] });
+    await postJson(row, "/config/automatic-login", { enabled: true, service: "hulu" });
+    await row.load("/#channels/services");
+
+    assert.equal(await row.page.evaluate(() => matchMedia("(hover: none)").matches), true, "precondition: the page reads a touch screen");
+
+    const parts = await row.page.$eval("#channels-subtab-services .service-list-ranked .service-row[data-tag=\"hulu\"]", (each) => [ each,
+      ...Array.from(each.querySelectorAll("*")) ].filter((part) => part.checkVisibility()).map((part) => ({ grip: part.classList.contains("service-grip"),
+      none: getComputedStyle(part).touchAction === "none", part: part.tagName.toLowerCase() + "." + Array.from(part.classList).join(".") })));
+
+    assert.ok([ ".anchor-toggle", ".service-count", ".service-login", ".service-login-icon" ].every((name) => parts.some(({ part }) => part.includes(name))),
+      "precondition: the row shows every part a ranked row draws");
+    assert.deepEqual(parts.filter(({ none }) => none).map(({ grip }) => grip), [true], "the grip alone computes none, " +
+      JSON.stringify(parts.filter(({ none }) => none).map(({ part }) => part)));
+  });
+
+  test("under a reduced-motion preference a Services row located from a login line keeps its outline for most of its highlight's time, then loses its " +
+    "located mark", async () => {
+
+    /* Hulu needs a login with its automatic login off, so its Overview line links to its switch's row on the Services tab. The page is sampled at each frame
+     * from before the press: how long after the row takes its located mark its outline still stands, and when the mark leaves, which ends the row's one
+     * animation, held still under reduced motion. A row that never takes or never loses the mark ends the sampling at its limit.
+     */
+    await using row = await openRow(chrome());
+
+    markSignInNeedsLogin({ id: "hulu", kind: "signIn" });
+    await row.page.emulateMediaFeatures([{ name: "prefers-reduced-motion", value: "reduce" }]);
+    await row.load("/#overview");
+
+    const link = "#panel-overview a.login-alert-setup[href=\"#channels/services/hulu\"]";
+
+    assert.ok(await row.page.$(link), "precondition: Hulu's login line links to its switch's row");
+
+    const sampled = row.page.evaluate((target, name, limit) => {
+
+      const { promise, resolve } = Promise.withResolvers<{ held: number; left: number; outline: string }>();
+      const began = performance.now();
+      let marked: number | undefined;
+      let held = 0;
+      const sample = (now: number): void => {
+
+        const each = document.querySelector(target);
+        const located = each?.classList.contains(name) ?? false;
+
+        marked ??= located ? now : undefined;
+
+        if(located && (marked !== undefined) && each && (getComputedStyle(each).outlineStyle === "solid")) {
+
+          held = now - marked;
+        }
+
+        if(((marked !== undefined) && !located) || ((now - (marked ?? began)) > limit)) {
+
+          resolve({ held, left: located ? -1 : now - (marked ?? now), outline: each ? getComputedStyle(each).outlineStyle : "" });
+
+          return;
+        }
+
+        requestAnimationFrame(sample);
+      };
+
+      requestAnimationFrame(sample);
+
+      return promise;
+    }, "#channels-subtab-services .service-row[data-tag=\"hulu\"]", ROW_LOCATED_CLASS, ROW_LOCATED_MS * 2);
+
+    await row.page.click(link);
+
+    const { held, left, outline } = await sampled;
+
+    assert.ok(held >= (ROW_LOCATED_MS * 0.75), "the outline stands for most of the highlight's time, " + String(held) + "ms of " + String(ROW_LOCATED_MS));
+    assert.ok((left >= held) && (left <= (ROW_LOCATED_MS * 1.5)), "then the row loses its located mark, " + String(left) + "ms after it took it");
+    assert.equal(outline, "none", "and its outline with it");
   });
 
   test("the HTTP log level saves through the page to the data directory, scheduling no restart, and shows its saved value after a reload", async () => {
@@ -465,5 +970,609 @@ describe("the landing page in Chrome", () => {
     await row.page.waitForFunction(() => document.getElementById("sse-status")?.textContent.includes("Live") ?? false);
 
     assert.match(await row.page.$eval("#sse-status", (status) => status.textContent), /Live/, "the log viewer's stream is open");
+  });
+
+  test("on Logs the log viewer ends at the window's foot less the sheet's margin, and keeps its least height at a short window", async () => {
+
+    /* The viewer is read at a tall window, where it takes the room the bar, the tab's title and the controls leave down to the panel's foot room and the page
+     * does not scroll, and at a window too short for its least height, where it keeps that height and the page scrolls instead. Each reading is taken with the
+     * page at its top.
+     */
+    await using row = await openRow(chrome());
+    const read = async (height: number): Promise<{ bottom: number; height: number; least: number; margin: number; page: number; window: number }> => {
+
+      await row.page.setViewport({ height, width: 1280 });
+      await settleFrames(row);
+
+      return row.page.evaluate(() => {
+
+        const viewer = document.getElementById("log-container");
+        const panel = document.getElementById("panel-logs");
+
+        if(!viewer || !panel) {
+
+          throw new Error("The log viewer or its panel is missing.");
+        }
+
+        const style = getComputedStyle(viewer);
+
+        return { bottom: viewer.getBoundingClientRect().bottom, height: parseFloat(style.height), least: parseFloat(style.minHeight),
+          margin: parseFloat(getComputedStyle(panel).paddingBottom), page: document.documentElement.scrollHeight, window: window.innerHeight };
+      });
+    };
+
+    await row.load("/#logs");
+
+    const tall = await read(900);
+
+    assert.ok(Math.abs(tall.bottom - (tall.window - tall.margin)) < 0.5, "at a tall window the viewer ends at the window's foot less the sheet's margin, " +
+      JSON.stringify(tall));
+    assert.equal(tall.page, tall.window, "and the page does not scroll");
+
+    const short = await read(480);
+
+    assert.ok(short.least > 0, "precondition: the sheet gives the viewer a least height");
+    assert.ok(Math.abs(short.height - short.least) < 0.5, "at a short window the viewer keeps its least height, " + JSON.stringify(short));
+    assert.ok(short.page > short.window, "and the page scrolls instead");
+  });
+
+  test("the served page hides the login alert while its badge is empty", async () => {
+
+    // The alert hides by the stylesheet's rule while its badge is empty, so no handler toggles its visibility. A fresh data directory names no service that needs a
+    // login, so the alert is read once the status stream's first view has landed, the health panel's state line leaving Connecting.
+    await using row = await openRow(chrome());
+
+    await row.load("/");
+    await row.page.waitForFunction(() => document.getElementById("health-popover-state")?.textContent !== "Connecting");
+
+    const alert = await row.page.evaluate(() => {
+
+      const element = document.getElementById("login-alert");
+
+      return element ? { badge: document.getElementById("login-alert-badge")?.textContent ?? null, display: getComputedStyle(element).display } : null;
+    });
+
+    assert.ok(alert, "precondition: the served page renders the login alert");
+    assert.equal(alert.badge, "", "precondition: the badge is empty");
+    assert.equal(alert.display, "none", "the alert computes hidden");
+  });
+
+  test("hides #settings-buttons when switching to the backup subtab; shows it on every other subtab", async () => {
+
+    // The stylesheet hides the row from the config subtab's root attribute: the Backup subtab saves through its own buttons, so the save bar hides there, and
+    // every other subtab shows it, whatever display its own rule gives it.
+    await using row = await openRow(chrome());
+
+    const shown = async (): Promise<boolean> => row.page.$eval("#settings-buttons", (buttons) => getComputedStyle(buttons).display !== "none");
+    const press = async (subtab: string): Promise<void> => row.page.click(".subtab-btn[data-subtab=\"" + subtab + "\"]");
+
+    await row.load("/#config");
+
+    assert.equal(await shown(), true, "settings-buttons should start visible");
+
+    await press("advanced");
+    assert.equal(await shown(), true, "the Advanced subtab shows the settings-buttons row");
+
+    await press("backup");
+    assert.equal(await shown(), false, "backup subtab must hide the settings-buttons row");
+
+    await press("settings");
+    assert.equal(await shown(), true, "non-backup subtab must restore the settings-buttons row");
+  });
+
+  test("every element carrying the hidden attribute stays unrendered on each tab and subtab, with Edit Channel, the source panel and each dialog open, and on the " +
+    "debug page", async () => {
+
+    /* An element's own display, written by any rule, would show it over the browser's rule for the attribute, so the sheet's last layer holds that rule over every
+     * other. The walk reads the page at each main tab and subtab with each dialog that tab can open, Edit Channel and the source panel's login view opened as a
+     * person opens them, and the debug page.
+     */
+    await using row = await openRow(chrome());
+
+    const readings: { carrying: number; rendered: string[] }[] = [];
+
+    for(const address of [ ...MAIN.ids, ...SUBTAB_GROUPS.flatMap((group) => group.ids.map((id) => String(group.parent) + "/" + id)) ]) {
+
+      // eslint-disable-next-line no-await-in-loop -- Each address loads in the one page in turn.
+      await row.load("/#" + address);
+      // eslint-disable-next-line no-await-in-loop -- The page is read once its address has loaded.
+      readings.push(await renderedHidden(row, { dialogs: true, where: "#" + address }));
+    }
+
+    await row.load("/#channels");
+    await openChannelEditor(row);
+    readings.push(await renderedHidden(row, { dialogs: false, where: "Edit Channel" }));
+    await row.page.keyboard.press("Escape");
+    await row.page.waitForFunction(() => !((document.getElementById("channel-editor") as HTMLDialogElement | null)?.open ?? true));
+
+    // The source panel's login view hides its health view, and opens once the server's panel for the channel has landed in it.
+    await row.page.click("[data-click-action=\"" + ACTIONS.toggleChannelLoginPanel + "\"]");
+    await row.page.waitForFunction((id) => {
+
+      const panel = document.getElementById(id);
+
+      return (panel?.matches(":popover-open") ?? false) && ((panel?.querySelector(".source-panel-login")?.childElementCount ?? 0) > 0);
+    }, {}, CHANNEL_MENU_IDS.sourcePanel);
+    readings.push(await renderedHidden(row, { dialogs: false, where: "the source panel" }));
+
+    assert.ok(readings.every(({ carrying }) => carrying > 0), "precondition: each read of the landing page holds elements carrying the hidden attribute");
+
+    await row.load("/debug");
+    readings.push(await renderedHidden(row, { dialogs: false, where: "/debug" }));
+
+    assert.deepEqual(readings.flatMap(({ rendered }) => rendered), [], "no element carrying the hidden attribute renders");
+  });
+
+  test("Tab reaches every control of each tab and subtab, of Advanced with its sections open, of Edit Channel's tabs and of each menu, drawing the focus ring: " +
+    "an outline in the ring token's color, inside every box that clips its overflow", async () => {
+
+    /* A keyboard user follows the ring alone, so each control Tab reaches is read as the focus lands on it: on each main tab and each subtab, the header's
+     * controls and the Services list among them, on Advanced with every section open, in Edit Channel on each of its tabs, and in each menu the header and the
+     * channel table open, each opened by a key as a keyboard user opens it. The login alert's menu and the streams list open only once a login lapses or a stream
+     * runs, which this page holds neither of. The channel table shows its Tags column, as Table options shows it, so the walk meets the Tags filter and a row's
+     * tags menu, and a tag of the user's gives the filter a choice to narrow by, so the playlist address's menu opens too.
+     */
+    await using row = await openRow(chrome());
+
+    assert.equal((await postJson(row, "/config/tags", { tag: "ringwalk" })).status, 200, "precondition: the tag is created");
+
+    const showColumns = async (): Promise<void> => row.page.evaluate(() => {
+
+      document.querySelector(".channel-table")?.classList.remove("hide-col-tags");
+    });
+    const misses: string[] = [];
+    const reached = new Map<string, number>();
+    const walk = async (where: string, options: { readonly first?: boolean; readonly within?: string } = {}): Promise<void> => {
+
+      const walked = await walkRing(row, { ...options, ring: await resolveInPage(row, "color", "var(--focus-ring)"), where });
+
+      reached.set(where, walked.controls);
+      misses.push(...walked.misses);
+    };
+
+    // Each menu its button opens, the button focused and pressed with Enter, read from the first control the key's open focuses until Tab leaves the menu.
+    const walkMenu = async (opener: string): Promise<void> => {
+
+      await row.page.focus(opener);
+      await row.page.keyboard.press("Enter");
+
+      const menu = await (await row.page.waitForFunction(() => document.querySelector(".dropdown-menu:popover-open")?.id ?? false)).jsonValue();
+
+      await settleFrames(row);
+      await walk("the " + String(menu) + " menu", { first: true, within: "#" + String(menu) });
+
+      if(await row.page.evaluate(() => document.querySelector(".dropdown-menu:popover-open") !== null)) {
+
+        await row.page.keyboard.press("Escape");
+      }
+
+      await row.page.waitForFunction(() => document.querySelector(".dropdown-menu:popover-open") === null);
+    };
+
+    for(const address of [ ...MAIN.ids.filter((id) => !SUBTAB_GROUPS.some((group) => group.parent === id)),
+      ...SUBTAB_GROUPS.flatMap((group) => group.ids.map((id) => String(group.parent) + "/" + id)) ]) {
+
+      // eslint-disable-next-line no-await-in-loop -- Each address loads in the one page in turn.
+      await row.load("/#" + address);
+
+      // eslint-disable-next-line no-await-in-loop -- The columns show before the walk.
+      await showColumns();
+
+      // eslint-disable-next-line no-await-in-loop -- The page is walked once its address has loaded.
+      await walk("#" + address);
+    }
+
+    await row.load("/#" + CONFIG_SUBTAB_GROUP.parent + "/advanced");
+    await row.page.evaluate(() => {
+
+      for(const section of document.querySelectorAll<HTMLDetailsElement>("#subtab-advanced details")) {
+
+        section.open = true;
+      }
+    });
+    await settleFrames(row);
+    await walk("Advanced with its sections open");
+
+    // Edit Channel opens by Enter on a row's Edit, and its Sources tab by Enter on that tab once its Details tab has been walked.
+    await row.load("/#" + CHANNELS_SUBTAB_GROUP.parent + "/channels");
+    await showColumns();
+    await row.page.focus(".channel-table [data-click-action=\"" + ACTIONS.showEditForm + "\"]");
+    await row.page.keyboard.press("Enter");
+    await row.page.waitForFunction(() => {
+
+      const editor = document.getElementById("channel-editor") as HTMLDialogElement | null;
+
+      return (editor?.open ?? false) && ((editor?.querySelector("form input[id^=\"edit-name-\"]") ?? null) !== null) && editor?.contains(document.activeElement);
+    });
+    await walk("Edit Channel's Details", { first: true, within: "#channel-editor" });
+    await row.page.focus("#channel-editor .channel-editor-tab[data-editor-tab=\"sources\"]");
+    await row.page.keyboard.press("Enter");
+    await row.page.waitForFunction(() => document.querySelector("#channel-editor .channel-editor-tab[data-editor-tab=\"sources\"]")?.getAttribute("aria-selected") ===
+      "true");
+    await walk("Edit Channel's Sources", { within: "#channel-editor" });
+    await row.page.keyboard.press("Escape");
+    await row.page.waitForFunction(() => !((document.getElementById("channel-editor") as HTMLDialogElement | null)?.open ?? true));
+
+    // Each menu whose button the page shows, a row menu by the first row's button for it, and then the playlist address's, whose button shows once the Tags
+    // filter narrows the table.
+    const openers = await row.page.evaluate((rowActions) => {
+
+      const buttons = [ ...Array.from(document.querySelectorAll<HTMLElement>("[popovertarget]")),
+        ...rowActions.flatMap((action) => Array.from(document.querySelectorAll<HTMLElement>("[data-click-action=\"" + action + "\"]")).slice(0, 1)) ];
+
+      return buttons.filter((button) => button.checkVisibility()).map((button, index) => {
+
+        button.setAttribute("data-harness-opener", String(index));
+
+        return "[data-harness-opener=\"" + String(index) + "\"]";
+      });
+    }, [ ACTIONS.toggleMoreMenu, ACTIONS.toggleInlineTagDropdown, ACTIONS.toggleChannelLoginPanel, ACTIONS.toggleChannelHealthPanel ]);
+
+    for(const opener of openers) {
+
+      // eslint-disable-next-line no-await-in-loop -- Each menu opens once the one before it has closed.
+      await walkMenu(opener);
+    }
+
+    await row.page.evaluate(() => { document.getElementById("tag-filter-toggle")?.click(); });
+    await row.page.waitForFunction(() => document.getElementById("playlist-hint-btn")?.checkVisibility() ?? false);
+    await walkMenu("#playlist-hint-btn");
+
+    const empty = Array.from(reached).filter(([ where, count ]) => (count === 0) && !where.startsWith("the health-popover-menu"));
+
+    assert.deepEqual(empty, [], "precondition: every walk reaches a control, the health panel's text aside; the walks read " +
+      JSON.stringify(Object.fromEntries(reached)));
+    assert.deepEqual(misses, [], "every control Tab reaches draws the whole ring");
+  });
+
+  test("the health indicator's dot, a stream row and a streams-list dot in each health state compute their state's color token, and a healthy row in an even " +
+    "place of the table computes no tint", async () => {
+
+    /* The status display names the health state on each dot and each stream row, and the stylesheet colors each from it, so the display's own writers run here
+     * in the page through its module, over the page's own document, and each element's computed color is read against its state's token as the page resolves it
+     * for the mode it shows. The health panel's legend gives the offline color to paused live updates too, so the indicator's Updates paused takes it. The healthy
+     * stream stands second, in an even place of the table, which the table's stripe would reach.
+     */
+    await using row = await openRow(chrome());
+
+    await row.load("/");
+    await row.page.waitForFunction(() => document.getElementById("health-popover-state")?.textContent !== "Connecting");
+
+    await using handlers = await pageModule<typeof HandlersModule>(row, "webui/status/handlers.js");
+    await using render = await pageModule<typeof RenderModule>(row, "webui/kit/render.js");
+
+    // A stream in each health state the status stream sends, as the server's status names it, the healthy one second. The map's keys are those states, which
+    // Object.keys reads as strings.
+    const others = (Object.keys(STREAM_HEALTH_COLORS) as (keyof typeof STREAM_HEALTH_COLORS)[]).filter((health) => health !== "healthy");
+    const states = [ ...others.slice(0, 1), "healthy" as const, ...others.slice(1) ];
+    const streams = states.map((health, index) => ({ ...createInitialStreamStatus({ channelName: "Health " + health, numericStreamId: index + 1, serviceName: "",
+      startTime: Date.now(), url: "https://example.test/" + health }), health }));
+
+    // Each color a dot or a row is held to, by the value its token names, a healthy row's being no tint at all.
+    const resolveEach = async (property: string, values: readonly string[]): Promise<Record<string, string>> => Object.fromEntries(await Promise.all(values.map(
+      async (value): Promise<[ string, string ]> => [ value, await resolveInPage(row, property, value) ])));
+    const resolved = {
+
+      backgroundColor: await resolveEach("background-color", states.map((health) => (health === "healthy") ? "transparent" : "var(--stream-tint-" + health + ")")),
+      color: await resolveEach("color", [ "var(--text-muted)", ...states.map((health) => "var(--stream-" + health + ")") ])
+    };
+
+    const readings = await row.page.evaluate((module, kit, views, wanted) => {
+
+      const misses: string[] = [];
+
+      // Reads an element's color against the color its token resolves to.
+      const expect = (what: string, element: Element | null, property: "backgroundColor" | "color", token: string): void => {
+
+        const actual = element ? getComputedStyle(element)[property] : "nothing";
+        const tokenColor = wanted[property][token] ?? token + " unresolved";
+
+        if(actual !== tokenColor) {
+
+          misses.push(what + " computes " + actual + " where " + token + " is " + tokenColor);
+        }
+      };
+
+      // The display's context over the page's document, holding the drawing collaborators these writers call, which no other collaborator here is.
+      const ctx = { document, externals: { channelDisplayHtml: kit.channelDisplayHtml, serviceIconHtml: kit.serviceIconHtml },
+        state: module.createInitialState() } as unknown as HandlersModule.HandlerContext;
+      const indicator = (): Element | null => document.querySelector("#system-health .status-dot");
+
+      for(const legend of document.querySelectorAll("#health-popover-menu .status-dot")) {
+
+        const health = legend.getAttribute("data-health") ?? "";
+
+        expect("the legend's " + health + " dot", legend, "color", (health === "connecting") ? "var(--text-muted)" : "var(--stream-" + health + ")");
+      }
+
+      for(const { browser, token } of [ { browser: { captureImpaired: false, connected: true }, token: "var(--stream-healthy)" },
+        { browser: { captureImpaired: false, connected: false }, token: "var(--stream-error)" },
+        { browser: { captureImpaired: true, connected: true }, token: "var(--stream-recovering)" } ]) {
+
+        ctx.state.systemData = { browser, streams: { active: 0, limit: 5 } };
+        module.updateSystemStatus(ctx);
+        expect("the indicator's dot for " + JSON.stringify(browser), indicator(), "color", token);
+      }
+
+      module.handleSseError(ctx);
+      expect("the indicator's Updates paused dot", indicator(), "color", "var(--stream-error)");
+
+      const menu = document.getElementById("stream-popover-menu");
+
+      ctx.state.streamData = Object.fromEntries(views.map((view) => [ String(view.id), view ]));
+      module.renderStreamsTable(ctx);
+
+      if(menu) {
+
+        module.buildStreamPopoverContent(menu, ctx);
+      }
+
+      const listDots = Array.from(document.querySelectorAll("#stream-popover-menu .stream-popover-row .status-dot"));
+
+      for(const [ index, view ] of views.entries()) {
+
+        const streamRow = document.querySelector(".stream-row[data-stream-id=\"" + String(view.id) + "\"]");
+        const tint = (view.health === "healthy") ? "transparent" : "var(--stream-tint-" + view.health + ")";
+
+        expect("the " + view.health + " stream row", streamRow, "backgroundColor", tint);
+        expect("the " + view.health + " stream row's dot", streamRow?.querySelector(".stream-health .status-dot") ?? null, "color", "var(--stream-" + view.health + ")");
+        expect("the " + view.health + " streams-list dot", listDots[index] ?? null, "color", "var(--stream-" + view.health + ")");
+      }
+
+      const healthy = document.querySelector(".stream-row[data-health=\"healthy\"]");
+
+      return { healthyEven: healthy?.matches(":nth-child(even)") ?? false, listDots: listDots.length, misses, rows: document.querySelectorAll(".stream-row").length };
+    }, handlers, render, streams, resolved);
+
+    assert.deepEqual({ healthyEven: readings.healthyEven, listDots: readings.listDots, rows: readings.rows }, { healthyEven: true, listDots: streams.length,
+      rows: streams.length }, "precondition: a stream row and a streams-list row stand for each health state, the healthy row in an even place");
+    assert.deepEqual(readings.misses, [], "each dot and row computes its state's color");
+  });
+
+  test("the health indicator's dot alone stands at its pill's centre, and each state with words keeps its words where the dot's margin and a space set them, " +
+    "beside the dot and centred with it in the pill, in a wide window and at a phone's width", async () => {
+
+    /* The status display's own writers draw the healthy dot alone and each state with words into the indicator, through its module over the page's own document,
+     * and Connecting is the server's own markup, read from the page it serves. Each state is read by its boxes: a dot alone against the pill's centre, the room
+     * before the dot against the room after the words, the words' line against the dot's, and the words' start against the dot's end, which stand apart by the
+     * margin every other surface's dot keeps, read off a legend dot, and the label's leading space, measured in the pill's font.
+     */
+    await using row = await openRow(chrome());
+
+    for(const viewport of [ { height: 900, width: 1280 }, PHONE ]) {
+
+      /* eslint-disable no-await-in-loop -- Each width loads the page in the one row in turn. */
+      await row.page.setViewport(viewport);
+      await row.load("/");
+      await row.page.waitForFunction(() => document.getElementById("health-popover-state")?.textContent !== "Connecting");
+
+      await using handlers = await pageModule<typeof HandlersModule>(row, "webui/status/handlers.js");
+
+      const readings = await row.page.evaluate(async (module) => {
+
+        const pill = document.getElementById("health-popover-toggle");
+        const indicator = document.getElementById("system-health");
+        const legendDot = document.querySelector("#health-popover-menu .status-dot");
+        const ctx = { document, state: module.createInitialState() } as unknown as HandlersModule.HandlerContext;
+        const served = new DOMParser().parseFromString(await (await fetch("/")).text(), "text/html").getElementById("system-health")?.innerHTML ?? "";
+
+        if(!pill || !indicator || !legendDot) {
+
+          return { misses: ["the page holds no health indicator"], words: [] };
+        }
+
+        // A space in the pill's font, measured in a scratch element that keeps it and is removed once read.
+        const probe = document.body.appendChild(document.createElement("span"));
+
+        probe.style.font = getComputedStyle(indicator).font;
+        probe.style.whiteSpace = "pre";
+        probe.textContent = " ";
+
+        const spaced = Number.parseFloat(getComputedStyle(legendDot).marginRight) + probe.getBoundingClientRect().width;
+
+        probe.remove();
+
+        const misses: string[] = [];
+        const words: string[] = [];
+
+        // Reads the state the indicator shows: the dot's glyph and the words after it, from their first letter to the indicator's end, against the pill.
+        const read = (state: string): void => {
+
+          const dot = indicator.querySelector(".status-dot");
+          const text = Array.from(indicator.childNodes).filter((node) => node !== dot).map((node) => node.textContent).join("").trim();
+          const box = pill.getBoundingClientRect();
+          const glyph = document.createRange();
+
+          words.push(text);
+
+          if(!dot) {
+
+            misses.push(state + " draws no dot");
+
+            return;
+          }
+
+          glyph.selectNodeContents(dot);
+
+          const dotBox = dot.getBoundingClientRect();
+          const glyphBox = glyph.getBoundingClientRect();
+          const walker = document.createTreeWalker(indicator, NodeFilter.SHOW_TEXT, { acceptNode: (node) => (!dot.contains(node) && /\S/.test(node.textContent ?? "")) ?
+            NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP });
+          const first = walker.nextNode();
+
+          if(!first) {
+
+            const off = ((dotBox.left + dotBox.right) / 2) - ((box.left + box.right) / 2);
+
+            if(Math.abs(off) > 0.5) {
+
+              misses.push(state + ": the dot alone stands " + off.toFixed(2) + " pixels from the pill's centre");
+            }
+
+            return;
+          }
+
+          const range = document.createRange();
+
+          range.setStart(first, (first.textContent ?? "").search(/\S/));
+          range.setEnd(indicator, indicator.childNodes.length);
+
+          const wordsBox = range.getBoundingClientRect();
+          const room = { after: box.right - wordsBox.right, before: dotBox.left - box.left };
+
+          if(Math.abs(room.before - room.after) > 0.5) {
+
+            misses.push(state + ": the pill keeps " + room.before.toFixed(2) + " pixels before the dot and " + room.after.toFixed(2) + " after the words");
+          }
+
+          if(Math.abs((wordsBox.left - dotBox.right) - spaced) > 0.5) {
+
+            misses.push(state + ": the words start " + (wordsBox.left - dotBox.right).toFixed(2) + " pixels after the dot, where the margin and a space set " +
+              spaced.toFixed(2));
+          }
+
+          if(Math.abs(glyphBox.top - wordsBox.top) > 0.5) {
+
+            misses.push(state + ": the dot's line stands " + (glyphBox.top - wordsBox.top).toFixed(2) + " pixels from the words'");
+          }
+        };
+
+        indicator.innerHTML = served;
+        read("Connecting");
+
+        for(const [ state, browser ] of [ [ "healthy", { captureImpaired: false, connected: true } ], [ "offline", { captureImpaired: false, connected: false } ],
+          [ "relaunch pending", { captureImpaired: true, connected: true } ] ] as const) {
+
+          ctx.state.systemData = { browser, streams: { active: 0, limit: 5 } };
+          module.updateSystemStatus(ctx);
+          read(state);
+        }
+
+        module.handleSseError(ctx);
+        read("Updates paused");
+
+        return { misses, words };
+      }, handlers);
+      /* eslint-enable no-await-in-loop */
+
+      assert.deepEqual(readings.words, [ "Connecting...", "", "Browser offline", "Browser relaunch pending", "Updates paused" ], "precondition: at " +
+        String(viewport.width) + " the indicator draws each state");
+      assert.deepEqual(readings.misses, [], "at " + String(viewport.width) + " each state sits centred in its pill with its words where the margin and a space set them");
+    }
+  });
+});
+
+describe("the theme control in Chrome", () => {
+
+  /**
+   * Reads the theme choice the page is on: the root's attribute, the labels of the theme control's icons Chrome renders, and the stored choice.
+   * @param row - The row.
+   * @returns The attribute, the shown icons' labels and the stored choice.
+   */
+  const readTheme = async (row: BrowserRow): Promise<{ attribute: string | null; shown: (string | null)[]; stored: string | null }> => row.page.evaluate(() => ({
+
+    attribute: document.documentElement.getAttribute("data-theme"),
+    shown: Array.from(document.querySelectorAll("#theme-toggle .theme-choice")).filter((icon) => getComputedStyle(icon).display !== "none")
+      .map((icon) => icon.getAttribute("aria-label")),
+    stored: localStorage.getItem("prismcast-theme")
+  }));
+
+  test("a click on the theme control steps from Auto through Light and Dark and back to Auto, writing the root's attribute and the stored choice together", async () => {
+
+    // Auto is the absence of the attribute and the stored choice, so the page follows the operating system, and the control shows the icon of each choice.
+    await using row = await openRow(chrome());
+
+    await row.load("/");
+
+    assert.deepEqual(await readTheme(row), { attribute: null, shown: ["Theme: Auto"], stored: null }, "the page opens on Auto");
+    await row.page.click("#theme-toggle");
+    assert.deepEqual(await readTheme(row), { attribute: "light", shown: ["Theme: Light"], stored: "light" }, "a click forces light mode");
+    await row.page.click("#theme-toggle");
+    assert.deepEqual(await readTheme(row), { attribute: "dark", shown: ["Theme: Dark"], stored: "dark" }, "the next forces dark mode");
+    await row.page.click("#theme-toggle");
+    assert.deepEqual(await readTheme(row), { attribute: null, shown: ["Theme: Auto"], stored: null },
+      "and the next returns to Auto, removing the attribute and the stored choice");
+  });
+
+  test("a choice another tab stores applies on its storage event, as what storage holds once the event lands, and a cleared storage reads as Auto", async () => {
+
+    /* A browser fires the storage event in every other tab of the origin, never in the tab that wrote, so the row writes the storage and dispatches the event as
+     * another tab's write would arrive. The page applies what storage holds rather than the value the event carries, so tabs that change the choice at once each
+     * settle on the last one stored.
+     */
+    await using row = await openRow(chrome());
+
+    // Writes the storage as another tab does, a null value clearing it and an absent key writing nothing, then dispatches the event that tab's write sends.
+    const arrive = async (write: { key: string | null; value: string }, event: { key: string | null; newValue?: string }): Promise<void> => row.page.evaluate(
+      (stored, sent) => {
+
+        if(stored.key === null) {
+
+          localStorage.clear();
+        } else {
+
+          localStorage.setItem(stored.key, stored.value);
+        }
+
+        window.dispatchEvent(new StorageEvent("storage", sent));
+      }, write, event);
+
+    await row.load("/");
+
+    await arrive({ key: "prismcast-theme", value: "dark" }, { key: "prismcast-theme", newValue: "dark" });
+    assert.deepEqual(await readTheme(row), { attribute: "dark", shown: ["Theme: Dark"], stored: "dark" }, "another tab's Dark applies");
+    await arrive({ key: "prismcast-theme", value: "light" }, { key: "prismcast-theme", newValue: "dark" });
+    assert.deepEqual(await readTheme(row), { attribute: "light", shown: ["Theme: Light"], stored: "light" }, "the stored choice wins over the event's own value");
+    await arrive({ key: "harness-other-key", value: "dark" }, { key: "harness-other-key", newValue: "dark" });
+    assert.equal((await readTheme(row)).attribute, "light", "another key's event leaves the choice alone");
+    await arrive({ key: null, value: "" }, { key: null });
+    assert.deepEqual(await readTheme(row), { attribute: null, shown: ["Theme: Auto"], stored: null }, "a cleared storage reads as Auto");
+  });
+
+  test("Light and Dark chosen through the theme control each resolve the page's surface and text to that mode's side of their tokens, and the two " +
+    "differ", async () => {
+
+    /* The page's surface and text are read as the choice resolves them, then again with the root's color scheme set to the mode in its own style, which resolves
+     * every token to that mode's side as Chrome does whatever the stylesheet's layers say, so the readings agree only when the choice reaches the page through
+     * the theme's layer.
+     */
+    await using row = await openRow(chrome());
+
+    const read = async (mode: string): Promise<{ chosen: { surface: string; text: string }; side: { surface: string; text: string } }> => row.page.evaluate(
+      (forced) => {
+
+        const root = document.documentElement;
+        const take = (): { surface: string; text: string } => {
+
+          const style = getComputedStyle(document.body);
+
+          return { surface: style.backgroundColor, text: style.color };
+        };
+        const chosen = take();
+
+        root.style.colorScheme = forced;
+
+        const side = take();
+
+        root.style.removeProperty("color-scheme");
+
+        return { chosen, side };
+      }, mode);
+
+    await row.load("/");
+    await row.page.click("#theme-toggle");
+    assert.equal((await readTheme(row)).attribute, "light", "precondition: a click chooses Light");
+
+    const light = await read("light");
+
+    await row.page.click("#theme-toggle");
+    assert.equal((await readTheme(row)).attribute, "dark", "precondition: the next chooses Dark");
+
+    const dark = await read("dark");
+
+    assert.deepEqual(light.chosen, light.side, "Light resolves the page's surface and text to the light side of their tokens");
+    assert.deepEqual(dark.chosen, dark.side, "Dark resolves them to the dark side");
+    assert.notEqual(light.chosen.surface, dark.chosen.surface, "the page's surface differs between the modes");
+    assert.notEqual(light.chosen.text, dark.chosen.text, "and so does its text");
   });
 });

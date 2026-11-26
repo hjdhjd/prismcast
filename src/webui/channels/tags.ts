@@ -249,7 +249,7 @@ export async function createTag(): Promise<void> {
     return;
   }
 
-  error.style.display = "none";
+  error.hidden = true;
 
   try {
 
@@ -258,7 +258,7 @@ export async function createTag(): Promise<void> {
     if(!answer.success) {
 
       error.textContent = extractErrorMessage(answer, "Failed to create tag.");
-      error.style.display = "";
+      error.hidden = false;
 
       return;
     }
@@ -269,7 +269,7 @@ export async function createTag(): Promise<void> {
     // eslint-disable-next-line no-console -- The Tag Manager says the tag failed, so the console alone carries why.
     console.error("Tag creation request failed.", failure);
     error.textContent = "Failed to create tag.";
-    error.style.display = "";
+    error.hidden = false;
   }
 }
 
@@ -364,7 +364,7 @@ function drawPlaylistHint(menu: HTMLElement): void {
     "channels tagged <strong>" + checked.map((tag) => escapeHtml(tag)).join(", ") + "</strong>";
 
   menu.innerHTML = "<div class=\"playlist-hint-content\"><p>Playlist URL for Channels DVR: " + label + ".</p><div class=\"playlist-hint-url\"><code>" +
-    escapeHtml(url) + "</code><button type=\"button\" class=\"btn btn-primary btn-sm\" data-click-action=\"" + ACTIONS.copyPlaylistHintUrl + "\">Copy</button>" +
+    escapeHtml(url) + "</code><button type=\"button\" class=\"btn btn-tinted btn-sm\" data-click-action=\"" + ACTIONS.copyPlaylistHintUrl + "\">Copy</button>" +
     "</div></div>";
 }
 
@@ -453,7 +453,7 @@ export function startTagRename(pill: HTMLElement, oldTag: string): void {
 
   input.type = "text";
   input.value = oldTag;
-  input.className = "tag-rename-input";
+  input.className = "form-input tag-rename-input";
   input.maxLength = 30;
   input.onkeydown = (event): void => {
 

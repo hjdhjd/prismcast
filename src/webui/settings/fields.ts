@@ -7,6 +7,7 @@ import { attributeOf, pageElement } from "../kit/dom.ts";
 import { dismissToast, showToast } from "../kit/toast.ts";
 import { offerUndo, undoMayFocus } from "../kit/undo.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import { CONFIG_SUBTAB_GROUP } from "../../routes/root/tabGroups.shared.ts";
 import { SAVE_SETTINGS_LABEL } from "../../routes/config/vocabulary.shared.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 import { setInputValue } from "../kit/controls.ts";
@@ -62,8 +63,9 @@ function listMembersEqual(left: string, right: string): boolean {
 }
 
 /**
- * Marks a field that differs from its default, with a dot before its label and a reset button in its row, and clears them from a field that does not. A checkbox
- * list compares its members with its default's in any order, and every other control compares its value with its default as a string.
+ * Marks a field that differs from its default, with a dot before its label and a reset button ahead of its control, the places the server renders each in, and
+ * clears them from a field that does not. A checkbox list compares its members with its default's in any order, and every other control compares its value with
+ * its default as a string.
  * @param control - The field's control.
  */
 export function updateModifiedIndicator(control: FieldControl): void {
@@ -83,14 +85,11 @@ export function updateModifiedIndicator(control: FieldControl): void {
 
   if(!modified) {
 
-    group.classList.remove("modified");
     dot?.remove();
     resetButton?.remove();
 
     return;
   }
-
-  group.classList.add("modified");
 
   const label = dot ? null : group.querySelector(".form-label");
 
@@ -103,11 +102,12 @@ export function updateModifiedIndicator(control: FieldControl): void {
     label.insertBefore(newDot, label.firstChild);
   }
 
-  const row = resetButton ? null : group.querySelector(".form-row");
+  const column = resetButton ? null : group.querySelector(".form-control");
 
-  if(row) {
+  if(column) {
 
-    // The button mirrors the reset button the server renders for a modified field, its press reaching resetSetting through the action dispatcher.
+    // The button mirrors the reset button the server renders for a modified field, leading the control's column, its press reaching resetSetting through the
+    // action dispatcher.
     const button = document.createElement("button");
 
     button.type = "button";
@@ -117,7 +117,7 @@ export function updateModifiedIndicator(control: FieldControl): void {
     button.innerHTML = "&#8635;";
     button.setAttribute("data-click-action", ACTIONS.resetSetting);
     button.setAttribute("data-setting-path", attributeOf(control, "name"));
-    row.appendChild(button);
+    column.prepend(button);
   }
 }
 
@@ -270,8 +270,8 @@ export function updateCheckboxList(checkbox: HTMLInputElement): void {
 /**
  * Starts the settings form's fields. Each field checks its value and updates its mark as it is edited, a checkbox at its change and every other control at its
  * input, and each checkbox greys out the fields that depend on it. The listeners stand on the fields themselves, because a text field's edits arrive as input,
- * which the action dispatcher does not carry, and the form keeps one wiring. The actions of each field's reset, each subtab's and the form's Reset to Defaults and
- * each checkbox list's boxes are registered here.
+ * which the action dispatcher does not carry, and the form keeps one wiring. The actions of each field's reset, the subtab row's Reset to Defaults, the form's
+ * Reset All to Defaults and each checkbox list's boxes are registered here.
  * @param signal - The page's signal, which owns the fields' listeners.
  */
 export function startSettingsFields(signal: AbortSignal): void {
@@ -312,9 +312,10 @@ export function startSettingsFields(signal: AbortSignal): void {
     resetSetting(attributeOf(target, "data-setting-path"));
   });
 
-  registerAction(ACTIONS.resetTabToDefaults, (target) => {
+  // The one Reset to Defaults resets the subtab that shows, which the root element's attribute for the subtab group records.
+  registerAction(ACTIONS.resetTabToDefaults, () => {
 
-    resetTabToDefaults(attributeOf(target, "data-tab"));
+    resetTabToDefaults(attributeOf(document.documentElement, CONFIG_SUBTAB_GROUP.attribute));
   });
 
   registerAction(ACTIONS.updateCheckboxList, (target) => {

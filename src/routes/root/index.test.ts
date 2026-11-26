@@ -15,6 +15,7 @@ import { ACTIONS } from "../clientActions.shared.ts";
 import type { AddressInfo } from "node:net";
 import { MAIN_TAB_GROUP } from "./tabGroups.shared.ts";
 import { QUESTION_IDS } from "./question.shared.ts";
+import { SHEETS } from "../styles/sheets.ts";
 import type { Server } from "node:http";
 import type { SignInSubject } from "../../types/index.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
@@ -150,12 +151,12 @@ describe("setupRootEndpoint", () => {
 
   test("includes the header with logo, title, and version display", async () => {
 
-    // Header chrome from generateHeaderStatusHtml + the inline header generator. The static elements (logo image, h1, version-container) are non-conditional.
+    // The bar is the page's header element. Its static pieces, the brand's logo image and name and the version container, are non-conditional.
     const body = await (await fetch(urlFor("/"))).text();
 
-    assert.match(body, /<div class="header">/, "header div present");
+    assert.match(body, /<header class="header">/, "the bar is the page's header element");
     assert.match(body, /<img src="\/logo\.svg"/, "logo img present");
-    assert.match(body, /<h1>PrismCast<\/h1>/, "title h1 present");
+    assert.match(body, /<span class="brand-name">PrismCast<\/span>/, "the brand's name present");
     assert.match(body, /class="version-container"/, "version container present");
   });
 
@@ -175,22 +176,23 @@ describe("setupRootEndpoint", () => {
     }
   });
 
-  test("renders the theme control once, as the last of the header's links after More by HJD, and none in the status group", async () => {
+  test("renders the theme control once, as the last of the status group after the stream count, and none in the links' group", async () => {
 
-    /* The links' span runs to the status group's opening tag, and the status group to the tab bar's, so the control's button closing just ahead of the span's
-     * and the left group's closing tags is the span's last child.
+    /* The links' group runs to the tab bar's opening tag, which stands inside the bar after it, and the status group to the bar's close, so the control's button
+     * closing just ahead of the status group's closing tags is the last thing the group holds, in the box it shares with the stream count.
      */
     const markup = pageMarkup(await (await fetch(urlFor("/"))).text());
-    const links = markup.slice(markup.indexOf("<span class=\"header-links\">"), markup.indexOf("<div id=\"system-status\""));
-    const status = markup.slice(markup.indexOf("<div id=\"system-status\""), markup.indexOf("<div class=\"tab-bar\""));
-    const link = links.indexOf(">More by HJD</a>");
-    const control = links.indexOf("<button type=\"button\" id=\"theme-toggle\"");
+    const links = markup.slice(markup.indexOf("<div class=\"header-links\">"), markup.indexOf("<div class=\"tab-bar\""));
+    const status = markup.slice(markup.indexOf("<div id=\"system-status\""), markup.indexOf("</header>"));
+    const count = status.indexOf(" id=\"stream-count\"");
+    const control = status.indexOf("<button type=\"button\" id=\"theme-toggle\"");
 
     assert.equal((markup.match(/ id="theme-toggle"/g) ?? []).length, 1, "the page renders one theme control");
-    assert.ok(links.startsWith("<span class=\"header-links\">") && (status.length > 0), "precondition: the page renders the links' span and the status group");
-    assert.ok((link !== -1) && (control > link), "the control follows the More by HJD link inside the links' span");
-    assert.match(links.slice(links.indexOf("</button>", control)), /^<\/button>\s*<\/span>\s*<\/div>\s*$/, "the control's button is the span's last child");
-    assert.equal([ "theme-toggle", "theme-choice" ].some((needle) => status.includes(needle)), false, "the status group holds no theme control");
+    assert.ok(links.startsWith("<div class=\"header-links\">") && links.includes(">More by HJD</a>") && (status.length > 0),
+      "precondition: the page renders the links' group and the status group");
+    assert.ok((count !== -1) && (control > count), "the control follows the stream count inside the status group");
+    assert.match(status.slice(status.indexOf("</button>", control)), /^<\/button>\s*<\/div>\s*<\/div>\s*$/, "the control's button is the last thing the group holds");
+    assert.equal([ "theme-toggle", "theme-choice" ].some((needle) => links.includes(needle)), false, "the links' group holds no theme control");
   });
 
   test("includes the system status bar with health and stream count placeholders", async () => {
@@ -209,7 +211,7 @@ describe("setupRootEndpoint", () => {
     // Connecting state in the indicator and in the panel's state line, which the status display rewrites with each state it writes.
     const body = await (await fetch(urlFor("/"))).text();
     const button = "<button type=\"button\" id=\"health-popover-toggle\" aria-label=\"PrismCast Chrome browser health\" popovertarget=\"health-popover-menu\">" +
-      "<span id=\"system-health\"><span class=\"status-dot\" style=\"color: var(--text-muted);\">&#9679;</span> Connecting...</span></button>";
+      "<span id=\"system-health\"><span class=\"status-dot\" data-health=\"connecting\">&#9679;</span> Connecting...</span></button>";
     const menu = body.slice(body.indexOf("<div class=\"dropdown-menu\" id=\"health-popover-menu\" popover>"), body.indexOf("<div class=\"dropdown stream-popover\">"));
     const text = menu.replaceAll(/<[^>]*>/g, "").split("\n").filter((line) => line.length > 0);
 
@@ -221,10 +223,9 @@ describe("setupRootEndpoint", () => {
       "&#9679;This page is connecting to PrismCast." ],
     "the panel reads its title, its state line and what each color means");
 
-    for(const color of [ "var(--stream-healthy)", "var(--stream-recovering)", "var(--stream-error)", "var(--text-muted)" ]) {
-
-      assert.ok(menu.includes("<span class=\"status-dot\" style=\"color: " + color + ";\">&#9679;</span>"), "a legend row's dot takes " + color);
-    }
+    // Each legend row's dot names the state whose color it explains, which the stylesheet draws, so the menu carries no color of its own.
+    assert.deepEqual(Array.from(menu.matchAll(/<span class="status-dot"([^>]*)>&#9679;<\/span>/g), ([ , attributes ]) => attributes),
+      [ " data-health=\"healthy\"", " data-health=\"recovering\"", " data-health=\"error\"", " data-health=\"connecting\"" ], "each legend row's dot names its state");
   });
 
   test("renders the login alert first in the status group with an empty badge and menu while no sign-in needs login", async () => {
@@ -278,9 +279,13 @@ describe("setupRootEndpoint", () => {
 
     const body = await (await fetch(urlFor("/"))).text();
 
+    const open = body.indexOf("<dialog id=\"changelog-modal\"");
+    const dialog = body.slice(open, body.indexOf("</dialog>", open));
+
     assert.match(body, /id="changelog-modal"/);
-    assert.match(body, /<dialog id="changelog-modal" class="changelog-modal" closedby="none" aria-labelledby="changelog-modal-title">/,
-      "the changelog is a dialog, its own box, named by its title");
+    assert.match(body, /<dialog id="changelog-modal" class="wizard-modal" closedby="none" aria-labelledby="changelog-modal-title">/,
+      "the changelog is a dialog in the one shell, its own box, named by its title");
+    assert.ok(dialog.includes("class=\"wizard-close\" data-click-action=\"" + ACTIONS.closeChangelogModal + "\""), "its X closes it");
     assert.match(body, /class="changelog-loading"/, "loading placeholder before async fetch");
     assert.match(body, /data-click-action="close-changelog-modal"/, "close button wired to the close-changelog-modal action");
   });
@@ -304,20 +309,22 @@ describe("setupRootEndpoint", () => {
      * where a tab panel opens, which holds only for an element that is a sibling of the panels rather than inside one.
      */
     const body = await (await fetch(urlFor("/"))).text();
-    const modal = body.slice(body.indexOf("<dialog id=\"login-modal\""), body.indexOf("data-click-action=\"" + ACTIONS.endLogin + "\""));
+    const open = body.indexOf("<dialog id=\"login-modal\"");
+    const modal = body.slice(open, body.indexOf("data-click-action=\"" + ACTIONS.endLogin + "\""));
     const sentence = "<p>PrismCast starts no new streams, recordings included, until you click Done.</p>";
 
-    assert.match(body, /<dialog id="login-modal" class="login-modal" closedby="none" aria-labelledby="login-modal-title">/,
-      "the modal renders closed as a dialog its title names");
+    assert.match(body, /<dialog id="login-modal" class="wizard-modal" closedby="none" aria-labelledby="login-modal-title">/,
+      "the modal renders closed as a dialog in the one shell its title names");
     assert.ok(modal.includes("<h3 id=\"login-modal-title\">Channel Login</h3>"), "the modal carries its heading");
     assert.ok(modal.includes(sentence), "the modal says new streams wait for Done");
     assert.ok(modal.includes("This login session will automatically close after 15 minutes.</p>\n" + sentence), "the sentence follows the modal's existing paragraph");
-    assert.match(body, /data-click-action="end-login">Done<\/button>/, "Done button wired to the end-login action");
+    assert.match(body, /data-click-action="end-login" type="button">Done<\/button>/, "Done button wired to the end-login action");
+    assert.equal(body.slice(open, body.indexOf("</dialog>", open)).includes("wizard-close"), false, "it holds no X, so Escape leaves it open");
     assert.equal(divDepthAt(body, "<dialog id=\"login-modal\""), divDepthAt(body, "<div id=\"panel-overview\""), "the modal sits beside the tab panels");
     assert.equal(divDepthAt(body, "<dialog id=\"login-modal\""), divDepthAt(body, "<dialog id=\"restart-dialog\""), "the modal sits beside the restart dialog");
   });
 
-  test("includes the page's one question dialog at page level, outside every tab panel, its X and its way out declining and its act's button accepting", async () => {
+  test("includes the page's one question dialog at page level, outside every tab panel, its way out declining and its act's button accepting", async () => {
 
     // A question shows whichever tab asks it, so the dialog sits beside the tab panels, and the page writes each question's words into it as it asks.
     const body = await (await fetch(urlFor("/"))).text();
@@ -327,8 +334,9 @@ describe("setupRootEndpoint", () => {
     assert.equal(body.split("<dialog id=\"" + QUESTION_IDS.dialog + "\"").length, 2, "the page renders one question dialog");
     assert.match(dialog, /closedby="none" aria-labelledby="page-question-title" aria-describedby="page-question-sentence"/,
       "it is a dialog its title names and its sentence describes");
-    assert.ok(dialog.includes("class=\"wizard-close\" data-click-action=\"" + ACTIONS.declineQuestion + "\""), "its X declines");
-    assert.match(dialog, /data-click-action="decline-question" id="page-question-way-out"/, "so does its way out");
+    assert.equal(dialog.includes("wizard-close"), false, "it holds no X");
+    assert.match(dialog, /data-click-action="decline-question" id="page-question-way-out" type="button" data-dialog-escape>/,
+      "its way out declines, and Escape presses it");
     assert.match(dialog, /class="btn btn-danger" data-click-action="accept-question" id="page-question-act"/, "and its act's button accepts");
     assert.equal(divDepthAt(body, "<dialog id=\"" + QUESTION_IDS.dialog + "\""), divDepthAt(body, "<div id=\"panel-overview\""), "it sits beside the tab panels");
   });
@@ -342,18 +350,17 @@ describe("setupRootEndpoint", () => {
     assert.match(body, /class="toast-container"/);
   });
 
-  test("holds the load notice once, hidden, right after the tab bar, with one rule that shows it while the root carries no main tab and no pending load", async () => {
+  test("holds the load notice once, hidden, right after the bar, with one rule that shows it while the root carries no main tab and no pending load", async () => {
 
     // The notice is the page's only word when its module files fail to load, so no script shows it: the stylesheet does, from the root element's attributes alone.
     const body = await (await fetch(urlFor("/"))).text();
     const notice = "<p class=\"" + LOAD_NOTICE_CLASS + "\" hidden>The PrismCast webUI didn't finish loading. Reload the page to try again.</p>";
-    const rule = ":root:not([" + MAIN_TAB_GROUP.attribute + "]):not([" + LOAD_PENDING_ATTRIBUTE + "]) ." + LOAD_NOTICE_CLASS + " {";
+    const [ open = -1, tabs = -1, close = -1 ] = [ "<header class=\"header\">", "<div class=\"tab-bar\"", "</header>" ].map((marker) => body.indexOf(marker));
 
     assert.equal(body.split(notice).length - 1, 1, "the page holds the notice once");
     assert.equal(body.split("class=\"" + LOAD_NOTICE_CLASS + "\"").length - 1, 1, "and no other element of its class");
-    assert.ok(body.includes("</div>\n" + notice + "\n<div id=\"panel-"), "it follows the tab bar, ahead of the first panel");
-    assert.ok(body.indexOf("<div class=\"tab-bar\"") < body.indexOf(notice), "after the tab bar");
-    assert.equal(body.split(rule).length - 1, 1, "one stylesheet rule shows it, reading the main tab group's attribute and the pending attribute");
+    assert.ok(body.includes("</header>\n" + notice + "\n<div id=\"panel-"), "it follows the bar's close, ahead of the first panel");
+    assert.ok((open !== -1) && (open < tabs) && (tabs < close), "the tab bar stands inside the bar");
   });
 
   test("names the load guard's tag ahead of the entry's in the head, carrying the attribute names the notice's rule reads", async () => {
@@ -370,16 +377,18 @@ describe("setupRootEndpoint", () => {
     assert.doesNotMatch(body.slice(body.indexOf("</head>")), /<script\b[^>]*\ssrc=/, "and the body names no module");
   });
 
-  test("inlines styles, tab script, and SSE status script in the document", async () => {
+  test("links its stylesheet at the sheet's versioned address and names its entry in the head, with no style element and no inline script", async () => {
 
-    /* The page wrapper interpolates the styles and the head's tags. The page's code reaches it as modules, the head naming the entry, so every other script element
-     * the page holds is a JSON data block, which no browser runs.
+    /* The page wrapper writes the stylesheet's link and the head's tags. The page's code reaches it as modules, the head naming the entry, so every other script
+     * element the page holds is a JSON data block, which no browser runs.
      */
     const body = await (await fetch(urlFor("/"))).text();
     const head = body.slice(body.indexOf("<head>"), body.indexOf("</head>"));
     const inline = (body.match(/<script\b[^>]*>/g) ?? []).filter((tag) => !/\ssrc="/.test(tag) && !tag.startsWith("<script type=\"application/json\" "));
 
-    assert.match(body, /<style[^>]*>/i, "at least one style block");
+    assert.doesNotMatch(body, /<style\b/i, "the page holds no style element");
+    assert.deepEqual(head.match(/<link rel="stylesheet"[^>]*>/g), ["<link rel=\"stylesheet\" href=\"/styles/" + SHEETS.landing.version + "/landing.css\">"],
+      "the head links one stylesheet, at the landing sheet's versioned address");
     assert.match(head, /<script blocking="render" src="\/static\/[0-9a-f]{16}\/webui\/landing\.js" type="module">/, "the head names the page's entry");
     assert.deepEqual(inline, [], "the page carries no inline script but its data blocks");
   });

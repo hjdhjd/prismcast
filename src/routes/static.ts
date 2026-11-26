@@ -48,8 +48,9 @@ interface Snapshot {
 // The compiled tree a server runs beside: the directory above this module's own.
 const DEFAULT_STATIC_ROOT = fileURLToPath(new URL("..", import.meta.url));
 
-// The cache policy of every module answer. A module's address changes with its bytes, so a browser keeps what it fetched for as long as it likes.
-const IMMUTABLE = "public, max-age=31536000, immutable";
+// The cache policy of every module answer, and of the stylesheet route's answer at a sheet's current address. Each address changes with its bytes, so a browser
+// keeps what it fetched for as long as it likes.
+export const IMMUTABLE = "public, max-age=31536000, immutable";
 
 // The separator the token's hash writes between a file's path, its byte length and its bytes, which no path or decimal length holds.
 const NUL = "\0";

@@ -248,89 +248,35 @@ function getDisplayMax(setting: SettingMetadata): number | undefined {
 }
 
 /**
- * Determines the appropriate width class for a form field (input or select) based on the setting type, constraints, and displayed value range. Width is proportional
- * to the actual displayed content rather than raw stored values, accounting for displayDivisor conversion.
+ * Reads whether a form field (input or select) takes the wide field's width, which a field whose value reads long takes, every other field taking the standard
+ * width. A number is measured in the digits its displayed maximum needs, accounting for displayDivisor conversion.
  * @param setting - The setting metadata.
- * @returns CSS class name for field width (field-narrow, field-medium, or field-wide).
+ * @returns True when the field takes the wide width.
  */
-function getFieldWidthClass(setting: SettingMetadata): string {
+function isWideField(setting: SettingMetadata): boolean {
 
-  // Ports always get narrow (max 5 digits: 65535).
+  // A port fits the standard width, and a choice takes the wide one when one of its words runs long.
   if(setting.type === "port") {
 
-    return "field-narrow";
+    return false;
   }
 
-  // For selects (settings with validValues), determine width based on content.
   if(setting.validValues && (setting.validValues.length > 0)) {
 
-    const maxLength = Math.max(...setting.validValues.map((v) => v.length));
-
-    // Short options (e.g., "none", "all", "errors") get narrow width.
-    if(maxLength <= 8) {
-
-      return "field-narrow";
-    }
-
-    // Medium-length options get medium width.
-    if(maxLength <= 12) {
-
-      return "field-medium";
-    }
-
-    // Long options get wide width.
-    return "field-wide";
+    return Math.max(...setting.validValues.map((v) => v.length)) > 12;
   }
 
-  // For numeric types, calculate displayed digit count to determine width.
+  // A number takes the wide width once its displayed maximum runs long, a float's decimal point and fractional digits counted among its characters, and a number
+  // with no maximum takes the standard width.
   if((setting.type === "integer") || (setting.type === "float")) {
 
-    // Calculate the displayed max value, accounting for displayDivisor conversion.
-    let displayMax = setting.max;
+    const displayMax = getDisplayMax(setting);
 
-    if((displayMax !== undefined) && setting.displayDivisor) {
-
-      displayMax = displayMax / setting.displayDivisor;
-    }
-
-    // If no max is defined, default to medium width as a safe middle ground.
-    if(displayMax === undefined) {
-
-      return "field-medium";
-    }
-
-    // Count digits needed for the displayed max value. For floats, add characters for decimal point and fractional digits.
-    let digitCount = Math.max(1, Math.floor(Math.log10(Math.abs(displayMax))) + 1);
-
-    if(setting.type === "float") {
-
-      digitCount = digitCount + 3;
-    }
-
-    // 1-4 digits get narrow (e.g., small counts, converted timeouts like "30" seconds).
-    if(digitCount <= 4) {
-
-      return "field-narrow";
-    }
-
-    // 5-7 digits get medium (e.g., larger bitrates).
-    if(digitCount <= 7) {
-
-      return "field-medium";
-    }
-
-    // 8+ digits get wide.
-    return "field-wide";
+    return (displayMax !== undefined) && ((Math.max(1, Math.floor(Math.log10(Math.abs(displayMax))) + 1) + ((setting.type === "float") ? 3 : 0)) >= 8);
   }
 
-  // Hosts and paths get wide width. Hosts can be IP addresses like "192.168.100.100" (15 chars) or hostnames.
-  if((setting.type === "host") || (setting.type === "path")) {
-
-    return "field-wide";
-  }
-
-  // Generic strings get wide width.
-  return "field-wide";
+  // Hosts, paths and every other string take the wide width. A host can be an address such as "192.168.100.100" or a name.
+  return true;
 }
 
 export interface PendingSetting extends PendingMarker {
@@ -495,7 +441,8 @@ interface SettingFieldOptions {
 /**
  * Generates HTML for a single setting form field. The setting's validValues and type choose the control: a select dropdown when validValues is non-empty,
  * otherwise a hidden-input-plus-checkbox pair for a boolean, a hidden JSON input with a checkbox grid for a checkboxList, and a text or number input for every
- * other type. The field also carries its pending marker, its default hint and, where they apply, the reset button and the environment override notice.
+ * other type. The field's row stands in columns: its words, the label over the description and the lines beneath it, then its control's column, the reset
+ * ahead of the control where the field differs from its default. Its pending marker follows the row, across the field's width.
  * @param options - The setting, the saved value the form shows, its default, its environment override, and its pending entry.
  * @returns HTML string for the form field.
  */
@@ -527,33 +474,19 @@ function generateSettingField(options: SettingFieldOptions): string {
   const dependsOnId = setting.dependsOn ? setting.dependsOn.replaceAll(".", "-") : undefined;
   const isDependencyDisabled = setting.dependsOn ? !getNestedValue(getLoadedConfiguration(), setting.dependsOn) : false;
 
-  // Build CSS classes for the form group.
-  const groupClasses = ["form-group"];
-
-  if(isDisabled) {
-
-    groupClasses.push("disabled");
-  }
-
-  if(isModified) {
-
-    groupClasses.push("modified");
-  }
-
-  if(isDependencyDisabled) {
-
-    groupClasses.push("depends-disabled");
-  }
+  // A group whose toggle is off carries the grey-out. A changed field shows its dot and a locked one its disabled control and notice, so neither marks the group.
+  const groupClass = isDependencyDisabled ? "form-group depends-disabled" : "form-group";
 
   // Build the opening div with optional data-depends-on attribute for client-side toggle behavior.
   const dependsAttr = dependsOnId ? " data-depends-on=\"" + dependsOnId + "\"" : "";
 
-  // A row whose control is a checkbox is a checkbox row, as the channel forms' checkbox rows are, so at phone width it keeps its label beside the box.
+  // A row whose control is a checkbox is a checkbox row, as the channel forms' checkbox rows are, so in a narrow form it keeps its box beside its words.
   const rowClass = isCheckbox ? "form-row form-row-checkbox" : "form-row";
 
   const lines = [
-    "<div class=\"" + groupClasses.join(" ") + "\"" + dependsAttr + ">",
+    "<div class=\"" + groupClass + "\"" + dependsAttr + ">",
     "<div class=\"" + rowClass + "\">",
+    "<div class=\"form-text\">",
     "<label class=\"form-label\" for=\"" + inputId + "\">"
   ];
 
@@ -579,16 +512,45 @@ function generateSettingField(options: SettingFieldOptions): string {
   }
 
   lines.push("</label>");
+  lines.push("<div class=\"form-description\">" + escapeHtml(setting.description) + "</div>");
 
-  // Block-level content that must appear outside the form-row flex container. Type branches that produce content too large for the inline flex layout (grids,
-  // editors, lists) push their HTML here. Emitted after the description div.
-  const postDescription: string[] = [];
+  // Add the lockout provider's notice under a control its provider disabled.
+  if(disabledReason) {
+
+    lines.push("<div class=\"form-warning\">" + escapeHtml(disabledReason) + "</div>");
+  }
+
+  // Add the default value hint, read as the pending markers read a value.
+  lines.push("<div class=\"form-default\">Default: " + escapeHtml(formatSettingValue(defaultValue, setting)) + "</div>");
+
+  // Add env var override notice if applicable.
+  if(isDisabled && setting.envVar && envOverride) {
+
+    lines.push("<div class=\"form-env\">Overridden by environment variable: <code>" + escapeHtml(setting.envVar) + "=" +
+      escapeHtml(envOverride) + "</code></div>");
+  }
+
+  // The control's column follows the field's words. A modified field's reset leads it, ahead of the control, as the page's own rewrite of the mark places it.
+  lines.push("</div>");
+  lines.push("<div class=\"form-control\">");
+
+  if(isModified) {
+
+    lines.push("<button type=\"button\" class=\"btn-reset\" data-click-action=\"" + ACTIONS.resetSetting + "\" data-setting-path=\"" + escapeHtml(setting.path) +
+      "\" title=\"Reset to default\" aria-label=\"Reset to default\">&#8635;</button>");
+  }
+
+  // A unit stands inside its field: the control and its unit share one wrapper, which the stylesheet draws as the field's box around the two of them.
+  if(displayUnit) {
+
+    lines.push("<span class=\"form-affix\">");
+  }
 
   if(hasValidValues) {
 
     // Render as select dropdown.
     const selectAttrs = [
-      "class=\"form-select " + getFieldWidthClass(setting) + "\"",
+      "class=\"form-select" + (isWideField(setting) ? " field-wide" : "") + "\"",
       "id=\"" + inputId + "\"",
       "name=\"" + setting.path + "\"",
       "data-default=\"" + escapeHtml(String(displayDefault ?? "")) + "\""
@@ -670,8 +632,7 @@ function generateSettingField(options: SettingFieldOptions): string {
     lines.push("<input " + checkboxAttrs.join(" ") + ">");
   } else if(setting.type === "checkboxList") {
 
-    // Render as a grid of checkboxes backed by a hidden input that holds the JSON array value. The hidden input goes inside the form-row (invisible, takes no
-    // space). The visible checkbox grid is pushed to postDescription for emission after the description, keeping it outside the form-row flex container. The
+    // Render as a grid of checkboxes backed by a hidden input that holds the JSON array value, each in the control's column, the hidden input first. The
     // listItemsKey identifies which provider function in LIST_ITEM_PROVIDERS to call for the checkbox items.
     const currentArray = Array.isArray(currentValue) ? currentValue as string[] : [];
     const defaultArray = Array.isArray(defaultValue) ? defaultValue as string[] : [];
@@ -685,30 +646,28 @@ function generateSettingField(options: SettingFieldOptions): string {
     const itemProvider = setting.listItemsKey ? LIST_ITEM_PROVIDERS[setting.listItemsKey] : undefined;
     const items = itemProvider ? itemProvider() : [];
 
-    postDescription.push("<div class=\"checkbox-list-grid\" style=\"display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); " +
-      "gap: 0.5rem; margin-top: 10px;\">");
+    lines.push("<div class=\"checkbox-list-grid\">");
 
     for(const item of items) {
 
       // Fixed items are always checked and disabled - they represent non-negotiable baseline values. Disabled items are conditionally unavailable (e.g., GPU
-      // capability missing). Both render as disabled checkboxes but for different reasons.
+      // capability missing). Each renders as a disabled checkbox, for its own reason, its label drawn as one that takes no press.
       const isDisabled = (item.fixed === true) || (item.disabled === true);
       const checked = (item.fixed || currentArray.includes(item.value)) ? " checked" : "";
-      const labelStyle = "display: flex; align-items: center; gap: 0.5rem;" + (isDisabled ? " opacity: 0.5; cursor: not-allowed;" : " cursor: pointer;");
 
-      postDescription.push("<label style=\"" + labelStyle + "\">");
-      postDescription.push("<input type=\"checkbox\" value=\"" + escapeHtml(item.value) + "\"" + checked + (isDisabled ? " disabled" : "") +
+      lines.push("<label class=\"" + (isDisabled ? "checkbox-list-item checkbox-list-item-disabled" : "checkbox-list-item") + "\">");
+      lines.push("<input type=\"checkbox\" value=\"" + escapeHtml(item.value) + "\"" + checked + (isDisabled ? " disabled" : "") +
         " data-change-action=\"" + ACTIONS.updateCheckboxList + "\"> " + escapeHtml(item.label));
 
       if(item.disabled && item.disabledReason) {
 
-        postDescription.push("<span style=\"font-size: 0.85em; opacity: 0.7;\"> - " + escapeHtml(item.disabledReason) + "</span>");
+        lines.push("<span class=\"checkbox-list-reason\"> - " + escapeHtml(item.disabledReason) + "</span>");
       }
 
-      postDescription.push("</label>");
+      lines.push("</label>");
     }
 
-    postDescription.push("</div>");
+    lines.push("</div>");
   } else {
 
     // Render as input field.
@@ -731,7 +690,7 @@ function generateSettingField(options: SettingFieldOptions): string {
     }
 
     const inputAttrs = [
-      "class=\"form-input " + getFieldWidthClass(setting) + "\"",
+      "class=\"form-input" + (isWideField(setting) ? " field-wide" : "") + "\"",
       "type=\"" + inputType + "\"",
       "id=\"" + inputId + "\"",
       "name=\"" + setting.path + "\"",
@@ -775,51 +734,20 @@ function generateSettingField(options: SettingFieldOptions): string {
     lines.push("<input " + inputAttrs.join(" ") + ">");
   }
 
-  // Add unit label if present.
+  // Add the unit label if present, closing the wrapper it shares with its control.
   if(displayUnit) {
 
-    lines.push("<span class=\"form-unit\">" + escapeHtml(displayUnit) + "</span>");
+    lines.push("<span class=\"form-unit\">" + escapeHtml(displayUnit) + "</span></span>");
   }
 
-  // Add reset button for modified settings.
-  if(isModified) {
-
-    lines.push("<button type=\"button\" class=\"btn-reset\" data-click-action=\"" + ACTIONS.resetSetting + "\" data-setting-path=\"" + escapeHtml(setting.path) +
-      "\" title=\"Reset to default\" aria-label=\"Reset to default\">&#8635;</button>");
-  }
-
+  // Close the control's column and the row.
   lines.push("</div>");
-
-  // Add description.
-  lines.push("<div class=\"form-description\">" + escapeHtml(setting.description) + "</div>");
-
-  // Emit block-level content that type branches deferred to outside the form-row flex container.
-  for(const content of postDescription) {
-
-    lines.push(content);
-  }
+  lines.push("</div>");
 
   // Every field carries one marker slot, holding the server's sentence when the saved value is not the running one and hidden otherwise, so a save's response
   // fills or clears it as text without creating markup.
   lines.push("<div" + serializeAttrs({ "class": "form-pending" }) + serializeAttrs({ [PENDING_PATH_ATTRIBUTE]: setting.path, hidden: pending === undefined }) +
     ">" + escapeHtml(pending?.text ?? "") + "</div>");
-
-  // Add the lockout provider's notice under a control its provider disabled.
-  if(disabledReason) {
-
-    lines.push("<div class=\"form-warning\">" + escapeHtml(disabledReason) + "</div>");
-  }
-
-  // Add the default value hint, read as the pending markers read a value.
-  lines.push("<div class=\"form-default\">Default: " + escapeHtml(formatSettingValue(defaultValue, setting)) + "</div>");
-
-  // Add env var override notice if applicable.
-  if(isDisabled && setting.envVar && envOverride) {
-
-    lines.push("<div class=\"form-env\">Overridden by environment variable: <code>" + escapeHtml(setting.envVar) + "=" +
-      escapeHtml(envOverride) + "</code></div>");
-  }
-
   lines.push("</div>");
 
   return lines.join("\n");
@@ -1067,21 +995,17 @@ export function generateSettingsTabContent(context: SettingsFormContext): string
   const settingsTab = tabs.find((t) => t.id === SETTINGS_TAB.id);
   const lines: string[] = [];
 
-  // Panel header with description and reset button.
-  lines.push("<div class=\"panel-header\">");
+  // The panel's lede, its description. The subtab row above the panels holds the one Reset to Defaults for the subtab that shows.
   lines.push("<p class=\"settings-panel-description\">" + escapeHtml(settingsTab?.description ?? "Configure common options.") + "</p>");
-  lines.push("<a href=\"#\" class=\"panel-reset\" data-click-action=\"" + ACTIONS.resetTabToDefaults +
-    "\" data-tab=\"" + SETTINGS_TAB.id + "\" data-click-prevent-default>Reset to Defaults</a>");
-  lines.push("</div>");
 
-  // Generate each section with a header.
+  // Each section under its title, its settings on a card of their own.
   for(const section of sections) {
 
     lines.push("<div class=\"settings-section\">");
-    lines.push("<div class=\"settings-section-header\">" + escapeHtml(section.displayName) + "</div>");
-
-    // Generate setting fields for this section.
+    lines.push("<h2 class=\"settings-section-header\">" + escapeHtml(section.displayName) + "</h2>");
+    lines.push("<div class=\"settings-card card\">");
     lines.push(...generateSettingFields(section.settings, context));
+    lines.push("</div>");
     lines.push("</div>");
   }
 
@@ -1106,9 +1030,9 @@ export function generateCollapsibleSection(section: AdvancedSection, context: Se
   // The section is a details element, so the browser opens and closes it by its summary, from the keyboard and for find in page, and states whether it is open.
   lines.push("<details class=\"advanced-section\" data-section=\"" + escapeHtml(section.id) + "\"" + (open ? " open" : "") + ">");
 
-  // The summary is the header, holding the chevron, title and count.
+  // The summary is the header, holding the chevron, which the stylesheet draws, then the title and the count.
   lines.push("<summary class=\"section-header\">");
-  lines.push("<span class=\"section-chevron\" aria-hidden=\"true\">&#9654;</span>");
+  lines.push("<span class=\"section-chevron\" aria-hidden=\"true\"></span>");
   lines.push("<span class=\"section-title\">" + escapeHtml(section.displayName) + "</span>");
   lines.push("<span class=\"section-count\">(" + formatSettingCount(section.settings.length) + ")</span>");
   lines.push("</summary>");
@@ -1138,18 +1062,16 @@ export function generateAdvancedTabContent(context: SettingsFormContext): string
   const advancedTab = tabs.find((t) => t.id === ADVANCED_TAB.id);
   const lines: string[] = [];
 
-  // Panel header with description and reset button.
-  lines.push("<div class=\"panel-header\">");
+  // The panel's lede, its description, then every collapsible section on one card.
   lines.push("<p class=\"settings-panel-description\">" + escapeHtml(advancedTab?.description ?? "Expert tuning options.") + "</p>");
-  lines.push("<a href=\"#\" class=\"panel-reset\" data-click-action=\"" + ACTIONS.resetTabToDefaults + "\" data-tab=\"" + ADVANCED_TAB.id + "\" " +
-    "data-click-prevent-default>Reset to Defaults</a>");
-  lines.push("</div>");
+  lines.push("<div class=\"advanced-sections card\">");
 
-  // Generate each collapsible section.
   for(const section of sections) {
 
     lines.push(generateCollapsibleSection(section, context));
   }
+
+  lines.push("</div>");
 
   return lines.join("\n");
 }

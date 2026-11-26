@@ -13,11 +13,12 @@ import { tabStops } from "./focus.ts";
  * Each feature registers by its menu's id what runs before the menu shows and before it hides. One capture listener hears every menu's beforetoggle, which does
  * not bubble, so a hook runs before its menu hides on every close, the page's and the browser's alike, which the inline tag menu's save rests on.
  *
- * A menu every row shares, the inline tag menu, the source panel and the copy menu, names no button as served. A row's button names it from the press that opens
+ * A menu every row shares, the inline tag menu, the source panel and the More menu, names no button as served. A row's button names it from the press that opens
  * it: the button's own action draws the menu for its row and writes popovertarget with the show action and the anchor's name on that button alone, so the
  * browser's activation, which reads popovertarget after the press's handlers, shows the menu there and that button alone reads as expanded. The menu is placed
  * against the named anchor rather than the implicit one, because a patch can rebuild the row under an open menu: the channel table then has the menus move the
- * name and the attributes to the row's control as the patch left it, and the menu follows it, while a menu whose control is gone or hidden closes.
+ * name and the attributes to the row's control as the patch left it, and the menu follows it, its feature's follow hook drawing from that control what the
+ * menu reads from its row, while a menu whose control is gone or hidden closes.
  *
  * A menu's opener is the control the focus goes back to as it closes: a row menu's is a function that finds the row's control anew, recorded at each open, and
  * any other menu's is the button that invokes it. A record stands until the menu's next open writes another, so a control in a menu that has closed still answers
@@ -47,6 +48,10 @@ export interface MenuHooks {
 
   // Places the focus once the menu shows, on every open, in place of the first control a key's open gives it.
   readonly focus?: (menu: HTMLElement) => void;
+
+  // Runs each time an open row menu follows its row's control through a patch, with the control as the patch left it, so what the menu draws from its row's
+  // control follows the rebuilt row.
+  readonly follow?: (menu: HTMLElement, control: HTMLElement) => void;
 }
 
 /**
@@ -170,8 +175,8 @@ function closeAllDropdowns(): void {
 }
 
 /**
- * Moves each open row menu to its row's control as the control stands after a patch, or closes the menu when the patch left no rendered control. The channel table
- * calls this at the end of each patch it applies, once its filter has run over the rows it placed.
+ * Moves each open row menu to its row's control as the control stands after a patch, its feature's follow hook running with that control, or closes the menu when
+ * the patch left no rendered control. The channel table calls this at the end of each patch it applies, once its filter has run over the rows it placed.
  */
 function followOpeners(): void {
 
@@ -189,6 +194,7 @@ function followOpeners(): void {
     if(control) {
 
       nameOpener(menu, control);
+      menuHooks.get(id)?.follow?.(menu, control);
 
       continue;
     }

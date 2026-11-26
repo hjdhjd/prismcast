@@ -253,7 +253,7 @@ export function createWizardController<State extends object>(options: WizardOpti
 
       if(element) {
 
-        element.style.display = "none";
+        element.hidden = true;
       }
     },
 
@@ -302,7 +302,7 @@ export function createWizardController<State extends object>(options: WizardOpti
       if(error) {
 
         error.textContent = message;
-        error.style.display = message ? "" : "none";
+        error.hidden = !message;
       }
     },
 
@@ -327,7 +327,7 @@ export function createWizardController<State extends object>(options: WizardOpti
 
       if(element) {
 
-        element.style.display = "";
+        element.hidden = false;
       }
     },
 

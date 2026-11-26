@@ -357,10 +357,12 @@ export function collectLoginAlerts(): LoginAlertEntry[] {
 /**
  * Renders a service's buttons: a Log in, and a Dismiss unless a sign-in record's entry carries a stop, which a dismissal never lifts. A sign-in record's carry
  * its service tag, whose page the server chooses for the login and whose state the dismissal clears by the record's id; a site's Log in opens the site's home
- * page through the source login action, as a login panel's row for a site's source does, and its Dismiss carries the site's domain.
+ * page through the source login action, as a login panel's row for a site's source does, and its Dismiss carries the site's domain. The badge's menu reads
+ * Dismiss, then Log in, as the bar draws it, and an Overview line reads Log in first.
  * @param options - The buttons' options.
- * @param options.closesDropdown - Whether the Log in closes the badge's menu it sits in, by the menu's hide action once its own action has run, so the login box it
- *   opens is not left beneath an open menu. Dismiss never closes it, so the menu stays open for the next service.
+ * @param options.closesDropdown - Whether the buttons sit in the badge's menu: the Log in then closes the menu, by the menu's hide action once its own action has
+ *   run, so the login box it opens is not left beneath an open menu, and follows the Dismiss. Dismiss never closes it, so the menu stays open for the next
+ *   service.
  * @param options.entry - The service.
  * @returns The buttons' HTML.
  */
@@ -377,15 +379,16 @@ function renderServiceButtons({ closesDropdown, entry }: { closesDropdown: boole
   const offersDismiss = !("tag" in entry) || ((entry.stop === undefined) && (entry.tvEverywhereLoginStop === undefined));
   const dismiss = offersDismiss ? "<button" + serializeAttrs({ "class": "btn btn-secondary btn-sm", "data-click-action": ACTIONS.dismissServiceLogin,
     ...(("tag" in entry) ? { "data-service": entry.tag } : { "data-domain": entry.domain }), type: "button" }) + ">Dismiss</button>" : "";
+  const logIn = "<button" + login + ">Log in</button>";
 
-  return "<span class=\"login-alert-actions\"><button" + login + ">Log in</button>" + dismiss + "</span>";
+  return "<span class=\"login-alert-actions\">" + (closesDropdown ? dismiss + logIn : logIn + dismiss) + "</span>";
 }
 
 /**
  * Renders one service's row. The service enters markup through its small service display span, so the page's service-display pass draws its icon beside its name
  * as it draws the Sources cell's, and the span escapes the name.
  * @param options - The row's options.
- * @param options.closesDropdown - Whether the row's Log in closes the dropdown it sits in.
+ * @param options.closesDropdown - Whether the row sits in the badge's menu, whose Log in closes it and follows the Dismiss.
  * @param options.entry - The service.
  * @param options.link - The markup between the words and the buttons: an Overview line's link to the switch its subject could use, and empty for a menu row.
  * @param options.words - The markup that follows the service's name.

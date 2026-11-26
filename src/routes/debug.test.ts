@@ -16,6 +16,7 @@ import type { AddressInfo } from "node:net";
 import type { ChangeRejection } from "../config/reactivity.ts";
 import type { ConfigStore } from "../config/index.ts";
 import { SEEDED_DEVICE_ID } from "../config/index.helpers.ts";
+import { SHEETS } from "./styles/sheets.ts";
 import type { Server } from "node:http";
 import assert from "node:assert/strict";
 import { closeServer } from "../testing.helpers.ts";
@@ -188,8 +189,8 @@ describe("setupDebugEndpoint - GET /debug (HTML page render)", () => {
     const body = await res.text();
 
     assert.match(body, /<div class="debug-pane">/);
-    // The pane should hold at least one section card based on DEBUG_CATEGORIES content.
-    assert.match(body, /<section class="debug-section">/);
+    // The pane should hold at least one section card based on DEBUG_CATEGORIES content, each drawn as the shared card.
+    assert.match(body, /<section class="debug-section card">/);
   });
 
   test("the head names the page's entry after a preload link for each module of its graph, and the page carries no inline script", async () => {
@@ -260,13 +261,14 @@ describe("setupDebugEndpoint - GET /debug (HTML page render)", () => {
         "The page modules under " + missing + " could not be read" ]], "the failure is logged once, naming the tree the load could not read");
     });
 
-  test("includes theme styles in the rendered page", async () => {
+  test("links its stylesheet at the sheet's current address and holds no style element", async () => {
 
-    // generatePageWrapper composes theme + page styles. We verify a known token is present.
+    // The page's sheet carries the theme's declarations ahead of the page's rules, and the page names it at its current address, the one a browser keeps.
     const res = await fetch(urlFor("/debug"));
     const body = await res.text();
 
-    assert.match(body, /--surface-page:/, "should include the theme variable declarations");
+    assert.ok(body.includes("<link rel=\"stylesheet\" href=\"/styles/" + SHEETS.debug.version + "/debug.css\">"), "the page links its sheet's current address");
+    assert.doesNotMatch(body, /<style\b/, "and holds no style element");
   });
 
   test("every row in the pane contains exactly one input, one label, and one description span", async () => {
@@ -315,18 +317,6 @@ describe("setupDebugEndpoint - GET /debug (HTML page render)", () => {
         assert.match(body, leafRegex, "namespaced category '" + cat.category + "' should be in a default leaf row");
       }
     }
-  });
-
-  test("CSS owns the named-track grid on .debug-section and rows inherit via subgrid", async () => {
-
-    // The CSS the layout depends on: the section is the grid container that declares the named column tracks the cell rules place into, and every .debug-row
-    // inherits those tracks via "grid-template-columns: subgrid". This is the single source of truth for column geometry; if either side is missing the
-    // layout falls back to per-row "auto" sizing and descriptions drift across variants.
-    const res = await fetch(urlFor("/debug"));
-    const body = await res.text();
-
-    assert.match(body, /\.debug-section\b[^}]*grid-template-columns:[^}]*\[indent\][^}]*\[checkbox\][^}]*\[label\][^}]*\[desc\][^}]*\}/);
-    assert.match(body, /\.debug-row\b[^}]*grid-template-columns:\s*subgrid/);
   });
 
   test("checkboxes carry no inline onchange handlers (change events flow through the delegated listener)", async () => {

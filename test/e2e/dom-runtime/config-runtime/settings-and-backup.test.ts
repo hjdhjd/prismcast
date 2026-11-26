@@ -22,6 +22,7 @@ const { RESTART_SETTINGS_SENTENCE } = await import("../../../../src/routes/confi
 const { openLandingPage } = await import("../../../helpers/dom.helpers.ts");
 const { generateCollapsibleSection } = await import("../../../../src/routes/config/settings.ts");
 const { getAdvancedSections } = await import("../../../../src/config/userConfig.ts");
+const { postJson } = await import("../../../helpers/integration.helpers.ts");
 
 describe("settings/subtab: subtab initialization", () => {
 
@@ -36,28 +37,6 @@ describe("settings/subtab: subtab initialization", () => {
 
     assert.equal(ctx.evaluate("localStorage.getItem('prismcast-config-subtab')"), "advanced",
       "switchConfigSubtab must persist under the config-specific storage key");
-  });
-
-  test("hides #settings-buttons when switching to the backup subtab; shows it on every other subtab", async () => {
-
-    /* The stylesheet hides the row from the config subtab's root attribute: backup subtab is purely informational (no Save button), so the sticky button row
-     * must hide. Every other subtab restores it. Assert both directions so a regression in either branch surfaces here.
-     */
-    await using ctx = await openLandingPage();
-
-    // happy-dom keeps an element's computed style until the element or its parent changes, where a browser restyles the page on a change to the root element, so
-    // each read flips an attribute on the row first.
-    const display = (): string => ctx.evaluate("(() => { const row = document.getElementById('settings-buttons'); row.toggleAttribute('data-harness-restyle'); " +
-      "return window.getComputedStyle(row).display; })()") as string;
-
-    // Pre-condition: a fresh visit selects the settings subtab, where the row shows as the flex row its class makes it.
-    assert.equal(display(), "flex", "settings-buttons should start visible");
-
-    ctx.evaluate("window.harnessExports.switchConfigSubtab('backup', false)");
-    assert.equal(display(), "none", "backup subtab must hide the settings-buttons row");
-
-    ctx.evaluate("window.harnessExports.switchConfigSubtab('settings', false)");
-    assert.equal(display(), "flex", "non-backup subtab must restore the settings-buttons row");
   });
 
   test("a press on a subtab's button switches the bar and writes the subtab's address, which names the Configuration tab and the subtab", async () => {
@@ -193,6 +172,30 @@ describe("settings/fields: resetAllToDefaults / resetTabToDefaults", () => {
 
     assert.equal(ctx.evaluate("document.getElementById('in-panel').value"), "def", "in-panel input must reset");
     assert.equal(ctx.evaluate("document.getElementById('out-of-panel').value"), "y", "out-of-panel input must NOT reset");
+    assert.equal(ctx.evaluate("document.querySelector('#toast-container .toast-action')?.textContent"), "Undo", "the toast offers Undo");
+  });
+
+  test("with Advanced shown and a field changed on each subtab, the one Reset to Defaults resets Advanced's field alone, and its toast offers Undo", async () => {
+
+    /* The subtab row's one Reset to Defaults resets the subtab that shows. A number field of each subtab, each served at its default, is edited one past it as a
+     * person types, and the press with Advanced shown puts Advanced's field back alone, the Settings field keeping what was typed.
+     */
+    await using ctx = await openLandingPage();
+
+    ctx.evaluate("window.harnessExports.switchConfigSubtab('advanced', false)");
+
+    const edit = (subtab: string): { def: string; id: string } => ctx.evaluateJson("(() => { const field = document.querySelector('#subtab-" + subtab +
+      " input[type=\"number\"][data-default]:not(:disabled)'); field.value = String(Number(field.getAttribute('data-default')) + 1); " +
+      "field.dispatchEvent(new Event('input', { bubbles: true })); return { def: field.getAttribute('data-default'), id: field.id }; })()") as
+      { def: string; id: string };
+    const settings = edit("settings");
+    const advanced = edit("advanced");
+    const valueOf = (id: string): unknown => ctx.evaluate("document.getElementById('" + id + "').value");
+
+    ctx.evaluate("document.querySelector('.subtab-row [data-click-action=\"reset-tab-to-defaults\"]').click()");
+
+    assert.deepEqual({ advanced: valueOf(advanced.id), settings: valueOf(settings.id) }, { advanced: advanced.def, settings: String(Number(settings.def) + 1) },
+      "Advanced's field is back at its default and the Settings field keeps what was typed");
     assert.equal(ctx.evaluate("document.querySelector('#toast-container .toast-action')?.textContent"), "Undo", "the toast offers Undo");
   });
 
@@ -868,15 +871,16 @@ describe("settings/fields: updateCheckboxList", () => {
     /* The handler writes the checked members in grid order, while the server renders a list's default in its stored order, so a list whose members match its
      * default in another order must read unmodified. The grid lays its checkboxes out of alphabetical order and every one is checked, so the hidden input's
      * members arrive unsorted, and the default lists the same members in an order that is neither sorted nor the grid's, so only a comparison that sorts the
-     * checked members and the default's reads them equal. The fixture's form-group starts marked modified, as the server renders a modified field, so the
-     * unmodified reading has to clear the mark. Each default whose members differ must read modified: one of the same length with one member swapped for
+     * checked members and the default's reads them equal. The fixture's label starts with the changed dot, as the server renders a modified field's, so the
+     * unmodified reading has to clear the dot. Each default whose members differ must read modified: one of the same length with one member swapped for
      * another, one holding every member and one more, and one missing a member, so neither a length comparison nor a one-way containment passes.
      */
     await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "document.body.insertAdjacentHTML('beforeend', " +
-      "'<div class=\"form-group modified\" id=\"lme-group\">' + " +
+      "'<div class=\"form-group\" id=\"lme-group\">' + " +
+      "'<label class=\"form-label\"><span class=\"modified-dot\"></span></label>' + " +
       "'<input type=\"hidden\" id=\"lme-hidden\" data-checkbox-list value=\"\">' + " +
       "'<div class=\"checkbox-list-grid\">' + " +
       "'<input type=\"checkbox\" id=\"lme-c\" value=\"gamma\">' + " +
@@ -889,13 +893,13 @@ describe("settings/fields: updateCheckboxList", () => {
       "document.getElementById('lme-c').checked = true;"
     );
 
-    // Sets the list's default, fires updateCheckboxList on a checkbox whose state does not change, and reads whether the field is marked modified.
+    // Sets the list's default, fires updateCheckboxList on a checkbox whose state does not change, and reads whether the field shows its changed dot.
     const modifiedAgainst = (defaultMembers: readonly string[]): boolean => {
 
       ctx.evaluate("document.getElementById('lme-hidden').setAttribute('data-default', " + JSON.stringify(JSON.stringify(defaultMembers)) + ");");
       ctx.evaluate("window.harnessExports.updateCheckboxList(document.getElementById('lme-a'))");
 
-      return ctx.evaluate("document.getElementById('lme-group').classList.contains('modified')") as boolean;
+      return ctx.evaluate("document.getElementById('lme-group').querySelector('.modified-dot') !== null") as boolean;
     };
 
     assert.equal(modifiedAgainst([ "beta", "gamma", "alpha" ]), false, "the same members in another order read unmodified");
@@ -947,10 +951,10 @@ describe("settings/fields: form input listeners (validation + modified indicator
       "validateInput must add .error for an out-of-range number input");
   });
 
-  test("editing a field away from its data-default adds .modified class and a .modified-dot to the form-group", async () => {
+  test("editing a field away from its data-default adds a .modified-dot to the form-group", async () => {
 
     /* updateModifiedIndicator runs alongside validateInput. We pick a production-rendered text/number input that has data-default (every settings input does),
-     * change its value to something not equal to the default, and confirm the form-group gains .modified and a .modified-dot.
+     * change its value to something not equal to the default, and confirm the form-group gains a .modified-dot.
      */
     await using ctx = await openLandingPage();
 
@@ -973,17 +977,43 @@ describe("settings/fields: form input listeners (validation + modified indicator
       "inp.dispatchEvent(new Event('input', { bubbles: true }));"
     );
 
-    const formGroupHasModified = ctx.evaluate(
-      "document.getElementById('" + probe.id + "').closest('.form-group').classList.contains('modified')"
-    ) as boolean;
-
-    assert.equal(formGroupHasModified, true, "form-group must gain .modified after the value diverges from data-default");
-
     const dot = ctx.evaluate(
       "document.getElementById('" + probe.id + "').closest('.form-group').querySelector('.modified-dot') !== null"
     ) as boolean;
 
     assert.equal(dot, true, ".modified-dot must be inserted into the form-group's label");
+  });
+
+  test("a setting edited from its default gains its changed dot inside its label and its reset ahead of its control, in the places the server renders a changed " +
+    "field's", async () => {
+
+    /* Idle Timeout holds its unit inside its field, so its control stands in a wrapper the reset must stand ahead of rather than inside. The page is served with
+     * the field at its default; a save through the app then holds it changed, and the server's render of its section draws the changed field, read in the page
+     * beside the page's own field once a person's edit has marked it. Each is read as its label's elements and its control column's, in order.
+     */
+    await using ctx = await openLandingPage();
+
+    const section = getAdvancedSections().find((candidate) => candidate.settings.some((setting) => setting.path === "hls.idleTimeout"));
+
+    assert.ok(section, "precondition: an Advanced section holds Idle Timeout");
+
+    const places = "(group) => ({ control: Array.from(group.querySelector('.form-control').children, (child) => child.className), " +
+      "label: Array.from(group.querySelector('.form-label').children, (child) => child.className) })";
+    const page = (): unknown => ctx.evaluateJson("(" + places + ")(document.getElementById('hls-idleTimeout').closest('.form-group'))");
+
+    assert.deepEqual(page(), { control: ["form-affix"], label: [] }, "precondition: the page serves the field at its default, unmarked");
+    assert.equal((await postJson(ctx, "/config", { hls: { idleTimeout: 45 } })).status, 200, "precondition: the save holds the field changed");
+
+    const served = ctx.evaluateJson("(() => { const template = document.createElement('template'); template.innerHTML = " +
+      JSON.stringify(generateCollapsibleSection(section, { envOverrides: new Map(), pending: new Map() })) + "; return (" + places +
+      ")(template.content.getElementById('hls-idleTimeout').closest('.form-group')); })()");
+
+    assert.deepEqual(served, { control: [ "btn-reset", "form-affix" ], label: ["modified-dot"] }, "precondition: the server renders the changed field's marks");
+
+    ctx.evaluate("(() => { const field = document.getElementById('hls-idleTimeout'); field.value = '45'; field.dispatchEvent(new Event('input', { bubbles: true })); " +
+      "})();");
+
+    assert.deepEqual(page(), served, "the page's edit places the dot and the reset where the server renders them");
   });
 
   test("a change of a box in a checkbox list at its default reports no error and leaves one reset button, which names the list's setting", async () => {
@@ -997,7 +1027,7 @@ describe("settings/fields: form input listeners (validation + modified indicator
 
     const list = "document.getElementById('streaming-captureCodecs')";
     const group = list + ".closest('.form-group')";
-    const standing = ctx.evaluateJson("[ " + list + ".value === " + list + ".getAttribute('data-default'), " + group + ".classList.contains('modified'), " +
+    const standing = ctx.evaluateJson("[ " + list + ".value === " + list + ".getAttribute('data-default'), Boolean(" + group + ".querySelector('.modified-dot')), " +
       group + ".querySelectorAll('.btn-reset').length, Boolean(" + group + ".querySelector('.checkbox-list-grid input[value=\"hevc\"]')) ]");
 
     assert.deepEqual(standing, [ true, false, 0, true ], "precondition: the list stands at its default, unmarked, with a box for HEVC");

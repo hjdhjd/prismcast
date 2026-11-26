@@ -9,13 +9,14 @@
  * unit-tier coverage is exercising the generator against the REAL resolved listing produced by getChannelListing() against a populated channel store -
  * regressions that only manifest when the listing pipeline disagrees with the renderer's expectations show up here.
  *
- * A describe below reads the landing page's other wide tables, the reference tables and the profiles table, each in the shared scroll box the channel table's
- * wrapper is the precedent for.
+ * A describe below reads the landing page's other wide tables, the reference tables, each in the shared scroll box the channel table's wrapper is the
+ * precedent for.
  */
 import type { ChannelSourceChoice, PixelSize } from "../../../src/types/index.ts";
 import { HELD_NONE_MS, RECENT_FAILURE_MS, recordSourceFailure, recordStreamLimit, setServiceStreamReader } from "../../../src/config/demotion.ts";
 import { bootApp, createIntegrationContext, initializePersistence, pathInDataDir, postJson } from "../../helpers/integration.helpers.ts";
-import { buildChannelTablePatch, generateChannelRowHtml, generateChannelsPanel, generateTagFilterContent } from "../../../src/routes/config/channels/table.ts";
+import { buildChannelTablePatch, generateChannelRowHtml, generateChannelToolbar, generateChannelsPanel, generateTagFilterContent }
+  from "../../../src/routes/config/channels/table.ts";
 import { describe, test } from "node:test";
 import { describeSourceLogin, generateLoginPanel, generateServicesLink } from "../../../src/routes/config/channels/servicesPanel.ts";
 import { disablePredefinedChannels, enablePredefinedChannels, getChannelListing, getChannelsParseErrorMessage, getDefinedSourceKeys, getUserChannelsFilePath,
@@ -26,6 +27,7 @@ import { generateApiReferenceContent, generateHelpContent } from "../../../src/r
 import { getResolvedChannel, getServiceGroup, getServiceMeta, getServiceTagForChannel, getSourceDomain, getSourceLabel, getTuneWalk, getUnlistedSources,
   resolveSourceIcon, setServiceOrder } from "../../../src/config/services.ts";
 import { ACTIONS } from "../../../src/routes/clientActions.shared.ts";
+import { CHANNEL_ACT_ATTRIBUTE } from "../../../src/routes/config/channels/menus.shared.ts";
 import { CONFIG } from "../../../src/config/index.ts";
 import { DOMAIN_CONFIG } from "../../../src/providers/index.ts";
 import type { Mock } from "node:test";
@@ -33,7 +35,6 @@ import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { escapeHtml } from "../../../src/utils/index.ts";
 import { generateChannelEditor } from "../../../src/routes/config/channels/editor.ts";
-import { generateCustomProfilesPanel } from "../../../src/routes/config/services.ts";
 import { getProfiles } from "../../../src/config/profiles.ts";
 import { mutateProfiles } from "../../../src/config/userProfiles.ts";
 import { serviceDisplaySpan } from "../../../src/routes/components.ts";
@@ -283,19 +284,23 @@ describe("generateChannelRowHtml - each icon's label names its channel", () => {
     });
 
     const mine = generateChannelRowHtml("my-channel");
+    const icon = /<button type="button" class="btn-icon [^"]*" title="([^"]*)" aria-label="([^"]*)"/g;
+    const icons = Array.from(mine.matchAll(icon), ([ , title = "", label = "" ]) => ({ label, title }));
+    const act = (html: string): string | undefined => new RegExp("data-click-action=\"" + ACTIONS.toggleMoreMenu + "\" data-channel-key=\"[^\"]*\" " +
+      CHANNEL_ACT_ATTRIBUTE + "=\"([^\"]*)\"").exec(html)?.[1];
 
-    for(const { label, title } of [ { label: "Edit A &amp; B", title: "Edit" }, { label: "Delete A &amp; B", title: "Delete" },
-      { label: "Copy the stream URL for A &amp; B", title: "Copy stream URL" } ]) {
-
-      assert.ok(mine.includes("title=\"" + title + "\" aria-label=\"" + label + "\""), "the icon titled " + title + " reads its channel");
-    }
-
-    assert.ok(generateChannelRowHtml("abc").includes("title=\"Disable\" aria-label=\"Disable ABC\""));
+    assert.deepEqual(icons.map(({ label }) => label), [ "Login status for A &amp; B", "Health for A &amp; B", "Edit A &amp; B", "More actions for A &amp; B" ],
+      "Login, Last tune, Edit and More each read the channel");
+    assert.deepEqual(icons.slice(2).map(({ title }) => title), [ "Edit", "More" ], "Edit's and More's titles stay short");
+    assert.equal(act(mine), "delete", "a channel of the user's own takes Delete in its More menu");
+    assert.equal(act(generateChannelRowHtml("abc")), "disable", "an enabled predefined channel takes Disable");
 
     await disablePredefinedChannels(["abc"]);
 
-    assert.ok(generateChannelRowHtml("abc").includes("title=\"Enable\" aria-label=\"Enable ABC\""));
+    assert.equal(act(generateChannelRowHtml("abc")), "enable", "and a disabled one Enable");
     await enablePredefinedChannels(["abc"]);
+
+    assert.doesNotMatch(mine, /title="(?:Delete|Disable|Enable)"/, "no row holds the act as an icon of its own");
   });
 });
 
@@ -1442,7 +1447,7 @@ describe("generateChannelEditor - the tabs and the source rows", () => {
     assert.match(plain, /<template class="source-custom-template">\n<li class="source-row" data-source-key="\+custom" data-default-rank="-1"/);
     assert.ok(rowOf(plain, "+custom").includes("Remove Source"));
     assert.equal(rowOf(plain, "+custom").includes("name=\"remove\""), false, "a row not yet saved has no removal to post");
-    assert.equal(rowOf(plain, "+custom").includes("badge"), false, "its name reads the chip's words, so no chip repeats them");
+    assert.equal(rowOf(plain, "+custom").includes("status-chip"), false, "its name reads the chip's words, so no chip repeats them");
     assert.ok(rowOf(plain, "+custom").includes("A URL you entered. It goes first by default and moves like any source."));
     assert.equal(rowOf(plain, "abc-hulu").includes("Remove Source"), false, "a catalog source cannot be removed");
     assert.equal(rowOf(plain, "abc").includes("Remove Source"), false);
@@ -1539,6 +1544,9 @@ describe("generateChannelEditor - automatic ranking in the Sources tab", () => {
 
     return editor.slice(start, editor.indexOf("</li>", start));
   };
+
+  // The markup of a line beneath a source's name that carries the down mark, a reason a tune tries the source later.
+  const downLine = (text: string): string => "<div class=\"source-line\" data-mark=\"down\">" + escapeHtml(text) + "</div>";
 
   // The read a source's facts are written under: its channel and its domain as a tune of it resolves them.
   const readOf = (sourceKey: string): { channel: NonNullable<ReturnType<typeof getResolvedChannel>>; domain: string } => {
@@ -1773,7 +1781,7 @@ describe("generateChannelEditor - automatic ranking in the Sources tab", () => {
 
       record("abc-hulu", "failed");
 
-      assert.match(hulu(), /<span class="badge badge-restart">Shaky<\/span>/, "one failure reads Shaky");
+      assert.match(hulu(), /<span class="status-chip status-chip-warning">Shaky<\/span>/, "one failure reads Shaky, in the warning colors");
       assert.ok(hulu().includes("Failed its last try."), "and its note states the one failure");
 
       clock.advance(3 * 60 * 60 * 1000);
@@ -1790,14 +1798,14 @@ describe("generateChannelEditor - automatic ranking in the Sources tab", () => {
       clock.advance(90 * 60 * 1000);
       record("abc-hulu", "failed");
 
-      assert.match(hulu(), /<span class="badge badge-restart">Failing<\/span>/, "another failure since the play reads Failing");
-      assert.ok(hulu().includes("Failed its last 2 tries. Automatic ranking tries it after the others for up to 2 more hours."),
-        "the note counts the band's failures, and the hours run from the newest of them");
+      assert.match(hulu(), /<span class="status-chip status-chip-error">Failing<\/span>/, "another failure since the play reads Failing, in the error colors");
+      assert.ok(hulu().includes(downLine("Failed its last 2 tries. Automatic ranking tries it after the others for up to 2 more hours.")),
+        "the note counts the band's failures, and the hours run from the newest of them, on one line marked down, since each sentence says it is tried later");
 
       record("abc-hulu", "failed");
       clock.advance(61 * 60 * 1000);
 
-      assert.ok(hulu().includes("Failed its last 2 tries. Automatic ranking tries it after the others for up to 1 more hour."),
+      assert.ok(hulu().includes(downLine("Failed its last 2 tries. Automatic ranking tries it after the others for up to 1 more hour.")),
         "the failure that left the window leaves the note's count, and one hour left reads alone");
     });
   });
@@ -1830,49 +1838,6 @@ describe("generateChannelEditor - automatic ranking in the Sources tab", () => {
       assert.doesNotMatch(rowOf(editor, "abc-hulu"), /Shaky|Failing|Failed its last/, "and Hulu's row carries no band chip or note");
       assert.doesNotMatch(editor, /Ranked above/, "and no row a move line");
     });
-  });
-});
-
-describe("generateChannelsPanel - validation errors block", () => {
-
-  test("a non-empty formErrors map renders a Validation Errors block with one HTML-escaped <li> per field", async () => {
-
-    /* formErrors is the map generateChannelsPanel renders as its Validation Errors block. When it is non-empty the panel emits the block with a <ul> carrying
-     * one <li> per entry, each rendering the field name in a <strong> and the message after it - both through escapeHtml. This asserts the count-per-field rule
-     * and the escaping of BOTH positions, so a regression that dropped escaping on either the field name or the message (an XSS vector, since messages can echo
-     * user input) surfaces.
-     */
-    await using ctx = await createIntegrationContext();
-
-    await initializePersistence(ctx);
-
-    // Put HTML markup in BOTH the field name and the message so a regression dropping escaping on either position is caught. A second plain entry asserts the
-    // one-<li>-per-field count.
-    const formErrors = new Map<string, string>();
-
-    formErrors.set("na<me>&", "Value has <script> & \"quotes\"");
-    formErrors.set("url", "Must be a valid URL");
-
-    const panel = generateChannelsPanel(undefined, undefined, undefined, formErrors);
-
-    assert.match(panel, /<div class="error-title">Validation Errors<\/div>/, "the Validation Errors block header must be present");
-
-    // Isolate the <ul> list so the <li> count reflects only the validation errors and not any incidental list elsewhere in the panel.
-    const ulStart = panel.indexOf("Please correct the following errors:");
-    const ulEnd = panel.indexOf("</ul>", ulStart);
-
-    assert.ok((ulStart >= 0) && (ulEnd > ulStart), "the validation error list must be delimited by the intro text and its closing </ul>");
-
-    const listBlock = panel.slice(ulStart, ulEnd);
-    const itemCount = (listBlock.match(/<li>/g) ?? []).length;
-
-    assert.equal(itemCount, formErrors.size, "exactly one <li> is rendered per formErrors entry");
-
-    // Both the field name and the message render with entity-encoded special characters, and the raw markup must not appear anywhere in the list block.
-    assert.match(listBlock, /<strong>na&lt;me&gt;&amp;<\/strong>: Value has &lt;script&gt; &amp; &quot;quotes&quot;/,
-      "both the field name and the message render with entity-encoded special characters");
-    assert.equal(listBlock.includes("na<me>&"), false, "the raw unescaped field name must not appear in the list block");
-    assert.equal(listBlock.includes("<script>"), false, "the raw unescaped message markup must not appear in the list block");
   });
 });
 
@@ -2044,8 +2009,8 @@ describe("generateChannelsPanel - the profile reference and the link that shows 
 
 describe("generateChannelsPanel - every menu item is a button", () => {
 
-  test("each item of the toolbar's menus, the tag filter's menu and the copy menu every row shares opens a button of type button, and a row's copy toggle names " +
-    "its own action and its channel", async () => {
+  test("each item of the toolbar's menus, the tag filter's menu and the More menu every row shares opens a button of type button, and a row's More button " +
+    "names its own action and its channel", async () => {
 
     // A button is what the keyboard reaches in a menu, and its type keeps a press from submitting a form around it.
     await using ctx = await createIntegrationContext();
@@ -2053,30 +2018,35 @@ describe("generateChannelsPanel - every menu item is a button", () => {
     await initializePersistence(ctx);
 
     const items = (html: string): string[] => Array.from(html.matchAll(/<\w+ [^>]*class="dropdown-item\b[^"]*"[^>]*>[^<]*(?:<svg.*?<\/svg>)?[^<]*/g), ([item]) => item);
-    const panelItems = items(generateChannelsPanel());
+    const panel = generateChannelsPanel();
+    const toolbarItems = items(generateChannelToolbar());
     const filterItems = items(generateTagFilterContent());
     const rowItems = items(generateChannelRowHtml("abc"));
+    const moreStart = panel.indexOf("<div id=\"channel-more-menu\"");
+    const moreMenu = panel.slice(moreStart, panel.indexOf("\n</div>", moreStart));
+    const moreItems = items(moreMenu);
 
     for(const label of [ "Add Channel", "Browse Service Channels", "Manage Tags", "Service Setup", "Import Channels (JSON)", "Import M3U Playlist",
       "Export Channels (JSON)" ]) {
 
-      assert.ok(panelItems.some((item) => item.endsWith(" " + label)), "the toolbar offers " + label);
+      assert.ok(toolbarItems.some((item) => item.endsWith(" " + label)), "the toolbar offers " + label);
     }
 
-    const copyItems = panelItems.filter((item) => item.includes(ACTIONS.copyStreamUrl));
-
     assert.deepEqual(filterItems.map((item) => item.replace(/^.*>/, "")), ["Show None"], "the tag filter offers Show None over a vocabulary");
-    assert.deepEqual(copyItems.map((item) => item.replace(/^.*>/, "")), [ "Copy HLS URL", "Copy MPEG-TS URL" ], "the copy menu every row shares offers its copy pair");
-    assert.equal(copyItems.some((item) => item.includes("data-channel-key")), false, "its items name no channel, reading the one it is open for");
+    assert.deepEqual(moreItems.map((item) => item.replace(/^.*>/, "").trim()), [ "Copy HLS URL", "Copy MPEG-TS URL", "Disable", "Enable", "Delete" ],
+      "the More menu every row shares offers its copy pair, then the channel's act, the one the row's channel takes");
+    assert.equal(moreMenu.split("<div class=\"dropdown-divider\"></div>").length, 2, "a rule stands in the menu");
+    assert.ok(moreMenu.indexOf("dropdown-divider") > moreMenu.indexOf("Copy MPEG-TS URL"), "between the copy pair and the channel's act");
+    assert.equal(moreItems.some((item) => item.includes("data-channel-key")), false, "its items name no channel, acting on the one it is open for");
     assert.deepEqual(rowItems, [], "a row holds no menu item of its own");
 
-    for(const item of [ ...panelItems, ...filterItems ]) {
+    for(const item of [ ...toolbarItems, ...filterItems, ...moreItems ]) {
 
       assert.ok(item.startsWith("<button type=\"button\" class=\"dropdown-item"), "a menu item is a button of type button: " + item.slice(0, 120));
     }
 
-    assert.match(generateChannelRowHtml("abc"), /<button type="button" class="btn-icon btn-icon-copy"[^>]* data-click-action="toggle-copy-menu" data-channel-key="abc">/,
-      "the copy toggle names its own action and its channel");
+    assert.match(generateChannelRowHtml("abc"), new RegExp("<button type=\"button\" class=\"btn-icon btn-icon-more\"[^>]* data-click-action=\"" +
+      ACTIONS.toggleMoreMenu + "\" data-channel-key=\"abc\""), "the More button names its own action and its channel");
   });
 });
 
@@ -2088,7 +2058,7 @@ describe("generateChannelsPanel - the toolbar's chevrons", () => {
 
     await initializePersistence(ctx);
 
-    const panel = generateChannelsPanel();
+    const panel = generateChannelToolbar();
     const hidden = "<span aria-hidden=\"true\">&#9662;</span>";
 
     for(const label of [ "Manage Channels", "Import / Export", "Quick Actions" ]) {
@@ -2102,22 +2072,16 @@ describe("generateChannelsPanel - the toolbar's chevrons", () => {
 
 describe("the landing page's other wide tables - each in the shared scroll box", () => {
 
-  test("every API Reference table, the Help table and the Custom Profiles table open directly inside the shared scroll box and close right before it", async () => {
+  test("every API Reference table and the Help table open directly inside the shared scroll box and close right before it", async () => {
 
     /* The box scrolls its table sideways at phone width, as the channel table's wrapper scrolls the channel table, so no wide table widens the page. Each
-     * generator joins its lines with "\n", so each box's tags sit on lines of their own around its table. The profiles table renders once a user profile exists,
-     * so the row seeds one.
+     * generator joins its lines with "\n", so each box's tags sit on lines of their own around its table.
      */
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
-    await mutateProfiles((data) => {
 
-      data.profiles["boxedProfile"] = { description: "A profile the scroll box row reads." };
-    });
-
-    const surfaces = [ [ "the API Reference", generateApiReferenceContent() ], [ "the Help tab", generateHelpContent() ],
-      [ "the Custom Profiles panel", generateCustomProfilesPanel() ] ] as const;
+    const surfaces = [ [ "the API Reference", generateApiReferenceContent() ], [ "the Help tab", generateHelpContent() ] ] as const;
 
     for(const [ surface, html ] of surfaces) {
 

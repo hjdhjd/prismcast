@@ -13,14 +13,15 @@ import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
 usePageTestCatalog();
 
-const { answerQuestion, clickRowAction, createUserChannel, dialogOpen, editSelectorData, failHeld, getDisplay, holdRequests, holdUndoDismissal, installFetchSpy,
+const { answerQuestion, createUserChannel, dialogOpen, editSelectorData, failHeld, hiddenOf, holdRequests, holdUndoDismissal, installFetchSpy,
   isFocused, openEditForm, readQuestion, releaseHeld, routeFetch, settled, showChannelsTab, valueOf } = await import("./config-runtime.helpers.ts");
 const { openLandingPage } = await import("../../../helpers/dom.helpers.ts");
 const { ACTIONS } = await import("../../../../src/routes/clientActions.shared.ts");
+const { CHANNEL_ACT_ATTRIBUTE, CHANNEL_MENU_IDS } = await import("../../../../src/routes/config/channels/menus.shared.ts");
 const { PLAYLIST_HINT } = await import("../../../../src/routes/config/channels/http/playlistHint.shared.ts");
 const { QUESTION_IDS } = await import("../../../../src/routes/root/question.shared.ts");
 const { UNSAVED_CHANGE_WARNING } = await import("../../../../src/routes/config/http/envelope.ts");
-const { enablePredefinedChannels, mutateChannels } = await import("../../../../src/config/userChannels.ts");
+const { disablePredefinedChannels, enablePredefinedChannels } = await import("../../../../src/config/userChannels.ts");
 const { buildChannelTablePatch } = await import("../../../../src/routes/config/channels/table.ts");
 
 describe("settings/backup: importChannels and importM3U", () => {
@@ -195,12 +196,12 @@ describe("channels/editor: submitChannelForm", () => {
 
     ctx.evaluate("document.querySelector('[data-click-action=\"" + ACTIONS.showAddChannelForm + "\"]').click();");
 
-    assert.equal(getDisplay(ctx, "add-channel-form"), "block", "precondition: the add form is open");
+    assert.equal(hiddenOf(ctx, "add-channel-form"), false, "precondition: the add form is open");
 
     ctx.evaluate("(() => { const name = document.getElementById('add-name'); name.value = 'Typed Name';" +
       " name.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' })); })();");
 
-    assert.equal(getDisplay(ctx, "add-channel-form"), "none", "Escape should close the add form");
+    assert.equal(hiddenOf(ctx, "add-channel-form"), true, "Escape should close the add form");
     assert.equal(valueOf(ctx, "add-name"), "Typed Name", "the add form should keep what it holds, as its Cancel does");
   });
 
@@ -227,7 +228,7 @@ describe("channels/editor: submitChannelForm", () => {
       ctx.evaluate(close);
       await ctx.flushAsync();
 
-      assert.equal(getDisplay(ctx, "add-channel-form"), "none", "precondition: the add form closed");
+      assert.equal(hiddenOf(ctx, "add-channel-form"), true, "precondition: the add form closed");
       assert.equal(isFocused(ctx, "manage-channels-btn"), true, "the Manage Channels button should hold the focus");
     });
   }
@@ -240,7 +241,7 @@ describe("channels/editor: submitChannelForm", () => {
     ctx.evaluate("document.getElementById('show-disabled-toggle').focus();");
     ctx.evaluate(cancel);
 
-    assert.equal(getDisplay(ctx, "add-channel-form"), "none", "precondition: Cancel closed the add form");
+    assert.equal(hiddenOf(ctx, "add-channel-form"), true, "precondition: Cancel closed the add form");
     assert.equal(isFocused(ctx, "show-disabled-toggle"), true, "the control focused outside the form should keep the focus");
   });
 
@@ -263,7 +264,7 @@ describe("channels/editor: submitChannelForm", () => {
 
     ctx.evaluate("document.activeElement.click();");
 
-    assert.equal(getDisplay(ctx, "add-channel-form"), "block", "the add form opens");
+    assert.equal(hiddenOf(ctx, "add-channel-form"), false, "the add form opens");
     assert.equal(ctx.evaluate("document.activeElement === document.querySelector('#add-channel-form .provider-pill')"), true, "its first service takes the focus");
     assert.deepEqual(ctx.evaluateJson("window.harnessFocusCalls.at(-1)"), { pill: true, preventScroll: false }, "and the page scrolls the form into view");
   });
@@ -277,7 +278,7 @@ describe("channels/editor: submitChannelForm", () => {
     ctx.evaluate("document.querySelector('[data-click-action=\"" + ACTIONS.showAddChannelForm + "\"]')" +
       ".dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));");
 
-    assert.equal(getDisplay(ctx, "add-channel-form"), "block", "the add form opens");
+    assert.equal(hiddenOf(ctx, "add-channel-form"), false, "the add form opens");
     assert.equal(isFocused(ctx, "manage-channels-btn"), true, "the menu's close leaves the focus on Manage Channels");
   });
 });
@@ -306,7 +307,7 @@ describe("channels/suggestions: the add form's hint for a URL on a predefined ch
     assert.equal(hint(), "One (1 source), Two (2 sources) available as predefined channels. Browse predefined channels");
 
     typeUrl("https://elsewhere.test/live");
-    assert.equal(getDisplay(ctx, "add-predefined-hint"), "none");
+    assert.equal(hiddenOf(ctx, "add-predefined-hint"), true);
   });
 
   test("its Browse link carries the dispatcher's prevent-default, so a click opens Browse and leaves the address as it was", async () => {
@@ -328,6 +329,29 @@ describe("channels/suggestions: the add form's hint for a URL on a predefined ch
     assert.equal(dialogOpen(ctx, "browse-modal"), true, "and opens Browse");
   });
 });
+
+/**
+ * The page's expression of a channel row's More button.
+ * @param key - The channel's key.
+ * @returns The expression.
+ */
+function moreOf(key: string): string {
+
+  return "document.querySelector('#display-row-" + key + " [data-click-action=\"" + ACTIONS.toggleMoreMenu + "\"]')";
+}
+
+// The page's expression of the channel item the More menu shows, the one act it offers the channel it is open for.
+const SHOWN_ACT = "document.querySelector('#" + CHANNEL_MENU_IDS.more + " [" + CHANNEL_ACT_ATTRIBUTE + "]:not([hidden])')";
+
+/**
+ * The page's statement that opens a channel's More menu by a key on its More button, then presses the channel item the menu shows, as a keyboard makes each.
+ * @param key - The channel's key.
+ * @returns The statement.
+ */
+function pressShownAct(key: string): string {
+
+  return "(() => { const more = " + moreOf(key) + "; more.focus(); more.click(); " + SHOWN_ACT + ".click(); })();";
+}
 
 describe("channels/actions: deleteChannel", () => {
 
@@ -351,23 +375,25 @@ describe("channels/actions: deleteChannel", () => {
   test("a press on a user channel's Delete sends one DELETE of that channel through the action the page registers, its toast offering Undo with the focus " +
     "on it", async () => {
 
-    // The page-test catalog serves no user channel, and Delete is served on a user channel's row alone, so the row first lands one through the create route's
-    // answered patch.
+    // The page-test catalog serves no user channel, and Delete is offered for a user channel alone, so the row first lands one through the create route's answered
+    // patch. Delete is pressed in the channel's More menu, whose close leaves the focus on the row's More button, from where the Undo takes it.
     await using ctx = await openLandingPage();
 
     const patch = await createUserChannel(ctx, { key: "press-delete", name: "Press Delete" });
 
     ctx.evaluate("window.harnessExports.channelTable.applyPatch(" + JSON.stringify(patch) + ");");
     installFetchSpy(ctx, { message: "Deleted.", previous: "the delete's record", success: true });
-    ctx.evaluate("document.querySelector('#display-row-press-delete [data-click-action=\"" + ACTIONS.deleteChannel + "\"]').focus();");
-    clickRowAction(ctx, "display-row-press-delete", ACTIONS.deleteChannel);
+    ctx.evaluate(pressShownAct("press-delete"));
+
+    assert.equal(ctx.evaluate("document.activeElement === " + moreOf("press-delete")), true, "precondition: the menu's close leaves the focus on the More button");
+
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
 
     assert.deepEqual(calls.map(({ method, url }) => ({ method, url })), [{ method: "DELETE", url: "/config/channels/press-delete" }], "one DELETE of the channel");
     assert.equal(ctx.evaluate("document.activeElement === document.querySelector('#toast-container .toast-action')"), true,
-      "the Undo takes the focus from the pressed Delete");
+      "the Undo takes the focus from the row's More button");
   });
 
   test("a deleted user channel comes back by its Undo through the channel restore route, the row and the restored words with it", async () => {
@@ -468,92 +494,37 @@ describe("channels/actions: togglePredefinedChannel and bulkTogglePredefined", (
     assert.equal(toasts[1]?.text, UNSAVED_CHANGE_WARNING, "the warning toast carries the sentence the server sent");
   });
 
-  /* The page serves the ae, abc, cnn and nbc rows in that order, each a predefined channel holding its toggle, under Show disabled's hiding. A press is the click a
-   * browser makes of Enter or Space on the focused toggle, through the page's dispatcher, and the booted server answers it. Every focus call from the press on
-   * is recorded with whether it lands on a toggle and the preventScroll it asked for. The channel store outlives a row's page, so each row that disables a
-   * channel enables it again as it ends.
+  /* The page serves the ae, abc, cnn and nbc rows in that order, each a predefined channel, under Show disabled's hiding. A press opens the channel's More menu by a
+   * key on its More button and presses the Disable or Enable the menu shows, each the click a browser makes of Enter or Space, through the page's dispatcher,
+   * and the booted server answers it. Every focus call from the press on is recorded with whether it lands on a More button and the preventScroll it asked for.
+   * The channel store outlives a row's page, so each row that disables a channel enables it again as it ends.
    */
-  const toggleOf = (key: string): string => "document.querySelector('#display-row-" + key + " [data-click-action=\"" + ACTIONS.togglePredefinedChannel + "\"]')";
   const pressToggle = (key: string): string => "(() => { window.harnessFocusCalls = []; const focus = HTMLElement.prototype.focus; " +
-    "HTMLElement.prototype.focus = function(options) { window.harnessFocusCalls.push({ preventScroll: options?.preventScroll ?? null, " +
-    "toggle: this.matches('[data-click-action=\"" + ACTIONS.togglePredefinedChannel + "\"]') }); return focus.call(this, options); }; " +
-    "const toggle = " + toggleOf(key) + "; toggle.focus(); toggle.click(); })();";
+    "HTMLElement.prototype.focus = function(options) { window.harnessFocusCalls.push({ more: this.matches('[data-click-action=\"" + ACTIONS.toggleMoreMenu + "\"]'), " +
+    "preventScroll: options?.preventScroll ?? null }); return focus.call(this, options); }; })();" + pressShownAct(key);
 
-  test("with disabled channels shown, a focused Disable lands on the Enable its rebuilt row holds, its focus asking no scroll of its own", async () => {
+  test("with disabled channels shown, Disable pressed in the More menu a key opened lands the focus on the More button its rebuilt row holds, which offers " +
+    "Enable, its focus asking no scroll of its own", async () => {
 
     await using ctx = await openLandingPage();
 
     try {
 
       ctx.evaluate("document.querySelector('.channel-table').classList.remove('hide-disabled');");
+      ctx.evaluate("window.harnessOldMore = " + moreOf("abc") + ";");
       ctx.evaluate(pressToggle("abc"));
       await ctx.flushAsync();
 
-      assert.equal(ctx.evaluate(toggleOf("abc") + ".getAttribute('data-enabled')"), "true", "precondition: the row is rebuilt with its Enable");
-      assert.equal(ctx.evaluate("document.activeElement === " + toggleOf("abc")), true, "the Enable holds the focus");
-      assert.deepEqual((ctx.evaluateJson("window.harnessFocusCalls") as unknown[]).at(-1), { preventScroll: true, toggle: true },
+      assert.equal(ctx.evaluate("window.harnessOldMore.isConnected"), false, "precondition: the row is rebuilt");
+      assert.equal(ctx.evaluate("document.activeElement === " + moreOf("abc")), true, "the rebuilt row's More button holds the focus");
+      assert.deepEqual((ctx.evaluateJson("window.harnessFocusCalls") as unknown[]).at(-1), { more: true, preventScroll: true },
         "with a focus that asks no scroll of its own");
+
+      ctx.evaluate(moreOf("abc") + ".click();");
+
+      assert.equal(ctx.evaluate(SHOWN_ACT + ".textContent.trim()"), "Enable", "the menu then offers abc Enable");
     } finally {
 
-      await enablePredefinedChannels(["abc"]);
-    }
-  });
-
-  test("with disabled channels hidden, a focused Disable lands on the toggle of the next shown row, and on the last row on the previous row's", async () => {
-
-    await using ctx = await openLandingPage();
-
-    try {
-
-      ctx.evaluate(pressToggle("abc"));
-      await ctx.flushAsync();
-
-      assert.equal(ctx.evaluate("window.getComputedStyle(document.getElementById('display-row-abc')).display"), "none", "precondition: the disabled row hides");
-      assert.equal(ctx.evaluate("document.activeElement === " + toggleOf("cnn")), true, "the next shown row's toggle holds the focus");
-
-      ctx.evaluate(pressToggle("nbc"));
-      await ctx.flushAsync();
-
-      assert.equal(ctx.evaluate("document.activeElement === " + toggleOf("cnn")), true, "with no shown row after it, the previous shown row's toggle holds the focus");
-    } finally {
-
-      await enablePredefinedChannels([ "abc", "nbc" ]);
-    }
-  });
-
-  test("with disabled channels hidden, a focused Disable passes over the user channel's row after it, which holds no toggle, to the next shown row's", async () => {
-
-    // The row writes a user channel of its own, named to sort between abc and cnn, brings its display row onto the page through the builder's patch, and takes
-    // the channel away as it ends.
-    await using ctx = await openLandingPage();
-
-    const userChannel = "bay";
-    const userRow = "document.getElementById('display-row-" + userChannel + "')";
-
-    await mutateChannels((data) => {
-
-      data.channels[userChannel] = { name: "Bay News", url: "https://bay.example.test/live" };
-    });
-
-    try {
-
-      ctx.evaluate("window.harnessExports.channelTable.applyPatch(" + JSON.stringify(buildChannelTablePatch([userChannel])) + ");");
-
-      assert.equal(ctx.evaluate("document.getElementById('display-row-abc').nextElementSibling === " + userRow), true,
-        "precondition: the user channel's row follows abc's");
-      assert.notEqual(ctx.evaluate("window.getComputedStyle(" + userRow + ").display"), "none", "precondition: and shows");
-
-      ctx.evaluate(pressToggle("abc"));
-      await ctx.flushAsync();
-
-      assert.equal(ctx.evaluate("window.getComputedStyle(document.getElementById('display-row-abc')).display"), "none", "precondition: the disabled row hides");
-      assert.equal(ctx.evaluate("document.activeElement === " + toggleOf("cnn")), true, "the toggle of the shown row after the user channel's holds the focus");
-    } finally {
-
-      await mutateChannels((data) => {
-
-        Reflect.deleteProperty(data.channels, userChannel);
-      });
       await enablePredefinedChannels(["abc"]);
     }
   });
@@ -584,7 +555,71 @@ describe("channels/actions: togglePredefinedChannel and bulkTogglePredefined", (
     await ctx.flushAsync();
 
     assert.deepEqual(ctx.evaluateJson("window.harnessFocusCalls"), [], "nothing is focused");
-    assert.equal(ctx.evaluate("document.activeElement === " + toggleOf("abc")), true, "and the toggle keeps the focus");
+    assert.equal(ctx.evaluate("document.activeElement === " + moreOf("abc")), true, "and the row's More button keeps the focus");
+  });
+
+  test("Disable pressed in the More menu after a second row's More button moved it acts on the channel the menu is open for, the second row's", async () => {
+
+    // The menu opens for abc, then cnn's More button moves it to cnn in one press, and Disable in it sends the one toggle, naming cnn.
+    await using ctx = await openLandingPage();
+
+    installFetchSpy(ctx, { error: "The channel could not be toggled.", success: false });
+    ctx.evaluate(moreOf("abc") + ".click();");
+    ctx.evaluate(pressShownAct("cnn"));
+    await ctx.flushAsync();
+
+    const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
+
+    assert.deepEqual(calls.map(({ body, url }) => ({ body: JSON.parse(body ?? "{}") as unknown, url })), [{ body: { enabled: false, key: "cnn" },
+      url: "/config/channels/toggle-predefined" }], "one toggle, of cnn");
+  });
+
+  test("the More menu's channel item reads Disable for an enabled predefined row, Enable for a disabled one with Show disabled on, and Delete for a user " +
+    "channel", async () => {
+
+    await using ctx = await openLandingPage();
+
+    try {
+
+      const patch = await createUserChannel(ctx, { key: "menu-act", name: "Menu Act" });
+
+      ctx.evaluate("window.harnessExports.channelTable.applyPatch(" + JSON.stringify(patch) + ");");
+      await disablePredefinedChannels(["abc"]);
+      ctx.evaluate("window.harnessExports.channelTable.applyPatch(" + JSON.stringify(buildChannelTablePatch(["abc"])) + ");");
+      ctx.evaluate("document.getElementById('show-disabled-toggle').click();");
+
+      const offered = (key: string): unknown => ctx.evaluateJson("(() => { " + moreOf(key) + ".click(); return Array.from(document.querySelectorAll('#" +
+        CHANNEL_MENU_IDS.more + " [" + CHANNEL_ACT_ATTRIBUTE + "]')).filter((item) => !item.hidden).map((item) => item.textContent.trim()); })()");
+
+      assert.deepEqual([ offered("cnn"), offered("abc"), offered("menu-act") ], [ ["Disable"], ["Enable"], ["Delete"] ]);
+    } finally {
+
+      await enablePredefinedChannels(["abc"]);
+    }
+  });
+
+  test("with a channel's More menu open, a patch that disables the channel leaves the menu offering Enable", async () => {
+
+    // Show disabled is on, so the patch rebuilds abc's row in place under the open menu, as a change from another tab or session lands while it is open.
+    await using ctx = await openLandingPage();
+
+    try {
+
+      ctx.evaluate("document.getElementById('show-disabled-toggle').click();");
+      ctx.evaluate(moreOf("abc") + ".click();");
+
+      assert.equal(ctx.evaluate(SHOWN_ACT + ".textContent.trim()"), "Disable", "precondition: the menu opens offering abc Disable");
+
+      await disablePredefinedChannels(["abc"]);
+      ctx.evaluate("window.harnessExports.channelTable.applyPatch(" + JSON.stringify(buildChannelTablePatch(["abc"])) + ");");
+
+      assert.equal(ctx.evaluate("document.getElementById('" + CHANNEL_MENU_IDS.more + "').matches(':popover-open')"), true,
+        "precondition: the menu stays open beside the rebuilt row");
+      assert.equal(ctx.evaluate(SHOWN_ACT + ".textContent.trim()"), "Enable", "the open menu offers abc Enable");
+    } finally {
+
+      await enablePredefinedChannels(["abc"]);
+    }
   });
 });
 

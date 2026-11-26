@@ -1,0 +1,108 @@
+/* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
+ *
+ * toasts.ts: The rules of the components layer for the toast host and its toasts: the one surface every kind draws on, the glyph that tells a toast's kind,
+ * the spinner a toast standing for work under way draws in the glyph's place, the action and the close, and a toast's entrance and exit.
+ */
+import { MEDIA } from "./widths.ts";
+import { TOAST_BUSY_CLASS } from "../components.shared.ts";
+
+/* Every kind of toast draws on the floating surface a menu draws on, and tells its kind by the glyph at its start alone. The sheet draws the glyph from the kind's
+ * class, so the message stays the toast's first node: the toast's ::before is the glyph's disc, in the tint of the kind's color, and its ::after is the mark,
+ * centered over the disc in that color, drawn by its own border or backgrounds. A success draws a tick, an error a cross, a warning an exclamation mark and an
+ * info a neutral i on the quiet fill.
+ */
+
+// The toast's padding before its glyph, and the glyph's disc, whose center the mark stands on.
+const GLYPH_START = 12;
+const GLYPH_DISC = 24;
+
+// The spinner a toast standing for work under way draws in the disc's place, centered in the room the disc would take.
+const SPINNER = 15;
+
+/**
+ * A stroke across a mark's box at an angle, through the box's center and out to its corners.
+ * @param angle - The angle of the gradient line the stroke crosses.
+ * @returns The background layer.
+ */
+function stroke(angle: string): string {
+
+  return "linear-gradient(" + angle + ", transparent calc(50% - 1px), currentColor calc(50% - 1px) calc(50% + 1px), transparent calc(50% + 1px))";
+}
+
+/**
+ * A bar as wide as a mark's box, at its top or its bottom.
+ * @param edge - The edge the bar stands at.
+ * @param height - The bar's height, in pixels.
+ * @returns The background layer.
+ */
+function bar(edge: "bottom" | "top", height: number): string {
+
+  return "linear-gradient(currentColor, currentColor) " + edge + " / 100% " + String(height) + "px no-repeat";
+}
+
+// Each kind's glyph: the tint its disc takes, the color its mark takes, and the mark's box and how it is drawn.
+const GLYPHS = {
+
+  error: { disc: "var(--glyph-danger)", mark: "var(--interactive-danger)", shape: "width: 10px; height: 10px; background: " + stroke("45deg") + ", " +
+    stroke("-45deg") + ";" },
+  info: { disc: "var(--surface-quiet)", mark: "var(--text-secondary)", shape: "width: 2px; height: 10px; background: " + bar("top", 2) + ", " + bar("bottom", 6) + ";" },
+
+  // The tick is a box's left and lower borders turned a quarter back, raised a pixel so its weight sits on the disc's center, as a finished wizard step's is.
+  success: { disc: "var(--glyph-success)", mark: "var(--stream-healthy)", shape: "width: 8px; height: 4px; border: solid; border-width: 0 0 2px 2px; " +
+    "translate: -50% calc(-50% - 1px); rotate: -45deg;" },
+  warning: { disc: "var(--status-warning-bg)", mark: "var(--status-warning-text)", shape: "width: 2px; height: 10px; background: " + bar("top", 6) + ", " +
+    bar("bottom", 2) + ";" }
+} as const;
+
+/**
+ * Generates the rules of the toast host and its toasts.
+ * @returns CSS rules as a string.
+ */
+export function generateToastStyles(): string {
+
+  return [
+
+    /* The host is a manual popover, so it stands in the browser's top layer, and the page moves it into the dialog it serves so its toasts stand above that dialog.
+     * The browser's own popover box, its inset, margin, border, padding, background and scroll, is set aside so the host keeps its place under the bar at the
+     * window's upper right, its toasts set against its right edge, and its text keeps its own alignment inside a dialog that centers its own. A closed popover
+     * keeps the browser's hidden display, so the column is the open host's alone. The host takes no press, so the page around a toast stays live, and each toast
+     * takes its own.
+     */
+    ".toast-container { position: fixed; inset: 72px 20px auto auto; margin: 0; border: none; padding: 0; background: none; overflow: visible; text-align: left; " +
+      "flex-direction: column; align-items: flex-end; gap: 8px; pointer-events: none; }",
+    ".toast-container:popover-open { display: flex; }",
+
+    // A toast is a row on the floating surface at the menu radius, ringed by the hairline over a near shade and a far one: its glyph, its message, then its action
+    // and its close together at its end, the first of the two taking the room the message leaves. A message keeps the line breaks its caller writes. At a phone's
+    // width the host keeps the same gutter on its left, and a toast takes no least width, so no toast runs past the window.
+    ".toast { position: relative; display: flex; align-items: center; gap: 10px; box-sizing: border-box; min-width: 280px; max-width: 440px; " +
+      "padding: 9px 9px 9px " + String(GLYPH_START) + "px; border-radius: var(--radius-xl); background: var(--surface-overlay); " +
+      "box-shadow: 0 0 0 1px var(--border-hairline), 0 2px 6px var(--shadow-float-near), 0 12px 40px var(--shadow-float-far); color: var(--text-primary); " +
+      "font-size: var(--type-control); line-height: 1.4; white-space: pre-line; pointer-events: auto; animation: toastIn 0.3s ease-out; }",
+    MEDIA.phone + " { .toast-container { left: 20px; } .toast { min-width: 0; } }",
+    ".toast > button:first-of-type { margin-left: auto; }",
+    ".toast-action { flex: none; }",
+
+    // The glyph: the disc, then the mark centered over it, each kind drawing its own from its class.
+    ".toast::before { content: \"\"; flex: none; width: " + String(GLYPH_DISC) + "px; height: " + String(GLYPH_DISC) + "px; border-radius: 50%; }",
+    ".toast::after { content: \"\"; position: absolute; top: 50%; left: " + String(GLYPH_START + (GLYPH_DISC / 2)) + "px; translate: -50% -50%; }",
+    ...Object.entries(GLYPHS).flatMap(([ kind, { disc, mark, shape } ]) => [ ".toast." + kind + "::before { background: " + disc + "; }",
+      ".toast." + kind + "::after { color: " + mark + "; " + shape + " }" ]),
+
+    // A toast standing for work under way draws the spinner in the disc's place, a ring of the quiet fill whose top arc turns in the accent, and no mark. The rules
+    // follow the kinds' at the same specificity, so the spinner stands whatever the toast's kind.
+    ".toast." + TOAST_BUSY_CLASS + "::before { box-sizing: border-box; width: " + String(SPINNER) + "px; height: " + String(SPINNER) + "px; " +
+      "margin-inline: " + String((GLYPH_DISC - SPINNER) / 2) + "px; border: 2px solid var(--surface-quiet); border-top-color: var(--interactive-primary); " +
+      "background: none; animation: spin 0.8s linear infinite; }",
+    ".toast." + TOAST_BUSY_CLASS + "::after { content: none; }",
+
+    /* A toast slides in from the window's edge and a dismissed one slides out, and a toast the host's move carried keeps its place with no second entrance. The
+     * page removes a dismissed toast on the end of its exit, so the exit is an animation under every motion preference: the state layer's guard for reduced
+     * motion shortens it to an instant, and the toast still leaves.
+     */
+    ".toast.toast-shown { animation: none; }",
+    ".toast.toast-exit { animation: toastOut 0.3s ease-in forwards; }",
+    "@keyframes toastIn { from { transform: translateX(120%); opacity: 0; } to { transform: translateX(0); opacity: 1; } }",
+    "@keyframes toastOut { from { transform: translateX(0); opacity: 1; } to { transform: translateX(120%); opacity: 0; } }"
+  ].join("\n");
+}

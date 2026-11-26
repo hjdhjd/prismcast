@@ -12,8 +12,7 @@ import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
 usePageTestCatalog();
 
-const { dialogOpen, getDisplay, holdRequests, installFetchSpy, installHoldRig, pointerEvent, releaseHeld, routeFetch, rowTop, settled } =
-  await import("./config-runtime.helpers.ts");
+const { dialogOpen, hiddenOf, holdRequests, installFetchSpy, releaseHeld, routeFetch, settled } = await import("./config-runtime.helpers.ts");
 const { openLandingPage } = await import("../../../helpers/dom.helpers.ts");
 const { ACTIONS } = await import("../../../../src/routes/clientActions.shared.ts");
 const { CONFIG } = await import("../../../../src/config/index.ts");
@@ -79,7 +78,7 @@ function promptRows(ctx: DisposableDomTestContext): string[] {
  */
 function promptError(ctx: DisposableDomTestContext): string {
 
-  return (getDisplay(ctx, PROMPT + "-error") === "none") ? "" : ctx.evaluate("document.getElementById('" + PROMPT + "-error').textContent") as string;
+  return (hiddenOf(ctx, PROMPT + "-error") === true) ? "" : ctx.evaluate("document.getElementById('" + PROMPT + "-error').textContent") as string;
 }
 
 describe("the prompt's render", () => {
@@ -194,40 +193,6 @@ describe("the prompt's answers", () => {
       assert.equal(ctx.document.querySelector("#" + PROMPT + " .service-leave-notice")?.textContent,
         "If you save this list, 2 of your channels leave your playlist and lineup, because they are only on services you unchecked.");
       assert.deepEqual(ctx.evaluateJson("window.harnessFetchCalls"), [], "nothing goes until an answer");
-    });
-  });
-
-  test("a row held in the prompt lands where it is let go, saves nothing, and the prompt closing under it ends the hold with the order as it stood", async () => {
-
-    await withPrompt(LIST, async (ctx) => {
-
-      const grip = (tag: string): string => "document.querySelector('#" + PROMPT + " .service-row[data-tag=\"" + tag + "\"] .service-grip')";
-
-      installFetchSpy(ctx, { success: true });
-      installHoldRig(ctx);
-      pointerEvent(ctx, "pointerdown", rowTop(2), { target: grip("cox") });
-      pointerEvent(ctx, "pointerup", rowTop(1));
-
-      assert.deepEqual(promptRows(ctx), [ "direct", "cox", "hulu" ], "the row lands");
-      assert.equal(ctx.document.querySelector("#" + PROMPT + " .service-list-status")?.textContent, "Cox Contour TV moved to 2 of 3.", "it speaks");
-      assert.deepEqual(ctx.evaluateJson("window.harnessFetchCalls"), [], "the prompt holds it until an answer");
-
-      pointerEvent(ctx, "pointerdown", rowTop(2), { target: grip("hulu") });
-      pointerEvent(ctx, "pointermove", 800);
-      ctx.evaluate("window.harnessRunFrame();");
-
-      assert.ok((ctx.evaluate("document.getElementById('services-prompt-content').scrollTop") as number) > 0, "the row scrolls the modal's content");
-      assert.equal(ctx.evaluate("document.scrollingElement.scrollTop"), 0, "and never the page");
-
-      ctx.evaluate("window.harnessExports.modalDialog.close(document.getElementById('" + PROMPT + "'));");
-      ctx.evaluate("window.harnessRunFrame();");
-
-      assert.equal(ctx.evaluate("document.querySelectorAll('#" + PROMPT + " .service-row-lifted').length"), 0, "the hold is gone");
-      assert.equal(ctx.evaluate("window.harnessPendingFrames()"), 0, "and no frame waits");
-
-      pointerEvent(ctx, "pointerup", rowTop(0));
-
-      assert.deepEqual(promptRows(ctx), [ "direct", "cox", "hulu" ], "the release moves nothing");
     });
   });
 

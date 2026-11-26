@@ -61,6 +61,7 @@ const EXPECTED_FUNCTION_EXPORTS = [
   "noop",
   "nthOf",
   "pendingBodyFetch",
+  "readStylesheetBlocks",
   "readTopLayer",
   "registeredScript",
   "requireElement",

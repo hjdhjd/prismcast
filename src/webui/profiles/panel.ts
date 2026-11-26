@@ -2,6 +2,7 @@
  *
  * panel.ts: The Custom Profiles panel: what a profile write's answer places on the page, and the deletion of a custom profile.
  */
+import { PROFILE_EXPORT_BUTTON_ID, PROFILE_EXPORT_DIALOG_ID } from "../../routes/config/services.shared.ts";
 import { applySavedServiceOrder, queueServicesSave } from "../services/saveQueue.ts";
 import { attributeOf, pageElement } from "../kit/dom.ts";
 import { extractErrorMessage, postJson, readAnswer } from "../kit/answers.ts";
@@ -30,14 +31,18 @@ export interface ProfileLanding {
  * Shows the answer a profile write landed with, without a reload: the Custom Profiles panel with its service icons drawn, then the Services panel, its link and the
  * channel rows, whose service tags and labels read the profiles and domain mappings the write changed. The panel this writes holds the import and export dialogs,
  * so every caller closes its dialog first, and the dialog stack reads the page anew once the panel is written, dropping a dialog that left the page with it, so
- * no rewrite leaves the stack serving a dialog off the page.
+ * no rewrite leaves the stack serving a dialog off the page. The toolbar's Export stands outside the panel and acts through the panel's export dialog, which the
+ * server renders while the user holds a profile of their own, so Export shows exactly while the placed panel holds that dialog.
  * @param answer - The write's answer.
  */
 export function applyProfilePanel(answer: ProfileLanding): void {
 
   if(answer.panelHtml) {
 
-    pageElement("#channels-subtab-custom-profiles .section", HTMLElement).innerHTML = answer.panelHtml;
+    const panel = pageElement("#channels-subtab-custom-profiles .section", HTMLElement);
+
+    panel.innerHTML = answer.panelHtml;
+    pageElement("#" + PROFILE_EXPORT_BUTTON_ID, HTMLButtonElement).hidden = panel.querySelector("#" + PROFILE_EXPORT_DIALOG_ID) === null;
     modalDialog.refresh();
     processServiceDisplays();
   }

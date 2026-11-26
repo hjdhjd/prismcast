@@ -8,6 +8,7 @@ import { extractErrorMessage, postJson, readAnswer } from "../kit/answers.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import { applyProfilePanel } from "./panel.ts";
 import { escapeHtml } from "../../utils/markup.shared.ts";
+import { generateStatusChip } from "../../routes/components.shared.ts";
 import { modalDialog } from "../kit/modal.ts";
 import { pageElement } from "../kit/dom.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
@@ -43,8 +44,8 @@ export async function runProfileTest(url: string, selectors: TestSelectors): Pro
     }
 
     // What the dialog shows is set before it opens, because its open places the focus on its first control that shows.
-    pageElement("#test-selector-results", HTMLElement).style.display = "none";
-    pageElement("#test-check-btn", HTMLElement).style.display = (Object.keys(testSelectors).length > 0) ? "" : "none";
+    pageElement("#test-selector-results", HTMLElement).hidden = true;
+    pageElement("#test-check-btn", HTMLElement).hidden = Object.keys(testSelectors).length === 0;
     modalDialog.open(pageElement("#test-modal", HTMLDialogElement));
   } catch(error) {
 
@@ -72,31 +73,32 @@ export async function checkSelectors(): Promise<void> {
 
     if(!answer.success) {
 
-      results.innerHTML = "<p style=\"color: var(--status-error-text);\">Check failed.</p>";
-      results.style.display = "block";
+      results.innerHTML = "<p class=\"selector-check-error\">Check failed.</p>";
+      results.hidden = false;
 
       return;
     }
 
-    let html = "<table style=\"width: 100%; font-size: 13px; margin: 12px 0;\">";
+    let html = "<table class=\"selector-check-table\">";
 
+    // A selector that found elements reads as a success chip, and one that found none or is not a selector as an error chip, each saying what the check read.
     for(const [ name, result ] of Object.entries(answer.results)) {
 
-      const color = (result.valid && (result.count > 0)) ? "var(--status-success-text)" : "var(--status-error-text)";
+      const words = result.valid ? String(result.count) + " element(s)" : "Invalid selector";
 
-      html += "<tr><td style=\"padding: 4px 8px;\">" + escapeHtml(name) + "</td>";
-      html += "<td style=\"padding: 4px 8px; color: " + color + ";\">" + (result.valid ? String(result.count) + " element(s)" : "Invalid selector") + "</td></tr>";
+      html += "<tr><td>" + escapeHtml(name) + "</td>";
+      html += "<td>" + generateStatusChip({ kind: (result.valid && (result.count > 0)) ? "success" : "error", label: words }) + "</td></tr>";
     }
 
     html += "</table>";
     results.innerHTML = html;
-    results.style.display = "block";
+    results.hidden = false;
   } catch(error) {
 
     // eslint-disable-next-line no-console -- The dialog says the check failed, so the console alone carries why.
     console.error("Selector check request failed.", error);
-    results.innerHTML = "<p style=\"color: var(--status-error-text);\">Check request failed.</p>";
-    results.style.display = "block";
+    results.innerHTML = "<p class=\"selector-check-error\">Check request failed.</p>";
+    results.hidden = false;
   }
 }
 

@@ -118,8 +118,8 @@ describe("generateWizardModal", () => {
 
   test("hides buttons whose visible flag is false", () => {
 
-    // The attrs literal in generateWizardButton is authored alphabetically and serializeAttrs preserves insertion order, so style is not guaranteed to be the
-    // last attribute. Match the style attribute as a standalone token.
+    // The attrs literal in generateWizardButton is authored alphabetically and serializeAttrs preserves insertion order, so hidden is not guaranteed to be the
+    // last attribute. Match the hidden attribute as a standalone token, and no inline style beside it.
     const html = generateWizardModal({
 
       buttons: [{ label: "Hidden", position: "right", visible: false }],
@@ -127,7 +127,8 @@ describe("generateWizardModal", () => {
       title: "T"
     });
 
-    assert.match(html, /<button[^>]* style="display: none;"[^>]*>Hidden<\/button>/);
+    assert.match(html, /<button[^>]* hidden(?: [^>]*)?>Hidden<\/button>/);
+    assert.doesNotMatch(html, /\sstyle=/, "the hidden button carries no inline style");
   });
 
   test("renders the description below the title when provided", () => {
@@ -162,7 +163,8 @@ describe("generateWizardModal", () => {
       title: "T"
     });
 
-    assert.match(html, /<div id="my-err" class="wizard-error" style="display: none;"><\/div>/);
+    assert.match(html, /<div id="my-err" class="wizard-error" hidden><\/div>/);
+    assert.doesNotMatch(html, /\sstyle=/, "the error div carries no inline style");
   });
 
   test("omits the validation error div when errorId is not provided", () => {
@@ -252,16 +254,18 @@ describe("generateWizardModal", () => {
 
   test("respects the width override on the dialog's box", () => {
 
-    // The option sets the box's width, so the sheet's max-width on the box still caps it against the viewport.
+    // The option names one of the stylesheet's dialog sizes after the dialog's class, whose width the sheet gives the box under its max-width, which still caps
+    // it against the viewport.
     const html = generateWizardModal({
 
       buttons: [],
       id: "w",
-      title: "T",
-      width: "500px"
+      size: "wide",
+      title: "T"
     });
 
-    assert.match(html, /<dialog id="w" class="wizard-modal" style="width: 500px;"/);
+    assert.match(html, /<dialog id="w" class="wizard-modal" data-dialog-size="wide"/);
+    assert.doesNotMatch(html, /\sstyle=/, "the dialog carries no inline width");
   });
 
   test("uses the default contentId of \"<id>-content\" when no contentId is provided", () => {

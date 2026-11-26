@@ -38,6 +38,7 @@
  *                             teardown signals and waits on, recording each signal and exiting on the ones it is told to)
  *   - server.helpers.ts       closeServer (a test server's close, every open connection ended first)
  *   - status.helpers.ts       collectStreamStatuses, StreamStatusCollector (one stream's health statuses, collected until the collector is disposed)
+ *   - stylesheet.helpers.ts   readStylesheetBlocks, StylesheetBlock (a stylesheet's blocks read by their braces, and the faults its braces show)
  *   - topLayer.helpers.ts     installTopLayer (the top layer stand-in the DOM tier installs on every window it builds), readTopLayer, TopLayerAnnouncement,
  *                             TopLayerReading (what a document's stand-in recorded of its announcements and holds in its top layer)
  *   - tune.helpers.ts         makeAfterSetupDeps (the collaborators a tune reaches after its setup returns), makePlayedSetupResult (the result a played
@@ -56,6 +57,7 @@ export type { FakeExecFile, FakeExecFileResult } from "./testing/exec.helpers.ts
 export type { FrameChain, FrameChainLevel, FrameEvaluate } from "./testing/frameChain.helpers.ts";
 export type { PauseSettle, SettleOnMockTimersOptions } from "./testing/mockTimers.helpers.ts";
 export type { StreamStatusCollector } from "./testing/status.helpers.ts";
+export type { StylesheetBlock } from "./testing/stylesheet.helpers.ts";
 export type { TopLayerAnnouncement, TopLayerReading } from "./testing/topLayer.helpers.ts";
 export type { TopLayerCall, TopLayerShim } from "./testing/document.helpers.ts";
 export { FakeCdpSession, FakeConnection } from "./testing/cdp.helpers.ts";
@@ -82,3 +84,4 @@ export { driveProtocolTimeout, makeFakeCdpPage } from "./testing/cdp.helpers.ts"
 export { pendingBodyFetch } from "./testing/fetch.helpers.ts";
 export { mockPagePauses, settleOnMockTimers } from "./testing/mockTimers.helpers.ts";
 export { makeAfterSetupDeps, makePlayedSetupResult } from "./testing/tune.helpers.ts";
+export { readStylesheetBlocks } from "./testing/stylesheet.helpers.ts";

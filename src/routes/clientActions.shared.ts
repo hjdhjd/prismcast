@@ -127,11 +127,11 @@ export const ACTIONS = {
   toggleChannelHealthPanel: "toggle-channel-health-panel",
   toggleChannelLoginPanel: "toggle-channel-login-panel",
   toggleColumn: "toggle-column",
-  toggleCopyMenu: "toggle-copy-menu",
   toggleDisabledVisibility: "toggle-disabled-visibility",
   toggleExportAll: "toggle-export-all",
   toggleHdhr: "toggle-hdhr",
   toggleInlineTagDropdown: "toggle-inline-tag-dropdown",
+  toggleMoreMenu: "toggle-more-menu",
   togglePredefinedChannel: "toggle-predefined-channel",
   toggleProfileFlag: "toggle-profile-flag",
   toggleProfileReference: "toggle-profile-reference",
@@ -151,8 +151,7 @@ export const ACTIONS = {
 } as const;
 
 /**
- * Compile-time union of every valid action name, derived from ACTIONS so it cannot drift. Action-accepting fields such as WizardModalButton.action and
- * ButtonOptions.action currently accept a plain string rather than this union; adopting ActionName on those fields is a future tightening this type makes
- * available, not a guarantee those fields already enforce.
+ * Compile-time union of every valid action name, derived from ACTIONS so it cannot drift. Action-accepting fields such as WizardModalButton.action accept a
+ * plain string rather than this union; adopting ActionName on those fields is a tightening this type makes available, not a guarantee those fields enforce.
  */
 export type ActionName = (typeof ACTIONS)[keyof typeof ACTIONS];

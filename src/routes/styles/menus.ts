@@ -1,0 +1,75 @@
+/* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
+ *
+ * menus.ts: The rules of the components layer for the menus and panels every toolbar, header and row control opens, and their items, with the distance a menu
+ * opens from its button and the room it keeps from the window's edge.
+ */
+import { MEDIA } from "./widths.ts";
+import { NO_TEXT_SELECTION } from "./base.ts";
+
+/**
+ * The distance a menu opens from its button, in pixels.
+ */
+export const MENU_GAP = 6;
+
+/**
+ * The room a menu keeps between itself and the window's edge, in pixels.
+ */
+export const MENU_EDGE_ROOM = 10;
+
+/**
+ * Generates the rules of the menus, their items and their dividers.
+ * @returns CSS rules as a string.
+ */
+export function generateMenuStyles(): string {
+
+  return [
+
+    ".dropdown { display: inline-block; }",
+
+    /* The shared menu primitive every toolbar, header and row menu on the page uses, a panel among them: an auto popover, which the browser keeps hidden until its
+     * button invokes it, placed by CSS anchor positioning against its button and following the button as the page scrolls. The rule's own placement, under its
+     * button with its left edge at the button's, keeps a bottom margin of the window's height, which no window has room for, so the menu stands there only when
+     * no listed placement holds it, still under its button. Each listed placement sets that margin back, so every browser chooses among the listed placements
+     * alone, whether or not it weighs a rule's own placement with them, trying them in the order of the height each leaves the menu, the most first, and taking
+     * the first that holds it. Beside its button the menu opens under it or above it at the drawn distance, its left edge at the button's or flipped leftward to
+     * its right edge at the button's, since a flip turns the margin with the menu, so a menu whose button stands in the window's lower half opens above it.
+     * Chrome reads no more than five entries of a fallback list, so each list is short and split by what a width needs. Past a phone's width the room on a
+     * button's wider side holds the menu's least width, and the list is the placements beside the button. At a phone's width a button mid-window can leave
+     * neither side that room, and the full-width placements take the place of the leftward ones.
+     *
+     * The containing block is the room on the chosen side, so the menu is no taller than that room less its gap and the edge room, scrolling inside itself when
+     * it is taller, and a scroll that reaches its end stays in it. Its width is held to that room less the edge room too, so it narrows to the room on its side
+     * down to its least width before that side is refused for it. The full-width placement opens it under its button or above it, centered on its button at
+     * its own width inside the window's edge room. A cap another module measures against the window outranks the room on a side: the bar's menus and a channel
+     * row's source panel are each held to the window less a margin of their own. The browser's own popover box is set aside for the menu's floating surface,
+     * ringed by the hairline over a near shade and a far one, at the menu radius, its color inherited from where the menu stands in the page.
+     */
+    ".dropdown-menu { inset: auto; margin: " + String(MENU_GAP) + "px 0 100vh; position-area: bottom span-right; position-try-order: most-height; " +
+      "position-try-fallbacks: --menu-beside, --menu-beside flip-block, --menu-beside flip-inline, --menu-beside flip-block flip-inline; box-sizing: border-box; " +
+      "min-width: 216px; max-width: calc(100% - " + String(MENU_EDGE_ROOM) + "px); max-height: calc(100% - " + String(MENU_GAP + MENU_EDGE_ROOM) + "px); " +
+      "overflow-y: auto; overscroll-behavior: contain; padding: 6px; border: none; border-radius: var(--radius-xl); background: var(--surface-overlay); " +
+      "box-shadow: 0 0 0 1px var(--border-hairline), 0 2px 6px var(--shadow-float-near), 0 12px 40px var(--shadow-float-far); color: inherit; " +
+      "font-size: var(--type-control); }",
+    "@position-try --menu-beside { margin-bottom: 0; }",
+    "@position-try --menu-wide { position-area: bottom span-all; margin: " + String(MENU_GAP) + "px " + String(MENU_EDGE_ROOM) + "px 0; }",
+    MEDIA.phone + " { .dropdown-menu { position-try-fallbacks: --menu-beside, --menu-beside flip-block, --menu-wide, --menu-wide flip-block; } }",
+
+    // A menu's item is a button drawn as the full-width row it holds, in the menu's font rather than a button's own, its corners rounded inside the menu's and
+    // washed by the quiet fill under the pointer. An item's icon takes one quiet color, whatever its kind, but for an item that removes what it names.
+    ".dropdown-item { display: block; box-sizing: border-box; width: 100%; padding: 7px 10px; border: none; border-radius: var(--radius-md); background: none; " +
+      "color: var(--text-primary); font: inherit; text-align: left; cursor: pointer; }",
+    ".dropdown-item:hover { background: var(--surface-quiet); }",
+    ".dropdown-item-icon { display: flex; align-items: center; gap: 10px; }",
+    ".dropdown-item-icon svg { flex-shrink: 0; color: var(--text-secondary); }",
+
+    // An item whose act removes what it names reads in the danger color, its icon with it.
+    ".dropdown-item-danger, .dropdown-item-danger.dropdown-item-icon svg { color: var(--interactive-danger); }",
+
+    // An option that qualifies the item above it, set in under it at the hint step.
+    ".dropdown-option { display: block; padding: 2px 12px 6px 24px; color: var(--text-secondary); font-size: var(--type-hint); cursor: pointer; " +
+      NO_TEXT_SELECTION + " }",
+
+    // A divider runs the menu's whole width, through its padding, in the hairline.
+    ".dropdown-divider { height: 1px; margin: 6px -6px; background: var(--border-hairline); }"
+  ].join("\n");
+}

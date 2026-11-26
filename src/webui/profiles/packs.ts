@@ -6,6 +6,7 @@ import type { PackImport, ProfileListing } from "../../routes/config/services.sh
 import { extractErrorMessage, postJson, readAnswer } from "../kit/answers.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
+import { PROFILE_EXPORT_DIALOG_ID } from "../../routes/config/services.shared.ts";
 import { applyProfilePanel } from "./panel.ts";
 import { escapeHtml } from "../../utils/markup.shared.ts";
 import { modalDialog } from "../kit/modal.ts";
@@ -213,9 +214,9 @@ export async function startServiceExport(opener?: HTMLElement): Promise<void> {
 
     pageElement("#export-profile-list", HTMLElement).innerHTML = html;
     pageElement("#export-select-all", HTMLInputElement).checked = true;
-    pageElement("#export-select-all-row", HTMLElement).style.display = (profiles.length > 1) ? "" : "none";
+    pageElement("#export-select-all-row", HTMLElement).hidden = profiles.length <= 1;
     pageElement("#export-include-channels", HTMLInputElement).checked = false;
-    modalDialog.open(pageElement("#export-modal", HTMLDialogElement), { opener });
+    modalDialog.open(pageElement("#" + PROFILE_EXPORT_DIALOG_ID, HTMLDialogElement), { opener });
   } catch(error) {
 
     // eslint-disable-next-line no-console -- The toast says the profiles failed to load, so the console alone carries why.
@@ -241,7 +242,7 @@ export function toggleExportAll(master: HTMLInputElement): void {
  */
 export function closeExportModal(): void {
 
-  modalDialog.close(pageElement("#export-modal", HTMLDialogElement));
+  modalDialog.close(pageElement("#" + PROFILE_EXPORT_DIALOG_ID, HTMLDialogElement));
 }
 
 /**

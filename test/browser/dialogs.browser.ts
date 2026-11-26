@@ -3,11 +3,15 @@
  * dialogs.browser.ts: The page's modal dialogs in the installed Google Chrome. The rows hold what the DOM tier's stand-in leaves to the browser: what Chrome
  * renders of a closed and an open dialog and of a closed popover, the Escape a dialog takes or keeps, the first focus the page places over the browser's own,
  * the page behind a dialog held still and out of reach, a first visit's wizard waiting in its tab, the toast host's box, a toast drawn above a menu opened before
- * it, the touch tooltip above a dialog, and the Undo a toast offers taking a trusted press, above a dialog and on the page.
+ * it, the glyph each kind of toast draws on the one surface and the spinner a toast for work under way draws, a dismissed toast leaving under a reduced-motion
+ * preference, the touch tooltip above a dialog, a ranked row laid out for the narrow Services prompt on a wide window, and the Undo a toast offers taking a
+ * trusted press, above a dialog and on the page.
  * Each row presses through Chrome's own keyboard and pointer and reads the page as it stands.
  */
+import type * as ProfileTestModule from "../../src/webui/profiles/test.ts";
+import type * as ToastModule from "../../src/webui/kit/toast.ts";
+import { PHONE, emulateTouch, openChannelEditor, openRow, pageModule, reachableControls, resolveInPage, settleFrames, useChrome } from "./browser.helpers.ts";
 import { describe, test } from "node:test";
-import { openRow, reachableControls, useChrome } from "./browser.helpers.ts";
 import { ACTIONS } from "../../src/routes/clientActions.shared.ts";
 import type { BrowserRow } from "./browser.helpers.ts";
 import { CONFIG } from "../../src/config/index.ts";
@@ -29,18 +33,9 @@ const CHANGELOG = { displayVersion: "1.0.0", items: ["A change the dialog lists.
 // The header's version link, which opens What's new.
 const VERSION_LINK = ".version-container a.version";
 
-/**
- * Has the row's page read as a touch device, whose primary input cannot hover, as an iPad's is. The page reads (hover: none) as its scripts start, so the
- * emulation is set before the row loads an address. Its session stays attached for the row's life, because a detach ends the emulation, and closes with the
- * row's browser context.
- * @param row - The row.
- */
-async function emulateTouch(row: BrowserRow): Promise<void> {
-
-  const session = await row.page.createCDPSession();
-
-  await session.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
-}
+// How long the toast that expires stands, and how long a row waits for a toast to leave the page, well past that time and past an exit shortened to an instant.
+const TOAST_EXPIRES_MS = 1000;
+const TOAST_LEAVE_MS = 3000;
 
 /**
  * Answers the page's changelog request with CHANGELOG, letting every other request through.
@@ -83,21 +78,6 @@ async function openManageTags(row: BrowserRow): Promise<void> {
   await row.page.click("#manage-channels-btn");
   await row.page.click("[data-click-action=\"" + ACTIONS.openTagManager + "\"]");
   await waitForDialog(row, "tag-manager-modal");
-}
-
-/**
- * Opens the editor of the channel table's first row through a press on its Edit button, and waits for the server's form to land in it.
- * @param row - The row, showing the Channels tab.
- */
-async function openFirstEditor(row: BrowserRow): Promise<void> {
-
-  await row.page.click(".channel-table [data-click-action=\"" + ACTIONS.showEditForm + "\"]");
-  await row.page.waitForFunction(() => {
-
-    const editor = document.getElementById("channel-editor") as HTMLDialogElement | null;
-
-    return (editor?.open ?? false) && ((editor?.querySelector("form input[id^=\"edit-name-\"]") ?? null) !== null);
-  });
 }
 
 /**
@@ -243,7 +223,7 @@ describe("the page's dialogs in Chrome", () => {
       return reading;
     }));
 
-    assert.deepEqual(popovers.map(({ name }) => name).toSorted(), [ "btn-icon-tooltip", "channel-copy-menu", "channel-source-panel", "column-picker-menu",
+    assert.deepEqual(popovers.map(({ name }) => name).toSorted(), [ "btn-icon-tooltip", "channel-more-menu", "channel-source-panel", "column-picker-menu",
       "health-popover-menu", "import-export-menu", "inline-tag-portal", "login-alert-menu", "manage-channels-menu", "playlist-hint-menu", "quick-actions-menu",
       "stream-popover-menu", "tag-filter-menu", "toast-container" ], "precondition: the page holds every menu, the toast host and the touch tooltip as popovers");
     assert.deepEqual(popovers.filter(({ rendered }) => rendered), [], "no popover renders while closed");
@@ -279,7 +259,7 @@ describe("the page's dialogs in Chrome", () => {
     await using row = await openRow(chrome());
 
     await row.load("/#channels");
-    await openFirstEditor(row);
+    await openChannelEditor(row);
 
     const field = "#channel-editor input[id^=\"edit-name-\"]";
     const typed = await row.page.$eval(field, (input) => input.value + " Typed");
@@ -363,6 +343,63 @@ describe("the page's dialogs in Chrome", () => {
     }
   });
 
+  test("in Set Your Service Order, a narrow dialog on a wide window, a ranked row's count stands under its name, as the same row's does on the Services tab at a " +
+    "phone's width", async () => {
+
+    /* The prompt opens over the Services tab, so one page holds the row on each surface. On the wide window the tab's list is wide, its row's count standing
+     * beside the name, and the prompt's list is narrow; at a phone's width the tab's list is narrow too. A count stands under its name where its top is at or
+     * below the foot of the name's words and its start is where they start, whether a logo leads the name or the room a logo would take.
+     */
+    await using row = await openRow(chrome());
+
+    const place = async (list: string): Promise<{ beside: boolean; under: boolean }> => {
+
+      await settleFrames(row);
+
+      const { count, name } = await row.page.$eval(list + " .service-row[data-tag=\"hulu\"]", (each) => {
+
+        const walker = document.createTreeWalker(each.querySelector(".service-name") ?? each, NodeFilter.SHOW_TEXT);
+        const range = document.createRange();
+
+        for(let text = walker.nextNode(); text; text = walker.nextNode()) {
+
+          if(text.textContent?.trim() === each.getAttribute("data-name")) {
+
+            range.selectNodeContents(text);
+
+            break;
+          }
+        }
+
+        return { count: each.querySelector(".service-count")?.getBoundingClientRect().toJSON() as DOMRect, name: range.getBoundingClientRect().toJSON() as DOMRect };
+      });
+
+      assert.ok(name.width > 0, "precondition: " + list + " holds the row's name");
+
+      return { beside: (count.left >= name.right) && (count.top < name.bottom), under: (count.top >= (name.bottom - 0.5)) && (Math.abs(count.left - name.left) <= 1) };
+    };
+
+    CONFIG.channels.servicesUpgrade = "prompt";
+
+    try {
+
+      await postJson(row, "/config/service-order", { services: [ "hulu", "direct", "yttv" ] });
+      await row.load("/#channels/services");
+      await waitForDialog(row, "services-prompt");
+
+      assert.deepEqual(await place("#channels-subtab-services"), { beside: true, under: false }, "precondition: on the wide window the tab's count stands beside");
+      assert.deepEqual(await place("#services-prompt"), { beside: false, under: true }, "the prompt's count stands under its name on the wide window");
+
+      await row.page.setViewport(PHONE);
+
+      assert.deepEqual(await place("#channels-subtab-services"), { beside: false, under: true }, "as the tab's does at a phone's width");
+    } finally {
+
+      CONFIG.channels.servicesUpgrade = "done";
+      setServiceOrder([]);
+    }
+  });
+
   test("a first visit's page takes a press on a tab while the wizard waits in the Channels tab, and the wizard is modal once that tab shows", async () => {
 
     await using row = await openRow(chrome(), { unseenWizard: true });
@@ -436,6 +473,58 @@ describe("the page's dialogs in Chrome", () => {
     assert.equal((await readDialog(row, "changelog-modal")).firstControl, true, "What's new's first focus is its first control");
   });
 
+  test("after a failed selector check, Profile Test's sentence saying so computes the error text's color, as it does when the check's request fails", async () => {
+
+    /* The test's start and its check are answered here as the server's routes answer them, since the server's own open a Chrome window for the profile: the start
+     * succeeds, the first check answers that it failed, and the second is refused before any answer, each drawing its sentence in place of the counts.
+     */
+    await using row = await openRow(chrome());
+
+    let checks = 0;
+
+    await row.page.setRequestInterception(true);
+    row.page.on("request", (request) => {
+
+      if(request.url() === row.urlFor("/config/profiles/test")) {
+
+        void request.respond({ body: JSON.stringify({ success: true }), contentType: "application/json", status: 200 });
+
+        return;
+      }
+
+      if(request.url() === row.urlFor("/config/profiles/test/check")) {
+
+        void (((++checks) === 1) ? request.respond({ body: JSON.stringify({ error: "No page.", success: false }), contentType: "application/json", status: 200 }) :
+          request.abort());
+
+        return;
+      }
+
+      void request.continue();
+    });
+
+    await row.load("/#channels/custom-profiles");
+
+    await using profileTest = await pageModule<typeof ProfileTestModule>(row, "webui/profiles/test.js");
+
+    const errorText = await resolveInPage(row, "color", "var(--status-error-text)");
+    const check = async (): Promise<{ color: string | null; open: boolean; sentence: string | null }> => row.page.evaluate(async (module) => {
+
+      await module.checkSelectors();
+
+      const sentence = document.querySelector("#test-selector-results p.selector-check-error");
+
+      return { color: sentence ? getComputedStyle(sentence).color : null, open: (document.getElementById("test-modal") as HTMLDialogElement | null)?.open ?? false,
+        sentence: sentence?.textContent ?? null };
+    }, profileTest);
+
+    await row.page.evaluate(async (module) => module.runProfileTest("dialogs.example.test", { matchSelector: ".tile" }), profileTest);
+
+    assert.deepEqual(await check(), { color: errorText, open: true, sentence: "Check failed." },
+      "a check the server answers as failed says so in the error text's color");
+    assert.deepEqual(await check(), { color: errorText, open: true, sentence: "Check request failed." }, "and so does a check whose request fails");
+  });
+
   test("the toast host's box stands at the window's upper right with a dialog open and with none, with no border of the browser's", async () => {
 
     await using row = await openRow(chrome());
@@ -459,14 +548,14 @@ describe("the page's dialogs in Chrome", () => {
     await row.page.keyboard.press("Enter");
     await row.page.waitForFunction(() => Array.from(document.querySelectorAll("#toast-container .toast")).some((toast) => toast.textContent.includes("hostplace")));
 
-    assert.deepEqual(await readHost(), { borders: [ "0px", "0px", "0px", "0px" ], parent: "tag-manager-modal", right: 20, top: 20 },
+    assert.deepEqual(await readHost(), { borders: [ "0px", "0px", "0px", "0px" ], parent: "tag-manager-modal", right: 20, top: 72 },
       "with the dialog open, the host stands in it at the window's upper right with no border");
     assert.equal(await paintsOnTop(row, "#toast-container"), true, "and draws above the dialog");
 
     await row.page.keyboard.press("Escape");
     await waitForDialog(row, "tag-manager-modal", false);
 
-    assert.deepEqual(await readHost(), { borders: [ "0px", "0px", "0px", "0px" ], parent: "BODY", right: 20, top: 20 },
+    assert.deepEqual(await readHost(), { borders: [ "0px", "0px", "0px", "0px" ], parent: "BODY", right: 20, top: 72 },
       "with none, the host stands on the body at the window's upper right with no border");
   });
 
@@ -503,13 +592,104 @@ describe("the page's dialogs in Chrome", () => {
       "a trusted press on its close button dismisses it");
   });
 
+  test("a toast of each kind draws its kind's glyph on the one surface every kind shares, no status box's rule reaching it, and a toast standing for work " +
+    "under way draws the spinner in the glyph's place", async () => {
+
+    await using row = await openRow(chrome());
+
+    await row.load("/");
+
+    await using toasts = await pageModule<typeof ToastModule>(row, "webui/kit/toast.js");
+
+    // Each kind's glyph as a person sees it: the tint of its disc and the color of its mark, each a token of the theme.
+    const glyphs = { error: [ "--glyph-danger", "--interactive-danger" ], info: [ "--surface-quiet", "--text-secondary" ],
+      success: [ "--glyph-success", "--stream-healthy" ], warning: [ "--status-warning-bg", "--status-warning-text" ] } as const;
+    const kinds = Object.keys(glyphs) as (keyof typeof glyphs)[];
+
+    // A toast of each kind, then one standing for work under way of the default kind, each staying until the row ends, read once every entrance has ended.
+    await row.page.evaluate((module, types) => {
+
+      for(const type of types) {
+
+        module.showToast("A toast of the " + type + " kind.", { duration: 0, type });
+      }
+
+      module.showToast("A toast for work under way.", { busy: true, duration: 0 });
+    }, toasts, kinds);
+    await row.page.waitForFunction(() => Array.from(document.querySelectorAll("#toast-container .toast")).every((toast) => toast.getAnimations().length === 0));
+
+    // Each toast's message node, its surface, and its glyph's disc and mark as Chrome draws them.
+    const read = await row.page.evaluate(() => Array.from(document.querySelectorAll("#toast-container .toast"), (toast) => {
+
+      const surface = getComputedStyle(toast);
+      const disc = getComputedStyle(toast, "::before");
+      const mark = getComputedStyle(toast, "::after");
+
+      return {
+
+        disc: { animation: disc.animationName, background: disc.backgroundColor, ring: disc.borderTopColor },
+        mark: { color: mark.color, content: mark.content, shape: [ mark.width, mark.height, mark.backgroundImage, mark.borderBottomWidth, mark.rotate ].join(" ") },
+        message: (toast.firstChild?.nodeType === Node.TEXT_NODE) ? toast.firstChild.nodeValue : null,
+        surface: { background: surface.backgroundColor, border: surface.borderTopWidth, color: surface.color, shadow: surface.boxShadow }
+      };
+    }));
+    const [first] = read;
+    const resolve = async (property: string, token: string): Promise<string> => resolveInPage(row, property, "var(" + token + ")");
+
+    assert.deepEqual(read.map(({ message }) => message), [ ...kinds.map((kind) => "A toast of the " + kind + " kind."), "A toast for work under way." ],
+      "precondition: every toast shows, its message its first node");
+    assert.deepEqual({ ...first?.surface, shadow: first?.surface.shadow !== "none" }, { background: await resolve("background-color", "--surface-overlay"),
+      border: "0px", color: await resolve("color", "--text-primary"), shadow: true }, "a toast draws on the floating surface in the primary text, lifted by its " +
+      "shadow with no border");
+    assert.deepEqual(read.map(({ surface }) => surface), read.map(() => first?.surface), "and every kind draws on that one surface, no status box's rule reaching it");
+
+    assert.deepEqual(read.slice(0, kinds.length).map(({ disc, mark }) => [ disc.background, mark.color, mark.content ]), await Promise.all(kinds.map(
+      async (kind) => [ await resolve("background-color", glyphs[kind][0]), await resolve("color", glyphs[kind][1]), "\"\"" ])),
+    "each kind's toast draws its kind's disc and mark");
+    assert.equal(new Set(read.slice(0, kinds.length).map(({ disc, mark }) => disc.background + " " + mark.color + " " + mark.shape)).size, kinds.length,
+      "and each kind draws a glyph of its own");
+    assert.deepEqual([ read[kinds.length]?.disc, read[kinds.length]?.mark.content ], [ { animation: "spin", background: "rgba(0, 0, 0, 0)",
+      ring: await resolve("border-top-color", "--interactive-primary") }, "none" ], "the toast for work under way draws the spinner in the glyph's place, and no mark");
+  });
+
+  test("under a reduced-motion preference a toast closed by its X and one that expires each leave the page", async () => {
+
+    await using row = await openRow(chrome());
+
+    await row.page.emulateMediaFeatures([{ name: "prefers-reduced-motion", value: "reduce" }]);
+    await row.load("/");
+
+    await using toasts = await pageModule<typeof ToastModule>(row, "webui/kit/toast.js");
+
+    // A toast that stays until it is closed, and one that expires a moment after it shows, its close pressed once every entrance has ended.
+    await row.page.evaluate((module, expires) => {
+
+      module.showToast("Closed by its X.", { duration: 0 });
+      module.showToast("Expires.", { duration: expires });
+    }, toasts, TOAST_EXPIRES_MS);
+    await row.page.waitForFunction(() => Array.from(document.querySelectorAll("#toast-container .toast")).every((toast) => toast.getAnimations().length === 0));
+
+    assert.deepEqual(await row.page.evaluate(() => ({ reduced: matchMedia("(prefers-reduced-motion: reduce)").matches,
+      shown: Array.from(document.querySelectorAll("#toast-container .toast"), (toast) => toast.firstChild?.nodeValue) })),
+    { reduced: true, shown: [ "Closed by its X.", "Expires." ] }, "precondition: the page reads the preference, and the toasts show");
+
+    await row.page.click("#toast-container .toast .toast-close");
+
+    // Whether a toast leaves the page within the wait, which its exit, shortened to an instant, and the other's timer each take well inside.
+    const left = async (message: string): Promise<boolean> => row.page.waitForFunction((text) => !Array.from(document.querySelectorAll("#toast-container .toast"),
+      (toast) => toast.firstChild?.nodeValue).includes(text), { timeout: TOAST_LEAVE_MS }, message).then(() => true, () => false);
+
+    assert.deepEqual({ closed: await left("Closed by its X."), expired: await left("Expires.") }, { closed: true, expired: true },
+      "each toast leaves the page, the one its X closed and the one whose time ran out");
+  });
+
   test("the touch tooltip shows above an open dialog, the row emulating a touch device", async () => {
 
     await using row = await openRow(chrome());
 
     await emulateTouch(row);
     await row.load("/#channels");
-    await openFirstEditor(row);
+    await openChannelEditor(row);
 
     const settings = "#channel-editor .source-settings-toggle";
 
@@ -566,7 +746,8 @@ describe("the Undo a toast offers, in Chrome", () => {
     await postJson(row, "/config/channels", { channelNumber: "", channelSelector: "", guideTitle: "", hdhrEnabled: "true", key: "undo-channel", logoUrl: "",
       name: "Undo Channel", profile: "", stationId: "", tags: "", url: "https://example.test/undo-channel" });
     await row.load("/#channels");
-    await row.page.click("#display-row-undo-channel [data-click-action=\"" + ACTIONS.deleteChannel + "\"]");
+    await row.page.click("#display-row-undo-channel [data-click-action=\"" + ACTIONS.toggleMoreMenu + "\"]");
+    await row.page.click("#channel-more-menu [data-click-action=\"" + ACTIONS.deleteChannel + "\"]");
     await row.page.waitForFunction(() => (document.getElementById("display-row-undo-channel") === null) &&
       Array.from(document.querySelectorAll("#toast-container .toast-action")).some((button) => button.closest(".toast")?.getAnimations().length === 0));
 

@@ -183,7 +183,7 @@ function shownBrowseChannels(): HTMLInputElement[] {
 
   return Array.from(document.querySelectorAll<HTMLInputElement>(".browse-channel-cb")).filter((box) => {
 
-    if(box.closest<HTMLElement>(".browse-channel-item")?.style.display === "none") {
+    if(box.closest<HTMLElement>(".browse-channel-item")?.hidden === true) {
 
       return false;
     }
@@ -331,7 +331,7 @@ function filterBrowseChannels(): void {
 
   for(const row of document.querySelectorAll<HTMLElement>(".browse-channel-item")) {
 
-    row.style.display = (!query || attributeOf(row, "data-name").includes(query)) ? "" : "none";
+    row.hidden = Boolean(query) && !attributeOf(row, "data-name").includes(query);
   }
 
   updateBrowseCount();
@@ -449,7 +449,7 @@ function renderBrowseChannelList(channels: readonly AnnotatedChannel[], label: s
   content.innerHTML = "<p class=\"wizard-hint\">Check to add this service as a source. Uncheck to turn that source off. Changes take effect when you click Apply.</p>" +
     "<div class=\"browse-toolbar\"><label class=\"browse-select-all\"><input type=\"checkbox\" id=\"browse-select-all-cb\" data-change-action=\"" +
     ACTIONS.toggleBrowseSelectAll + "\">Select All</label>" +
-    "<input type=\"text\" class=\"browse-search\" id=\"browse-search\" placeholder=\"Filter channels...\"></div>" +
+    "<input type=\"text\" class=\"form-input browse-search\" id=\"browse-search\" placeholder=\"Filter channels...\"></div>" +
     "<div class=\"browse-legend\"><span class=\"browse-legend-item\"><input type=\"checkbox\" disabled> New channel</span>" +
     "<span class=\"browse-legend-item\"><input type=\"checkbox\" class=\"browse-legend-indeterminate\" disabled> On another service</span>" +
     "<span class=\"browse-legend-item\"><input type=\"checkbox\" checked disabled> Uses this service</span></div>" +

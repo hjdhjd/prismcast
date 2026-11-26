@@ -8,7 +8,7 @@
  */
 import { CHANNEL_KEY_PATTERN, TAG_NAME_PATTERN, getActiveTagVocabulary, getChannelEffectiveTags, getChannelListing, initializeUserChannels, mutateChannels,
   setTagRegistry, transformChannelTags } from "../../../config/userChannels.ts";
-import { OPTIONAL_COLUMNS, VALID_OPTIONAL_COLUMNS, buildChannelTablePatch, buildChannelTableState, generateChannelRowHtml,
+import { OPTIONAL_COLUMNS, VALID_OPTIONAL_COLUMNS, buildChannelTablePatch, buildChannelTableState, generateChannelRowHtml, generateChannelToolbar,
   generateChannelsPanel, generateTagFilterContent, generateTagManagerBody } from "./table.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { getResolvedChannel, getSourceDomain, getSourceLabel, setServiceOrder } from "../../../config/services.ts";
@@ -769,7 +769,7 @@ describe("generateChannelsPanel", () => {
 
   test("the add form's Channel Key field's pattern attribute is the channel-key rule the server enforces", () => {
 
-    const html = generateChannelsPanel(undefined, undefined, true);
+    const html = generateChannelsPanel();
     const pattern = /<input class="form-input" type="text" id="add-key"[^>]* pattern="([^"]*)"/u.exec(html)?.[1];
 
     assert.equal(pattern, CHANNEL_KEY_PATTERN, "the attribute reads the one rule rather than a copy of it");
@@ -786,7 +786,7 @@ describe("generateChannelsPanel", () => {
 
       CONFIG.channels.visibleColumns = visibleColumns;
 
-      const html = generateChannelsPanel();
+      const html = generateChannelToolbar();
       const start = html.lastIndexOf("quick-action-count", html.indexOf("id=\"quick-action-autonumber\""));
 
       return html.slice(start, html.indexOf("id=\"quick-action-autonumber\"")).match(/<div class="dropdown-divider"[^>]*>/gu) ?? [];
@@ -798,7 +798,7 @@ describe("generateChannelsPanel", () => {
 
       assert.deepEqual(dividersAboveColumnActions(["channelNumber"]), ["<div class=\"dropdown-divider\" id=\"quick-action-divider\">"], "one divider shows");
       assert.deepEqual(dividersAboveColumnActions(["hdhrEnabled"]), ["<div class=\"dropdown-divider\" id=\"quick-action-divider\">"], "one divider shows");
-      assert.deepEqual(dividersAboveColumnActions([]), ["<div class=\"dropdown-divider\" id=\"quick-action-divider\" style=\"display: none;\">"], "it hides with them");
+      assert.deepEqual(dividersAboveColumnActions([]), ["<div class=\"dropdown-divider\" id=\"quick-action-divider\" hidden>"], "it hides with them");
     } finally {
 
       CONFIG.channels.visibleColumns = originalVisibleColumns;
@@ -806,13 +806,14 @@ describe("generateChannelsPanel", () => {
   });
 
   /**
-   * Reads the Quick Actions menu from the panel and each toggle row in it, as its box and its count.
+   * Reads the Quick Actions menu from the toolbar, bounded by its own element, and each toggle row in it, as its box and its count.
    * @returns The menu's markup and its toggle rows.
    */
   const quickActions = (): { menu: string; rows: { box: string; count: string }[] } => {
 
-    const html = generateChannelsPanel();
-    const menu = html.slice(html.indexOf("<div class=\"dropdown quick-actions-dropdown\">"), html.indexOf("<div class=\"channel-summary\">"));
+    const html = generateChannelToolbar();
+    const start = html.indexOf("<div class=\"dropdown quick-actions-dropdown\">");
+    const menu = html.slice(start, html.indexOf("<div class=\"dropdown\">", start));
     const rows = Array.from(menu.matchAll(/<label[^>]*>(<input type="checkbox"[^>]*>)[^<]*(<span class="quick-action-count"[^>]*>[^<]*<\/span>)<\/label>/gu),
       ([ , box = "", count = "" ]) => ({ box, count }));
 

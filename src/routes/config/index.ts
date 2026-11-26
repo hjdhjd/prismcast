@@ -21,6 +21,7 @@ export function setupConfigEndpoint(app: Express): void {
 
 // Barrel re-exports for external consumers.
 
-export { OPTIONAL_COLUMNS, generateChannelRowHtml, generateChannelsPanel, generateServicesLink, generateServicesPanel } from "./channels/index.ts";
+export { OPTIONAL_COLUMNS, generateChannelRowHtml, generateChannelSummary, generateChannelToolbar, generateChannelsPanel, generateServicesLink,
+  generateServicesPanel } from "./channels/index.ts";
 export { collectPendingSettings, generateAdvancedTabContent, generateCollapsibleSection, generateSettingsFormFooter, generateSettingsTabContent } from "./settings.ts";
-export { generateCustomProfilesPanel, generateProfileWizardModal } from "./services.ts";
+export { generateCustomProfilesPanel, generateProfileToolbar, generateProfileWizardModal } from "./services.ts";

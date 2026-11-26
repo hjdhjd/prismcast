@@ -109,16 +109,15 @@ function showColumn(table: Element, checkbox: HTMLInputElement): void {
 
   if(element) {
 
-    element.style.display = checkbox.checked ? "" : "none";
+    element.hidden = !checkbox.checked;
   }
 
   const divider = document.getElementById("quick-action-divider");
-  const anyVisible = (document.getElementById("quick-action-autonumber")?.style.display !== "none") ||
-    (document.getElementById("quick-action-hdhr")?.style.display !== "none");
+  const anyVisible = (document.getElementById("quick-action-autonumber")?.hidden !== true) || (document.getElementById("quick-action-hdhr")?.hidden !== true);
 
   if(divider) {
 
-    divider.style.display = anyVisible ? "" : "none";
+    divider.hidden = !anyVisible;
   }
 }
 

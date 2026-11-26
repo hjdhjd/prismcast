@@ -300,6 +300,7 @@ const EXCLUDED_ENDPOINTS: readonly ExclusionSpec[] = [
   { method: "GET", reason: "Static asset response. No JSON envelope to assert.", registeredPath: "/icons/icon-maskable.svg" },
   { method: "GET", reason: "Static asset response. No JSON envelope to assert.", registeredPath: "/manifest.webmanifest" },
   { method: "GET", reason: "Static asset response. No JSON envelope to assert.", registeredPath: "/static/:token/*path" },
+  { method: "GET", reason: "Static asset response. No JSON envelope to assert.", registeredPath: "/styles/:version/:name.css" },
   { method: "GET", reason: "Read-only data response (channel listing). No validation rejection path.", registeredPath: "/channels" },
   { method: "GET", reason: "Server-rendered HTML page (debug log configuration). No JSON envelope.", registeredPath: "/debug" },
   { method: "GET", reason: "Health check. No validation rejection path.", registeredPath: "/health" },

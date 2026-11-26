@@ -2,52 +2,24 @@
  *
  * components.ts: Reusable UI components for PrismCast web pages.
  */
+import { DIALOG_ESCAPE_ATTRIBUTE, DIALOG_SIZE_ATTRIBUTE } from "./components.shared.ts";
 import { ICON_ANCHOR, ICON_GRIP } from "./icons.ts";
 import { escapeHtml, serializeAttrs } from "../utils/index.ts";
-import { DIALOG_ESCAPE_ATTRIBUTE } from "./components.shared.ts";
+import type { DialogSize } from "./components.shared.ts";
 
 /* This module provides reusable HTML component generators for consistent UI across PrismCast. Each component returns an HTML string that can be included in page
  * generation. Components use CSS custom properties from theme.ts for styling, so each follows the theme's light and dark modes.
  */
 
 /**
- * Button variant for styling.
+ * Button variant for styling: the look the button draws in, the secondary variant drawing as the plain look and the success variant as the primary look.
  */
-export type ButtonVariant = "danger" | "delete" | "edit" | "primary" | "secondary";
+export type ButtonVariant = "danger" | "primary" | "quiet" | "secondary" | "success" | "tinted";
 
 /**
  * Button size for styling.
  */
 export type ButtonSize = "md" | "sm";
-
-/**
- * Options for button generation.
- */
-export interface ButtonOptions {
-
-  // The click action dispatched via the project-wide action dispatcher, under an id its feature's start-up registers through registerAction. The renderer emits
-  // this as a data-click-action attribute; the dispatcher in src/webui/kit/actions.ts looks up the registered handler and invokes it on click. Omit when the
-  // button has no click behavior (e.g., a disabled placeholder).
-  action?: string;
-
-  // Additional CSS classes.
-  className?: string;
-
-  // Whether the button is disabled.
-  disabled?: boolean;
-
-  // Button ID attribute.
-  id?: string;
-
-  // Button size (default: md).
-  size?: ButtonSize;
-
-  // Button type attribute (default: button).
-  type?: "button" | "reset" | "submit";
-
-  // Button style variant.
-  variant: ButtonVariant;
-}
 
 /**
  * Generates a JSON data block the page reads as it starts, every block the server writes into a page written here. The data is written as JSON with each "<" as
@@ -60,51 +32,6 @@ export interface ButtonOptions {
 export function generateDataBlock(id: string, data: unknown): string {
 
   return "<script type=\"application/json\" id=\"" + escapeHtml(id) + "\">" + JSON.stringify(data).replaceAll("<", "\\u003c") + "</script>";
-}
-
-/**
- * Generates a button HTML element.
- * @param label - The button label text.
- * @param options - Button configuration options.
- * @returns HTML string for the button.
- */
-export function generateButton(label: string, options: ButtonOptions): string {
-
-  const { action, className, disabled, id, size = "md", type = "button", variant } = options;
-
-  const classes = [ "btn", "btn-" + variant ];
-
-  if(size === "sm") {
-
-    classes.push("btn-sm");
-  }
-
-  if(className) {
-
-    classes.push(className);
-  }
-
-  // The attribute set is serialized through serializeAttrs so the leading-space contract, HTML escaping, and conditional emission (undefined/false -> omit;
-  // boolean true -> bare attribute name) all live in one place. Property order is alphabetical to match the project's style.
-  return "<button" + serializeAttrs({
-
-    "class": classes.join(" "),
-    "data-click-action": action,
-    disabled: disabled,
-    id: id,
-    type: type
-  }) + ">" + escapeHtml(label) + "</button>";
-}
-
-/**
- * Generates a status indicator (colored dot with label).
- * @param status - The status type (healthy, error, etc.).
- * @param label - The label text.
- * @returns HTML string for the status indicator.
- */
-export function generateStatusIndicator(status: string, label: string): string {
-
-  return "<span class=\"status-indicator status-" + escapeHtml(status) + "\"><span class=\"status-dot\">&#9679;</span> " + escapeHtml(label) + "</span>";
 }
 
 /**
@@ -162,117 +89,6 @@ export function loginStateClass(status: LoginStatus): string {
 export function menuHideAttributes(menu: string): string {
 
   return "popovertarget=\"" + menu + "\" popovertargetaction=\"hide\"";
-}
-
-/**
- * Options for text input generation.
- */
-export interface TextInputOptions {
-
-  // Whether the input is disabled.
-  disabled?: boolean;
-
-  // Hint text displayed below the input.
-  hint?: string;
-
-  // Input ID attribute.
-  id: string;
-
-  // Maximum value (for number inputs).
-  max?: number;
-
-  // Minimum value (for number inputs).
-  min?: number;
-
-  // Input name attribute.
-  name: string;
-
-  // Pattern for validation.
-  pattern?: string;
-
-  // Placeholder text.
-  placeholder?: string;
-
-  // Whether the input is required.
-  required?: boolean;
-
-  // Step value (for number inputs).
-  step?: string;
-
-  // Input type (text, number, url, etc.).
-  type?: string;
-
-  // Current value.
-  value?: string;
-}
-
-/**
- * Generates a form row with label and text input.
- * @param label - The input label.
- * @param options - Input configuration options.
- * @returns HTML string for the form row.
- */
-export function generateTextInput(label: string, options: TextInputOptions): string {
-
-  const { disabled, hint, id, max, min, name, pattern, placeholder, required, step, type = "text", value = "" } = options;
-
-  const lines: string[] = [];
-
-  lines.push("<div class=\"form-row\">");
-  lines.push("<label for=\"" + escapeHtml(id) + "\">" + escapeHtml(label) + "</label>");
-
-  const inputAttrs: string[] = [
-    "type=\"" + type + "\"",
-    "id=\"" + escapeHtml(id) + "\"",
-    "name=\"" + escapeHtml(name) + "\"",
-    "value=\"" + escapeHtml(value) + "\""
-  ];
-
-  if(required) {
-
-    inputAttrs.push("required");
-  }
-
-  if(disabled) {
-
-    inputAttrs.push("disabled");
-  }
-
-  if(pattern) {
-
-    inputAttrs.push("pattern=\"" + escapeHtml(pattern) + "\"");
-  }
-
-  if(placeholder) {
-
-    inputAttrs.push("placeholder=\"" + escapeHtml(placeholder) + "\"");
-  }
-
-  if(min !== undefined) {
-
-    inputAttrs.push("min=\"" + String(min) + "\"");
-  }
-
-  if(max !== undefined) {
-
-    inputAttrs.push("max=\"" + String(max) + "\"");
-  }
-
-  if(step) {
-
-    inputAttrs.push("step=\"" + escapeHtml(step) + "\"");
-  }
-
-  lines.push("<input " + inputAttrs.join(" ") + ">");
-
-  if(hint) {
-
-    lines.push("<div class=\"hint\">" + escapeHtml(hint) + "</div>");
-  }
-
-  lines.push("</div>");
-
-  return lines.join("\n");
 }
 
 /**
@@ -366,53 +182,6 @@ export function generateSelect(label: string, config: SelectOptions): string {
   return lines.join("\n");
 }
 
-/**
- * Generates a section container with optional heading.
- * @param content - The section content (HTML).
- * @param heading - Optional section heading.
- * @param headingLevel - Heading level (2 or 3, default 3).
- * @returns HTML string for the section.
- */
-export function generateSection(content: string, heading?: string, headingLevel: 2 | 3 = 3): string {
-
-  const lines: string[] = [];
-
-  lines.push("<div class=\"section\">");
-
-  if(heading) {
-
-    lines.push("<h" + String(headingLevel) + ">" + escapeHtml(heading) + "</h" + String(headingLevel) + ">");
-  }
-
-  lines.push(content);
-  lines.push("</div>");
-
-  return lines.join("\n");
-}
-
-/**
- * Generates a panel header with title and optional action button.
- * @param title - The panel title.
- * @param actionHtml - Optional action button HTML (not escaped).
- * @returns HTML string for the panel header.
- */
-export function generatePanelHeader(title: string, actionHtml?: string): string {
-
-  const lines: string[] = [];
-
-  lines.push("<div class=\"panel-header\">");
-  lines.push("<h2>" + escapeHtml(title) + "</h2>");
-
-  if(actionHtml) {
-
-    lines.push(actionHtml);
-  }
-
-  lines.push("</div>");
-
-  return lines.join("\n");
-}
-
 // Wizard Modal.
 
 /**
@@ -436,6 +205,13 @@ export interface WizardModalButton {
   // per-button data to decide what to do.
   data?: Record<string, string>;
 
+  // Whether the dialog's Escape presses the button, for a dialog with no X whose button says what Escape means, as a question's way out does. The button carries
+  // the Escape attribute after its own attributes.
+  escape?: boolean;
+
+  // An address the button opens in a new tab, written as a link with the button's classes in place of a button, for an act that leaves the page.
+  href?: string;
+
   // Position in the footer. Left-positioned buttons sit on the leading edge (e.g., Back), right-positioned buttons sit on the trailing edge.
   position: "left" | "right";
 
@@ -449,7 +225,8 @@ export interface WizardModalButton {
   // Button style variant (default: secondary).
   variant?: ButtonVariant;
 
-  // Whether the button is visible when the modal first renders. Defaults to true. Hidden buttons have display: none and are shown by the client controller.
+  // Whether the button is visible when the modal first renders. Defaults to true. A hidden button carries the hidden attribute, which the client controller
+  // removes to show it.
   visible?: boolean;
 }
 
@@ -467,7 +244,8 @@ export interface WizardModalOptions {
   // Footer buttons in display order. An empty list renders no footer, for a dialog whose body carries its own buttons.
   buttons: WizardModalButton[];
 
-  // Whether the header carries the X close button. Defaults to true. A dialog without one keeps Escape to itself, because Escape is the X.
+  // Whether the header carries the X close button. Defaults to true. Escape presses the X, so a dialog without one keeps Escape to itself unless a button of its
+  // foot says what Escape means, as a question's way out does.
   closable?: boolean;
 
   // ID for the content div. Defaults to "{id}-content" when omitted.
@@ -485,7 +263,7 @@ export interface WizardModalOptions {
   // Subtitle text rendered below the title inside the header. When present, the header uses flex-wrap to accommodate the description on a second line.
   description?: string;
 
-  // ID for the validation error div. When provided, a .wizard-error div is rendered between the content area and footer buttons.
+  // ID for the validation error div. When provided, a .wizard-error div is rendered hidden between the content area and footer buttons.
   errorId?: string;
 
   // ID for the dialog element. Also used as a prefix for derived IDs (content, steps) when explicit IDs are not provided.
@@ -494,6 +272,10 @@ export interface WizardModalOptions {
   // The click action dispatched when the X close button is clicked. Required for non-controller modals (Import/Export) where the X needs an action to close
   // the dialog. Optional for controller-managed modals: when omitted, the controller discovers the .wizard-close button and attaches its own handler.
   closeAction?: string;
+
+  // The size the dialog names in place of the default width, for narrower dialogs like Import/Export or a wider one like Edit Channel. The stylesheet draws
+  // each size.
+  size?: DialogSize;
 
   // Step labels for the step indicator. When omitted, no step indicator is rendered (used for simple dialogs). The first step is marked active by default.
   steps?: string[];
@@ -504,12 +286,12 @@ export interface WizardModalOptions {
   // Modal title text.
   title: string;
 
+  // A class for the title element, written after its id, for a title a page module reads by its class.
+  titleClass?: string;
+
   // ID for the title element, which the dialog's aria-labelledby names. Defaults to "{id}-title". The client can update the title dynamically through it (e.g., "New" vs.
   // "Edit" mode).
   titleId?: string;
-
-  // The width of the dialog's box in place of the default, for narrower dialogs like Import/Export. The sheet's max-width on the box still caps it.
-  width?: string;
 }
 
 /**
@@ -522,8 +304,8 @@ export interface WizardModalOptions {
  */
 export function generateWizardModal(options: WizardModalOptions): string {
 
-  const { body, buttons, closable = true, closeAction, contentId, dataAttributes, dataBlocks, describedBy, description, errorId, id, steps, stepsId, title, titleId,
-    width } = options;
+  const { body, buttons, closable = true, closeAction, contentId, dataAttributes, dataBlocks, describedBy, description, errorId, id, size, steps, stepsId, title,
+    titleClass, titleId } = options;
 
   const resolvedContentId = contentId ?? (id + "-content");
   const resolvedStepsId = stepsId ?? (id + "-steps");
@@ -532,14 +314,14 @@ export function generateWizardModal(options: WizardModalOptions): string {
   const lines: string[] = [];
 
   /* The dialog element is the modal's box, closed until the page's dialog stack shows it, and named by its title. Its closedby keeps the browser's own close
-   * requests from closing it behind the stack, which owns Escape. The optional width narrows the box for simpler dialogs like Import/Export under the sheet's
-   * max-width, which caps it against the viewport, so a narrow dialog keeps its gutters on a phone. The data-* attributes are used by client code to pass server
-   * state to the client (e.g., setup-completed flag).
+   * requests from closing it behind the stack, which owns Escape. The optional size names the width the stylesheet gives the box, under the sheet's max-width,
+   * which caps it against the viewport, so a narrow dialog keeps its gutters on a phone. The data-* attributes are used by client code to pass server state to
+   * the client (e.g., setup-completed flag).
    */
   const rootAttrs: string[] = [
     "id=\"" + escapeHtml(id) + "\"",
     "class=\"wizard-modal\"",
-    ...(width ? ["style=\"width: " + escapeHtml(width) + ";\""] : []),
+    ...(size ? [DIALOG_SIZE_ATTRIBUTE + "=\"" + size + "\""] : []),
     "closedby=\"none\"",
     "aria-labelledby=\"" + escapeHtml(resolvedTitleId) + "\""
   ];
@@ -564,7 +346,8 @@ export function generateWizardModal(options: WizardModalOptions): string {
 
   lines.push("<div class=\"" + headerClass + "\">");
 
-  lines.push("<h3 id=\"" + escapeHtml(resolvedTitleId) + "\">" + escapeHtml(title) + "</h3>");
+  lines.push("<h3 id=\"" + escapeHtml(resolvedTitleId) + "\"" + (titleClass ? " class=\"" + escapeHtml(titleClass) + "\"" : "") + ">" + escapeHtml(title) +
+    "</h3>");
 
   // The X close button, which the dialog's Escape presses. Controller-managed modals omit closeAction and let the controller discover the button by class.
   // Non-controller modals (Import/Export) pass closeAction; the renderer emits it as a data-click-action that the project-wide action dispatcher routes to a
@@ -618,10 +401,10 @@ export function generateWizardModal(options: WizardModalOptions): string {
 
   lines.push("<div class=\"" + contentClass + "\" id=\"" + escapeHtml(resolvedContentId) + "\">" + (body ?? "") + "</div>");
 
-  // Validation error area. Only rendered when errorId is provided.
+  // Validation error area. Only rendered when errorId is provided, and hidden until the client controller shows an error in it.
   if(errorId) {
 
-    lines.push("<div id=\"" + escapeHtml(errorId) + "\" class=\"wizard-error\" style=\"display: none;\"></div>");
+    lines.push("<div id=\"" + escapeHtml(errorId) + "\" class=\"wizard-error\" hidden></div>");
   }
 
   // Footer buttons. Left-positioned buttons (e.g., Back) sit on the leading edge, right-positioned buttons (Cancel, Next, Save) sit on the trailing edge.
@@ -706,9 +489,9 @@ export function generateAnchorToggle({ action, anchored, attributes = {}, name }
 }
 
 /**
- * Generates a single footer button for a wizard modal. Internal helper used by generateWizardModal.
+ * Generates a single footer button for a wizard modal, or the link an address makes of it, which opens in a new tab. Internal helper used by generateWizardModal.
  * @param btn - Button configuration.
- * @returns HTML string for the button element.
+ * @returns HTML string for the button or the link.
  */
 function generateWizardButton(btn: WizardModalButton): string {
 
@@ -731,8 +514,8 @@ function generateWizardButton(btn: WizardModalButton): string {
     "class": classes.join(" "),
     "data-click-action": btn.role ? undefined : btn.action,
     "data-wizard-role": btn.role,
+    hidden: !visible,
     id: btn.id,
-    style: visible ? undefined : "display: none;",
     type: "button"
   };
 
@@ -744,5 +527,11 @@ function generateWizardButton(btn: WizardModalButton): string {
     }
   }
 
-  return "<button" + serializeAttrs(attrs) + ">" + escapeHtml(btn.label) + "</button>";
+  if(btn.href) {
+
+    return "<a" + serializeAttrs({ "class": classes.join(" "), hidden: !visible, href: btn.href, id: btn.id, rel: "noopener", target: "_blank" }) + ">" +
+      escapeHtml(btn.label) + "</a>";
+  }
+
+  return "<button" + serializeAttrs(attrs) + (btn.escape ? " " + DIALOG_ESCAPE_ATTRIBUTE : "") + ">" + escapeHtml(btn.label) + "</button>";
 }

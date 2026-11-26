@@ -633,7 +633,7 @@ export const channelTable: ChannelTable = {
 
     if(hintButton) {
 
-      hintButton.style.display = allChecked ? "none" : "";
+      hintButton.hidden = allChecked;
     }
 
     // The toggle names what a press does: Show All while a tag is unchecked, Show None while every tag is checked.
@@ -733,10 +733,10 @@ export const channelTable: ChannelTable = {
    * puts back among rows it ties with on value and name returns to its place by its key.
    *
    * A focus on a control of the row this removes is noted before it goes, for applyPatch to land on the new row's control of the same cell and action. The cell and
-   * the action name the control rather than its place among the row's controls, because a row's controls change between renders, Disable giving way to Enable in a
-   * cell that holds fewer controls once the channel is disabled. The action is the one a press on the control dispatches, read the dispatcher's way, because the
-   * number and station ID cells' buttons carry none of their own and a press on one reaches its cell's. The note keeps whether the window showed the
-   * control, so the page follows a focus a person can see and never brings back one a person scrolled away from, as a background redraw of the row would.
+   * the action name the control rather than its place among the row's controls, because a row's controls change between renders, the actions cell holding
+   * placeholders in place of Login and Last tune once the channel is disabled. The action is the one a press on the control dispatches, read the dispatcher's
+   * way, because the number and station ID cells' buttons carry none of their own and a press on one reaches its cell's. The note keeps whether the window
+   * showed the control, so the page follows a focus a person can see and never brings back one a person scrolled away from, as a background redraw of the row would.
    */
   insertRow(displayRow: string, key: string): void {
 

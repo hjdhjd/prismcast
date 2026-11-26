@@ -79,13 +79,12 @@ export function updateSelectorSuggestions(urlInputId: string, datalistId: string
 
     hint = document.createElement("div");
     hint.id = hintId;
-    hint.className = "hint";
-    hint.style.marginBottom = "0";
+    hint.className = "hint url-hint";
     urlInput.closest(".form-row")?.after(hint);
   }
 
   hint.innerHTML = "";
-  hint.style.display = "none";
+  hint.hidden = true;
 
   const raw = urlInput.value;
   const parsed = URL.parse((raw && !raw.startsWith("http://") && !raw.startsWith("https://")) ? "https://" + raw : raw);
@@ -127,7 +126,7 @@ export function updateSelectorSuggestions(urlInputId: string, datalistId: string
     link.setAttribute("data-url", suggestedUrl);
     link.setAttribute("data-url-input", urlInputId);
     hint.append("Did you mean ", link, "?");
-    hint.style.display = "";
+    hint.hidden = false;
   }
 
   if(!slug) {
@@ -192,7 +191,7 @@ function useSuggestedUrl(link: HTMLElement): void {
 
   elementById(urlInputId, HTMLInputElement).value = attributeOf(link, "data-url");
   hint.innerHTML = "";
-  hint.style.display = "none";
+  hint.hidden = true;
   updateSelectorSuggestions(urlInputId, attributeOf(link, "data-datalist"));
 }
 

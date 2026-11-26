@@ -29,10 +29,10 @@ export async function openChangelogModal(opener?: HTMLElement): Promise<void> {
   const unavailable = elementIn(modal, ".changelog-error", HTMLElement);
   const upgradeButton = pageElement("#changelog-upgrade-btn", HTMLElement);
 
-  loading.style.display = "block";
-  content.style.display = "none";
-  unavailable.style.display = "none";
-  upgradeButton.style.display = "none";
+  loading.hidden = false;
+  content.hidden = true;
+  unavailable.hidden = true;
+  upgradeButton.hidden = true;
   modalDialog.open(modal, { opener });
 
   try {
@@ -40,28 +40,28 @@ export async function openChangelogModal(opener?: HTMLElement): Promise<void> {
     const changelog = await readBody<Changelog>(await fetch("/version/changelog"));
     const items = changelog.items ?? [];
 
-    loading.style.display = "none";
+    loading.hidden = true;
     title.textContent = "What's new in v" + changelog.displayVersion;
 
     if(items.length > 0) {
 
       content.innerHTML = "<ul class=\"changelog-list\">" + items.map((item) => "<li>" + escapeHtml(item) + "</li>").join("") + "</ul>";
-      content.style.display = "block";
+      content.hidden = false;
     } else {
 
-      unavailable.style.display = "block";
+      unavailable.hidden = false;
     }
 
     if(changelog.updateAvailable) {
 
-      upgradeButton.style.display = "";
+      upgradeButton.hidden = false;
     }
   } catch(error) {
 
     // eslint-disable-next-line no-console -- The changelog says it is unavailable, so the console alone carries why.
     console.error("Changelog request failed.", error);
-    loading.style.display = "none";
-    unavailable.style.display = "block";
+    loading.hidden = true;
+    unavailable.hidden = false;
   }
 }
 

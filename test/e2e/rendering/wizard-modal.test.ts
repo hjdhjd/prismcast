@@ -74,8 +74,8 @@ describe("generateWizardModal - shell HTML structure", () => {
     assert.match(html, /<div class="wizard-content"[^>]*id="test-wizard-content"/, "content area carries wizard-content class and the derived content id");
     assert.doesNotMatch(html, /class="wizard-content wizard-content-compact"/, "the stepped wizard does not get the compact content class");
 
-    // Error display when errorId is provided.
-    assert.match(html, /<div id="test-wizard-error" class="wizard-error" style="display: none;"><\/div>/, "error display present when errorId provided");
+    // Error display when errorId is provided, hidden until an error is shown in it.
+    assert.match(html, /<div id="test-wizard-error" class="wizard-error" hidden><\/div>/, "error display present when errorId provided");
 
     // Footer buttons container.
     assert.match(html, /<div class="wizard-buttons">/, "footer carries the wizard-buttons class");

@@ -33,7 +33,7 @@ usePageTestCatalog();
 
 const { ACTIONS } = await import("../../../src/routes/clientActions.shared.ts");
 const { DIALOG_ESCAPE_ATTRIBUTE } = await import("../../../src/routes/components.shared.ts");
-const { dialogOpen } = await import("./config-runtime/config-runtime.helpers.ts");
+const { dialogOpen, hiddenOf } = await import("./config-runtime/config-runtime.helpers.ts");
 const { QUESTION_IDS } = await import("../../../src/routes/root/question.shared.ts");
 const { readTopLayer } = await import("../../../src/testing.helpers.ts");
 const { UNKNOWN_SORT_FIELD_MESSAGE } = await import("../../../src/config/channelSort.ts");
@@ -108,17 +108,6 @@ function closeEditForm(ctx: DisposableDomTestContext, key: string): void {
     "window.harnessExports.channelTable.removeEditForm('" + key + "');" +
     "window.harnessExports.channelTable.releaseRow('" + key + "');"
   );
-}
-
-/**
- * Reads an element's inline display value by id.
- * @param ctx - The DOM test context.
- * @param id - The element's id.
- * @returns The inline display value, or null when no element carries the id.
- */
-function displayOf(ctx: DisposableDomTestContext, id: string): string | null {
-
-  return ctx.evaluate("document.getElementById('" + id + "')?.style.display ?? null") as string | null;
 }
 
 /**
@@ -476,61 +465,6 @@ describe("kit/storage: safe localStorage wrappers", () => {
     assert.equal(ctx.evaluate("window.harnessExports.safeStorageGet('to-remove')"), "present");
     ctx.evaluate("window.harnessExports.safeStorageRemove('to-remove')");
     assert.equal(ctx.evaluate("window.harnessExports.safeStorageGet('to-remove')"), null);
-  });
-});
-
-describe("kit/theme: the theme choice", () => {
-
-  /**
-   * Reads the theme choice the page is on: the root's attribute, the stored choice, and the labels of the theme control's icons the stylesheet shows. happy-dom
-   * keeps an element's computed style once read, so the icons are read from a fresh copy of them each time.
-   * @param ctx - The DOM test context.
-   * @returns The attribute, the shown icons' labels and the stored choice.
-   */
-  function readTheme(ctx: DisposableDomTestContext): unknown {
-
-    return ctx.evaluateJson("(() => { const toggle = document.getElementById('theme-toggle'); toggle.innerHTML = toggle.innerHTML; " +
-      "return { attribute: document.documentElement.getAttribute('data-theme'), shown: Array.from(toggle.querySelectorAll('.theme-choice'))" +
-      ".filter((icon) => getComputedStyle(icon).display !== 'none').map((icon) => icon.getAttribute('aria-label')), " +
-      "stored: localStorage.getItem('prismcast-theme') }; })()");
-  }
-
-  test("a click on the theme control steps from Auto through Light and Dark and back to Auto, writing the root's attribute and the stored choice together", async () => {
-
-    // Auto is the absence of the attribute and the stored choice, so the page follows the operating system, and the control shows the icon of each choice.
-    await using ctx = await openLandingPage();
-
-    const click = (): unknown => ctx.evaluate("document.getElementById('theme-toggle').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, " +
-      "detail: 1 }));");
-
-    assert.deepEqual(readTheme(ctx), { attribute: null, shown: ["Theme: Auto"], stored: null }, "the page opens on Auto");
-    click();
-    assert.deepEqual(readTheme(ctx), { attribute: "light", shown: ["Theme: Light"], stored: "light" }, "a click forces light mode");
-    click();
-    assert.deepEqual(readTheme(ctx), { attribute: "dark", shown: ["Theme: Dark"], stored: "dark" }, "the next forces dark mode");
-    click();
-    assert.deepEqual(readTheme(ctx), { attribute: null, shown: ["Theme: Auto"], stored: null },
-      "and the next returns to Auto, removing the attribute and the stored choice");
-  });
-
-  test("a choice another tab stores applies on its storage event, as what storage holds once the event lands, and a cleared storage reads as Auto", async () => {
-
-    /* A browser fires the storage event in every other tab of the origin, never in the tab that wrote, so the row writes the storage and dispatches the event as
-     * another tab's write would arrive. The page applies what storage holds rather than the value the event carries, so tabs that change the choice at once each
-     * settle on the last one stored.
-     */
-    await using ctx = await openLandingPage();
-
-    const arrive = (write: string, event: string): unknown => ctx.evaluate(write + " window.dispatchEvent(new StorageEvent('storage', " + event + "));");
-
-    arrive("localStorage.setItem('prismcast-theme', 'dark');", "{ key: 'prismcast-theme', newValue: 'dark' }");
-    assert.deepEqual(readTheme(ctx), { attribute: "dark", shown: ["Theme: Dark"], stored: "dark" }, "another tab's Dark applies");
-    arrive("localStorage.setItem('prismcast-theme', 'light');", "{ key: 'prismcast-theme', newValue: 'dark' }");
-    assert.deepEqual(readTheme(ctx), { attribute: "light", shown: ["Theme: Light"], stored: "light" }, "the stored choice wins over the event's own value");
-    arrive("localStorage.setItem('harness-other-key', 'dark');", "{ key: 'harness-other-key', newValue: 'dark' }");
-    assert.equal(ctx.evaluate("document.documentElement.getAttribute('data-theme')"), "light", "another key's event leaves the choice alone");
-    arrive("localStorage.clear();", "{ key: null }");
-    assert.deepEqual(readTheme(ctx), { attribute: null, shown: ["Theme: Auto"], stored: null }, "a cleared storage reads as Auto");
   });
 });
 
@@ -1200,8 +1134,9 @@ describe("kit/clipboard: copyToClipboard", () => {
 
   test("falls back to a hidden textarea + execCommand when navigator.clipboard.writeText is unavailable", async () => {
 
-    /* The HTTP-without-secure-context fallback path: copyToClipboard creates a hidden <textarea>, sets its value, calls .select() and document.execCommand
-     * ('copy'), then removes the element. We override execCommand to capture invocation and verify the textarea was created (and removed) around the call.
+    /* The HTTP-without-secure-context fallback path: copyToClipboard creates a <textarea> the stylesheet holds out of sight by its class, sets its value, calls
+     * .select() and document.execCommand('copy'), then removes the element. We override execCommand to capture invocation and verify the textarea is gone after
+     * the call.
      */
     await using ctx = await openLandingPage();
 
@@ -1215,7 +1150,7 @@ describe("kit/clipboard: copyToClipboard", () => {
     await ctx.flushAsync();
 
     assert.deepEqual(ctx.evaluateJson("window.harnessExecCalls"), ["copy"], "execCommand should be called with 'copy' once");
-    assert.ok(ctx.document.querySelector("textarea[style*=\"opacity: 0\"]") === null, "the temporary textarea should be removed after copying");
+    assert.ok(ctx.document.querySelector("textarea.clipboard-buffer") === null, "the temporary textarea should be removed after copying");
   });
 
   test("the fallback gives the focus back, unscrolled, to the control that held it before its textarea took it", async () => {
@@ -1258,7 +1193,7 @@ describe("kit/render: channelDisplayHtml and serviceIconHtml", () => {
 
   test("channelDisplayHtml mode='logo' returns an <img> with no handler attribute and a hidden text fallback span", async () => {
 
-    /* Logo mode (default): the image is the primary element with the text span hidden via inline style:display:none. The img carries no handler attribute: the
+    /* Logo mode (default): the image is the primary element with the text span carrying the hidden attribute. The img carries no handler attribute: the
      * kit's one error listener runs it through the fallback, and since channelDisplayHtml emits no data-fallbacks attribute, a broken logo URL exhausts the
      * (empty) fallback chain immediately and reveals the hidden text span. The data-fallbacks chain itself is a property of serviceIconHtml, exercised below in the
      * "serviceIconHtml builds the apple-touch-icon and favicon fallback chain from the domain" test, not channelDisplayHtml.
@@ -1270,7 +1205,8 @@ describe("kit/render: channelDisplayHtml and serviceIconHtml", () => {
 
     assert.match(html, /<img[^>]+src="https:\/\/example\.test\/logo\.png"/);
     assert.doesNotMatch(html, /onerror=/, "the image carries no handler attribute");
-    assert.match(html, /style="display:none"/, "text fallback span should be hidden in logo mode");
+    assert.match(html, /<span class="text-class" hidden>CNN<\/span>/, "text fallback span should be hidden in logo mode");
+    assert.doesNotMatch(html, /\sstyle=/, "and carry no inline style");
   });
 
   test("channelDisplayHtml's image carries the kit's fallback marker in the logo and the both modes, so a logo that fails to load gives way to the name",
@@ -1351,10 +1287,10 @@ describe("kit/render: channelDisplayHtml and serviceIconHtml", () => {
       "mode: 'logo', name: 'Hulu & Co', textClass: 'text-cl' }) + '</span>');");
 
     const drawn = ctx.evaluateJson("(() => { const scope = document.getElementById('logo-scope'); const img = scope.querySelector('img'); " +
-      "const tile = img.nextElementSibling; return { alt: img.getAttribute('alt'), className: tile.className, display: tile.style.display, " +
+      "const tile = img.nextElementSibling; return { alt: img.getAttribute('alt'), className: tile.className, hidden: tile.hidden, " +
       "initial: tile.textContent, text: scope.querySelectorAll('.text-cl').length, tileTitle: tile.getAttribute('title'), title: img.getAttribute('title') }; })()");
 
-    assert.deepEqual(drawn, { alt: "Hulu & Co", className: "provider-icon-tile", display: "none", initial: "H", text: 0, tileTitle: "Hulu & Co", title: "Hulu & Co" });
+    assert.deepEqual(drawn, { alt: "Hulu & Co", className: "provider-icon-tile", hidden: true, initial: "H", text: 0, tileTitle: "Hulu & Co", title: "Hulu & Co" });
   });
 
   test("serviceIconHtml's logo mode draws a service with no domain as its initial in a tile titled with the name, where 'both' mode draws the name", async () => {
@@ -1398,21 +1334,21 @@ describe("kit/render: the image fallback", () => {
 
   test("hides the image and reveals the hidden sibling when the fallback chain is exhausted", async () => {
 
-    /* End-of-chain behavior: image gets display:none, and the next sibling, which logo-mode rendering hid with display:none, is revealed by clearing its inline
-     * display, so it takes its own class's: a channel's text reads inline as a span does, and a service's tile keeps its icon box. The error is an error event
-     * dispatched on the marked image.
+    /* End-of-chain behavior: the image takes the hidden attribute, and the next sibling, which logo-mode rendering hid by the same attribute, is revealed by its
+     * removal, so it takes its own class's display: a channel's text reads inline as a span does, and a service's tile keeps its icon box. The error is an error
+     * event dispatched on the marked image.
      */
     await using ctx = await openLandingPage();
 
     ctx.evaluate(
       "document.body.insertAdjacentHTML('beforeend', '<span id=\"fb-wrap\"><img id=\"fb-img2\" src=\"orig.png\" data-fallbacks=\"\" data-fb-idx=\"0\" " +
-      "data-img-fallback><span class=\"sib\" style=\"display:none\">name</span></span>');"
+      "data-img-fallback><span class=\"sib\" hidden>name</span></span>');"
     );
 
     ctx.evaluate("document.getElementById('fb-img2').dispatchEvent(new Event('error'));");
 
-    assert.equal(ctx.evaluate("document.getElementById('fb-img2').style.display"), "none", "image should be hidden when fallbacks exhausted");
-    assert.equal(ctx.evaluate("document.querySelector('#fb-wrap .sib').style.display"), "", "the hidden sibling's inline display should be cleared");
+    assert.equal(ctx.evaluate("document.getElementById('fb-img2').hidden"), true, "image should be hidden when fallbacks exhausted");
+    assert.equal(ctx.evaluate("document.querySelector('#fb-wrap .sib').hidden"), false, "the hidden sibling should be revealed");
   });
 
   test("reveals a service icon's initial tile once every fallback fails, the tile keeping its own class's display", async () => {
@@ -1426,12 +1362,12 @@ describe("kit/render: the image fallback", () => {
     // The icon URL is followed by the touch icon and the favicon, so the third failure exhausts the chain. Each failure is an error event on the icon.
     for(let failure = 0; failure < 3; failure++) {
 
-      assert.equal(ctx.evaluate("document.querySelector('#tile-scope .provider-icon-tile').style.display"), "none", "the tile stays hidden while a fallback remains");
+      assert.equal(ctx.evaluate("document.querySelector('#tile-scope .provider-icon-tile').hidden"), true, "the tile stays hidden while a fallback remains");
       ctx.evaluate("document.querySelector('#tile-scope img').dispatchEvent(new Event('error'));");
     }
 
-    assert.equal(ctx.evaluate("document.querySelector('#tile-scope img').style.display"), "none", "the icon hides");
-    assert.equal(ctx.evaluate("document.querySelector('#tile-scope .provider-icon-tile').style.display"), "", "the tile's inline display is cleared");
+    assert.equal(ctx.evaluate("document.querySelector('#tile-scope img').hidden"), true, "the icon hides");
+    assert.equal(ctx.evaluate("document.querySelector('#tile-scope .provider-icon-tile').hidden"), false, "the tile is revealed");
     assert.equal(ctx.evaluate("getComputedStyle(document.querySelector('#tile-scope .provider-icon-tile')).display"), "inline-flex", "so it takes its class's box");
   });
 
@@ -1445,7 +1381,7 @@ describe("kit/render: the image fallback", () => {
 
     ctx.evaluate(
       "document.body.insertAdjacentHTML('beforeend', '<span id=\"plain-wrap\"><img id=\"plain-img\" src=\"orig.png\" data-fallbacks=\"a.png\">" +
-      "<span class=\"sib\" style=\"display:none\">name</span></span><img id=\"marked-img\" src=\"orig.png\" data-fallbacks=\"a.png\" data-img-fallback>');"
+      "<span class=\"sib\" hidden>name</span></span><img id=\"marked-img\" src=\"orig.png\" data-fallbacks=\"a.png\" data-img-fallback>');"
     );
 
     ctx.evaluate("document.getElementById('marked-img').dispatchEvent(new Event('error'));");
@@ -1454,9 +1390,9 @@ describe("kit/render: the image fallback", () => {
 
     ctx.evaluate("document.getElementById('plain-img').dispatchEvent(new Event('error'));");
 
-    assert.deepEqual(ctx.evaluateJson("(() => { const img = document.getElementById('plain-img'); return { display: img.style.display, " +
-      "index: img.getAttribute('data-fb-idx'), sibling: document.querySelector('#plain-wrap .sib').style.display, src: img.getAttribute('src') }; })()"),
-    { display: "", index: null, sibling: "none", src: "orig.png" }, "the unmarked image keeps its address, its display and its hidden sibling");
+    assert.deepEqual(ctx.evaluateJson("(() => { const img = document.getElementById('plain-img'); return { hidden: img.hidden, " +
+      "index: img.getAttribute('data-fb-idx'), sibling: document.querySelector('#plain-wrap .sib').hidden, src: img.getAttribute('src') }; })()"),
+    { hidden: false, index: null, sibling: true, src: "orig.png" }, "the unmarked image keeps its address, its display and its hidden sibling");
   });
 });
 
@@ -2118,7 +2054,7 @@ describe("kit/wizard: createWizardController", () => {
       "<dialog id=\"" + id + "\">" +
       "<div class=\"wizard-steps\" id=\"" + id + "-steps\">" + stepsHtml.join("") + "</div>" +
       "<div class=\"wizard-content\" id=\"" + id + "-content\"></div>" +
-      "<div id=\"" + id + "-error\" style=\"display:none\"></div>" +
+      "<div id=\"" + id + "-error\" hidden></div>" +
       "<button data-wizard-role=\"back\" id=\"" + id + "-back\">Back</button>" +
       "<button data-wizard-role=\"next\" id=\"" + id + "-next\">Next</button>" +
       "<button class=\"wizard-close\" id=\"" + id + "-x\">X</button>" +
@@ -2212,7 +2148,7 @@ describe("kit/wizard: createWizardController", () => {
     const errEl = ctx.document.getElementById("wizB-error");
 
     assert.equal(errEl?.textContent, "Required field missing");
-    assert.notEqual(ctx.evaluate("document.getElementById('wizB-error').style.display"), "none", "error display should be visible");
+    assert.equal(ctx.evaluate("document.getElementById('wizB-error').hidden"), false, "error display should be visible");
   });
 
   test("close hides the modal, fires the onClose callback, and resets state to {}", async () => {
@@ -2487,8 +2423,7 @@ describe("kit/wizard: createWizardController", () => {
     await using ctx = await openLandingPage();
 
     seedWizardDom(ctx, "wizP", 2);
-    ctx.evaluate("document.getElementById('wizP').insertAdjacentHTML('beforeend', '<button class=\"btn btn-primary\" id=\"wizP-finish\" style=\"display: none;\">Finish" +
-      "</button>');");
+    ctx.evaluate("document.getElementById('wizP').insertAdjacentHTML('beforeend', '<button class=\"btn btn-primary\" id=\"wizP-finish\" hidden>Finish</button>');");
     ctx.evaluate("window.harnessCtrl = window.harnessExports.createWizardController({ contentId: 'wizP-content', errorId: 'wizP-error', modalId: 'wizP', " +
       "onRender: (step) => { document.getElementById('wizP-content').innerHTML = (step === 1) ? '<input id=\"wizP-field\">' : '<p>Ready.</p>'; " +
       "window.harnessCtrl[(step === 1) ? 'show' : 'hide']('wizP-next'); window.harnessCtrl[(step === 2) ? 'show' : 'hide']('wizP-finish'); }, " +
@@ -2541,36 +2476,6 @@ describe("kit/channelTable: the channelTable object", () => {
     plantRows(ctx, [ { control: true, filtered: false, letter: "a" }, { control: true, filtered: false, letter: "b" } ]);
 
     assert.deepEqual(focusRowControl(ctx, "a"), { focus: [{ id: "fr-a-control", preventScroll: true }], scroll: [{ block: "nearest", id: "fr-a-control" }] });
-  });
-
-  test("focusRowControl hands a hidden row's focus to the nearest shown row after it holding the control, passing over a shown row with none", async () => {
-
-    await using ctx = await openLandingPage();
-
-    plantRows(ctx, [ { control: true, filtered: false, letter: "a" }, { control: true, filtered: true, letter: "b" }, { control: false, filtered: false, letter: "c" },
-      { control: true, filtered: true, letter: "d" }, { control: true, filtered: false, letter: "e" } ]);
-
-    assert.deepEqual(focusRowControl(ctx, "b"), { focus: [{ id: "fr-e-control", preventScroll: true }], scroll: [{ block: "nearest", id: "fr-e-control" }] });
-  });
-
-  test("focusRowControl hands a hidden row's focus with no shown row after it holding the control to the nearest shown row before it holding one", async () => {
-
-    await using ctx = await openLandingPage();
-
-    plantRows(ctx, [ { control: true, filtered: false, letter: "a" }, { control: false, filtered: false, letter: "b" }, { control: true, filtered: true, letter: "c" },
-      { control: false, filtered: false, letter: "d" }, { control: true, filtered: true, letter: "e" } ]);
-
-    assert.deepEqual(focusRowControl(ctx, "c"), { focus: [{ id: "fr-a-control", preventScroll: true }], scroll: [{ block: "nearest", id: "fr-a-control" }] });
-  });
-
-  test("focusRowControl moves nothing for a hidden row with no shown row holding the control around it, or for a row the page does not hold", async () => {
-
-    await using ctx = await openLandingPage();
-
-    plantRows(ctx, [ { control: true, filtered: true, letter: "a" }, { control: false, filtered: false, letter: "b" }, { control: true, filtered: true, letter: "c" } ]);
-
-    assert.deepEqual(focusRowControl(ctx, "a"), { focus: [], scroll: [] }, "a hidden row with no shown row holding the control moves nothing");
-    assert.deepEqual(focusRowControl(ctx, "gone"), { focus: [], scroll: [] }, "and so does a row the page does not hold");
   });
 
   test("removeRow detaches the display row and closes the editor the shell holds for the given key, saying why", async () => {
@@ -3011,7 +2916,7 @@ describe("kit/channelTable: channelTable holds a row's update while its editor h
 
     assert.equal(renderedStationId(ctx, "abc"), "10101", "the display row should be the update's render");
     assert.ok(!ctx.document.getElementById("edit-channel-form-abc"), "the update should place no edit form");
-    assert.equal(displayOf(ctx, "display-row-abc"), "", "the display row should stay shown");
+    assert.equal(hiddenOf(ctx, "display-row-abc"), false, "the display row should stay shown");
   });
 
   test("an update for a row whose edit form is open and untouched applies its display row behind the form and has showEditForm load the form again", async () => {
@@ -3026,7 +2931,7 @@ describe("kit/channelTable: channelTable holds a row's update while its editor h
 
     assert.ok(ctx.document.getElementById("edit-channel-form-abc"), "the open form should stay on screen while its new render loads");
     assert.equal(valueOf(ctx, "edit-abc-stationId"), openStationId, "the open form should stay the render it opened on until the new one lands");
-    assert.equal(displayOf(ctx, "display-row-abc"), "", "the update's display row should arrive shown behind the dialog");
+    assert.equal(hiddenOf(ctx, "display-row-abc"), false, "the update's display row should arrive shown behind the dialog");
     assert.equal(renderedStationId(ctx, "abc"), "20202", "the display row should be the update's render");
     assert.deepEqual(ctx.evaluateJson("window.harnessReloads"), [["abc"]], "the update should ask showEditForm, with no view, to load the form again");
   });
@@ -3783,25 +3688,6 @@ describe("kit/channelTable: channelTable carries a focus through the row a patch
     }
   });
 
-  test("a rebuilt row the stylesheet hides hands the focus to the same cell's control of that action in the nearest shown row after it", async () => {
-
-    await using ctx = await openLandingPage();
-
-    try {
-
-      await disablePredefinedChannels(["abc"]);
-      holdFocus(ctx, rowControl("abc", EDIT_BUTTON));
-      applyPatch(ctx, buildChannelTablePatch(["abc"]));
-
-      assert.equal(rowShows(ctx, "abc"), false, "precondition: the disabled row hides");
-      assert.equal(ctx.evaluate("document.activeElement === " + rowControl("cnn", EDIT_BUTTON)), true, "the next shown row's Edit button holds the focus");
-      assert.equal(takeFocusCalls(ctx).length, 1, "with one focus call");
-    } finally {
-
-      await enablePredefinedChannels(["abc"]);
-    }
-  });
-
   test("a removal of the row whose control holds the focus moves nothing", async () => {
 
     await using ctx = await openLandingPage();
@@ -4164,7 +4050,6 @@ describe("kit/question: the page's question dialog", () => {
   for(const { answer, name, press } of [
     { answer: true, name: "its act's button", press: "document.getElementById('" + QUESTION_IDS.act + "').click();" },
     { answer: false, name: "its way out", press: "document.getElementById('" + QUESTION_IDS.wayOut + "').click();" },
-    { answer: false, name: "its X", press: "document.querySelector('#" + QUESTION_IDS.dialog + " .wizard-close').click();" },
     { answer: false, name: "Escape", press: "document.getElementById('" + QUESTION_IDS.wayOut + "').dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, " +
       "cancelable: true, key: 'Escape' }));" }
   ]) {

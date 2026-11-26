@@ -28,6 +28,8 @@ import { after, before } from "node:test";
 import { bootApp, createIntegrationContext, initializePersistence, postJson } from "../helpers/integration.helpers.ts";
 import { execFile, spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
+import { setStaticRoot, staticUrl } from "../../src/routes/static.ts";
+import { ACTIONS } from "../../src/routes/clientActions.shared.ts";
 import { FOCUSABLE } from "../../src/webui/kit/focus.ts";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
@@ -37,7 +39,6 @@ import { once } from "node:events";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { setStaticRoot } from "../../src/routes/static.ts";
 
 /**
  * Reads the controls Tab reaches inside an element of a page, in document order: the kit's own selector of every element that can take a place in the tab
@@ -58,6 +59,11 @@ export async function reachableControls(page: Page, root: string): Promise<JSHan
  * The oldest Chrome the web interface supports, which a clean load holds the installed browser to.
  */
 export const CHROME_FLOOR = 157;
+
+/**
+ * The width a phone's screen gives the page, the one the look is measured at, and a phone's height.
+ */
+export const PHONE = { height: 844, width: 390 };
 
 // The opening of every temporary directory the harness makes. Chrome's command line carries its profile's path, so a Chrome a run left behind is found by it.
 const TMPDIR_PREFIX = "prismcast-browser-";
@@ -460,4 +466,91 @@ export async function settleFrames(row: BrowserRow): Promise<void> {
       await promise;
     }
   });
+}
+
+/**
+ * Has the row's page read as a touch device, whose primary input cannot hover, as an iPad's is. The page reads (hover: none) as its scripts start, so the
+ * emulation is set before the row loads an address. Its session stays attached for the row's life, because a detach ends the emulation, and closes with the
+ * row's browser context.
+ * @param row - The row.
+ */
+export async function emulateTouch(row: BrowserRow): Promise<void> {
+
+  const session = await row.page.createCDPSession();
+
+  await session.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+}
+
+/**
+ * Resolves a value as the page computes it for a property, a token's value among it, through a scratch element that takes the value and is removed once read, so
+ * the value resolves for the mode the page shows. This is the tier's one reading of the value a row holds a computed style to.
+ * @param row - The row, its page loaded.
+ * @param property - The property, as a stylesheet names it, such as "background-color".
+ * @param value - The value, such as "var(--focus-ring)".
+ * @returns The value as the page computes it.
+ */
+export async function resolveInPage(row: BrowserRow, property: string, value: string): Promise<string> {
+
+  return row.page.evaluate((name, given) => {
+
+    const probe = document.body.appendChild(document.createElement("i"));
+
+    probe.style.setProperty(name, given);
+
+    const resolved = getComputedStyle(probe).getPropertyValue(name);
+
+    probe.remove();
+
+    return resolved;
+  }, property, value);
+}
+
+/**
+ * Opens a channel's editor as a person does, through a press on an Edit button of the channel table, and waits for the form the server builds for the channel to
+ * land in the dialog.
+ * @param row - The row, showing the Channels tab.
+ * @param scope - The selector of the element the Edit button stands in: a channel's display row, or by default the table, whose first Edit button is its first
+ *   row's.
+ */
+export async function openChannelEditor(row: BrowserRow, scope = ".channel-table"): Promise<void> {
+
+  await row.page.click(scope + " [data-click-action=\"" + ACTIONS.showEditForm + "\"]");
+  await row.page.waitForFunction(() => {
+
+    const editor = document.getElementById("channel-editor") as HTMLDialogElement | null;
+
+    return (editor?.open ?? false) && ((editor?.querySelector("form input[id^=\"edit-name-\"]") ?? null) !== null);
+  });
+}
+
+/**
+ * Shows every optional column of the channel table, as Table options does with each of its boxes on, by taking each column's hide class off the table.
+ * @param row - The row, showing the Channels tab.
+ */
+export async function showEveryColumn(row: BrowserRow): Promise<void> {
+
+  await row.page.evaluate(() => {
+
+    const table = document.querySelector(".channel-table");
+
+    for(const hide of Array.from(table?.classList ?? []).filter((name) => name.startsWith("hide-col-"))) {
+
+      table?.classList.remove(hide);
+    }
+  });
+}
+
+/**
+ * Imports a page module in a row's page at the address the page's own scripts import it from. A browser holds one instance of a module per address, so the
+ * namespace this answers is the one those scripts hold, its state among it, and a call through it acts on the page as the page's own code does. A row reaches a
+ * module this way only for code no control of the page calls directly, a kit function the page calls from inside its own flows among it.
+ * @param row - The row, its page loaded.
+ * @param file - The module's path under the compiled tree, with forward slashes, such as "webui/kit/channelTable.js".
+ * @returns The module's namespace, as a handle the caller passes into its page reads and disposes.
+ */
+export async function pageModule<Module>(row: BrowserRow, file: string): Promise<JSHandle<Module>> {
+
+  const address = row.urlFor(await staticUrl(file));
+
+  return row.page.evaluateHandle(async (url) => import(url) as Promise<Module>, address);
 }

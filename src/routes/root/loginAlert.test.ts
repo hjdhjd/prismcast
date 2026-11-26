@@ -377,13 +377,14 @@ describe("renderLoginAlert", () => {
 
   test("gives each line and menu row a Log in and a Dismiss button carrying the service tag", () => {
 
+    // A line reads Log in first, and the badge's menu reads Dismiss first, as the bar draws it.
     const { lines, menu } = renderLoginAlert([ { name: "Fios TV", tag: "fios" }, { name: "Hulu", tag: "hulu" } ]);
 
-    for(const html of [ lines, menu ]) {
+    for(const [ html, labels ] of [ [ lines, [ "Log in", "Dismiss", "Log in", "Dismiss" ] ], [ menu, [ "Dismiss", "Log in", "Dismiss", "Log in" ] ] ] as const) {
 
       const buttons = buttonsOf(html);
 
-      assert.deepEqual(buttons.map(({ label }) => label), [ "Log in", "Dismiss", "Log in", "Dismiss" ], "each service carries its Log in and Dismiss buttons");
+      assert.deepEqual(buttons.map(({ label }) => label), labels, "each service carries its Log in and Dismiss buttons");
 
       for(const [ index, tag ] of [ "fios", "fios", "hulu", "hulu" ].entries()) {
 
@@ -409,13 +410,16 @@ describe("renderLoginAlert", () => {
 
   test("gives a site's line and menu row a Log in opening the site's home page as a source's login does, and a Dismiss carrying its domain", () => {
 
+    // A line reads Log in first, and the badge's menu reads Dismiss first, as the bar draws it.
     const { lines, menu } = renderLoginAlert([{ domain: SITE_DOMAIN, name: "USA Network" }]);
 
-    for(const html of [ lines, menu ]) {
+    for(const [ html, labels ] of [ [ lines, [ "Log in", "Dismiss" ] ], [ menu, [ "Dismiss", "Log in" ] ] ] as const) {
 
-      const [ login, dismiss ] = buttonsOf(html);
+      const buttons = buttonsOf(html);
+      const login = buttons.find(({ label }) => label === "Log in");
+      const dismiss = buttons.find(({ label }) => label === "Dismiss");
 
-      assert.deepEqual([ login?.label, dismiss?.label ], [ "Log in", "Dismiss" ], "the site carries its Log in and Dismiss buttons");
+      assert.deepEqual(buttons.map(({ label }) => label), labels, "the site carries its Log in and Dismiss buttons");
       assert.ok(login?.attrs.includes("data-click-action=\"" + ACTIONS.startSourceLogin + "\""), "the Log in starts a login at a URL");
       assert.ok(login?.attrs.includes("data-url=\"https://" + SITE_DOMAIN + "/\""), "the site's home page");
       assert.ok(dismiss?.attrs.includes("data-click-action=\"" + ACTIONS.dismissServiceLogin + "\""), "the Dismiss dismisses the alert's row");
@@ -467,12 +471,12 @@ describe("renderLoginAlert", () => {
 
     assert.equal(textOf(lines), "Fox One needs you to finish logging in. Its page is asking for something PrismCast can't complete on its own.Log inDismiss",
       "the line says the login is unfinished, ahead of its buttons");
-    assert.equal(textOf(menu), "Fox OneLog inDismiss", "the menu row carries no words");
+    assert.equal(textOf(menu), "Fox OneDismissLog in", "the menu row carries no words");
     assert.equal(badge, "1 service needs login", "the badge reads as a login's");
 
-    for(const html of [ lines, menu ]) {
+    for(const [ html, labels ] of [ [ lines, [ "Log in", "Dismiss" ] ], [ menu, [ "Dismiss", "Log in" ] ] ] as const) {
 
-      assert.deepEqual(buttonsOf(html).map(({ label }) => label), [ "Log in", "Dismiss" ], "and the buttons are a login's");
+      assert.deepEqual(buttonsOf(html).map(({ label }) => label), labels, "and the buttons are a login's");
     }
   });
 });
@@ -922,10 +926,11 @@ describe("a TV Everywhere login's stop", () => {
 
     assert.equal(textOf(lines), "USA Network" + linkWords("USA Network", "noService") + "Log inDismiss", "precondition: the line shows the stop");
 
-    for(const html of [ lines, menu ]) {
+    // A line reads Log in first, and the badge's menu reads Dismiss first, as the bar draws it.
+    for(const [ html, pairs ] of [ [ lines, [ [ "Log in", false ], [ "Dismiss", true ] ] ], [ menu, [ [ "Dismiss", true ], [ "Log in", false ] ] ] ] as const) {
 
-      assert.deepEqual(buttonsOf(html).map(({ attrs, label }) => [ label, attrs.includes("data-domain=\"" + SITE_DOMAIN + "\"") ]), [ [ "Log in", false ],
-        [ "Dismiss", true ] ], "the line and the menu row keep the Dismiss carrying the site's domain");
+      assert.deepEqual(buttonsOf(html).map(({ attrs, label }) => [ label, attrs.includes("data-domain=\"" + SITE_DOMAIN + "\"") ]), pairs,
+        "the line and the menu row keep the Dismiss carrying the site's domain");
     }
 
     clearSignInNeedsLogin(SITE);
@@ -1141,7 +1146,7 @@ describe("the too-slow line", () => {
     assert.equal(textOf(lines), "Hulu" + TOO_SLOW_WORDS + "Log inDismiss", "precondition: the line says the too-slow words");
     assert.deepEqual(buttonsOf(lines).map(({ attrs, label }) => [ label, attrs.includes("data-service=\"hulu\"") ]), [ [ "Log in", true ], [ "Dismiss", true ] ],
       "the line carries Log in and Dismiss, each with the service tag");
-    assert.equal(textOf(menu), "HuluLog inDismiss", "the menu row carries no words");
+    assert.equal(textOf(menu), "HuluDismissLog in", "the menu row carries no words");
     assert.equal(badge, "1 service needs login", "and the badge reads as a login's");
   });
 
@@ -1481,7 +1486,7 @@ describe("the link to a switch", () => {
       const { lines, menu } = renderLoginAlert(collectLoginAlerts());
 
       assert.equal(lines.split("login-alert-setup").length - 1, 2, "precondition: each line links to its switch");
-      assert.equal(textOf(menu), "HuluLog inDismissUSA NetworkLog inDismiss", "the menu rows carry their names and buttons alone");
+      assert.equal(textOf(menu), "HuluDismissLog inUSA NetworkDismissLog in", "the menu rows carry their names and buttons alone");
       assert.ok(!menu.includes("login-alert-setup"), "and no link");
     });
   });

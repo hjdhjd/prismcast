@@ -58,7 +58,7 @@ const TV_EVERYWHERE_LOGIN_LABEL = "Automatic TV Everywhere login";
 // The name a screen reader gives a switch: its label and the service's name.
 const switchName = (label: string, name: string): string => label + " for " + name;
 
-// What the button on a switch's line reads, which opens the switch's full note in its short line's place and closes it again.
+// What the button at the end of a switch's short line reads, which opens the switch's full note in its short line's place and closes it again.
 const HOW_IT_WORKS_LABEL = "How it works";
 
 // The note beside a switch that logs back in with the password Chrome saved: what the route does, then the terms box every such login page may show.
@@ -160,10 +160,11 @@ function automaticLoginSummary(tag: string, name: string): string {
 }
 
 /**
- * Renders a service's automatic login switch on a line with its How it works button, the short line under it, the full note the button opens in the short line's
- * place, and the risk line under a switch whose sign-in record asks Chrome for its saved login, outside the short line and the note. The switch names the short
- * line and the risk line as its description, so a screen reader reads the words beside it with it, and never the full note, which it would read whole at each
- * focus. The button carries no id, so a placed panel gives the focus back to it by its data-service-control value, as it does the row's other controls.
+ * Renders a service's automatic login switch on a line of its own, then the line holding the short line, the full note the How it works button opens in the
+ * short line's place, and that button at the line's end, so it follows whichever of them shows, then the risk line under a switch whose sign-in record asks
+ * Chrome for its saved login, outside the short line and the note. The switch names the short line and the risk line as its description, so a screen reader
+ * reads the words beside it with it, and never the full note, which it would read whole at each focus. The button carries no id, so a placed panel gives the
+ * focus back to it by its data-service-control value, as it does the row's other controls.
  * @param options - The switch's options.
  * @param options.idPrefix - What the row's box's id starts with, which the short line's, the full note's and the risk line's ids start with as well.
  * @param options.isOn - Whether the service's automatic login is on.
@@ -179,15 +180,17 @@ function renderAutomaticLoginSwitch({ idPrefix, isOn, name, tag }: { idPrefix: s
   const detailsId = idPrefix + "-" + tag + "-login-details";
   const riskId = idPrefix + "-" + tag + "-login-risk";
   const asksChrome = getSignIn(tag)?.route === "askChrome";
+  const switchAttributes = serializeAttrs({ "aria-describedby": asksChrome ? (noteId + " " + riskId) : noteId, "aria-label": accessibleName, checked: isOn,
+    "class": "form-switch", "data-change-action": ACTIONS.saveAutomaticLogin, "data-label": label, "data-service-control": "login", type: "checkbox" });
+  const buttonAttributes = serializeAttrs({ "aria-controls": detailsId, "aria-expanded": "false", "aria-label": HOW_IT_WORKS_LABEL + ": " + accessibleName,
+    "class": "btn-link", "data-click-action": ACTIONS.toggleServiceLoginNote, "data-service-control": "note", type: "button" });
 
-  return "<div class=\"service-login\"><div class=\"service-login-switch\"><label class=\"export-option-label\"><input" +
-    serializeAttrs({ "aria-describedby": asksChrome ? (noteId + " " + riskId) : noteId, "aria-label": accessibleName, checked: isOn, "class": "form-checkbox",
-      "data-change-action": ACTIONS.saveAutomaticLogin, "data-label": label, "data-service-control": "login", type: "checkbox" }) + ">" + escapeHtml(label) +
-    "</label><button" + serializeAttrs({ "aria-controls": detailsId, "aria-expanded": "false", "aria-label": HOW_IT_WORKS_LABEL + ": " + accessibleName,
-    "class": "btn-link", "data-click-action": ACTIONS.toggleServiceLoginNote, "data-service-control": "note", type: "button" }) + ">" + HOW_IT_WORKS_LABEL +
-    "</button></div><span class=\"service-note service-login-summary\" id=\"" + escapeHtml(noteId) + "\">" + escapeHtml(automaticLoginSummary(tag, name)) +
-    "</span><span class=\"service-note service-login-details\" id=\"" + escapeHtml(detailsId) + "\">" + escapeHtml(automaticLoginNote(tag, name)) + "</span>" +
-    (asksChrome ? "<span class=\"service-note\" id=\"" + escapeHtml(riskId) + "\">" + escapeHtml(SAVED_LOGIN_RISK_NOTE) + "</span>" : "") + "</div>";
+  return "<div class=\"service-login\"><label class=\"export-option-label\"><input" + switchAttributes + ">" + escapeHtml(label) + "</label>" +
+    "<p class=\"service-login-line\"><span class=\"service-note service-login-summary\" id=\"" + escapeHtml(noteId) + "\">" +
+    escapeHtml(automaticLoginSummary(tag, name)) + "</span><span class=\"service-note service-login-details\" id=\"" + escapeHtml(detailsId) + "\">" +
+    escapeHtml(automaticLoginNote(tag, name)) + "</span> <button" + buttonAttributes + ">" + HOW_IT_WORKS_LABEL + "</button></p>" +
+    (asksChrome ? "<span class=\"service-note service-login-risk\" id=\"" + escapeHtml(riskId) + "\">" + escapeHtml(SAVED_LOGIN_RISK_NOTE) + "</span>" : "") +
+    "</div>";
 }
 
 /**
@@ -307,9 +310,8 @@ function renderServiceRow({ anchored, automaticLogin, channels, idPrefix, info, 
     // A row out of the list holds its anchor too, where the stylesheet hides it, so a service unchecked keeps its stored anchor for its return.
     ...((anchored === undefined) ? [] : [generateAnchorToggle({ action: ACTIONS.saveServiceAnchor, anchored, attributes: { "data-service-control": "anchor" }, name })]),
 
-    // The switch comes last, so with the row wrapping it, its How it works button and the short line or note under them take their own lines below the row's name
-    // while the row's first line keeps its controls, and the focus meets the controls in the order the eye does. A row out of the list holds its switch too, where
-    // the stylesheet hides it, as it holds its anchor.
+    // The switch comes last, so it and the lines under it stand beneath the row's name while the row's first line keeps its controls, and the focus meets the
+    // controls in the order the eye does. A row out of the list holds its switch too, where the stylesheet hides it, as it holds its anchor.
     ...((automaticLogin === undefined) ? [] : [renderAutomaticLoginSwitch({ idPrefix, isOn: automaticLogin, name, tag })]),
     "</li>"
   ].join("");
@@ -317,7 +319,8 @@ function renderServiceRow({ anchored, automaticLogin, channels, idPrefix, info, 
 
 /**
  * Renders the ranked service list: a row per service, the listed ones in `ol.service-list-ranked` in their rank and every other service in `.service-list-other` in name
- * order. Channel Website always ranks, because a list leaving it out still tunes it, so a list that leaves it out shows it first. A surface that anchors services
+ * order, the two in one element, which the stylesheet draws as one group and reads as the box its rows lay out for, so a row stacks in a narrow dialog as on a
+ * phone. Channel Website always ranks, because a list leaving it out still tunes it, so a list that leaves it out shows it first. A surface that anchors services
  * passes how each reads, and each row then carries its anchor toggle, so a surface that only ranks the list carries none. A surface that offers the automatic login
  * switches passes how each reads, and each row of a service that has a switch then carries it. A surface that offers logins draws each row's login button.
  * @param options - The list's options.
@@ -354,12 +357,14 @@ export function generateServiceList({ idPrefix, isAnchored, isAutomaticLoginSwit
   const others = Array.from(infoByTag.values()).filter(({ tag }) => !ranked.includes(tag)).map(({ tag }) => row(tag));
 
   return [
+    "<div class=\"service-list\">",
     "<ol class=\"service-list-ranked\">" + rows.join("") + "</ol>",
     "<div class=\"service-list-other-section\">",
     "<h3>Other Services</h3>",
     "<p class=\"service-list-hint\">Check a service you have to add it to the bottom of your list. Channels only on unchecked services are left out of your playlist " +
       "and lineup.</p>",
     "<ul class=\"service-list-other\">" + others.join("") + "</ul>",
+    "</div>",
     "</div>",
     "<div class=\"service-list-status\" role=\"status\"></div>"
   ].join("\n");
@@ -528,7 +533,7 @@ export function generateLoginPanel(canonicalKey: string): string {
 export function generateSourcePanelShell(): string {
 
   return "<div id=\"" + CHANNEL_MENU_IDS.sourcePanel + "\" class=\"dropdown-menu source-panel\" role=\"dialog\" popover><div class=\"source-panel-login\"></div>" +
-    "<div class=\"source-panel-health\"><p class=\"source-panel-sentence\"></p><button type=\"button\" class=\"btn btn-secondary btn-sm\" data-click-action=\"" +
+    "<div class=\"source-panel-health\"><p class=\"source-panel-sentence\"></p><button type=\"button\" class=\"btn btn-tinted btn-sm\" data-click-action=\"" +
     ACTIONS.openChannelSources + "\" " + menuHideAttributes(CHANNEL_MENU_IDS.sourcePanel) + ">Open Sources</button></div></div>";
 }
 
@@ -580,12 +585,13 @@ export function generateUpgradePromptModal(): string {
 }
 
 /**
- * Renders the Services tab: the heading and intro, the list, and a side column holding the automatic-ranking switch, the count of channels with their own order and
- * the examples. With no list saved the tab opens as the upgrade prompt does, saying so and offering a Save My Order button, and it saves nothing until that is
- * pressed, so the automatic-ranking switch is disabled and no row carries an anchor until then. The answer's panel has the list, so from there each change saves
- * once the list settles, and each anchor as it is pressed. Each service's automatic login switch saves as it is pressed whether or not a list is saved, and draws
- * as saved, so a service off a saved list keeps its saved switch, which acts again once the service is enabled. The panel carries the list the server holds,
- * which seeds the page's record of it.
+ * Renders the Services tab: the heading and intro, the list on its card, and a side column holding the automatic-ranking switch, the count of channels with their
+ * own order and the examples, each on a card of its own, the switch's card and the examples' each under its section's title. With no list saved the tab opens
+ * as the upgrade prompt does, in a note between the intro and the list that says so, names what the list starts with and what saving it leaves out, and offers a
+ * Save My Order button, and it saves nothing until that is pressed, so the automatic-ranking switch is disabled and no row carries an anchor until then. The
+ * answer's panel has the list, so from there each change saves once the list settles, and each anchor as it is pressed. Each service's automatic login switch
+ * saves as it is pressed whether or not a list is saved, and draws as saved, so a service off a saved list keeps its saved switch, which acts again once the
+ * service is enabled. The panel carries the list the server holds, which seeds the page's record of it.
  * @returns The panel's HTML.
  */
 export function generateServicesPanel(): string {
@@ -603,33 +609,37 @@ export function generateServicesPanel(): string {
     "<p class=\"services-intro\">PrismCast tunes each channel from the first service on this list that carries it, and moves down the list when a source fails. Drag a " +
       "service by its grip, or focus the grip and press Up or Down, to change the order.</p>",
     ...(notSaved ? [
+      "<div class=\"card services-unsaved\">",
+      "<div class=\"services-unsaved-text\">",
       "<p class=\"services-intro\">You have not set an order yet, so each channel tunes from its usual source and does not fall back. Save this list to set your " +
         "order.</p>",
-      "<p class=\"service-list-hint\">" + NOT_CHOSEN_LIST_NOTE + "</p>"
+      "<p class=\"service-list-hint\">" + NOT_CHOSEN_LIST_NOTE + "</p>",
+      generateLeaveNotice({ listing, order }),
+      "</div>",
+      "<button type=\"button\" class=\"btn btn-primary services-save\" data-click-action=\"" + ACTIONS.saveServiceOrder + "\">" + SAVE_FIRST_LIST_LABEL + "</button>",
+      "</div>"
     ] : []),
 
     // The tab alone anchors services, and only once a list is saved, because a refused anchor would put back a panel holding none of the rows' unsaved changes. The
     // tab alone carries the automatic login switches too, whether or not a list is saved, and a refused switch puts back its boxes alone while none is.
+    "<div class=\"card\">",
     generateServiceList({ idPrefix: "services", ...(notSaved ? {} : { isAnchored: isServiceAnchored }), isAutomaticLoginSwitchOn, listing, offersLogin: true, order }),
-    ...(notSaved ? [
-      generateLeaveNotice({ listing, order }),
-      "<button type=\"button\" class=\"btn btn-primary services-save\" data-click-action=\"" + ACTIONS.saveServiceOrder + "\">" + SAVE_FIRST_LIST_LABEL + "</button>"
-    ] : []),
+    "</div>",
     "</div>",
     "<aside class=\"services-panel-side\" aria-label=\"How this list is used\">",
-    "<div class=\"service-card\">",
     "<h3>Automatic Ranking</h3>",
-    "<label class=\"export-option-label\"><input type=\"checkbox\" class=\"form-checkbox\" id=\"automatic-ranking\" data-change-action=\"" +
+    "<div class=\"card service-card\">",
+    "<label class=\"export-option-label\"><input type=\"checkbox\" class=\"form-switch\" id=\"automatic-ranking\" data-change-action=\"" +
       ACTIONS.saveAutomaticRanking + "\"" + (CONFIG.channels.automaticRanking ? " checked" : "") + (notSaved ? " disabled" : "") +
       ">Rank each channel's sources automatically</label>",
     "<span>" + (notSaved ? RANKING_NEEDS_LIST_HINT : RANKING_HINT) + "</span>",
     "</div>",
-    "<div class=\"service-card\" id=\"own-order-card\"" + ((ownOrders === 0) ? " hidden" : "") + ">",
+    "<div class=\"card service-card\" id=\"own-order-card\"" + ((ownOrders === 0) ? " hidden" : "") + ">",
     "<span id=\"own-order-count\">" + ownOrderLabel(ownOrders).sentence + "</span>",
-    "<button type=\"button\" class=\"btn btn-secondary btn-sm\" data-click-action=\"" + ACTIONS.resetSourceOrders + "\">Reset to This Order</button>",
+    "<button type=\"button\" class=\"btn btn-secondary\" data-click-action=\"" + ACTIONS.resetSourceOrders + "\">Reset to This Order</button>",
     "</div>",
-    "<div class=\"service-card\">",
     "<h3>What This Order Does</h3>",
+    "<div class=\"card service-card\">",
     generateExamples(listing),
     "</div>",
     "</aside>",

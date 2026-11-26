@@ -7,13 +7,14 @@ import { ACTIONS_CLASS, ACTION_APPLY, ACTION_DESELECT_ALL, ACTION_SELECT_ALL, AT
 import { DEBUG_CATEGORIES, LOG, escapeHtml, formatError, getCurrentPattern, initDebugFilter, isCategoryEnabled, readTextField, serializeAttrs } from "../utils/index.ts";
 import type { Express, Request, Response } from "express";
 import { applyConfigurationChange, describeConfigurationOutcome } from "./config/save.ts";
-import { generateBaseStyles, generatePageWrapper } from "./ui.ts";
 import { ConfigurationRejectedError } from "../config/index.ts";
 import type { DebugCategory } from "../utils/index.ts";
 import { FileStoreRefusalError } from "../config/persistence.ts";
 import { entryTags } from "./static.ts";
+import { generatePageWrapper } from "./ui.ts";
 import { getDebugEnv } from "../config/paths.ts";
 import { readRequestBody } from "./config/http/envelope.ts";
+import { stylesheetAddress } from "./stylesheet.ts";
 
 /* This module provides a hidden (undocumented) web page at /debug for runtime control of debug logging categories. Toggling a category enables or disables its
  * debug output immediately; the runtime filter is updated in place and the canonical form is persisted to config.json through the validated save every write to
@@ -120,85 +121,6 @@ function buildCategoryNodes(): readonly CategoryNode[] {
   });
 
   return nodes;
-}
-
-/**
- * Generates the page-specific CSS styles for the debug endpoint. Layout is owned by ".debug-section" - a CSS Grid with named column tracks. Each ".debug-row"
- * inherits those tracks via subgrid, so the column geometry exists in exactly one rule and every row participates in the same coordinate system. Variants
- * (header, leaf, standalone) place their cells into the appropriate named tracks via modifier classes; description-column alignment falls out of the grid
- * template itself rather than depending on per-row CSS staying in sync.
- * @returns CSS string for the debug page.
- */
-function generateDebugStyles(): string {
-
-  return [
-
-    // Column geometry. These variables are the sole source of truth for the grid's column widths and gaps; the rules below reference them rather than
-    // restating numeric values, so tuning the layout means editing this one line. Scoped to ".debug-container" - the only consumer subtree - so they don't
-    // leak into the rest of the document's cascade.
-    ".debug-container { max-width: 800px; margin: 0 auto; padding: 24px;",
-    "  --debug-indent-col: 28px; --debug-checkbox-col: 14px; --debug-label-col: 11rem; --debug-col-gap: 8px; --debug-row-gap: 6px; }",
-    ".debug-header { margin-bottom: 24px; }",
-    ".debug-header h1 { margin: 0 0 8px 0; font-size: 1.5rem; color: var(--text-heading); }",
-    ".debug-header p { margin: 0; color: var(--text-secondary); font-size: 0.9rem; }",
-
-    // Current status banner.
-    ".debug-status { background: var(--surface-elevated); border: 1px solid var(--border-default); border-radius: 8px; padding: 12px 16px;",
-    "  margin-bottom: 24px; font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', monospace; font-size: 0.85rem; color: var(--text-primary);",
-    "  word-break: break-all; }",
-    ".debug-status-label { color: var(--text-muted); font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 4px; }",
-
-    // Section cards. ".debug-section" is the grid container that owns the named-track column template; every row inside it inherits these tracks via subgrid,
-    // so the column x-positions are computed once per card and shared across all of the card's rows.
-    "." + PANE_CLASS + " { display: flex; flex-direction: column; gap: 16px; margin-bottom: 24px; }",
-    ".debug-section { background: var(--surface-elevated); border: 1px solid var(--border-default); border-radius: 8px; padding: 16px;",
-    "  display: grid; column-gap: var(--debug-col-gap); row-gap: var(--debug-row-gap);",
-    "  grid-template-columns: [indent] var(--debug-indent-col) [checkbox] var(--debug-checkbox-col) [label] var(--debug-label-col) [desc] 1fr; }",
-
-    // The row template. Rows span every one of the section's column tracks and inherit those tracks via "grid-template-columns: subgrid", so every cell across every row
-    // (across every section) lives in the same coordinate system. There is no second column declaration anywhere.
-    ".debug-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: baseline; }",
-
-    // Default cell placement is the grouped-leaf shape: checkbox in [checkbox], label in [label], description in [desc]. Visually this is the indented child
-    // sitting under a parent header row inside the same section card.
-    ".debug-row > input[type=\"checkbox\"] { grid-column: checkbox; }",
-    ".debug-row > label { grid-column: label; cursor: pointer; font-size: 0.9rem; color: var(--text-primary); }",
-    ".debug-row > .debug-row__desc { grid-column: desc; color: var(--text-muted); font-size: 0.8rem; }",
-
-    // Header and standalone variants share the same column slotting: the checkbox sits in [indent] (visually at the section's left edge), and the label spans
-    // the [checkbox] and [label] tracks so the bold prefix label can stretch wider than a regular leaf label. The description, when present (standalone only -
-    // header rows leave it empty), still lands in [desc], which is what aligns it with every other description on the page.
-    ".debug-row--header > input[type=\"checkbox\"], .debug-row--standalone > input[type=\"checkbox\"] { grid-column: indent; }",
-    ".debug-row--header > label, .debug-row--standalone > label { grid-column: checkbox / desc; font-weight: 600; font-size: 0.95rem;",
-    "  color: var(--text-heading); }",
-
-    // Checkbox styling. Shared by every checkbox on the page (group headers, leaves, standalones).
-    "input[type='checkbox'] { cursor: pointer; accent-color: var(--interactive-primary); position: relative; top: 2px; }",
-
-    // Action bar.
-    "." + ACTIONS_CLASS + " { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 24px; }",
-    "." + ACTIONS_CLASS + " button { padding: 8px 20px; border-radius: 6px; border: 1px solid var(--border-default); cursor: pointer; font-size: 0.9rem;",
-    "  font-weight: 500; transition: background 0.15s, border-color 0.15s; }",
-    ".debug-btn-apply { background: var(--interactive-primary); color: var(--text-inverse); }",
-    ".debug-btn-apply:hover { background: var(--interactive-primary-hover); border-color: var(--interactive-primary-hover); }",
-    ".debug-btn-secondary { background: var(--surface-elevated); color: var(--text-primary); }",
-    ".debug-btn-secondary:hover { background: var(--surface-code); border-color: var(--border-strong); }",
-
-    // Raw pattern input.
-    ".debug-raw { margin-bottom: 24px; }",
-    ".debug-raw label { display: block; font-size: 0.85rem; color: var(--text-secondary); margin-bottom: 6px; }",
-    ".debug-raw input { width: 100%; box-sizing: border-box; padding: 8px 12px; border: 1px solid var(--border-default); border-radius: 6px;",
-    "  font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', monospace; font-size: 0.85rem; background: var(--surface-page); color: var(--text-primary); }",
-    ".debug-raw input:focus { outline: none; border-color: var(--border-focus); box-shadow: 0 0 0 3px var(--border-focus); }",
-    ".debug-raw .debug-raw-hint { font-size: 0.75rem; color: var(--text-muted); margin-top: 4px; }",
-
-    // Environment variable override warning.
-    ".debug-env-warning { background: var(--status-warning-bg); border: 1px solid var(--status-warning-border); border-radius: 8px; padding: 12px 16px;",
-    "  margin-bottom: 24px; font-size: 0.85rem; color: var(--status-warning-text); line-height: 1.5; }",
-    ".debug-env-warning code { font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', monospace; background: var(--surface-tint);",
-    "  padding: 1px 5px; border-radius: 3px; font-size: 0.8rem; }"
-
-  ].join("\n");
 }
 
 /**
@@ -321,7 +243,7 @@ function generateDebugBody(): string {
 
   if(debugEnv) {
 
-    parts.push("<div class=\"debug-env-warning\">");
+    parts.push("<div class=\"debug-env-warning warning\">");
     parts.push("<strong>PRISMCAST_DEBUG environment variable is active:</strong> <code>" + escapeHtml(debugEnv) + "</code><br>");
     parts.push("Changes below will be saved to config.json but the environment variable takes precedence at startup. ");
     parts.push("Remove PRISMCAST_DEBUG to use the saved filter.");
@@ -329,9 +251,9 @@ function generateDebugBody(): string {
   }
 
   // Current status.
-  parts.push("<div class=\"debug-status\">");
+  parts.push("<div class=\"debug-status card\">");
   parts.push("<div class=\"debug-status-label\">Current Filter</div>");
-  parts.push(currentPattern ? escapeHtml(currentPattern) : "<em style=\"color: var(--text-muted);\">No debug categories enabled.</em>");
+  parts.push(currentPattern ? escapeHtml(currentPattern) : "<em class=\"debug-status-empty\">No debug categories enabled.</em>");
   parts.push("</div>");
 
   // Action buttons. Each entry carries the semantic intent ("primary" vs. the default secondary visual treatment), the action identifier dispatched by the
@@ -354,7 +276,7 @@ function generateDebugBody(): string {
     parts.push("<button" + serializeAttrs({
 
       [ATTR_ACTION]: button.action,
-      "class": button.primary ? "debug-btn-apply" : "debug-btn-secondary",
+      "class": button.primary ? "btn btn-primary" : "btn btn-secondary",
       type: "button"
     }) + ">" + escapeHtml(button.label) + "</button>");
   }
@@ -364,7 +286,7 @@ function generateDebugBody(): string {
   // Raw pattern input.
   parts.push("<div class=\"debug-raw\">");
   parts.push("<label for=\"" + PATTERN_FIELD_ID + "\">PRISMCAST_DEBUG pattern</label>");
-  parts.push("<input type=\"text\" id=\"" + PATTERN_FIELD_ID + "\" value=\"" + escapeHtml(currentPattern) + "\"");
+  parts.push("<input type=\"text\" id=\"" + PATTERN_FIELD_ID + "\" class=\"form-input\" value=\"" + escapeHtml(currentPattern) + "\"");
   parts.push(" placeholder=\"e.g. *,-streaming:ffmpeg or tuning:hulu,recovery\">");
   parts.push("<div class=\"debug-raw-hint\">Comma-separated. Use * for all, prefix with - to exclude.</div>");
   parts.push("</div>");
@@ -376,7 +298,7 @@ function generateDebugBody(): string {
 
   for(const node of nodes) {
 
-    parts.push("<section class=\"debug-section\">");
+    parts.push("<section class=\"debug-section card\">");
 
     switch(node.kind) {
 
@@ -409,7 +331,7 @@ function generateDebugBody(): string {
   parts.push("</div>");
 
   // Hidden form for POST submission.
-  parts.push("<form id=\"" + FORM_ID + "\" method=\"POST\" action=\"/debug\" style=\"display: none;\">");
+  parts.push("<form id=\"" + FORM_ID + "\" method=\"POST\" action=\"/debug\" hidden>");
   parts.push("<input type=\"hidden\" id=\"" + FORM_PATTERN_ID + "\" name=\"pattern\" value=\"\">");
   parts.push("</form>");
 
@@ -429,7 +351,7 @@ export function setupDebugEndpoint(app: Express): void {
   // GET /debug - Renders the debug category management page, which runs the page module the static route serves.
   app.get("/debug", async (_req: Request, res: Response): Promise<void> => {
 
-    const html = generatePageWrapper("Debug Logging", generateBaseStyles() + "\n" + generateDebugStyles(), generateDebugBody(), await entryTags("webui/debug.js"));
+    const html = generatePageWrapper("Debug Logging", stylesheetAddress("debug"), generateDebugBody(), await entryTags("webui/debug.js"));
 
     // The page revalidates on every load, so a browser never holds a copy naming page module addresses the server has stopped serving.
     res.setHeader("Content-Type", "text/html");

@@ -12,10 +12,9 @@ import { collectLoginAlerts, renderLoginAlert } from "./loginAlert.ts";
 import { entryTags, moduleTag } from "../static.ts";
 import { generateApiReferenceContent, generateChannelsTabContent, generateConfigContent, generateHelpContent, generateLogsContent,
   generateOverviewContent } from "./content.ts";
-import { generateBaseStyles, generatePageWrapper, generateTabButton, generateTabPanel, generateTabStyles } from "../ui.ts";
 import { generateDataBlock, generateWizardModal } from "../components.ts";
+import { generatePageWrapper, generateTabButton, generateTabPanel } from "../ui.ts";
 import { ACTIONS } from "../clientActions.shared.ts";
-import { DIALOG_ESCAPE_ATTRIBUTE } from "../components.shared.ts";
 import { LOGIN_ALERT_MENU } from "./loginAlert.shared.ts";
 import type { LoginAlertView } from "./loginAlert.shared.ts";
 import type { MainTabId } from "./tabGroups.shared.ts";
@@ -27,10 +26,11 @@ import type { THEME_CHOICE } from "../theme.shared.ts";
 import { VIDEO_QUALITY_PRESETS } from "../../config/presets.ts";
 import type { VersionInfo } from "../../utils/index.ts";
 import { formatNewStreamsWarning } from "./loginVocabulary.shared.ts";
-import { generateLandingPageStyles } from "./styles.ts";
+import { generateStatusDot } from "../components.shared.ts";
 import { generateUpgradePromptModal } from "../config/channels/servicesPanel.ts";
 import { resolveBaseUrl } from "../playlist.ts";
 import { sendSuccess } from "../config/http/envelope.ts";
+import { stylesheetAddress } from "../stylesheet.ts";
 
 /* The landing page provides operators with all the information they need to integrate with Channels DVR. It features a tabbed interface covering:
  *
@@ -54,12 +54,27 @@ const THEME_CONTROL_CHOICES: readonly { readonly choice: "auto" | (typeof THEME_
 ];
 
 /**
- * Generates the system status bar HTML for the page header: the login alert's badge with its menu, the browser's health with the panel that explains it, and
- * the stream count with its popover.
+ * Generates the theme control that ends the bar's status group: one button that steps through Auto, Light and Dark, holding an icon for each choice. The
+ * stylesheet shows the icon of the choice the page is on, and each icon's label and title name the button by that choice.
+ * @returns HTML content for the theme control.
+ */
+function generateThemeControlHtml(): string {
+
+  return "<button type=\"button\" id=\"theme-toggle\" class=\"theme-toggle\" data-click-action=\"" + ACTIONS.cycleTheme + "\">" +
+    THEME_CONTROL_CHOICES.map(({ choice, icon, label }) => "<span class=\"theme-choice theme-choice-" + choice + "\" role=\"img\" aria-label=\"" + label +
+      "\" title=\"" + label + "\">" + icon + "</span>").join("") + "</button>";
+}
+
+/**
+ * Generates the bar's status group: the login alert's badge with its menu, the browser's health with the panel that explains it, then the stream count with its
+ * popover and the theme control, which end the group together.
  * @param view - The login alert's view, whose badge and menu rows the bar renders.
- * @returns HTML content for the system status bar.
+ * @returns HTML content for the status group.
  */
 function generateHeaderStatusHtml(view: LoginAlertView): string {
+
+  // The indicator shows the page's own Connecting state until the status display writes the browser's, a state the stylesheet draws in the dot's muted color.
+  const connecting = generateStatusDot("connecting");
 
   return [
     "<div id=\"system-status\" class=\"header-status\">",
@@ -73,27 +88,32 @@ function generateHeaderStatusHtml(view: LoginAlertView): string {
     "</div>",
 
     // The browser's health follows it, its indicator a button whose panel explains it: the state the indicator shows, which the status display writes into the
-    // state line each time it writes the indicator, and what each of the indicator's colors means. The server renders the Connecting state in the indicator and
-    // in the state line, and the panel opens on a tap or a click, since a touch screen shows no hover text.
+    // state line each time it writes the indicator, and what each of the indicator's colors means, each legend dot naming the state the indicator names when it
+    // draws that color. The server renders the Connecting state in the indicator and in the state line, and the panel opens on a tap or a click, since a touch
+    // screen shows no hover text.
     "<div class=\"dropdown health-popover\">",
     "<button type=\"button\" id=\"health-popover-toggle\" aria-label=\"PrismCast Chrome browser health\" popovertarget=\"health-popover-menu\">" +
-      "<span id=\"system-health\"><span class=\"status-dot\" style=\"color: var(--text-muted);\">&#9679;</span> Connecting...</span></button>",
+      "<span id=\"system-health\">" + connecting + " Connecting...</span></button>",
     "<div class=\"dropdown-menu\" id=\"health-popover-menu\" popover>",
     "<div class=\"health-popover-row health-popover-title\">PrismCast Chrome browser health</div>",
     "<div class=\"health-popover-row\">Current status: <span id=\"health-popover-state\">Connecting</span></div>",
-    "<div class=\"health-popover-row\"><span class=\"status-dot\" style=\"color: var(--stream-healthy);\">&#9679;</span>Chrome is connected and ready to capture.</div>",
-    "<div class=\"health-popover-row\"><span class=\"status-dot\" style=\"color: var(--stream-recovering);\">&#9679;</span>Chrome could not start a capture, and new " +
-      "tunes are refused until it relaunches.</div>",
-    "<div class=\"health-popover-row\"><span class=\"status-dot\" style=\"color: var(--stream-error);\">&#9679;</span>Chrome is offline, or this page's live updates " +
-      "have paused.</div>",
-    "<div class=\"health-popover-row\"><span class=\"status-dot\" style=\"color: var(--text-muted);\">&#9679;</span>This page is connecting to PrismCast.</div>",
+    "<div class=\"health-popover-row\">" + generateStatusDot("healthy") + "Chrome is connected and ready to capture.</div>",
+    "<div class=\"health-popover-row\">" + generateStatusDot("recovering") + "Chrome could not start a capture, and new tunes are refused until it relaunches.</div>",
+    "<div class=\"health-popover-row\">" + generateStatusDot("error") + "Chrome is offline, or this page's live updates have paused.</div>",
+    "<div class=\"health-popover-row\">" + connecting + "This page is connecting to PrismCast.</div>",
     "</div>",
     "</div>",
 
-    // The stream count ends the group, its popover listing the active streams, which the page names on the count while a stream runs.
+    /* The stream count and the theme control end the group in one box, so they hold the bar's first line together: where the group runs out of room, the
+     * stylesheet wraps the alerts ahead of them onto a line beneath, a place the drawing lets what shows differ from the keyboard's order. The
+     * count's popover lists the active streams, which the page names on the count while a stream runs.
+     */
+    "<div class=\"header-status-end\">",
     "<div class=\"dropdown stream-popover\">",
     "<button type=\"button\" id=\"stream-count\" aria-label=\"Active streams\">-</button>",
     "<div class=\"dropdown-menu\" id=\"" + STREAM_MENU + "\" popover></div>",
+    "</div>",
+    generateThemeControlHtml(),
     "</div>",
     "</div>"
   ].join("\n");
@@ -144,37 +164,27 @@ function generateVersionHtml(): string {
 }
 
 /**
- * Generates the theme control that ends the header's links: one button that steps through Auto, Light and Dark, holding an icon for each choice. The stylesheet
- * shows the icon of the choice the page is on, and each icon's label and title name the button by that choice.
- * @returns HTML content for the theme control.
- */
-function generateThemeControlHtml(): string {
-
-  return "<button type=\"button\" id=\"theme-toggle\" data-click-action=\"" + ACTIONS.cycleTheme + "\">" +
-    THEME_CONTROL_CHOICES.map(({ choice, icon, label }) => "<span class=\"theme-choice theme-choice-" + choice + "\" role=\"img\" aria-label=\"" + label +
-      "\" title=\"" + label + "\">" + icon + "</span>").join("") + "</button>";
-}
-
-/**
- * Generates the changelog dialog HTML with placeholder content, whose Escape is its Close. The actual changelog is fetched dynamically when the dialog opens.
+ * Generates the changelog dialog HTML with placeholder content, whose X and Close each close it and whose Escape is its X. The actual changelog is fetched
+ * dynamically when the dialog opens, and its title is read by its class. View on GitHub leads its foot, and Upgrade, which shows when an update is available,
+ * follows Close.
  * @returns HTML content for the changelog dialog.
  */
 function generateChangelogModal(): string {
 
-  return [
-    "<dialog id=\"changelog-modal\" class=\"changelog-modal\" closedby=\"none\" aria-labelledby=\"changelog-modal-title\">",
-    "<h3 id=\"changelog-modal-title\" class=\"changelog-title\">What's new</h3>",
-    "<div class=\"changelog-loading\">Loading...</div>",
-    "<div class=\"changelog-content\" style=\"display: none;\"></div>",
-    "<p class=\"changelog-error\" style=\"display: none;\">Unable to load changelog.</p>",
-    "<div class=\"changelog-modal-buttons\">",
-    "<button type=\"button\" id=\"changelog-upgrade-btn\" class=\"btn btn-success\" style=\"display: none;\" data-click-action=\"" +
-      ACTIONS.startUpgrade + "\">Upgrade</button>",
-    "<a href=\"https://github.com/hjdhjd/prismcast/releases\" target=\"_blank\" rel=\"noopener\" class=\"btn btn-primary\">View on GitHub</a>",
-    "<button type=\"button\" class=\"btn btn-secondary\" data-click-action=\"" + ACTIONS.closeChangelogModal + "\" " + DIALOG_ESCAPE_ATTRIBUTE + ">Close</button>",
-    "</div>",
-    "</dialog>"
-  ].join("\n");
+  return generateWizardModal({
+
+    body: [ "<div class=\"changelog-loading\">Loading...</div>", "<div class=\"changelog-content\" hidden></div>",
+      "<p class=\"changelog-error\" hidden>Unable to load changelog.</p>" ].join("\n"),
+    buttons: [
+      { href: "https://github.com/hjdhjd/prismcast/releases", label: "View on GitHub", position: "left", variant: "quiet" },
+      { action: ACTIONS.closeChangelogModal, label: "Close", position: "right" },
+      { action: ACTIONS.startUpgrade, id: "changelog-upgrade-btn", label: "Upgrade", position: "right", variant: "success", visible: false }
+    ],
+    closeAction: ACTIONS.closeChangelogModal,
+    id: "changelog-modal",
+    title: "What's new",
+    titleClass: "changelog-title"
+  });
 }
 
 /**
@@ -254,88 +264,91 @@ export function setupRootEndpoint(app: Express): void {
       overview: generateOverviewContent(baseUrl, loginAlert)
     };
 
-    // Build the tab bar and the tab panels. The bar names the action its arrow keys run, and each button the action its press runs.
+    // Build the tab bar and the tab panels, each panel opening with its tab's title. The bar names the action its arrow keys run, and each button the action its
+    // press runs.
     const tabBar = [ "<div class=\"tab-bar\" role=\"tablist\" data-keydown-action=\"" + ACTIONS.moveMainTab + "\">",
       ...MAIN_TABS.map((tab) => generateTabButton(tab.id, tab.label)), "</div>" ].join("\n");
-    const tabPanels = MAIN_TABS.map((tab) => generateTabPanel(tab.id, tabContent[tab.id])).join("\n");
+    const tabPanels = MAIN_TABS.map((tab) => generateTabPanel(tab, tabContent[tab.id])).join("\n");
 
-    // Build the page header with logo, title, version, links ending in the theme control, and status bar.
+    /* The one bar: the brand, then the version with What's new, the check for updates and the links as one quiet group, then the tab bar, then the status
+     * group. On a phone the stylesheet stands the tab bar at the window's foot, another place the drawing lets what shows differ from the keyboard's order, so
+     * the tab bar keeps its place here in the markup.
+     */
     const header = [
-      "<div class=\"header\">",
-      "<div class=\"header-left\">",
-      "<img src=\"/logo.svg\" alt=\"PrismCast\" class=\"logo\">",
-      "<h1>PrismCast</h1>",
+      "<header class=\"header\">",
+      "<div class=\"brand\"><img src=\"/logo.svg\" alt=\"PrismCast\" class=\"logo\"><span class=\"brand-name\">PrismCast</span></div>",
+      "<div class=\"header-links\">",
       generateVersionHtml(),
-      "<span class=\"header-links\">",
       "<a href=\"https://github.com/hjdhjd/prismcast\" target=\"_blank\" rel=\"noopener\">GitHub</a>",
       "<span class=\"header-links-sep\">&middot;</span>",
       "<a href=\"https://github.com/hjdhjd\" target=\"_blank\" rel=\"noopener\">More by HJD</a>",
-      generateThemeControlHtml(),
-      "</span>",
       "</div>",
+      tabBar,
       generateHeaderStatusHtml(loginAlert),
-      "</div>"
+      "</header>"
     ].join("\n");
 
-    // Combine all styles.
-    const styles = [ generateBaseStyles(), generateTabStyles(MAIN_TAB_GROUP), generateLandingPageStyles() ].join("\n");
+    // Restart dialog HTML. The dialog is closed until the page shows it when a restart is deferred due to active streams. It has no X, and its Escape is its
+    // Cancel.
+    const restartModal = generateWizardModal({
 
-    // Restart dialog HTML. The dialog is closed until the page shows it when a restart is deferred due to active streams, and its Escape is its Cancel.
-    const restartModal = [
-      "<dialog id=\"restart-dialog\" class=\"restart-modal\" closedby=\"none\" aria-labelledby=\"restart-dialog-title\">",
-      "<h3 id=\"restart-dialog-title\">Restart Required</h3>",
-      "<p>Configuration saved. <span id=\"restart-stream-count\">0</span> active stream(s) will be interrupted if you restart now.</p>",
-      "<div class=\"restart-modal-status\">Waiting for streams to end...</div>",
-      "<div class=\"restart-modal-buttons\">",
-      "<button type=\"button\" class=\"btn btn-secondary\" data-click-action=\"" + ACTIONS.cancelPendingRestart + "\" " + DIALOG_ESCAPE_ATTRIBUTE + ">Cancel</button>",
-      "<button type=\"button\" class=\"btn btn-danger\" data-click-action=\"" + ACTIONS.forceRestart + "\">Restart Now</button>",
-      "</div>",
-      "</dialog>"
-    ].join("\n");
+      body: [ "<p>Configuration saved. <span id=\"restart-stream-count\">0</span> active stream(s) will be interrupted if you restart now.</p>",
+        "<div class=\"restart-modal-status\">Waiting for streams to end...</div>" ].join("\n"),
+      buttons: [
+        { action: ACTIONS.cancelPendingRestart, escape: true, label: "Cancel", position: "right" },
+        { action: ACTIONS.forceRestart, label: "Restart Now", position: "right", variant: "danger" }
+      ],
+      closable: false,
+      id: "restart-dialog",
+      size: "small",
+      title: "Restart Required"
+    });
 
     // Login dialog for channel authentication. It is rendered at page level rather than inside a tab panel, because a channel's login icon opens it from the
-    // Channels tab and the login alert's Log in opens it from whichever tab is showing, and a hidden tab panel would hide the dialog with it.
-    const loginModal = [
-      "<dialog id=\"login-modal\" class=\"login-modal\" closedby=\"none\" aria-labelledby=\"login-modal-title\">",
-      "<h3 id=\"login-modal-title\">Channel Login</h3>",
-      "<p id=\"login-modal-message\">Finish logging in through the Chrome window on the PrismCast server, then click Done.</p>",
-      "<p>A Chrome window has been opened on the machine running PrismCast. ",
-      "If PrismCast is running on a remote server or headless system, you'll need screen sharing ",
-      "(VNC, Screen Sharing, etc.) to access it. Log in with your TV provider credentials in that window. ",
-      "This login session will automatically close after 15 minutes.</p>",
-      "<p>" + formatNewStreamsWarning(["Done"]) + "</p>",
-      "<div class=\"login-modal-buttons\">",
-      "<button type=\"button\" class=\"btn btn-primary\" data-click-action=\"" + ACTIONS.endLogin + "\">Done</button>",
-      "</div>",
-      "</dialog>"
-    ].join("\n");
+    // Channels tab and the login alert's Log in opens it from whichever tab is showing, and a hidden tab panel would hide the dialog with it. It has no X, so it
+    // keeps Escape to itself and closes through Done alone.
+    const loginModal = generateWizardModal({
+
+      body: [
+        "<p id=\"login-modal-message\">Finish logging in through the Chrome window on the PrismCast server, then click Done.</p>",
+        "<p>A Chrome window has been opened on the machine running PrismCast. " +
+          "If PrismCast is running on a remote server or headless system, you'll need screen sharing " +
+          "(VNC, Screen Sharing, etc.) to access it. Log in with your TV provider credentials in that window. " +
+          "This login session will automatically close after 15 minutes.</p>",
+        "<p>" + formatNewStreamsWarning(["Done"]) + "</p>"
+      ].join("\n"),
+      buttons: [{ action: ACTIONS.endLogin, label: "Done", position: "right", variant: "primary" }],
+      closable: false,
+      id: "login-modal",
+      title: "Channel Login"
+    });
 
     // The page's one question dialog, asked before an act that cannot be undone, into which each question writes its title, its sentence and the words of its way out and
-    // its act's button as it opens. It stands at page level, so a question shows whichever tab asks it, and its X and its Escape are its way out.
+    // its act's button as it opens. It stands at page level, so a question shows whichever tab asks it. It has no X, and its Escape is its way out.
     const questionModal = generateWizardModal({
 
       body: "<p id=\"" + QUESTION_IDS.sentence + "\" class=\"services-intro\"></p>",
       buttons: [
-        { action: ACTIONS.declineQuestion, id: QUESTION_IDS.wayOut, label: "Cancel", position: "right" },
+        { action: ACTIONS.declineQuestion, escape: true, id: QUESTION_IDS.wayOut, label: "Cancel", position: "right" },
         { action: ACTIONS.acceptQuestion, id: QUESTION_IDS.act, label: "OK", position: "right", variant: "danger" }
       ],
-      closeAction: ACTIONS.declineQuestion,
+      closable: false,
       describedBy: QUESTION_IDS.sentence,
       id: QUESTION_IDS.dialog,
+      size: "small",
       title: "",
-      titleId: QUESTION_IDS.title,
-      width: "420px"
+      titleId: QUESTION_IDS.title
     });
 
-    /* The notice the page shows when its module files fail to load, which would otherwise leave the header and the tab bar with nothing under them. It follows the
-     * tab bar, and the stylesheet shows it while the root element carries neither the main tab selection nor the load guard's pending attribute, so no script
+    /* The notice the page shows when its module files fail to load, which would otherwise leave the bar with nothing under it. It follows the bar, ahead of the
+     * first panel, and the stylesheet shows it while the root element carries neither the main tab selection nor the load guard's pending attribute, so no script
      * shows it: the tab selection removes it once it has recorded the main tab, and a healthy load never paints it, because the entry holds the first paint until
      * it has run.
      */
     const loadNotice = "<p class=\"" + LOAD_NOTICE_CLASS + "\" hidden>The PrismCast webUI didn't finish loading. Reload the page to try again.</p>";
 
     // The settings data block ends the body. The toast container is a manual popover, which the page shows in the top layer above the dialog it serves.
-    const bodyContent = [ header, tabBar, loadNotice, tabPanels, restartModal, loginModal, questionModal, generateUpgradePromptModal(),
+    const bodyContent = [ header, loadNotice, tabPanels, restartModal, loginModal, questionModal, generateUpgradePromptModal(),
       generateChangelogModal(), "<div id=\"toast-container\" class=\"toast-container\" popover=\"manual\"></div>", generateSettingsData() ].join("\n");
 
     /* The head names the load guard ahead of the entry. The guard reloads the page once when the entry fails to run, and its tag names the attributes it reads and
@@ -346,7 +359,7 @@ export function setupRootEndpoint(app: Express): void {
 
     // Build and send the complete page. The page revalidates on every load, so a browser never holds a copy naming page module addresses the server has stopped
     // serving.
-    const html = generatePageWrapper("PrismCast", styles, bodyContent, headTags);
+    const html = generatePageWrapper("PrismCast", stylesheetAddress("landing"), bodyContent, headTags);
 
     res.setHeader("Cache-Control", "no-cache");
     res.send(html);

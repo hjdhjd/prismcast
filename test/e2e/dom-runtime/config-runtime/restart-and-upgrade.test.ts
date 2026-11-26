@@ -69,6 +69,24 @@ describe("system/changelog: openChangelogModal and closeChangelogModal", () => {
     assert.match(content?.innerHTML ?? "", /Fix: bar/);
   });
 
+  test("What's new opened with items shows its list, its Loading and its error hidden, and the Upgrade button hidden with no update", async () => {
+
+    // The dialog is served with its list, its error and its Upgrade button hidden and its Loading shown, so each part reads as the open leaves it once the
+    // changelog has landed.
+    await using ctx = await openLandingPage();
+
+    ctx.evaluate("window.fetch = () => Promise.resolve({ ok: true, json: () => Promise.resolve({ displayVersion: '1.5.0', items: [ 'New feature: foo.' ], " +
+      "updateAvailable: false }) });");
+    ctx.evaluate("window.harnessExports.openChangelogModal()");
+    await ctx.flushAsync();
+
+    assert.equal(dialogOpen(ctx, "changelog-modal"), true, "precondition: What's new opens");
+    assert.deepEqual(ctx.evaluateJson("Object.fromEntries([ '.changelog-content', '.changelog-loading', '.changelog-error', '#changelog-upgrade-btn' ]" +
+      ".map((selector) => [ selector, document.querySelector(selector).hidden ]))"),
+    { "#changelog-upgrade-btn": true, ".changelog-content": false, ".changelog-error": true, ".changelog-loading": true },
+    "the list shows, and the Loading, the error and the Upgrade button are hidden");
+  });
+
   test("closeChangelogModal hides the modal", async () => {
 
     await using ctx = await openLandingPage();
@@ -84,7 +102,7 @@ describe("system/changelog: openChangelogModal and closeChangelogModal", () => {
 
   test("an empty items array shows the .changelog-error text instead of populating .changelog-content", async () => {
 
-    /* Empty items -> error visible. We confirm display:block on .changelog-error and display:none on .changelog-content.
+    /* Empty items -> error visible. We confirm the open takes from .changelog-error the hidden attribute it is served with.
      */
     await using ctx = await openLandingPage();
 
@@ -96,8 +114,7 @@ describe("system/changelog: openChangelogModal and closeChangelogModal", () => {
     ctx.evaluate("window.harnessExports.openChangelogModal()");
     await ctx.flushAsync();
 
-    assert.equal(ctx.evaluate("document.querySelector('.changelog-error').style.display"), "block",
-      "empty items must show the error message");
+    assert.equal(ctx.evaluate("document.querySelector('.changelog-error').hidden"), false, "empty items must show the error message");
   });
 
   test("Escape on What's new presses its Close, and the version link that opened it takes the focus back", async () => {
@@ -112,6 +129,22 @@ describe("system/changelog: openChangelogModal and closeChangelogModal", () => {
     assert.equal(ctx.evaluate("document.getElementById('changelog-modal').contains(document.activeElement)"), true, "precondition: What's new holds the focus");
     assert.equal(pressEscape(ctx), true, "the page takes the key");
     assert.equal(dialogOpen(ctx, "changelog-modal"), false, "Escape closes What's new");
+    assert.equal(ctx.evaluate("document.activeElement === document.querySelector('.version-container .version')"), true, "the version link takes the focus");
+  });
+
+  test("What's new opened by the version link closes by its X, and the version link takes the focus back", async () => {
+
+    await using ctx = await openLandingPage();
+
+    ctx.evaluate("window.fetch = () => Promise.resolve({ ok: true, json: () => Promise.resolve({ displayVersion: '1.5.0', items: [], updateAvailable: false }) });");
+    ctx.evaluate("document.querySelector('.version-container .version').click();");
+    await ctx.flushAsync();
+
+    assert.equal(dialogOpen(ctx, "changelog-modal"), true, "precondition: the version link opens What's new");
+
+    ctx.evaluate("document.querySelector('#changelog-modal .wizard-close').click();");
+
+    assert.equal(dialogOpen(ctx, "changelog-modal"), false, "the X closes What's new");
     assert.equal(ctx.evaluate("document.activeElement === document.querySelector('.version-container .version')"), true, "the version link takes the focus");
   });
 });

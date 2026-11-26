@@ -113,15 +113,6 @@ describe("generateSettingsTabContent", () => {
     assert.equal(html.includes("Your display cannot support this resolution"), false, "no display warning is rendered under the field");
   });
 
-  test("renders the panel header with the reset-to-defaults link", () => {
-
-    const html = generateSettingsTabContent(NO_CONTEXT);
-
-    assert.match(html, /class="panel-header"/, "panel-header div is present");
-    assert.match(html, /class="panel-reset"/, "reset link is present");
-    assert.match(html, /data-click-action="reset-tab-to-defaults" data-tab="settings"/, "reset link targets the settings tab");
-  });
-
   test("renders one settings-section block per section", () => {
 
     // The Settings tab is composed of ordered sections (Server, Browser, Capture, etc.) each emitted as a settings-section div with a
@@ -167,15 +158,6 @@ describe("generateAdvancedTabContent", () => {
     const html = generateAdvancedTabContent(NO_CONTEXT);
 
     assert.ok(html.length > 0, "Advanced tab renders");
-  });
-
-  test("renders the panel header with the reset-all-to-defaults link", () => {
-
-    const html = generateAdvancedTabContent(NO_CONTEXT);
-
-    assert.match(html, /class="panel-header"/, "panel-header div is present");
-    assert.match(html, /data-click-action="reset-tab-to-defaults" data-tab="advanced"/, "reset link targets the advanced tab");
-    assert.match(html, />Reset to Defaults<\/a>/, "Advanced's link reads Reset to Defaults");
   });
 
   test("emits one advanced-section per Advanced section", () => {
@@ -264,7 +246,7 @@ describe("generateCollapsibleSection", () => {
 
     const html = generateCollapsibleSection({ displayName: "Foo", id: "foo", settings: [] }, NO_CONTEXT);
 
-    assert.ok(html.includes("<span class=\"section-chevron\" aria-hidden=\"true\">&#9654;</span>"));
+    assert.ok(html.includes("<span class=\"section-chevron\" aria-hidden=\"true\"></span>"));
   });
 
   test("uses singular 'setting' for exactly 1 setting (boundary)", () => {
@@ -322,9 +304,9 @@ describe("the row a settings field renders in", () => {
 
   test("a checkbox setting's row is a checkbox row, and a text or select setting's row is a plain form row", () => {
 
-    /* A row whose control is a checkbox carries form-row-checkbox, as the channel forms' checkbox rows do, so the phone layout keeps its label beside the box,
-     * while every other row puts its label on a line above its field there. Each row is read from the opening tag right before its field's label, the row's
-     * first child.
+    /* A row whose control is a checkbox carries form-row-checkbox, as the channel forms' checkbox rows do, so a narrow form keeps its box beside its words,
+     * while every other row puts its control beneath its words there. Each row is read by its opening tag, the last row opened before its field's label, which
+     * stands in the row's words.
      */
     const html = generateSettingsTabContent(NO_CONTEXT) + generateAdvancedTabContent(NO_CONTEXT);
     const rowOf = (inputId: string): string => {
@@ -333,7 +315,9 @@ describe("the row a settings field renders in", () => {
 
       assert.notEqual(label, -1, "the " + inputId + " label renders");
 
-      return html.slice(html.lastIndexOf("<div class=\"form-row", label), label).trim();
+      const row = html.lastIndexOf("<div class=\"form-row", label);
+
+      return html.slice(row, html.indexOf(">", row) + 1);
     };
 
     assert.equal(rowOf("hdhr-enabled"), "<div class=\"form-row form-row-checkbox\">", "a checkbox setting's row is a checkbox row");
@@ -1213,19 +1197,19 @@ describe("setupSettingsRoutes", () => {
 /* The capture-codec checkbox grid, verbatim, with HEVC unavailable, which is how the grid renders before the GPU capabilities are detected and when the GPU
  * lacks HEVC hardware encoding, and with HEVC available. The baseline item reads the same in each.
  */
-const CODEC_GRID_OPEN = "<div class=\"checkbox-list-grid\" style=\"display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 0.5rem; " +
-  "margin-top: 10px;\">\n";
-const CODEC_UNAVAILABLE_LABEL = "<label style=\"display: flex; align-items: center; gap: 0.5rem; opacity: 0.5; cursor: not-allowed;\">\n";
+const CODEC_GRID_OPEN = "<div class=\"checkbox-list-grid\">\n";
+const CODEC_UNAVAILABLE_LABEL = "<label class=\"checkbox-list-item checkbox-list-item-disabled\">\n";
 const CODEC_BASELINE_ITEM = CODEC_UNAVAILABLE_LABEL + "<input type=\"checkbox\" value=\"h264\" checked disabled data-change-action=\"update-checkbox-list\"> " +
   "H.264 (always enabled)\n</label>\n";
 const CODEC_GRID_HEVC_UNAVAILABLE = CODEC_GRID_OPEN + CODEC_BASELINE_ITEM + CODEC_UNAVAILABLE_LABEL +
   "<input type=\"checkbox\" value=\"hevc\" checked disabled data-change-action=\"update-checkbox-list\"> HEVC\n" +
-  "<span style=\"font-size: 0.85em; opacity: 0.7;\"> - Requires GPU with HEVC hardware encoding.</span>\n</label>\n</div>";
-const CODEC_GRID_HEVC_AVAILABLE = CODEC_GRID_OPEN + CODEC_BASELINE_ITEM + "<label style=\"display: flex; align-items: center; gap: 0.5rem; cursor: pointer;\">\n" +
+  "<span class=\"checkbox-list-reason\"> - Requires GPU with HEVC hardware encoding.</span>\n</label>\n</div>";
+const CODEC_GRID_HEVC_AVAILABLE = CODEC_GRID_OPEN + CODEC_BASELINE_ITEM + "<label class=\"checkbox-list-item\">\n" +
   "<input type=\"checkbox\" value=\"hevc\" checked data-change-action=\"update-checkbox-list\"> HEVC\n</label>\n</div>";
 
 /**
- * Reads the capture-codec field's checkbox grid out of the rendered Settings tab, from its opening tag to its closing tag.
+ * Reads the capture-codec field's checkbox grid out of the rendered Settings tab, from its opening tag to its closing tag, inside the field's control column, which
+ * the field's list input opens and the field's row closes.
  * @returns The grid's markup.
  */
 function captureCodecGrid(): string {
@@ -1235,7 +1219,14 @@ function captureCodecGrid(): string {
 
   assert.notEqual(field, -1, "the capture-codec field renders");
 
-  const start = html.indexOf("<div class=\"checkbox-list-grid\"", field);
+  const column = html.lastIndexOf("<div class=\"form-control\">", field);
+  const end = html.indexOf("<div class=\"form-pending\"", field);
+
+  assert.ok((column > html.lastIndexOf("<div class=\"form-group", field)) && (end !== -1), "the field's list input stands in its control column");
+
+  const start = html.slice(0, end).indexOf("<div class=\"checkbox-list-grid\"", column);
+
+  assert.ok((start !== -1) && !html.slice(column, start).includes("</div>"), "the grid stands in the field's control column");
 
   return html.slice(start, html.indexOf("</div>", start) + "</div>".length);
 }
@@ -1274,14 +1265,13 @@ function bitrateModeGroup(): string {
 }
 
 /**
- * Reads whether a Video Bitrate Mode group renders its control locked out: the group disabled, the select disabled and the notice under it.
+ * Reads whether a Video Bitrate Mode group renders its control locked out: the select disabled and the notice under it.
  * @param group - The group's markup.
  * @returns Each part of the lockout.
  */
-function lockoutOf(group: string): { groupDisabled: boolean; notice: boolean; selectDisabled: boolean } {
+function lockoutOf(group: string): { notice: boolean; selectDisabled: boolean } {
 
-  return { groupDisabled: group.startsWith("<div class=\"form-group disabled"),
-    notice: group.includes("<div class=\"form-warning\">" + CONSTANT_BITRATE_NOTICE + "</div>"), selectDisabled: /<select [^>]*\bdisabled\b[^>]*>/.test(group) };
+  return { notice: group.includes("<div class=\"form-warning\">" + CONSTANT_BITRATE_NOTICE + "</div>"), selectDisabled: /<select [^>]*\bdisabled\b[^>]*>/.test(group) };
 }
 
 /* The GPU capabilities read null until a first write and no write can set them back, so this row, which reads the state before detection, runs ahead of every
@@ -1300,7 +1290,7 @@ describe("the Video Bitrate Mode control before the GPU capabilities are detecte
 
     setPlatform("linux");
 
-    assert.deepEqual(lockoutOf(bitrateModeGroup()), { groupDisabled: true, notice: true, selectDisabled: true });
+    assert.deepEqual(lockoutOf(bitrateModeGroup()), { notice: true, selectDisabled: true });
   });
 });
 
@@ -1342,7 +1332,7 @@ describe("the Video Bitrate Mode control", () => {
     setPlatform("darwin");
     setGpuCapabilities(makeGpuCapabilities({ h264HardwareEncoding: true, hevcHardwareEncoding: true }));
 
-    assert.deepEqual(lockoutOf(bitrateModeGroup()), { groupDisabled: true, notice: true, selectDisabled: true });
+    assert.deepEqual(lockoutOf(bitrateModeGroup()), { notice: true, selectDisabled: true });
   });
 
   test("renders disabled with its notice on Linux when the effective codec has no hardware encoder", () => {
@@ -1350,7 +1340,7 @@ describe("the Video Bitrate Mode control", () => {
     setPlatform("linux");
     setGpuCapabilities(makeGpuCapabilities());
 
-    assert.deepEqual(lockoutOf(bitrateModeGroup()), { groupDisabled: true, notice: true, selectDisabled: true });
+    assert.deepEqual(lockoutOf(bitrateModeGroup()), { notice: true, selectDisabled: true });
   });
 
   test("renders enabled with no notice on Linux and Windows when the effective codec has a hardware encoder", () => {
@@ -1361,7 +1351,7 @@ describe("the Video Bitrate Mode control", () => {
 
       setPlatform(platform);
 
-      assert.deepEqual(lockoutOf(bitrateModeGroup()), { groupDisabled: false, notice: false, selectDisabled: false }, "the control is live on " + platform);
+      assert.deepEqual(lockoutOf(bitrateModeGroup()), { notice: false, selectDisabled: false }, "the control is live on " + platform);
     }
   });
 
@@ -1378,7 +1368,7 @@ describe("the Video Bitrate Mode control", () => {
     try {
 
       assert.ok(getLoadedConfiguration().streaming.captureCodecs.includes("hevc"), "precondition: the saved allowlist names HEVC");
-      assert.deepEqual(lockoutOf(bitrateModeGroup()), { groupDisabled: false, notice: false, selectDisabled: false });
+      assert.deepEqual(lockoutOf(bitrateModeGroup()), { notice: false, selectDisabled: false });
     } finally {
 
       CONFIG.streaming.captureCodecs = original;

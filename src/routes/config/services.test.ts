@@ -1,6 +1,6 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * services.test.ts: Unit tests for the user-profile UI generators and the route-aggregator wiring in services.ts. The two HTML generators are pure
+ * services.test.ts: Unit tests for the user-profile UI generators and the route-aggregator wiring in services.ts. The HTML generators are pure
  * functions of the user-profile registry and the channel listing - both empty in a fresh test process - so we exercise them through the public exports
  * and verify the rendered HTML shape, escaping, and embedded JSON shapes. Of the handlers the route-aggregator setupProfileRoutes registers, we invoke the
  * listing, and the save, delete, import, export and test routes up to a pre-I/O validation branch, directly via the Express stub. A final group stands up a
@@ -10,7 +10,7 @@
  * selector evaluate on getLoginPage's page, and endLoginMode) are untested too.
  */
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { generateCustomProfilesPanel, generateProfileWizardModal, setupProfileRoutes } from "./services.ts";
+import { generateCustomProfilesPanel, generateProfileToolbar, generateProfileWizardModal, setupProfileRoutes } from "./services.ts";
 import { initializeUserProfiles, mutateProfiles, validateProfile } from "../../config/userProfiles.ts";
 import { makeExpressStub, makeReqRes } from "../express.helpers.ts";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -51,7 +51,7 @@ describe("generateCustomProfilesPanel", () => {
   test("returns a non-empty HTML string in a clean test environment (no user profiles installed)", () => {
 
     // The fresh test process has no user-profile file loaded, so getUserProfiles() and getUserDomains() both return empty objects. The renderer must
-    // still produce valid HTML with the toolbar, the import modal, and the empty-state copy.
+    // still produce valid HTML with the import modal and the empty-state copy.
     const html = generateCustomProfilesPanel();
 
     assert.ok(html.length > 0, "panel should render even with no user profiles");
@@ -60,20 +60,11 @@ describe("generateCustomProfilesPanel", () => {
 
   test("renders the New Profile and Import toolbar buttons when no user profiles exist", () => {
 
-    // The toolbar is unconditional except for the Export button (gated on profile count). New Profile and Import must always appear.
-    const html = generateCustomProfilesPanel();
+    // The toolbar renders every button whatever the user holds, hiding Export while they hold no profile. New Profile and Import must always appear.
+    const html = generateProfileToolbar();
 
     assert.match(html, /New Profile/, "toolbar has the New Profile button");
     assert.match(html, /Import/, "toolbar has the Import button");
-  });
-
-  test("does NOT render the Export button when no user profiles exist (gated branch)", () => {
-
-    // Boundary: the Export button is conditionally rendered only when Object.keys(userProfiles).length > 0. With no user profiles, Export must be
-    // absent. We assert that the rendered HTML carries no inline onclick="startServiceExport()" handler, confirming the Export button was omitted.
-    const html = generateCustomProfilesPanel();
-
-    assert.doesNotMatch(html, /onclick="startServiceExport\(\)"/, "Export button is omitted when no user profiles exist");
   });
 
   test("renders the empty-state copy when no user profiles exist", () => {

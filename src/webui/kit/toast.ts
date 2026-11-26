@@ -4,6 +4,7 @@
  * or their caller, and the container's place above the dialog the page serves and the menus opened over it.
  */
 import type { Nullable } from "../../types/common.shared.ts";
+import { TOAST_BUSY_CLASS } from "../../routes/components.shared.ts";
 
 /* The toast container is the toast host: one manual popover, so it stands in the browser's top layer, above the page. A modal dialog shown after it would stand
  * above it and leave its toasts dead to a press, so the dialog stack places the host as the served dialog's own last child and shows it again there, and puts it
@@ -41,6 +42,9 @@ export interface ToastOptions {
 
   // The inline button the toast offers between its message and its close button, none when absent.
   readonly action?: ToastAction;
+
+  // Whether the toast stands for work under way, which draws the spinner in place of its kind's glyph, false when absent.
+  readonly busy?: boolean;
 
   // How long the toast stays, in milliseconds, zero keeping it until it is closed, its kind's duration when absent.
   readonly duration?: number;
@@ -172,13 +176,14 @@ function announceToast(toast: HTMLElement, { label, message, type }: { readonly 
 
 /**
  * Shows a toast and announces it. An error stays until it is closed, and a warning stays longer than a success or an info, unless the caller names a duration,
- * zero keeping the toast until it is closed. An action appends an inline button between the message and the close button. The toast's buttons are its own
- * properties, which live and end with the toast.
+ * zero keeping the toast until it is closed. An action appends an inline button between the message and the close button. A toast standing for work under way
+ * carries the mark that has the stylesheet draw the spinner in place of its kind's glyph. The toast's buttons are its own properties, which live and end with the
+ * toast.
  * @param message - The toast's message.
- * @param options - The toast's kind, its duration and its inline button, each with its default when absent, as with none.
+ * @param options - The toast's kind, its duration, its inline button and whether it stands for work under way, each with its default when absent, as with none.
  * @returns The toast, or null when the page holds no toast container, so a caller that holds a toast open dismisses it through dismissToast when it is done with it.
  */
-export function showToast(message: string, { action, duration, type = "info" }: ToastOptions = {}): Nullable<HTMLElement> {
+export function showToast(message: string, { action, busy = false, duration, type = "info" }: ToastOptions = {}): Nullable<HTMLElement> {
 
   const container = toastHost();
 
@@ -200,6 +205,7 @@ export function showToast(message: string, { action, duration, type = "info" }: 
   const toast = document.createElement("div");
 
   toast.className = "toast " + type;
+  toast.classList.toggle(TOAST_BUSY_CLASS, busy);
   toast.textContent = message;
 
   if(action?.label) {
@@ -207,7 +213,7 @@ export function showToast(message: string, { action, duration, type = "info" }: 
     const actionButton = document.createElement("button");
 
     actionButton.type = "button";
-    actionButton.className = "toast-action";
+    actionButton.className = "toast-action btn btn-tinted btn-sm";
     actionButton.textContent = action.label;
     actionButton.onclick = (): void => {
 

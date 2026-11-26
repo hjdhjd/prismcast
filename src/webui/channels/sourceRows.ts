@@ -5,7 +5,7 @@
  */
 import { ancestorOf, attributeOf, elementIn, pageElement } from "../kit/dom.ts";
 import { announceRowMove, createRowReorder } from "../kit/rowReorder.ts";
-import { rankingDetail, sourcesViewWords } from "../../routes/config/channels/editor.shared.ts";
+import { generateSourceLines, rankingDetail, sourcesViewWords } from "../../routes/config/channels/editor.shared.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { SourceBand } from "../../config/health.shared.ts";
 import { channelTable } from "../kit/channelTable.ts";
@@ -166,8 +166,9 @@ function removeSourceRow(button: HTMLElement): void {
  * through the walk's own placeAnchored, as the walk ranks them, a custom source just added among them at the tier of a source that has never established. A row the
  * server marked data-demoted, a source that probably cannot play, is then named after the rest, each part in that order, as the walk tries them, so a move, a
  * switch, a toggle or the select keeps the walk the server worded. Rows at the places they take by default, each toggle reading its service's anchor, read as
- * following unless the channel holds a choice they cannot show, which only Reset clears. Each row's words of its band and its anchor follow its toggle through the
- * server's own rankingDetail, from the band the server read for the row.
+ * following unless the channel holds a choice they cannot show, which only Reset clears. Each row's lines of its band and its anchor follow its toggle through the
+ * server's own rankingDetail, from the band the server read for the row, and are drawn by the server's own generateSourceLines, so each line takes the mark of
+ * its meaning as the server's render does.
  */
 export function refreshSourcesView(form: HTMLFormElement): void {
 
@@ -185,8 +186,8 @@ export function refreshSourcesView(form: HTMLFormElement): void {
 
       const anchor = elementIn(row, "[name=\"anchor\"]", HTMLInputElement);
 
-      words.textContent = rankingDetail({ anchored: anchor.checked, band: bandOf(words), failures: Number(words.getAttribute("data-failures")),
-        hours: Number(words.getAttribute("data-hours")), service: serviceAnchored(anchor) });
+      words.innerHTML = generateSourceLines(rankingDetail({ anchored: anchor.checked, band: bandOf(words), failures: Number(words.getAttribute("data-failures")),
+        hours: Number(words.getAttribute("data-hours")), service: serviceAnchored(anchor) }));
     }
   }
 

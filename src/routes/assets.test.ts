@@ -5,7 +5,7 @@
  * and serves it with Cache-Control: no-cache, so each load revalidates against the ETag Express sends. The tests spin up an ephemeral-port Express server, make
  * real HTTP requests, and verify the response shape - status, content-type, cache-control, and body, each body compared with its file on disk - and that a
  * request sending the ETag back answers 304. The actual file presence depends on the project root containing the brand's assets, which are committed to the
- * repository. Every URL the page wrapper links and the web manifest lists is fetched too, so neither can name a path no route serves.
+ * repository. Every icon and manifest URL the page wrapper links and every URL the web manifest lists is fetched too, so neither can name a path no route serves.
  */
 import { after, before, describe, test } from "node:test";
 import { dirname, join } from "node:path";
@@ -213,7 +213,9 @@ describe("setupAssetEndpoints - the app icons and the web manifest", () => {
 
   test("every icon and manifest URL the page wrapper links answers", async () => {
 
-    const hrefs = Array.from(generatePageWrapper("T", "", "").matchAll(/<link [^>]*href="([^"]+)"/g), ([ , href = "" ]) => href);
+    // The stylesheet link is the stylesheet route's to answer, so the icon and manifest links alone are read here.
+    const hrefs = Array.from(generatePageWrapper("T", "/styles/0123456789abcdef/page.css", "").matchAll(/<link rel="(?!stylesheet")[^"]+"[^>]*href="([^"]+)"/g),
+      ([ , href = "" ]) => href);
     const answers = await Promise.all(hrefs.map(async (href) => ({ href, status: (await fetchAsset(urlFor(href))).status })));
 
     assert.ok(hrefs.length > 0, "the page links icons");

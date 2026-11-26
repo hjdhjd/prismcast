@@ -8,10 +8,11 @@ import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { LogEntry } from "../../utils/logEmitter.shared.ts";
 import type { LogsResponse } from "../../routes/logs.shared.ts";
 import { MAIN_TAB_GROUP } from "../../routes/root/tabGroups.shared.ts";
-import { STREAM_HEALTH_COLORS } from "../../routes/theme.shared.ts";
+import type { StreamHealthStatus } from "../../streaming/statusEmitter.shared.ts";
 import { TAB_ACTIVATED } from "../kit/tabActivated.ts";
 import { activatedTab } from "../tabs/tabs.ts";
 import { escapeHtml } from "../../utils/markup.shared.ts";
+import { generateStatusDot } from "../../routes/components.shared.ts";
 import { pageElement } from "../kit/dom.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 
@@ -19,7 +20,8 @@ import { registerAction } from "../kit/actionRegistry.ts";
  * of one. It disconnects as the page is left too, so a page the browser keeps in its back-forward cache holds no connection, and connects again as the browser
  * restores the page while Logs shows, unless the restore's visibility change has connected it already through the tab's activation. The connection is one
  * value, none or the stream with the staleness check armed for it, changed through one function, so a connect and a disconnect each end the stream and the check
- * that stood. Each stream that opens loads the history again, so a reconnect redraws the history and leaves no gap.
+ * that stood. Each stream that opens loads the history again, so a reconnect redraws the history and leaves no gap, and each load ends the one before it, so the
+ * history drawn is always the latest load's.
  *
  * PrismCast may log to the console rather than to a file, which the logs route answers as its mode. Console mode is a fact of its own, read from each history
  * load: while it holds, the viewer shows its notice and draws no streamed entry.
@@ -33,8 +35,12 @@ interface LogView {
   // The element the entries are drawn in.
   readonly container: HTMLElement;
 
-  // The level filter, whose empty value is All.
-  readonly level: HTMLSelectElement;
+  // The level filter's radios, the checked one naming the level, All's value empty. A streamed entry reads the level, so the radios are held rather than found
+  // anew for each entry.
+  readonly levels: readonly HTMLInputElement[];
+
+  // The page's signal, which ends a history load still under way as it ends the viewer's listeners.
+  readonly signal: AbortSignal;
 
   // The stream's state beside the controls.
   readonly status: HTMLElement;
@@ -50,10 +56,6 @@ const LEVEL_CLASSES: Readonly<Record<LogEntry["level"], string>> = { debug: "log
 // How close to its end, in pixels, the view must stand to read as at the bottom, where a streamed entry keeps it.
 const BOTTOM_DISTANCE = 50;
 
-// The margin, in pixels, the view leaves below itself in the window, and the shortest height it is sized to.
-const VIEW_MARGIN = 40;
-const VIEW_MIN_HEIGHT = 200;
-
 // The connection, through changeConnection alone.
 let connection: Connection = { state: "disconnected" };
 
@@ -63,19 +65,34 @@ let consoleMode = false;
 // When the log stream last delivered anything, which its staleness check reads.
 let lastEventTime = 0;
 
+// The history load under way, which the next load ends, so quick changes of the level draw the history of the level chosen last, whichever answer arrives
+// first.
+let historyLoad = new AbortController();
+
 /**
- * Writes the stream's state beside the controls: a dot in a stream health color and its label.
+ * Writes the stream's state beside the controls: a dot naming the stream health state whose color it takes, and its label.
  * @param view - The log viewer.
- * @param color - The dot's color.
+ * @param health - The health state the dot names.
  * @param label - The state's label.
  */
-function writeStreamState(view: LogView, color: string, label: string): void {
+function writeStreamState(view: LogView, health: StreamHealthStatus, label: string): void {
 
-  view.status.innerHTML = "<span class=\"status-dot\" style=\"color: " + color + ";\">&#9679;</span> " + label;
+  view.status.innerHTML = generateStatusDot(health) + " " + label;
 }
 
 /**
- * Formats a log entry as its line: the timestamp, then the level and its category for any level but info, then the message, each escaped.
+ * Reads the level the filter names: the checked radio's value, empty for All.
+ * @param view - The log viewer.
+ * @returns The level.
+ */
+function chosenLevel(view: LogView): string {
+
+  return view.levels.find((radio) => radio.checked)?.value ?? "";
+}
+
+/**
+ * Formats a log entry as its line: the timestamp in an element of its own, which the stylesheet quiets, then the level and its category for any level but info,
+ * then the message, each escaped.
  * @param entry - The entry.
  * @returns The line's markup.
  */
@@ -84,21 +101,33 @@ function formatLogEntry(entry: LogEntry): string {
   const level = entry.level.toUpperCase();
   const badge = (entry.level === "info") ? "" : "[" + escapeHtml(entry.categoryTag ? level + ":" + entry.categoryTag : level) + "] ";
 
-  return "<div class=\"" + LEVEL_CLASSES[entry.level] + "\">[" + escapeHtml(entry.timestamp) + "] " + badge + escapeHtml(entry.message) + "</div>";
+  return "<div class=\"" + LEVEL_CLASSES[entry.level] + "\"><span class=\"log-time\">[" + escapeHtml(entry.timestamp) + "]</span> " + badge +
+    escapeHtml(entry.message) + "</div>";
 }
 
 /**
  * Loads the log's recent history at the level the filter names and draws it in place of what the viewer shows, scrolled to its end. A log written to the console
- * shows its notice, an empty history says so, and a load that fails shows why.
+ * shows its notice, an empty history says so, and a load that fails shows why. The load ends the one before it, and a load that has ended, by the next load or
+ * the page's end, draws nothing, whether its request is cut short or its answer arrives after all.
  * @param view - The log viewer.
  */
 async function loadLogs(view: LogView): Promise<void> {
 
-  const level = view.level.value;
+  const level = chosenLevel(view);
+  const load = new AbortController();
+  const signal = AbortSignal.any([ load.signal, view.signal ]);
+
+  historyLoad.abort();
+  historyLoad = load;
 
   try {
 
-    const answer = await readBody<LogsResponse>(await fetch("/logs?lines=500" + ((level === "") ? "" : "&level=" + level)));
+    const answer = await readBody<LogsResponse>(await fetch("/logs?lines=500" + ((level === "") ? "" : "&level=" + level), { signal }));
+
+    if(signal.aborted) {
+
+      return;
+    }
 
     if(answer.mode === "console") {
 
@@ -121,6 +150,11 @@ async function loadLogs(view: LogView): Promise<void> {
     view.container.scrollTop = view.container.scrollHeight;
   } catch(error) {
 
+    if(signal.aborted) {
+
+      return;
+    }
+
     view.container.innerHTML = "<div class=\"log-error\">Error loading logs: " + escapeHtml(thrownMessage(error, "")) + "</div>";
   }
 }
@@ -133,7 +167,7 @@ async function loadLogs(view: LogView): Promise<void> {
  */
 function appendLogEntry(view: LogView, entry: LogEntry): void {
 
-  const level = view.level.value;
+  const level = chosenLevel(view);
 
   if(consoleMode || ((level !== "") && (entry.level !== level))) {
 
@@ -177,7 +211,7 @@ function connect(view: LogView): void {
   const source = new EventSource("/logs/stream");
 
   lastEventTime = Date.now();
-  writeStreamState(view, STREAM_HEALTH_COLORS.buffering, "Connecting...");
+  writeStreamState(view, "buffering", "Connecting...");
 
   const listen = (type: string, handler?: (event: MessageEvent<string>) => void): void => {
 
@@ -203,13 +237,13 @@ function connect(view: LogView): void {
   source.onopen = (): void => {
 
     lastEventTime = Date.now();
-    writeStreamState(view, STREAM_HEALTH_COLORS.healthy, "Live");
+    writeStreamState(view, "healthy", "Live");
     void loadLogs(view);
   };
 
   source.onerror = (): void => {
 
-    writeStreamState(view, STREAM_HEALTH_COLORS.error, "Disconnected");
+    writeStreamState(view, "error", "Disconnected");
   };
 
   changeConnection({
@@ -231,32 +265,8 @@ function disconnect(view: LogView): void {
 }
 
 /**
- * Sizes the view to fill the window below its top edge, less a margin at the bottom, unless that leaves it too short to read.
- * @param view - The log viewer.
- */
-function resizeLogViewer(view: LogView): void {
-
-  const height = window.innerHeight - view.container.getBoundingClientRect().top - VIEW_MARGIN;
-
-  if(height > VIEW_MIN_HEIGHT) {
-
-    view.container.style.height = String(height) + "px";
-  }
-}
-
-/**
- * Shows the viewer as the Logs tab opens or the browser restores a page on it: connects it to the log stream and sizes the view.
- * @param view - The log viewer.
- */
-function showViewer(view: LogView): void {
-
-  connect(view);
-  resizeLogViewer(view);
-}
-
-/**
- * Starts the log viewer: the actions of the level filter and the reload control, the view's sizing with the window, and the connection that follows the tab
- * that shows, closed as the page is left and opened again as the browser restores the page on Logs.
+ * Starts the log viewer: the actions of the level filter and the reload control, and the connection that follows the tab that shows, closed as the page is left
+ * and opened again as the browser restores the page on Logs. The stylesheet sizes the view to the window.
  * @param signal - The page's signal, which owns the listeners.
  */
 export function startLogViewer(signal: AbortSignal): void {
@@ -264,7 +274,8 @@ export function startLogViewer(signal: AbortSignal): void {
   const view: LogView = {
 
     container: pageElement("#log-container", HTMLElement),
-    level: pageElement("#log-level", HTMLSelectElement),
+    levels: Array.from(pageElement("#log-level", HTMLElement).querySelectorAll<HTMLInputElement>("input[type=\"radio\"]")),
+    signal,
     status: pageElement("#sse-status", HTMLElement)
   };
 
@@ -278,16 +289,11 @@ export function startLogViewer(signal: AbortSignal): void {
     void loadLogs(view);
   });
 
-  window.addEventListener("resize", () => {
-
-    resizeLogViewer(view);
-  }, { signal });
-
   document.addEventListener(TAB_ACTIVATED, (event) => {
 
     if(activatedTab(event) === "logs") {
 
-      showViewer(view);
+      connect(view);
 
       return;
     }
@@ -305,7 +311,7 @@ export function startLogViewer(signal: AbortSignal): void {
 
       if((document.documentElement.getAttribute(MAIN_TAB_GROUP.attribute) === "logs") && (connection.state === "disconnected")) {
 
-        showViewer(view);
+        connect(view);
       }
     },
     signal

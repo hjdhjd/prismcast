@@ -152,7 +152,7 @@ export function waitForServerRestart(settle: RestartSettle): void {
     }
   };
 
-  const toast = showToast("Restarting server...", { duration: 0, type: "info" });
+  const toast = showToast("Restarting server...", { busy: true, duration: 0, type: "info" });
 
   restartWait = { poll: window.setInterval(() => {
 

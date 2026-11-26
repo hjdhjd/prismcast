@@ -1,7 +1,7 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * icons.ts: Shared SVG icon constants for the PrismCast web UI. All icons are 14x14 with stroke-based rendering using currentColor so they adapt to their
- * container's text color. Icons are organized into labeled sections (Action, Status) with entries listed alphabetically by name within each section.
+ * container's text color. Icons are organized into labeled sections (Action, Status, Tab) with entries listed alphabetically by name within each section.
  */
 
 // Action Icons.
@@ -19,6 +19,11 @@ export const ICON_BOLT = "<svg width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" 
 export const ICON_BROWSE = "<svg width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" " +
   "stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"2\" y=\"2\" width=\"5\" height=\"5\" rx=\"1\"/><rect x=\"9\" y=\"2\" width=\"5\" " +
   "height=\"5\" rx=\"1\"/><rect x=\"2\" y=\"9\" width=\"5\" height=\"5\" rx=\"1\"/><rect x=\"9\" y=\"9\" width=\"5\" height=\"5\" rx=\"1\"/></svg>";
+
+// A table divided into columns, the Table options button's glyph.
+export const ICON_COLUMNS = "<svg width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" " +
+  "stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"2.5\" y=\"3.5\" width=\"11\" height=\"9\" rx=\"1.5\"/>" +
+  "<path d=\"M6.25 3.5v9M9.75 3.5v9\"/></svg>";
 
 export const ICON_COPY = "<svg width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" " +
   "stroke-linejoin=\"round\"><rect x=\"5\" y=\"5\" width=\"9\" height=\"9\" rx=\"1\"/><path d=\"M5 11H3a1 1 0 01-1-1V3a1 1 0 011-1h7a1 1 0 011 1v2\"/></svg>";
@@ -60,6 +65,10 @@ export const ICON_MANAGE = "<svg width=\"14\" height=\"14\" viewBox=\"0 0 16 16\
   "stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"1.5\" y=\"5\" width=\"13\" height=\"9.5\" rx=\"1.5\"/>" +
   "<path d=\"M7 4.5L3.5 1\"/><path d=\"M9 4.5L12.5 1\"/></svg>";
 
+// A row of dots, the glyph of a channel row's More button.
+export const ICON_MORE = "<svg width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" " +
+  "stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M4 8h.01M8 8h.01M12 8h.01\"/></svg>";
+
 export const ICON_REVERT = "<svg width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" " +
   "stroke-linejoin=\"round\"><path d=\"M3 8a5 5 0 1 1 1.5 3.5\"/><path d=\"M3 4v4h4\"/></svg>";
 
@@ -95,3 +104,32 @@ export const ICON_THEME_DARK = "<svg width=\"14\" height=\"14\" viewBox=\"0 0 16
 export const ICON_THEME_LIGHT = "<svg width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" " +
   "stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"8\" cy=\"8\" r=\"2.75\"/><path d=\"M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1.06 1.06" +
   "M11.54 11.54l1.06 1.06M3.4 12.6l1.06-1.06M11.54 4.46l1.06-1.06\"/></svg>";
+
+// Tab Icons.
+
+// Angle brackets around a slash, for the API Reference.
+export const ICON_TAB_API = "<svg width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" " +
+  "stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M5 4.5L1.5 8 5 11.5M11 4.5l3.5 3.5-3.5 3.5M9.2 3l-2.4 10\"/></svg>";
+
+// A screen on its stand, for the Channels tab.
+export const ICON_TAB_CHANNELS = "<svg width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" " +
+  "stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"2\" y=\"3.3\" width=\"12\" height=\"8\" rx=\"1.7\"/><path d=\"M5.7 13.7h4.6\"/></svg>";
+
+// Sliders, for the Configuration tab.
+export const ICON_TAB_CONFIG = "<svg width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" " +
+  "stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M2.7 4.7h6M12.7 4.7h.6M2.7 11.3h.6M7.3 11.3h6\"/><circle cx=\"10.7\" cy=\"4.7\" r=\"1.7\"/>" +
+  "<circle cx=\"5.3\" cy=\"11.3\" r=\"1.7\"/></svg>";
+
+// A question mark in a circle, for the Help tab.
+export const ICON_TAB_HELP = "<svg width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" " +
+  "stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"8\" cy=\"8\" r=\"6\"/><path d=\"M6.3 6.4a1.8 1.8 0 1 1 2.6 1.6c-.5.3-.9.7-.9 1.3\"/>" +
+  "<path d=\"M8 11.5v.1\"/></svg>";
+
+// Lines of text, the last one short, for the Logs tab.
+export const ICON_TAB_LOGS = "<svg width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" " +
+  "stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M3.3 4.7h9.4M3.3 8h9.4M3.3 11.3h6\"/></svg>";
+
+// Rounded tiles in a grid, for the Overview tab.
+export const ICON_TAB_OVERVIEW = "<svg width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" " +
+  "stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"2.3\" y=\"2.3\" width=\"4.7\" height=\"4.7\" rx=\"1.3\"/><rect x=\"9\" y=\"2.3\" width=\"4.7\" " +
+  "height=\"4.7\" rx=\"1.3\"/><rect x=\"2.3\" y=\"9\" width=\"4.7\" height=\"4.7\" rx=\"1.3\"/><rect x=\"9\" y=\"9\" width=\"4.7\" height=\"4.7\" rx=\"1.3\"/></svg>";

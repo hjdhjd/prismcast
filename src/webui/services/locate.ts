@@ -3,11 +3,9 @@
  * locate.ts: The location of a Services tab row an address names, which the login alert's link to a service's automatic login switch reaches.
  */
 import { serviceRowOf, servicesSection } from "./saveQueue.ts";
+import { ROW_LOCATED_CLASS } from "../../routes/root/rowLanding.shared.ts";
 import { modalDialog } from "../kit/modal.ts";
 import { registerRowLocator } from "../tabs/tabs.ts";
-
-// The class a located row's highlight takes.
-const LOCATED_CLASS = "service-row-located";
 
 /**
  * Locates a service's row for the login alert's link to its automatic login switch, which the page's tabs call once they have opened the Services tab and its
@@ -28,12 +26,12 @@ export function showServiceRow(tag: string): void {
   }
 
   row.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "center" });
-  row.classList.remove(LOCATED_CLASS);
+  row.classList.remove(ROW_LOCATED_CLASS);
 
   // Measuring the row forces the reflow that lets the class's animation start again when it goes back on.
   row.getBoundingClientRect();
 
-  row.classList.add(LOCATED_CLASS);
+  row.classList.add(ROW_LOCATED_CLASS);
 
   if(!modalDialog.isServing()) {
 
@@ -53,9 +51,9 @@ export function startRowLocator(signal: AbortSignal): void {
   const section = servicesSection();
   const endRowLocated = (event: Event): void => {
 
-    if((event.target instanceof Element) && event.target.classList.contains(LOCATED_CLASS)) {
+    if((event.target instanceof Element) && event.target.classList.contains(ROW_LOCATED_CLASS)) {
 
-      event.target.classList.remove(LOCATED_CLASS);
+      event.target.classList.remove(ROW_LOCATED_CLASS);
     }
   };
 

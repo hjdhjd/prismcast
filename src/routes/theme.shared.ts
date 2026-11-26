@@ -1,7 +1,9 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * theme.shared.ts: The theme choice each browser keeps and the stream health colors, which the server's stylesheet and the page's code read.
+ * theme.shared.ts: The theme choice each browser keeps, the stream health colors and the attribute that names a health state, which the server's stylesheet and
+ * the page's code read.
  */
+import type { StreamHealthStatus } from "../streaming/statusEmitter.shared.ts";
 
 /**
  * The theme choice each browser keeps. A forced mode is the value of the root element's attribute and of the stored choice, and Auto is the absence of each, so
@@ -16,7 +18,14 @@ export const THEME_CHOICE = {
 } as const;
 
 /**
- * The stream health colors: each health state's CSS variable reference, which a status dot's style names, so the browser resolves it for the mode the page shows.
+ * The attribute that names the health state an element shows, a status dot or a stream's row. The server's markup and the page's code write the state here, and
+ * the stylesheet colors the element from it.
+ */
+export const HEALTH_ATTRIBUTE = "data-health";
+
+/**
+ * The stream health colors: each health state the status stream sends, with its CSS variable reference. The stylesheet writes from them the rule that colors a
+ * status dot naming the state and the rule that tints a stream's row in every state but healthy, so the browser resolves each for the mode the page shows.
  */
 export const STREAM_HEALTH_COLORS = {
 
@@ -25,14 +34,4 @@ export const STREAM_HEALTH_COLORS = {
   healthy: "var(--stream-healthy)",
   recovering: "var(--stream-recovering)",
   stalled: "var(--stream-stalled)"
-} as const;
-
-/**
- * Returns CSS variable references for stream health colors, mapping each health state to its corresponding CSS variable name, for a reader that indexes the map
- * by a state the wire carries as a string.
- * @returns A fresh copy of the stream health colors.
- */
-export function getStreamHealthColorVars(): Record<string, string> {
-
-  return { ...STREAM_HEALTH_COLORS };
-}
+} as const satisfies Readonly<Record<StreamHealthStatus, string>>;

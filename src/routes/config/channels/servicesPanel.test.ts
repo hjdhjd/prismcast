@@ -264,11 +264,13 @@ describe("the automatic login switches on the Services tab", () => {
     }
   });
 
-  test("each switch's line carries a How it works button after the switch's label, closed, controlling the full note and named for the switch", () => {
+  test("each switch carries a How it works button at the end of its short line, closed, controlling the full note and named for the switch", () => {
 
+    // The short line is the first element the switch's description names, and the button is the last element of the line holding it.
     const buttons = withDocument(tabList(), (window) => Array.from(window.document.querySelectorAll("[data-service-control=\"login\"]"), (box) => {
 
-      const button = box.closest("label")?.nextElementSibling;
+      const shortLine = window.document.getElementById((box.getAttribute("aria-describedby") ?? "").split(" ")[0] ?? "");
+      const button = shortLine?.parentElement?.lastElementChild;
 
       return { button: button ? { action: button.getAttribute("data-click-action"), controls: button.getAttribute("aria-controls"),
         element: button.tagName.toLowerCase(), expanded: button.getAttribute("aria-expanded"), id: button.getAttribute("id"), name: button.getAttribute("aria-label"),

@@ -1,12 +1,12 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * actions.ts: The channel table's actions: a channel's delete, enable and disable, the copy menu every row shares, which copies a channel's stream address, and
- * the Quick Actions over every visible channel.
+ * actions.ts: The channel table's actions: the More menu every row shares, which copies a channel's stream address and holds its delete, enable and disable,
+ * and the Quick Actions over every visible channel.
  */
+import { CHANNEL_ACT_ATTRIBUTE, CHANNEL_MENU_IDS } from "../../routes/config/channels/menus.shared.ts";
 import { applyTagResponse, offerChannelsUndo, tagFilterNote } from "./tags.ts";
 import { extractErrorMessage, postJson, readAnswer, thrownMessage } from "../kit/answers.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
-import { CHANNEL_MENU_IDS } from "../../routes/config/channels/menus.shared.ts";
 import type { ChannelSave } from "../../routes/config/channels/endpoints/crud.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { PLAYLIST_HINT } from "../../routes/config/channels/http/playlistHint.shared.ts";
@@ -22,8 +22,11 @@ import { undoMayFocus } from "../kit/undo.ts";
 // The words a predefined channel scope's toggle names its channels by.
 const SCOPE_LABELS: Readonly<Record<string, string>> = { all: "All predefined", east: "East predefined", pacific: "Pacific predefined" };
 
-// The channel the copy menu is open for, which its items copy, null while it is closed.
-let copyMenuKey: Nullable<string> = null;
+// The channel the More menu is open for, which its items act on, null while it is closed.
+let moreMenuKey: Nullable<string> = null;
+
+// A row's More button, which opens the More menu for its channel.
+const MORE_BUTTON = "[data-click-action=\"" + ACTIONS.toggleMoreMenu + "\"]";
 
 /* Each Quick Actions toggle runs its action toward the direction its box shows, one request at a time. The direction a press asks for is recorded against its box
  * while the request runs, and a press on a box with a record sets the box back to that direction and sends nothing, so a second press during the wait never sends
@@ -40,7 +43,8 @@ function inQuickActions(element: Element): boolean {
 }
 
 /**
- * Deletes a channel at once, its toast offering Undo, which brings the channel back as it stood.
+ * Deletes a channel at once, its toast offering Undo, which brings the channel back as it stood. The Undo takes the focus while it stands on the channel's More
+ * button, where the More menu's close leaves the focus of a Delete pressed in it.
  * @param key - The channel's key.
  */
 export async function deleteChannel(key: string): Promise<void> {
@@ -52,8 +56,7 @@ export async function deleteChannel(key: string): Promise<void> {
 
     if(response.ok && answer.success) {
 
-      const focus = undoMayFocus((element) => (element.getAttribute("data-click-action") === ACTIONS.deleteChannel) &&
-        (element.getAttribute("data-channel-key") === key));
+      const focus = undoMayFocus((element) => element.matches(MORE_BUTTON) && (element.getAttribute("data-channel-key") === key));
 
       channelTable.applyPatch(answer.patch);
       offerChannelsUndo(answer.message ?? "", { focus, previous: answer.previous, type: "success", words: "Channel '" + key + "' restored." });
@@ -70,9 +73,9 @@ export async function deleteChannel(key: string): Promise<void> {
 }
 
 /**
- * Enables or disables one predefined channel. The answer's patch rebuilds the row with the other button in the toggle's place, so a toggle holding the focus as a
- * success lands hands it to the rebuilt row's toggle, Enable for Disable or the reverse. A Disable whose row Show disabled then hides hands it to the toggle of the
- * nearest shown row after it that holds one, else of the nearest before it, passing over a user channel's row, which holds none, and with neither, nothing moves. A
+ * Enables or disables one predefined channel. The press is the More menu's, whose close gives the focus back to the row's More button, so as a success lands the
+ * answer's patch rebuilds the row and the focus standing on its More button goes to the rebuilt row's, whose menu then offers the other act, Enable for Disable or
+ * the reverse. A Disable whose row Show disabled then hides hands it to the More button of the nearest shown row after it, else of the nearest before it. A
  * refused or failed toggle moves no focus.
  * @param key - The channel's key.
  * @param enable - Whether the channel is enabled.
@@ -277,7 +280,7 @@ async function runBulkToggle(box: HTMLInputElement, action: (on: boolean) => Pro
 }
 
 /**
- * Copies a channel's stream address, the HLS playlist or the MPEG-TS stream, as the copy menu's choice names it.
+ * Copies a channel's stream address, the HLS playlist or the MPEG-TS stream, as the More menu's choice names it.
  * @param type - The protocol, hls for the playlist.
  * @param key - The channel's key.
  */
@@ -287,14 +290,31 @@ export function copyStreamUrl(type: string, key: string): void {
 }
 
 /**
- * Opens the copy menu beside a row's copy button, or closes it when it is open for that row. Its items copy the channel the menu is open for, and its close hands
- * the focus back to the copy button the row holds as it closes.
- * @param button - The row's copy button.
+ * Shows the More menu's one channel item whose act a row's More button names, Disable, Enable or Delete as the row's channel takes, and hides the others.
+ * @param menu - The More menu.
+ * @param button - The row's More button.
+ */
+function drawMoreItems(menu: HTMLElement, button: HTMLElement): void {
+
+  const act = button.getAttribute(CHANNEL_ACT_ATTRIBUTE);
+
+  for(const item of menu.querySelectorAll<HTMLElement>("[" + CHANNEL_ACT_ATTRIBUTE + "]")) {
+
+    item.hidden = item.getAttribute(CHANNEL_ACT_ATTRIBUTE) !== act;
+  }
+}
+
+/**
+ * Opens the More menu beside a row's More button, or closes it when it is open for that row. The menu shows the one channel item whose act the button names, so it
+ * offers Disable, Enable or Delete as the row's channel takes, each item acting on the channel the menu is open for, and its close hands the focus back to the
+ * More button the row holds as it closes. The item is drawn as the menu opens, from the button pressed, and again from the rebuilt row's button each time a patch
+ * moves the open menu to it, through the menu's follow hook.
+ * @param button - The row's More button.
  * @param event - The press.
  */
-function toggleCopyMenu(button: HTMLElement, event: Event): void {
+function toggleMoreMenu(button: HTMLElement, event: Event): void {
 
-  const menu = document.getElementById(CHANNEL_MENU_IDS.copy);
+  const menu = document.getElementById(CHANNEL_MENU_IDS.more);
 
   if(!menu) {
 
@@ -307,18 +327,20 @@ function toggleCopyMenu(button: HTMLElement, event: Event): void {
 
     draw: () => {
 
-      copyMenuKey = key;
+      moreMenuKey = key;
+      drawMoreItems(menu, button);
     },
-    here: copyMenuKey === key,
+    here: moreMenuKey === key,
     menu,
-    opener: () => channelTable.shownRowControl(key, ".btn-icon-copy")
+    opener: () => channelTable.shownRowControl(key, MORE_BUTTON)
   });
 }
 
 /**
  * Starts the channel table's actions: the Quick Actions boxes drawn from their counts, because HTML has no attribute for a partial box, so the page draws each box
- * once it loads, by the rule every other writer of a box draws by, from the numbers its count carries rather than its text; the copy menu's hook, which drops the
- * channel it is open for before it hides; and the actions of a row and of Quick Actions.
+ * once it loads, by the rule every other writer of a box draws by, from the numbers its count carries rather than its text; the More menu's hooks, which drop the
+ * channel it is open for before it hides and draw its channel item from the rebuilt row's button as it follows a patch; and the actions of a row, of its More
+ * menu and of Quick Actions.
  *
  * A Quick Actions toggle answers its box's change, which a press on the box, on its row and Space each give with the box already flipped, so its action runs toward
  * the state the box shows, one request at a time. Once the request settles, whatever the outcome, the box is drawn from its count, which stands as the last applied
@@ -331,12 +353,13 @@ export function startChannelActions(): void {
     channelTable.drawBulkToggle(box);
   }
 
-  dropdowns.register(CHANNEL_MENU_IDS.copy, {
+  dropdowns.register(CHANNEL_MENU_IDS.more, {
 
     beforeHide: () => {
 
-      copyMenuKey = null;
-    }
+      moreMenuKey = null;
+    },
+    follow: drawMoreItems
   });
 
   registerAction(ACTIONS.autoNumberChannels, () => {
@@ -368,27 +391,34 @@ export function startChannelActions(): void {
     }
   });
 
-  // A copy item runs before the menu hides, so the channel the menu is open for still stands.
+  // An item of the More menu runs before the menu hides, so the channel the menu is open for still stands, and each acts on that channel: a copy, the delete, and
+  // the enable or disable its item names.
   registerAction(ACTIONS.copyStreamUrl, (target) => {
 
-    if(copyMenuKey !== null) {
+    if(moreMenuKey !== null) {
 
-      copyStreamUrl(attributeOf(target, "data-protocol"), copyMenuKey);
+      copyStreamUrl(attributeOf(target, "data-protocol"), moreMenuKey);
     }
   });
 
-  registerAction(ACTIONS.deleteChannel, (target) => {
+  registerAction(ACTIONS.deleteChannel, () => {
 
-    void deleteChannel(attributeOf(target, "data-channel-key"));
+    if(moreMenuKey !== null) {
+
+      void deleteChannel(moreMenuKey);
+    }
   });
 
-  registerAction(ACTIONS.toggleCopyMenu, (target, event) => {
+  registerAction(ACTIONS.toggleMoreMenu, (target, event) => {
 
-    toggleCopyMenu(target, event);
+    toggleMoreMenu(target, event);
   });
 
   registerAction(ACTIONS.togglePredefinedChannel, (target) => {
 
-    void togglePredefinedChannel(attributeOf(target, "data-channel-key"), target.getAttribute("data-enabled") === "true");
+    if(moreMenuKey !== null) {
+
+      void togglePredefinedChannel(moreMenuKey, target.getAttribute("data-enabled") === "true");
+    }
   });
 }

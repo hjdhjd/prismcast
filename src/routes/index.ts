@@ -20,6 +20,7 @@ import { setupRootEndpoint } from "./root/index.ts";
 import { setupServicesEndpoint } from "./services.ts";
 import { setupStaticEndpoint } from "./static.ts";
 import { setupStreamsEndpoint } from "./streams.ts";
+import { setupStylesheetEndpoint } from "./stylesheet.ts";
 import { setupUpgradeEndpoint } from "./upgrade.ts";
 
 /* This module aggregates all route setup functions and provides a single function to configure all HTTP endpoints on the Express application.
@@ -48,5 +49,6 @@ export function setupRoutes(app: Express): void {
   setupRootEndpoint(app);
   setupStaticEndpoint(app);
   setupStreamsEndpoint(app);
+  setupStylesheetEndpoint(app);
   setupUpgradeEndpoint(app);
 }

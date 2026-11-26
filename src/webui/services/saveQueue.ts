@@ -385,7 +385,7 @@ export function serviceRowOf(root: ParentNode, tag: string): HTMLElement | undef
 function iconOf(row: HTMLElement): { readonly icon: HTMLElement; readonly key: string } {
 
   const icon = elementIn(row, ".provider-display", HTMLElement);
-  const gaveUp = icon.querySelector("img")?.style.display === "none";
+  const gaveUp = icon.querySelector("img")?.hidden === true;
   const drawnFrom = [ attributeOf(row, "data-tag"), attributeOf(row, "data-name"), icon.getAttribute("data-domain"), icon.getAttribute("data-icon-url") ];
 
   return { icon, key: JSON.stringify([ ...drawnFrom, gaveUp ]) };

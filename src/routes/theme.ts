@@ -15,6 +15,9 @@ import { THEME_CHOICE } from "./theme.shared.ts";
  * the same numbers the stylesheet is emitted from. A translucent tint is a color-mix() of the token it shades, so it follows its base in each mode rather than
  * holding values of its own, and an alias names a token whose color is another's by design, so the two cannot drift apart.
  *
+ * Beside the colors the root declares the one mono stack and the radius and type scales, each holding one value in every mode, so a rule names a corner, a size
+ * or the code font by its token rather than by a number of its own.
+ *
  * Color tokens are organized semantically, including but not limited to:
  * - Surface: Background colors for pages, cards, sections
  * - Text: Typography colors at various emphasis levels
@@ -37,17 +40,17 @@ export interface OklchColor {
 
 /**
  * One color token's definition. A pair holds the token's light and dark colors, and a tint mixes the token it shades with transparency at a percentage for each
- * mode, each emitted as light-dark(). An alias reads another token, and a fixed color holds one value whatever the mode, which the log viewer's always-dark
- * surface reads.
+ * mode, each emitted as light-dark(). An alias reads another token, or one token in light mode and another in dark, and a fixed color holds one value whatever
+ * the mode, which the log viewer's always-dark surface reads.
  */
 export type ThemeColor =
-  { readonly kind: "alias"; readonly token: string } |
+  { readonly dark: string; readonly kind: "alias"; readonly light: string } |
   { readonly color: OklchColor; readonly kind: "fixed" } |
   { readonly dark: OklchColor; readonly kind: "pair"; readonly light: OklchColor } |
   { readonly base: string; readonly dark: number; readonly kind: "tint"; readonly light: number };
 
-// The brand's hues in OKLCH degrees, taken from the logo's facets. The accent and the greys sit at Indigo, and the menu icons each take one hue.
-const BRAND_HUES = { amber: 75, azure: 254, indigo: 285, jade: 165, violet: 302 };
+// The brand's hues in OKLCH degrees, taken from the logo's facets. The accent and the greys sit at Indigo.
+const BRAND_HUES = { amber: 75, azure: 254, indigo: 285, jade: 165 };
 
 // The status hues: success at Jade, warning at Amber and info at Azure, the restart orange between Amber and the brand's Rose, and danger at a classic red, because
 // the brand's Rose reads pink beside the other status colors.
@@ -129,6 +132,17 @@ function neutralPair(light: number, dark: number, boost = 1): ThemeColor {
 }
 
 /**
+ * A token that reads another in each mode, whose color is that token's by design, so the two cannot drift apart.
+ * @param light - The token read in light mode.
+ * @param dark - The token read in dark mode, the light mode's own unless given.
+ * @returns The token.
+ */
+function alias(light: string, dark = light): ThemeColor {
+
+  return { dark, kind: "alias", light };
+}
+
+/**
  * A translucent token that shades another, the base mixed with transparency in OKLCH so the tint keeps its base's color at the given strength in each mode.
  * @param base - The token the tint shades.
  * @param light - The light mode's strength, in percent.
@@ -155,16 +169,6 @@ function statusBlock(hue: number): { bg: ThemeColor; border: ThemeColor; text: T
   };
 }
 
-/**
- * A menu icon's color in one of the brand's hues, mid-light on a light menu and lighter on a dark one.
- * @param hue - The icon's hue.
- * @returns The token.
- */
-function menuIcon(hue: number): ThemeColor {
-
-  return pair(color(0.6, 0.14, hue), color(0.75, 0.12, hue));
-}
-
 const SUCCESS = statusBlock(STATUS_HUES.success);
 const WARNING = statusBlock(STATUS_HUES.warning);
 const ERROR = statusBlock(STATUS_HUES.danger);
@@ -180,8 +184,7 @@ const SOLID = {
   accentHover: pair(accent(0.45), accent(0.79, ACCENT_CHROMA * 0.75)),
   danger: pair(color(0.58, 0.2, STATUS_HUES.danger), color(0.68, 0.18, STATUS_HUES.danger)),
   dangerHover: pair(color(0.51, 0.19, STATUS_HUES.danger), color(0.74, 0.16, STATUS_HUES.danger)),
-  success: pair(color(0.54, 0.14, STATUS_HUES.success), color(0.76, 0.15, STATUS_HUES.success)),
-  successHover: pair(color(0.51, 0.13, STATUS_HUES.success), color(0.82, 0.14, STATUS_HUES.success))
+  success: pair(color(0.54, 0.14, STATUS_HUES.success), color(0.76, 0.15, STATUS_HUES.success))
 };
 
 /**
@@ -195,10 +198,22 @@ export const THEME_COLORS: ReadonlyMap<string, ThemeColor> = new Map<string, The
   [ "--surface-sunken", neutralPair(0.958, 0.155) ],
   [ "--surface-overlay", neutralPair(1, 0.245) ],
   [ "--surface-hover", neutralPair(0.935, 0.285) ],
-  [ "--surface-code", neutralPair(0.958, 0.245) ],
   [ "--surface-pre", neutralPair(0.972, 0.215) ],
   [ "--surface-backdrop", pair(shade(0, 0.5), shade(0, 0.5)) ],
   [ "--surface-tint", pair(shade(0, 0.1), shade(1, 0.1)) ],
+
+  // A card draws on the page's surface in light mode and on the elevated one in dark, so it stands apart from the sunken page in each. The quiet fill behind a
+  // chip, a plain button or a segmented control is the faint wash, and the accent's tint fills a tinted button, a chosen pill and the band at a tab's head.
+  [ "--surface-card", alias("--surface-page", "--surface-elevated") ],
+  [ "--surface-quiet", alias("--surface-tint") ],
+  [ "--surface-accent", tint("--interactive-primary", 13, 13) ],
+
+  // The translucent surfaces that float over the page as it scrolls beneath them: the top bar, the phone's tab bar and the floating save bar, each a tint of the
+  // surface it sits on, and the body of an open Advanced section, half the sunken surface.
+  [ "--surface-bar", tint("--surface-sunken", 78, 78) ],
+  [ "--surface-tab-bar", tint("--surface-sunken", 82, 82) ],
+  [ "--surface-save-bar", tint("--surface-card", 84, 84) ],
+  [ "--surface-disclosure", tint("--surface-sunken", 50, 50) ],
 
   // Text colors - typography at different emphasis levels.
   [ "--text-primary", neutralPair(0.27, 0.9) ],
@@ -210,39 +225,35 @@ export const THEME_COLORS: ReadonlyMap<string, ThemeColor> = new Map<string, The
   [ "--text-heading-secondary", neutralPair(0.3, 0.9, 1.5) ],
   [ "--text-inverse", pair(WHITE, neutral(0.185)) ],
 
-  // Border colors - dividers and boundaries.
+  // Border colors - dividers and boundaries. The hairline that parts a card's rows and rings a card is the light border.
   [ "--border-default", neutralPair(0.885, 0.335) ],
   [ "--border-light", neutralPair(0.925, 0.275) ],
   [ "--border-strong", neutralPair(0.83, 0.41) ],
-  [ "--border-focus", tint("--interactive-primary", 25, 45) ],
+  [ "--border-hairline", alias("--border-light") ],
 
-  // Interactive colors - links, buttons, focus states. The secondary fills are greys, lighter in dark mode so the dark inverse text reads on them, and the edit
-  // and delete fills are the primary and danger fills.
+  // The one focus ring every control draws, in the accent, which reads against every surface a control stands on.
+  [ "--focus-ring", alias("--interactive-primary") ],
+
+  // Interactive colors - links, buttons, focus states.
   [ "--interactive-primary", SOLID.accent ],
   [ "--interactive-primary-hover", SOLID.accentHover ],
-  [ "--interactive-secondary", neutralPair(0.565, 0.59, 1.5) ],
-  [ "--interactive-secondary-hover", neutralPair(0.52, 0.67, 1.5) ],
   [ "--interactive-danger", SOLID.danger ],
   [ "--interactive-danger-hover", SOLID.dangerHover ],
   [ "--interactive-success", SOLID.success ],
-  [ "--interactive-success-hover", SOLID.successHover ],
-  [ "--interactive-edit", { kind: "alias", token: "--interactive-primary" } ],
-  [ "--interactive-edit-hover", { kind: "alias", token: "--interactive-primary-hover" } ],
-  [ "--interactive-delete", { kind: "alias", token: "--interactive-danger" } ],
-  [ "--interactive-delete-hover", { kind: "alias", token: "--interactive-danger-hover" } ],
+
+  // Control colors - a switch's knob, white on the track whatever the mode, and the chevron a select draws, in the tertiary text color.
+  [ "--switch-knob", pair(WHITE, WHITE) ],
+  [ "--select-chevron", alias("--text-tertiary") ],
 
   // Status colors - feedback messages.
   [ "--status-success-bg", SUCCESS.bg ],
-  [ "--status-success-border", SUCCESS.border ],
   [ "--status-success-text", SUCCESS.text ],
   [ "--status-warning-bg", WARNING.bg ],
-  [ "--status-warning-border", WARNING.border ],
   [ "--status-warning-text", WARNING.text ],
   [ "--status-error-bg", ERROR.bg ],
   [ "--status-error-border", ERROR.border ],
   [ "--status-error-text", ERROR.text ],
   [ "--status-info-bg", INFO.bg ],
-  [ "--status-info-border", INFO.border ],
   [ "--status-info-text", INFO.text ],
 
   // Stream health indicator colors. Healthy and stalled are the success and danger fills, so an indicator and its matching button never drift apart.
@@ -258,6 +269,10 @@ export const THEME_COLORS: ReadonlyMap<string, ThemeColor> = new Map<string, The
   [ "--stream-tint-stalled", tint("--stream-stalled", 12, 20) ],
   [ "--stream-tint-error", tint("--stream-error", 10, 20) ],
 
+  // Glyph colors - the soft disc behind a glyph that tells a kind, a tint of the kind's own fill.
+  [ "--glyph-success", tint("--stream-healthy", 15, 15) ],
+  [ "--glyph-danger", tint("--interactive-danger", 15, 15) ],
+
   // Badge colors. The tag pair reads the surface and text colors the tag pills draw in, rather than a hue of its own.
   [ "--badge-env-bg", WARNING.bg ],
   [ "--badge-env-text", WARNING.text ],
@@ -267,53 +282,31 @@ export const THEME_COLORS: ReadonlyMap<string, ThemeColor> = new Map<string, The
   [ "--badge-next-stream-text", pair(accent(0.4, 0.13), accent(0.84, 0.1)) ],
   [ "--badge-restart-bg", RESTART.bg ],
   [ "--badge-restart-text", RESTART.text ],
-  [ "--badge-tag-bg", { kind: "alias", token: "--surface-elevated" } ],
-  [ "--badge-tag-text", { kind: "alias", token: "--text-secondary" } ],
+  [ "--badge-tag-bg", alias("--surface-quiet") ],
+  [ "--badge-tag-text", alias("--text-secondary") ],
 
   // User channel row tint - subtle highlight for custom/override channels, a tint of the accent.
   [ "--user-channel-tint", tint("--interactive-primary", 6, 12) ],
   [ "--user-channel-tint-hover", tint("--interactive-primary", 12, 20) ],
 
-  // Tab colors. The active tab draws on the page's surface, a tab's text reads the secondary text and the primary text on hover, and the tabs' border reads the
-  // default border.
-  [ "--tab-bg", neutralPair(0.958, 0.245) ],
-  [ "--tab-bg-hover", neutralPair(0.925, 0.3) ],
-  [ "--tab-bg-active", { kind: "alias", token: "--surface-page" } ],
-  [ "--tab-text", { kind: "alias", token: "--text-secondary" } ],
-  [ "--tab-text-hover", { kind: "alias", token: "--text-primary" } ],
-  [ "--tab-text-active", pair(accent(0.48), accent(0.76, ACCENT_CHROMA * 0.8)) ],
-  [ "--tab-border", { kind: "alias", token: "--border-default" } ],
+  // The color of a main tab marked with an error, the danger fill.
   [ "--tab-error", SOLID.danger ],
 
-  // Subtab colors.
-  [ "--subtab-bg", neutralPair(0.972, 0.245) ],
-  [ "--subtab-bg-hover", neutralPair(0.925, 0.3) ],
-  [ "--subtab-bg-active", pair(accent(0.945, 0.04), accent(0.3, 0.07)) ],
-  [ "--subtab-text-active", pair(accent(0.45), accent(0.8, ACCENT_CHROMA * 0.75)) ],
-  [ "--subtab-border-active", pair(accent(0.48), accent(0.72, ACCENT_CHROMA * 0.8)) ],
-
-  // Form colors. A form draws on the elevated surface.
-  [ "--form-bg", { kind: "alias", token: "--surface-elevated" } ],
-  [ "--form-bg-disabled", neutralPair(0.935, 0.165) ],
-  [ "--form-input-bg", neutralPair(1, 0.265) ],
-  [ "--form-input-border", neutralPair(0.885, 0.36) ],
-
-  // Table colors.
-  [ "--table-header-bg", neutralPair(0.958, 0.245) ],
-  [ "--table-row-even", neutralPair(0.985, 0.205) ],
+  // Table colors - the wash under the pointer on a table's row.
   [ "--table-row-hover", neutralPair(0.958, 0.265) ],
 
-  // Menu icon colors - one brand hue for each kind of item in the channel toolbar's menus, so the items read apart at a glance.
-  [ "--icon-jade", menuIcon(BRAND_HUES.jade) ],
-  [ "--icon-azure", menuIcon(BRAND_HUES.azure) ],
-  [ "--icon-indigo", menuIcon(BRAND_HUES.indigo) ],
-  [ "--icon-violet", menuIcon(BRAND_HUES.violet) ],
-
-  // Shadow colors - the shade a raised surface such as a menu or a toast casts, the deeper one a modal casts, and the lifted row's, which a dark surface needs
-  // stronger to read. Each rule keeps its own geometry.
+  // Shadow colors - the shade a raised surface casts and the lifted row's, which a dark surface needs stronger to read. Each rule keeps its own geometry.
   [ "--shadow-raised", pair(shade(0, 0.15), shade(0, 0.15)) ],
-  [ "--shadow-modal", pair(shade(0, 0.3), shade(0, 0.3)) ],
   [ "--shadow-lift", pair(shade(0, 0.22), shade(0, 0.6)) ],
+
+  // A card's ring and a floating surface's shadow each draw a hairline under a near shade that grounds the box and a far shade that lifts it, each stronger on
+  // the dark surfaces. The chosen segment of a segmented control and a switch's knob each cast a shade of their own.
+  [ "--shadow-card-near", pair(shade(0, 0.04), shade(0, 0.3)) ],
+  [ "--shadow-card-far", pair(shade(0, 0.04), shade(0, 0.2)) ],
+  [ "--shadow-float-near", pair(shade(0, 0.06), shade(0, 0.3)) ],
+  [ "--shadow-float-far", pair(shade(0, 0.14), shade(0, 0.5)) ],
+  [ "--shadow-segment", pair(shade(0, 0.14), shade(0, 0.5)) ],
+  [ "--shadow-knob", pair(shade(0, 0.3), shade(0, 0.3)) ],
 
   // Dark surface, text, and scrollbar colors that back the log viewer, which stays dark in every mode, so each holds one value.
   [ "--dark-surface-bg", { color: neutral(0.2), kind: "fixed" } ],
@@ -370,7 +363,7 @@ function formatToken(token: ThemeColor): string {
 
     case "alias": {
 
-      return "var(" + token.token + ")";
+      return (token.light === token.dark) ? "var(" + token.light + ")" : "light-dark(var(" + token.light + "), var(" + token.dark + "))";
     }
 
     case "fixed": {
@@ -390,9 +383,37 @@ function formatToken(token: ThemeColor): string {
   }
 }
 
+/* The radius scale, smallest first: a mark, a button, a field or a segmented control, a menu, a toast or a group, a card, a dialog, and a pill's fully rounded
+ * ends. A rule that inherits its radius or draws a circle names none of these.
+ */
+const RADII: readonly (readonly [ string, string ])[] = [
+
+  [ "--radius-sm", "6px" ],
+  [ "--radius-md", "8px" ],
+  [ "--radius-lg", "10px" ],
+  [ "--radius-xl", "12px" ],
+  [ "--radius-card", "14px" ],
+  [ "--radius-dialog", "18px" ],
+  [ "--radius-pill", "999px" ]
+];
+
+/* The type scale, smallest first, in rem, so each step follows the size a person sets for their browser, which the root keeps: marks and badges, hints and mono
+ * text, controls, list rows, body text, section and dialog titles, and a tab's title.
+ */
+const TYPE_SCALE: readonly (readonly [ string, string ])[] = [
+
+  [ "--type-mark", "0.6875rem" ],
+  [ "--type-hint", "0.75rem" ],
+  [ "--type-control", "0.8125rem" ],
+  [ "--type-row", "0.875rem" ],
+  [ "--type-body", "0.9375rem" ],
+  [ "--type-title", "1.0625rem" ],
+  [ "--type-page", "1.75rem" ]
+];
+
 /**
- * Generates CSS custom property definitions for the theme system: one :root block declaring every token for light and dark mode, and one rule for each forced mode, which
- * sets the root's color-scheme alone.
+ * Generates CSS custom property definitions for the theme system: one :root block declaring every token for light and dark mode, the colors followed by the mono
+ * stack and the radius and type scales, and one rule for each forced mode, which sets the root's color-scheme alone.
  * @returns CSS string with the :root variables and the forced mode rules.
  */
 export function generateThemeStyles(): string {
@@ -405,14 +426,9 @@ export function generateThemeStyles(): string {
     "  color-scheme: light dark;",
     ...Array.from(THEME_COLORS.entries()).map(([ name, token ]) => "  " + name + ": " + formatToken(token) + ";"),
 
-    // Font stacks.
-    "  --font-mono: 'SF Mono', Monaco, monospace;",
-
-    // Spacing and sizing tokens.
-    "  --radius-sm: 3px;",
-    "  --radius-md: 4px;",
-    "  --radius-lg: 5px;",
-    "  --radius-xl: 6px;",
+    // The one mono stack, for code, keys and paths.
+    "  --font-mono: ui-monospace, \"SF Mono\", Menlo, monospace;",
+    ...[ ...RADII, ...TYPE_SCALE ].map(([ name, value ]) => "  " + name + ": " + value + ";"),
     "}",
 
     // A forced mode sets the color-scheme every light-dark() token resolves against.

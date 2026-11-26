@@ -1,7 +1,19 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * services.shared.ts: The custom profile routes' answers and the profile wizard's registries as they cross the wire, which the routes send and the page reads.
+ * services.shared.ts: The custom profile routes' answers and the profile wizard's registries as they cross the wire, which the routes send and the page reads, and
+ * the ids of Export and its dialog, which the server renders and the page shows, hides or opens as those answers land.
  */
+
+/**
+ * The id of Custom Profiles' Export button, which the server renders hidden while the user holds no profile of their own and the page shows or hides as each
+ * profile write's answer places the panel.
+ */
+export const PROFILE_EXPORT_BUTTON_ID = "export-profiles-btn";
+
+/**
+ * The id of Export Service Profiles, the dialog Export opens, which the server renders in the Custom Profiles panel while the user holds a profile of their own.
+ */
+export const PROFILE_EXPORT_DIALOG_ID = "export-modal";
 
 /**
  * One field the profile wizard renders and round-trips. The same descriptor shape types both the per-strategy field lists (WIZARD_STRATEGIES) and the flat

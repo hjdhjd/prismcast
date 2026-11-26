@@ -92,13 +92,13 @@ function labelOf(channelKey: string, sourceKey: string): string {
 }
 
 /**
- * Reads the value the Sources column sorts a row by: the sort value of the row's third cell, the one holding the Sources button.
+ * Reads the value the Sources column sorts a row by: the sort value of the cell after the Key cell, the row's third, the one holding the Sources button.
  * @param displayRow - The row's HTML.
  * @returns The sort value.
  */
 function sourcesSortValue(displayRow: string): string {
 
-  return /<td class="ch-key"[^>]*>[^<]*<\/td>\s*<td [^>]*>[\s\S]*?<\/td>\s*<td data-sort-value="([^"]*)">\s*<button type="button" class="sources-cell"/
+  return /<td class="ch-key"[^>]*>[^<]*<\/td>\s*<td data-sort-value="([^"]*)">\s*<button type="button" class="sources-cell"/
     .exec(displayRow)?.[1] ?? "";
 }
 

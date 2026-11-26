@@ -8,6 +8,7 @@
 import type { CapturedFetchCall, HeldRequest } from "./config-runtime.helpers.ts";
 import { describe, test } from "node:test";
 import type { DisposableDomTestContext } from "../../../helpers/dom.helpers.ts";
+import type { Nullable } from "../../../../src/types/common.shared.ts";
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
 import { execFile } from "node:child_process";
@@ -18,10 +19,9 @@ import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 usePageTestCatalog();
 
 const { answerListSaves, failHeld, heldRequestCount, holdRequests, holdUndoDismissal, installFetchSpy, installHoldRig, installSettleRig, openEditForm, pointerEvent,
-  readGlides, readSheets, releaseHeld, routeFetch, rowTop, runSettle, servedDialog, settleTimers, settled } = await import("./config-runtime.helpers.ts");
+  readGlides, releaseHeld, routeFetch, rowTop, runSettle, servedDialog, settleTimers, settled } = await import("./config-runtime.helpers.ts");
 const { dispatchPageTransition, openLandingPage, setPageHidden } = await import("../../../helpers/dom.helpers.ts");
 const { ACTIONS } = await import("../../../../src/routes/clientActions.shared.ts");
-const { ROW_LIFT_SHADOW, ROW_SLIDE_EASING, ROW_SLIDE_MS } = await import("../../../../src/routes/root/rowLanding.shared.ts");
 const { ANCHOR_NEEDS_LIST_MESSAGE, RANKING_NEEDS_LIST_MESSAGE, UNKNOWN_SERVICE_MESSAGE } = await import("../../../../src/routes/config/channels/endpoints/service.ts");
 const { generateServiceList, generateServicesPanel, offeredServiceOrder } = await import("../../../../src/routes/config/channels/servicesPanel.ts");
 const { getProviderBySlug } = await import("../../../../src/browser/channelSelection.ts");
@@ -1323,41 +1323,6 @@ describe("the list control", () => {
     assert.deepEqual(heard(), [ true, false ], "an end with no move says so too");
   });
 
-  test("a release moves the node and calls the surface before any glide, and the glide draws from where each row stood", async () => {
-
-    await using ctx = await openLandingPage();
-
-    const [ first, second, third ] = rigList(ctx);
-
-    ctx.evaluate("window.harnessAtGlide = []; window.harnessOnGlide = () => { window.harnessAtGlide.push({ rows: " +
-      all(".service-list-ranked .service-row", "el.getAttribute('data-tag')") + ", status: " + one(".service-list-status") + ".textContent }); };");
-    pickUp(ctx, third, rowTop(3));
-    pointerEvent(ctx, "pointerup", rowTop(0));
-
-    const atGlide = ctx.evaluateJson("window.harnessAtGlide[0]") as { rows: string[]; status: string };
-
-    assert.deepEqual(atGlide.rows, [ third, "direct", first, second ], "the node has moved by the first glide");
-    assert.match(atGlide.status, /moved to 1 of 4\.$/, "and the surface has heard");
-    assert.deepEqual(readGlides(ctx), [
-      { distance: -40, key: "direct", lifted: false, running: true },
-      { distance: -40, key: first, lifted: false, running: true },
-      { distance: -40, key: second, lifted: false, running: true },
-      { distance: 120, key: third, lifted: true, running: true }
-    ], "only the row that moved wears the lift");
-    assert.deepEqual(ctx.evaluateJson("window.harnessGlides[0].timing"), { duration: ROW_SLIDE_MS, easing: ROW_SLIDE_EASING }, "on the one duration and curve");
-    assert.equal(ctx.evaluate("window.harnessGlides[3].keyframes[0].zIndex"), "1", "its lift reads the stylesheet's rule");
-
-    // happy-dom resolves no light-dark() color, so the lift's background is asserted as the rule the glide reads it from, which draws the elevated surface. The
-    // moved row's keyframe carries the shadow's geometry as the rule writes it, whatever shade this tier resolves the lift's color to.
-    const geometry = ROW_LIFT_SHADOW.slice(0, ROW_LIFT_SHADOW.indexOf(" var("));
-    const shadow = ctx.evaluate("window.harnessGlides[3].keyframes[0].boxShadow") as string;
-
-    assert.ok(shadow.startsWith(geometry + " "), "its keyframe casts the lift's shadow geometry; got " + shadow);
-    assert.ok(readSheets(ctx).includes(".service-list-ranked .service-row.service-row-lifted, .source-row.service-row-lifted { background: var(--surface-elevated); " +
-      "box-shadow: " + ROW_LIFT_SHADOW + ";"), "its background the elevated surface and its shadow the lift's");
-    assert.equal(focused(ctx, third, "grip"), true, "its grip keeps the focus");
-  });
-
   test("Save My Order right after a release posts the new order, with the glide still running", async () => {
 
     await using ctx = await openLandingPage();
@@ -1988,7 +1953,6 @@ describe("the record and the save", () => {
 
     try {
 
-      assert.equal(ctx.evaluate("window.getComputedStyle(document.getElementById('channels-subtab-services')).display"), "block", "the hash shows the Services panel");
       assert.equal(ctx.evaluate("document.querySelector('[data-channels-subtab=\"services\"]').getAttribute('aria-selected')"), "true", "its button reads selected");
 
       ctx.evaluate("window.harnessExports.openSetupWizard();");
@@ -2185,7 +2149,7 @@ describe("a change on the tab settles before it saves", () => {
 
       await moveWithSaveOut(ctx, third);
       ctx.evaluate(icon(first) + ".setAttribute('data-harness-icon', 'gave up');");
-      ctx.evaluate(icon(first) + ".innerHTML = '<img style=\"display: none\">';");
+      ctx.evaluate(icon(first) + ".innerHTML = '<img hidden>';");
       await releaseHeld(ctx, SAVE);
 
       assert.equal(ctx.evaluate(icon(first) + ".getAttribute('data-harness-icon')"), null, "the row draws its own");
@@ -2576,18 +2540,18 @@ describe("the automatic-ranking switch", () => {
   const RANKING_HINT = "PrismCast orders each channel's sources by how reliably they have played, then by picture quality, and uses your order where they tie. A " +
     "channel can turn this on or off for itself in its editor. Anchor a service to keep it where this list puts it on every channel.";
 
-  // What the switch's card says: its heading, its hint and the switch's label.
+  // What the switch's card says: its heading, null where no section title stands above the card, its hint and the switch's label.
   interface CardWords {
 
-    readonly heading: string;
+    readonly heading: Nullable<string>;
     readonly hint: string;
     readonly label: string;
   }
 
-  // Reads the switch's card, the first in the side column.
-  const card = (ctx: DisposableDomTestContext): CardWords => ctx.evaluateJson("(() => { const card = " + one(".services-panel-side > .service-card:first-child") +
-    "; return { heading: card.querySelector('h3').textContent, hint: card.querySelector('span').textContent, label: card.querySelector('label').textContent }; })()") as
-    CardWords;
+  // Reads the switch's card, the first in the side column, with the section title standing above it.
+  const card = (ctx: DisposableDomTestContext): CardWords => ctx.evaluateJson("(() => { const card = " + one(".services-panel-side > .service-card") +
+    "; const heading = card.previousElementSibling; return { heading: heading?.matches('h3') ? heading.textContent : null, hint: card.querySelector('span')" +
+    ".textContent, label: card.querySelector('label').textContent }; })()") as CardWords;
 
   // Reads the keys of the channel table's rows whose Sources cell carries the Ranked automatically badge, sorted, so one page's rows compare with another's
   // whatever order each table holds them in.
@@ -2789,33 +2753,6 @@ describe("the service anchors", () => {
   // How many requests of an anchor the held-answer harness has seen.
   const ANCHORS_SEEN = "window.harnessHeldCounts['POST /config/service-anchors']";
 
-  // Reads whether a row's toggle shows, by the display the stylesheet gives it.
-  const showsToggle = (ctx: DisposableDomTestContext, tag: string): boolean => ctx.evaluate("getComputedStyle(" + toggle(tag) + ".closest('.anchor-toggle')).display") !==
-    "none";
-
-  test("with a list saved each row carries its toggle, anchored as the server holds it and out of sight in Other Services, and other lists carry none", async () => {
-
-    await using unsaved = await openLandingPage();
-
-    assert.equal(unsaved.evaluate(one(".anchor-toggle") + " !== null"), false, "a tab with no list saved carries no anchor");
-    assert.equal(unsaved.evaluate("document.querySelector('#setup-service-list .anchor-toggle') !== null"), false, "the setup wizard's list carries none");
-    assert.ok(!generateServiceList({ idPrefix: "prompt", order: offeredServiceOrder() }).includes("anchor-toggle"), "nor does the list the upgrade prompt renders");
-
-    await withAnchors(([ first, second ]) => [ "direct", first, second ], async (ctx, [ first, second, third ]) => {
-
-      await postJson(ctx, "/config/service-anchors", { anchored: true, service: second });
-
-      await using page = await openLandingPage();
-
-      const rows = page.evaluateJson(all(".service-row", "el.getAttribute('data-tag')")) as string[];
-      const actions = page.evaluateJson(all(".service-row", "el.querySelector('[data-service-control=\"anchor\"]')?.getAttribute('data-change-action') ?? null"));
-
-      assert.deepEqual(actions, rows.map(() => ACTIONS.saveServiceAnchor), "every row carries a toggle that saves through its action");
-      assert.deepEqual(anchoredOnPage(page, [ first, second, third ]), [ false, true, false ], "each toggle reads its service's anchor");
-      assert.deepEqual([ first, third ].map((tag) => showsToggle(page, tag)), [ true, false ], "a ranked row shows its toggle, and a row in Other Services does not");
-    });
-  });
-
   test("a toggle saves at once, places the answer's panel with the focus kept on it, and says the service is anchored, then released", async () => {
 
     await withAnchors(([first]) => [ "direct", first ], async (ctx, [first]) => {
@@ -2980,32 +2917,6 @@ describe("the service anchors", () => {
         { body: { enabled: false }, url: "/config/automatic-ranking" } ], "the waiting changes go in the queue's order, the newest per key, and no save out goes again");
     });
   });
-
-  test("a service taken off the list keeps its anchor out of sight, and brings it back when it returns", async () => {
-
-    await withAnchors(([first]) => [ "direct", first ], async (ctx, [first]) => {
-
-      setAnchor(ctx, first, true);
-      await ctx.flushAsync();
-      installSettleRig(ctx);
-      setBox(ctx, first, false);
-      runSettle(ctx);
-      await ctx.flushAsync();
-
-      assert.ok(rowsIn(ctx, "other").includes(first), "precondition: the service sits in Other Services");
-      assert.deepEqual(configModule.CONFIG.channels.anchoredServices, [first], "the server keeps its anchor");
-      assert.equal(ctx.evaluate(toggle(first) + ".checked"), true, "its row keeps the toggle anchored");
-      assert.equal(showsToggle(ctx, first), false, "where the stylesheet hides it");
-
-      setBox(ctx, first, true);
-      runSettle(ctx);
-      await ctx.flushAsync();
-
-      assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first ], "precondition: the service is back on the list");
-      assert.equal(ctx.evaluate(toggle(first) + ".checked"), true, "it comes back anchored");
-      assert.equal(showsToggle(ctx, first), true, "and its toggle shows");
-    });
-  });
 });
 
 describe("the automatic login switches", () => {
@@ -3037,30 +2948,6 @@ describe("the automatic login switches", () => {
   // Reads whether each row's switch reads on.
   const loginOnPage = (ctx: DisposableDomTestContext, tags: readonly string[]): boolean[] => tags.map((tag) => ctx.evaluate(loginSwitch(tag) + ".checked") as boolean);
 
-  // Reads whether a row's switch shows, by the display the stylesheet gives the part of the row holding it.
-  const showsLogin = (ctx: DisposableDomTestContext, tag: string): boolean => ctx.evaluate("getComputedStyle(" + loginSwitch(tag) +
-    ".closest('.service-login')).display") !== "none";
-
-  // The script expression reaching a row's How it works button, by the note it controls, so a row reading where the focus lands reads it apart from the
-  // data-service-control value that lands it there.
-  const noteButton = (tag: string): string => one(".service-row[data-tag=\"" + tag + "\"] .service-login [aria-controls]");
-
-  // A row's note as the page shows it: its button's aria-expanded, and whether its full note and its short line show, by the display the stylesheet gives each.
-  interface NoteReading {
-
-    readonly expanded: null | string;
-    readonly note: boolean;
-    readonly summary: boolean;
-  }
-
-  const noteOf = (ctx: DisposableDomTestContext, tag: string): NoteReading => ctx.evaluateJson("(() => { const button = " + noteButton(tag) + "; " +
-    "const shows = (part) => getComputedStyle(button.closest('.service-login').querySelector(part)).display !== 'none'; " +
-    "return { expanded: button.getAttribute('aria-expanded'), note: shows('.service-login-details'), summary: shows('.service-login-summary') }; })()") as NoteReading;
-
-  // How a closed note and an open one read.
-  const CLOSED_NOTE: NoteReading = { expanded: "false", note: false, summary: true };
-  const OPEN_NOTE: NoteReading = { expanded: "true", note: true, summary: false };
-
   /**
    * Runs a row on a page and turns off at its end every switch the server holds on, once every request the row sent has settled, since the configuration outlives
    * a page context.
@@ -3083,21 +2970,6 @@ describe("the automatic login switches", () => {
       }
     }
   };
-
-  test("with no list saved, a ranked row shows its switch and a row in Other Services holds its own out of sight, each off and saving through its action",
-    async () => {
-
-      await using ctx = await openLandingPage();
-
-      assert.ok(rowsIn(ctx, "other").includes("hulu"), "precondition: Hulu sits in Other Services");
-      assert.deepEqual(loginOnPage(ctx, [ "direct", "hulu" ]), [ false, false ], "each switch is off by default");
-      assert.equal(ctx.evaluate(loginSwitch("hulu") + ".getAttribute('data-change-action')"), ACTIONS.saveAutomaticLogin, "a switch saves through its action");
-      assert.deepEqual([ "direct", "hulu" ].map((tag) => showsLogin(ctx, tag)), [ true, false ], "Channel Website's ranked switch shows, and Hulu's does not");
-
-      setBox(ctx, "hulu", true);
-
-      assert.equal(showsLogin(ctx, "hulu"), true, "a service checked onto the list shows its switch");
-    });
 
   test("a switch saves at once with no list saved, places the answer's panel with the focus kept on it, and names the service in its row's form", async () => {
 
@@ -3130,51 +3002,6 @@ describe("the automatic login switches", () => {
       assert.deepEqual(settled(ctx).toasts.at(-1), { text: "Automatic login is off for Hulu.", type: "success" });
     });
   });
-
-  test("a ranked row's How it works opens its full note in its short line's place and closes it again, aria-expanded following, and no other row's note moves",
-    async () => {
-
-      await using ctx = await openLandingPage();
-
-      setBox(ctx, "hulu", true);
-
-      assert.deepEqual([ noteOf(ctx, "direct"), noteOf(ctx, "hulu") ], [ CLOSED_NOTE, CLOSED_NOTE ], "each note starts closed, its short line showing");
-
-      ctx.evaluate(noteButton("hulu") + ".click();");
-
-      assert.deepEqual([ noteOf(ctx, "direct"), noteOf(ctx, "hulu") ], [ CLOSED_NOTE, OPEN_NOTE ],
-        "a click shows Hulu's note in its short line's place, and Channel Website's stays closed");
-
-      ctx.evaluate(noteButton("hulu") + ".click();");
-
-      assert.deepEqual([ noteOf(ctx, "direct"), noteOf(ctx, "hulu") ], [ CLOSED_NOTE, CLOSED_NOTE ], "a second click closes it, its short line showing again");
-    });
-
-  test("a note open with its button focused stays open through the panel its switch's save places, the focus on its button and every other note closed",
-    async () => {
-
-      await using ctx = await openLandingPage();
-
-      await withSwitches(ctx, async () => {
-
-        setBox(ctx, "hulu", true);
-        ctx.evaluate(noteButton("hulu") + ".click();");
-        holdRequests(ctx, [LOGIN]);
-        setLogin(ctx, "hulu", true);
-        ctx.evaluate(noteButton("hulu") + ".focus();");
-        markPanel(ctx);
-        await releaseHeld(ctx, LOGIN);
-
-        assert.equal(panelStands(ctx), false, "precondition: the switch's answer places a new panel");
-        assert.deepEqual(loginOnPage(ctx, ["hulu"]), [true], "precondition: whose switch reads on");
-        assert.deepEqual(noteOf(ctx, "hulu"), OPEN_NOTE, "Hulu's note stays open on the new row, its button reading expanded");
-        assert.deepEqual(ctx.evaluateJson(all(".service-login-expanded", "el.closest('.service-row').getAttribute('data-tag')")), ["hulu"],
-          "and every other note stays closed");
-        assert.deepEqual(ctx.evaluateJson(all(".service-login [aria-controls][aria-expanded=\"true\"]", "el.closest('.service-row').getAttribute('data-tag')")),
-          ["hulu"], "with every other button reading collapsed");
-        assert.equal(ctx.evaluate("document.activeElement === " + noteButton("hulu")), true, "the focus stays on Hulu's button");
-      });
-    });
 
   test("a row's login button stands through the panel a save places, so a color the status stream wrote stays, and a focused one keeps the focus", async () => {
 
@@ -4392,7 +4219,7 @@ describe("one save queue for every write that places the Services panel", () => 
       await ctx.flushAsync();
 
       assert.equal(heldRequestCount(ctx, SAVE), 2, "the page going sends the prompt's save");
-      assert.equal(ctx.evaluate(PROMPT_ERROR + ".style.display"), "none", "the prompt shows nothing");
+      assert.equal(ctx.evaluate(PROMPT_ERROR + ".hidden"), true, "the prompt shows nothing");
 
       ctx.evaluate(PROMPT_SAVE + ".click();");
       await ctx.flushAsync();

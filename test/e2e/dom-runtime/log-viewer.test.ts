@@ -1,9 +1,9 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * log-viewer.test.ts: DOM-runtime coverage for the Logs tab's log viewer (src/webui/logs/logs.ts), run through the landing page's real entry: the history it
- * draws and escapes, the level filter, console mode, a history load that fails, a streamed entry and where it leaves the view, the connection that follows the
- * tab that shows, the staleness check that reconnects a quiet stream and its lifetime, the connection's close as the page is left and its reopen as the browser
- * restores the page, the view's sizing with the window, and the actions of its controls.
+ * draws and escapes, the level filter and a later history load ending the one before it, console mode, a history load that fails, a streamed entry and where it
+ * leaves the view, the connection that follows the tab that shows, the staleness check that reconnects a quiet stream and its lifetime, the connection's close as
+ * the page is left and its reopen as the browser restores the page, and the actions of its controls.
  *
  * Each row stands in for the logs route with a planted answer, recording each history request, so the rows read what the viewer draws from a known history
  * rather than from the test process's own log. The landing loader's EventSource double keeps every stream apart in window.harnessStreams, with its address,
@@ -20,7 +20,6 @@ import { usePageTestCatalog } from "../../helpers/catalog.helpers.ts";
 usePageTestCatalog();
 
 const { ACTIONS } = await import("../../../src/routes/clientActions.shared.ts");
-const { STREAM_HEALTH_COLORS } = await import("../../../src/routes/theme.shared.ts");
 const { dispatchPageTransition, openLandingPage, setPageHidden } = await import("../../helpers/dom.helpers.ts");
 
 // The Reload History button, by the action it runs.
@@ -100,6 +99,17 @@ function pressTab(ctx: DisposableLandingPage, tab: string): void {
 }
 
 /**
+ * Chooses a level in the level filter as a person's press does: checks the level's radio and dispatches the change the browser sends for it.
+ * @param ctx - The page.
+ * @param level - The level's value, empty for All.
+ */
+function chooseLevel(ctx: DisposableLandingPage, level: string): void {
+
+  ctx.evaluate("(() => { const radio = document.querySelector('#log-level input[value=\"" + level + "\"]'); radio.checked = true; " +
+    "radio.dispatchEvent(new Event('change', { bubbles: true })); })();");
+}
+
+/**
  * Reads the lines the viewer shows, each its class and its text.
  * @param ctx - The page.
  * @returns The lines.
@@ -111,15 +121,16 @@ function viewLines(ctx: DisposableLandingPage): { cls: string; text: string }[] 
 }
 
 /**
- * Reads the stream's state the viewer shows beside its controls: its text and its dot's color, or nulls when it shows none.
+ * Reads the stream's state the viewer shows beside its controls: its text and the health state its dot names, from which the stylesheet colors the dot, or
+ * nulls when it shows none.
  * @param ctx - The page.
  * @returns The state.
  */
-function streamState(ctx: DisposableLandingPage): { color: unknown; text: unknown } {
+function streamState(ctx: DisposableLandingPage): { health: unknown; text: unknown } {
 
   return {
 
-    color: ctx.evaluate("document.querySelector('#sse-status .status-dot')?.style.color ?? null"),
+    health: ctx.evaluate("document.querySelector('#sse-status .status-dot')?.getAttribute('data-health') ?? null"),
     text: ctx.evaluate("document.getElementById('sse-status').textContent")
   };
 }
@@ -161,8 +172,11 @@ describe("the log viewer", () => {
       { cls: "log-entry", text: "[2026/01/02 03:04:05.006 PM] Tuned <b>Channel One</b> & ready." },
       { cls: "log-entry log-error", text: "[2026/01/02 03:04:06.007 PM] [ERROR:tuning] The guide answered <script>nothing</script>." }
     ], "each line reads its timestamp, its level and category where it is not info, and its message as text");
+    assert.deepEqual(ctx.evaluateJson("Array.from(document.getElementById('log-container').children, (line) => ({ cls: line.firstChild.className ?? null, " +
+      "text: line.firstChild.textContent }))"), HISTORY.map(({ timestamp }) => ({ cls: "log-time", text: "[" + timestamp + "]" })),
+    "each line opens with its time in an element of its own, which the sheet draws in the quiet color");
     assert.equal(ctx.evaluate("document.querySelectorAll('#log-container b, #log-container script').length"), 0, "no markup in an entry becomes an element");
-    assert.deepEqual(streamState(ctx), { color: STREAM_HEALTH_COLORS.healthy, text: "● Live" }, "the stream's state reads Live in the healthy color");
+    assert.deepEqual(streamState(ctx), { health: "healthy", text: "● Live" }, "the stream's state reads Live in the healthy color");
   });
 
   test("the level filter names its level in the history request and draws a streamed entry of that level alone, and All draws every level", async () => {
@@ -170,8 +184,7 @@ describe("the log viewer", () => {
     await using ctx = await openLogsPage("#logs");
 
     await openStream(ctx);
-    ctx.evaluate("(() => { const select = document.getElementById('log-level'); select.value = 'warn'; " +
-      "select.dispatchEvent(new Event('change', { bubbles: true })); })();");
+    chooseLevel(ctx, "warn");
     await ctx.flushAsync();
 
     assert.deepEqual(ctx.evaluateJson("window.harnessLogRequests"), [ "/logs?lines=500", "/logs?lines=500&level=warn" ], "the change loads the history at its level");
@@ -181,10 +194,38 @@ describe("the log viewer", () => {
 
     assert.deepEqual(viewLines(ctx).slice(HISTORY.length).map(({ text }) => text), ["[t2] [WARN] A warning line."], "only the filter's level draws");
 
-    ctx.evaluate("document.getElementById('log-level').value = '';");
+    ctx.evaluate("document.querySelector('#log-level input[value=\"\"]').checked = true;");
     onLastStream(ctx, "stream.emit('message', { level: 'info', message: 'Another info line.', timestamp: 't3' })");
 
     assert.deepEqual(viewLines(ctx).at(-1), { cls: "log-entry", text: "[t3] Another info line." }, "All draws every level");
+  });
+
+  test("two changes of the level in a row, the first one's answer arriving last, leave the second level's history showing", async () => {
+
+    // Each history request from here on waits for the row to answer it, so the row answers the second change's request first and the first change's after it.
+    await using ctx = await openLogsPage("#logs");
+
+    await openStream(ctx);
+    ctx.evaluate("window.harnessLogAnswers = []; window.harnessLogsAnswer = () => { const { promise, resolve } = Promise.withResolvers(); " +
+      "window.harnessLogAnswers.push(resolve); return promise; };");
+    chooseLevel(ctx, "error");
+    chooseLevel(ctx, "warn");
+    await ctx.flushAsync();
+
+    assert.deepEqual(ctx.evaluateJson("window.harnessLogRequests"), [ "/logs?lines=500", "/logs?lines=500&level=error", "/logs?lines=500&level=warn" ],
+      "precondition: each change loads the history at its level");
+
+    const answer = async (index: number, entry: LogEntry): Promise<void> => {
+
+      ctx.evaluate("window.harnessLogAnswers[" + String(index) + "]({ json: () => Promise.resolve(" + JSON.stringify({ entries: [entry], filtered: 1, mode: "file",
+        total: 1 }) + ") });");
+      await ctx.flushAsync();
+    };
+
+    await answer(1, { level: "warn", message: "A warning line.", timestamp: "t2" });
+    await answer(0, { level: "error", message: "An error line.", timestamp: "t1" });
+
+    assert.deepEqual(viewLines(ctx), [{ cls: "log-entry log-warn", text: "[t2] [WARN] A warning line." }], "the history of the level chosen last shows");
   });
 
   test("a log written to the console shows its notice and draws no streamed entry until a history load finds the file again", async () => {
@@ -222,7 +263,7 @@ describe("the log viewer", () => {
 
     onLastStream(ctx, "stream.onerror()");
 
-    assert.deepEqual(streamState(ctx), { color: STREAM_HEALTH_COLORS.error, text: "● Disconnected" }, "the stream's state reads Disconnected in the error color");
+    assert.deepEqual(streamState(ctx), { health: "error", text: "● Disconnected" }, "the stream's state reads Disconnected in the error color");
   });
 
   test("a streamed entry draws at the end of the view and keeps the view at its end only when it stood there", async () => {
@@ -256,7 +297,7 @@ describe("the log viewer", () => {
       await using ctx = await openLogsPage("#logs");
 
       assert.deepEqual(logStreams(ctx), [{ closed: false, url: LOG_STREAM }], "a load at the Logs address connects");
-      assert.deepEqual(streamState(ctx), { color: STREAM_HEALTH_COLORS.buffering, text: "● Connecting..." }, "and reads Connecting in the buffering color");
+      assert.deepEqual(streamState(ctx), { health: "buffering", text: "● Connecting..." }, "and reads Connecting in the buffering color");
     }
 
     await using ctx = await openLogsPage();
@@ -270,7 +311,7 @@ describe("the log viewer", () => {
     pressTab(ctx, "overview");
 
     assert.deepEqual(logStreams(ctx), [{ closed: true, url: LOG_STREAM }], "a switch away closes the stream");
-    assert.deepEqual(streamState(ctx), { color: null, text: "" }, "and clears its state");
+    assert.deepEqual(streamState(ctx), { health: null, text: "" }, "and clears its state");
 
     pressTab(ctx, "logs");
 
@@ -358,30 +399,25 @@ describe("the log viewer", () => {
     });
   }
 
-  test("on Logs a pagehide disconnects the viewer and clears its staleness check and a restore connects it once and sizes the view, and on another tab a " +
-    "restore opens no log stream", async () => {
+  test("on Logs a pagehide disconnects the viewer and clears its staleness check and a restore connects it once, and on another tab a restore opens no log " +
+    "stream", async () => {
 
     {
 
       await using ctx = await openLogsPage("#logs");
-
-      ctx.evaluate("window.harnessHeight = 800; Object.defineProperty(window, 'innerHeight', { configurable: true, get: () => window.harnessHeight }); " +
-        "document.getElementById('log-container').getBoundingClientRect = () => ({ top: 100 });");
 
       assert.equal(stalenessChecks(ctx).length, 2, "precondition: the status stream's check and the log stream's are armed");
 
       dispatchPageTransition(ctx, "pagehide", true);
 
       assert.deepEqual(logStreams(ctx), [{ closed: true, url: LOG_STREAM }], "the leave closes the log stream");
-      assert.deepEqual(streamState(ctx), { color: null, text: "" }, "and clears its state");
+      assert.deepEqual(streamState(ctx), { health: null, text: "" }, "and clears its state");
       assert.equal(stalenessChecks(ctx).length, 1, "and its staleness check");
 
-      ctx.evaluate("window.harnessHeight = 1000;");
       dispatchPageTransition(ctx, "pageshow", true);
 
       assert.deepEqual(logStreams(ctx), [ { closed: true, url: LOG_STREAM }, { closed: false, url: LOG_STREAM } ], "the restore connects once");
       assert.equal(stalenessChecks(ctx).length, 2, "arming the new stream's check");
-      assert.equal(ctx.evaluate("document.getElementById('log-container').style.height"), "860px", "and sizes the view to the window it shows in");
     }
 
     await using ctx = await openLogsPage();
@@ -390,26 +426,6 @@ describe("the log viewer", () => {
     dispatchPageTransition(ctx, "pageshow", true);
 
     assert.deepEqual(logStreams(ctx), [], "a restore on another tab opens no log stream");
-  });
-
-  test("sizes the view to the window below its top edge when its tab shows and at each resize, never below its shortest height", async () => {
-
-    await using ctx = await openLogsPage();
-
-    ctx.evaluate("window.harnessHeight = 800; Object.defineProperty(window, 'innerHeight', { configurable: true, get: () => window.harnessHeight }); " +
-      "document.getElementById('log-container').getBoundingClientRect = () => ({ top: 100 });");
-
-    pressTab(ctx, "logs");
-
-    assert.equal(ctx.evaluate("document.getElementById('log-container').style.height"), "660px", "the tab's opening sizes the view, less its margin");
-
-    ctx.evaluate("window.harnessHeight = 1000; window.dispatchEvent(new Event('resize'));");
-
-    assert.equal(ctx.evaluate("document.getElementById('log-container').style.height"), "860px", "a resize sizes it again");
-
-    ctx.evaluate("window.harnessHeight = 300; window.dispatchEvent(new Event('resize'));");
-
-    assert.equal(ctx.evaluate("document.getElementById('log-container').style.height"), "860px", "a window too short leaves the view as it was");
   });
 
   test("the Reload History button and a change of the level filter each load the history again through their actions", async () => {
@@ -422,8 +438,7 @@ describe("the log viewer", () => {
     assert.deepEqual(ctx.evaluateJson("window.harnessLogRequests"), ["/logs?lines=500"], "the button loads the history");
     assert.equal(viewLines(ctx).length, HISTORY.length, "and draws it");
 
-    ctx.evaluate("(() => { const select = document.getElementById('log-level'); select.value = 'error'; " +
-      "select.dispatchEvent(new Event('change', { bubbles: true })); })();");
+    chooseLevel(ctx, "error");
     await ctx.flushAsync();
 
     assert.deepEqual(ctx.evaluateJson("window.harnessLogRequests"), [ "/logs?lines=500", "/logs?lines=500&level=error" ], "the filter's change loads it at its level");

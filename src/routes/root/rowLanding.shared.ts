@@ -1,7 +1,7 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * rowLanding.shared.ts: Where a held row would land, how fast its scrolling ancestor moves and how its rows move, and how long a located row's highlight lasts,
- * which the server's stylesheet and the page's reorder control read.
+ * rowLanding.shared.ts: Where a held row would land, how fast its scrolling ancestor moves and how its rows move, and a located row's highlight, its class and how
+ * long it lasts, which the server's stylesheet, the page's reorder control and its row locator read.
  */
 
 // How long a row takes to slide into a place, read by the stylesheet's slide transition and the reorder control's glide.
@@ -17,6 +17,10 @@ export const ROW_LIFT_SHADOW = "0 2px 12px var(--shadow-lift)";
 // How long the highlight of a row the login alert's link located lasts, whatever the motion preference. The stylesheet alone reads it, since the animation's own
 // end takes the highlight's class off the row.
 export const ROW_LOCATED_MS = 2000;
+
+// The class a row the login alert's link located takes for its highlight. The page's row locator puts it on and takes it off, the stylesheet draws the highlight
+// from it, and the stylesheet's guard for reduced motion spares it, so the highlight's still outline holds for its whole length.
+export const ROW_LOCATED_CLASS = "service-row-located";
 
 // A row's top and bottom, or the visible top and bottom of what a list scrolls in.
 interface VerticalSpan {

@@ -563,12 +563,12 @@ describe("the Services link above the channel table", () => {
       await ctx.flushAsync();
 
       const icons = ctx.evaluateJson("Array.from(" + LINK_ICONS + ".querySelectorAll('.provider-display'), (span) => ({ logo: span.hasAttribute('data-logo-only'), " +
-        "processed: span.getAttribute('data-processed'), tile: span.querySelector('.provider-icon-tile')?.style.display }))") as
-        { logo: boolean; processed: string; tile: string }[];
+        "processed: span.getAttribute('data-processed'), tile: span.querySelector('.provider-icon-tile')?.hidden }))") as
+        { logo: boolean; processed: string; tile: boolean }[];
 
       assert.equal(ctx.evaluate(LINK_ICONS + ".querySelectorAll('.provider-generic-icon svg').length"), 1, "Channel Website leads with the globe");
       assert.equal(icons.length, 2, "and each listed service follows");
-      assert.ok(icons.every(({ logo, processed, tile }) => logo && (processed === "1") && (tile === "none")),
+      assert.ok(icons.every(({ logo, processed, tile }) => logo && (processed === "1") && tile),
         "each span has had the pass, its initial tile hidden behind its icon");
     } finally {
 
@@ -1267,11 +1267,11 @@ describe("the Sources cell on the page", () => {
   });
 });
 
-/* The login alert's link to a switch, followed on the page: the tabs start in the page's order, so a followed link's hashchange and the row step the entry runs
- * last at a first load reach the row, and each line is the server's render of an entry carrying the switch's tag, inserted into the Overview's lines. The DOM
- * runtime fires no animation event, so a located row keeps its class after the flush and a row dispatches the event a browser would. Each row records the
- * scrolls the page asks for, which the runtime does not perform, and the options of each focus a switch takes, so the rows read where and how the row was
- * scrolled to and that the switch's focus leaves that scroll standing.
+/* The login alert's link to a switch, followed on the page: the tabs start in the page's order, so the tabs' handler of a followed link and the row step the
+ * entry runs last at a first load reach the row, and each line is the server's render of an entry carrying the switch's tag, inserted into the Overview's
+ * lines. The DOM runtime fires no animation event, so a located row keeps its class after the flush and a row dispatches the event a browser would. Each row
+ * records the scrolls the page asks for, which the runtime does not perform, and the options of each focus a switch takes, so the rows read where and how the
+ * row was scrolled to and that the switch's focus leaves that scroll standing.
  */
 describe("the login alert's link to a switch", () => {
 

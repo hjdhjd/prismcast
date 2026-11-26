@@ -38,9 +38,10 @@ usePageTestCatalog();
 
 const { ACTIONS } = await import("../../../src/routes/clientActions.shared.ts");
 const { PLAYLIST_HINT } = await import("../../../src/routes/config/channels/http/playlistHint.shared.ts");
+const { PROFILE_EXPORT_BUTTON_ID } = await import("../../../src/routes/config/services.shared.ts");
 const { UNKNOWN_SERVICE_MESSAGE } = await import("../../../src/routes/config/channels/endpoints/service.ts");
 const { checkThrowingSetupClosesPage, openLandingPage } = await import("../../helpers/dom.helpers.ts");
-const { dialogOpen, holdUndoDismissal, installHoldRig, pointerEvent, rowTop, showChannelsTab } = await import("./config-runtime/config-runtime.helpers.ts");
+const { dialogOpen, hiddenOf, holdUndoDismissal, showChannelsTab } = await import("./config-runtime/config-runtime.helpers.ts");
 const { generateBadge } = await import("../../../src/routes/components.shared.ts");
 const { escapeHtml } = await import("../../../src/utils/markup.shared.ts");
 const { renderLoginCheck } = await import("../../../src/routes/root/loginAlert.ts");
@@ -100,17 +101,6 @@ interface CapturedFetchCall {
   contentType?: string;
   method: string;
   url: string;
-}
-
-/**
- * Reads style.display from a synthetic-DOM element by id. happy-dom's Element type does not surface .style on the Node side (only HTMLElement does), so direct
- * property access via ctx.document.getElementById(id)?.style.display fails TypeScript on Element. Evaluating the expression inside the sandbox sidesteps the
- * cross-realm type lift - happy-dom's getElementById returns its own HTMLElement, on which .style.display is a string. Returns the literal value (e.g., "none",
- * "flex") or empty string when the element is missing or carries no inline display value.
- */
-function getDisplay(ctx: DisposableDomTestContext, id: string): string {
-
-  return ctx.evaluate("(document.getElementById('" + id + "') && document.getElementById('" + id + "').style.display) || ''") as string;
 }
 
 /**
@@ -260,16 +250,6 @@ function keepTwoBrowseServices(page: DisposableDomTestContext): void {
     "data.textContent = JSON.stringify(JSON.parse(data.textContent).slice(0, 2)); })();");
 }
 
-/**
- * Plants the rule a browser's own sheet holds for the hidden attribute, which happy-dom applies none of, so an element a script hides by the attribute takes no
- * focus, as in a browser.
- * @param ctx - The DOM context.
- */
-function plantHiddenRule(ctx: DisposableDomTestContext): void {
-
-  ctx.evaluate("document.head.insertAdjacentHTML('beforeend', '<style>[hidden] { display: none; }</style>');");
-}
-
 // The services the Setup Wizard's login step rows offer, in the shape the server embeds, more than one so a row can watch the step advance to the next service and past
 // the last one to the summary.
 const LOGIN_STEP_SERVICES = [
@@ -362,7 +342,7 @@ function tagManagerBody(tags: readonly string[]): string {
 
   return "<div class=\"tag-manager\"><div class=\"tag-manager-add\"><input type=\"text\" id=\"tag-manager-input\" data-keydown-action=\"" + ACTIONS.createTagOnEnter +
     "\"><button type=\"button\" class=\"btn btn-primary btn-sm\" data-click-action=\"" + ACTIONS.createTag + "\">Add</button></div>" +
-    "<div id=\"tag-manager-error\" class=\"wizard-error\" style=\"display: none;\"></div>" +
+    "<div id=\"tag-manager-error\" class=\"wizard-error\" hidden></div>" +
     "<div id=\"tag-manager-list\" class=\"tag-manager-list\">" + tags.map((tag) => "<div class=\"tag-manager-item\" data-tag=\"" + escapeHtml(tag) + "\">" +
     generateBadge(tag, { action: ACTIONS.startTagRename, className: "tag-editable", dataAttributes: { "tag-name": tag }, title: "Click to rename", variant: "tag" }) +
     "<button type=\"button\" class=\"btn-icon btn-icon-delete\" title=\"Delete tag\" data-click-action=\"" + ACTIONS.deleteTag + "\" data-tag-name=\"" +
@@ -1317,7 +1297,7 @@ describe("profiles: profile test flow handlers", () => {
     assert.equal(dialogOpen(ctx, "test-modal"), true, "precondition: the test box opened");
     assert.equal(ctx.evaluate("document.activeElement === document.querySelector('#test-modal [data-click-action=\"" + ACTIONS.endProfileTest + "\"]')"), true,
       "Done holds the first focus");
-    assert.equal(ctx.evaluate("document.getElementById('test-check-btn').style.display"), "none", "Check Selectors is not shown");
+    assert.equal(ctx.evaluate("document.getElementById('test-check-btn').hidden"), true, "Check Selectors is not shown");
   });
 
   test("endProfileTest POSTs /config/profiles/test/done and hides the test modal", async () => {
@@ -1391,10 +1371,10 @@ describe("profiles/packs: import/export modal handlers", () => {
 
   test("Export opens its dialog over the custom profiles, each checked with its service and counts, Select all only for more than one, channels left out", async () => {
 
-    /* The Export control and its dialog are the server's render of the Custom Profiles panel, which holds them once a custom profile exists, so each page seeds its
-     * profiles through the profile store on its booted server's data directory, where they leave with that directory, and places the panel where a profile write's
-     * answer places it. The dialog is left as a last export left it, Select all off and the channels on, so the open shows it set afresh. The press goes through
-     * the dispatcher, and the dialog lists what the profiles route answers.
+    /* The Export control stands in the toolbar, and its dialog is the server's render of the Custom Profiles panel, which holds it once a custom profile exists,
+     * so each page seeds its profiles through the profile store on its booted server's data directory, where they leave with that directory, and places the panel
+     * where a profile write's answer places it. The dialog is left as a last export left it, Select all off and the channels on, so the open shows it set afresh.
+     * The press goes through the dispatcher, and the dialog lists what the profiles route answers.
      */
     const { mutateProfiles } = await import("../../../src/config/userProfiles.ts");
     const { generateCustomProfilesPanel } = await import("../../../src/routes/config/services.ts");
@@ -1439,14 +1419,57 @@ describe("profiles/packs: import/export modal handlers", () => {
         "item.querySelector('.export-profile-meta').textContent ])"), [ [ "exportAlpha", true, "exportAlpha", "Alpha TV · 1 domain · 0 channels" ],
         [ "exportBeta", true, "exportBeta", "0 domains · 0 channels" ] ], "each profile is listed checked, with its service and its counts");
       assert.equal(ctx.evaluate("document.getElementById('export-select-all').checked"), true, "Select all is on");
-      assert.equal(getDisplay(ctx, "export-select-all-row"), "", "and shown for more than one profile");
+      assert.equal(hiddenOf(ctx, "export-select-all-row"), false, "and shown for more than one profile");
       assert.equal(ctx.evaluate("document.getElementById('export-include-channels').checked"), false, "and the channels are left out");
     }
 
     await using ctx = await openExport(["exportAlpha"]);
 
     assert.equal(dialogOpen(ctx, "export-modal"), true, "precondition: the dialog opens for one profile");
-    assert.equal(getDisplay(ctx, "export-select-all-row"), "none", "which hides Select all");
+    assert.equal(hiddenOf(ctx, "export-select-all-row"), true, "which hides Select all");
+  });
+
+  test("a profile save's answer placing a panel with a profile shows Export, and a delete's answer placing a panel with none hides it", async () => {
+
+    /* Export stands in the toolbar outside the panel and opens the panel's export dialog, which the server renders while the user holds a profile. Each answer
+     * carries the panel the server renders over the profile store on the page's booted server's data directory: the one with no profile read before the seed,
+     * the one with a profile after it. A save lands through the open wizard, and a delete through its handler, each placing its answer's panel.
+     */
+    const { mutateProfiles } = await import("../../../src/config/userProfiles.ts");
+    const { generateCustomProfilesPanel } = await import("../../../src/routes/config/services.ts");
+
+    await using ctx = await setupChannelsRuntime();
+
+    showChannelsTab(ctx);
+    ctx.evaluate("document.documentElement.setAttribute('data-active-channels-subtab', 'custom-profiles');");
+
+    const emptyPanel = generateCustomProfilesPanel();
+
+    await mutateProfiles((data) => {
+
+      data.profiles["exportGamma"] = { extends: "default" };
+    });
+
+    const profilePanel = generateCustomProfilesPanel();
+    const placedRow = "document.querySelector('#channels-subtab-custom-profiles [data-profile-key=\"exportGamma\"]') !== null";
+
+    assert.equal(hiddenOf(ctx, PROFILE_EXPORT_BUTTON_ID), true, "precondition: the page renders Export hidden with no profile");
+    assert.ok(profilePanel.includes("id=\"export-modal\"") && !emptyPanel.includes("id=\"export-modal\""), "precondition: the export dialog comes with a profile");
+
+    await seedProfileWizardEdit(ctx, { domains: [], key: "exportGamma", profile: { extends: "default" } });
+    installFetchSpy(ctx, { key: "exportGamma", message: "Saved.", panelHtml: profilePanel, success: true });
+    ctx.evaluate("window.harnessExports.saveProfile(false)");
+    await ctx.flushAsync();
+
+    assert.equal(ctx.evaluate(placedRow), true, "precondition: the save placed its panel, which lists the profile");
+    assert.equal(hiddenOf(ctx, PROFILE_EXPORT_BUTTON_ID), false, "the save's panel holds a profile, so Export shows");
+
+    installFetchSpy(ctx, { key: "exportGamma", message: "Deleted.", panelHtml: emptyPanel, success: true });
+    ctx.evaluate("window.harnessExports.deleteUserProfile('exportGamma')");
+    await ctx.flushAsync();
+
+    assert.equal(ctx.evaluate(placedRow), false, "precondition: the delete placed its panel, which lists none");
+    assert.equal(hiddenOf(ctx, PROFILE_EXPORT_BUTTON_ID), true, "the delete's panel holds none, so Export hides");
   });
 
   test("toggleExportAll cascades the master checkbox state to every .export-profile-cb", async () => {
@@ -1559,7 +1582,7 @@ describe("channels/browse: openBrowseModal", () => {
 
     ctx.evaluate("const search = document.getElementById('browse-search'); search.value = 'KIM\\'S'; search.dispatchEvent(new Event('input'));");
 
-    assert.deepEqual(ctx.evaluateJson("Array.from(document.querySelectorAll('.browse-channel-item')).map((row) => row.style.display)"), [ "", "none" ],
+    assert.deepEqual(ctx.evaluateJson("Array.from(document.querySelectorAll('.browse-channel-item')).map((row) => row.hidden)"), [ false, true ],
       "the matching row stays shown and the other hides");
   });
 
@@ -2267,7 +2290,7 @@ describe("channels/browse: submitBrowseChannels", () => {
 
   test("skips checkboxes whose row is hidden by the search filter", async () => {
 
-    /* The search filter sets row.style.display='none' on non-matching rows. submitBrowseChannels must skip hidden rows so a typed-then-cleared search doesn't
+    /* The search filter sets the hidden attribute on non-matching rows. submitBrowseChannels must skip hidden rows so a typed-then-cleared search doesn't
      * accidentally include channels the user can't see at submit time.
      */
     await using ctx = await setupChannelsRuntime();
@@ -2276,7 +2299,7 @@ describe("channels/browse: submitBrowseChannels", () => {
 
     ctx.evaluate(
       "document.getElementById('browse-content').innerHTML = " +
-      "'<div class=\"browse-channel-item\" style=\"display:none\">' + " +
+      "'<div class=\"browse-channel-item\" hidden>' + " +
       "'<input type=\"checkbox\" class=\"browse-channel-cb\" data-name=\"H\" data-selector=\"H\" data-original=\"new\" checked>' + " +
       "'</div>';"
     );
@@ -2748,6 +2771,8 @@ describe("kit/modal: the modals on the page's modal stack", () => {
     ctx.evaluate("document.documentElement.setAttribute('data-active-channels-subtab', 'custom-profiles');");
     ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('test-modal'));");
 
+    assert.equal(ctx.evaluate("document.querySelector('#test-modal .wizard-close') === null"), true, "the box holds no X");
+
     pressKey(ctx, "Escape");
 
     assert.equal(dialogOpen(ctx, "test-modal"), true, "Escape leaves the box open");
@@ -2822,7 +2847,7 @@ describe("channels/tags: createTag", () => {
     const errorDiv = ctx.document.getElementById("tag-manager-error");
 
     assert.equal(errorDiv?.textContent, "Already exists.");
-    assert.notEqual(getDisplay(ctx, "tag-manager-error"), "none", "error div must be visible after a server validation error");
+    assert.equal(hiddenOf(ctx, "tag-manager-error"), false, "error div must be visible after a server validation error");
     assert.ok(ctx.document.querySelector("#toast-container .toast") === null, "a server validation error must not raise a toast");
   });
 });
@@ -3231,7 +3256,7 @@ describe("channels/tags: playlist hint dropdown", () => {
 
     narrowFilter(ctx);
 
-    assert.equal(getDisplay(ctx, "playlist-hint-btn"), "", "precondition: the narrowed filter shows the hint");
+    assert.equal(hiddenOf(ctx, "playlist-hint-btn"), false, "precondition: the narrowed filter shows the hint");
 
     ctx.evaluate("document.getElementById('playlist-hint-btn').focus(); document.getElementById('playlist-hint-btn').click();");
     await ctx.flushAsync();
@@ -3309,7 +3334,7 @@ describe("channels/tags: the tag filter controls respond to clicks", () => {
 
     assert.equal(ctx.document.querySelectorAll(".tag-filter-checkbox").length > 0, true, "the rendered page should carry tag filter checkboxes");
     assert.equal(checkedCount, 0, "clicking Show None should uncheck every tag");
-    assert.equal(getDisplay(ctx, "playlist-hint-btn"), "", "an active filter should reveal the playlist hint icon");
+    assert.equal(hiddenOf(ctx, "playlist-hint-btn"), false, "an active filter should reveal the playlist hint icon");
     assert.equal(toggle.textContent, "Show All", "the toggle should offer the inverse operation once the filter is active");
   });
 
@@ -3348,40 +3373,6 @@ describe("channels/setup: setup wizard handlers", () => {
     assert.equal(ctx.document.querySelector("#setup-service-list .service-list-ranked .service-grip")?.tagName, "BUTTON", "a ranked row holds a grip");
     assert.equal(ctx.document.querySelector("#setup-service-list .service-arrow") !== null, false, "and no arrow");
     assert.equal(ctx.document.getElementById("setup-services-data")?.textContent.includes("enabled"), false, "the list says which services are on");
-  });
-
-  test("a row held in the wizard lands where it is let go, saves nothing, and scrolls the modal's content near its edges, never the page", async () => {
-
-    await using ctx = await setupChannelsRuntime({ setupServices: LOGIN_STEP_SERVICES });
-
-    showChannelsTab(ctx);
-    ctx.evaluate("window.harnessExports.openSetupWizard()");
-    installFetchSpy(ctx, { success: true });
-    checkSetupServices(ctx);
-    installHoldRig(ctx);
-
-    const list = "#setup-service-list .service-list-ranked";
-    const ranked = (): string[] => ctx.evaluateJson("Array.from(document.querySelectorAll('" + list + " .service-row')).map((row) => row.getAttribute('data-tag'))") as
-      string[];
-    const grip = "document.querySelector('" + list + " .service-row[data-tag=\"direct\"] .service-grip')";
-    const [ , ...rest ] = ranked();
-
-    pointerEvent(ctx, "pointerdown", rowTop(0), { target: grip });
-    pointerEvent(ctx, "pointerup", rowTop(rest.length + 1));
-
-    assert.deepEqual(ranked(), [ ...rest, "direct" ], "the row lands last");
-    assert.deepEqual(ctx.evaluateJson("window.harnessFetchCalls"), [], "the wizard holds it until Next");
-
-    pointerEvent(ctx, "pointerdown", rowTop(rest.length), { target: grip });
-    pointerEvent(ctx, "pointermove", 800);
-    ctx.evaluate("window.harnessRunFrame();");
-
-    assert.ok((ctx.evaluate(grip + ".closest('.wizard-content').scrollTop") as number) > 0, "the modal's content scrolls");
-    assert.equal(ctx.evaluate("document.scrollingElement.scrollTop"), 0, "the page stands");
-
-    pointerEvent(ctx, "pointercancel", 800);
-
-    assert.deepEqual(ranked(), [ ...rest, "direct" ], "the cancel leaves the order");
   });
 
   test("a move and a check save nothing until Next, which posts the whole list in its order, and the login steps count the services less Channel Website", async () => {
@@ -3502,7 +3493,7 @@ describe("channels/setup: setup wizard handlers", () => {
     await ctx.flushAsync();
 
     assert.equal(ctx.document.getElementById("setup-error")?.textContent, UNKNOWN_SERVICE_MESSAGE, "the step shows the server's reason");
-    assert.equal(getDisplay(ctx, "setup-error"), "", "the reason is visible");
+    assert.equal(hiddenOf(ctx, "setup-error"), false, "the reason is visible");
     assert.equal(onServiceStep(ctx), true, "the service step stays, and the login step is not rendered");
   });
 
@@ -3518,7 +3509,7 @@ describe("channels/setup: setup wizard handlers", () => {
     await ctx.flushAsync();
 
     assert.equal(ctx.document.getElementById("setup-error")?.textContent, "Failed to save your services.", "the step shows the fallback reason");
-    assert.equal(getDisplay(ctx, "setup-error"), "", "the reason is visible");
+    assert.equal(hiddenOf(ctx, "setup-error"), false, "the reason is visible");
     assert.equal(onServiceStep(ctx), true, "the service step stays, and the login step is not rendered");
   });
 
@@ -3534,7 +3525,7 @@ describe("channels/setup: setup wizard handlers", () => {
     await ctx.flushAsync();
 
     assert.equal(ctx.document.getElementById("setup-error")?.textContent, "Failed to save your services.", "the step shows the fallback reason");
-    assert.equal(getDisplay(ctx, "setup-error"), "", "the reason is visible");
+    assert.equal(hiddenOf(ctx, "setup-error"), false, "the reason is visible");
     assert.equal(onServiceStep(ctx), true, "the service step stays, and the login step is not rendered");
   });
 
@@ -3561,7 +3552,6 @@ describe("channels/setup: setup wizard handlers", () => {
     await using ctx = await setupChannelsRuntime({ setupServices: LOGIN_STEP_SERVICES });
 
     showChannelsPanel(ctx);
-    plantHiddenRule(ctx);
     await openSetupLoginStep(ctx);
     ctx.evaluate("document.getElementById('setup-next').focus(); document.getElementById('setup-next').click();");
     await ctx.flushAsync();
@@ -3575,7 +3565,6 @@ describe("channels/setup: setup wizard handlers", () => {
     await using ctx = await setupChannelsRuntime({ setupServices: LOGIN_STEP_SERVICES });
 
     showChannelsPanel(ctx);
-    plantHiddenRule(ctx);
     await openSetupLoginStep(ctx);
     clickWizardNext(ctx, "setup-modal");
     await ctx.flushAsync();
@@ -3598,7 +3587,6 @@ describe("channels/setup: setup wizard handlers", () => {
     const action = (name: string): string => "document.querySelector('#setup-content [data-click-action=\"" + name + "\"]')";
 
     showChannelsPanel(ctx);
-    plantHiddenRule(ctx);
     await openSetupLoginStep(ctx);
     ctx.evaluate(action(ACTIONS.authStart) + ".focus(); " + action(ACTIONS.authStart) + ".click();");
     await ctx.flushAsync();

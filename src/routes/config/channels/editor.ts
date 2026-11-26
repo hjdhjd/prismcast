@@ -13,12 +13,12 @@ import { NEW_CUSTOM_SOURCE, compareRankedSources, getChannelAvailability, getCha
   getDemotionReasons, getRecentFailurePhrase, getResolvedChannel, getServiceMeta, getServiceOrder, getSourceLabel, getSourceRows, getStreamLimitReading,
   getUnlistedSources, hasOwnOrder, hasPredefinedSuffix, isAutomaticRanking, isServiceAnchored, isSourceAnchored, listChannelSources, readRankedInputs, readTuneWalk,
   resolveSourceIcon } from "../../../config/services.ts";
-import { channelHealthSentence, generateChannelFieldGroups, generateChannelSelectorField, generateProfileDropdown, generateTextField, readChannelRecord,
-  resolveChannelRowInputs } from "./table.ts";
+import { channelHealthSentence, formField, generateChannelFieldGroups, generateChannelSelectorField, generateProfileDropdown, generateTextField,
+  readChannelRecord, resolveChannelRowInputs } from "./table.ts";
 import { formatResolution, formatResolutionLabel, formatTimeAgo } from "../../../utils/format.ts";
 import { generateAnchorToggle, generateRowGrip, generateSelect, serviceDisplaySpan } from "../../components.ts";
+import { generateSourceLines, rankingDetail, sourcesViewWords } from "./editor.shared.ts";
 import { getChannelCustomizations, getEffectiveHdhrEnabled, hasChannelOverrides, isPredefinedChannel, isRemovableSource } from "../../../config/userChannels.ts";
-import { rankingDetail, sourcesViewWords } from "./editor.shared.ts";
 import { ACTIONS } from "../../clientActions.shared.ts";
 import { CONFIG } from "../../../config/index.ts";
 import type { ChannelCustomizations } from "../../../config/userChannels.ts";
@@ -27,11 +27,13 @@ import { ICON_EDIT } from "../../icons.ts";
 import type { ProfileInfo } from "../../../config/profiles.ts";
 import type { SourceBand } from "../../../config/health.shared.ts";
 import type { SourceDelivery } from "../../../config/health.ts";
+import type { SourceLine } from "./editor.shared.ts";
 import type { SourceLogin } from "./servicesPanel.ts";
+import type { StatusChip } from "../../components.shared.ts";
 import { describeSourceLogin } from "./servicesPanel.ts";
 import { escapeHtml } from "../../../utils/index.ts";
 import { formatMegabits } from "../../../utils/rates.shared.ts";
-import { generateBadge } from "../../components.shared.ts";
+import { generateStatusChip } from "../../components.shared.ts";
 import { readSourceBand } from "../../../config/health.ts";
 
 // The channel editor's tabs.
@@ -40,30 +42,35 @@ type EditorTab = "details" | "sources";
 // A list of source names in the page's sentences, with no comma before the last.
 const SOURCE_NAME_LIST = new Intl.ListFormat("en-GB", { type: "conjunction" });
 
-// What a source's row calls each login state.
-const SOURCE_CHIPS: Readonly<Record<SourceLogin["status"], { readonly label: string; readonly variant: "next-stream" | "restart" | "tag" }>> = {
+/* A source's row names its login state, each reason a tune tries it last and its band below healthy with status chips, each colored by what it says: a verified
+ * login in the success colors, a login the source needs, a reason it is tried last and a shaky band in the warning colors, a failing band in the error colors,
+ * and a state that says nothing good or bad, a source not yet verified or a URL the user typed, on the neutral fill.
+ */
 
-  needsLogin: { label: "Needs login", variant: "restart" },
-  notVerified: { label: "Not yet verified", variant: "tag" },
-  untracked: { label: "Your URL", variant: "tag" },
-  verified: { label: "Verified", variant: "next-stream" }
+// What a source's row calls each login state.
+const SOURCE_CHIPS: Readonly<Record<SourceLogin["status"], StatusChip>> = {
+
+  needsLogin: { kind: "warning", label: "Needs login" },
+  notVerified: { label: "Not yet verified" },
+  untracked: { label: "Your URL" },
+  verified: { kind: "success", label: "Verified" }
 };
 
 // The reasons a tune tries a source last that its row names with a chip of their own. A login the source needs has its chip already, the login chip's "Needs login".
 type DemotionChipReason = Exclude<DemotionReason, "needsLogin">;
 
 // What a source's row calls each reason a tune tries it last that has a chip of its own.
-const DEMOTION_CHIPS: Readonly<Record<DemotionChipReason, { readonly label: string; readonly variant: "restart" }>> = {
+const DEMOTION_CHIPS: Readonly<Record<DemotionChipReason, StatusChip>> = {
 
-  atLimit: { label: "At stream limit", variant: "restart" },
-  failedRecently: { label: "Failed recently", variant: "restart" }
+  atLimit: { kind: "warning", label: "At stream limit" },
+  failedRecently: { kind: "warning", label: "Failed recently" }
 };
 
 // A band below healthy, which a source's row names with a chip under automatic ranking.
 type LowerBand = Exclude<SourceBand, "healthy">;
 
 // What a source's row calls each band below healthy.
-const BAND_CHIPS: Readonly<Record<LowerBand, string>> = { failing: "Failing", shaky: "Shaky" };
+const BAND_CHIPS: Readonly<Record<LowerBand, StatusChip>> = { failing: { kind: "error", label: "Failing" }, shaky: { kind: "warning", label: "Shaky" } };
 
 // An hour, the unit a failing source's detail counts the rest of its window in.
 const HOUR_MS = 60 * 60 * 1000;
@@ -147,68 +154,71 @@ function resetValueOf(customizations: ChannelCustomizations["customizations"] | 
 }
 
 /**
- * Words what a source's row says beneath its name about the source itself. A channel the user added has one source and the foot of the tab says so, which leaves its
- * row nothing to add. A source a tune tries last until the user logs in says so in place of the plain login sentence.
+ * Words what a source's row says beneath its name about the source itself, a fact of the source that carries no mark. A channel the user added has one source and
+ * the foot of the tab says so, which leaves its row nothing to add. A source a tune tries last until the user logs in says so in place of the plain login sentence,
+ * a line marked down, since it says why a tune tries the source last.
  * @param options - The row's options.
  * @param options.isOriginal - Whether the row is the original a custom source sits beside, which cannot change here.
  * @param options.login - The source's login.
  * @param options.reasons - Why a tune tries the source last, empty with no list saved.
  * @param options.source - The source.
- * @returns The sentence, empty when the row has none.
+ * @returns The line, none when the row has nothing to say of the source.
  */
 function sourceDetail({ isOriginal, login, reasons, source }: { readonly isOriginal: boolean; readonly login: SourceLogin; readonly reasons: readonly DemotionReason[];
-  readonly source: SourceRow; }): string {
+  readonly source: SourceRow; }): SourceLine[] {
 
   if(isOriginal) {
 
-    return "This is the channel's predefined source, so its values cannot change here.";
+    return [{ mark: null, text: "This is the channel's predefined source, so its values cannot change here." }];
   }
 
   switch(login.status) {
 
     case "needsLogin": {
 
-      return reasons.includes("needsLogin") ? "Tried last until you log in from this channel's login icon." : "Log in from this channel's login icon.";
+      return [reasons.includes("needsLogin") ? { mark: "down", text: "Tried last until you log in from this channel's login icon." } :
+        { mark: null, text: "Log in from this channel's login icon." }];
     }
 
     case "notVerified": {
 
-      return "PrismCast cannot tell whether this website needs a login until a tune succeeds.";
+      return [{ mark: null, text: "PrismCast cannot tell whether this website needs a login until a tune succeeds." }];
     }
 
     case "untracked": {
 
-      return source.custom ? "A URL you entered. It goes first by default and moves like any source." : "";
+      return source.custom ? [{ mark: null, text: "A URL you entered. It goes first by default and moves like any source." }] : [];
     }
 
     case "verified": {
 
-      return "Verified " + formatTimeAgo(login.timestamp) + ".";
+      return [{ mark: null, text: "Verified " + formatTimeAgo(login.timestamp) + "." }];
     }
   }
 }
 
 /**
- * Words why a tune tries a source last, for a reason its row names with a chip of its own.
+ * Words why a tune tries a source last, for a reason its row names with a chip of its own, a line marked down.
  * @param reason - The reason.
  * @param sourceKey - The source's key, whose recent failure names the phrase and whose service's reading names how long a limit holds it back.
- * @returns The sentence, empty when the memory holds no failure for the source.
+ * @returns The line, none when the memory holds no failure for the source.
  */
-function demotionDetail(reason: DemotionChipReason, sourceKey: string): string {
+function demotionDetail(reason: DemotionChipReason, sourceKey: string): SourceLine[] {
 
   switch(reason) {
 
     case "atLimit": {
 
-      return (getStreamLimitReading(sourceKey) === "heldNone") ? "Tried last for " + String(HELD_NONE_MS / 60000) + " minutes after it showed its stream limit " +
-        "while PrismCast held no stream on it." : "Tried last while PrismCast holds as many streams on it as it allows at once.";
+      return [{ mark: "down", text: (getStreamLimitReading(sourceKey) === "heldNone") ? "Tried last for " + String(HELD_NONE_MS / 60000) + " minutes after it " +
+        "showed its stream limit while PrismCast held no stream on it." : "Tried last while PrismCast holds as many streams on it as it allows at once." }];
     }
 
     case "failedRecently": {
 
       const phrase = getRecentFailurePhrase(sourceKey);
 
-      return (phrase === null) ? "" : "Tried last for " + String(RECENT_FAILURE_MS / 60000) + " minutes because its last try failed: it " + phrase + ".";
+      return (phrase === null) ? [] : [{ mark: "down", text: "Tried last for " + String(RECENT_FAILURE_MS / 60000) + " minutes because its last try failed: it " +
+        phrase + "." }];
     }
   }
 }
@@ -356,28 +366,31 @@ function generateSourceSettings({ canonicalKey, isOriginal, isUserAdded, profile
     isCustomized: customizations?.has(field) === true
   });
 
+  // The fields stand in the channel forms' grid: the address across its width, then the profile beside the channel selector.
   return [
-    ...generateTextField("edit-url-" + source.key, "url:" + source.key, "Stream URL", channel?.url ?? "", {
+    "<div class=\"form-grid\">",
+    ...formField(generateTextField("edit-url-" + source.key, "url:" + source.key, "Stream URL", channel?.url ?? "", {
 
       ...fieldOptions("url"),
       hint: "The URL of the streaming page to capture.",
       required: true,
       type: "url"
-    }),
-    ...generateProfileDropdown("edit-profile-" + source.key, channel?.profile ?? "", profiles, {
+    }), true),
+    ...formField(generateProfileDropdown("edit-profile-" + source.key, channel?.profile ?? "", profiles, {
 
       defaultProfile: resetValueOf(customizations, "profile"),
       disabled: isOriginal,
       fieldName: "profile:" + source.key,
       isCustomized: customizations?.has("profile") === true,
       showHint: !isOriginal
-    }),
-    ...generateChannelSelectorField("edit-" + source.key, channel?.channelSelector ?? "", {
+    })),
+    ...formField(generateChannelSelectorField("edit-" + source.key, channel?.channelSelector ?? "", {
 
       ...fieldOptions("channelSelector"),
       fieldName: "channelSelector:" + source.key
-    }),
-    ...(isUserAdded ? ["<button type=\"button\" class=\"btn btn-secondary btn-sm source-remove\" data-click-action=\"" + ACTIONS.removeSourceRow +
+    })),
+    "</div>",
+    ...(isUserAdded ? ["<button type=\"button\" class=\"btn btn-quiet source-remove\" data-click-action=\"" + ACTIONS.removeSourceRow +
       "\">Remove Source</button>"] : [])
   ].join("\n");
 }
@@ -417,15 +430,17 @@ function generateSourceRow({ anchor, canonicalKey, channelName, defaultRank, has
   // the walk the server worded. A switched-off row carries its reasons too, so switching it on names it where the walk would try it.
   const reasons = (hasList && (source.key !== NEW_CUSTOM_SOURCE.key)) ? getDemotionReasons(source.key) : [];
   const chipReasons = reasons.filter((reason): reason is DemotionChipReason => (reason !== "needsLogin"));
-  const own = [ sourceDetail({ isOriginal, login, reasons, source }), ...chipReasons.map((reason) => demotionDetail(reason, source.key)) ]
-    .filter((line) => (line !== ""));
+  const own = [ ...sourceDetail({ isOriginal, login, reasons, source }), ...chipReasons.flatMap((reason) => demotionDetail(reason, source.key)) ];
 
-  // The row's words of its band and its anchor stand in a span of their own, the band's failures and hours on it, so the page words them again through
-  // rankingDetail as the toggle moves. The span stands even while it says nothing, because a press can give it words.
-  const words = (ranking && anchor) ? "<span class=\"source-row-ranking\" data-band=\"" + ranking.band + "\" data-failures=\"" + String(ranking.failures) +
-    "\" data-hours=\"" + String(ranking.hours) + "\">" + escapeHtml(rankingDetail({ anchored: anchor.anchored, band: ranking.band, failures: ranking.failures,
-    hours: ranking.hours, service: anchor.service })) + "</span>" : "";
-  const details = [ escapeHtml(own.join(" ")), words, escapeHtml(ranking?.move ?? "") ].filter((part) => (part !== ""));
+  // A move names the source the ranking placed this one above, so its line carries the up mark.
+  const move: SourceLine[] = (ranking && (ranking.move !== "")) ? [{ mark: "up", text: ranking.move }] : [];
+
+  // The row's lines of its band and its anchor stand in an element of their own, the band's failures and hours on it, so the page words them again through
+  // rankingDetail as the toggle moves. The element stands even while it holds no line, because a press can give it lines.
+  const words = (ranking && anchor) ? "<div class=\"source-row-ranking\" data-band=\"" + ranking.band + "\" data-failures=\"" + String(ranking.failures) +
+    "\" data-hours=\"" + String(ranking.hours) + "\">" + generateSourceLines(rankingDetail({ anchored: anchor.anchored, band: ranking.band,
+    failures: ranking.failures, hours: ranking.hours, service: anchor.service })) + "</div>" : "";
+  const details = generateSourceLines(own) + words + generateSourceLines(move);
   const icon = resolveSourceIcon(source.key, serviceMeta.get(source.tag));
   const settingsId = "edit-settings-" + safeKey;
 
@@ -443,10 +458,10 @@ function generateSourceRow({ anchor, canonicalKey, channelName, defaultRank, has
       (source.off ? "" : " checked") + " data-change-action=\"" + ACTIONS.toggleSource + "\">",
     "<div class=\"source-row-text\"><div class=\"source-row-name\">",
     serviceDisplaySpan(source.label, icon.domain, icon.iconUrl, true),
-    ...((chip.label === source.label) ? [] : [generateBadge(chip.label, { variant: chip.variant })]),
-    ...chipReasons.map((reason) => generateBadge(DEMOTION_CHIPS[reason].label, { variant: DEMOTION_CHIPS[reason].variant })),
-    ...((ranking && (ranking.band !== "healthy")) ? [generateBadge(BAND_CHIPS[ranking.band], { variant: "restart" })] : []),
-    "</div>" + ((details.length === 0) ? "" : "<div class=\"source-row-detail\">" + details.join(" ") + "</div>") + "</div>",
+    ...((chip.label === source.label) ? [] : [generateStatusChip(chip)]),
+    ...chipReasons.map((reason) => generateStatusChip(DEMOTION_CHIPS[reason])),
+    ...((ranking && (ranking.band !== "healthy")) ? [generateStatusChip(BAND_CHIPS[ranking.band])] : []),
+    "</div>" + ((details === "") ? "" : "<div class=\"source-row-detail\">" + details + "</div>") + "</div>",
     ...(anchor ? [generateAnchorToggle({ action: ACTIONS.toggleSource, anchored: anchor.anchored,
       attributes: { "data-service-anchored": String(anchor.service), name: "anchor", value: source.key }, name: source.label })] : []),
     "<button type=\"button\" class=\"btn-icon btn-icon-edit source-settings-toggle\" title=\"Settings\" aria-label=\"Settings for " + safeLabel +
@@ -599,15 +614,19 @@ export function generateChannelEditor(key: string, profiles: readonly ProfileInf
     "<button type=\"button\" class=\"sources-summary\" data-editor-tab=\"sources\" data-click-action=\"" + ACTIONS.switchEditorTab + "\">" +
       "<span class=\"sources-summary-text\"><span class=\"sources-summary-title\">Sources</span><span class=\"sources-summary-walk\">" + escapeHtml(words.summary) +
       "</span></span><span class=\"sources-summary-action\">Manage Sources</span></button>",
-    ...generateTextField("edit-name-" + key, "name", "Display Name", name, {
+    "<div class=\"form-grid\">",
+    ...formField(generateTextField("edit-name-" + key, "name", "Display Name", name, {
 
       defaultValue: resetValueOf(customizations, "name"),
       hint: "Friendly name shown in the playlist and UI.",
       isCustomized: customizedFields?.has("name"),
       required: true
-    }),
-    ...identityFields.channelNumber,
-    ...identityFields.guide,
+    })),
+    ...formField(identityFields.channelNumber),
+    ...formField(identityFields.stationId),
+    ...formField(identityFields.guideTitle),
+    ...formField(identityFields.logoUrl, true),
+    "</div>",
     ...identityFields.lineup,
     "</div>",
 
@@ -633,7 +652,7 @@ export function generateChannelEditor(key: string, profiles: readonly ProfileInf
     "</ol>",
     "<div class=\"source-rows-status service-list-status\" role=\"status\"></div>",
     ...(canAddCustom ? [
-      "<button type=\"button\" class=\"btn btn-secondary btn-sm source-add-custom\" data-click-action=\"" + ACTIONS.addCustomSource + "\">Add Custom Source</button>",
+      "<button type=\"button\" class=\"btn btn-secondary source-add-custom\" data-click-action=\"" + ACTIONS.addCustomSource + "\">Add Custom Source</button>",
 
       // The server composes the row a press adds, so the page holds no row markup of its own, and a template's content stays out of the form's serialization until
       // placed. A custom source not yet saved has no service to follow, so its toggle reads released.
@@ -648,9 +667,9 @@ export function generateChannelEditor(key: string, profiles: readonly ProfileInf
     "</div>",
 
     "<div class=\"form-buttons\">",
-    "<button type=\"button\" class=\"btn btn-secondary channel-editor-sources-only\" data-click-action=\"" + ACTIONS.resetSourceRows + "\"" +
+    "<button type=\"button\" class=\"btn btn-quiet channel-editor-sources-only\" data-click-action=\"" + ACTIONS.resetSourceRows + "\"" +
       (hasOwnOrder(choice) ? "" : " disabled") + ">Reset to Service Order</button>",
-    ...(hasChannelOverrides(key) ? ["<button type=\"button\" class=\"btn btn-secondary btn-revert channel-editor-details-only\" data-click-action=\"" +
+    ...(hasChannelOverrides(key) ? ["<button type=\"button\" class=\"btn btn-quiet btn-revert channel-editor-details-only\" data-click-action=\"" +
       ACTIONS.revertChannel + "\" data-channel-key=\"" + escapedKey + "\">Revert to Defaults</button>"] : []),
     "<span class=\"form-buttons-end\">",
     "<button type=\"button\" class=\"btn btn-secondary\" data-click-action=\"" + ACTIONS.hideEditForm + "\" data-channel-key=\"" + escapedKey + "\">Cancel</button>",

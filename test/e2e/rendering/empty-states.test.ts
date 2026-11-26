@@ -17,11 +17,12 @@
  */
 import { bootApp, createIntegrationContext, initializePersistence } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
-import { generateChannelsPanel, generateTagFilterContent, generateTagManagerBody } from "../../../src/routes/config/channels/table.ts";
+import { generateChannelSummary, generateChannelToolbar, generateChannelsPanel, generateTagFilterContent, generateTagManagerBody }
+  from "../../../src/routes/config/channels/table.ts";
+import { generateCustomProfilesPanel, generateProfileToolbar } from "../../../src/routes/config/services.ts";
 import { mutateChannelDisplayPrefs, setTagRegistry } from "../../../src/config/userChannels.ts";
 import { PREDEFINED_TAGS } from "../../../src/channels/index.ts";
 import assert from "node:assert/strict";
-import { generateCustomProfilesPanel } from "../../../src/routes/config/services.ts";
 import { generateServicesPanel } from "../../../src/routes/config/channels/servicesPanel.ts";
 import { mutateServiceOrder } from "../../../src/config/services.ts";
 
@@ -34,40 +35,42 @@ describe("empty-state rendering across tabs", () => {
      * by-zero in a percentage calculation, an assumed-non-empty array access) would surface here.
      *
      * The negative case in the channel summary: the user-count <span> is empty (no comma-separated " N user" text appended). This is the documented behavior
-     * in generateChannelsPanel: "When there are no user channels, the span is empty."
+     * in generateChannelSummary: the user's span is empty while the user has none.
      */
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
 
     const html = generateChannelsPanel();
+    const summary = generateChannelSummary();
 
     assert.ok(html.length > 0, "panel renders to a non-empty string with no user channels");
-    assert.match(html, /<span id="user-count"><\/span>/, "user-count span is empty when no user channels exist");
-    assert.match(html, /<span id="predefined-count">\d+<\/span>/, "predefined-count span carries the predefined channel count");
+    assert.match(summary, /<span id="user-count"><\/span>/, "user-count span is empty when no user channels exist");
+    assert.match(summary, /<span id="predefined-count">\d+<\/span>/, "predefined-count span carries the predefined channel count");
     assert.match(html, /<table class="channel-table[^"]*"/, "channels table is rendered even when no user channels exist");
   });
 
   test("custom profiles panel renders the documented empty-state message when no user profiles exist", async () => {
 
     /* The Custom Profiles panel (generateCustomProfilesPanel in services.ts) carries an explicit empty-state branch: when getUserProfiles() returns no entries, it emits
-     * an empty-state div with a "No custom services installed" title and instructional text. The export button is conditionally omitted when there are no profiles
-     * to export. This test asserts both the empty-state messaging AND the conditional export-button absence - a regression that left the export button visible in the
-     * empty state would mislead users into clicking a button that would download an empty file.
+     * an empty-state div with a "No custom services installed" title and instructional text. Its acts stand in the toolbar generateProfileToolbar renders outside
+     * the panel, whose Export button renders hidden when there are no profiles to export. This test asserts the empty-state messaging AND the hidden export
+     * button - a regression that left the export button visible in the empty state would mislead users into clicking a button that would download an empty file.
      */
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
 
     const html = generateCustomProfilesPanel();
+    const toolbar = generateProfileToolbar();
 
     assert.match(html, /<div class="empty-state">[\s\S]*<p class="empty-state-title">No custom services installed<\/p>/,
       "empty-state div with the documented title is rendered when no user profiles exist");
-    assert.doesNotMatch(html, /data-click-action="start-service-export"/, "Export button is omitted in the empty state (nothing to export)");
+    assert.match(toolbar, /<button[^>]* data-click-action="start-service-export"[^>]* hidden>/, "Export button is hidden in the empty state (nothing to export)");
 
     // The New Profile button is always present (the user can create one), and the import flow is also always available.
-    assert.match(html, /data-click-action="open-wizard"/, "New Profile button is present even in the empty state");
-    assert.match(html, /data-click-action="start-service-import"/, "Import button is present even in the empty state");
+    assert.match(toolbar, /data-click-action="open-wizard"/, "New Profile button is present even in the empty state");
+    assert.match(toolbar, /data-click-action="start-service-import"/, "Import button is present even in the empty state");
   });
 
   test("tag filter content and tag manager render cleanly with no user tags (predefined vocabulary only)", async () => {
@@ -96,7 +99,7 @@ describe("empty-state rendering across tabs", () => {
 
     /* With every predefined tag deleted and no user tag created, the active vocabulary is empty. The tag manager renders its documented "No tags defined."
      * message beside the deleted section that lists the predefined tags for restore, and the list content omits the Show None toggle, which it renders only
-     * for a non-empty vocabulary.
+     * for a non-empty vocabulary. The Tags filter's menu says the same sentence in its empty state, where it would otherwise open on nothing.
      */
     await using ctx = await createIntegrationContext();
 
@@ -108,6 +111,7 @@ describe("empty-state rendering across tabs", () => {
     assert.match(managerBody, /<div class="empty-state-text">No tags defined\.<\/div>/, "the empty-vocabulary message is rendered");
     assert.match(managerBody, /id="tag-manager-deleted"/, "the deleted section lists the predefined tags for restore");
     assert.doesNotMatch(generateTagFilterContent(), /id="tag-filter-toggle"/, "no Show None toggle for an empty vocabulary");
+    assert.equal(generateTagFilterContent(), "<div class=\"empty-state-text\">No tags defined.</div>", "the Tags filter's menu says no tag is defined");
   });
 
   test("GET /streams with no active streams returns the documented empty envelope", async () => {
@@ -152,8 +156,8 @@ describe("empty-state rendering across tabs", () => {
 
     assert.ok(html.length > 0, "panel renders to a non-empty string with no visible optional columns");
     assert.match(html, /<table class="[^"]*channel-table/, "table element is rendered");
-    assert.match(html, /<div class="channel-summary">/, "channel summary is rendered");
-    assert.match(html, /<div class="channel-toolbar">/, "channel toolbar is rendered");
+    assert.match(generateChannelSummary(), /<div class="channel-summary">/, "channel summary is rendered");
+    assert.match(generateChannelToolbar(), /<div class="channel-toolbar">/, "channel toolbar is rendered");
   });
 
   test("service list excluding every non-direct channel: panel renders without crashing", async () => {
@@ -181,7 +185,7 @@ describe("empty-state rendering across tabs", () => {
       assert.match(html, /<a class="btn btn-secondary btn-sm toolbar-icon-btn" href="#channels\/services"/,
         "the Services link stays, so the user can change the list");
       assert.match(html, /<table class="[^"]*channel-table/, "table element is still rendered when most rows are filtered out");
-      assert.match(html, /<div class="channel-summary">/, "channel summary is rendered so the user sees the new count");
+      assert.match(generateChannelSummary(), /<div class="channel-summary">/, "channel summary is rendered so the user sees the new count");
     } finally {
 
       await mutateServiceOrder([]);

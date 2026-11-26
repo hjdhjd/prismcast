@@ -2,7 +2,8 @@
  *
  * dom.helpers.test.ts: Tests for the DOM-runtime test harness itself. As with integration.helpers.test.ts, every DOM-runtime suite depends on these guarantees
  * holding correctly. The tests assert the harness's contract surface: served HTML is loaded into a synthetic Window, no page module runs until the row asks,
- * the landing loader runs the page's real entry and hands the row every page module's exports, a stand-in the row names replaces its module, runEntryModules
+ * the Window carries the browser's own rule for the hidden attribute, the landing loader runs the page's real entry and hands the row every page module's
+ * exports, a stand-in the row names replaces its module, runEntryModules
  * runs and reports the page's entries in page order and refuses a module tag naming no address under the static route, arbitrary code can be evaluated in the
  * Window's global scope, and disposal closes the Window before the bootApp listener (LIFO) so happy-dom's async tasks settle before the listener tears down.
  *
@@ -129,6 +130,24 @@ describe("createDomTestContext - HTML loading and the page's entry", () => {
     assert.equal(ctx.evaluate("typeof window.channelTable"), "undefined", "window.channelTable should not exist before the entry runs");
     assert.equal(ctx.evaluate("typeof window.showToast"), "undefined", "window.showToast should not exist before the entry runs");
   });
+
+  test("an element carrying the hidden attribute computes as not displayed, and the same element without it as displayed, as the browser's own rule draws it",
+    async () => {
+
+      // happy-dom holds no rule of a browser's own, so the harness supplies this one, and test/browser/hidden.browser.ts holds Chrome to the same reading.
+      await using ctx = await createDomTestContext();
+
+      const element = ctx.document.createElement("div");
+
+      element.hidden = true;
+      ctx.document.body.append(element);
+
+      assert.equal(ctx.window.getComputedStyle(element).display, "none", "an element carrying hidden is not displayed");
+
+      element.hidden = false;
+
+      assert.equal(ctx.window.getComputedStyle(element).display, "block", "the same element without it is displayed");
+    });
 
   test("loads a non-default path when options.path is supplied", async () => {
 

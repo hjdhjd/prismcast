@@ -66,13 +66,13 @@ export async function saveServicesPrompt(): Promise<void> {
   const { list, modal } = shownPrompt();
   const error = pageElement("#services-prompt-error", HTMLElement);
 
-  error.style.display = "none";
+  error.hidden = true;
 
   const services = list.order();
   const showError = (message: string): void => {
 
     error.textContent = message;
-    error.style.display = "block";
+    error.hidden = false;
   };
 
   await queueServicesSave<ServiceOrderSave>({

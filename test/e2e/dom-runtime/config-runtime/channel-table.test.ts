@@ -1,9 +1,10 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * channel-table.test.ts: DOM-runtime coverage for the channel table controls of the page's channel modules (src/webui/channels/):
- * the row controls and cell editor, the edit form the server builds on open and its advanced options, the updates a channel editor holds and releases, the
- * table's look against the base sheet, the place a row the page inserts or sorts takes in the server's order, the column and disabled-channel visibility, the
- * stream URL copy, and the outside-click closer. The harness and the guidance for adding tests sit in config-runtime.helpers.ts.
+ * the row controls and cell editor, the edit form the server builds on open, the add form's profile reference, the updates a channel editor holds and releases,
+ * the place a row the page inserts or sorts takes in the server's order, the column and disabled-channel visibility, the stream URL copy, and the outside-click
+ * closer. What the page's stylesheet decides of the table, its forms and its menus is the real-browser tier's (test/browser/channels.browser.ts). The harness
+ * and the guidance for adding tests sit in config-runtime.helpers.ts.
  */
 import type { CapturedFetchCall, HeldRequest } from "./config-runtime.helpers.ts";
 import { describe, test } from "node:test";
@@ -14,13 +15,14 @@ import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
 usePageTestCatalog();
 
-const { EDIT_FORM_REQUEST, SERVICE_BOXES, advancedLabel, advancedOpen, clickRowAction, createUserChannel, dialogOpen, excludeFromHdhr, getDisplay,
-  hdhrBoxChecked, heldRequestCount, holdRequests, installFetchSpy, isFocused, openEditForm, openEditor, readSheets, releaseHeld, routeFetch, rowHdhrRendered,
-  saveCellEditor, servedDialog, settled, showChannelsTab, valueOf } = await import("./config-runtime.helpers.ts");
+const { EDIT_FORM_REQUEST, SERVICE_BOXES, clickRowAction, createUserChannel, dialogOpen, excludeFromHdhr, hdhrBoxChecked, heldRequestCount, hiddenOf,
+  holdRequests, installFetchSpy, isFocused, openEditForm, openEditor, releaseHeld, routeFetch, rowHdhrRendered, saveCellEditor, servedDialog, settled,
+  showChannelsTab, valueOf } = await import("./config-runtime.helpers.ts");
 const { answerQuestion, holdUndoDismissal, readQuestion } = await import("./config-runtime.helpers.ts");
 const { QUESTION_IDS } = await import("../../../../src/routes/root/question.shared.ts");
 const { openLandingPage } = await import("../../../helpers/dom.helpers.ts");
 const { ACTIONS } = await import("../../../../src/routes/clientActions.shared.ts");
+const { CHANNEL_MENU_IDS } = await import("../../../../src/routes/config/channels/menus.shared.ts");
 const { UNKNOWN_COLUMN_MESSAGE } = await import("../../../../src/routes/config/channels/endpoints/prefs.ts");
 const { UNKNOWN_SERVICE_MESSAGE } = await import("../../../../src/routes/config/channels/endpoints/service.ts");
 const { patchJson, postJson } = await import("../../../helpers/integration.helpers.ts");
@@ -477,24 +479,6 @@ describe("channels/tagDropdown: toggleInlineTagDropdown (the tags cell)", () => 
     assert.equal(ctx.evaluate("document.activeElement === " + TAGS_BUTTON), true, "the rebuilt row's button holds the focus");
   });
 
-  test("a save that leaves its row out of the narrowed tag filter lands on the tags button of the next row the filter shows", async () => {
-
-    // The filter shows the Local rows alone, abc and nbc, with cnn's News row between them hidden, and the save takes Local off abc.
-    await using ctx = await openLandingPage();
-
-    ctx.evaluate("for(const box of document.querySelectorAll('.tag-filter-checkbox')) box.checked = box.getAttribute('data-tag') === 'Local'; " +
-      "window.harnessExports.channelTable.applyTagColumnFilter();");
-    ctx.evaluate(pressTags);
-    await ctx.flushAsync();
-    ctx.evaluate("(() => { const box = document.querySelector('#inline-tag-portal .inline-tag-checkbox[data-tag=\"Local\"]'); box.checked = false; box.focus(); })();");
-    ctx.evaluate(escape);
-    await ctx.flushAsync();
-
-    assert.equal(ctx.evaluate("document.getElementById('display-row-abc').classList.contains('tag-filtered')"), true, "precondition: the filter hides the saved row");
-    assert.equal(ctx.evaluate("document.activeElement === document.querySelector('#display-row-nbc .col-tags .editable-cell-button')"), true,
-      "the next row the filter shows holds the focus");
-  });
-
   test("a mouse's open of the dropdown moves no focus", async () => {
 
     await using ctx = await openLandingPage();
@@ -546,38 +530,6 @@ describe("channels/tagDropdown: toggleInlineTagDropdown (the tags cell)", () => 
     assert.equal(tagSaves(ctx).length, 1, "and a menu holding no change sends nothing");
   });
 
-  test("an open tag menu follows its row through a patch that rebuilds it, and closes, its change sent, once the Tags filter hides the rebuilt row", async () => {
-
-    // The filter shows the Local rows alone. A change arriving as a patch rebuilds abc's row twice: first as it stands, then with Local gone, after the menu's box
-    // holds a change.
-    await using ctx = await openLandingPage();
-
-    installFetchSpy(ctx, { patch: {}, success: true });
-    ctx.evaluate(showTagsColumn + "for(const box of document.querySelectorAll('.tag-filter-checkbox')) box.checked = box.getAttribute('data-tag') === 'Local'; " +
-      "window.harnessExports.channelTable.applyTagColumnFilter(); window.harnessOldTags = " + tagsButtonOf("abc") + "; window.harnessOldTags.click();");
-    await ctx.flushAsync();
-    ctx.evaluate("document.querySelector('#inline-tag-portal .inline-tag-checkbox[data-tag=\"News\"]').checked = true;");
-    ctx.evaluate("window.harnessExports.channelTable.applyPatch(" + JSON.stringify(buildChannelTablePatch(["abc"])) + ");");
-    await ctx.flushAsync();
-
-    assert.equal(ctx.evaluate("window.harnessOldTags.isConnected"), false, "precondition: the patch rebuilt the row");
-    assert.equal(ctx.evaluate(tagMenuOpen), true, "the menu stays open");
-    assert.equal(ctx.evaluate(tagsButtonOf("abc") + ".getAttribute('popovertarget')"), "inline-tag-portal", "named on the rebuilt row's button");
-    assert.equal(ctx.evaluate(tagsButtonOf("abc") + ".style.getPropertyValue('anchor-name')"), "--inline-tag-portal", "which carries the anchor it stands against");
-    assert.deepEqual(tagSaves(ctx), [], "its change waiting for its close");
-
-    await mutateChannels((data) => {
-
-      data.channels["abc"] = { tags: ["News"] };
-    });
-    ctx.evaluate("window.harnessExports.channelTable.applyPatch(" + JSON.stringify(buildChannelTablePatch(["abc"])) + ");");
-    await ctx.flushAsync();
-
-    assert.equal(ctx.evaluate("document.getElementById('display-row-abc').classList.contains('tag-filtered')"), true, "precondition: the filter hides the rebuilt row");
-    assert.equal(ctx.evaluate(tagMenuOpen), false, "the menu closes");
-    assert.deepEqual(tagSaves(ctx), [{ tags: [ "Local", "News" ], url: "/config/channels/abc" }], "its hook sending the change it held");
-  });
-
   test("a tag made in Manage Tags joins the tag menu's boxes, and the next press on a row's tags button checks them from that row's tags", async () => {
 
     // The Tag Manager's Add answers through the app's tag route, so the boxes the menu takes are the ones the server renders for the vocabulary the create leaves.
@@ -602,39 +554,7 @@ describe("channels/tagDropdown: toggleInlineTagDropdown (the tags cell)", () => 
   });
 });
 
-describe("channels/addForm: the Show Advanced Options toggle and toggleProfileReference", () => {
-
-  test("the Show Advanced Options toggle opens and closes its section, its label following", async () => {
-
-    /* The summary the server renders in the add form, pressed as a person presses it, so the section it opens and its labels are the server's markup. The editor
-     * lays the same fields flat.
-     */
-    await using ctx = await openLandingPage();
-
-    ctx.evaluate("document.querySelector('#add-advanced > summary').click();");
-
-    assert.equal(advancedOpen(ctx), true, "the first click should open the section");
-    assert.equal(advancedLabel(ctx), "Hide Advanced Options", "the label should offer to hide the open section");
-
-    ctx.evaluate("document.querySelector('#add-advanced > summary').click();");
-
-    assert.equal(advancedOpen(ctx), false, "the second click should close the section");
-    assert.equal(advancedLabel(ctx), "Show Advanced Options", "the label should offer to show the closed section");
-  });
-
-  test("a service pill opens the Show Advanced Options section, its label following, and keeps it open", async () => {
-
-    await using ctx = await openLandingPage();
-
-    clickRowAction(ctx, "add-channel-form", ACTIONS.selectServicePill);
-
-    assert.deepEqual([ advancedOpen(ctx), advancedLabel(ctx) ], [ true, "Hide Advanced Options" ], "a pill opens the closed section");
-
-    clickRowAction(ctx, "add-channel-form", ACTIONS.selectServicePill);
-    clickRowAction(ctx, "add-channel-form", ACTIONS.selectServicePill);
-
-    assert.deepEqual([ advancedOpen(ctx), advancedLabel(ctx) ], [ true, "Hide Advanced Options" ], "and a pill chosen again leaves it open");
-  });
+describe("channels/addForm: toggleProfileReference", () => {
 
   test("the add form's link opens the profile reference beside itself, reading expanded, and the panel's close closes it, the link reading collapsed", async () => {
 
@@ -695,20 +615,20 @@ describe("channels/columns: toggleDisabledVisibility", () => {
 
 describe("channels/actions: copyStreamUrl", () => {
 
-  test("an item of a row's copy menu copies the stream address of the channel the menu is open for and closes the menu", async () => {
+  test("Copy HLS URL in a row's More menu copies the stream address of the channel the menu is open for and closes the menu", async () => {
 
     await using ctx = await openLandingPage();
 
-    const menuOpen = (): unknown => ctx.evaluate("document.getElementById('channel-copy-menu').matches(':popover-open')");
+    const menuOpen = (): unknown => ctx.evaluate("document.getElementById('" + CHANNEL_MENU_IDS.more + "').matches(':popover-open')");
 
     ctx.evaluate("window.harnessClipboardWrite = null; Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: (text) => { " +
       "window.harnessClipboardWrite = text; return Promise.resolve(); } } });");
-    ctx.evaluate("document.querySelector('#display-row-nbc .btn-icon-copy').click();");
+    ctx.evaluate("document.querySelector('#display-row-nbc [data-click-action=\"" + ACTIONS.toggleMoreMenu + "\"]').click();");
     await ctx.flushAsync();
 
-    assert.equal(menuOpen(), true, "precondition: the row's copy button opens the menu");
+    assert.equal(menuOpen(), true, "precondition: the row's More button opens the menu");
 
-    ctx.evaluate("document.querySelector('#channel-copy-menu [data-protocol=\"hls\"]').click();");
+    ctx.evaluate("document.querySelector('#" + CHANNEL_MENU_IDS.more + " [data-protocol=\"hls\"]').click();");
     await ctx.flushAsync();
 
     assert.deepEqual({ copied: ctx.evaluate("window.harnessClipboardWrite"), open: menuOpen() },
@@ -753,25 +673,25 @@ describe("channels/actions: copyStreamUrl", () => {
     assert.match(ctx.evaluate("window.harnessClipboardWrite") as string, /\/stream\/sports$/);
   });
 
-  test("a copy menu a key opened, its row then rebuilt by an update, closes by Escape onto the copy button the new row holds", async () => {
+  test("a More menu a key opened, its row then rebuilt by an update, closes by Escape onto the More button the new row holds", async () => {
 
     await using ctx = await openLandingPage();
 
-    const copyButton = "document.querySelector('#display-row-abc .btn-icon-copy')";
+    const moreButton = "document.querySelector('#display-row-abc [data-click-action=\"" + ACTIONS.toggleMoreMenu + "\"]')";
 
-    ctx.evaluate("(() => { window.harnessOldCopy = " + copyButton + "; window.harnessOldCopy.focus(); window.harnessOldCopy.click(); })();");
+    ctx.evaluate("(() => { window.harnessOldMore = " + moreButton + "; window.harnessOldMore.focus(); window.harnessOldMore.click(); })();");
     await ctx.flushAsync();
 
-    assert.equal(ctx.evaluate("document.activeElement.textContent"), "Copy HLS URL", "precondition: a key's open gives the menu's first item the focus");
+    assert.equal(ctx.evaluate("document.activeElement.textContent.trim()"), "Copy HLS URL", "precondition: a key's open gives the menu's first item the focus");
 
     excludeFromHdhr(ctx, "abc");
     await ctx.flushAsync();
 
-    assert.equal(ctx.evaluate("window.harnessOldCopy.isConnected"), false, "precondition: the update rebuilt the row");
+    assert.equal(ctx.evaluate("window.harnessOldMore.isConnected"), false, "precondition: the update rebuilt the row");
 
     ctx.evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' }));");
 
-    assert.equal(ctx.evaluate("document.activeElement === " + copyButton), true, "the focus goes to the copy button the rebuilt row holds");
+    assert.equal(ctx.evaluate("document.activeElement === " + moreButton), true, "the focus goes to the More button the rebuilt row holds");
   });
 });
 
@@ -785,7 +705,7 @@ describe("channels/editor: showEditForm and hideEditForm", () => {
     await openEditForm(ctx, "abc");
 
     assert.equal(openEditor(ctx), "abc", "the dialog should open on abc's form");
-    assert.equal(getDisplay(ctx, "display-row-abc"), "", "the display row should stay shown");
+    assert.equal(hiddenOf(ctx, "display-row-abc"), false, "the display row should stay shown");
     assert.equal(ctx.evaluate("document.getElementById('channel-editor-title').textContent"), "Edit ABC", "the dialog's header should name the channel");
     assert.equal(ctx.evaluate("document.querySelector('#channel-editor-content form .form-buttons button[type=\"submit\"]').textContent"), "Save Changes",
       "the form should carry its own footer");
@@ -801,7 +721,7 @@ describe("channels/editor: showEditForm and hideEditForm", () => {
     assert.equal(dialogOpen(ctx, "channel-editor"), false, "the dialog should close");
     assert.equal(ctx.evaluate("document.getElementById('channel-editor').getAttribute('data-channel-key')"), null, "the shell should name no channel");
     assert.equal(ctx.evaluate("document.getElementById('channel-editor-content').innerHTML"), "", "the form should leave the shell");
-    assert.equal(getDisplay(ctx, "display-row-abc"), "", "the display row should stay shown");
+    assert.equal(hiddenOf(ctx, "display-row-abc"), false, "the display row should stay shown");
   });
 
   test("a tag box's change writes the form's checked tags, sorted and joined, into the hidden tags field the form submits", async () => {
@@ -1051,7 +971,7 @@ describe("channels/editor: Escape and the focus in the edit form", () => {
 
       assert.equal(openEditor(ctx), null, "the editor should close");
       assert.equal(dialogOpen(ctx, QUESTION_IDS.dialog), false, "an untouched editor has nothing to discard");
-      assert.equal(getDisplay(ctx, "display-row-abc"), "", "the display row should show");
+      assert.equal(hiddenOf(ctx, "display-row-abc"), false, "the display row should show");
     });
 
     test(name + " opens the discard question over a changed editor, naming the channel, on Keep Editing, with no native confirm", async () => {
@@ -1083,8 +1003,6 @@ describe("channels/editor: Escape and the focus in the edit form", () => {
 
   for(const { keep, name } of [
     { keep: (ctx: DisposableDomTestContext): void => clickRowAction(ctx, QUESTION_IDS.dialog, ACTIONS.declineQuestion), name: "Keep Editing" },
-    { keep: (ctx: DisposableDomTestContext): void => { ctx.evaluate("document.querySelector('#" + QUESTION_IDS.dialog + " .wizard-close').click();"); },
-      name: "The question's X" },
     { keep: (ctx: DisposableDomTestContext): void => pressKey(ctx, QUESTION_IDS.wayOut, "Escape"), name: "Escape on the question" }
   ]) {
 
@@ -1205,7 +1123,7 @@ describe("channels/editor: Escape and the focus in the edit form", () => {
       pressKey(ctx, "edit-name-abc", key, kind);
 
       assert.equal(openEditor(ctx), "abc", "the editor should stay open");
-      assert.equal(getDisplay(ctx, "display-row-abc"), "", "the display row should stay shown behind it");
+      assert.equal(hiddenOf(ctx, "display-row-abc"), false, "the display row should stay shown behind it");
     });
   }
 
@@ -1265,25 +1183,6 @@ describe("channels/editor: Escape and the focus in the edit form", () => {
 
     assert.match(ctx.document.querySelector("#display-row-abc .channel-name-cell")?.textContent ?? "", /Saved Name/, "precondition: the patch rebuilt the row");
     assert.equal(editButtonFocused(ctx, "abc"), true, "the rebuilt row's Edit button should hold the focus");
-  });
-
-  test("a save whose patch leaves its row out of the narrowed tag filter gives the focus to the Edit button of the next row the filter shows", async () => {
-
-    // The filter shows the Local rows alone, abc and nbc, with cnn's News row between them hidden, and the save turns abc's tags from Local to News through the
-    // form's own tag boxes, so its patch renders the row the filter hides.
-    await using ctx = await openLandingPage();
-
-    ctx.evaluate("for(const box of document.querySelectorAll('.tag-filter-checkbox')) box.checked = box.getAttribute('data-tag') === 'Local'; " +
-      "window.harnessExports.channelTable.applyTagColumnFilter();");
-    await openEditForm(ctx, "abc");
-    ctx.evaluate("for(const box of document.querySelectorAll('#edit-channel-form-abc .tag-checkbox')) { box.checked = box.getAttribute('data-tag') === 'News'; " +
-      "box.dispatchEvent(new Event('change', { bubbles: true })); }");
-    recordFocusCalls(ctx);
-    ctx.evaluate("window.harnessExports.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-abc') }, 'edit');");
-    await ctx.flushAsync();
-
-    assert.equal(ctx.evaluate("document.getElementById('display-row-abc').classList.contains('tag-filtered')"), true, "precondition: the filter hides the saved row");
-    assert.equal(editButtonFocused(ctx, "nbc"), true, "the next row the filter shows holds the focus");
   });
 
   test("a revert gives the focus to the Edit button of the row its patch rebuilt", async () => {
@@ -1416,7 +1315,7 @@ describe("channels: every way a channel editor closes applies the update its row
     await ctx.flushAsync();
 
     assert.equal(openEditor(ctx), null, "the save should close the editor");
-    assert.equal(getDisplay(ctx, "display-row-abc"), "", "the save should show the display row");
+    assert.equal(hiddenOf(ctx, "display-row-abc"), false, "the save should show the display row");
     assert.match(ctx.document.querySelector("#display-row-abc .channel-name-cell")?.textContent ?? "", /Saved Name/, "the display row should be the save's render");
   });
 
@@ -1432,7 +1331,7 @@ describe("channels: every way a channel editor closes applies the update its row
     await ctx.flushAsync();
 
     assert.equal(openEditor(ctx), null, "the revert should close the editor");
-    assert.equal(getDisplay(ctx, "display-row-abc"), "", "the revert should show the display row");
+    assert.equal(hiddenOf(ctx, "display-row-abc"), false, "the revert should show the display row");
     assert.equal(rowHdhrRendered(ctx, "abc"), true, "the closed editor should be the revert's render");
     assert.equal(ctx.evaluate("document.querySelector('#toast-container .toast-action')?.textContent"), "Undo", "its toast offers Undo");
   });
@@ -1453,7 +1352,7 @@ describe("channels: every way a channel editor closes applies the update its row
     await answerQuestion(ctx, "act");
 
     assert.equal(openEditor(ctx), null, "the revert should close the editor");
-    assert.equal(getDisplay(ctx, "display-row-abc"), "", "the revert should show the display row");
+    assert.equal(hiddenOf(ctx, "display-row-abc"), false, "the revert should show the display row");
     assert.equal(rowHdhrRendered(ctx, "abc"), true, "the closed editor should be the revert's render");
     assert.doesNotMatch(ctx.document.querySelector("#display-row-abc .channel-name-cell")?.textContent ?? "", /Typed Name/,
       "the revert's render should replace the typed form");
@@ -1512,7 +1411,7 @@ describe("channels: every way a channel editor closes applies the update its row
     await ctx.flushAsync();
 
     assert.equal(openEditor(ctx), "abc", "the editor should open once the tag save lands");
-    assert.equal(getDisplay(ctx, "display-row-abc"), "", "the display row should stay shown behind the open editor");
+    assert.equal(hiddenOf(ctx, "display-row-abc"), false, "the display row should stay shown behind the open editor");
     assert.ok(valueOf(ctx, "edit-abc-tags-hidden").split(", ").includes(tag), "the hidden tags input should carry the tag the save added");
   });
 
@@ -1552,7 +1451,7 @@ describe("channels/editor: an untouched channel editor refreshes in place", () =
     await ctx.flushAsync();
 
     assert.equal(openEditor(ctx), "abc", "the untouched editor should be open again after the update");
-    assert.equal(getDisplay(ctx, "display-row-abc"), "", "the display row should stay shown behind the open editor");
+    assert.equal(hiddenOf(ctx, "display-row-abc"), false, "the display row should stay shown behind the open editor");
     assert.equal(hdhrBoxChecked(ctx, "abc"), false, "the open editor should be the update's render");
   });
 
@@ -1634,12 +1533,12 @@ describe("channels/editor: the edit form the server builds when the user opens E
     await ctx.flushAsync();
 
     assert.equal(heldRequestCount(ctx, EDIT_FORM_REQUEST), 1, "Edit should request the form");
-    assert.equal(getDisplay(ctx, "display-row-abc"), "", "the display row should stay on screen while the form is on its way");
+    assert.equal(hiddenOf(ctx, "display-row-abc"), false, "the display row should stay on screen while the form is on its way");
     assert.equal(openEditor(ctx), null, "no form should show before the server's lands");
 
     await releaseHeld(ctx, EDIT_FORM_REQUEST);
 
-    assert.equal(getDisplay(ctx, "display-row-abc"), "", "the display row should stay shown behind the form once it lands");
+    assert.equal(hiddenOf(ctx, "display-row-abc"), false, "the display row should stay shown behind the form once it lands");
     assert.equal(openEditor(ctx), "abc", "the server's form should show once it lands");
   });
 
@@ -1653,7 +1552,7 @@ describe("channels/editor: the edit form the server builds when the user opens E
     await releaseHeld(ctx, EDIT_FORM_REQUEST, "The edit form could not be built.");
 
     assert.deepEqual(settled(ctx).toasts, [{ text: "The edit form could not be built.", type: "error" }], "the refusal should show as an error toast");
-    assert.equal(getDisplay(ctx, "display-row-abc"), "", "the display row should stay on screen");
+    assert.equal(hiddenOf(ctx, "display-row-abc"), false, "the display row should stay on screen");
     assert.equal(openEditor(ctx), null, "no form should be placed");
   });
 
@@ -1671,7 +1570,7 @@ describe("channels/editor: the edit form the server builds when the user opens E
     await releaseHeld(ctx, EDIT_FORM_REQUEST);
 
     assert.equal(ctx.document.querySelectorAll("form[id=\"edit-channel-form-abc\"]").length, 1, "one form should be placed");
-    assert.equal(getDisplay(ctx, "display-row-abc"), "", "the display row should stay shown behind it");
+    assert.equal(hiddenOf(ctx, "display-row-abc"), false, "the display row should stay shown behind it");
   });
 
   test("an update during the first open's wait loads the form again on the update's render", async () => {
@@ -1691,7 +1590,7 @@ describe("channels/editor: the edit form the server builds when the user opens E
     await releaseHeld(ctx, EDIT_FORM_REQUEST);
 
     assert.equal(hdhrBoxChecked(ctx, "abc"), false, "the placed form should be the update's render");
-    assert.equal(getDisplay(ctx, "display-row-abc"), "", "the display row should stay shown behind it");
+    assert.equal(hiddenOf(ctx, "display-row-abc"), false, "the display row should stay shown behind it");
   });
 
   test("a removal during the wait drops the answer", async () => {
@@ -1734,7 +1633,7 @@ describe("channels/editor: the edit form the server builds when the user opens E
     assert.equal(heldRequestCount(ctx, EDIT_FORM_REQUEST), 2, "the open should load again once the save lands");
     assert.ok(!ctx.document.querySelector("#display-row-abc input.inline-edit"), "the save's render should close the cell editor");
     assert.equal(valueOf(ctx, "edit-abc-channelNumber"), "503", "the form should open on the save's render");
-    assert.equal(getDisplay(ctx, "display-row-abc"), "", "the display row should stay shown behind it");
+    assert.equal(hiddenOf(ctx, "display-row-abc"), false, "the display row should stay shown behind it");
   });
 
   test("during a refresh's wait the open form stays on screen", async () => {
@@ -1755,7 +1654,7 @@ describe("channels/editor: the edit form the server builds when the user opens E
     await ctx.flushAsync();
 
     assert.equal(heldRequestCount(ctx, EDIT_FORM_REQUEST), 1, "the update should load the untouched form again");
-    assert.equal(getDisplay(ctx, "display-row-abc"), "", "the update's display row should arrive shown behind the open form");
+    assert.equal(hiddenOf(ctx, "display-row-abc"), false, "the update's display row should arrive shown behind the open form");
     assert.ok(isMarkedForm(ctx), "the open form should stay on screen while the new one is on its way");
     assert.equal(ctx.evaluate("window.harnessFormRemovals"), 0, "the update should leave the open form in place, never taking it out of the document");
     assert.equal(isFocused(ctx, "edit-name-abc"), true, "the open form's focused control should keep the focus");
@@ -1764,7 +1663,7 @@ describe("channels/editor: the edit form the server builds when the user opens E
 
     assert.ok(!isMarkedForm(ctx), "the new form should replace the open one");
     assert.equal(hdhrBoxChecked(ctx, "abc"), false, "the new form should be the update's render");
-    assert.equal(getDisplay(ctx, "display-row-abc"), "", "the display row should stay shown behind it");
+    assert.equal(hiddenOf(ctx, "display-row-abc"), false, "the display row should stay shown behind it");
   });
 
   test("an update that moves an open untouched form's row in a channel-number sort leaves the form open and the focus on its control", async () => {
@@ -1841,7 +1740,7 @@ describe("channels/editor: the edit form the server builds when the user opens E
 
     assert.deepEqual(settled(ctx).toasts, [{ text: "The edit form could not be built.", type: "error" }], "the refusal should show as an error toast");
     assert.equal(openEditor(ctx), null, "the form older than its channel should close");
-    assert.equal(getDisplay(ctx, "display-row-abc"), "", "the display row should show again");
+    assert.equal(hiddenOf(ctx, "display-row-abc"), false, "the display row should show again");
     assert.equal(rowHdhrRendered(ctx, "abc"), false, "the display row should be the update's render");
   });
 
@@ -1860,12 +1759,12 @@ describe("channels/editor: the edit form the server builds when the user opens E
     assert.deepEqual(settled(ctx).toasts, [{ text: "The edit form could not be built.", type: "error" }], "the refusal should show as an error toast");
     assert.ok(isMarkedForm(ctx), "the typed form should stay open");
     assert.equal(valueOf(ctx, "edit-name-abc"), "Typed During Wait", "the typed value should be intact");
-    assert.equal(getDisplay(ctx, "display-row-abc"), "", "the display row should stay shown behind the open form");
+    assert.equal(hiddenOf(ctx, "display-row-abc"), false, "the display row should stay shown behind the open form");
     assert.equal(rowHdhrRendered(ctx, "abc"), false, "the display row behind it should be the update's render");
 
     clickRowAction(ctx, "channel-editor", ACTIONS.hideEditForm);
 
-    assert.equal(getDisplay(ctx, "display-row-abc"), "", "Cancel should show the display row");
+    assert.equal(hiddenOf(ctx, "display-row-abc"), false, "Cancel should show the display row");
     assert.equal(rowHdhrRendered(ctx, "abc"), false, "the display row Cancel shows should be the update's render");
   });
 
@@ -1881,7 +1780,7 @@ describe("channels/editor: the edit form the server builds when the user opens E
     await releaseHeld(ctx, EDIT_FORM_REQUEST);
 
     assert.equal(openEditor(ctx), null, "the answer should not reopen the closed editor");
-    assert.equal(getDisplay(ctx, "display-row-abc"), "", "the display row should stay on screen");
+    assert.equal(hiddenOf(ctx, "display-row-abc"), false, "the display row should stay on screen");
   });
 
   test("a save sends each source's fields as its own row in the order the rows stand, with nothing of them at the body's top", async () => {
@@ -2112,197 +2011,6 @@ describe("channels/editor: the edit form the server builds when the user opens E
     assert.equal(openEditor(ctx), null, "the revert should close the editor");
     assert.equal(heldRequestCount(ctx, EDIT_FORM_REQUEST), 0, "the revert's patch should find no editor to load the form for");
     assert.equal(ctx.evaluate("document.querySelector('#toast-container .toast-action')?.textContent"), "Undo", "its toast offers Undo");
-  });
-});
-
-describe("the channel table's look against the base sheet", () => {
-
-  /* The base sheet stripes the even rows of every table, and the channel table opts its rows out, because a row a filter hides would shift the parity of the rows it
-   * leaves showing. These rows read the computed style the served sheets give the page's rows where this tier can resolve it, and the rule a row matches where it
-   * cannot: happy-dom resolves no light-dark() or color-mix() color, so a themed background is asserted as the row matching its rule and the sheet declaring the
-   * rule's token. happy-dom keeps an element's computed style once read, so each phone-width row sets its viewport before it reads one.
-   */
-  test("an even display row computes no stripe, and a user channel's row takes its tint's rule", async () => {
-
-    await using ctx = await openLandingPage();
-
-    // A user channel added through the page's own create route, whose answered patch carries the server's render of its row.
-    const patch = await createUserChannel(ctx, { key: "look-user", name: "Look User" });
-
-    ctx.evaluate("window.harnessExports.channelTable.applyPatch(" + JSON.stringify(patch) + ");");
-
-    const evenRow = ctx.evaluate("document.querySelector('.channel-table tbody tr:nth-child(even):not(.user-channel)')?.id") as string | undefined;
-
-    assert.ok(evenRow, "precondition: the table has an even row of a builtin channel");
-    assert.equal(ctx.evaluate("getComputedStyle(document.getElementById('" + evenRow + "')).backgroundColor"), "none", "an even display row should carry no stripe");
-    assert.equal(ctx.evaluate("document.getElementById('display-row-look-user').matches('.channel-table tr.user-channel')"), true,
-      "a user channel's row should match the tint's rule");
-    assert.ok(readSheets(ctx).includes(".channel-table tr.user-channel { background: var(--user-channel-tint); }"), "and the rule should draw the user channel tint");
-  });
-
-  test("an even row of a content table and of the custom profiles table keeps its stripe", async () => {
-
-    const { mutateProfiles } = await import("../../../../src/config/userProfiles.ts");
-    const { generateCustomProfilesPanel } = await import("../../../../src/routes/config/services.ts");
-
-    await using ctx = await openLandingPage();
-
-    // The seeded user profiles give the profiles table an even row, and the panel is the server's render, placed where the page's applyProfilePanel places it.
-    await mutateProfiles((data) => {
-
-      data.profiles["lookFirstProfile"] = { description: "The first profile." };
-      data.profiles["lookSecondProfile"] = { description: "The second profile." };
-    });
-    ctx.evaluate("document.querySelector('#channels-subtab-custom-profiles .section').innerHTML = " + JSON.stringify(generateCustomProfilesPanel()) + ";");
-
-    for(const { selector, table } of [ { selector: "table:not(.channel-table) tr:nth-child(even)", table: "a content table's" },
-      { selector: "#channels-subtab-custom-profiles .channel-table tbody tr:nth-child(even)", table: "the profiles table's" } ]) {
-
-      // A reset that reaches the row computes none, which a stripe never does, whether or not this tier can resolve the stripe's color.
-      assert.notEqual(ctx.evaluate("getComputedStyle(document.querySelector('" + selector + "')).backgroundColor"), "none",
-        table + " even row should be out of every reset, so it keeps the stripe");
-    }
-
-    assert.ok(readSheets(ctx).includes("tr:nth-child(even) { background: var(--table-row-even); }"), "and the stripe should draw the even-row token");
-  });
-
-  test("at phone width the editor's form shows while the key cell and the key header hide", async () => {
-
-    await using ctx = await openLandingPage();
-
-    ctx.window.happyDOM.setViewport({ height: 800, width: 600 });
-
-    assert.equal(ctx.evaluate("matchMedia('(max-width: 768px)').matches"), true, "precondition: the viewport is phone width");
-
-    await openEditForm(ctx, "abc");
-
-    assert.notEqual(ctx.evaluate("getComputedStyle(document.querySelector('#channel-editor .channel-form')).display"), "none", "the editor's form should show");
-    assert.equal(ctx.evaluate("getComputedStyle(document.querySelector('#display-row-ae td')).display"), "none", "a display row's key cell should hide");
-    assert.equal(ctx.evaluate("getComputedStyle(document.querySelector('.channel-table thead th')).display"), "none", "the key header should hide");
-  });
-
-  test("at phone width each phone rule reaches the markup it is written for, and the shared row rule reaches every row kind of each form family", async () => {
-
-    /* The sheet rows hold each phone rule's text, and this row holds that each selector reaches its markup and wins there, which neither a text row nor the
-     * cascade audit shows. A label-and-field row wraps with no row gap, its label taking the first line whole and a field with no narrow or medium width class
-     * growing from nothing, while a narrow field keeps its width; a checkbox row of each form stays on one line, the settings label's minimum width lifted;
-     * the tags row's grid keeps its own sizing. The profiles table, seeded and placed as the stripe row places it, keeps its first column, because the column
-     * rule reaches the channel table inside its wrapper alone. The Browse Channels legend, which the page's script builds once a service's channels load, is
-     * placed in the Browse window's content box with the markup that script writes there, and each header menu holds a row with the markup its writer gives it.
-     */
-    const { mutateProfiles } = await import("../../../../src/config/userProfiles.ts");
-    const { generateCustomProfilesPanel } = await import("../../../../src/routes/config/services.ts");
-    const { renderLoginAlert } = await import("../../../../src/routes/root/loginAlert.ts");
-
-    await using ctx = await openLandingPage();
-
-    ctx.window.happyDOM.setViewport({ height: 800, width: 600 });
-
-    assert.equal(ctx.evaluate("matchMedia('(max-width: 768px)').matches"), true, "precondition: the viewport is phone width");
-
-    await mutateProfiles((data) => {
-
-      data.profiles["reachProfile"] = { description: "A profile the reach row reads." };
-    });
-    ctx.evaluate("document.querySelector('#channels-subtab-custom-profiles .section').innerHTML = " + JSON.stringify(generateCustomProfilesPanel()) + ";");
-
-    const legend = "<div class=\"browse-legend\"><span class=\"browse-legend-item\"><input type=\"checkbox\" disabled> New channel</span>" +
-      "<span class=\"browse-legend-item\"><input type=\"checkbox\" class=\"browse-legend-indeterminate\" disabled> Available via another service</span>" +
-      "<span class=\"browse-legend-item\"><input type=\"checkbox\" checked disabled> Active on this service</span></div>";
-
-    ctx.evaluate("document.getElementById('browse-content').innerHTML = " + JSON.stringify(legend) + ";");
-
-    // A stream popover row as the status display writes it for a stream whose show name passes a phone's width, and the login alert's menu as the server
-    // renders it, each placed in its header menu. The page's service-display pass then draws the menu's service name as it does on load, its icon beside the
-    // chip text the wrap reaches.
-    const popoverRow = "<div class=\"stream-popover-row\"><span class=\"status-dot\" style=\"color: var(--stream-healthy);\">&#9679;</span>" +
-      "<span class=\"stream-popover-channel\">Reach Channel</span> <span class=\"stream-popover-show\">A Show Whose Name Runs Past The Width Of A Phone</span>" +
-      "<span class=\"stream-popover-duration\">1h 5m</span></div>";
-
-    ctx.evaluate("document.getElementById('stream-popover-menu').innerHTML = " + JSON.stringify(popoverRow) + ";");
-    ctx.evaluate("document.getElementById('login-alert-menu').innerHTML = " + JSON.stringify(renderLoginAlert([{ name: "Reach Service", tag: "reach" }]).menu) + ";");
-    ctx.evaluate("window.harnessExports.processServiceDisplays();");
-    await openEditForm(ctx, "abc");
-
-    // These helpers read one computed property of the element a page expression finds, and build the expressions that find a field by its id, its row and
-    // that row's own label.
-    const read = (element: string, property: string): unknown => ctx.evaluate("getComputedStyle(" + element + ")." + property);
-    const byId = (id: string): string => "document.getElementById('" + id + "')";
-    const rowOf = (id: string): string => byId(id) + ".closest('.form-row')";
-    const labelOf = (id: string): string => rowOf(id) + ".querySelector(':scope > label')";
-    const profilesPanel = "#channels-subtab-custom-profiles";
-    const channelText = "document.querySelector('#stream-popover-menu .stream-popover-channel')";
-    const showName = "document.querySelector('#stream-popover-menu .stream-popover-show')";
-    const serviceName = "document.querySelector('#login-alert-menu .login-alert-service .provider-icon-text-sm')";
-
-    assert.equal(ctx.evaluate("Boolean(" + byId("paths-chromeDataDir") + ".closest('.advanced-section'))"), true, "precondition: the Advanced row sits in its section");
-    assert.equal(ctx.evaluate("Boolean(document.querySelector('#browse-modal .wizard-content > .browse-legend'))"), true,
-      "precondition: the legend sits in the Browse window's content box");
-    assert.equal(ctx.evaluate("Boolean(document.querySelector('.stream-popover > #stream-popover-menu > .stream-popover-row > .stream-popover-show'))"), true,
-      "precondition: the stream popover's row sits in its menu");
-    assert.equal(ctx.evaluate("Boolean(document.querySelector('.login-alert > #login-alert-menu > .login-alert-row > .login-alert-service .provider-icon-text-sm'))"),
-      true, "precondition: the login alert's row sits in its menu, its service name drawn as chip text");
-
-    for(const { id, kind } of [ { id: "server-host", kind: "a settings text row" }, { id: "paths-chromeDataDir", kind: "an Advanced row" },
-      { id: "edit-name-abc", kind: "a channel text row" }, { id: "edit-profile-abc", kind: "a channel profile row" } ]) {
-
-      assert.equal(read(rowOf(id), "flexWrap"), "wrap", kind + " should wrap");
-      assert.equal(read(rowOf(id), "rowGap"), "0", kind + " should carry no row gap");
-      assert.equal(read(labelOf(id), "flexBasis"), "100%", kind + "'s label should take the first line whole");
-      assert.equal(read(byId(id), "flexGrow"), "1", kind + "'s field should fill its line");
-      assert.equal(read(byId(id), "minWidth"), "0", kind + "'s field should shrink to the room its line leaves");
-    }
-
-    assert.equal(read(byId("server-port"), "flexGrow"), "0", "a narrow settings field should keep its width");
-    assert.equal(read(rowOf("edit-abc-tags-hidden"), "flexWrap"), "wrap", "the tags row should wrap");
-    assert.equal(read(labelOf("edit-abc-tags-hidden"), "flexBasis"), "100%", "the tags row's label should take the first line whole");
-    assert.notEqual(read(rowOf("edit-abc-tags-hidden") + ".querySelector('.tag-checkbox-grid')", "flexGrow"), "1", "the tags grid should keep its own sizing");
-
-    for(const { id, kind } of [ { id: "hdhr-enabled", kind: "a settings checkbox row" }, { id: "edit-abc-hdhrEnabled", kind: "a channel checkbox row" } ]) {
-
-      assert.notEqual(read(rowOf(id), "flexWrap"), "wrap", kind + " should stay on one line");
-      assert.notEqual(read(labelOf(id), "flexBasis"), "100%", kind + "'s label should sit beside its box");
-    }
-
-    assert.equal(read(labelOf("hdhr-enabled"), "minWidth"), "0", "a settings label's minimum width should be lifted");
-
-    // The header, toolbar, legend, code, scroll-box, streams and menu rules each reach their own markup.
-    assert.equal(read("document.querySelector('.header')", "flexWrap"), "wrap", "the header should wrap");
-    assert.equal(read("document.querySelector('.header-left')", "flexWrap"), "wrap", "the header's left group should wrap");
-    assert.equal(read(byId("system-status"), "flexWrap"), "wrap", "the status group should wrap");
-    assert.equal(read(byId("system-status"), "marginLeft"), "auto", "the status group should keep the end of its line");
-    assert.equal(read(byId("system-status"), "justifyContent"), "flex-end", "the status group should set each line it wraps onto against its end");
-    assert.equal(read("document.querySelector('" + profilesPanel + " .channel-toolbar .toolbar-group')", "flexWrap"), "wrap",
-      "the Custom Profiles toolbar group should wrap");
-    assert.equal(read("document.querySelector('#browse-content .browse-legend')", "flexWrap"), "wrap", "the Browse Channels legend should wrap its items");
-    assert.equal(read(byId("overview-playlist-url"), "overflowWrap"), "anywhere", "code in running text should break to fit");
-    assert.equal(read("document.querySelector('td.endpoint code')", "overflowWrap"), "normal", "code in a table cell should stay whole");
-    assert.equal(read("document.querySelector('.table-scroll')", "overflowX"), "auto", "a reference table's scroll box should scroll sideways");
-    assert.equal(read("document.querySelector('" + profilesPanel + " .table-scroll')", "overflowX"), "auto", "the profiles table's box should scroll sideways");
-    assert.equal(read(byId("streams-container"), "overflowX"), "auto", "the streams container should scroll sideways");
-    assert.equal(read(byId("stream-popover-menu"), "maxWidth"), "calc(600px - 40px)", "the stream popover should be no wider than the body");
-    assert.equal(read(byId("stream-popover-menu"), "width"), "max-content", "the stream popover should be as wide as its content");
-    assert.equal(read(channelText, "whiteSpace"), "normal", "the stream popover's channel text should wrap");
-    assert.equal(read(channelText, "overflowWrap"), "anywhere", "the channel text should break within a word only when that word alone is too wide");
-    assert.equal(read(showName, "flexGrow"), "1", "the show name should take the room its row leaves");
-    assert.equal(read(showName, "flexBasis"), "0px", "the show name should start from no width, so it gives way first");
-    assert.equal(read(showName, "overflow"), "hidden", "the show name should clip the text that passes its room");
-    assert.equal(read(showName, "textOverflow"), "ellipsis", "the show name should end in an ellipsis");
-    assert.equal(read(byId("system-status"), "anchorName"), "--header-status",
-      "the status group should name the anchor the login alert's menu and the health panel take");
-    assert.equal(read(byId("login-alert-menu"), "positionAnchor"), "--header-status", "the login alert's menu should take the status group's anchor");
-    assert.equal(read(byId("login-alert-menu"), "maxWidth"), "calc(600px - 40px)", "the login alert's menu should be no wider than the body");
-    assert.equal(read(byId("login-alert-menu"), "width"), "max-content", "the login alert's menu should be as wide as its content");
-    assert.equal(read(byId("login-alert-menu"), "minWidth"), "0", "the login alert's menu should carry no floor");
-    assert.equal(read(byId("health-popover-menu"), "positionAnchor"), "--header-status", "the health panel should take the status group's anchor");
-    assert.equal(read(byId("health-popover-menu"), "maxWidth"), "calc(600px - 40px)", "the health panel should be no wider than the body");
-    assert.equal(read(byId("health-popover-menu"), "width"), "max-content", "the health panel should be as wide as its content");
-    assert.equal(read(byId("health-popover-menu"), "minWidth"), "0", "the health panel should carry no floor");
-    assert.equal(read("document.querySelector('#health-popover-menu .health-popover-row:has(> .status-dot)')", "whiteSpace"), "normal",
-      "the health panel's rows should wrap");
-    assert.equal(read(serviceName, "whiteSpace"), "normal", "the login alert's service name should wrap");
-    assert.equal(read(serviceName, "overflowWrap"), "anywhere", "the service name should break within a word only when that word alone is too wide");
-    assert.notEqual(read("document.querySelector('" + profilesPanel + " .channel-table tbody td')", "display"), "none", "the profiles table's first cell should show");
   });
 });
 
@@ -2549,7 +2257,7 @@ describe("channels/columns: toggleColumn", () => {
     ctx.evaluate("window.harnessExports.toggleColumn(document.getElementById('tc-cb'))");
     await ctx.flushAsync();
 
-    assert.equal(getDisplay(ctx, "quick-action-autonumber"), "", "precondition: the save that lands shows the column's Quick Action");
+    assert.equal(hiddenOf(ctx, "quick-action-autonumber"), false, "precondition: the save that lands shows the column's Quick Action");
 
     ctx.evaluate("document.getElementById('tc-cb').checked = false;");
     routeFetch(ctx, { "/config/channels/display-prefs": { body: { error: UNKNOWN_COLUMN_MESSAGE, success: false }, ok: false } });
@@ -2559,7 +2267,7 @@ describe("channels/columns: toggleColumn", () => {
     assert.deepEqual(settled(ctx).toasts, [{ text: UNKNOWN_COLUMN_MESSAGE, type: "error" }], "the refusal should show as an error toast");
     assert.equal(ctx.evaluate("document.getElementById('tc-cb').checked"), true, "the checkbox should read shown again");
     assert.equal(ctx.evaluate("document.querySelector('.channel-table').classList.contains('hide-channelNumber')"), false, "the column should show again");
-    assert.equal(getDisplay(ctx, "quick-action-autonumber"), "", "the column's Quick Action should show again");
+    assert.equal(hiddenOf(ctx, "quick-action-autonumber"), false, "the column's Quick Action should show again");
   });
 
   test("a column save whose request fails leaves the column, its checkbox and its Quick Action as clicked", async () => {
@@ -2570,7 +2278,7 @@ describe("channels/columns: toggleColumn", () => {
     const box = "document.querySelector('.column-picker-menu input[data-col-field=\"channelNumber\"]')";
 
     assert.equal(ctx.evaluate(box + ".checked"), false, "precondition: the served picker hides the column");
-    assert.equal(getDisplay(ctx, "quick-action-autonumber"), "none", "precondition: the served page hides the column's Quick Action");
+    assert.equal(hiddenOf(ctx, "quick-action-autonumber"), true, "precondition: the served page hides the column's Quick Action");
 
     routeFetch(ctx, { "/config/channels/display-prefs": { throws: true } });
     ctx.evaluate("(() => { const cb = " + box + "; cb.checked = true; window.harnessExports.toggleColumn(cb); })();");
@@ -2578,7 +2286,7 @@ describe("channels/columns: toggleColumn", () => {
 
     assert.equal(ctx.evaluate(box + ".checked"), true, "the checkbox should keep the click");
     assert.equal(ctx.evaluate("document.querySelector('.channel-table').classList.contains('hide-col-chnum')"), false, "the column should show");
-    assert.equal(getDisplay(ctx, "quick-action-autonumber"), "", "the column's Quick Action should show");
+    assert.equal(hiddenOf(ctx, "quick-action-autonumber"), false, "the column's Quick Action should show");
   });
 
   /* Two saves of the served picker's channel number column overlap: the column is shown and then hidden again, so the server keeps it hidden, and the first
@@ -2751,23 +2459,23 @@ describe("the Sources cell's icon run", () => {
 
       // Each failure, an error event on the icon as the browser dispatches one when a load fails, moves the icon to its next fallback, and the one after the
       // last hides it.
-      for(let failure = 0; (failure < 4) && (ctx.evaluate(icon + "[0].querySelector('img').style.display") !== "none"); failure++) {
+      for(let failure = 0; (failure < 4) && (ctx.evaluate(icon + "[0].querySelector('img').hidden") !== true); failure++) {
 
         ctx.evaluate(icon + "[0].querySelector('img').dispatchEvent(new Event('error'));");
       }
 
       const tileOf = (index: number): unknown => ctx.evaluateJson("(() => { const tile = " + icon + "[" + String(index) + "].querySelector('.provider-icon-tile'); " +
-        "return [ tile.textContent, tile.getAttribute('title'), tile.style.display ]; })()");
+        "return [ tile.textContent, tile.getAttribute('title'), tile.hidden ]; })()");
 
-      assert.equal(ctx.evaluate(icon + "[0].querySelector('img').style.display"), "none", "precondition: every fallback failed");
-      assert.deepEqual(tileOf(0), [ labels[1]?.charAt(0), labels[1], "" ], "the tile shows, its display the class's own");
+      assert.equal(ctx.evaluate(icon + "[0].querySelector('img').hidden"), true, "precondition: every fallback failed");
+      assert.deepEqual(tileOf(0), [ labels[1]?.charAt(0), labels[1], false ], "the tile shows, its display the class's own");
 
       // No catalog source lacks a domain, so the row hands the pass a run icon with its domain taken away, as a span the server drew with none would arrive.
       ctx.evaluate("(() => { const span = " + icon + "[1]; span.removeAttribute('data-domain'); span.removeAttribute('data-icon-url'); " +
         "span.removeAttribute('data-processed'); span.textContent = " + JSON.stringify(labels[2]) + "; window.harnessExports.processServiceDisplays(); })();");
 
       assert.equal(ctx.evaluate(icon + "[1].querySelectorAll('img').length"), 0, "a span with no domain draws no icon");
-      assert.deepEqual(tileOf(1), [ labels[2]?.charAt(0), labels[2], "" ], "and shows its initial's tile at once");
+      assert.deepEqual(tileOf(1), [ labels[2]?.charAt(0), labels[2], false ], "and shows its initial's tile at once");
     } finally {
 
       await postJson(ctx, "/config/service-order", { services: [] });

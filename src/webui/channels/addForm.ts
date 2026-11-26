@@ -69,7 +69,7 @@ function showAddChannelForm(event: Event): void {
 
   const addForm = pageElement("#add-channel-form", HTMLElement);
 
-  addForm.style.display = "block";
+  addForm.hidden = false;
 
   if(!("detail" in event) || (event.detail !== 0)) {
 
@@ -87,7 +87,7 @@ function hideAddChannelForm(): void {
   const addForm = pageElement("#add-channel-form", HTMLElement);
   const focused = addForm.contains(document.activeElement);
 
-  addForm.style.display = "none";
+  addForm.hidden = true;
 
   if(focused) {
 
@@ -184,7 +184,7 @@ function followAddress(urlInput: HTMLInputElement): void {
 
   if(!parsed) {
 
-    predefinedHint.style.display = "none";
+    predefinedHint.hidden = true;
 
     return;
   }
@@ -195,7 +195,7 @@ function followAddress(urlInput: HTMLInputElement): void {
 
   if(!matches || (matches.length === 0)) {
 
-    predefinedHint.style.display = "none";
+    predefinedHint.hidden = true;
 
     return;
   }
@@ -204,7 +204,7 @@ function followAddress(urlInput: HTMLInputElement): void {
 
   predefinedHint.innerHTML = names.join(", ") + " available as " + ((matches.length === 1) ? "a predefined channel" : "predefined channels") +
     ". <a href=\"#\" data-click-action=\"" + ACTIONS.openBrowseModal + "\" data-click-prevent-default>Browse predefined channels</a>";
-  predefinedHint.style.display = "";
+  predefinedHint.hidden = false;
 }
 
 /* Fill the station ID when the channel selector matches a known entry carrying one, from the same selector data the suggestions read. The data-auto attribute marks

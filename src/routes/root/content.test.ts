@@ -10,6 +10,7 @@ import { after, before, describe, test } from "node:test";
 import { generateApiReferenceContent, generateChannelsTabContent, generateConfigContent, generateHelpContent, generateLogsContent,
   generateOverviewContent } from "./content.ts";
 import { mkdtempSync, rmSync } from "node:fs";
+import { ACTIONS } from "../clientActions.shared.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { LoginAlertView } from "./loginAlert.shared.ts";
 import assert from "node:assert/strict";
@@ -598,18 +599,21 @@ describe("generateChannelsTabContent", () => {
 
 describe("generateLogsContent", () => {
 
-  test("returns HTML with the log viewer container and level filter dropdown", () => {
+  test("returns HTML with the log viewer container and level filter radio group", () => {
 
-    // The Logs tab has a #log-container that the page's log viewer populates and a #log-level select that filters by severity. Each level (All, error, warn,
-    // info) is rendered as an <option> element.
+    // The Logs tab has a #log-container that the page's log viewer populates and a radio group labelled Level: that filters by severity: All, which asks for no
+    // level, then each level the logs route filters on, All checked as the page is served, each radio's change running the level's action.
     const html = generateLogsContent();
+    const group = /<div id="log-level"[^>]* role="radiogroup" aria-labelledby="([^"]+)">([\s\S]*?)<\/div>/.exec(html);
+    const radios = Array.from((group?.[2] ?? "").matchAll(/<input type="radio"[^>]*>/g), ([radio]) => radio);
 
     assert.match(html, /id="log-container"/);
     assert.match(html, /class="log-viewer"/);
-    assert.match(html, /id="log-level"/);
-    assert.match(html, /<option value="error"/);
-    assert.match(html, /<option value="warn"/);
-    assert.match(html, /<option value="info"/);
+    assert.ok(group, "the level filter is a radio group");
+    assert.match(html, new RegExp("id=\"" + (group[1] ?? "") + "\"[^>]*>Level:<"), "labelled Level:");
+    assert.deepEqual(radios.map((radio) => /value="([^"]*)"/.exec(radio)?.[1]), [ "", "error", "warn", "info" ], "of All and each level");
+    assert.deepEqual(radios.map((radio) => / checked\b/.test(radio)), [ true, false, false, false ], "with All checked");
+    assert.ok(radios.every((radio) => radio.includes("data-change-action=\"" + ACTIONS.logLevelChange + "\"")), "each carrying the level's change action");
   });
 
   test("does not produce template-literal artifacts", () => {

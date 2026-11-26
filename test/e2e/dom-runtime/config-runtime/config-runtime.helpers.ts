@@ -138,14 +138,16 @@ export interface CapturedFetchCall {
 }
 
 /**
- * Reads style.display from a synthetic-DOM element by id. happy-dom's Element type does not surface .style on the Node side (only HTMLElement does), so direct
- * property access via ctx.document.getElementById(id)?.style.display fails TypeScript on Element. Evaluating the expression inside the sandbox sidesteps the
- * cross-realm type lift - happy-dom's getElementById returns its own HTMLElement, on which .style.display is a string. Returns the literal value (e.g., "none",
- * "flex", "") - empty string when the element is missing or carries no inline display value.
+ * Reads whether a synthetic-DOM element carries the hidden attribute, by id, which is how the page shows and hides an element: its writer sets the attribute and
+ * the harness supplies the browser's rule that computes such an element as not displayed. happy-dom's Element type does not surface .hidden on the Node side
+ * (only HTMLElement does), so the read is evaluated inside the sandbox, where getElementById returns happy-dom's own HTMLElement.
+ * @param ctx - The DOM test context.
+ * @param id - The element's id.
+ * @returns Whether the element carries the attribute, null when the page holds no element under the id, so a missing element reads neither shown nor hidden.
  */
-export function getDisplay(ctx: DisposableDomTestContext, id: string): string {
+export function hiddenOf(ctx: DisposableDomTestContext, id: string): boolean | null {
 
-  return ctx.evaluate("(document.getElementById('" + id + "') && document.getElementById('" + id + "').style.display) || ''") as string;
+  return ctx.evaluate("document.getElementById('" + id + "')?.hidden ?? null") as boolean | null;
 }
 
 /**
@@ -167,17 +169,6 @@ export function dialogOpen(ctx: DisposableDomTestContext, id: string): boolean {
 export function servedDialog(ctx: DisposableDomTestContext): string | null {
 
   return readTopLayer(ctx.document).elements.findLast((element) => element.matches(":modal"))?.id ?? null;
-}
-
-/**
- * Reads the text of every style element the page holds, in document order, for a row that asserts a rule's text where happy-dom resolves no light-dark() or
- * color-mix() color for the computed style to show. The top layer stand-in's own style element is the harness's and no sheet of the page's, so it is set aside.
- * @param ctx - The DOM test context.
- * @returns The page's style text, one element's after another.
- */
-export function readSheets(ctx: DisposableDomTestContext): string {
-
-  return ctx.evaluate("Array.from(document.querySelectorAll('style:not([data-harness-top-layer])'), (style) => style.textContent).join('\\n')") as string;
 }
 
 /**
@@ -415,29 +406,6 @@ export function saveCellEditor(ctx: DisposableDomTestContext, key: string, value
     "(() => { const input = document.querySelector('#display-row-" + key + " input.inline-edit'); input.value = '" + value + "';" +
     " input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })); })();"
   );
-}
-
-/**
- * Reads whether the add form shows its Show Advanced Options section open.
- * @param ctx - The DOM test context.
- * @returns Whether the section's details element is open.
- */
-export function advancedOpen(ctx: DisposableDomTestContext): boolean {
-
-  return ctx.evaluate("document.getElementById('add-advanced').open") as boolean;
-}
-
-/**
- * Reads the label the add form's Show Advanced Options summary shows: the text of each label the stylesheet leaves displayed for its section's state. happy-dom keeps
- * an element's computed style until the element or its parent changes, where a browser restyles the labels as their section opens, so each label is marked
- * afresh before it is read.
- * @param ctx - The DOM test context.
- * @returns The label shown.
- */
-export function advancedLabel(ctx: DisposableDomTestContext): string {
-
-  return ctx.evaluate("Array.from(document.querySelectorAll('#add-advanced > summary > span')).filter((label) => { label.toggleAttribute('data-harness-restyle'); " +
-    "return window.getComputedStyle(label).display !== 'none'; }).map((label) => label.textContent).join('')") as string;
 }
 
 /**

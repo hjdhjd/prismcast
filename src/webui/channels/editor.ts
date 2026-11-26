@@ -590,9 +590,9 @@ export function readEditFormView(key: string): EditFormView {
 }
 
 /**
- * Resets a field of a channel's edit form to its predefined default: the default its data-default attribute carries is set, the modified treatment goes (the border
- * accent, the dot and the reset button), and input and change events go out, so what follows a field, the tag boxes' hidden field among them, follows it as the
- * settings form's reset does.
+ * Resets a field of a channel's edit form to its predefined default: the default its data-default attribute carries is set, the modified treatment goes (the dot
+ * and the reset button), and input and change events go out, so what follows a field, the tag boxes' hidden field among them, follows it as the settings form's
+ * reset does.
  * @param inputId - The field's id.
  */
 export function resetChannelField(inputId: string): void {
@@ -617,7 +617,6 @@ export function resetChannelField(inputId: string): void {
 
   if(row) {
 
-    row.classList.remove("modified");
     row.querySelector(".modified-dot")?.remove();
     row.querySelector(".btn-reset")?.remove();
   }

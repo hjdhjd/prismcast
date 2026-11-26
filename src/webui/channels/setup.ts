@@ -194,7 +194,7 @@ function renderSetupStep(step: number): void {
     case 3: {
 
       content.innerHTML = "<p class=\"wizard-hint\">Your services are ready. Click Finish to complete setup. You can browse and manage channels anytime using the " +
-        "Browse Channels button.</p><div class=\"wizard-step-centered\"><p class=\"wizard-step-summary\">Selected " +
+        "Browse Service Channels button.</p><div class=\"wizard-step-centered\"><p class=\"wizard-step-summary\">Selected " +
         plural(openState().selectedServices.length, "service") + ".</p></div>";
 
       break;

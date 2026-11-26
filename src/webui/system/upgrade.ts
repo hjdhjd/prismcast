@@ -96,7 +96,7 @@ export async function startUpgrade(opener: Nullable<HTMLElement> = null): Promis
     }
 
     closeChangelogModal();
-    upgrading = showToast("Upgrading PrismCast...", { duration: 0, type: "info" });
+    upgrading = showToast("Upgrading PrismCast...", { busy: true, duration: 0, type: "info" });
 
     const outcome = await readAnswer<UpgradeOutcome>(await fetch("/upgrade", { method: "POST" }));
 

@@ -162,8 +162,9 @@ const SLOW_REQUEST_MS = 1000;
 // Browser-initiated asset requests that return 404. These are noise from browsers automatically requesting files that do not exist.
 const BROWSER_ASSET_PATTERNS = [ "/apple-touch-icon", "/favicon", "/robots.txt", "/site.webmanifest" ];
 
-// High-frequency polling endpoints and the page's static assets, skipped in filtered mode when they succeed.
-const FILTERED_SKIP_PATTERNS = [ "/logs", "/health", "/favicon", "/logo.png", "/logo.svg", "/apple-touch-icon", "/icons/", "/manifest.webmanifest", "/static/" ];
+// High-frequency polling endpoints and the page's static assets, its module files and its stylesheets among them, skipped in filtered mode when they succeed.
+const FILTERED_SKIP_PATTERNS = [ "/logs", "/health", "/favicon", "/logo.png", "/logo.svg", "/apple-touch-icon", "/icons/", "/manifest.webmanifest", "/static/",
+  "/styles/" ];
 
 // Streaming and management endpoints, always logged in filtered mode because they mark what the server is actually doing.
 const FILTERED_IMPORTANT_PATTERNS = [ "/stream", "/streams", "/config", "/playlist", "/debug" ];

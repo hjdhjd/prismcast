@@ -183,7 +183,7 @@ function strategyFieldsHtml(state: ProfileWizardState): string {
     return "";
   }
 
-  let html = "<hr style=\"border: none; border-top: 1px solid var(--border-default); margin: 16px 0;\">";
+  let html = "<hr class=\"wizard-divider\">";
 
   for(const field of strategy.fields) {
 
@@ -191,12 +191,12 @@ function strategyFieldsHtml(state: ProfileWizardState): string {
 
     if(field.type === "text") {
 
-      const optional = field.required ? "" : " <span style=\"color: var(--text-muted);\">(optional)</span>";
+      const optional = field.required ? "" : " <span class=\"wizard-label-note\">(optional)</span>";
 
       html += "<div class=\"field-group\">";
       html += "<label class=\"wizard-label\" for=\"wizard-sf-" + field.id + "\">" + field.label + optional + "</label>";
-      html += "<input type=\"text\" id=\"wizard-sf-" + field.id + "\" data-field=\"" + field.id + "\" value=\"" + escapeHtml((typeof value === "string") ? value : "") +
-        "\"";
+      html += "<input type=\"text\" class=\"form-input\" id=\"wizard-sf-" + field.id + "\" data-field=\"" + field.id + "\" value=\"" +
+        escapeHtml((typeof value === "string") ? value : "") + "\"";
 
       if(field.placeholder) {
 
@@ -312,20 +312,20 @@ function domainRowHtml(domain: WizardDomain, index: number): string {
 
   html += "<div class=\"field-group\">";
   html += "<label class=\"wizard-label\">Domain</label>";
-  html += "<input type=\"text\" class=\"domain-input\" value=\"" + escapeHtml(domain.domain) + "\" placeholder=\"e.g., watch.sling.com\">";
+  html += "<input type=\"text\" class=\"form-input domain-input\" value=\"" + escapeHtml(domain.domain) + "\" placeholder=\"e.g., watch.sling.com\">";
   html += "</div>";
   html += "<div class=\"field-group\">";
   html += "<label class=\"wizard-label\">Service Name</label>";
-  html += "<input type=\"text\" class=\"provider-input\" value=\"" + escapeHtml(domain.service) + "\" placeholder=\"e.g., Sling TV\">";
+  html += "<input type=\"text\" class=\"form-input provider-input\" value=\"" + escapeHtml(domain.service) + "\" placeholder=\"e.g., Sling TV\">";
   html += "</div>";
   html += "<div class=\"field-group\">";
-  html += "<label class=\"wizard-label\">Service Tag <span style=\"color: var(--text-muted);\">(auto-filled)</span></label>";
-  html += "<input type=\"text\" class=\"provider-tag-input\" value=\"" + escapeHtml(domain.serviceTag) + "\" placeholder=\"auto-generated\">";
+  html += "<label class=\"wizard-label\">Service Tag <span class=\"wizard-label-note\">(auto-filled)</span></label>";
+  html += "<input type=\"text\" class=\"form-input provider-tag-input\" value=\"" + escapeHtml(domain.serviceTag) + "\" placeholder=\"auto-generated\">";
   html += "<div class=\"field-hint\">Identifier for the service on your list. Auto-generated from the service name.</div>";
   html += "</div>";
   html += "<div class=\"field-group\">";
-  html += "<label class=\"wizard-label\">Icon Address <span style=\"color: var(--text-muted);\">(optional)</span></label>";
-  html += "<input type=\"text\" class=\"icon-url-input\" value=\"" + escapeHtml(domain.iconUrl) + "\" placeholder=\"e.g., https://example.com/icon.png\">";
+  html += "<label class=\"wizard-label\">Icon Address <span class=\"wizard-label-note\">(optional)</span></label>";
+  html += "<input type=\"text\" class=\"form-input icon-url-input\" value=\"" + escapeHtml(domain.iconUrl) + "\" placeholder=\"e.g., https://example.com/icon.png\">";
   html += "<div class=\"field-hint\">The address of an icon for the service, which PrismCast shows in place of guessing one from the domain.</div>";
   html += "</div>";
 
@@ -449,8 +449,8 @@ function baseStepHtml(state: ProfileWizardState): string {
   let html = "<div class=\"field-group\">";
 
   html += "<label class=\"wizard-label\" for=\"wizard-profile-name\">Profile Name</label>";
-  html += "<input type=\"text\" id=\"wizard-profile-name\" value=\"" + escapeHtml(state.profileName) + "\" placeholder=\"e.g., myService\"" +
-    (state.editMode ? " readonly style=\"opacity: 0.6; cursor: not-allowed;\"" : "") + ">";
+  html += "<input type=\"text\" class=\"form-input\" id=\"wizard-profile-name\" value=\"" + escapeHtml(state.profileName) + "\" placeholder=\"e.g., myService\"" +
+    (state.editMode ? " readonly" : "") + ">";
   html += "<div class=\"field-hint\">" + (state.editMode ? "Profile name cannot be changed." : "Unique identifier. Letters, numbers, and hyphens only.") + "</div>";
   html += "</div>";
   html += "<label class=\"wizard-label\">Base Profile</label>";
@@ -521,7 +521,7 @@ function fieldsStepHtml(state: ProfileWizardState): string {
   const { fields } = registries();
   let html = "<label class=\"wizard-label\">Profile Flags</label>";
 
-  html += "<div class=\"field-hint\" style=\"margin-bottom: 12px;\">These override the base profile. Only change what differs from " + state.baseProfile + ".</div>";
+  html += "<div class=\"field-hint\">These override the base profile. Only change what differs from " + state.baseProfile + ".</div>";
 
   for(const field of fields.filter((each) => each.type === "boolean")) {
 
@@ -535,9 +535,9 @@ function fieldsStepHtml(state: ProfileWizardState): string {
 
   for(const field of fields.filter((each) => each.type === "text")) {
 
-    html += "<div class=\"field-group\" style=\"margin-top: 12px;\">";
-    html += "<label class=\"wizard-label\" for=\"wizard-field-" + field.id + "\">" + field.label + " <span style=\"color: var(--text-muted);\">(optional)</span></label>";
-    html += "<input type=\"text\" class=\"wizard-field-input\" data-field-id=\"" + field.id + "\" id=\"wizard-field-" + field.id + "\" value=\"" +
+    html += "<div class=\"field-group wizard-flag-field\">";
+    html += "<label class=\"wizard-label\" for=\"wizard-field-" + field.id + "\">" + field.label + " <span class=\"wizard-label-note\">(optional)</span></label>";
+    html += "<input type=\"text\" class=\"form-input wizard-field-input\" data-field-id=\"" + field.id + "\" id=\"wizard-field-" + field.id + "\" value=\"" +
       escapeHtml(state.fieldValues[field.id] ?? "") + "\" placeholder=\"" + escapeHtml(field.placeholder ?? "") + "\">";
     html += "<div class=\"field-hint\">" + (field.hint ?? "") + "</div>";
     html += "</div>";
@@ -598,9 +598,10 @@ function reviewStepHtml(state: ProfileWizardState): string {
   }
 
   html += "</table>";
-  html += "<div class=\"field-group\" style=\"margin-top: 16px;\">";
-  html += "<label class=\"wizard-label\" for=\"wizard-description\">Description <span style=\"color: var(--text-muted);\">(optional)</span></label>";
-  html += "<textarea id=\"wizard-description\" placeholder=\"Optional description for documentation.\">" + escapeHtml(state.description) + "</textarea>";
+  html += "<div class=\"field-group wizard-review-field\">";
+  html += "<label class=\"wizard-label\" for=\"wizard-description\">Description <span class=\"wizard-label-note\">(optional)</span></label>";
+  html += "<textarea class=\"form-input\" id=\"wizard-description\" placeholder=\"Optional description for documentation.\">" + escapeHtml(state.description) +
+    "</textarea>";
 
   return html + "</div>";
 }
@@ -652,7 +653,7 @@ function renderProfileStep(step: number): void {
     case 4: {
 
       content.innerHTML = "<label class=\"wizard-label\">Domain Mapping</label>" +
-        "<div class=\"field-hint\" style=\"margin-bottom: 12px;\">Map a streaming site domain to this profile.</div>" +
+        "<div class=\"field-hint\">Map a streaming site domain to this profile.</div>" +
         state.domains.map((domain, index) => domainRowHtml(domain, index)).join("") +
         "<button type=\"button\" class=\"btn-link wizard-add-domain\" id=\"wizard-add-domain-btn\" data-click-action=\"" + ACTIONS.addWizardDomain +
         "\">+ Add another domain</button>";

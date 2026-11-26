@@ -1,13 +1,12 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * ui.test.ts: Unit tests for the shared UI building blocks in ui.ts. The exports include pure CSS and HTML string generators (generateBaseStyles,
- * generateTabStyles, generateTabButton, generateTabPanel, generatePageWrapper) and a barrel re-export of components.ts. The tests verify structural guarantees
- * (key class names, balanced braces). The page's tab selection and theme choice, which its modules apply before the first paint, are run against addresses and
- * stored choices through a stand-in for the browser's local storage, and the landing and debug pages are rendered through their routes, so every custom property
- * each page reads is held to a definition.
+ * ui.test.ts: Unit tests for the page wrapper and the main tab markup in ui.ts, the pure HTML string generators generateTabButton, generateTabPanel and
+ * generatePageWrapper, each read for its structure. The page's tab selection and theme choice, which its modules apply before the first paint, are run against
+ * addresses and stored choices through a stand-in for the browser's local storage, and the landing and debug pages are rendered through their routes with the sheets
+ * they link, so every custom property each page reads is held to a definition.
  */
 import { after, before, describe, test } from "node:test";
-import { generateBaseStyles, generatePageWrapper, generateTabButton, generateTabPanel, generateTabStyles, selectedTabSelector } from "./ui.ts";
+import { generatePageWrapper, generateTabButton, generateTabPanel } from "./ui.ts";
 import type { AddressInfo } from "node:net";
 import type { Nullable } from "../types/index.ts";
 import type { Server } from "node:http";
@@ -23,6 +22,7 @@ import { safeStorageGet } from "../webui/kit/storage.ts";
 import { selectTabs } from "../webui/tabs/selection.ts";
 import { setupDebugEndpoint } from "./debug.ts";
 import { setupRootEndpoint } from "./root/index.ts";
+import { setupStylesheetEndpoint } from "./stylesheet.ts";
 import { themeChoice } from "../webui/kit/theme.ts";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
 
@@ -91,150 +91,6 @@ function storedTheme(stored: Nullable<string> | undefined): Nullable<string> {
   return withStorage(saved, () => themeChoice(safeStorageGet(THEME_CHOICE.storageKey)));
 }
 
-describe("generateBaseStyles", () => {
-
-  test("returns a non-empty CSS string", () => {
-
-    const css = generateBaseStyles();
-
-    assert.equal(typeof css, "string");
-    assert.ok(css.length > 0);
-  });
-
-  test("declares core layout selectors (body, headings, links)", () => {
-
-    const css = generateBaseStyles();
-
-    assert.match(css, /body \{/);
-    assert.match(css, /h1 \{/);
-    assert.match(css, /h2 \{/);
-    assert.match(css, /h3 \{/);
-    assert.match(css, /a \{/);
-  });
-
-  test("declares the status box and badge component classes", () => {
-
-    const css = generateBaseStyles();
-
-    assert.match(css, /\.success \{/);
-    assert.match(css, /\.error \{/);
-    assert.match(css, /\.warning \{/);
-    assert.match(css, /\.badge \{/);
-  });
-
-  test("declares the flag and tag badge shapes after the base badge rule, so they win at equal specificity", () => {
-
-    // The shape rules and the base rule are single-class selectors, so the cascade settles their shared properties by order: each shape rule must start later
-    // in the stylesheet than the base rule it overrides.
-    const css = generateBaseStyles();
-    const base = css.indexOf(".badge {");
-    const flag = css.indexOf(".badge-flag { font-size: 10px; letter-spacing: 0.5px; padding: 1px 5px; text-transform: uppercase; }");
-    const tag = css.indexOf(".badge-tag { border: 1px solid var(--border-default); border-radius: 10px; font-weight: 500; margin: 1px 2px; padding: 1px 7px; }");
-
-    assert.notEqual(base, -1, "the base badge rule is declared");
-    assert.notEqual(flag, -1, "the flag shape rule is declared");
-    assert.notEqual(tag, -1, "the tag shape rule is declared");
-    assert.ok(flag > base, "the flag shape rule follows the base rule");
-    assert.ok(tag > base, "the tag shape rule follows the base rule");
-  });
-
-  test("declares button variant classes", () => {
-
-    const css = generateBaseStyles();
-
-    for(const variant of [ "primary", "secondary", "danger", "success", "edit", "delete" ]) {
-
-      assert.match(css, new RegExp("\\.btn-" + variant), "should declare .btn-" + variant);
-    }
-  });
-
-  test("a link styled as a button never underlines on hover, while any other link does", () => {
-
-    // The button rule's selector outranks the link hover rule on specificity, so their order in the sheet does not matter and the row reads each one alone.
-    const lines = generateBaseStyles().split("\n");
-
-    assert.ok(lines.includes("a.btn:hover { text-decoration: none; }"), "a link styled as a button keeps no underline on hover");
-    assert.ok(lines.includes("a:hover { text-decoration: underline; }"), "any other link underlines on hover");
-  });
-
-  test("declares form input/select/checkbox classes", () => {
-
-    const css = generateBaseStyles();
-
-    assert.match(css, /\.form-input \{/);
-    assert.match(css, /\.form-select \{/);
-    assert.match(css, /\.form-checkbox \{/);
-  });
-
-  test("puts a row's label on a line above its field at phone width and breaks long code in running text there, each in its own phone block", () => {
-
-    /* A row that is not a checkbox row wraps with no row gap, its own label taking the first line whole, and a field with no narrow or medium width class fills
-     * its line and may shrink; the settings label's minimum width is lifted in every row. Code in running text breaks to fit, while code in a table cell stays
-     * whole. Each phone block sits on one line of the sheet, so each assertion reads the line its block opens rather than a match anywhere in the sheet.
-     */
-    const lines = generateBaseStyles().split("\n");
-    const rule = (opening: string): string => lines.find((line) => line.startsWith(opening)) ?? "";
-    const rows = rule("@media (max-width: 768px) { .form-row");
-    const code = rule("@media (max-width: 768px) { code ");
-    const field = ".form-row > .form-input:not(.field-narrow):not(.field-medium), .form-row > .form-select:not(.field-narrow):not(.field-medium) " +
-      "{ flex: 1 1 0; min-width: 0; }";
-
-    assert.ok(rows.includes(".form-row:not(.form-row-checkbox) { flex-wrap: wrap; row-gap: 0; }"), "a row that is not a checkbox row wraps with no row gap");
-    assert.ok(rows.includes(".form-row:not(.form-row-checkbox) > label { flex-basis: 100%; }"), "that row's own label takes the first line whole");
-    assert.ok(rows.includes(field), "a field with no narrow or medium width class fills its line and may shrink");
-    assert.ok(rows.includes(".form-row > .form-label { min-width: 0; }"), "the settings label's minimum width is lifted in every row");
-    assert.ok(code.includes("code { overflow-wrap: anywhere; }"), "code in running text breaks to fit");
-    assert.ok(code.includes("td code { overflow-wrap: normal; }"), "code in a table cell stays whole");
-  });
-
-  test("an Advanced tab section's summary draws as its full-width row, its ring inside the section and its chevron turned while the section is open", () => {
-
-    // The header's rule runs across lines of the sheet, so each assertion reads the sheet with its line breaks taken out.
-    const css = generateBaseStyles().replaceAll("\n", "");
-
-    assert.ok(css.includes(".section-header { display: flex; align-items: center; padding: 14px 18px; cursor: pointer; background: var(--surface-elevated); " +
-      "transition: background 0.15s; user-select: none; }"), "the row's own declarations, a flex row drawing no disclosure marker");
-    assert.ok(css.includes(".section-header:focus-visible { outline: 2px solid var(--interactive-primary); outline-offset: -2px; }"),
-      "a focus ring drawn inside the edge the section clips at");
-    assert.ok(css.includes(".advanced-section[open] > .section-header .section-chevron { transform: rotate(90deg); }"), "the chevron turns while the section is open");
-    assert.equal([ ".section-header.expanded", ".section-header[aria-expanded", ".section-content.expanded" ].some((rule) => css.includes(rule)), false,
-      "and no rule reads a state class or attribute of the page's own");
-  });
-
-  test("uses var(--*) references throughout (theme-aware)", () => {
-
-    // Negative test: hard-coded colors would defeat dark-mode support. We sample a few known variables to ensure the convention is followed.
-    const css = generateBaseStyles();
-
-    assert.match(css, /var\(--text-primary\)/);
-    assert.match(css, /var\(--surface-page\)/);
-    assert.match(css, /var\(--interactive-primary\)/);
-  });
-
-  test("contains balanced braces", () => {
-
-    const css = generateBaseStyles();
-    const opens = (css.match(/\{/g) ?? []).length;
-    const closes = (css.match(/\}/g) ?? []).length;
-
-    assert.equal(opens, closes);
-  });
-
-  test("produces stable output across two calls", () => {
-
-    assert.equal(generateBaseStyles(), generateBaseStyles());
-  });
-});
-
-describe("selectedTabSelector", () => {
-
-  test("lists one entry per tab, each matching the tab's element while the root attribute selects that tab", () => {
-
-    assert.equal(selectedTabSelector(SUBTAB_GROUP, (id) => "#subtab-" + id), ":root[data-active-config-subtab=\"settings\"] #subtab-settings, " +
-      ":root[data-active-config-subtab=\"advanced\"] #subtab-advanced, :root[data-active-config-subtab=\"backup\"] #subtab-backup");
-  });
-});
-
 describe("selectTabs", () => {
 
   test("takes each group's tab from the address first, a subtab only while the address names its parent tab", () => {
@@ -260,39 +116,6 @@ describe("selectTabs", () => {
   test("selects from the address and the defaults when storage throws on every read", () => {
 
     assert.deepEqual(runSelection({ hash: "#channels", saved: null }), { "data-active-config-subtab": "settings", "data-active-tab": "channels" });
-  });
-});
-
-describe("generateTabStyles", () => {
-
-  test("declares the tab-bar, tab-btn, and tab-panel classes", () => {
-
-    const css = generateTabStyles(MAIN_GROUP);
-
-    assert.match(css, /\.tab-bar \{/);
-    assert.match(css, /\.tab-btn \{/);
-    assert.match(css, /\.tab-panel \{/);
-  });
-
-  test("shows the panel and marks the button of the tab the root attribute selects, has-error included", () => {
-
-    const css = generateTabStyles(MAIN_GROUP);
-
-    assert.ok(css.includes(selectedTabSelector(MAIN_GROUP, (id) => "#panel-" + id) + " { display: block; }"), "the selected panel shows");
-    assert.ok(css.includes(selectedTabSelector(MAIN_GROUP, (id) => ".tab-btn[data-category=\"" + id + "\"]") + " { background: var(--tab-bg-active);"),
-      "the selected button is marked");
-    assert.ok(css.includes(selectedTabSelector(MAIN_GROUP, (id) => ".tab-btn.has-error[data-category=\"" + id + "\"]") + " { color: var(--tab-error); }"),
-      "a selected button with an error keeps the error color");
-    assert.doesNotMatch(css, /\.active\b/, "no rule reads an active class");
-  });
-
-  test("contains balanced braces", () => {
-
-    const css = generateTabStyles(MAIN_GROUP);
-    const opens = (css.match(/\{/g) ?? []).length;
-    const closes = (css.match(/\}/g) ?? []).length;
-
-    assert.equal(opens, closes);
   });
 });
 
@@ -336,21 +159,24 @@ describe("generateTabButton", () => {
 
 describe("generateTabPanel", () => {
 
-  test("wraps the content in a tab-panel div with the correct id and no selection of its own", () => {
+  test("wraps the content in a tab-panel div with the correct id and no selection of its own, opening with the tab's own label as its title", () => {
 
-    const html = generateTabPanel("config", "<p>body</p>");
+    const html = generateTabPanel({ id: "config", label: "Configuration" }, "<p>body</p>");
 
-    assert.match(html, /<div id="panel-config" class="tab-panel" role="tabpanel">/);
-    assert.match(html, /<p>body<\/p>/);
+    assert.ok(html.startsWith("<div id=\"panel-config\" class=\"tab-panel\" role=\"tabpanel\"><h1 class=\"tab-title\">Configuration</h1><p>body</p>"),
+      "the panel opens with its title, then its content");
     assert.match(html, /<\/div>$/);
   });
 });
 
 describe("generatePageWrapper", () => {
 
+  // The address of a page's stylesheet, as the stylesheet route composes one.
+  const SHEET = "/styles/0123456789abcdef/page.css";
+
   test("returns a complete HTML document with DOCTYPE, html, head, body", () => {
 
-    const html = generatePageWrapper("Title", "/* css */", "<p>body</p>");
+    const html = generatePageWrapper("Title", SHEET, "<p>body</p>");
 
     assert.match(html, /^<!DOCTYPE html>/);
     assert.match(html, /<html lang="en">/);
@@ -363,15 +189,16 @@ describe("generatePageWrapper", () => {
 
   test("places the title in the <title> tag", () => {
 
-    const html = generatePageWrapper("My Page", "", "");
+    const html = generatePageWrapper("My Page", SHEET, "");
 
     assert.match(html, /<title>My Page<\/title>/);
   });
 
   test("links the brand's favicons, an Apple touch icon at each size, and the web manifest", () => {
 
-    // The links are the brand's own head tags at the URLs the asset routes serve, so the page links nothing those routes do not answer.
-    const html = generatePageWrapper("T", "", "");
+    // The links are the brand's own head tags at the URLs the asset routes serve, so the page links nothing those routes do not answer, then the page's
+    // stylesheet at the address the page is given.
+    const html = generatePageWrapper("T", SHEET, "");
     const links = Array.from(html.matchAll(/<link [^>]*>/g), ([link]) => link);
 
     assert.deepEqual(links, [
@@ -381,68 +208,49 @@ describe("generatePageWrapper", () => {
       "<link rel=\"apple-touch-icon\" sizes=\"152x152\" href=\"/apple-touch-icon-152x152.png\">",
       "<link rel=\"apple-touch-icon\" sizes=\"167x167\" href=\"/apple-touch-icon-167x167.png\">",
       "<link rel=\"apple-touch-icon\" sizes=\"180x180\" href=\"/apple-touch-icon-180x180.png\">",
-      "<link rel=\"manifest\" href=\"/manifest.webmanifest\">"
+      "<link rel=\"manifest\" href=\"/manifest.webmanifest\">",
+      "<link rel=\"stylesheet\" href=\"" + SHEET + "\">"
     ]);
   });
 
   test("includes the viewport meta tag for mobile rendering", () => {
 
-    const html = generatePageWrapper("T", "", "");
+    const html = generatePageWrapper("T", SHEET, "");
 
     assert.match(html, /<meta name="viewport" content="width=device-width, initial-scale=1\.0">/);
   });
 
   test("includes the color-scheme meta tag for native dark mode hints", () => {
 
-    const html = generatePageWrapper("T", "", "");
+    const html = generatePageWrapper("T", SHEET, "");
 
     assert.match(html, /<meta name="color-scheme" content="light dark">/);
   });
 
-  test("places theme styles before the caller's styles inside <style>", () => {
-
-    // Boundary: theme styles MUST come first so caller-supplied styles can reference the CSS variables. We use a sentinel string in caller styles that should
-    // appear after the theme-side --surface-page declaration.
-    const html = generatePageWrapper("T", ".my-class { color: red; }", "");
-    const styleStart = html.indexOf("<style>");
-    const styleEnd = html.indexOf("</style>");
-
-    assert.notEqual(styleStart, -1, "<style> tag should be present");
-    assert.notEqual(styleEnd, -1, "</style> tag should be present");
-
-    const inside = html.slice(styleStart, styleEnd);
-    const surfaceIdx = inside.indexOf("--surface-page");
-    const classIdx = inside.indexOf(".my-class");
-
-    assert.notEqual(surfaceIdx, -1, "theme variables should appear inside <style>");
-    assert.notEqual(classIdx, -1, "caller styles should appear inside <style>");
-    assert.ok(surfaceIdx < classIdx, "theme variables should appear before caller styles");
-  });
-
   test("inserts body content inside <body>", () => {
 
-    const html = generatePageWrapper("T", "", "<main>hello</main>");
+    const html = generatePageWrapper("T", SHEET, "<main>hello</main>");
 
     assert.match(html, /<body>\n<main>hello<\/main>/);
   });
 
-  test("places the head tags it is given in the head, ahead of the styles, and none in the body", () => {
+  test("places the head tags it is given and the stylesheet link in the head, and none in the body", () => {
 
     // The head tags are the page's entry and its preload links, which start the modules' fetch while the rest of the head parses.
     const tags = "<link rel=\"modulepreload\" href=\"/static/t/webui/a.js\">\n<script blocking=\"render\" src=\"/static/t/webui/a.js\" type=\"module\"></script>";
-    const html = generatePageWrapper("T", "", "<p>x</p>", tags);
+    const html = generatePageWrapper("T", SHEET, "<p>x</p>", tags);
     const head = html.slice(html.indexOf("<head>"), html.indexOf("</head>"));
     const body = html.slice(html.indexOf("<body>"), html.indexOf("</body>"));
 
     assert.ok(head.includes(tags), "the head carries the tags as given");
-    assert.ok(head.indexOf(tags) < head.indexOf("<style>"), "ahead of the styles");
-    assert.doesNotMatch(body, /<script|modulepreload/, "and the body carries none of them");
+    assert.ok(head.includes("<link rel=\"stylesheet\" href=\"" + SHEET + "\">"), "and the stylesheet link");
+    assert.doesNotMatch(body, /<script|modulepreload|stylesheet/, "and the body carries none of them");
   });
 
   test("renders without scripts when none are provided (boundary)", () => {
 
     // The default empty string writes no script tag anywhere in the document beyond what the body content holds.
-    const html = generatePageWrapper("T", "", "<p>x</p>");
+    const html = generatePageWrapper("T", SHEET, "<p>x</p>");
 
     assert.doesNotMatch(html, /<script/);
   });
@@ -475,6 +283,7 @@ describe("the custom properties the rendered pages read", () => {
 
     setupRootEndpoint(app);
     setupDebugEndpoint(app);
+    setupStylesheetEndpoint(app);
 
     server = await new Promise((resolve, reject) => {
 
@@ -494,20 +303,26 @@ describe("the custom properties the rendered pages read", () => {
   test("every var() each page reads, fallbacks included, is a token the theme declares for every mode or a custom property of the page's own", async () => {
 
     /* A var(--name) whose name is defined nowhere resolves to nothing, and the browser drops the declaration it sits in without a word, so a token lost from the
-     * theme would fail silently. Each page is read whole - its markup, its styles and its scripts - with every module its entries load, and every reference
-     * counts, a fallback's included. The theme's names are read from its :root block alone, because a token declared
+     * theme would fail silently. Each page is read whole - its markup, the stylesheet it links as the stylesheet route answers it, and its scripts - with every
+     * module its entries load, and every reference counts, a fallback's included. The theme's names are read from its :root block alone, because a token declared
      * only under a forced mode would be undefined in the other. The page's own custom properties are the debug page's grid measures, which set no color.
      */
     const themeCss = generateThemeStyles();
     const themeNames = new Set(Array.from(themeCss.slice(0, themeCss.indexOf("\n}")).matchAll(/(--[a-z0-9-]+)\s*:/g), ([ , name = "" ]) => name));
+    const get = async (address: string): Promise<string> => (await fetch("http://127.0.0.1:" + String(port) + address)).text();
 
     const pages = await Promise.all([ { entries: [ "webui/loadGuard.ts", "webui/landing.ts" ], page: "/" }, { entries: ["webui/debug.ts"], page: "/debug" } ]
-      .map(async ({ entries, page }) => ({ body: await (await fetch("http://127.0.0.1:" + String(port) + page)).text(),
-        modules: Array.from((await readPageModules(entries)).values()).join("\n"), page })));
+      .map(async ({ entries, page }) => {
 
-    for(const { body, modules, page } of pages) {
+        const markup = await get(page);
+        const sheet = await get(/<link rel="stylesheet" href="([^"]+)">/.exec(markup)?.[1] ?? "/");
 
-      assert.ok(body.includes(themeCss), page + " carries the theme's styles");
+        return { body: markup + "\n" + sheet, modules: Array.from((await readPageModules(entries)).values()).join("\n"), page, sheet };
+      }));
+
+    for(const { body, modules, page, sheet } of pages) {
+
+      assert.ok(sheet.includes(themeCss), page + " links its sheet, which carries the theme's declarations");
 
       const pageNames = new Set(Array.from(body.replace(themeCss, "").matchAll(/(--[a-z0-9-]+)\s*:/g), ([ , name = "" ]) => name));
       const referenced = new Set(Array.from((body + "\n" + modules).matchAll(/var\(\s*(--[a-z0-9-]+)/g), ([ , name = "" ]) => name));

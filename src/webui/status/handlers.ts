@@ -6,11 +6,14 @@
 import type { ChannelPatch, channelTable } from "../kit/channelTable.ts";
 import { HARDWARE_ACCELERATION_GLYPH, HARDWARE_ACCELERATION_TITLE, formatCaptureCodecLabel } from "../../streaming/codec.shared.ts";
 import type { LoginAlertView, LoginCheckView } from "../../routes/root/loginAlert.shared.ts";
-import type { RenderedSystemStatus, SourceAttemptStatus, StreamRemoval, StreamStatus } from "../../streaming/statusEmitter.shared.ts";
-import { captureSurfaceReasonLabels, clientTypeLabels, healthColorVars, healthLabels, resolutionLabels, rowTints } from "./labels.ts";
+import type { RenderedSystemStatus, SourceAttemptStatus, StreamHealthStatus, StreamRemoval, StreamStatus } from "../../streaming/statusEmitter.shared.ts";
+import { captureSurfaceReasonLabels, clientTypeLabels, healthLabels, resolutionLabels } from "./labels.ts";
 import type { channelDisplayHtml, processServiceDisplays, serviceIconHtml } from "../kit/render.ts";
 import type { dismissToast, showToast } from "../kit/toast.ts";
 import { formatCaptureRate, formatMegabits } from "../../utils/rates.shared.ts";
+import { generateBadge, generateStatusDot } from "../../routes/components.shared.ts";
+import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import { HEALTH_ATTRIBUTE } from "../../routes/theme.shared.ts";
 import { LOGIN_ALERT_MENU } from "../../routes/root/loginAlert.shared.ts";
 import { MAIN_TAB_GROUP } from "../../routes/root/tabGroups.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
@@ -21,7 +24,6 @@ import type { TabActivated } from "../tabs/tabs.ts";
 import type { copyToClipboard } from "../kit/clipboard.ts";
 import type { dropdowns } from "../kit/dropdowns.ts";
 import { escapeHtml } from "../../utils/markup.shared.ts";
-import { generateBadge } from "../../routes/components.shared.ts";
 import type { updateBrowseLoginCard } from "../channels/browse.ts";
 import type { updateRestartDialogStatus } from "../system/restart.ts";
 
@@ -321,13 +323,12 @@ function getRecoveringLabel(level: number): string {
   }
 }
 
-// Get health badge HTML using CSS variables for theme-aware colors.
+// Get health badge HTML: the dot naming the stream's health state, which the stylesheet colors for the mode the page shows, and the state's label.
 function getHealthBadge(health: string, level: number): string {
 
   const label = (health === "recovering") ? getRecoveringLabel(level) : (healthLabels[health] ?? health);
 
-  return "<span class=\"status-dot\" style=\"color: " + (healthColorVars[health] ?? "var(--text-muted)") + ";\">&#9679;</span> " +
-    "<span style=\"color: var(--text-secondary);\">" + label + "</span>";
+  return generateStatusDot(health) + " <span class=\"stream-health-label\">" + label + "</span>";
 }
 
 // Format the per-stream "last issue" line for the detail panel. Returns "None" for streams that have not yet hit a health event; otherwise an "{Issue} at {time}
@@ -474,8 +475,8 @@ function renderDetailStarted(s: StreamView): string {
  */
 interface BrowserHealthView {
 
-  // The dot's color.
-  readonly color: string;
+  // The health state the dot names, whose color the panel's legend explains.
+  readonly health: StreamHealthStatus;
 
   // The markup the indicator shows after the dot, empty when the dot stands alone.
   readonly label: string;
@@ -495,7 +496,7 @@ function writeBrowserHealth(view: BrowserHealthView, ctx: HandlerContext): void 
     return;
   }
 
-  healthEl.innerHTML = "<span class=\"status-dot\" style=\"color: " + view.color + ";\">&#9679;</span>" + view.label;
+  healthEl.innerHTML = generateStatusDot(view.health) + view.label;
 
   const stateEl = ctx.document.getElementById("health-popover-state");
 
@@ -526,19 +527,19 @@ function updateSystemStatus(ctx: HandlerContext): void {
 
   if(!ctx.state.systemData.browser.connected) {
 
-    writeBrowserHealth({ color: "var(--stream-error)", label: " Browser offline", name: "Browser offline" }, ctx);
+    writeBrowserHealth({ health: "error", label: " Browser offline", name: "Browser offline" }, ctx);
   } else if(ctx.state.systemData.browser.captureImpaired) {
 
     writeBrowserHealth({
 
-      color: "var(--stream-recovering)",
+      health: "recovering",
       label: " <span title=\"The browser could not start a capture. It is re-checked periodically and relaunches as soon as no stream is active, and new tunes " +
         "are refused until it can start one.\">Browser relaunch pending</span>",
       name: "Browser relaunch pending"
     }, ctx);
   } else {
 
-    writeBrowserHealth({ color: "var(--stream-healthy)", label: "", name: "Ready" }, ctx);
+    writeBrowserHealth({ health: "healthy", label: "", name: "Ready" }, ctx);
   }
 
   const active = ctx.state.systemData.streams.active;
@@ -567,14 +568,13 @@ function buildStreamPopoverContent(menu: Element, ctx: HandlerContext): void {
 
   for(const s of Object.values(ctx.state.streamData)) {
 
-    const color = healthColorVars[s.health] ?? "var(--text-muted)";
     const name = streamChannelText(s);
     const dur = Math.floor((now - new Date(s.startTime).getTime()) / 1000);
     const hwBadge = s.hardwareAccelerated ? (" <span title=\"" + HARDWARE_ACCELERATION_TITLE + "\">" + HARDWARE_ACCELERATION_GLYPH + "</span>") : "";
     const showSuffix = s.showName ? " <span class=\"stream-popover-show\">" + escapeHtml(s.showName) + "</span>" : "";
 
     html += "<div class=\"stream-popover-row\">";
-    html += "<span class=\"status-dot\" style=\"color: " + color + ";\">&#9679;</span>";
+    html += generateStatusDot(s.health);
     html += ctx.externals.channelDisplayHtml({ logoClass: "stream-popover-logo", logoUrl: s.logoUrl, name, textClass: "stream-popover-channel" });
     html += hwBadge + showSuffix;
     html += "<span class=\"stream-popover-duration\">" + formatDuration(dur) + "</span>";
@@ -651,7 +651,7 @@ function renderStreamsTable(ctx: HandlerContext): void {
 
   if(entries.length === 0) {
 
-    tbody.innerHTML = "<tr class=\"empty-row\"><td colspan=\"4\">No active streams</td></tr>";
+    tbody.innerHTML = "<tr class=\"empty-row\"><td colspan=\"4\" class=\"empty-state\">No active streams</td></tr>";
 
     return;
   }
@@ -669,13 +669,12 @@ function renderStreamsTable(ctx: HandlerContext): void {
 
     const isExpanded = ctx.state.expandedStreams[id];
     const chevron = isExpanded ? "&#9660;" : "&#9654;";
-    const rowTint = rowTints[s.health] ?? "transparent";
     const channelDisplay = ctx.externals.channelDisplayHtml({ logoClass: "channel-logo", logoUrl: s.logoUrl, name: streamChannelText(s), textClass: "channel-text" });
 
     // The row keeps its click for the mouse, and its chevron is a button the keyboard reaches. The button carries no action of its own, so the dispatcher resolves
     // a press on it to the row's action once. It names the details row while that row is rendered.
-    html += "<tr class=\"stream-row\" data-id=\"" + id + "\" data-click-action=\"toggle-stream-details\" data-stream-id=\"" + id +
-      "\" style=\"background-color: " + rowTint + ";\">";
+    html += "<tr class=\"stream-row\" data-id=\"" + id + "\" data-click-action=\"" + ACTIONS.toggleStreamDetails + "\" data-stream-id=\"" + id + "\" " +
+      HEALTH_ATTRIBUTE + "=\"" + escapeHtml(s.health) + "\">";
     html += "<td class=\"chevron\"><button type=\"button\" class=\"stream-details-toggle\" aria-expanded=\"" + String(Boolean(isExpanded)) + "\"" +
       (isExpanded ? " aria-controls=\"stream-details-" + id + "\"" : "") + " aria-label=\"" + escapeHtml("Details for " + streamChannelText(s)) + "\">" + chevron +
       "</button></td>";
@@ -781,7 +780,7 @@ function updateStreamRow(s: StreamView, ctx: HandlerContext): void {
     return;
   }
 
-  row.style.backgroundColor = rowTints[s.health] ?? "transparent";
+  row.setAttribute(HEALTH_ATTRIBUTE, s.health);
 
   const healthCell = row.querySelector(".stream-health");
 
@@ -1069,7 +1068,7 @@ function handleLoginCheck(data: LoginCheckView, ctx: HandlerContext): void {
 
   if(data.state === "checking") {
 
-    const toast = ctx.externals.showToast(data.message, { duration: 0, type: data.type });
+    const toast = ctx.externals.showToast(data.message, { busy: true, duration: 0, type: data.type });
 
     if(toast) {
 
@@ -1117,11 +1116,12 @@ function reconcileLoginChecks(views: readonly LoginCheckView[], ctx: HandlerCont
   }
 }
 
-// onerror handler for the EventSource. Replaces the system-health badge with a stalled-color dot and "Updates paused" label, and the health panel's state line
-// with the same state, so operators see the connection problem immediately.
+// onerror handler for the EventSource. Replaces the system-health badge with an offline-color dot and "Updates paused" label, and the health panel's state line
+// with the same state, so operators see the connection problem immediately. The dot names the error state, whose color the panel's legend gives to an offline
+// browser or paused live updates.
 function handleSseError(ctx: HandlerContext): void {
 
-  writeBrowserHealth({ color: "var(--stream-stalled)", label: " Updates paused", name: "Updates paused" }, ctx);
+  writeBrowserHealth({ health: "error", label: " Updates paused", name: "Updates paused" }, ctx);
 }
 
 // The header's controls, each the handler of an action the status display's start-up registers, and its lifecycle helpers, which the start-up calls. The
@@ -1204,7 +1204,6 @@ function initIPadTooltips(ctx: HandlerContext, signal: AbortSignal): void {
     tip.classList.add("visible");
     tip.style.top = String(rect.bottom + 6 + (window.scrollY || 0)) + "px";
     tip.style.left = String(rect.left + (rect.width / 2) + (window.scrollX || 0)) + "px";
-    tip.style.transform = "translateX(-50%)";
   }, { capture: true, signal });
   ctx.document.addEventListener("mouseleave", (e: Event) => {
 

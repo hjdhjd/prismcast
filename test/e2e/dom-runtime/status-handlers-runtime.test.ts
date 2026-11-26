@@ -1,10 +1,10 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * status-handlers-runtime.test.ts: DOM-runtime coverage for the PrismCast status display's handlers (src/webui/status/handlers.ts): the RUNTIME BEHAVIOR of every
- * handler, formatter, renderer, and DOM mutator the status display drives, and the display's words and colors (src/webui/status/labels.ts).
+ * handler, formatter, renderer, and DOM mutator the status display drives, and the display's words (src/webui/status/labels.ts).
  *
- * The bug class this tier catches is the one most likely to bite the operator-facing UI: an off-by-one in formatDuration's threshold ladder, a wrong CSS-variable
- * token in renderHealthCellContent, a missed branch in updateStreamRow's structural-change classifier, a stale fallback in buildStreamPopoverContent, a typo in
+ * The bug class this tier catches is the one most likely to bite the operator-facing UI: an off-by-one in formatDuration's threshold ladder, a wrong health state
+ * named in renderHealthCellContent, a missed branch in updateStreamRow's structural-change classifier, a stale fallback in buildStreamPopoverContent, a typo in
  * the system-health element id. These regressions ship past the compiler and past the rendering suite (the static HTML shell is still right) but blow up the
  * moment a status event arrives and the operator stares at a wrong number, a missing badge, or an empty popover.
  *
@@ -360,23 +360,6 @@ describe("status/labels: the display's tables", () => {
       forced: "Always Capture at Preset is on", preset: "at the preset, no recorded size" });
   });
 
-  test("healthColorVars carries CSS-variable tokens for every health tag the wire emits", () => {
-
-    /* The health-state values (healthy/buffering/recovering/stalled/error) are the wire's stream health union. Each must map to a `var(--*)` token so the badge dot
-     * picks up the theme color. We assert presence of every key plus the var() prefix so a refactor that swapped to literal hex codes (which would break theming)
-     * surfaces here.
-     */
-    const value = labels.healthColorVars;
-
-    for(const key of [ "buffering", "error", "healthy", "recovering", "stalled" ]) {
-
-      const token = value[key];
-
-      assert.ok(typeof token === "string", "healthColorVars must carry a value for '" + key + "'");
-      assert.match(token, /^var\(--/, "healthColorVars['" + key + "'] must use a CSS-variable token, not a literal color");
-    }
-  });
-
   test("healthLabels excludes 'recovering' so getRecoveringLabel can dispatch by escalation level", () => {
 
     /* The recovering state has level-dependent labels (Resuming playback / Syncing to live / Reloading player / Reloading page) that the static label map cannot
@@ -387,21 +370,6 @@ describe("status/labels: the display's tables", () => {
 
     assert.ok(!Object.hasOwn(value, "recovering"),
       "healthLabels must NOT carry a 'recovering' key - getRecoveringLabel owns that dispatch");
-  });
-
-  test("rowTints maps every health tag to a row background tint, with healthy mapping to transparent", () => {
-
-    /* The healthy row must have no tint so the table looks clean during normal operation; only problem states (buffering/recovering/stalled/error) get colored
-     * backgrounds. The 'transparent' literal for healthy is the contract - a regression that mapped healthy to a var() token would visibly tint every healthy row.
-     */
-    const value = labels.rowTints;
-
-    assert.equal(value["healthy"], "transparent");
-
-    for(const key of [ "buffering", "error", "recovering", "stalled" ]) {
-
-      assert.match(value[key] ?? "", /^var\(--/, "rowTints['" + key + "'] must use a CSS-variable token");
-    }
   });
 });
 
@@ -619,13 +587,14 @@ describe("status/handlers: getHealthBadge (pure)", () => {
 
   test("renders a status-dot span with the matching CSS-variable color and the label", () => {
 
-    /* The badge HTML is two spans: the dot (color-coded) and the label (text). We assert both pieces for the healthy case so a regression that swapped the dot
-     * character (&#9679; is a black circle), the color binding, or the label dispatch surfaces here.
+    /* The badge HTML is the dot, naming the state the stylesheet colors it for, then the label (text) in a class of its own. We assert each piece for the healthy
+     * case so a regression that swapped the dot character (&#9679; is a black circle), the state the dot names, or the label dispatch surfaces here.
      */
     const html = handlers.getHealthBadge("healthy", 0);
 
-    assert.match(html, /style="color: var\(--stream-healthy\);"/, "healthy state must use the stream-healthy CSS variable");
-    assert.match(html, /Healthy/, "label must render");
+    assert.match(html, /<span class="status-dot" data-health="healthy">/, "healthy state must name the healthy state on its dot");
+    assert.doesNotMatch(html, /\sstyle=/, "the badge carries no inline color");
+    assert.match(html, /<span class="stream-health-label">Healthy<\/span>/, "label must render");
     assert.match(html, /&#9679;/, "dot character must be the black-circle entity");
   });
 
@@ -634,18 +603,19 @@ describe("status/handlers: getHealthBadge (pure)", () => {
     const html = handlers.getHealthBadge("recovering", 2);
 
     assert.match(html, /Syncing to live/, "level 2 must surface as 'Syncing to live'");
-    assert.match(html, /var\(--stream-recovering\)/, "recovering must use the stream-recovering CSS variable");
+    assert.match(html, /<span class="status-dot" data-health="recovering">/, "recovering must name the recovering state on its dot");
+    assert.doesNotMatch(html, /\sstyle=/, "the badge carries no inline color");
   });
 
   test("unknown health state falls back to the supplied string and the muted color token", () => {
 
-    /* The (healthLabels[health] ?? health) and (healthColorVars[health] ?? var(--text-muted)) fallbacks let the badge render gracefully if the wire emits a health
-     * value the script does not recognize. We assert both fallbacks against a synthetic 'mystery' state.
+    /* The (healthLabels[health] ?? health) fallback and the dot's state as given let the badge render gracefully if the wire emits a health value the script does
+     * not recognize: the stylesheet holds no color for the state, so the dot draws in its default muted color. We assert each against a synthetic 'mystery' state.
      */
     const html = handlers.getHealthBadge("mystery", 0);
 
-    assert.match(html, /var\(--text-muted\)/, "unknown state must fall back to the muted color token");
-    assert.match(html, /mystery/, "unknown state's label must echo the input string");
+    assert.match(html, /<span class="status-dot" data-health="mystery">/, "unknown state must reach the dot as given, which the sheet draws muted");
+    assert.match(html, /<span class="stream-health-label">mystery<\/span>/, "unknown state's label must echo the input string");
   });
 });
 
@@ -1070,7 +1040,7 @@ describe("status/handlers: updateSystemStatus (DOM mutator)", () => {
       const healthEl = ctx.document.getElementById("system-health");
       const streamEl = ctx.document.getElementById("stream-count");
 
-      assert.match(healthEl?.innerHTML ?? "", /var\(--stream-healthy\)/, "connected state must use the healthy color");
+      assert.equal(healthEl?.querySelector(".status-dot")?.getAttribute("data-health"), "healthy", "connected state must name the healthy state on its dot");
       assert.ok(streamEl, "stream-count element must exist on the rendered page");
       assert.equal(streamEl.textContent, "0 streams");
       assert.equal(streamEl.classList.contains("clickable"), false, "zero-stream state must NOT carry the clickable class");
@@ -1092,7 +1062,7 @@ describe("status/handlers: updateSystemStatus (DOM mutator)", () => {
       const healthEl = ctx.document.getElementById("system-health");
 
       assert.match(healthEl?.innerHTML ?? "", /Browser offline/);
-      assert.match(healthEl?.innerHTML ?? "", /var\(--stream-error\)/, "offline state must use the error color");
+      assert.equal(healthEl?.querySelector(".status-dot")?.getAttribute("data-health"), "error", "offline state must name the error state on its dot");
     })();
   });
 
@@ -1112,7 +1082,6 @@ describe("status/handlers: updateSystemStatus (DOM mutator)", () => {
 
       const healthEl = ctx.document.getElementById("system-health");
 
-      assert.match(healthEl?.innerHTML ?? "", /var\(--stream-recovering\)/, "the relaunch-pending state must use the recovering color");
       assert.match(healthEl?.innerHTML ?? "", /Browser relaunch pending/);
 
       const tooltip = "The browser could not start a capture. It is re-checked periodically and relaunches as soon as no stream is active, and new tunes are " +
@@ -1120,6 +1089,8 @@ describe("status/handlers: updateSystemStatus (DOM mutator)", () => {
 
       assert.ok((healthEl?.innerHTML ?? "").includes("title=\"" + tooltip + "\""), "the label carries a tooltip explaining the refusal");
       assert.doesNotMatch(healthEl?.innerHTML ?? "", /Browser offline/, "a marked but connected browser is not offline");
+      assert.equal(healthEl?.querySelector(".status-dot")?.getAttribute("data-health"), "recovering",
+        "the relaunch-pending state must name the recovering state on its dot");
     })();
   });
 
@@ -1138,8 +1109,8 @@ describe("status/handlers: updateSystemStatus (DOM mutator)", () => {
       const healthEl = ctx.document.getElementById("system-health");
 
       assert.match(healthEl?.innerHTML ?? "", /Browser offline/);
-      assert.match(healthEl?.innerHTML ?? "", /var\(--stream-error\)/, "offline state must use the error color");
       assert.doesNotMatch(healthEl?.innerHTML ?? "", /Browser relaunch pending/, "disconnected outranks the mark");
+      assert.equal(healthEl?.querySelector(".status-dot")?.getAttribute("data-health"), "error", "offline state must name the error state on its dot");
     })();
   });
 
@@ -1182,11 +1153,11 @@ describe("status/handlers: updateSystemStatus (DOM mutator)", () => {
     })();
   });
 
-  // Each browser state the indicator shows, with the dot's color and the name the health panel's state line takes for it.
-  for(const { browser, color, name } of [
-    { browser: { captureImpaired: false, connected: true }, color: "var(--stream-healthy)", name: "Ready" },
-    { browser: { captureImpaired: false, connected: false }, color: "var(--stream-error)", name: "Browser offline" },
-    { browser: { captureImpaired: true, connected: true }, color: "var(--stream-recovering)", name: "Browser relaunch pending" }
+  // Each browser state the indicator shows, with the health state its dot names and the name the health panel's state line takes for it.
+  for(const { browser, health, name } of [
+    { browser: { captureImpaired: false, connected: true }, health: "healthy", name: "Ready" },
+    { browser: { captureImpaired: false, connected: false }, health: "error", name: "Browser offline" },
+    { browser: { captureImpaired: true, connected: true }, health: "recovering", name: "Browser relaunch pending" }
   ]) {
 
     test("names the " + name + " state in the health panel's state line as it writes the indicator's dot", () => {
@@ -1201,8 +1172,8 @@ describe("status/handlers: updateSystemStatus (DOM mutator)", () => {
 
         handlers.updateSystemStatus(harness.ctx);
 
-        assert.ok((ctx.document.getElementById("system-health")?.innerHTML ?? "").startsWith("<span class=\"status-dot\" style=\"color: " + color + ";\">"),
-          "the indicator's dot takes the state's color");
+        assert.ok((ctx.document.getElementById("system-health")?.innerHTML ?? "").startsWith("<span class=\"status-dot\" data-health=\"" + health + "\">"),
+          "the indicator's dot names the state whose color it takes");
         assert.equal(ctx.document.getElementById("health-popover-state")?.textContent, name, "the state line names the state");
         assert.equal(ctx.document.getElementById("health-popover-state")?.parentElement?.textContent, "Current status: " + name,
           "the line reads its label, then the state");
@@ -1240,7 +1211,7 @@ describe("status/handlers: buildStreamPopoverContent (DOM mutator)", () => {
       assert.equal(rows.length, 2, "one popover row per stream");
       assert.match(menu.innerHTML, /NBC/);
       assert.match(menu.innerHTML, /Hulu Live/);
-      assert.match(menu.innerHTML, /var\(--stream-stalled\)/, "second stream's stalled state must color its dot");
+      assert.equal(rows[1]?.querySelector(".status-dot")?.getAttribute("data-health"), "stalled", "second stream's stalled state must color its dot");
       assert.match(menu.innerHTML, /1m 5s/, "duration must be computed from now-startTime and rendered via formatDuration");
     })();
   });
@@ -1665,8 +1636,9 @@ describe("status/handlers: renderStreamsTable (DOM mutator)", () => {
       const healthyRow = ctx.document.querySelector(".stream-row[data-id=\"h\"]") as unknown as { getAttribute(name: string): string | null } | null;
       const stalledRow = ctx.document.querySelector(".stream-row[data-id=\"s\"]") as unknown as { getAttribute(name: string): string | null } | null;
 
-      assert.match(healthyRow?.getAttribute("style") ?? "", /background-color: transparent/);
-      assert.match(stalledRow?.getAttribute("style") ?? "", /background-color: var\(--stream-tint-stalled\)/);
+      // Each row names its state, from which the stylesheet tints it, and carries no tint of its own.
+      assert.deepEqual([ healthyRow?.getAttribute("data-health"), healthyRow?.getAttribute("style") ], [ "healthy", null ]);
+      assert.deepEqual([ stalledRow?.getAttribute("data-health"), stalledRow?.getAttribute("style") ], [ "stalled", null ]);
     })();
   });
 
@@ -2010,9 +1982,9 @@ describe("status/handlers: updateStreamRow (DOM mutator)", () => {
       const rowAfter = ctx.document.querySelector(".stream-row[data-id=\"alpha\"]");
 
       assert.ok(Object.is(rowBefore, rowAfter), "row element identity must be preserved (no re-render)");
-      assert.match(rowAfter?.getAttribute("style") ?? "", /background-color: var\(--stream-tint-stalled\)/);
       assert.match(rowAfter?.querySelector(".stream-show")?.textContent ?? "", /Today Show/);
       assert.match(rowAfter?.querySelector(".stream-health")?.innerHTML ?? "", /Stalled/);
+      assert.equal(rowAfter?.getAttribute("data-health"), "stalled", "the row names its new state, which the stylesheet tints");
     })();
   });
 
@@ -2362,27 +2334,6 @@ describe("status/handlers: applyLoginAlert (DOM mutator)", () => {
       handlers.applyLoginAlert(EMPTY_LOGIN_ALERT, harness.ctx);
 
       assert.equal(harness.recorder.dropdownsCloseCount, 0, "a closed menu needs no close");
-    })();
-  });
-
-  test("the served page hides the login alert while its badge is empty", () => {
-
-    /* The alert hides by the stylesheet's rule while its badge is empty, so no handler toggles its visibility. The row reads the served page's alert as its
-     * stylesheet leaves it after an empty view. The shown polarity is not read here, because this DOM's :empty also matches an element holding text, so the
-     * alert computes hidden with a service named too; a real browser's reading of it is the live check's.
-     */
-    return (async (): Promise<void> => {
-
-      await using ctx = await createDomTestContext();
-      const harness = makeHandlerContext(asDomDocument(ctx));
-
-      handlers.applyLoginAlert(EMPTY_LOGIN_ALERT, harness.ctx);
-
-      const alert = ctx.document.getElementById("login-alert");
-
-      assert.ok(alert, "precondition: the served page renders the login alert");
-      assert.equal(ctx.document.getElementById("login-alert-badge")?.textContent, "", "precondition: the badge is empty");
-      assert.equal(ctx.window.getComputedStyle(alert).display, "none", "the alert computes hidden");
     })();
   });
 });
@@ -3007,8 +2958,10 @@ describe("status/handlers: handleLoginCheck (SSE handler)", () => {
 
 describe("status/handlers: handleSseError (SSE handler)", () => {
 
-  test("replaces the system-health badge with the stalled color and 'Updates paused' label", () => {
+  test("replaces the system-health badge with the offline color and 'Updates paused' label", () => {
 
+    // The health panel's legend gives the offline color to an offline browser and to paused live updates alike, so the paused dot names the error state, as
+    // the offline one does.
     return (async (): Promise<void> => {
 
       await using ctx = await createDomTestContext();
@@ -3016,10 +2969,10 @@ describe("status/handlers: handleSseError (SSE handler)", () => {
 
       handlers.handleSseError(harness.ctx);
 
-      const html = ctx.document.getElementById("system-health")?.innerHTML ?? "";
+      const health = ctx.document.getElementById("system-health");
 
-      assert.match(html, /Updates paused/);
-      assert.match(html, /var\(--stream-stalled\)/);
+      assert.match(health?.innerHTML ?? "", /Updates paused/);
+      assert.equal(health?.querySelector(".status-dot")?.getAttribute("data-health"), "error", "the dot takes the offline color its legend states");
     })();
   });
 

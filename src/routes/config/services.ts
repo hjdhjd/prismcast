@@ -7,6 +7,7 @@ import type { Express, Request, Response } from "express";
 import { ICON_ADD, ICON_DELETE, ICON_EDIT, ICON_EXPORT, ICON_IMPORT } from "../icons.ts";
 import { LOG, escapeHtml, evaluateWithAbort, formatError, isPlainObject, readTextField, sanitizeString, sanitizeStringFields,
   stringifySorted } from "../../utils/index.ts";
+import { PROFILE_EXPORT_BUTTON_ID, PROFILE_EXPORT_DIALOG_ID } from "./services.shared.ts";
 import type { PackImport, ProfileTestEnd,ProfileWizardData, ProfileWrite, SelectorCheck, WizardFieldDescriptor, WizardStrategy } from "./services.shared.ts";
 import { categorizeProfiles, getProfiles } from "../../config/profiles.ts";
 import { deleteUserProfile, dropRetiredProfileFlags, getUserDomains, getUserProfiles, isKnownProfile, isUserProfile, mutateProfiles, restoreUserProfile,
@@ -64,8 +65,30 @@ function countOf(counts: Record<string, number>, key: string): number {
 }
 
 /**
+ * Generates Custom Profiles' toolbar: Import, then Export, then New Profile, the primary act last. The Channels tab's subtab row holds it beside the tab list,
+ * outside the list's element, and the stylesheet shows it on the Custom Profiles subtab alone. Export acts on the user's own profiles, so it renders hidden while
+ * they hold none, and the page shows or hides it as each profile write's answer places the panel, whose Export Service Profiles dialog comes with the first
+ * profile and goes with the last.
+ * @returns HTML for the toolbar.
+ */
+export function generateProfileToolbar(): string {
+
+  const hasProfiles = Object.keys(getUserProfiles()).length > 0;
+
+  return [
+    "<div class=\"profile-toolbar\">",
+    "<button type=\"button\" class=\"btn btn-secondary toolbar-icon-btn\" data-click-action=\"" + ACTIONS.startServiceImport + "\">" + ICON_IMPORT + " Import</button>",
+    "<button type=\"button\" class=\"btn btn-secondary toolbar-icon-btn\" id=\"" + PROFILE_EXPORT_BUTTON_ID + "\" data-click-action=\"" +
+      ACTIONS.startServiceExport + "\"" + (hasProfiles ? "" : " hidden") + ">" + ICON_EXPORT + " Export</button>",
+    "<button type=\"button\" class=\"btn btn-primary toolbar-icon-btn\" data-click-action=\"" + ACTIONS.openWizard + "\">" + ICON_ADD + " New Profile</button>",
+    "</div>"
+  ].join("\n");
+}
+
+/**
  * Generates the Custom Profiles panel content for the Channels tab's Custom Profiles subtab. Shows a table of user-defined profiles with their domain mappings and
- * edit/delete buttons. The toolbar provides New Profile, Import, and Export actions. The profile builder wizard is triggered from the toolbar.
+ * edit/delete buttons, or the empty state while there are none, with the import dialog and, beside a table, the export dialog. Its acts, New Profile, Import and
+ * Export, stand in the toolbar generateProfileToolbar renders.
  * @returns HTML content for the Custom Profiles panel.
  */
 export function generateCustomProfilesPanel(): string {
@@ -82,24 +105,6 @@ export function generateCustomProfilesPanel(): string {
   lines.push("specific behaviors like channel selection strategy or playback controls.</p>");
   lines.push("</div>");
 
-  // Toolbar with service operations. Icons imported from the shared icon module.
-  lines.push("<div class=\"channel-toolbar\">");
-  lines.push("<div class=\"toolbar-group\">");
-  lines.push("<button type=\"button\" class=\"btn btn-primary btn-sm toolbar-icon-btn\" data-click-action=\"" + ACTIONS.openWizard +
-    "\">" + ICON_ADD + " New Profile</button>");
-  lines.push("<button type=\"button\" class=\"btn btn-secondary btn-sm toolbar-icon-btn\" data-click-action=\"" + ACTIONS.startServiceImport + "\">" + ICON_IMPORT +
-    " Import</button>");
-
-  // Only show export when there are user profiles to export.
-  if(Object.keys(userProfiles).length > 0) {
-
-    lines.push("<button type=\"button\" class=\"btn btn-secondary btn-sm toolbar-icon-btn\" data-click-action=\"" + ACTIONS.startServiceExport + "\">" + ICON_EXPORT +
-      " Export</button>");
-  }
-
-  lines.push("</div>");
-  lines.push("</div>");
-
   const profileKeys = Object.keys(userProfiles).sort();
 
   // Import preview modal: shows pack contents with optional skip-channels toggle. Always rendered because import is available even when no profiles exist.
@@ -113,18 +118,19 @@ export function generateCustomProfilesPanel(): string {
     closeAction: ACTIONS.closeImportModal,
     contentId: "import-modal-body",
     id: "import-modal",
-    title: "Import Service Pack",
-    width: "480px"
+    title: "Import Service Pack"
   }));
 
-  // Empty state when no user services are installed.
+  // Empty state when no user services are installed, on a card where a table would stand.
   if(profileKeys.length === 0) {
 
+    lines.push("<div class=\"card profiles-empty\">");
     lines.push("<div class=\"empty-state\">");
     lines.push("<p class=\"empty-state-title\">No custom services installed</p>");
     lines.push("<p class=\"empty-state-text\">Custom services let you add support for streaming sites not built into PrismCast. ");
     lines.push("Click <strong>New Profile</strong> to create one using the step-by-step wizard, or <strong>Import</strong> a service ");
     lines.push("pack shared by another user.</p>");
+    lines.push("</div>");
     lines.push("</div>");
 
     return lines.join("\n");
@@ -151,8 +157,9 @@ export function generateCustomProfilesPanel(): string {
   // Compute channel counts per profile key.
   const channelCounts = countChannelsByProfile(new Set(profileKeys));
 
-  // Service table, in the shared scroll box, which scrolls it sideways at phone width rather than widening the page.
-  lines.push("<div class=\"table-scroll\">");
+  // Service table, drawn as the channel table is in a card of the same class, which scrolls it sideways rather than widening the page when its columns are wider.
+  // The profile's key reads in the mono stack, its service in the heading color and its base in the muted text.
+  lines.push("<div class=\"channel-table-wrapper profiles-table\">");
   lines.push("<table class=\"channel-table\">");
   lines.push("<thead><tr>");
   lines.push("<th>Profile</th>");
@@ -161,7 +168,7 @@ export function generateCustomProfilesPanel(): string {
   lines.push("<th>Domains</th>");
   lines.push("<th>Strategy</th>");
   lines.push("<th>Channels</th>");
-  lines.push("<th class=\"actions-col\">Actions</th>");
+  lines.push("<th class=\"col-actions\">Actions</th>");
   lines.push("</tr></thead>");
   lines.push("<tbody>");
 
@@ -188,13 +195,13 @@ export function generateCustomProfilesPanel(): string {
       "<span class=\"text-muted\">none</span>";
 
     lines.push("<tr>");
-    lines.push("<td><strong>" + escapeHtml(key) + "</strong></td>");
-    lines.push("<td>" + serviceHtml + "</td>");
-    lines.push("<td>" + escapeHtml(profile.extends ?? "\u2014") + "</td>");
+    lines.push("<td class=\"profile-key\"><strong>" + escapeHtml(key) + "</strong></td>");
+    lines.push("<td class=\"profile-service\">" + serviceHtml + "</td>");
+    lines.push("<td class=\"text-muted\">" + escapeHtml(profile.extends ?? "\u2014") + "</td>");
     lines.push("<td>" + domainHtml + "</td>");
     lines.push("<td>" + escapeHtml(strategy) + "</td>");
     lines.push("<td>" + String(count) + "</td>");
-    lines.push("<td class=\"actions-col\">");
+    lines.push("<td class=\"col-actions\">");
     lines.push("<div class=\"btn-group\">");
     lines.push("<button type=\"button\" class=\"btn-icon btn-icon-edit\" title=\"Edit\" aria-label=\"Edit profile " + escapeHtml(key) + "\" " +
       "data-click-action=\"" + ACTIONS.editUserProfile + "\" data-profile-key=\"" + escapeHtml(key) + "\">" + ICON_EDIT + "</button>");
@@ -231,9 +238,8 @@ export function generateCustomProfilesPanel(): string {
       { action: ACTIONS.executeExport, id: "export-btn", label: "Export", position: "right", variant: "primary" }
     ],
     closeAction: ACTIONS.closeExportModal,
-    id: "export-modal",
-    title: "Export Service Profiles",
-    width: "480px"
+    id: PROFILE_EXPORT_DIALOG_ID,
+    title: "Export Service Profiles"
   }));
 
   return lines.join("\n");

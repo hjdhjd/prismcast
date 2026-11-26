@@ -15,7 +15,7 @@
  *      the page's code resolve against the production server.
  *   5. Load the served HTML into the Window. happy-dom evaluates no script of its own, and a module tag the parser meets is refused by happy-dom itself, which
  *      writes the refusal to the Window's console, where no row reads it.
- *   6. Install the top layer stand-in on the Window's document, described below.
+ *   6. Install the top layer stand-in on the Window's document, described below, and the browser's own rule for the hidden attribute.
  *   7. Run the page's entry modules through runEntryModules(), or one module through importModule(path), each loaded from its TypeScript source under src/
  *      through Node's module linker (test/helpers/modules.helpers.ts), which needs node --experimental-vm-modules.
  *
@@ -40,6 +40,10 @@
  * on purpose is a row of that table with its reason: a modal show hides the open auto popovers with no event, a popover removed and shown again in one task
  * reads as never hidden, the mark of an element that left the page stands until the stand-in's observer runs a microtask later, and a dialog's close event
  * fires inside its close.
+ *
+ * happy-dom loads no linked stylesheet, so this tier holds no page sheet, and it holds no rule of a browser's own, so an element carrying the hidden attribute
+ * would compute as displayed. The Window therefore carries the browser's rule for the attribute, and that rule alone, so a row reads a hide the page writes as
+ * a browser does, and test/browser/hidden.browser.ts holds Chrome to the same reading. Every other look of the page is the browser tier's to read.
  *
  * The landing page's suites open it through openLandingPage, the one landing loader: it plants the doubles the page's code needs in a synthetic DOM, marks the
  * setup wizard as seen unless a row asks otherwise, gives the row a moment to plant what the page meets as it starts, runs the page's real entry, and hands the
@@ -83,6 +87,10 @@ const STATIC_ADDRESS = /^\/static\/[^/]+\/(.+)\.js$/;
 
 // The name an entry exports the page's controller under.
 const PAGE_CONTROLLER = "pageController";
+
+// The browser's own rule for the hidden attribute, at the lowest rank an author rule takes, so a display the page writes on an element still wins over it, as it
+// wins over the browser's.
+const HIDDEN_RULE = ":where([hidden]) { display: none; }";
 
 /**
  * The EventSource double the landing loader plants on the Window before the page's entry runs. The status display opens new EventSource('/streams/status') as it
@@ -185,12 +193,6 @@ export interface DomTestContext {
 
   /** The synthetic DOM Window. Carries window.fetch (resolves relative URLs against the bootApp), window.localStorage, etc. */
   readonly window: Window;
-
-  /**
-   * Applies the landing page's tab selection through the selection module's start-up, for a page whose suite runs no entry but judges the page in the state its
-   * first paint shows, each tab group's selection recorded on the root element.
-   */
-  applyTabSelection(): Promise<void>;
 
   /**
    * Evaluates JavaScript in the Window's global scope. Use to bootstrap test fixtures (e.g., setting window.somePreset before the page starts) or to inspect
@@ -330,8 +332,14 @@ export async function createDomTestContext(options?: DomTestContextOptions): Pro
   // current document tree in one call.
   window.document.write(html);
 
-  // The stand-in's rule goes into the head the served HTML wrote, ahead of the page's own sheets.
+  // The stand-in's rule goes into the head the served HTML wrote, ahead of the page's own sheets, and the rule for the hidden attribute beside it.
   installTopLayer(window);
+
+  const hiddenRule = window.document.createElement("style");
+
+  hiddenRule.setAttribute("data-harness-hidden", "");
+  hiddenRule.textContent = HIDDEN_RULE;
+  window.document.head.prepend(hiddenRule);
 
   // The page's time limits, each the controller behind the signal the stand-in handed out and the delay it was asked for, until runTimeLimits ends them. A
   // stand-in replaces the static on this Window's own AbortSignal alone, so the page still calls AbortSignal.timeout as it does in a browser.
@@ -352,13 +360,6 @@ export async function createDomTestContext(options?: DomTestContextOptions): Pro
   return {
 
     app: booted.app,
-    async applyTabSelection(): Promise<void> {
-
-      const { startTabSelection } = await modules.importModule("webui/tabs/selection.ts");
-
-      assert.equal(typeof startTabSelection, "function", "the selection module exports its start-up");
-      (startTabSelection as () => void)();
-    },
     dataDir: ctx.dataDir,
     document: window.document,
     evaluate(code): unknown {
