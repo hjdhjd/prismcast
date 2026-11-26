@@ -18,6 +18,7 @@ import { escapeHtml, serializeAttrs } from "../../../utils/index.ts";
 import { getChannelListing, isVisibleChannel } from "../../../config/userChannels.ts";
 import { leaveNoticeLabel, ownOrderLabel } from "./servicesPanel.shared.ts";
 import { ACTIONS } from "../../clientActions.shared.ts";
+import { CHANNEL_MENU_IDS } from "./menus.shared.ts";
 import { CHANNEL_WEBSITE_TAG } from "../../../config/services.shared.ts";
 import { CONFIG } from "../../../config/index.ts";
 import type { ChannelTagSet } from "./servicesPanel.shared.ts";
@@ -53,9 +54,6 @@ const RANKING_NEEDS_LIST_HINT = "Save your order to use automatic ranking.";
 // sign in through a TV provider. linksThroughTvProvider places each, through automaticLoginLabel.
 const AUTOMATIC_LOGIN_LABEL = "Automatic login";
 const TV_EVERYWHERE_LOGIN_LABEL = "Automatic TV Everywhere login";
-
-// The id of the panel a channel's row opens, whose buttons each close it once their own action has run.
-const SOURCE_PANEL = "channel-source-panel";
 
 // The name a screen reader gives a switch: its label and the service's name.
 const switchName = (label: string, name: string): string => label + " for " + name;
@@ -488,7 +486,7 @@ function renderSourceLoginRow({ info, source }: { info: ReturnType<typeof getAll
   return "<div class=\"login-alert-row\"><span class=\"login-alert-service\">" +
     serviceDisplaySpan(source.label, icon.domain, icon.iconUrl, true) + "</span><span class=\"login-alert-words" + stateClass +
     "\">" + LOGIN_STATE_WORDS[status] + "</span><span class=\"login-alert-actions\"><button type=\"button\" class=\"btn " + buttonClass +
-    " btn-sm\" aria-label=\"Log in to " + escapeHtml(source.label) + "\" " + target + " " + menuHideAttributes(SOURCE_PANEL) + ">" +
+    " btn-sm\" aria-label=\"Log in to " + escapeHtml(source.label) + "\" " + target + " " + menuHideAttributes(CHANNEL_MENU_IDS.sourcePanel) + ">" +
     ((status === "verified") ? "Log in again" : "Log in") + "</button></span></div>";
 }
 
@@ -529,9 +527,9 @@ export function generateLoginPanel(canonicalKey: string): string {
  */
 export function generateSourcePanelShell(): string {
 
-  return "<div id=\"" + SOURCE_PANEL + "\" class=\"dropdown-menu source-panel\" role=\"dialog\" popover><div class=\"source-panel-login\"></div>" +
+  return "<div id=\"" + CHANNEL_MENU_IDS.sourcePanel + "\" class=\"dropdown-menu source-panel\" role=\"dialog\" popover><div class=\"source-panel-login\"></div>" +
     "<div class=\"source-panel-health\"><p class=\"source-panel-sentence\"></p><button type=\"button\" class=\"btn btn-secondary btn-sm\" data-click-action=\"" +
-    ACTIONS.openChannelSources + "\" " + menuHideAttributes(SOURCE_PANEL) + ">Open Sources</button></div></div>";
+    ACTIONS.openChannelSources + "\" " + menuHideAttributes(CHANNEL_MENU_IDS.sourcePanel) + ">Open Sources</button></div></div>";
 }
 
 /**

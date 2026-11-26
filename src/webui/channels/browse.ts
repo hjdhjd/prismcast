@@ -8,7 +8,9 @@ import type { BrowseGuideUrls, BrowseService } from "../../routes/config/channel
 import { LOGIN_NEEDED, LOGIN_STATUS_HEADER } from "../../routes/services.shared.ts";
 import { attributeOf, pageElement } from "../kit/dom.ts";
 import { channelDisplayHtml, serviceIconHtml } from "../kit/render.ts";
+import { dismissToast, showToast } from "../kit/toast.ts";
 import { extractErrorMessage, readAnswer, readBody, thrownMessage } from "../kit/answers.ts";
+import { offerUndo, undoMayFocus } from "../kit/undo.ts";
 import { readSavedServiceOrder, showServiceOrderWarning } from "../services/saveQueue.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { BrowseLoginCardUpdate } from "../../routes/root/loginAlert.shared.ts";
@@ -24,7 +26,6 @@ import { normalizeChannelName } from "../../utils/channelName.shared.ts";
 import { plural } from "../kit/words.ts";
 import { readPageData } from "../kit/pageData.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
-import { showToast } from "../kit/toast.ts";
 
 /* The window steps from the service picker to the picked service's channels, and the channels belong to the service picked, so going back forgets the second
  * step and its marker waits for the next pick. A service the server answers as needing a login shows the login card in the list's place, recorded on the state
@@ -86,6 +87,10 @@ let browseGuideUrls: BrowseGuideUrls = {};
 
 // The window's controller, once the window has started.
 let browseWizard: Nullable<WizardController<BrowseState>> = null;
+
+// The toast offering the Undo of Select All's uncheck, null with none standing. It is dismissed when the list is drawn again, when Apply is sent and when the window
+// closes, because the boxes it would put back are then gone or already sent.
+let selectAllUndo: Nullable<HTMLElement> = null;
 
 /**
  * Reads the window's controller.
@@ -267,26 +272,28 @@ function updateBrowseCount(): void {
   }
 }
 
+// Dismisses the toast offering the Undo of Select All's uncheck, when one stands.
+function dismissSelectAllUndo(): void {
+
+  if(selectAllUndo) {
+
+    dismissToast(selectAllUndo);
+    selectAllUndo = null;
+  }
+}
+
 /**
- * Sets every channel showing. An uncheck that would turn this service off for a channel asks first, since one press reaches every row and a list scrolled past
- * shows no sign of it; declining leaves the rows alone, and the count puts Select All back as they read.
+ * Sets every channel showing. An uncheck that turns this service off for a channel says so in a toast offering Undo, since one press reaches every row and a list
+ * scrolled past shows no sign of it. The page keeps every box as it stood, so the Undo draws each back, the count following, and nothing is sent until Apply.
  * @param checked - Whether the channels are checked.
  */
 function toggleBrowseSelectAll(checked: boolean): void {
 
   const shown = shownBrowseChannels();
-
-  if(!checked) {
-
-    const turningOff = shown.filter((box) => (originalOf(box) === "current") && box.checked).length;
-
-    if((turningOff > 0) && !confirm("Turn this service off for " + plural(turningOff, "channel") + "?")) {
-
-      updateBrowseCount();
-
-      return;
-    }
-  }
+  const turningOff = checked ? 0 : shown.filter((box) => (originalOf(box) === "current") && box.checked).length;
+  const kept = Array.from(document.querySelectorAll<HTMLInputElement>(".browse-channel-cb"), (box) => ({ box, checked: box.checked,
+    indeterminate: box.indeterminate }));
+  const focus = undoMayFocus((element) => element.id === "browse-select-all-cb");
 
   for(const box of shown) {
 
@@ -294,6 +301,24 @@ function toggleBrowseSelectAll(checked: boolean): void {
   }
 
   updateBrowseCount();
+
+  if(turningOff === 0) {
+
+    return;
+  }
+
+  dismissSelectAllUndo();
+  selectAllUndo = offerUndo("This service turns off for " + plural(turningOff, "channel") + " when you apply.", { focus, restore: (): void => {
+
+    for(const { box, checked: wasChecked, indeterminate } of kept) {
+
+      box.checked = wasChecked;
+      box.indeterminate = indeterminate;
+    }
+
+    selectAllUndo = null;
+    updateBrowseCount();
+  }, type: "info" });
 }
 
 /**
@@ -403,6 +428,8 @@ function channelRowHtml(channel: AnnotatedChannel, slug: string): string {
  * @param slug - The service's slug.
  */
 function renderBrowseChannelList(channels: readonly AnnotatedChannel[], label: string, slug: string): void {
+
+  dismissSelectAllUndo();
 
   const controller = wizard();
   const content = pageElement("#browse-content", HTMLElement);
@@ -716,6 +743,7 @@ export function submitBrowseChannels(): void {
 
   const button = pageElement("#browse-add-btn", HTMLButtonElement);
 
+  dismissSelectAllUndo();
   button.disabled = true;
   button.textContent = "Applying...";
   controller.state.applying = true;
@@ -789,6 +817,7 @@ export function startBrowse(signal: AbortSignal): void {
 
     forgetsOnBack: true,
     modalId: "browse-modal",
+    onClose: dismissSelectAllUndo,
     onRender: renderBrowseStep,
     onValidate: (step) => ((step === 1) && !wizard().state.slug) ? "Select a service." : "",
     signal,

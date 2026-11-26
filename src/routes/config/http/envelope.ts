@@ -19,7 +19,7 @@ import type { ErrorBody, ErrorEnvelope, ErrorPayload, ServiceWarning, SuccessEnv
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { LOG, formatError, isPlainObject } from "../../../utils/index.ts";
 import type { NextFunction, Request, Response } from "express";
-import { buildChannelTablePatch, generateTagFilterContent, generateTagManagerBody } from "../channels/table.ts";
+import { buildChannelTablePatch, generateRowTagMenuContent, generateTagFilterContent, generateTagManagerBody } from "../channels/table.ts";
 import { getActiveTagVocabulary, getTagRegistry } from "../../../config/userChannels.ts";
 import type { ChannelTablePatch } from "../channels/table.shared.ts";
 import { ConfigurationRejectedError } from "../../../config/index.ts";
@@ -43,7 +43,8 @@ export interface SuccessPayload {
   affectedKeys?: readonly string[];
 
   // Additional endpoint-specific fields merged into the response body before the reserved envelope fields. Reserved fields (success, message, patch, active,
-  // filterContent, modalBody, registry, serviceWarning, persistenceWarning) always win if keys collide, so this is safe to pass arbitrary extras through.
+  // filterContent, modalBody, registry, rowMenuContent, serviceWarning, persistenceWarning) always win if keys collide, so this is safe to pass arbitrary extras
+  // through.
   data?: Record<string, unknown>;
 
   // User-facing success message. Appended with PLAYLIST_HINT when `playlistHint` is true.
@@ -63,8 +64,8 @@ export interface SuccessPayload {
   // Warning when a save leaves a channel on a service off the list. The client shows this as a toast with an Add X action.
   serviceWarning?: ServiceWarning;
 
-  // When true, the response includes the tag UI bundle (active, filterContent, modalBody, registry) used by tag management endpoints to refresh the filter
-  // dropdown and tag manager modal after a tag vocabulary change.
+  // When true, the response includes the tag UI bundle (active, filterContent, modalBody, registry, rowMenuContent) used by tag management endpoints to refresh
+  // the filter dropdown, the tag manager modal and the inline tag menu after a tag vocabulary change.
   tags?: boolean;
 }
 
@@ -82,7 +83,8 @@ export function sendSuccess(res: Response, payload: SuccessPayload = {}): void {
 
   // The tag UI bundle is attached verbatim to match the existing tag-endpoint contract the client expects.
   const tags = payload.tags ?
-    { active: getActiveTagVocabulary(), filterContent: generateTagFilterContent(), modalBody: generateTagManagerBody(), registry: getTagRegistry() } : {};
+    { active: getActiveTagVocabulary(), filterContent: generateTagFilterContent(), modalBody: generateTagManagerBody(), registry: getTagRegistry(),
+      rowMenuContent: generateRowTagMenuContent() } : {};
 
   /* The body is the shared envelope the page reads, so the compiler holds each reserved field the sender writes to the type the page reads it as. It starts with
    * data so the reserved fields written after it always win on collision, which protects the envelope contract from accidental overrides by caller-provided data

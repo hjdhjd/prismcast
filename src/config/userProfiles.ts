@@ -7,6 +7,7 @@ import { INTRODUCED_PROFILE_NAMES, currentProfileName, getBuiltinProfile, isProv
 import { LOG, containsNonPrintable, isPlainObject, ownEntry, tellObserver } from "../utils/index.ts";
 import type { Migration, MigrationNote } from "./persistence.ts";
 import { exceedsPageWaitLimit, formatDisplayQuantity, formatDisplayValue, getSettingByPath } from "./userConfig.ts";
+import { ConfigurationRejectedError } from "./index.ts";
 import { DOMAIN_CONFIG } from "../providers/index.ts";
 import { PAGE_WAIT_LIMIT_MS } from "../types/index.ts";
 import { createFileStore } from "./persistence.ts";
@@ -541,14 +542,31 @@ export async function mutateProfiles(fn: (data: ProfilesFileData) => void): Prom
 }
 
 /**
+ * A deleted custom profile as its delete read it inside the write: its key, the stored profile and each stored mapping the delete removed, which an Undo puts
+ * back as they were.
+ */
+export interface DeletedProfile {
+
+  readonly domains: Readonly<Record<string, DomainConfig>>;
+  readonly key: string;
+  readonly profile: SiteProfile;
+}
+
+/**
  * Deletes a user profile by key and removes any domain mappings that reference it.
  * @param key - The profile key to delete.
+ * @returns The profile and the mappings the delete removed, read inside the write, or null when the store held no such profile, so the delete removed none.
  * @throws FileStoreParseError if the profiles file contains invalid JSON.
  * @throws If the file cannot be written.
  */
-export async function deleteUserProfile(key: string): Promise<void> {
+export async function deleteUserProfile(key: string): Promise<DeletedProfile | null> {
+
+  let deleted: DeletedProfile | null = null;
 
   await mutateProfiles((data) => {
+
+    const profile = ownEntry(data.profiles, key);
+    const domains: Record<string, DomainConfig> = {};
 
     Reflect.deleteProperty(data.profiles, key);
 
@@ -557,12 +575,58 @@ export async function deleteUserProfile(key: string): Promise<void> {
 
       if(config.profile === key) {
 
+        domains[domain] = config;
         Reflect.deleteProperty(data.domains, domain);
       }
     }
+
+    deleted = profile ? { domains, key, profile } : null;
   });
 
   LOG.info("User profile '%s' deleted.", key);
+
+  return deleted;
+}
+
+/**
+ * Puts a deleted profile back as its delete read it, in one write, running no validator over what goes back: the profile, and each mapping whose domain is not
+ * mapped again, a mapping whose domain is mapped since passed over.
+ * @param deleted - The profile and mappings the delete removed.
+ * @returns How many mappings went back and how many were passed over.
+ * @throws ConfigurationRejectedError naming the profile when its key is a profile again, with nothing written.
+ * @throws FileStoreParseError if the profiles file contains invalid JSON.
+ */
+export async function restoreUserProfile({ domains, key, profile }: DeletedProfile): Promise<{ readonly passedOver: number; readonly restored: number }> {
+
+  let passedOver = 0;
+  let restored = 0;
+
+  await mutateProfiles((data) => {
+
+    if(Object.hasOwn(data.profiles, key) || (getBuiltinProfile(key) !== undefined)) {
+
+      throw new ConfigurationRejectedError("A profile named '" + key + "' exists again, so its delete cannot be undone.");
+    }
+
+    data.profiles[key] = profile;
+
+    for(const [ domain, config ] of Object.entries(domains)) {
+
+      if(Object.hasOwn(data.domains, domain)) {
+
+        passedOver++;
+
+        continue;
+      }
+
+      data.domains[domain] = config;
+      restored++;
+    }
+  });
+
+  LOG.info("User profile '%s' restored.", key);
+
+  return { passedOver, restored };
 }
 
 /**

@@ -3,39 +3,28 @@
  * reset.ts: The reset of every channel's own order from the Services tab, with the Undo that puts those orders back.
  */
 import type { SourceOrdersReset, SourceOrdersRestore } from "../../routes/config/channels/endpoints/service.shared.ts";
+import { UNDO_TOAST_MS, offerUndo, restoreOutcomes, undoMayFocus } from "../kit/undo.ts";
 import { applySavedServiceOrder, queueServicesSave } from "./saveQueue.ts";
 import { extractErrorMessage, postJson, readAnswer, thrownMessage } from "../kit/answers.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 import { showToast } from "../kit/toast.ts";
 
-// How long the reset's toast, and the Undo it offers, stands.
-const UNDO_TOAST_MS = 10000;
-
 /**
- * Puts the channels a reset cleared back as they were, through the save queue. The list is untouched, and the answer's panel and patch are what moved.
- * @param channelSources - What each channel held, as the reset's answer carried it.
+ * Puts the channels a reset cleared back as they were, through the save queue, by the ways out every Undo's restore has. The list is untouched, and the answer's
+ * panel and patch are what moved.
+ * @param previous - The signed record of what the reset cleared, as the reset's answer carried it, posted back unread.
  */
-function restoreSourceOrders(channelSources: Readonly<Record<string, unknown>>): void {
+function restoreSourceOrders(previous: string): void {
 
   void queueServicesSave<SourceOrdersRestore>({
 
-    fail: (error) => {
-
-      // eslint-disable-next-line no-console -- The toast says the orders did not come back, so the console alone carries what failed.
-      console.error("The channel orders failed to restore.", error);
-      showToast("Failed to restore the channel orders: " + thrownMessage(error), { type: "error" });
-    },
-    land: (answer) => {
+    ...restoreOutcomes<SourceOrdersRestore>({ count: (answer) => answer.count, failure: "Failed to restore the channel orders", land: (answer) => {
 
       applySavedServiceOrder(answer);
       showToast(answer.message ?? "", { type: "success" });
-    },
-    post: async (options) => postJson<SourceOrdersRestore>("/config/channels/restore-sources", { channelSources }, options),
-    refuse: (answer) => {
-
-      showToast(extractErrorMessage(answer, "Failed to restore the channel orders."), { type: "error" });
-    }
+    } }),
+    post: async (options) => postJson<SourceOrdersRestore>("/config/channels/restore-sources", { previous }, options)
   });
 }
 
@@ -57,20 +46,23 @@ export function resetSourceOrders(): void {
     },
     land: (answer) => {
 
-      const focus = document.activeElement;
-      const isFocusFree = !focus || (focus === document.body) || focus.matches("[data-click-action=\"" + ACTIONS.resetSourceOrders + "\"]");
+      const focus = undoMayFocus((element) => element.matches("[data-click-action=\"" + ACTIONS.resetSourceOrders + "\"]"));
 
       applySavedServiceOrder(answer);
 
-      const toast = showToast(answer.message ?? "", { action: (answer.count > 0) ? { label: "Undo", onclick: (): void => {
+      const { previous } = answer;
 
-        restoreSourceOrders(answer.previous);
-      } } : undefined, duration: UNDO_TOAST_MS, type: "success" });
+      if((answer.count === 0) || (previous === undefined)) {
 
-      if(isFocusFree) {
+        showToast(answer.message ?? "", { duration: UNDO_TOAST_MS, type: "success" });
 
-        toast?.querySelector<HTMLElement>(".toast-action")?.focus();
+        return;
       }
+
+      offerUndo(answer.message ?? "", { focus, restore: (): void => {
+
+        restoreSourceOrders(previous);
+      }, type: "success" });
     },
     post: async (options) => readAnswer<SourceOrdersReset>(await fetch("/config/channels/reset-sources", { method: "POST", ...options })),
     refuse: (answer) => {

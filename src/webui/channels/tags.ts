@@ -3,10 +3,16 @@
  * tags.ts: Channel tags: the Tag Manager's create, delete, restore and rename, the one place a tag change's answer lands, the tag column filter's toggle and the
  * playlist address a filter names.
  */
+import type { SuccessEnvelope, UndoableAnswer } from "../../routes/config/http/envelope.shared.ts";
 import { attributeOf, pageElement } from "../kit/dom.ts";
 import { extractErrorMessage, postJson, readAnswer } from "../kit/answers.ts";
+import { offerUndo, postRestore, undoMayFocus } from "../kit/undo.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
-import type { SuccessEnvelope } from "../../routes/config/http/envelope.shared.ts";
+import { CHANNEL_MENU_IDS } from "../../routes/config/channels/menus.shared.ts";
+import type { ChannelTablePatch } from "../../routes/config/channels/table.shared.ts";
+import type { ChannelsRestored } from "../../routes/config/channels/endpoints/restore.shared.ts";
+import { PLAYLIST_HINT } from "../../routes/config/channels/http/playlistHint.shared.ts";
+import type { ToastType } from "../kit/toast.ts";
 import { channelTable } from "../kit/channelTable.ts";
 import { copyToClipboard } from "../kit/clipboard.ts";
 import { dropdowns } from "../kit/dropdowns.ts";
@@ -25,21 +31,125 @@ export interface TagRename {
 }
 
 /**
+ * What a tag answer's toast adds, and the rename it lands.
+ */
+export interface TagResponseOptions {
+
+  // Whether the toast adds the Tags filter's sentence for the channels the answer changed that the filter hides, as a Quick Action's toast does.
+  readonly filterNote?: boolean;
+
+  // A rename's names, for a rename's answer.
+  readonly rename?: TagRename;
+
+  // The Undo the toast offers while the answer carries a record: whether it takes the focus, and the words a restore that put something back shows. None when
+  // absent.
+  readonly undo?: { readonly focus: boolean; readonly words: string };
+}
+
+/**
+ * The Undo of a write of the channels file.
+ */
+export interface ChannelsUndo {
+
+  // Whether the Undo takes the focus, as undoMayFocus read it when the act's answer landed.
+  readonly focus: boolean;
+
+  // The signed record the act's answer carried, absent from an answer that wrote nothing.
+  readonly previous: string | undefined;
+
+  // The act's toast kind.
+  readonly type: ToastType;
+
+  // The words a restore that put something back shows.
+  readonly words: string;
+}
+
+/**
+ * Reads the sentence a Quick Action's toast adds when the Tags filter hides a channel the act changed, counted from the answer's patch rows whose row the filter
+ * hides once the patch is applied, and nothing when it hides none. The act still reaches every channel of the server's set, so the sentence says why a change is
+ * not in sight.
+ * @param patch - The answer's patch, applied.
+ * @returns The sentence, with the space that sets it after the message, or nothing.
+ */
+export function tagFilterNote(patch: ChannelTablePatch | undefined): string {
+
+  const hidden = (patch?.rows ?? []).filter((row) => (row.action === "update") && (document.getElementById("display-row-" + row.key)?.classList
+    .contains("tag-filtered") ?? false)).length;
+
+  return (hidden === 0) ? "" : " The Tags filter hides " + String(hidden) + " of the channels this changed.";
+}
+
+/**
+ * Offers Undo for a write of the channels file on the toast that says it ran, with the act's own words and kind, or shows that toast alone for an answer that wrote
+ * nothing. The Undo posts the record back to the channel restore route, and an answer that put something back lands where every tag answer lands, so the table and
+ * the tag surfaces follow what came back, with the page's own restored words, then the playlist hint where the answer carries it, in place of the answer's message.
+ * @param message - The act's own words.
+ * @param undo - The record, the focus, the kind and the restored words.
+ */
+export function offerChannelsUndo(message: string, { focus, previous, type, words }: ChannelsUndo): void {
+
+  if(previous === undefined) {
+
+    showToast(message, { type });
+
+    return;
+  }
+
+  offerUndo(message, { focus, restore: (): void => {
+
+    void postRestore<ChannelsRestored>("/config/channels/restore", previous, { count: (answer) => answer.restored, failure: "Failed to undo the change",
+      land: (answer) => {
+
+        applyTagResponse({ ...answer, message: words + (answer.playlistHint ? PLAYLIST_HINT : "") }, "");
+      } });
+  }, type });
+}
+
+/**
+ * Rewrites a tag menu's boxes with the content a tag answer carries, each box taking the state its tag's box held in the content it replaces, a renamed tag's
+ * under its new name, so the user's choice stands and a menu open as the answer lands keeps its ticks. A tag with no box before keeps the state the server rendered,
+ * and a deleted tag drops out with its box. The menu stays open or closed as it stood.
+ * @param menu - The menu.
+ * @param content - The menu's new boxes, as the answer carries them.
+ * @param rename - A rename's names, for a rename's answer.
+ */
+function rewriteTagBoxes(menu: HTMLElement, content: string, rename: TagRename | undefined): void {
+
+  const held = new Map(Array.from(menu.querySelectorAll<HTMLInputElement>("input[data-tag]"), (box) => [ attributeOf(box, "data-tag"), box.checked ]));
+  const renamed = rename && held.get(rename.oldTag);
+
+  if(rename && (renamed !== undefined)) {
+
+    held.set(rename.newTag, renamed);
+  }
+
+  menu.innerHTML = content;
+
+  for(const box of menu.querySelectorAll<HTMLInputElement>("input[data-tag]")) {
+
+    box.checked = held.get(attributeOf(box, "data-tag")) ?? box.checked;
+  }
+}
+
+/**
  * Applies a tag change's answer, the one place every tag change lands, the Quick Actions tag toggle's among them: the Tag Manager's body, the tag filter's menu,
- * the channel table's patch, and a toast, the server's message winning over the caller's, so an answer can carry the playlist's reload hint.
+ * the inline tag menu's boxes, the channel table's patch, and a toast, the server's message winning over the caller's, so an answer can carry the playlist's
+ * reload hint.
  *
- * The filter menu's new content checks every tag, so the user's choice is read from the menu it replaces first and unchecked again in the new one, by each box's
- * tag, a renamed tag under its new name, and the filter then applies to it. A new tag starts checked, and a deleted one drops out with its box.
+ * Each tag menu takes its new boxes through rewriteTagBoxes, which keeps each box's state, so the filter keeps the user's choice and then applies to it, a new
+ * tag starting checked as the server renders it in the filter, and the inline tag menu keeps the ticks of a row it is open for.
  *
  * Writing the Tag Manager's body again takes away the control that held the focus, so a focus inside it is read first and given back once the new body stands: to
  * the pill of a rename's new name for the rename's input, to the control of the same id, or of the same action and tag, else to that action's control at the same
  * place or the last, so a deleted tag's Delete hands the focus to the next tag's, and with none of these the modal places it on the body's first control. A tag's
  * name is compared through its attribute and never built into a selector, because a name can hold a quote. A focus outside the body stays where it is.
+ *
+ * The toast offers Undo where the caller asks for one and the answer carries a record, as a tag's delete and a Quick Actions tag box do.
  * @param answer - The change's answer.
  * @param toastMessage - The toast shown when the answer carries no message.
- * @param rename - A rename's names, for a rename's answer.
+ * @param options - What the toast adds, and a rename's names, for a rename's answer.
  */
-export function applyTagResponse(answer: SuccessEnvelope, toastMessage: string, rename?: TagRename): void {
+export function applyTagResponse(answer: SuccessEnvelope & UndoableAnswer, toastMessage: string, { filterNote, rename, undo }: TagResponseOptions = {}): void {
 
   const content = pageElement("#tag-manager-modal-content", HTMLElement);
   const active = document.activeElement;
@@ -73,28 +183,15 @@ export function applyTagResponse(answer: SuccessEnvelope, toastMessage: string, 
     }
   }
 
-  const filterMenu = pageElement("#tag-filter-menu", HTMLElement);
+  if(answer.filterContent !== undefined) {
 
-  if(answer.filterContent) {
-
-    const unchecked = new Set(Array.from(filterMenu.querySelectorAll(".tag-filter-checkbox:not(:checked)"), (box) => box.getAttribute("data-tag")));
-
-    if(rename && unchecked.has(rename.oldTag)) {
-
-      unchecked.add(rename.newTag);
-    }
-
-    filterMenu.innerHTML = answer.filterContent;
-
-    for(const box of filterMenu.querySelectorAll<HTMLInputElement>(".tag-filter-checkbox")) {
-
-      if(unchecked.has(box.getAttribute("data-tag"))) {
-
-        box.checked = false;
-      }
-    }
-
+    rewriteTagBoxes(pageElement("#" + CHANNEL_MENU_IDS.tagFilter, HTMLElement), answer.filterContent, rename);
     channelTable.applyTagColumnFilter();
+  }
+
+  if(answer.rowMenuContent !== undefined) {
+
+    rewriteTagBoxes(pageElement("#" + CHANNEL_MENU_IDS.rowTags, HTMLElement), answer.rowMenuContent, rename);
   }
 
   if(answer.patch) {
@@ -105,10 +202,21 @@ export function applyTagResponse(answer: SuccessEnvelope, toastMessage: string, 
   // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty message says nothing, so the caller's toast stands in as it does for none.
   const toast = answer.message || toastMessage;
 
-  if(toast) {
+  if(!toast) {
 
-    showToast(toast);
+    return;
   }
+
+  const message = toast + (filterNote ? tagFilterNote(answer.patch) : "");
+
+  if(undo) {
+
+    offerChannelsUndo(message, { focus: undo.focus, previous: answer.previous, type: "info", words: undo.words });
+
+    return;
+  }
+
+  showToast(message);
 }
 
 /**
@@ -166,14 +274,14 @@ export async function createTag(): Promise<void> {
 }
 
 /**
- * Deletes a tag.
+ * Deletes a tag at once, asking nothing, its toast offering Undo, which puts the tag back in the vocabulary and on every channel that carried it.
  * @param tag - The tag.
  */
 export async function deleteTag(tag: string): Promise<void> {
 
   try {
 
-    const answer = await readAnswer(await fetch("/config/tags/" + encodeURIComponent(tag), { method: "DELETE" }));
+    const answer = await readAnswer<UndoableAnswer>(await fetch("/config/tags/" + encodeURIComponent(tag), { method: "DELETE" }));
 
     if(!answer.success) {
 
@@ -182,7 +290,9 @@ export async function deleteTag(tag: string): Promise<void> {
       return;
     }
 
-    applyTagResponse(answer, "Tag deleted: " + tag);
+    const focus = undoMayFocus((element) => (element.getAttribute("data-click-action") === ACTIONS.deleteTag) && (element.getAttribute("data-tag-name") === tag));
+
+    applyTagResponse(answer, "Tag deleted: " + tag, { undo: { focus, words: "Tag '" + tag + "' restored." } });
   } catch(error) {
 
     // eslint-disable-next-line no-console -- The toast says the tag failed to delete, so the console alone carries why.
@@ -331,7 +441,7 @@ export function startTagRename(pill: HTMLElement, oldTag: string): void {
         return;
       }
 
-      applyTagResponse(answer, "Tag renamed: " + oldTag + " → " + newTag, { newTag, oldTag });
+      applyTagResponse(answer, "Tag renamed: " + oldTag + " → " + newTag, { rename: { newTag, oldTag } });
     } catch(error) {
 
       // eslint-disable-next-line no-console -- The toast says the rename failed, so the console alone carries why.
@@ -377,7 +487,7 @@ export function startTagRename(pill: HTMLElement, oldTag: string): void {
  */
 export function startTags(): void {
 
-  dropdowns.register("playlist-hint-menu", { beforeShow: drawPlaylistHint });
+  dropdowns.register(CHANNEL_MENU_IDS.playlistHint, { beforeShow: drawPlaylistHint });
 
   registerAction(ACTIONS.closeTagManager, () => {
 

@@ -166,6 +166,23 @@ describe("status/stream: the header's menus, each a popover its button names", (
     assert.equal(ctx.evaluate("document.getElementById('stream-popover-menu').innerHTML"), "", "and no rows are drawn");
   });
 
+  test("once the last stream ends, the count names no list, so a press on it opens nothing", async () => {
+
+    await using ctx = await openLandingPage();
+
+    ctx.evaluate("window.harnessDispatch('streamAdded', " + streamPayload("x", { channel: "NBC" }) + ")");
+    ctx.evaluate("window.harnessDispatch('systemStatusChanged', " + systemStatus(1) + ")");
+
+    assert.equal(ctx.evaluate("document.getElementById('stream-count').getAttribute('popovertarget')"), "stream-popover-menu",
+      "precondition: a running stream names the list");
+
+    ctx.evaluate("window.harnessDispatch('streamRemoved', { id: 'x' })");
+    ctx.evaluate("window.harnessDispatch('systemStatusChanged', " + systemStatus(0) + ")");
+    ctx.evaluate("document.getElementById('stream-count').click();");
+
+    assert.equal(isOpen(ctx, "stream-popover-menu"), false, "a press on the count opens no list");
+  });
+
   test("opens the popover when closed: closes other dropdowns first, then builds content and shows it", async () => {
 
     // The health panel stands in for any other open menu: the stream list's show closes it, as one menu's show closes another, and the list's rows are drawn as

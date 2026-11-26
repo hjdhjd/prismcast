@@ -727,7 +727,7 @@ describe("generateServicesLink", () => {
 
       assert.match(String(reset.body["linkHtml"]), /own-order-note" hidden/, "the reset's answer holds the note it hid");
 
-      const restored = await postJson(app, "/config/channels/restore-sources", { channelSources: reset.body["previous"] });
+      const restored = await postJson(app, "/config/channels/restore-sources", { previous: reset.body["previous"] });
 
       assert.match(String(restored.body["linkHtml"]), /1 channel has its own order/, "the restore's answer holds the note it brought back");
     } finally {
@@ -2003,15 +2003,6 @@ describe("generateChannelsPanel - the table's wrapper and the channel editor's s
     assert.ok(shell.includes("data-click-action=\"" + ACTIONS.closeChannelEditor + "\""), "the X should run the editor's close, which asks about a changed form");
     assert.ok(panel.includes("id=\"channel-editor-content\"></div>\n</dialog>\n"), "the shell's content should be empty until a form lands, with no footer");
     assert.equal(panel.split("id=\"channel-editor\"").length, 2, "the panel should carry one shell");
-
-    const discardOpen = panel.indexOf("<dialog id=\"channel-discard\"");
-    const discard = panel.slice(discardOpen, panel.indexOf("</dialog>", discardOpen));
-
-    assert.ok(discardOpen > shellOpen, "the discard question should sit beside the shell, after it, so it stacks over it");
-    assert.match(discard, /closedby="none" aria-labelledby="channel-discard-title"/, "the question should be a dialog named by its title");
-    assert.match(discard, /class="wizard-close" data-click-action="keep-editing-channel"/, "its X should keep editing");
-    assert.match(discard, /data-click-action="keep-editing-channel" id="channel-discard-keep"[^>]*>Keep Editing</, "it should offer Keep Editing");
-    assert.match(discard, /data-click-action="discard-channel-edits"[^>]*>Discard</, "it should offer Discard");
   });
 });
 

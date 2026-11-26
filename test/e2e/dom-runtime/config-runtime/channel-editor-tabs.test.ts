@@ -16,6 +16,7 @@ usePageTestCatalog();
 const { EDIT_FORM_REQUEST, dialogOpen, editSelectorData, excludeFromHdhr, holdRequests, installFetchSpy, installHoldRig, isFocused, openEditForm, openEditor,
   pointerEvent, releaseHeld, routeFetch, rowTop, servedDialog, settled, showChannelsTab, valueOf } = await import("./config-runtime.helpers.ts");
 const { openLandingPage } = await import("../../../helpers/dom.helpers.ts");
+const { QUESTION_IDS } = await import("../../../../src/routes/root/question.shared.ts");
 const { ACTIONS } = await import("../../../../src/routes/clientActions.shared.ts");
 const { mutateChannels } = await import("../../../../src/config/userChannels.ts");
 const { getChannelSource, getResolvedChannel, getSourceDomain, getSourceLabel, readTuneWalk, setServiceOrder } =
@@ -639,10 +640,10 @@ describe("the rows the tab derives from", () => {
 
       ctx.evaluate(FORM + ".closest('#channel-editor').querySelector('.wizard-close').click();");
 
-      assert.equal(dialogOpen(ctx, "channel-discard"), true, "the moved row is a change");
+      assert.equal(dialogOpen(ctx, QUESTION_IDS.dialog), true, "the moved row is a change");
       assert.equal(openEditor(ctx), "abc");
 
-      ctx.evaluate("document.getElementById('channel-discard-keep').click();");
+      ctx.evaluate("document.getElementById('" + QUESTION_IDS.wayOut + "').click();");
 
       pressRow(ctx, "abc-cox", "down");
       pressRow(ctx, "abc", "on");
@@ -1449,13 +1450,13 @@ describe("a save refused under the discard question", () => {
     ctx.evaluate("document.getElementById('edit-url-abc').focus();");
     ctx.evaluate("window.harnessExports.closeChannelEditor();");
 
-    assert.equal(servedDialog(ctx), "channel-discard", "precondition: the question stands over the editor");
+    assert.equal(servedDialog(ctx), QUESTION_IDS.dialog, "precondition: the question stands over the editor");
 
     ctx.evaluate("window.fetch = () => Promise.resolve({ ok: false, json: () => Promise.resolve(" + JSON.stringify({ errors: { name: "Display name is required." },
       success: false }) + ") });");
     await pressSave(ctx);
 
-    assert.equal(dialogOpen(ctx, "channel-discard"), false, "the question closes");
+    assert.equal(dialogOpen(ctx, QUESTION_IDS.dialog), false, "the question closes");
     assert.equal(servedDialog(ctx), "channel-editor", "the editor holds the keys");
     assert.equal(isFocused(ctx, "edit-name-abc"), true, "and the error's field the focus");
     assert.equal(openEditor(ctx), "abc", "the editor stays open");

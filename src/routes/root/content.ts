@@ -547,6 +547,7 @@ export function generateApiReferenceContent(): string {
     "<a href=\"#api-channels\"><code>POST /config/channels</code></a>",
     "<a href=\"#api-channels\"><code>PUT /config/channels/:key</code></a>",
     "<a href=\"#api-channels\"><code>DELETE /config/channels/:key</code></a>",
+    "<a href=\"#api-channels\"><code>POST /config/channels/restore</code></a>",
     "<a href=\"#api-channels\"><code>GET /config/channels/export</code></a>",
     "<a href=\"#api-channels\"><code>POST /config/channels/import</code></a>",
     "</div>",
@@ -572,6 +573,7 @@ export function generateApiReferenceContent(): string {
     "<span class=\"api-index-desc\">Custom site profiles and service packs.</span>",
     "<a href=\"#api-profiles\"><code>GET /config/profiles</code></a>",
     "<a href=\"#api-profiles\"><code>POST /config/profiles</code></a>",
+    "<a href=\"#api-profiles\"><code>POST /config/profiles/restore</code></a>",
     "<a href=\"#api-profiles\"><code>POST /config/profiles/import</code></a>",
     "<a href=\"#api-profiles\"><code>GET /config/profiles/export</code></a>",
     "</div>",
@@ -705,6 +707,12 @@ export function generateApiReferenceContent(): string {
     "<td>Remove a predefined channel's changes, keeping every source you added.</td>",
     "</tr>",
     "<tr>",
+    "<td class=\"endpoint\"><code>POST /config/channels/restore</code></td>",
+    "<td>Undo a change to the channels. A channel's delete or revert, the bulk channel numbers, the bulk HDHomeRun lineup, the bulk tags and a tag's delete " +
+    "return the change they made in <code>previous</code>, signed text that only this run of PrismCast accepts. Body: <code>{ \"previous\": \"...\" }</code>. " +
+    "Each entry returns while nothing has taken its place since, and the answer counts what was restored and what was passed over.</td>",
+    "</tr>",
+    "<tr>",
     "<td class=\"endpoint\"><a href=\"/config/channels/export\"><code>GET /config/channels/export</code></a></td>",
     "<td>Export the channels you added, your changes to predefined channels, and each channel's source order, switches and anchors as a JSON file download.</td>",
     "</tr>",
@@ -804,13 +812,13 @@ export function generateApiReferenceContent(): string {
     "</tr>",
     "<tr>",
     "<td class=\"endpoint\"><code>POST /config/channels/reset-sources</code></td>",
-    "<td>Clear every channel's own order, switches and anchors, so each follows the service list. Returns what it cleared in <code>previous</code>, for " +
-    "<code>POST /config/channels/restore-sources</code>.</td>",
+    "<td>Clear every channel's own order, switches and anchors, so each follows the service list. Returns what it cleared in <code>previous</code>, signed " +
+    "text for <code>POST /config/channels/restore-sources</code>.</td>",
     "</tr>",
     "<tr>",
     "<td class=\"endpoint\"><code>POST /config/channels/restore-sources</code></td>",
-    "<td>Restore channel orders, switches and anchors. Body: <code>{ \"channelSources\": { \"nbc\": { \"anchors\": { \"nbc\": true }, \"first\": [\"nbc-hulu\"] } } }" +
-    "</code>, each channel's entry merging over its current one.</td>",
+    "<td>Restore the channel orders, switches and anchors a reset cleared. Body: <code>{ \"previous\": \"...\" }</code>, the text the reset returned, " +
+    "each channel's entry merging over its current one.</td>",
     "</tr>",
     "<tr>",
     "<td class=\"endpoint\"><code>POST /config/channels/services-prompt-closed</code></td>",
@@ -839,7 +847,13 @@ export function generateApiReferenceContent(): string {
     "</tr>",
     "<tr>",
     "<td class=\"endpoint\"><code>DELETE /config/profiles/:key</code></td>",
-    "<td>Delete a user-defined profile and its associated domain mappings.</td>",
+    "<td>Delete a user-defined profile and its associated domain mappings. Returns what it deleted in <code>previous</code>, signed text for " +
+    "<code>POST /config/profiles/restore</code>.</td>",
+    "</tr>",
+    "<tr>",
+    "<td class=\"endpoint\"><code>POST /config/profiles/restore</code></td>",
+    "<td>Restore a deleted profile and each domain mapping not taken since. Body: <code>{ \"previous\": \"...\" }</code>, the text the delete returned. " +
+    "Refused when a profile of that name exists again.</td>",
     "</tr>",
     "<tr>",
     "<td class=\"endpoint\"><code>POST /config/profiles/import</code></td>",

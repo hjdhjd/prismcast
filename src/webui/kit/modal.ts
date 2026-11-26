@@ -11,7 +11,8 @@ import { TAB_ACTIVATED } from "./tabActivated.ts";
 import { dropdowns } from "./dropdowns.ts";
 import { tabStops } from "./focus.ts";
 
-/* The stack holds each dialog a caller opened with the control its close gives the focus back to, and for a question a dialog asks, that dialog. The caller passes
+/* The stack holds each dialog a caller opened with the control its close gives the focus back to, for a question a dialog asks, that dialog, and what runs as the
+ * entry leaves the stack, by its close or with its section, so a question settles however it goes. The caller passes
  * the opener because the focused element cannot name it, a Safari button press focusing nothing, and a control inside a menu is stored as its menu's opener,
  * because the menu has hidden the control by the time the dialog closes.
  *
@@ -31,6 +32,9 @@ import { tabStops } from "./focus.ts";
  */
 export interface DialogOpenOptions {
 
+  // What runs as the dialog's entry leaves the stack, by a close or with its section, so a question it asks settles however it goes. None when absent.
+  readonly onLeave?: () => void;
+
   // The control the dialog's close gives the focus back to, or for a control inside a menu, the control that menu's opener answers. None when absent.
   readonly opener?: Nullable<HTMLElement>;
 
@@ -39,11 +43,12 @@ export interface DialogOpenOptions {
 }
 
 /**
- * A dialog a caller opened: the dialog, the control its close gives the focus back to, and the dialog that asked it.
+ * A dialog a caller opened: the dialog, what runs as it leaves the stack, the control its close gives the focus back to, and the dialog that asked it.
  */
 interface StackEntry {
 
   readonly dialog: HTMLDialogElement;
+  readonly onLeave: Nullable<() => void>;
   readonly opener: Nullable<HTMLElement>;
   readonly owner: Nullable<HTMLDialogElement>;
 }
@@ -109,14 +114,15 @@ function drop(dialog: HTMLDialogElement): void {
     drop(owned.dialog);
   }
 
-  const index = stack.findIndex((entry) => entry.dialog === dialog);
+  const entry = stack.find((each) => each.dialog === dialog);
 
-  if(index !== -1) {
+  if(entry) {
 
-    stack.splice(index, 1);
+    stack.splice(stack.indexOf(entry), 1);
   }
 
   hide(dialog);
+  entry?.onLeave?.();
 }
 
 // Give a shown dialog its first focus by the stack's choice, whatever the browser's show focused: the first control in its content, or with none there its first
@@ -239,6 +245,7 @@ function closeDialog(dialog: HTMLDialogElement): void {
 
   stack.splice(stack.indexOf(entry), 1);
   hide(dialog);
+  entry.onLeave?.();
 
   if((before === dialog) && entry.opener?.isConnected) {
 
@@ -307,7 +314,7 @@ function isServing(): boolean {
  * @param dialog - The dialog.
  * @param options - Its opener and the dialog that asks it, each none when absent.
  */
-function openDialog(dialog: HTMLDialogElement, { opener = null, owner }: DialogOpenOptions = {}): void {
+function openDialog(dialog: HTMLDialogElement, { onLeave, opener = null, owner }: DialogOpenOptions = {}): void {
 
   if(stack.some((entry) => entry.dialog === dialog)) {
 
@@ -316,7 +323,7 @@ function openDialog(dialog: HTMLDialogElement, { opener = null, owner }: DialogO
 
   const before = servedDialog();
 
-  stack.push({ dialog, opener: dropdowns.openerOf(opener), owner: owner ?? null });
+  stack.push({ dialog, onLeave: onLeave ?? null, opener: dropdowns.openerOf(opener), owner: owner ?? null });
   dropdowns.close();
   reconcile(before);
 }

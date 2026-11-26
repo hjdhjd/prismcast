@@ -12,15 +12,20 @@ import { saveTagDropdownIfChanged, tagDropdownKey } from "./tagDropdown.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { ChannelPatch } from "../kit/channelTable.ts";
 import type { Nullable } from "../../types/common.shared.ts";
+import { QUESTION_IDS } from "../../routes/root/question.shared.ts";
+import type { Question } from "../kit/question.ts";
+import type { UndoableAnswer } from "../../routes/config/http/envelope.shared.ts";
+import { askQuestion } from "../kit/question.ts";
 import { dropdowns } from "../kit/dropdowns.ts";
 import { hideAddForm } from "./addForm.ts";
-import { modalDialog } from "../kit/modal.ts";
+import { offerChannelsUndo } from "./tags.ts";
 import { processServiceDisplays } from "../kit/render.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 import { rowSavesOf } from "./inlineEdit.ts";
 import { setInputValue } from "../kit/controls.ts";
 import { showServiceOrderWarning } from "../services/saveQueue.ts";
 import { showToast } from "../kit/toast.ts";
+import { undoMayFocus } from "../kit/undo.ts";
 
 /**
  * A tab of the channel editor.
@@ -77,6 +82,9 @@ const missedUpdates = new WeakSet<HTMLFormElement>();
 const EDIT_BUTTON = "[data-click-action=\"" + ACTIONS.showEditForm + "\"]";
 const EDITOR_OPENERS: Readonly<Record<EditorTab, string>> = { details: EDIT_BUTTON, sources: ".sources-cell" };
 let editorOpener = EDIT_BUTTON;
+
+// The Discard Changes question the editor last asked, which a refused save closes, as the editor's own question, and null before any.
+let discardQuestion: Nullable<Question> = null;
 
 // The fields of a save's body read from the form's own controls, which the body carries apart from the identity fields.
 const SOURCE_FIELDS = [ "anchor", "automaticRanking", "on", "order", "remove", "reset" ];
@@ -499,14 +507,14 @@ function markMissedUpdate(key: string): void {
  * nothing, even once a new Edit has opened the form again under a load of its own. A dialog holding the focus gives it to the control that opened the editor through
  * channelTable.focusRowControl, last because the held update and the patch each rebuild the display row, so the page follows the control and a rebuilt row the
  * stylesheet hides hands it to its nearest shown neighbor's. A focus on the page's body counts as the dialog's, because a click on a button focuses nothing in some
- * browsers, as does one on the discard question above it, which closes with it, and a focus on a control outside the dialog stays there.
+ * browsers, as does one on the Discard Changes question above it, which closes with it, and a focus on a control outside the dialog stays there.
  * @param key - The channel's key.
  * @param patch - The patch of the save or revert that closed it, none for a close with nothing to apply.
  */
 export function hideEditForm(key: string, patch?: ChannelPatch): void {
 
   const active = document.activeElement;
-  const focused = (channelTable.editorKey() === key) && ((active === document.body) || Boolean(active?.closest("#channel-editor, #channel-discard")));
+  const focused = (channelTable.editorKey() === key) && ((active === document.body) || Boolean(active?.closest("#channel-editor, #" + QUESTION_IDS.dialog)));
   const load = editFormLoads.get(key);
 
   channelTable.removeEditForm(key);
@@ -527,12 +535,31 @@ export function hideEditForm(key: string, patch?: ChannelPatch): void {
 }
 
 /**
- * Answers the dialog's X, which its Escape clicks. A stray press of a key or a corner should lose no typing, so a changed editor asks first, and Cancel, which says
- * what it does, discards at once. The question is a modal of the page's own rather than a native confirm, because Safari drops a confirm opened from an Escape keydown
- * as soon as it shows. It stacks over the editor as the editor's own, showing only while the editor does, and starts on Keep Editing, so a second stray key still
- * loses nothing, and the focus goes back to what held it in the editor, or with nothing there, as a Safari click on the X leaves it, to the X.
+ * Asks Discard Changes over a changed editor, in the page's question dialog rather than a native confirm, because Safari drops a confirm opened from an Escape
+ * keydown as soon as it shows. The question stacks over the editor as the editor's own, showing only while the editor does, and starts on Keep Editing, so a second
+ * stray key still loses nothing, and its close gives the focus back to what held it in the editor, or with nothing there, as a Safari click on the X leaves it, to
+ * the X.
+ * @param key - The channel the editor holds.
+ * @returns Whether the person chose Discard while the editor still holds the channel.
  */
-export function closeChannelEditor(): void {
+async function discardAsked(key: string): Promise<boolean> {
+
+  const editor = pageElement("#channel-editor", HTMLDialogElement);
+  const active = document.activeElement;
+  const name = attributeOf(pageElement("#edit-channel-form-" + key, HTMLFormElement), "data-channel-name");
+
+  discardQuestion = askQuestion({ act: "Discard", opener: ((active instanceof HTMLElement) && editor.contains(active)) ? active :
+    editor.querySelector<HTMLElement>(".wizard-close"), owner: editor, sentence: "Your changes to " + name + " have not been saved.", title: "Discard Changes?",
+  variant: "danger", wayOut: "Keep Editing" });
+
+  return (await discardQuestion.answer) && (channelTable.editorKey() === key);
+}
+
+/**
+ * Answers the dialog's X, which its Escape clicks. A stray press of a key or a corner should lose no typing, so a changed editor asks Discard Changes first, and
+ * Cancel, which says what it does, discards at once.
+ */
+export async function closeChannelEditor(): Promise<void> {
 
   const key = channelTable.editorKey();
 
@@ -541,21 +568,10 @@ export function closeChannelEditor(): void {
     return;
   }
 
-  if(channelTable.editorState(key) !== "changed") {
+  if((channelTable.editorState(key) !== "changed") || await discardAsked(key)) {
 
     hideEditForm(key);
-
-    return;
   }
-
-  const editor = pageElement("#channel-editor", HTMLDialogElement);
-  const active = document.activeElement;
-  const name = attributeOf(pageElement("#edit-channel-form-" + key, HTMLFormElement), "data-channel-name");
-
-  pageElement("#channel-discard-message", HTMLElement).textContent = "Your changes to " + name + " have not been saved.";
-  modalDialog.open(pageElement("#channel-discard", HTMLDialogElement), { opener: ((active instanceof HTMLElement) && editor.contains(active)) ? active :
-    editor.querySelector<HTMLElement>(".wizard-close"), owner: editor });
-  pageElement("#channel-discard-keep", HTMLElement).focus();
 }
 
 /**
@@ -720,7 +736,7 @@ export async function submitChannelForm(event: SubmitPress, action: "add" | "edi
 
     if((action === "edit") && (typeof errors === "object") && (errors !== null) && form.isConnected) {
 
-      modalDialog.close(pageElement("#channel-discard", HTMLDialogElement));
+      discardQuestion?.close();
       revealFirstError(form, errors);
     }
   } catch(error) {
@@ -732,13 +748,14 @@ export async function submitChannelForm(event: SubmitPress, action: "add" | "edi
 }
 
 /**
- * Reverts a channel's override to its predefined defaults once the user confirms. The editor closes before the revert's patch applies, so the patch finds the row with
- * no editor open and applies at once, rather than loading the form of an editor the revert is closing again.
+ * Reverts a channel's override to its predefined defaults at once, its toast offering Undo. An editor holding unsaved edits for the channel asks Discard Changes
+ * first, since the revert takes those edits with the form. The editor closes before the revert's patch applies, so the patch finds the row with no editor open and
+ * applies at once, rather than loading the form of an editor the revert is closing again, and before the Undo is offered, so the toast stands on the page.
  * @param key - The channel's key.
  */
 export async function revertChannel(key: string): Promise<void> {
 
-  if(!confirm("Revert channel " + key + " to predefined defaults?")) {
+  if((channelTable.editorKey() === key) && (channelTable.editorState(key) === "changed") && !(await discardAsked(key))) {
 
     return;
   }
@@ -746,12 +763,14 @@ export async function revertChannel(key: string): Promise<void> {
   try {
 
     const response = await fetch("/config/channels/" + encodeURIComponent(key) + "/revert", { headers: { "Content-Type": "application/json" }, method: "POST" });
-    const answer = await readAnswer<ChannelSave>(response);
+    const answer = await readAnswer<ChannelSave & UndoableAnswer>(response);
 
     if(response.ok && answer.success) {
 
-      showToast(answer.message ?? "", { type: "success" });
+      const focus = undoMayFocus((element) => element.getAttribute("data-click-action") === ACTIONS.revertChannel);
+
       hideEditForm(key, answer.patch);
+      offerChannelsUndo(answer.message ?? "", { focus, previous: answer.previous, type: "success", words: "Channel '" + key + "' restored." });
     } else {
 
       showToast(extractErrorMessage(answer, "Failed to revert channel."), { type: "error" });
@@ -781,7 +800,7 @@ export function updateTagsHidden(formRow: Element): void {
 
 /**
  * Starts the channel editor: the loader the channel table calls to load an untouched form again on its row's new render, and the actions of the editor, its
- * tabs, its close, the discard question and its fields.
+ * tabs, its close and its fields.
  */
 export function startChannelEditor(): void {
 
@@ -789,28 +808,12 @@ export function startChannelEditor(): void {
 
   registerAction(ACTIONS.closeChannelEditor, () => {
 
-    closeChannelEditor();
-  });
-
-  // The discard question's Keep Editing, its X and its Escape close it alone. Its Discard closes the editor, whose close closes the question with it.
-  registerAction(ACTIONS.discardChannelEdits, () => {
-
-    const key = channelTable.editorKey();
-
-    if(key !== null) {
-
-      hideEditForm(key);
-    }
+    void closeChannelEditor();
   });
 
   registerAction(ACTIONS.hideEditForm, (target) => {
 
     hideEditForm(attributeOf(target, "data-channel-key"));
-  });
-
-  registerAction(ACTIONS.keepEditingChannel, () => {
-
-    modalDialog.close(pageElement("#channel-discard", HTMLDialogElement));
   });
 
   registerAction(ACTIONS.moveEditorTab, (target, event) => {

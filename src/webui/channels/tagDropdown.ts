@@ -6,6 +6,7 @@ import { ancestorOf, attributeOf } from "../kit/dom.ts";
 import { extractErrorMessage, thrownMessage } from "../kit/answers.ts";
 import { patchChannel, trackRowSave } from "./inlineEdit.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import { CHANNEL_MENU_IDS } from "../../routes/config/channels/menus.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { channelTable } from "../kit/channelTable.ts";
 import { dropdowns } from "../kit/dropdowns.ts";
@@ -24,9 +25,6 @@ interface OpenTagDropdown {
   readonly key: string;
   readonly original: string;
 }
-
-// The menu's id.
-const TAG_MENU = "inline-tag-portal";
 
 // The cell's button, which opens the menu and takes the focus back as it closes, and which a rebuild of the row can replace.
 const TAGS_BUTTON = ".col-tags .editable-cell-button";
@@ -51,7 +49,7 @@ export function tagDropdownKey(): Nullable<string> {
  */
 export async function saveTagDropdownIfChanged(): Promise<void> {
 
-  const menu = document.getElementById(TAG_MENU);
+  const menu = document.getElementById(CHANNEL_MENU_IDS.rowTags);
 
   if(!activeTagDropdown || !menu) {
 
@@ -101,7 +99,7 @@ export async function saveTagDropdownIfChanged(): Promise<void> {
  */
 export function toggleInlineTagDropdown(button: HTMLElement, event: Event): void {
 
-  const menu = document.getElementById(TAG_MENU);
+  const menu = document.getElementById(CHANNEL_MENU_IDS.rowTags);
 
   if(!menu) {
 
@@ -136,7 +134,7 @@ export function toggleInlineTagDropdown(button: HTMLElement, event: Event): void
  */
 export function startTagDropdown(): void {
 
-  dropdowns.register(TAG_MENU, {
+  dropdowns.register(CHANNEL_MENU_IDS.rowTags, {
 
     beforeHide: () => {
 

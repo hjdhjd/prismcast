@@ -11,6 +11,7 @@ import type { FailureSentences } from "../kit/answers.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { PENDING_PATH_ATTRIBUTE } from "../../routes/config/vocabulary.shared.ts";
 import { applyConfigurationOutcome } from "../system/outcome.ts";
+import { dismissResetUndos } from "./fields.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 import { settleInPlace } from "../system/restart.ts";
 import { showToast } from "../kit/toast.ts";
@@ -143,8 +144,8 @@ async function postSettings(settings: SettingsTree): Promise<Nullable<Configurat
 }
 
 /**
- * Saves the settings form. A save that lands rewrites the pending markers and settles as its outcome reads, outside the request's catch, so a save that landed never
- * shows its failure sentence.
+ * Saves the settings form. A save that lands dismisses a reset's Undo still standing, rewrites the pending markers and settles as its outcome reads, outside the
+ * request's catch, so a save that landed never shows its failure sentence.
  * @param event - The form's submit, whose default the save prevents.
  */
 export async function submitSettingsForm(event: Event): Promise<void> {
@@ -159,6 +160,7 @@ export async function submitSettingsForm(event: Event): Promise<void> {
     return;
   }
 
+  dismissResetUndos();
   renderPendingSettings(saved.pending);
   applyConfigurationOutcome(saved, { fallbackMessage: "Configuration saved.", settle: settleInPlace });
 }

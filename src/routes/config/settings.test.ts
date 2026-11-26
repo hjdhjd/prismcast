@@ -175,7 +175,7 @@ describe("generateAdvancedTabContent", () => {
 
     assert.match(html, /class="panel-header"/, "panel-header div is present");
     assert.match(html, /data-click-action="reset-tab-to-defaults" data-tab="advanced"/, "reset link targets the advanced tab");
-    assert.match(html, /Reset All to Defaults/, "Advanced uses the all-encompassing reset wording");
+    assert.match(html, />Reset to Defaults<\/a>/, "Advanced's link reads Reset to Defaults");
   });
 
   test("emits one advanced-section per Advanced section", () => {

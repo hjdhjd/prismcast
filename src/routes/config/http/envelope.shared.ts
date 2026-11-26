@@ -36,7 +36,8 @@ export interface ServiceWarning {
 }
 
 /**
- * The tag UI bundle a tag management answer carries: the active tag vocabulary, the tag filter's and the tag manager's markup, and the registry they render.
+ * The tag UI bundle a tag management answer carries: the active tag vocabulary, the markup of the tag filter's menu, of the tag manager and of the inline tag
+ * menu's boxes, and the registry they render.
  */
 export interface TagBundle {
 
@@ -44,6 +45,16 @@ export interface TagBundle {
   readonly filterContent: string;
   readonly modalBody: string;
   readonly registry: TagRegistry;
+  readonly rowMenuContent: string;
+}
+
+/**
+ * What an answer to a change an Undo can put back carries: the signed record of what the change wrote, which the page posts back unread to the change's restore
+ * route, absent from an answer that wrote nothing.
+ */
+export interface UndoableAnswer {
+
+  readonly previous?: string;
 }
 
 /**

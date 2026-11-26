@@ -13,10 +13,12 @@ import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
 usePageTestCatalog();
 
-const { clickRowAction, createUserChannel, dialogOpen, editSelectorData, failHeld, getDisplay, holdRequests, installFetchSpy, isFocused, openEditForm, releaseHeld,
-  routeFetch, showChannelsTab, valueOf } = await import("./config-runtime.helpers.ts");
+const { answerQuestion, clickRowAction, createUserChannel, dialogOpen, editSelectorData, failHeld, getDisplay, holdRequests, holdUndoDismissal, installFetchSpy,
+  isFocused, openEditForm, readQuestion, releaseHeld, routeFetch, settled, showChannelsTab, valueOf } = await import("./config-runtime.helpers.ts");
 const { openLandingPage } = await import("../../../helpers/dom.helpers.ts");
 const { ACTIONS } = await import("../../../../src/routes/clientActions.shared.ts");
+const { PLAYLIST_HINT } = await import("../../../../src/routes/config/channels/http/playlistHint.shared.ts");
+const { QUESTION_IDS } = await import("../../../../src/routes/root/question.shared.ts");
 const { UNSAVED_CHANGE_WARNING } = await import("../../../../src/routes/config/http/envelope.ts");
 const { enablePredefinedChannels, mutateChannels } = await import("../../../../src/config/userChannels.ts");
 const { buildChannelTablePatch } = await import("../../../../src/routes/config/channels/table.ts");
@@ -25,8 +27,8 @@ describe("settings/backup: importChannels and importM3U", () => {
 
   test("importChannels POSTs /config/channels/import and applies the returned patch on success", async () => {
 
-    /* importChannels parses JSON, confirms, POSTs, then on success calls channelTable.applyPatch. The patch lands in the rendered counts; we observe via the
-     * #total-count and #enabled-count cells.
+    /* importChannels parses JSON, asks in the question dialog, POSTs once answered Import, then on success calls channelTable.applyPatch. The patch lands in the
+     * rendered counts; we observe via the #total-count and #enabled-count cells.
      */
     await using ctx = await openLandingPage();
 
@@ -40,12 +42,17 @@ describe("settings/backup: importChannels and importM3U", () => {
       "  }) });" +
       "};"
     );
-    ctx.evaluate("window.confirm = () => true;");
     ctx.evaluate(
       "const input = { files: [ new File(['{\\\"channels\\\":[]}'], 'c.json', { type: 'application/json' }) ], value: 'unset' };" +
       "window.harnessExports.importChannels(input);"
     );
     await ctx.flushAsync();
+
+    assert.deepEqual(readQuestion(ctx), { act: "Import", open: true, sentence: "This will replace all existing user channels.", title: "Import Channels?",
+      wayOut: "Cancel" }, "the import asks first");
+    assert.equal(ctx.document.getElementById(QUESTION_IDS.act)?.className, "btn btn-danger", "Import takes the look of an act that replaces what stands");
+
+    await answerQuestion(ctx, "act");
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
 
@@ -324,26 +331,11 @@ describe("channels/suggestions: the add form's hint for a URL on a predefined ch
 
 describe("channels/actions: deleteChannel", () => {
 
-  test("aborts the request when confirm() returns false", async () => {
+  test("DELETEs /config/channels/<encoded-key> at once, its toast offering Undo", async () => {
 
     await using ctx = await openLandingPage();
 
-    installFetchSpy(ctx);
-    ctx.evaluate("window.confirm = () => false;");
-    ctx.evaluate("window.harnessExports.deleteChannel('abc')");
-    await ctx.flushAsync();
-
-    const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
-
-    assert.equal(calls.length, 0);
-  });
-
-  test("DELETEs /config/channels/<encoded-key> when confirmed", async () => {
-
-    await using ctx = await openLandingPage();
-
-    installFetchSpy(ctx, { message: "Deleted.", success: true });
-    ctx.evaluate("window.confirm = () => true;");
+    installFetchSpy(ctx, { message: "Deleted.", previous: "the delete's record", success: true });
     ctx.evaluate("window.harnessExports.deleteChannel('my/key')");
     await ctx.flushAsync();
 
@@ -352,9 +344,12 @@ describe("channels/actions: deleteChannel", () => {
     assert.equal(calls.length, 1);
     assert.equal(calls[0]!.url, "/config/channels/my%2Fkey");
     assert.equal(calls[0]!.method, "DELETE");
+    assert.deepEqual(settled(ctx).toasts, [{ text: "Deleted.", type: "success" }], "the delete's toast keeps its words and kind");
+    assert.equal(ctx.evaluate("document.querySelector('#toast-container .toast-action')?.textContent"), "Undo", "and offers Undo");
   });
 
-  test("a press on a user channel's Delete, confirmed, sends one DELETE of that channel through the action the page registers", async () => {
+  test("a press on a user channel's Delete sends one DELETE of that channel through the action the page registers, its toast offering Undo with the focus " +
+    "on it", async () => {
 
     // The page-test catalog serves no user channel, and Delete is served on a user channel's row alone, so the row first lands one through the create route's
     // answered patch.
@@ -363,15 +358,61 @@ describe("channels/actions: deleteChannel", () => {
     const patch = await createUserChannel(ctx, { key: "press-delete", name: "Press Delete" });
 
     ctx.evaluate("window.harnessExports.channelTable.applyPatch(" + JSON.stringify(patch) + ");");
-    installFetchSpy(ctx, { message: "Deleted.", success: true });
-    ctx.evaluate("window.confirm = () => true;");
+    installFetchSpy(ctx, { message: "Deleted.", previous: "the delete's record", success: true });
+    ctx.evaluate("document.querySelector('#display-row-press-delete [data-click-action=\"" + ACTIONS.deleteChannel + "\"]').focus();");
     clickRowAction(ctx, "display-row-press-delete", ACTIONS.deleteChannel);
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
 
     assert.deepEqual(calls.map(({ method, url }) => ({ method, url })), [{ method: "DELETE", url: "/config/channels/press-delete" }], "one DELETE of the channel");
+    assert.equal(ctx.evaluate("document.activeElement === document.querySelector('#toast-container .toast-action')"), true,
+      "the Undo takes the focus from the pressed Delete");
   });
+
+  test("a deleted user channel comes back by its Undo through the channel restore route, the row and the restored words with it", async () => {
+
+    // The route answers for real, so the record the delete answers is the server's own and the restore puts the channel back as it stood.
+    await using ctx = await openLandingPage();
+
+    const patch = await createUserChannel(ctx, { key: "undo-delete", name: "Undo Delete" });
+
+    ctx.evaluate("window.harnessExports.channelTable.applyPatch(" + JSON.stringify(patch) + ");");
+    holdUndoDismissal(ctx);
+    ctx.evaluate("window.harnessExports.deleteChannel('undo-delete')");
+    await ctx.flushAsync();
+
+    assert.equal(ctx.document.getElementById("display-row-undo-delete"), null, "precondition: the delete takes the row away");
+
+    ctx.evaluate("document.querySelector('#toast-container .toast-action').click();");
+    await ctx.flushAsync();
+
+    assert.notEqual(ctx.document.getElementById("display-row-undo-delete"), null, "the Undo brings the row back");
+    assert.equal(settled(ctx).toasts.at(-1)?.text.startsWith("Channel 'undo-delete' restored."), true, "and says the channel came back");
+  });
+
+  for(const { answer, name, toast } of [
+    { answer: { body: { error: "This change can no longer be undone.", success: false }, ok: false }, name: "was refused",
+      toast: { text: "This change can no longer be undone.", type: "error" } },
+    { answer: { throws: true }, name: "failed", toast: { text: "Failed to undo the change: The request failed.", type: "error" } },
+    { answer: { body: { message: "Nothing was restored, because everything this change touched has changed since.", passedOver: 1, playlistHint: false, restored: 0,
+      success: true } }, name: "put nothing back", toast: { text: "Nothing was restored, because everything this change touched has changed since.", type: "warning" } }
+  ]) {
+
+    test("an Undo whose restore " + name + " says so in its own toast, never the restored words", async () => {
+
+      await using ctx = await openLandingPage();
+
+      routeFetch(ctx, { "/config/channels/abc": { body: { message: "Deleted.", previous: "the delete's record", success: true } }, "/config/channels/restore": answer });
+      holdUndoDismissal(ctx);
+      ctx.evaluate("window.harnessExports.deleteChannel('abc')");
+      await ctx.flushAsync();
+      ctx.evaluate("document.querySelector('#toast-container .toast-action').click();");
+      await ctx.flushAsync();
+
+      assert.deepEqual(settled(ctx).toasts.at(-1), toast);
+    });
+  }
 });
 
 describe("channels/actions: togglePredefinedChannel and bulkTogglePredefined", () => {
@@ -549,26 +590,13 @@ describe("channels/actions: togglePredefinedChannel and bulkTogglePredefined", (
 
 describe("channels/actions: bulkToggleHdhr", () => {
 
-  test("aborts when confirm() returns false", async () => {
-
-    await using ctx = await openLandingPage();
-
-    installFetchSpy(ctx);
-    ctx.evaluate("window.confirm = () => false;");
-    ctx.evaluate("window.harnessExports.bulkToggleHdhr(true)");
-    await ctx.flushAsync();
-
-    assert.equal((ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[]).length, 0);
-  });
-
   for(const enable of [ true, false ]) {
 
     test("POSTs /config/channels/hdhr-bulk with enable=" + String(enable) + " when given enable=" + String(enable), async () => {
 
       await using ctx = await openLandingPage();
 
-      installFetchSpy(ctx, { message: "Updated.", success: true });
-      ctx.evaluate("window.confirm = () => true;");
+      installFetchSpy(ctx, { message: "Updated.", previous: "the lineup's record", success: true });
       ctx.evaluate("window.harnessExports.bulkToggleHdhr(" + String(enable) + ")");
       await ctx.flushAsync();
 
@@ -579,6 +607,7 @@ describe("channels/actions: bulkToggleHdhr", () => {
       const body = JSON.parse(calls[0]!.body ?? "{}") as { enable: boolean };
 
       assert.equal(body.enable, enable, "the request carries the direction it was given");
+      assert.equal(ctx.evaluate("document.querySelector('#toast-container .toast-action')?.textContent"), "Undo", "its toast offers Undo");
     });
   }
 });
@@ -614,6 +643,126 @@ describe("channels/actions: bulkToggleTag", () => {
 
     assert.equal(body.action, "remove");
   });
+
+  test("a tag box's toast offers Undo, whose press puts the tags back through the channel restore route, the tag surfaces following, and a press that changed " +
+    "nothing offers none", async () => {
+
+    // The routes answer for real, so the add's record is the server's own, and the Undo leaves every channel's tags as the add found them.
+    await using ctx = await openLandingPage();
+
+    const tag = ctx.evaluate("document.querySelector('.tag-bulk-toggle').getAttribute('data-tag')") as string;
+    const tagsOf = (): unknown => ctx.evaluateJson("Array.from(document.querySelectorAll('tr[id^=\"display-row-\"]'), (row) => row.getAttribute('data-channel-tags'))");
+    const before = tagsOf();
+
+    holdUndoDismissal(ctx);
+    ctx.evaluate("window.harnessExports.bulkToggleTag(" + JSON.stringify(tag) + ", true)");
+    await ctx.flushAsync();
+
+    assert.notDeepEqual(tagsOf(), before, "precondition: the add changes a channel's tags");
+
+    ctx.evaluate("document.querySelector('#toast-container .toast-action').click();");
+    await ctx.flushAsync();
+
+    assert.deepEqual(tagsOf(), before, "the Undo puts every channel's tags back");
+    assert.equal(settled(ctx).toasts.at(-1)?.text, "Channel tags restored." + PLAYLIST_HINT, "and says so, the playlist hint after the restored words");
+
+    routeFetch(ctx, { "/config/channels/bulk-tags": { body: { message: "No channel changed.", success: true } } });
+    ctx.evaluate("window.harnessExports.bulkToggleTag(" + JSON.stringify(tag) + ", true)");
+    await ctx.flushAsync();
+
+    assert.equal(ctx.evaluate("document.querySelector('#toast-container .toast:last-child .toast-action') === null"), true,
+      "a press that changed nothing offers no Undo");
+  });
+});
+
+describe("the Tags filter sentence on the Quick Actions' toasts", () => {
+
+  for(const act of [ { name: "Auto-number", route: "/config/channels/auto-number", run: "window.harnessExports.autoNumberChannels()" },
+    { name: "HDHomeRun include all", route: "/config/channels/hdhr-bulk", run: "window.harnessExports.bulkToggleHdhr(true)" },
+    { name: "a tag box", route: "/config/channels/bulk-tags", run: "window.harnessExports.bulkToggleTag('News', true)" } ]) {
+
+    test(act.name + "'s toast adds one sentence with its count when the Tags filter hides a channel it changed, and nothing with no filter", async () => {
+
+      // The answer's patch rebuilds one channel's row. The filter, with every tag unchecked, hides every row, so the rebuilt row is a changed channel it hides.
+      await using ctx = await openLandingPage();
+
+      const key = (ctx.evaluate("document.querySelector('tr[id^=\"display-row-\"]').id") as string).replace(/^display-row-/, "");
+      const run = async (): Promise<string | undefined> => {
+
+        routeFetch(ctx, { [act.route]: { body: { message: "Done.", patch: buildChannelTablePatch([key]), success: true } } });
+        ctx.evaluate(act.run);
+        await ctx.flushAsync();
+
+        return settled(ctx).toasts.at(-1)?.text;
+      };
+      const unfiltered = await run();
+
+      ctx.evaluate("for(const box of document.querySelectorAll('.tag-filter-checkbox')) { box.checked = false; } " +
+        "window.harnessExports.channelTable.applyTagColumnFilter();");
+
+      assert.deepEqual({ filtered: await run(), unfiltered }, { filtered: "Done. The Tags filter hides 1 of the channels this changed.", unfiltered: "Done." });
+    });
+  }
+
+  test("a tag box that takes away the one tag the filter shows adds the sentence, counting the changed rows the filter then hides", async () => {
+
+    // The routes answer for real. The filter shows the rows carrying News alone, and the removal leaves each of them hidden, so the count is read once the
+    // patch is placed.
+    await using ctx = await openLandingPage();
+
+    const shown = (): number => ctx.evaluate("document.querySelectorAll('tr[id^=\"display-row-\"]:not(.tag-filtered)').length") as number;
+
+    ctx.evaluate("for(const box of document.querySelectorAll('.tag-filter-checkbox')) { box.checked = box.getAttribute('data-tag') === 'News'; } " +
+      "window.harnessExports.channelTable.applyTagColumnFilter();");
+
+    const before = shown();
+
+    assert.ok(before > 0, "precondition: the filter shows the rows carrying the tag");
+
+    ctx.evaluate("window.harnessExports.bulkToggleTag('News', false)");
+    await ctx.flushAsync();
+
+    assert.deepEqual({ shown: shown(), toast: settled(ctx).toasts.at(-1)?.text.endsWith(" The Tags filter hides " + String(before) + " of the channels this changed.") },
+      { shown: 0, toast: true }, "the toast counts every changed row the filter hides once the removal lands");
+  });
+});
+
+describe("channels/actions: the Undo of Auto-number and of the HDHomeRun toggle", () => {
+
+  /* Each act runs from Quick Actions, pressed with the focus on its control as a key leaves it, and the routes answer for real, so the record the act answers is the
+   * server's own. Its Undo takes the focus, puts back each row's value through the channel restore route and says so in the act's own restored words.
+   */
+  for(const act of [
+    { cell: ".col-chnum", control: "document.querySelector('#quick-actions-menu [data-click-action=\"" + ACTIONS.autoNumberChannels + "\"]')", name: "Auto-number",
+      value: "data-value", words: "Channel numbers restored." + PLAYLIST_HINT },
+    { cell: ".col-hdhr", control: "document.getElementById('hdhr-bulk-toggle')", name: "the HDHomeRun toggle", value: "data-sort-value",
+      words: "HDHomeRun lineup restored." }
+  ]) {
+
+    test(act.name + "'s Undo takes the focus, puts back what the act changed and says so in its own words", async () => {
+
+      await using ctx = await openLandingPage();
+
+      const values = (): unknown => ctx.evaluateJson("Array.from(document.querySelectorAll('tr[id^=\"display-row-\"] " + act.cell + "'), (cell) => " +
+        "cell.getAttribute('" + act.value + "'))");
+      const undo = "document.querySelector('#toast-container .toast:last-child .toast-action')";
+      const before = values();
+
+      holdUndoDismissal(ctx);
+      ctx.evaluate("document.querySelector('[popovertarget=\"quick-actions-menu\"]').click(); (() => { const control = " + act.control + "; control.focus(); " +
+        "control.click(); })();");
+      await ctx.flushAsync();
+
+      assert.notDeepEqual(values(), before, "precondition: the act changes a channel");
+      assert.equal(ctx.evaluate("document.activeElement === " + undo), true, "the Undo takes the focus");
+
+      ctx.evaluate(undo + ".click();");
+      await ctx.flushAsync();
+
+      assert.deepEqual(values(), before, "the Undo puts every row's value back");
+      assert.equal(settled(ctx).toasts.at(-1)?.text, act.words, "and says so in the act's restored words");
+    });
+  }
 });
 
 describe("channels/actions: the Quick Actions toggles", () => {
@@ -621,8 +770,7 @@ describe("channels/actions: the Quick Actions toggles", () => {
   /* Each toggle is named by its box on the served page, with the request a press sends, the body each direction carries and the patch that plants its count. A
    * row plants the count, out of a total of TOTAL, through the page's own patch, which writes the count and draws the box from it as a status event's counts do.
    * A press is a click on the box or on its row's label, which the synthetic DOM, as a browser does, turns into the box's flip and then its change. Space on a
-   * focused box gives a browser the same click, and the synthetic DOM makes no press of a key, so the click stands for it. The HDHomeRun toggle asks first, and
-   * its rows agree unless they decline.
+   * focused box gives a browser the same click, and the synthetic DOM makes no press of a key, so the click stands for it. Every toggle runs at once.
    */
   const TOTAL = 4;
   const TOGGLES = [
@@ -634,7 +782,6 @@ describe("channels/actions: the Quick Actions toggles", () => {
     { body: (on: boolean): unknown => ({ action: on ? "add" : "remove", tag: "News" }), box: "document.querySelector('.tag-bulk-toggle[data-tag=\"News\"]')",
       counts: (count: number): unknown => ({ tagCounts: { News: { count, total: TOTAL } } }), name: "the News tag toggle", url: "/config/channels/bulk-tags" }
   ];
-  const HDHR_TOGGLE = TOGGLES[1]!;
 
   // Each state a toggle starts from, as its count and the box drawn from it, with the direction a press sends from it: all on from unchecked or partial, and all
   // off from checked.
@@ -682,7 +829,6 @@ describe("channels/actions: the Quick Actions toggles", () => {
           assert.deepEqual(boxOf(ctx, toggle), state.drawn, "precondition: the box is drawn " + state.name);
 
           installFetchSpy(ctx);
-          ctx.evaluate("window.confirm = () => true;");
           ctx.evaluate(press(toggle.box));
           await ctx.flushAsync();
 
@@ -719,7 +865,6 @@ describe("channels/actions: the Quick Actions toggles", () => {
 
           plant(ctx, toggle, state.counted);
           answer(ctx, toggle.url);
-          ctx.evaluate("window.confirm = () => true;");
           ctx.evaluate(toggle.box + ".click();");
           await ctx.flushAsync();
 
@@ -727,23 +872,6 @@ describe("channels/actions: the Quick Actions toggles", () => {
         });
       }
     }
-  }
-
-  for(const state of STATES) {
-
-    test("a declined question leaves " + HDHR_TOGGLE.name + " drawn " + state.name + " from its count and sends nothing", async () => {
-
-      await using ctx = await openLandingPage();
-
-      plant(ctx, HDHR_TOGGLE, state.counted);
-      installFetchSpy(ctx);
-      ctx.evaluate("window.confirm = () => false;");
-      ctx.evaluate(HDHR_TOGGLE.box + ".click();");
-      await ctx.flushAsync();
-
-      assert.deepEqual(boxOf(ctx, HDHR_TOGGLE), state.drawn, "the box shows its count rather than the press");
-      assert.equal((ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[]).length, 0, "and no request goes");
-    });
   }
 
   /* A success's answer carries the patch that writes the new count, here partial where the press asked for all on, so the box reads the answer rather than the
@@ -757,7 +885,6 @@ describe("channels/actions: the Quick Actions toggles", () => {
 
       plant(ctx, toggle, 0);
       installFetchSpy(ctx, { patch: toggle.counts(TOTAL - 1), success: true });
-      ctx.evaluate("window.confirm = () => true;");
       ctx.evaluate(toggle.box + ".click();");
       await ctx.flushAsync();
 
@@ -772,7 +899,7 @@ describe("channels/actions: the Quick Actions toggles", () => {
   const holdOf = (toggle: (typeof TOGGLES)[number]): HeldRequest => ({ method: "POST", urlEnd: toggle.url });
 
   /**
-   * Plants a toggle's count and presses its box, its request held open and its question, for the HDHomeRun toggle, accepted.
+   * Plants a toggle's count and presses its box, its request held open.
    * @param ctx - The DOM test context.
    * @param toggle - The toggle.
    * @param counted - How many of the total the count counts.
@@ -782,7 +909,6 @@ describe("channels/actions: the Quick Actions toggles", () => {
     plant(ctx, toggle, counted);
     installFetchSpy(ctx);
     holdRequests(ctx, [holdOf(toggle)]);
-    ctx.evaluate("window.confirm = () => true;");
     ctx.evaluate(toggle.box + ".click();");
     await ctx.flushAsync();
   };
@@ -870,24 +996,6 @@ describe("channels/actions: the Quick Actions toggles", () => {
     }
   }
 
-  test("after a declined question, the next press on " + HDHR_TOGGLE.name + " sends", async () => {
-
-    await using ctx = await openLandingPage();
-
-    plant(ctx, HDHR_TOGGLE, 2);
-    installFetchSpy(ctx);
-    ctx.evaluate("window.confirm = () => false;");
-    ctx.evaluate(HDHR_TOGGLE.box + ".click();");
-    await ctx.flushAsync();
-    ctx.evaluate("window.confirm = () => true;");
-    ctx.evaluate(HDHR_TOGGLE.box + ".click();");
-    await ctx.flushAsync();
-
-    const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
-
-    assert.deepEqual(calls.map(({ body }) => JSON.parse(body ?? "{}") as unknown), [HDHR_TOGGLE.body(true)], "the press after the declined question sends");
-  });
-
   test("the page draws every toggle from its count as it loads, a partial count partial and a zero total unchecked", async () => {
 
     // The served page's counts come from the page-test catalog, which holds every kind of count: a full one, a partial one, an empty one and a zero total.
@@ -910,18 +1018,6 @@ describe("channels/actions: the Quick Actions toggles", () => {
 
 describe("channels/actions: autoNumberChannels", () => {
 
-  test("aborts on cancelled confirm", async () => {
-
-    await using ctx = await openLandingPage();
-
-    installFetchSpy(ctx);
-    ctx.evaluate("window.confirm = () => false;");
-    ctx.evaluate("window.harnessExports.autoNumberChannels()");
-    await ctx.flushAsync();
-
-    assert.equal((ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[]).length, 0);
-  });
-
   test("POSTs /config/channels/auto-number with start=parseInt(input.value) and the table's sort attributes", async () => {
 
     /* The handler reads the start value from #auto-number-start, parses to int (clamped to 1 minimum), and reads sort field/direction from .channel-table data
@@ -938,8 +1034,7 @@ describe("channels/actions: autoNumberChannels", () => {
       "if(t) { t.setAttribute('data-sort-field', 'channelNumber'); t.setAttribute('data-sort-dir', 'desc'); }"
     );
 
-    installFetchSpy(ctx, { message: "Numbered.", success: true });
-    ctx.evaluate("window.confirm = () => true;");
+    installFetchSpy(ctx, { message: "Numbered.", previous: "the numbers' record", success: true });
     ctx.evaluate("window.harnessExports.autoNumberChannels()");
     await ctx.flushAsync();
 
@@ -952,9 +1047,10 @@ describe("channels/actions: autoNumberChannels", () => {
     assert.equal(body.start, 50);
     assert.equal(body.sortField, "channelNumber");
     assert.equal(body.sortDirection, "desc");
+    assert.equal(ctx.evaluate("document.querySelector('#toast-container .toast-action')?.textContent"), "Undo", "its toast offers Undo");
   });
 
-  test("an empty start input clears channel numbers (start=0, with the 'clear' confirm message)", async () => {
+  test("an empty start input clears channel numbers (start=0)", async () => {
 
     /* Empty input -> clear path -> start=0. We blank the production-rendered input rather than adding a duplicate id.
      */
@@ -965,13 +1061,13 @@ describe("channels/actions: autoNumberChannels", () => {
       "if(inp) inp.value = '';"
     );
 
-    installFetchSpy(ctx, { message: "Cleared.", success: true });
-    ctx.evaluate("window.confirm = () => true;");
+    installFetchSpy(ctx, { message: "Cleared.", previous: "the numbers' record", success: true });
     ctx.evaluate("window.harnessExports.autoNumberChannels()");
     await ctx.flushAsync();
 
     const body = JSON.parse((ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[])[0]!.body ?? "{}") as { start: number };
 
     assert.equal(body.start, 0, "empty input must produce start=0 (the clear-numbers signal)");
+    assert.equal(ctx.evaluate("document.querySelector('#toast-container .toast-action')?.textContent"), "Undo", "its toast offers Undo");
   });
 });

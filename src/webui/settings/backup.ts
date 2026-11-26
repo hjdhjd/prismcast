@@ -11,6 +11,7 @@ import type { Nullable } from "../../types/common.shared.ts";
 import { PLAYLIST_HINT } from "../../routes/config/channels/http/playlistHint.shared.ts";
 import type { SettingsSave } from "../../routes/config/settings.shared.ts";
 import { applyConfigurationOutcome } from "../system/outcome.ts";
+import { askQuestion } from "../kit/question.ts";
 import { channelTable } from "../kit/channelTable.ts";
 import { pageElement } from "../kit/dom.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
@@ -97,15 +98,16 @@ export async function exportChannels(): Promise<void> {
   }
 }
 
-// Sends a configuration file's text to the import once the user agrees, and reads the import's answer, null unless it landed. A file that is no JSON, a refusal or a
-// request that fails says why in a toast.
+// Sends a configuration file's text to the import once the user agrees in the page's question dialog, since an import cannot be undone, and reads the import's
+// answer, null unless it landed. A file that is no JSON, a refusal or a request that fails says why in a toast.
 async function postConfiguration(text: string): Promise<Nullable<ConfigurationOutcome>> {
 
   try {
 
     const config: unknown = JSON.parse(text);
 
-    if(!confirm("Import this configuration? " + settingsData().restartSentence)) {
+    if(!(await askQuestion({ act: "Import", sentence: "This replaces the current settings. " + settingsData().restartSentence, title: "Import Settings?",
+      variant: "danger", wayOut: "Cancel" }).answer)) {
 
       return null;
     }
@@ -148,7 +150,8 @@ export function importConfig(picker: HTMLInputElement): void {
 }
 
 /**
- * Imports the channels of the JSON file a picker chose, once the user agrees, replacing every channel the user added, and places the channel table's patch.
+ * Imports the channels of the JSON file a picker chose, once the user agrees in the page's question dialog, since an import cannot be undone, replacing every
+ * channel the user added, and places the channel table's patch.
  * @param picker - The file picker.
  */
 export function importChannels(picker: HTMLInputElement): void {
@@ -159,7 +162,8 @@ export function importChannels(picker: HTMLInputElement): void {
 
       const channels: unknown = JSON.parse(text);
 
-      if(confirm("Import these channels? This will replace all existing user channels.")) {
+      if(await askQuestion({ act: "Import", sentence: "This will replace all existing user channels.", title: "Import Channels?", variant: "danger",
+        wayOut: "Cancel" }).answer) {
 
         const answer = await postJson("/config/channels/import", channels);
 

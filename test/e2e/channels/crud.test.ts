@@ -4,10 +4,12 @@
  * logic against synthetic Express stubs; this suite exercises the same handlers through a real Express boot, end-to-end with persistence. The pattern across
  * tests: POST creates, PUT edits, DELETE removes, POST/:key/revert restores predefined defaults. Each test verifies on-disk state matches the API response.
  */
-import { bootApp, createIntegrationContext, initializePersistence, readPersistedJson } from "../../helpers/integration.helpers.ts";
+import { bootApp, createIntegrationContext, initializePersistence, postJson, readPersistedJson } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
+import { forgeRecordText, readRecordText } from "../../helpers/undo.helpers.ts";
 import { PLAYLIST_HINT } from "../../../src/routes/config/channels/http/playlistHint.shared.ts";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { mutateChannels } from "../../../src/config/userChannels.ts";
 import { mutateProfiles } from "../../../src/config/userProfiles.ts";
 import { setServiceOrder } from "../../../src/config/services.ts";
@@ -293,6 +295,119 @@ describe("POST /config/channels/:key/revert - revert override to predefined", ()
     const afterPersisted = await readPersistedJson(ctx, "channels.json") as Record<string, unknown>;
 
     assert.equal("abc" in afterPersisted, false, "override entry should be deleted by revert");
+  });
+});
+
+describe("POST /config/channels/restore - a delete and a revert put back", () => {
+
+  // A channel the user added with a variant of its own and a source choice naming it, so the delete's prune of the choice is in its record.
+  const seedMine = async (): Promise<void> => {
+
+    await mutateChannels((data) => {
+
+      data.channels["mine"] = { name: "Mine", url: "https://www.hulu.com/watch/mine" };
+      data.channels["mine-my"] = { canonicalKey: "mine", channelSelector: "Own Spelling", url: "https://www.hulu.com/watch/other" };
+      data.channelSources["mine"] = { first: ["mine-my"] };
+    });
+  };
+
+  test("a delete's record holds the channel, its variant and the choice the prune took, and its Undo puts each back with the playlist hint", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const app = await bootApp(ctx);
+
+    await seedMine();
+
+    const seeded = await readPersistedJson(ctx, "channels.json");
+    const deleted = await (await fetch(app.urlFor("/config/channels/mine"), { method: "DELETE" })).json() as { previous?: string };
+    const record = readRecordText(deleted.previous) as { channelSources: Record<string, unknown>; channels: Record<string, { removed: boolean }> };
+
+    assert.deepEqual({ choice: record.channelSources["mine"], removed: Object.entries(record.channels).map(([ key, change ]) => [ key, change.removed ]) },
+      { choice: { added: [], fields: { first: ["mine-my"] }, removed: true }, removed: [ [ "mine", true ], [ "mine-my", true ] ] },
+      "the record holds the channel and its variant removed whole, and the choice the prune took");
+
+    const { body, status } = await postJson(app, "/config/channels/restore", { previous: deleted.previous });
+
+    assert.equal(status, 200, JSON.stringify(body));
+    assert.deepEqual({ message: body["message"], passedOver: body["passedOver"], playlistHint: body["playlistHint"], restored: body["restored"] },
+      { message: "The change was undone.", passedOver: 0, playlistHint: true, restored: 3 }, "every entry went back, and the hint is a member of its own");
+    assert.ok((body["patch"] as { rows: { key: string }[] }).rows.some((row) => row.key === "mine"), "the patch holds the channel's row");
+    assert.deepEqual(await readPersistedJson(ctx, "channels.json"), seeded, "the file holds what it held before the delete");
+  });
+
+  test("a delete's Undo after another channel took the key passes over the channel, and its variant and its choice stay out with it", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const app = await bootApp(ctx);
+
+    await seedMine();
+
+    const deleted = await (await fetch(app.urlFor("/config/channels/mine"), { method: "DELETE" })).json() as { previous?: string };
+
+    await mutateChannels((data) => {
+
+      data.channels["mine"] = { name: "Another", url: "https://example.test/another" };
+    });
+
+    const { body, status } = await postJson(app, "/config/channels/restore", { previous: deleted.previous });
+    const persisted = await readPersistedJson(ctx, "channels.json") as Record<string, unknown>;
+
+    assert.equal(status, 200, JSON.stringify(body));
+    assert.deepEqual({ message: body["message"], passedOver: body["passedOver"], patch: body["patch"], restored: body["restored"] },
+      { message: "Nothing was restored, because everything this change touched has changed since.", passedOver: 3, patch: undefined, restored: 0 },
+      "nothing went back, so the answer says so and carries no patch");
+    assert.deepEqual({ channelSources: persisted["channelSources"], mine: persisted["mine"], variant: persisted["mine-my"] },
+      { channelSources: undefined, mine: { name: "Another", url: "https://example.test/another" }, variant: undefined },
+      "the channel that took the key stands, and the variant and the choice stay out");
+  });
+
+  test("text whose signature does not hold, as a record an earlier run signed, is refused with nothing written", async (t) => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const app = await bootApp(ctx);
+
+    await seedMine();
+
+    const deleted = await (await fetch(app.urlFor("/config/channels/mine"), { method: "DELETE" })).json() as { previous?: string };
+    const rename = t.mock.method(fs.promises, "rename");
+    const { body, status } = await postJson(app, "/config/channels/restore", { previous: forgeRecordText(readRecordText(deleted.previous)) });
+
+    assert.deepEqual({ error: body["error"], status }, { error: "This change can no longer be undone.", status: 400 });
+    assert.equal(rename.mock.callCount(), 0, "the store wrote nothing");
+    assert.equal("mine" in (await readPersistedJson(ctx, "channels.json") as Record<string, unknown>), false, "and the channel stays deleted");
+  });
+
+  test("a revert's record holds the override's fields on the catalog key, and its Undo puts them back", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const app = await bootApp(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channels["abc"] = { channelNumber: 7 };
+    });
+
+    const reverted = await postJson(app, "/config/channels/abc/revert", {});
+
+    assert.deepEqual((readRecordText(reverted.body["previous"]) as { channels: unknown }).channels, { abc: { added: [], fields: { channelNumber: 7 }, removed: false } },
+      "a catalog key's entry is recorded as the fields it held, since that key always stands");
+
+    const { body } = await postJson(app, "/config/channels/restore", { previous: reverted.body["previous"] });
+
+    assert.deepEqual({ playlistHint: body["playlistHint"], restored: body["restored"] }, { playlistHint: true, restored: 1 });
+    assert.deepEqual((await readPersistedJson(ctx, "channels.json") as Record<string, unknown>)["abc"], { channelNumber: 7 }, "the override is back");
   });
 });
 

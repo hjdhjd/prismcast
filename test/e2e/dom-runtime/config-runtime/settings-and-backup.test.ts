@@ -14,9 +14,10 @@ import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
 usePageTestCatalog();
 
-const { appendFormField, dialogOpen, installFetchSpy, resetAllWithService, routeFetch, saveResponse, setStreamCount, settled, stubReloadAndPoll } =
-  await import("./config-runtime.helpers.ts");
+const { answerQuestion, appendFormField, dialogOpen, holdUndoDismissal, installFetchSpy, readQuestion, resetAllWithService, routeFetch, saveResponse, sendThrough,
+  setStreamCount, settled, stubReloadAndPoll } = await import("./config-runtime.helpers.ts");
 const { PLAYLIST_HINT } = await import("../../../../src/routes/config/channels/http/playlistHint.shared.ts");
+const { QUESTION_IDS } = await import("../../../../src/routes/root/question.shared.ts");
 const { RESTART_SETTINGS_SENTENCE } = await import("../../../../src/routes/config/vocabulary.ts");
 const { openLandingPage } = await import("../../../helpers/dom.helpers.ts");
 const { generateCollapsibleSection } = await import("../../../../src/routes/config/settings.ts");
@@ -156,36 +157,21 @@ describe("settings/fields: resetSetting", () => {
 
 describe("settings/fields: resetAllToDefaults / resetTabToDefaults", () => {
 
-  test("resetAllToDefaults early-returns when confirm() returns false", async () => {
-
-    /* The handler gates on confirm() before mutating any input. We seed a modified field, install a confirm stub returning false, invoke the handler, and assert
-     * the field's value is unchanged (no reset happened).
-     */
-    await using ctx = await openLandingPage();
-
-    appendFormField(ctx, "<input id=\"untouched\" name=\"u\" type=\"text\" value=\"current\" data-default=\"orig\">");
-
-    ctx.evaluate("window.confirm = () => false;");
-    ctx.evaluate("window.harnessExports.resetAllToDefaults()");
-
-    assert.equal(ctx.evaluate("document.getElementById('untouched').value"), "current",
-      "cancelled confirm must not reset any input");
-  });
-
   test("resetAllToDefaults walks every input[data-default] in the form and applies its default", async () => {
 
-    /* Confirmed reset: every input with data-default in the form gets reset (skipping disabled inputs). We seed two new inputs and confirm both reset.
+    /* The reset runs at once: every input with data-default in the form gets reset (skipping disabled inputs), and its toast offers Undo. We seed two new inputs
+     * and read both reset.
      */
     await using ctx = await openLandingPage();
 
     appendFormField(ctx, "<input id=\"f1\" name=\"f.1\" type=\"text\" value=\"x\" data-default=\"a\">");
     appendFormField(ctx, "<input id=\"f2\" name=\"f.2\" type=\"text\" value=\"y\" data-default=\"b\">");
 
-    ctx.evaluate("window.confirm = () => true;");
     ctx.evaluate("window.harnessExports.resetAllToDefaults()");
 
     assert.equal(ctx.evaluate("document.getElementById('f1').value"), "a");
     assert.equal(ctx.evaluate("document.getElementById('f2').value"), "b");
+    assert.equal(ctx.evaluate("document.querySelector('#toast-container .toast-action')?.textContent"), "Undo", "the toast offers Undo");
   });
 
   test("resetTabToDefaults restricts the reset to inputs inside the panel matching the supplied tabId", async () => {
@@ -203,21 +189,58 @@ describe("settings/fields: resetAllToDefaults / resetTabToDefaults", () => {
     );
     appendFormField(ctx, "<input id=\"out-of-panel\" name=\"out.panel\" type=\"text\" value=\"y\" data-default=\"OUT\">");
 
-    ctx.evaluate("window.confirm = () => true;");
     ctx.evaluate("window.harnessExports.resetTabToDefaults('settings')");
 
     assert.equal(ctx.evaluate("document.getElementById('in-panel').value"), "def", "in-panel input must reset");
     assert.equal(ctx.evaluate("document.getElementById('out-of-panel').value"), "y", "out-of-panel input must NOT reset");
+    assert.equal(ctx.evaluate("document.querySelector('#toast-container .toast-action')?.textContent"), "Undo", "the toast offers Undo");
   });
 
-  test("resetAllToDefaults names the Save Settings button in its question and its toast with the service flag set and unset", async () => {
+  test("a reset's Undo writes each field back as the reset found it, firing no event, and says the settings came back", async () => {
 
-    /* The question and the toast each name the Save button through the label constant, composed when the handler runs. The page renders once with the
-     * service flag set and once with it unset, and each render asks and toasts the same sentences, read verbatim.
+    await using ctx = await openLandingPage();
+
+    appendFormField(ctx, "<input id=\"f1\" name=\"f.1\" type=\"text\" value=\"x\" data-default=\"a\">");
+    ctx.evaluate("window.harnessEvents = 0; for(const type of [ 'input', 'change' ]) { document.getElementById('f1').addEventListener(type, () => { " +
+      "window.harnessEvents++; }); }");
+    holdUndoDismissal(ctx);
+    ctx.evaluate("window.harnessExports.resetAllToDefaults()");
+
+    assert.equal(ctx.evaluate("document.getElementById('f1').value"), "a", "precondition: the reset writes the default");
+
+    ctx.evaluate("document.getElementById('f1').value = 'typed'; document.querySelector('#toast-container .toast-action').click();");
+
+    assert.deepEqual({ events: ctx.evaluate("window.harnessEvents"), value: ctx.evaluate("document.getElementById('f1').value") }, { events: 0, value: "x" },
+      "the Undo writes the value the reset found, over a later edit, firing nothing");
+    assert.deepEqual(settled(ctx).toasts.at(-1), { text: "Settings restored.", type: "info" }, "and says so");
+  });
+
+  test("a settings save that lands dismisses a reset's Undo toast, since the form it would restore then differs from what is stored", async () => {
+
+    await using ctx = await openLandingPage();
+
+    holdUndoDismissal(ctx);
+    ctx.evaluate("window.harnessExports.resetAllToDefaults()");
+
+    const undoLeaving = (): boolean => ctx.evaluate("document.querySelector('#toast-container .toast-action').closest('.toast').classList.contains('toast-exit')") as
+      boolean;
+
+    assert.equal(undoLeaving(), false, "precondition: the reset's toast stands");
+
+    routeFetch(ctx, { "/config": { body: saveResponse() } });
+    await sendThrough(ctx, "save");
+
+    assert.equal(undoLeaving(), true, "the landed save dismisses it");
+  });
+
+  test("resetAllToDefaults names the Save Settings button in its toast, which offers Undo, with the service flag set and unset", async () => {
+
+    /* The toast names the Save button through the label constant, composed when the handler runs, and offers Undo. The page renders once with the service flag
+     * set and once with it unset, and each render toasts the same sentence, read verbatim.
      */
     const expected = {
 
-      asked: ["Reset ALL settings to defaults? Click Save Settings after to apply."],
+      actions: ["Undo"],
       toasts: [{ text: "All settings reset to defaults. Click Save Settings to apply changes.", type: "info" }]
     };
 
@@ -692,14 +715,14 @@ describe("settings/backup: exportConfig / exportChannels", () => {
 
 describe("settings/backup: importConfig", () => {
 
-  test("aborts the import when confirm() returns false", async () => {
+  test("aborts the import when the question is answered Cancel", async () => {
 
-    /* The handler reads the file, parses JSON, and gates the POST behind confirm(). We seed a valid file, return false from confirm, and assert no fetch.
+    /* The handler reads the file, parses JSON, and gates the POST behind the page's question. We seed a valid file, answer the question Cancel, and assert no
+     * fetch.
      */
     await using ctx = await openLandingPage();
 
     installFetchSpy(ctx, saveResponse());
-    ctx.evaluate("window.confirm = () => false;");
 
     /* FileReader is happy-dom-provided. We construct a synthetic File-like with text content, hand it to importConfig as the input.files[0]. The cleanest way is
      * to register a fake input element with .files set to a single Blob - happy-dom's FileReader.readAsText accepts this.
@@ -709,39 +732,40 @@ describe("settings/backup: importConfig", () => {
       "window.harnessExports.importConfig(input);"
     );
     await ctx.flushAsync();
+    await answerQuestion(ctx, "wayOut");
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
 
-    assert.equal(calls.length, 0, "cancelled confirm must not POST /config/import");
+    assert.equal(calls.length, 0, "a question answered Cancel must not POST /config/import");
   });
 
-  test("asks its confirm in the restart sentence the page shares", async () => {
+  test("asks in the question dialog, its sentence closing on the restart sentence the page shares", async () => {
 
     // The question names the settings that wait for a restart in the one sentence every restart promise on the page reads, so it reads that sentence rather
     // than words of its own.
     await using ctx = await openLandingPage();
 
     installFetchSpy(ctx, saveResponse());
-    ctx.evaluate("window.harnessAsked = []; window.confirm = (question) => { window.harnessAsked.push(question); return false; };");
     ctx.evaluate("window.harnessExports.importConfig({ files: [ new File(['{}'], 'cfg.json', { type: 'application/json' }) ], value: 'unset' });");
     await ctx.flushAsync();
 
-    assert.deepEqual(ctx.evaluateJson("window.harnessAsked"), ["Import this configuration? " + RESTART_SETTINGS_SENTENCE],
-      "the import asks once, its question closing on the shared restart sentence");
+    assert.deepEqual(readQuestion(ctx), { act: "Import", open: true, sentence: "This replaces the current settings. " + RESTART_SETTINGS_SENTENCE,
+      title: "Import Settings?", wayOut: "Cancel" }, "the import asks once, its sentence closing on the shared restart sentence");
+    assert.equal(ctx.document.getElementById(QUESTION_IDS.act)?.className, "btn btn-danger", "Import takes the look of an act that replaces what stands");
   });
 
-  test("POSTs /config/import with the parsed JSON content when confirm() returns true", async () => {
+  test("POSTs /config/import with the parsed JSON content when the question is answered Import", async () => {
 
     await using ctx = await openLandingPage();
 
     stubReloadAndPoll(ctx);
     installFetchSpy(ctx, saveResponse({ message: "Imported." }));
-    ctx.evaluate("window.confirm = () => true;");
     ctx.evaluate(
       "const input = { files: [ new File(['{\\\"foo\\\":\\\"bar\\\"}'], 'cfg.json', { type: 'application/json' }) ], value: 'unset' };" +
       "window.harnessExports.importConfig(input);"
     );
     await ctx.flushAsync();
+    await answerQuestion(ctx, "act");
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
 
@@ -763,12 +787,12 @@ describe("settings/backup: importConfig", () => {
 
     stubReloadAndPoll(ctx);
     installFetchSpy(ctx, saveResponse());
-    ctx.evaluate("window.confirm = () => true;");
     ctx.evaluate(
       "window.harnessFileInput = { files: [ new File(['{\\\"x\\\":1}'], 'a.json', { type: 'application/json' }) ], value: 'unset' };" +
       "window.harnessExports.importConfig(window.harnessFileInput);"
     );
     await ctx.flushAsync();
+    await answerQuestion(ctx, "act");
 
     assert.equal(ctx.evaluate("window.harnessFileInput.value"), "", "post-import the file input value must be cleared to ''");
   });
@@ -785,10 +809,10 @@ describe("the channel imports' toasts", () => {
     const m3u = (imported: number): Record<string, unknown> => ({ conflicts: [], errors: [], imported, replaced: 0, skipped: 1, success: true });
     const toasts = (): string[] => settled(ctx).toasts.map(({ text }) => text);
 
-    ctx.evaluate("window.confirm = () => true;");
     routeFetch(ctx, { "/config/channels/import": { body: { message: "Channels imported.", success: true } }, "/config/channels/import-m3u": { body: m3u(2) } });
     ctx.evaluate("window.harnessExports.importChannels({ files: [ new File(['{}'], 'channels.json', { type: 'application/json' }) ], value: 'unset' });");
     await ctx.flushAsync();
+    await answerQuestion(ctx, "act");
     ctx.evaluate("window.harnessExports.importM3U({ files: [ new File(['#EXTM3U'], 'playlist.m3u') ], value: 'unset' });");
     await ctx.flushAsync();
 

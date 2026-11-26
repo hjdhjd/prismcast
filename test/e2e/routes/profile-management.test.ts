@@ -29,11 +29,14 @@
  * Why we use a non-builtin domain ("myservice.example.test"): src/config/userProfiles.ts validateDomain rejects domains that collide with the builtin
  * DOMAIN_CONFIG map. Picking a fictitious .example.test hostname keeps the test self-contained and avoids coupling test fidelity to the builtin catalog.
  */
-import { bootApp, createIntegrationContext, initializePersistence, readPersistedJson } from "../../helpers/integration.helpers.ts";
+import { bootApp, createIntegrationContext, initializePersistence, postJson, readPersistedJson } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
 import { firstOf, nthOf } from "../../../src/testing.helpers.ts";
+import { forgeRecordText, readRecordText } from "../../helpers/undo.helpers.ts";
 import { getChannelListing, mutateChannels } from "../../../src/config/userChannels.ts";
+import type { BootedApp } from "../../helpers/integration.helpers.ts";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { mutateProfiles } from "../../../src/config/userProfiles.ts";
 import { readFile } from "node:fs/promises";
 
@@ -269,6 +272,117 @@ describe("DELETE /config/profiles/:key - cascade", () => {
       "bystander-1 domain mapping must be byte-identical pre/post a DELETE targeting an unrelated profile");
     assert.equal(JSON.stringify(domainsAfter["bystander-2.example.test"]), bystander2Before,
       "bystander-2 domain mapping must be byte-identical pre/post a DELETE targeting an unrelated profile");
+  });
+});
+
+describe("POST /config/profiles/restore - a deleted profile put back", () => {
+
+  // A custom profile with domain mappings of its own, and a second profile a mapping can move to.
+  const seedTarget = async (): Promise<void> => {
+
+    await mutateProfiles((data) => {
+
+      data.profiles["target"] = { description: "target", extends: "standard", summary: "target" };
+      data.profiles["bystander"] = { description: "bystander", extends: "standard", summary: "bystander" };
+      data.domains["target-1.example.test"] = { profile: "target" };
+      data.domains["target-2.example.test"] = { profile: "target" };
+    });
+  };
+
+  // Deletes the target profile through its route, answering the text its answer carries in previous.
+  const deleteTarget = async (app: BootedApp): Promise<unknown> => (await (await fetch(app.urlFor("/config/profiles/target"), { method: "DELETE" })).json() as
+    { previous?: unknown }).previous;
+
+  test("a delete's record holds the profile and its mappings, and its Undo puts them back and answers as the delete does", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+    await seedTarget();
+
+    const app = await bootApp(ctx);
+    const seeded = await readPersistedJson(ctx, "profiles.json");
+    const previous = await deleteTarget(app);
+
+    assert.deepEqual(readRecordText(previous), { domains: { "target-1.example.test": { profile: "target" }, "target-2.example.test": { profile: "target" } },
+      key: "target", profile: { description: "target", extends: "standard", summary: "target" } }, "the record holds the profile and each mapping it removed");
+
+    const { body, status } = await postJson(app, "/config/profiles/restore", { previous });
+
+    assert.equal(status, 200, JSON.stringify(body));
+    assert.deepEqual({ key: body["key"], message: body["message"], panel: typeof body["panelHtml"] }, { key: "target",
+      message: "Profile 'target' restored successfully.", panel: "string" }, "the answer is the delete's, with the panels drawn after the write");
+    assert.deepEqual(await readPersistedJson(ctx, "profiles.json"), seeded, "the file holds what it held before the delete");
+  });
+
+  test("an Undo after a profile of that name was made again is refused whole, and one after a mapping's domain was mapped again passes over that mapping",
+    async (t) => {
+
+      await using ctx = await createIntegrationContext();
+
+      await initializePersistence(ctx);
+      await seedTarget();
+
+      const app = await bootApp(ctx);
+      const previous = await deleteTarget(app);
+
+      await mutateProfiles((data) => {
+
+        data.profiles["target"] = { description: "made again", extends: "standard", summary: "made again" };
+      });
+
+      const rename = t.mock.method(fs.promises, "rename");
+      const refused = await postJson(app, "/config/profiles/restore", { previous });
+
+      assert.deepEqual({ error: refused.body["error"], status: refused.status }, { error: "A profile named 'target' exists again, so its delete cannot be undone.",
+        status: 400 });
+      assert.equal(rename.mock.callCount(), 0, "the store wrote nothing");
+
+      rename.mock.restore();
+      await mutateProfiles((data) => {
+
+        Reflect.deleteProperty(data.profiles, "target");
+        data.domains["target-1.example.test"] = { profile: "bystander" };
+      });
+
+      const { status } = await postJson(app, "/config/profiles/restore", { previous });
+      const persisted = await readPersistedJson(ctx, "profiles.json") as { domains: Record<string, unknown>; profiles: Record<string, unknown> };
+
+      assert.equal(status, 200);
+      assert.deepEqual({ domains: persisted.domains, target: "target" in persisted.profiles }, { domains: { "target-1.example.test": { profile: "bystander" },
+        "target-2.example.test": { profile: "target" } }, target: true }, "the profile and its free mapping return, and the mapping taken since stands");
+    });
+
+  test("text whose signature does not hold is refused with nothing written", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+    await seedTarget();
+
+    const app = await bootApp(ctx);
+    const previous = await deleteTarget(app);
+    const { body, status } = await postJson(app, "/config/profiles/restore", { previous: forgeRecordText(readRecordText(previous)) });
+
+    assert.deepEqual({ error: body["error"], status }, { error: "This change can no longer be undone.", status: 400 });
+    assert.equal("target" in ((await readPersistedJson(ctx, "profiles.json") as { profiles: Record<string, unknown> }).profiles), false,
+      "the profile stays deleted");
+  });
+
+  test("text signed for a profile, posted to the channels restore, is refused with nothing written", async (t) => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+    await seedTarget();
+
+    const app = await bootApp(ctx);
+    const previous = await deleteTarget(app);
+    const rename = t.mock.method(fs.promises, "rename");
+    const { body, status } = await postJson(app, "/config/channels/restore", { previous });
+
+    assert.deepEqual({ error: body["error"], status }, { error: "This change can no longer be undone.", status: 400 });
+    assert.equal(rename.mock.callCount(), 0, "the store wrote nothing");
   });
 });
 

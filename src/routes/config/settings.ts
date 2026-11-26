@@ -1142,7 +1142,7 @@ export function generateAdvancedTabContent(context: SettingsFormContext): string
   lines.push("<div class=\"panel-header\">");
   lines.push("<p class=\"settings-panel-description\">" + escapeHtml(advancedTab?.description ?? "Expert tuning options.") + "</p>");
   lines.push("<a href=\"#\" class=\"panel-reset\" data-click-action=\"" + ACTIONS.resetTabToDefaults + "\" data-tab=\"" + ADVANCED_TAB.id + "\" " +
-    "data-click-prevent-default>Reset All to Defaults</a>");
+    "data-click-prevent-default>Reset to Defaults</a>");
   lines.push("</div>");
 
   // Generate each collapsible section.

@@ -1,0 +1,131 @@
+/* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
+ *
+ * question.ts: The page's one question dialog, which asks before an act that cannot be undone and answers a promise.
+ */
+import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import type { Nullable } from "../../types/common.shared.ts";
+import { QUESTION_IDS } from "../../routes/root/question.shared.ts";
+import { modalDialog } from "./modal.ts";
+import { pageElement } from "./dom.ts";
+import { registerAction } from "./actionRegistry.ts";
+
+/* The page asks in a dialog of its own, rendered once at page level, rather than in the browser's confirm box, which Safari drops when a key opens it and which the page
+ * cannot word or style. A question stands only before an act that cannot be undone, since every other act runs at once and offers Undo. Each ask writes the dialog's
+ * title, the sentence it is described by, the words of its way out and its act's button, and that button's class whole from the look its caller states, so no
+ * question keeps the look of the one before it. It opens the dialog on the stack, as the asking dialog's own where a dialog asks, and starts the focus on the way
+ * out, so a stray key loses nothing. The promise answers true for the act and false for the way out, its X and its Escape, a close from outside, the asking dialog's
+ * close and a second question asked over it. One question is pending at a time, asked and not yet settled whatever its dialog shows, so a second ask settles the
+ * first as its way out, its entry leaving the stack, before the new one opens.
+ */
+
+/**
+ * What a question asks.
+ */
+export interface QuestionOptions {
+
+  // The act's own word, its button's label.
+  readonly act: string;
+
+  // The control the question's close gives the focus back to, none when absent.
+  readonly opener?: Nullable<HTMLElement>;
+
+  // The dialog that asks the question, which it shows only with and closes with, none for a question of the page's own.
+  readonly owner?: HTMLDialogElement;
+
+  // The one sentence the dialog is described by.
+  readonly sentence: string;
+
+  // The question, the dialog's title.
+  readonly title: string;
+
+  // The look of the act's button, which names its class: btn-danger or btn-success.
+  readonly variant: "danger" | "success";
+
+  // The way out's label.
+  readonly wayOut: string;
+}
+
+/**
+ * A question asked: its answer, true for the act, and its close, which settles a question still pending as its way out.
+ */
+export interface Question {
+
+  readonly answer: Promise<boolean>;
+  readonly close: () => void;
+}
+
+// The pending question's settle, null with none pending.
+let pending: Nullable<(answer: boolean) => void> = null;
+
+// The question dialog.
+function questionDialog(): HTMLDialogElement {
+
+  return pageElement("#" + QUESTION_IDS.dialog, HTMLDialogElement);
+}
+
+// Settle the pending question and close its dialog. Each question's settle answers once and clears the pending mark, so the close's own way out finds it settled.
+function settle(answer: boolean): void {
+
+  pending?.(answer);
+  modalDialog.close(questionDialog());
+}
+
+/**
+ * Asks a question in the page's question dialog, its way out focused, settling a question still pending as its way out first.
+ * @param options - What the question asks, its opener and the dialog that asks it.
+ * @returns The question, its answer and its close.
+ */
+export function askQuestion({ act, opener, owner, sentence, title, variant, wayOut }: QuestionOptions): Question {
+
+  if(pending) {
+
+    settle(false);
+  }
+
+  const { promise, resolve } = Promise.withResolvers<boolean>();
+  const ownSettle = (answer: boolean): void => {
+
+    if(pending === ownSettle) {
+
+      pending = null;
+      resolve(answer);
+    }
+  };
+
+  pageElement("#" + QUESTION_IDS.title, HTMLElement).textContent = title;
+  pageElement("#" + QUESTION_IDS.sentence, HTMLElement).textContent = sentence;
+  pageElement("#" + QUESTION_IDS.wayOut, HTMLElement).textContent = wayOut;
+  pageElement("#" + QUESTION_IDS.act, HTMLElement).textContent = act;
+  pageElement("#" + QUESTION_IDS.act, HTMLElement).className = "btn btn-" + variant;
+  pending = ownSettle;
+  modalDialog.open(questionDialog(), { onLeave: () => { ownSettle(false); }, opener, owner });
+  pageElement("#" + QUESTION_IDS.wayOut, HTMLElement).focus();
+
+  return {
+
+    answer: promise,
+    close: (): void => {
+
+      if(pending === ownSettle) {
+
+        settle(false);
+      }
+    }
+  };
+}
+
+/**
+ * Starts the question dialog: its act's button and its way out, which its X and its Escape press.
+ */
+export function startQuestion(): void {
+
+  registerAction(ACTIONS.acceptQuestion, () => {
+
+    settle(true);
+  });
+
+  registerAction(ACTIONS.declineQuestion, () => {
+
+    settle(false);
+  });
+}

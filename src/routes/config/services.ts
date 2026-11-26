@@ -9,18 +9,21 @@ import { LOG, escapeHtml, evaluateWithAbort, formatError, isPlainObject, readTex
   stringifySorted } from "../../utils/index.ts";
 import type { PackImport, ProfileTestEnd,ProfileWizardData, ProfileWrite, SelectorCheck, WizardFieldDescriptor, WizardStrategy } from "./services.shared.ts";
 import { categorizeProfiles, getProfiles } from "../../config/profiles.ts";
-import { deleteUserProfile, dropRetiredProfileFlags, getUserDomains, getUserProfiles, isKnownProfile, isUserProfile, mutateProfiles, validateDomain,
-  validateProfile, validateProfileKey } from "../../config/userProfiles.ts";
+import { deleteUserProfile, dropRetiredProfileFlags, getUserDomains, getUserProfiles, isKnownProfile, isUserProfile, mutateProfiles, restoreUserProfile,
+  validateDomain, validateProfile, validateProfileKey } from "../../config/userProfiles.ts";
 import { endLoginMode, getLoginPage, startLoginMode } from "../../browser/index.ts";
 import { exportServicePack, importServicePack, parseServicePack } from "../../config/servicePacks.ts";
 import { generateDataBlock, generateWizardModal } from "../components.ts";
 import { generateServicesLink, generateServicesPanel } from "./channels/servicesPanel.ts";
 import { getChannelListing, validateChannelUrl } from "../../config/userChannels.ts";
 import { readRequestBody, sendConflictError, sendErrorResponse, sendNotFoundError, sendSuccess, sendValidationError } from "./http/envelope.ts";
+import { readSignedRecord, signRecord } from "./http/signedRecord.ts";
 import { ACTIONS } from "../clientActions.shared.ts";
+import type { DeletedProfile } from "../../config/userProfiles.ts";
 import { FileStoreRefusalError } from "../../config/persistence.ts";
 import { PROFILE_CATEGORIES } from "../../types/index.ts";
 import type { ProfileInfo } from "../../config/profiles.ts";
+import type { UndoableAnswer } from "./http/envelope.shared.ts";
 
 // A profile or a domain mapping can change any channel's service tag and label, so the answer to a write re-renders every row, and the panels those tags feed follow it.
 const everyListedChannel = (): string[] => getChannelListing().map((entry) => entry.key);
@@ -193,9 +196,9 @@ export function generateCustomProfilesPanel(): string {
     lines.push("<td>" + String(count) + "</td>");
     lines.push("<td class=\"actions-col\">");
     lines.push("<div class=\"btn-group\">");
-    lines.push("<button type=\"button\" class=\"btn-icon btn-icon-edit\" title=\"Edit\" aria-label=\"Edit\" " +
+    lines.push("<button type=\"button\" class=\"btn-icon btn-icon-edit\" title=\"Edit\" aria-label=\"Edit profile " + escapeHtml(key) + "\" " +
       "data-click-action=\"" + ACTIONS.editUserProfile + "\" data-profile-key=\"" + escapeHtml(key) + "\">" + ICON_EDIT + "</button>");
-    lines.push("<button type=\"button\" class=\"btn-icon btn-icon-delete\" title=\"Delete\" aria-label=\"Delete\" " +
+    lines.push("<button type=\"button\" class=\"btn-icon btn-icon-delete\" title=\"Delete\" aria-label=\"Delete profile " + escapeHtml(key) + "\" " +
       "data-click-action=\"" + ACTIONS.deleteUserProfile + "\" data-profile-key=\"" + escapeHtml(key) + "\">" + ICON_DELETE + "</button>");
     lines.push("</div>");
     lines.push("</td>");
@@ -569,7 +572,8 @@ export function setupProfileRoutes(app: Express): void {
     }
   });
 
-  // DELETE /config/profiles/:key - Delete a user-defined profile and its domain mappings.
+  // DELETE /config/profiles/:key - Delete a user-defined profile and its domain mappings. The answer carries in previous the signed record of the profile and the
+  // mappings the delete removed, read inside the write, which the page posts back for an Undo.
   app.delete("/config/profiles/:key", async (req: Request, res: Response): Promise<void> => {
 
     try {
@@ -591,17 +595,48 @@ export function setupProfileRoutes(app: Express): void {
         return;
       }
 
-      await deleteUserProfile(key);
+      const deleted = await deleteUserProfile(key);
 
       sendSuccess(res, {
 
         affectedKeys: everyListedChannel(),
-        data: { key, linkHtml: generateServicesLink(), panelHtml: generateCustomProfilesPanel(), servicesPanelHtml: generateServicesPanel() } satisfies ProfileWrite,
+        data: { key, linkHtml: generateServicesLink(), panelHtml: generateCustomProfilesPanel(), servicesPanelHtml: generateServicesPanel(),
+          ...(deleted ? { previous: signRecord("profile", deleted) } : {}) } satisfies ProfileWrite & UndoableAnswer,
         message: "Profile '" + key + "' deleted successfully."
       });
     } catch(error) {
 
       sendErrorResponse(res, error, "delete profile");
+    }
+  });
+
+  /* POST /config/profiles/restore - Put back the profile a delete answered with in previous, its key read from that signed text alone, in one write, with no
+   * validator over what goes back. A key that is a profile again refuses the whole restore, nothing written, and a mapping whose domain is mapped since is passed
+   * over. The answer is the delete's, the panels drawn after the write.
+   */
+  app.post("/config/profiles/restore", async (req: Request, res: Response): Promise<void> => {
+
+    try {
+
+      const deleted = readSignedRecord<DeletedProfile>(req, res, "profile");
+
+      if(!deleted) {
+
+        return;
+      }
+
+      await restoreUserProfile(deleted);
+
+      sendSuccess(res, {
+
+        affectedKeys: everyListedChannel(),
+        data: { key: deleted.key, linkHtml: generateServicesLink(), panelHtml: generateCustomProfilesPanel(), servicesPanelHtml: generateServicesPanel() } satisfies
+          ProfileWrite,
+        message: "Profile '" + deleted.key + "' restored successfully."
+      });
+    } catch(error) {
+
+      sendErrorResponse(res, error, "restore profile");
     }
   });
 

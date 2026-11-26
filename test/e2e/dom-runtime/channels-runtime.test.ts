@@ -40,7 +40,7 @@ const { ACTIONS } = await import("../../../src/routes/clientActions.shared.ts");
 const { PLAYLIST_HINT } = await import("../../../src/routes/config/channels/http/playlistHint.shared.ts");
 const { UNKNOWN_SERVICE_MESSAGE } = await import("../../../src/routes/config/channels/endpoints/service.ts");
 const { checkThrowingSetupClosesPage, openLandingPage } = await import("../../helpers/dom.helpers.ts");
-const { dialogOpen, installHoldRig, pointerEvent, rowTop, showChannelsTab } = await import("./config-runtime/config-runtime.helpers.ts");
+const { dialogOpen, holdUndoDismissal, installHoldRig, pointerEvent, rowTop, showChannelsTab } = await import("./config-runtime/config-runtime.helpers.ts");
 const { generateBadge } = await import("../../../src/routes/components.shared.ts");
 const { escapeHtml } = await import("../../../src/utils/markup.shared.ts");
 const { renderLoginCheck } = await import("../../../src/routes/root/loginAlert.ts");
@@ -439,32 +439,14 @@ describe("channels/subtab: subtab initialization", () => {
 
 describe("profiles/panel: deleteUserProfile", () => {
 
-  test("aborts the delete request when confirm() returns false", async () => {
+  test("DELETEs /config/profiles/<key> with URL-encoded key at once, its toast offering Undo", async () => {
 
-    /* The handler gates on confirm() before sending DELETE. happy-dom does not provide window.confirm by default, so we install a stub that returns false and
-     * confirm no fetch was issued. This asserts the click-to-confirm-then-fetch contract: a cancelled confirmation must NOT touch the server.
+    /* The handler issues DELETE to /config/profiles/<key> at once, with the key URL-encoded. We use a key with a slash to confirm encoding semantics - %2F must
+     * appear in the URL, not a literal forward slash that would re-route the request.
      */
     await using ctx = await setupChannelsRuntime();
 
-    installFetchSpy(ctx);
-    ctx.evaluate("window.confirm = () => false;");
-    ctx.evaluate("window.harnessExports.deleteUserProfile('myProfile')");
-    await ctx.flushAsync();
-
-    const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
-
-    assert.equal(calls.length, 0, "no fetch should fire when confirm returns false");
-  });
-
-  test("DELETEs /config/profiles/<key> with URL-encoded key when confirm() returns true", async () => {
-
-    /* On confirm, the handler issues DELETE to /config/profiles/<key> with the key URL-encoded. We use a key with a slash to confirm encoding semantics - %2F
-     * must appear in the URL, not a literal forward slash that would re-route the request.
-     */
-    await using ctx = await setupChannelsRuntime();
-
-    installFetchSpy(ctx, { message: "Deleted.", success: true });
-    ctx.evaluate("window.confirm = () => true;");
+    installFetchSpy(ctx, { message: "Deleted.", previous: "the delete's record", success: true });
     ctx.evaluate("window.harnessExports.deleteUserProfile('my/profile')");
     await ctx.flushAsync();
 
@@ -476,6 +458,7 @@ describe("profiles/panel: deleteUserProfile", () => {
 
     assert.equal(call.url, "/config/profiles/my%2Fprofile", "key must be URL-encoded so route matching is deterministic");
     assert.equal(call.method, "DELETE");
+    assert.equal(ctx.evaluate("document.querySelector('#toast-container .toast-action')?.textContent"), "Undo", "its toast offers Undo");
   });
 });
 
@@ -1320,7 +1303,7 @@ describe("profiles: profile test flow handlers", () => {
     assert.equal(body.selectors["hideSelector"], ".overlay", "the hide selector is still offered alongside it");
   });
 
-  test("Save & Test of a profile with no selectors opens the test box with Done focused and Check Selectors not shown", async () => {
+  test("a test of a profile with no selectors opens the test box with Done focused and Check Selectors not shown", async () => {
 
     await using ctx = await setupChannelsRuntime();
 
@@ -2341,12 +2324,10 @@ describe("channels/browse: Browse's words, counts and Select All", () => {
       "input.dispatchEvent(new Event('input', { bubbles: true })); })();");
   };
 
-  // Answers every confirm with the given word, recording the questions, so a row can read what was asked.
-  const answerConfirm = (ctx: DisposableDomTestContext, answer: boolean): void => {
-
-    ctx.evaluate("window.harnessAsked ??= []; window.confirm = (question) => { window.harnessAsked.push(question); return " + String(answer) + "; };");
-  };
-  const asked = (ctx: DisposableDomTestContext): string[] => (ctx.evaluateJson("window.harnessAsked") as string[]);
+  // Reads whether the toast offering Undo stands, and leaving whether it is on its way out.
+  const undoToast = (ctx: DisposableDomTestContext): string => ctx.evaluate("(() => { const action = Array.from(document.querySelectorAll(" +
+    "'#toast-container .toast-action')).at(-1); return action ? (action.closest('.toast').classList.contains('toast-exit') ? 'leaving' : 'standing') : " +
+    "'none'; })()") as string;
   const sentEntries = (ctx: DisposableDomTestContext): { action: string; canonicalKey: string }[] => {
 
     const [call] = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
@@ -2428,34 +2409,74 @@ describe("channels/browse: Browse's words, counts and Select All", () => {
     assert.deepEqual(sentEntries(ctx).map(({ action, canonicalKey }) => [ action, canonicalKey ]), [[ "switch", "elsewhere" ]]);
   });
 
-  test("Select All's uncheck asks first, naming the channels it would turn off, and a decline leaves every row", async () => {
+  test("Select All's uncheck turns the rows off at once, its toast naming the channels it turns off and offering Undo, which draws every row back", async () => {
 
     await using ctx = await setupChannelsRuntime();
 
     await openBrowseAndSelectFirstService(ctx, everyState(browsedSlug(ctx)));
     ctx.evaluate(selectAll + ".click();");
 
-    assert.equal(apply(ctx), "Apply (add 2, turn on 2)", "checking every row asks nothing");
+    assert.deepEqual({ apply: apply(ctx), toasts: toasts(ctx) }, { apply: "Apply (add 2, turn on 2)", toasts: [] }, "checking every row says nothing");
 
-    answerConfirm(ctx, false);
+    holdUndoDismissal(ctx);
     ctx.evaluate(selectAll + ".click();");
 
-    assert.deepEqual(asked(ctx), ["Turn this service off for 1 channel?"]);
-    assert.equal(ctx.evaluate(box("HERE") + ".checked"), true, "a decline leaves the row");
-    assert.equal(ctx.evaluate(box("NEW") + ".checked"), true, "and every other row");
-    assert.equal(ctx.evaluate(selectAll + ".checked"), true, "and Select All reads them again");
-    assert.equal(apply(ctx), "Apply (add 2, turn on 2)");
-
-    answerConfirm(ctx, true);
-    ctx.evaluate(selectAll + ".click();");
-
-    assert.deepEqual(asked(ctx), [ "Turn this service off for 1 channel?", "Turn this service off for 1 channel?" ]);
+    assert.deepEqual(toasts(ctx), ["This service turns off for 1 channel when you apply."]);
+    assert.equal(undoToast(ctx), "standing", "the toast offers Undo");
     assert.equal(ctx.evaluate(box("HERE") + ".checked"), false);
     assert.equal(ctx.evaluate(selectAll + ".checked"), false);
     assert.equal(apply(ctx), "Apply (turn off 1)");
+
+    ctx.evaluate("document.querySelector('#toast-container .toast-action').click();");
+
+    assert.equal(ctx.evaluate(box("HERE") + ".checked"), true, "the Undo draws the row back");
+    assert.equal(ctx.evaluate(box("NEW") + ".checked"), true, "and every other row");
+    assert.equal(ctx.evaluate(selectAll + ".checked"), true, "and Select All reads them again");
+    assert.equal(apply(ctx), "Apply (add 2, turn on 2)");
   });
 
-  test("Select All's uncheck counts the channels it would turn off among those showing, and asks nothing when there are none", async () => {
+  test("the Undo of Select All's uncheck leaves as the list is drawn again, as Apply is sent and as Browse closes", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    const uncheck = (): void => {
+
+      ctx.evaluate(selectAll + ".click();");
+
+      if(ctx.evaluate(selectAll + ".checked") as boolean) {
+
+        ctx.evaluate(selectAll + ".click();");
+      }
+    };
+
+    await openBrowseAndSelectFirstService(ctx, everyState(browsedSlug(ctx)));
+    holdUndoDismissal(ctx);
+    uncheck();
+
+    assert.equal(undoToast(ctx), "standing", "precondition: the uncheck offers Undo");
+
+    await openBrowseAndSelectFirstService(ctx, everyState(browsedSlug(ctx)));
+
+    assert.equal(undoToast(ctx), "leaving", "a list drawn again dismisses it");
+
+    uncheck();
+    installFetchSpy(ctx);
+    ctx.evaluate("window.harnessExports.submitBrowseChannels()");
+    await ctx.flushAsync();
+
+    assert.equal(undoToast(ctx), "leaving", "so does an Apply sent");
+
+    await openBrowseAndSelectFirstService(ctx, everyState(browsedSlug(ctx)));
+    uncheck();
+
+    assert.equal(undoToast(ctx), "standing", "precondition: a second uncheck offers Undo");
+
+    ctx.evaluate("document.querySelector('#browse-modal .wizard-close').click();");
+
+    assert.equal(undoToast(ctx), "leaving", "and so does Browse's close");
+  });
+
+  test("Select All's uncheck counts the channels it turns off among those showing, and says nothing when there are none", async () => {
 
     await using ctx = await setupChannelsRuntime();
 
@@ -2466,7 +2487,6 @@ describe("channels/browse: Browse's words, counts and Select All", () => {
     };
 
     await openBrowseAndSelectFirstService(ctx, [ here("first"), here("second"), here("third"), { channelSelector: "NEW", name: "New One" } ]);
-    answerConfirm(ctx, true);
     ctx.evaluate(box("NEW") + ".click();");
     ctx.evaluate(box("THIRD") + ".click();");
     filterTo(ctx, "new");
@@ -2475,7 +2495,7 @@ describe("channels/browse: Browse's words, counts and Select All", () => {
 
     ctx.evaluate(selectAll + ".click();");
 
-    assert.deepEqual(asked(ctx), [], "a row showing that turns nothing off asks nothing");
+    assert.deepEqual(toasts(ctx), [], "a row showing that turns nothing off says nothing");
     assert.equal(ctx.evaluate(box("NEW") + ".checked"), false);
 
     filterTo(ctx, "");
@@ -2484,10 +2504,10 @@ describe("channels/browse: Browse's words, counts and Select All", () => {
     filterTo(ctx, "");
     ctx.evaluate(selectAll + ".click();");
 
-    assert.deepEqual(asked(ctx), ["Turn this service off for 3 channels?"], "every channel showing that it would turn off counts");
+    assert.deepEqual(toasts(ctx), ["This service turns off for 3 channels when you apply."], "every channel showing that it turns off counts");
 
     ctx.evaluate(selectAll + ".click();");
-    ctx.evaluate("window.harnessAsked = [];");
+    ctx.evaluate("document.getElementById('toast-container').innerHTML = '';");
     ctx.evaluate(box("THIRD") + ".click();");
     filterTo(ctx, "s");
     ctx.evaluate(box("FIRST") + ".click();");
@@ -2495,7 +2515,7 @@ describe("channels/browse: Browse's words, counts and Select All", () => {
     ctx.evaluate(selectAll + ".click();");
 
     assert.equal(ctx.evaluate(selectAll + ".checked"), false, "precondition: Select All reads the rows showing");
-    assert.deepEqual(asked(ctx), ["Turn this service off for 2 channels?"], "a box already off and a row hidden do not count");
+    assert.deepEqual(toasts(ctx), ["This service turns off for 2 channels when you apply."], "a box already off and a row hidden do not count");
   });
 
   test("a channel's two rows move as one, a press on either moving both, and the count and the send take the channel once", async () => {
@@ -2826,6 +2846,48 @@ describe("channels/tags: deleteTag and restoreTag", () => {
 
     assert.equal(call.url, "/config/tags/news%2Fsports");
     assert.equal(call.method, "DELETE");
+  });
+
+  test("a deleted tag comes back by its Undo through the channel restore route, the Tag Manager and the restored words following", async () => {
+
+    // The routes answer for real, so the delete's record is the server's own, and the Undo puts the tag back in the vocabulary the Tag Manager draws.
+    await using ctx = await setupChannelsRuntime();
+
+    const listed = (): boolean => ctx.evaluate("document.querySelector('#tag-manager-modal-content [data-tag=\"undo-tag\"]') !== null") as boolean;
+
+    await fetch(ctx.urlFor("/config/tags"), { body: JSON.stringify({ tag: "undo-tag" }), headers: { "Content-Type": "application/json" }, method: "POST" });
+    holdUndoDismissal(ctx);
+    ctx.evaluate("window.harnessExports.deleteTag('undo-tag')");
+    await ctx.flushAsync();
+
+    assert.equal(listed(), false, "precondition: the delete's Tag Manager holds no row for the tag");
+
+    ctx.evaluate("document.querySelector('#toast-container .toast-action').click();");
+    await ctx.flushAsync();
+
+    assert.equal(listed(), true, "the Undo draws the tag in the Tag Manager again");
+    assert.equal(ctx.evaluate("Array.from(document.querySelectorAll('#toast-container .toast')).at(-1).firstChild.textContent.startsWith('Tag \\'undo-tag\\' " +
+      "restored.')"), true, "and says so");
+
+    await fetch(ctx.urlFor("/config/tags/undo-tag"), { method: "DELETE" });
+  });
+
+  test("a Delete pressed while the focus stands on the Tag Manager's dialog, where a Safari press leaves it, gives the focus to its Undo", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    openTagManagerWith(ctx, [ "Alpha", "Beta" ]);
+    holdUndoDismissal(ctx);
+    installFetchSpy(ctx, { modalBody: tagManagerBody(["Alpha"]), previous: "record", success: true });
+    ctx.evaluate("document.getElementById('tag-manager-modal').focus();");
+
+    assert.equal(ctx.evaluate("document.activeElement?.id"), "tag-manager-modal", "precondition: the dialog element holds the focus");
+
+    ctx.evaluate(tagControl(ACTIONS.deleteTag, "Beta") + ".click();");
+    await ctx.flushAsync();
+
+    assert.equal(ctx.evaluate("document.activeElement === document.querySelector('#toast-container .toast:last-child .toast-action')"), true,
+      "the delete's Undo holds the focus");
   });
 
   test("restoreTag POSTs /config/tags/restore with the tag in the body", async () => {
@@ -3692,8 +3754,9 @@ describe("channels/tags: applyTagResponse", () => {
 
     /* applyTagResponse is the helper used by both the tag manager (createTag, deleteTag, restoreTag, startTagRename) and the channel actions
      * (bulkToggleTag). It has these side effects: modalBody -> #tag-manager-modal-content innerHTML; filterContent -> #tag-filter-menu innerHTML, the user's
-     * unchecked tags unchecked again, followed by channelTable.applyTagColumnFilter; patch -> channelTable.applyPatch; and a toast carrying the server's message
-     * or the caller's fallback. We assert the modal body, the filter menu, the patch and the toast.
+     * unchecked tags unchecked again, followed by channelTable.applyTagColumnFilter; rowMenuContent -> the row tag menu's boxes in #inline-tag-portal, each
+     * keeping the tick it held; patch -> channelTable.applyPatch; and a toast carrying the server's message or the caller's fallback. We assert the modal body,
+     * the filter menu, the patch and the toast.
      */
     await using ctx = await setupChannelsRuntime();
 
@@ -3757,6 +3820,27 @@ describe("channels/tags: applyTagResponse", () => {
     assert.ok(!ctx.document.querySelector(".tag-filter-checkbox[data-tag=\"Gone\"]"), "the deleted tag should drop out of the menu");
     assert.equal(ctx.document.getElementById("display-row-tgr1")?.classList.contains("tag-filtered"), true, "a row holding only the unchecked tag should be filtered");
     assert.equal(ctx.document.getElementById("display-row-tgr2")?.classList.contains("tag-filtered"), false, "a row holding the new checked tag should show");
+  });
+
+  test("an answer carrying an empty filter content leaves no box in the filter's menu and shows a row the filter hid", async () => {
+
+    /* The server renders the filter's content empty for an empty vocabulary, so the answer to the last tag's delete carries an empty content. The menu is seeded
+     * with that tag unchecked, which hides every row, and the row carries no tag, as the delete's patch renders it.
+     */
+    await using ctx = await setupChannelsRuntime();
+
+    ctx.evaluate(
+      "document.getElementById('tag-filter-menu').innerHTML = '<input type=\"checkbox\" class=\"tag-filter-checkbox\" data-tag=\"Last\">';" +
+      "document.body.insertAdjacentHTML('beforeend', '<table><tbody><tr id=\"display-row-tle1\"><td></td></tr></tbody></table>');" +
+      "window.harnessExports.channelTable.applyTagColumnFilter();"
+    );
+
+    assert.equal(ctx.document.getElementById("display-row-tle1")?.classList.contains("tag-filtered"), true, "precondition: the unchecked tag hides the row");
+
+    ctx.evaluate("window.harnessExports.applyTagResponse({ filterContent: '' }, 'Tag deleted: Last');");
+
+    assert.equal(ctx.document.querySelectorAll("#tag-filter-menu input[data-tag]").length, 0, "no box should stand for the deleted tag");
+    assert.equal(ctx.document.getElementById("display-row-tle1")?.classList.contains("tag-filtered"), false, "the row the filter hid should show");
   });
 
   test("a rename keeps an unchecked tag unchecked under its new name, and its rows filtered", async () => {

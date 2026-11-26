@@ -3,7 +3,7 @@
  * dialogs.browser.ts: The page's modal dialogs in the installed Google Chrome. The rows hold what the DOM tier's stand-in leaves to the browser: what Chrome
  * renders of a closed and an open dialog and of a closed popover, the Escape a dialog takes or keeps, the first focus the page places over the browser's own,
  * the page behind a dialog held still and out of reach, a first visit's wizard waiting in its tab, the toast host's box, a toast drawn above a menu opened before
- * it, and the touch tooltip above a dialog.
+ * it, the touch tooltip above a dialog, and the Undo a toast offers taking a trusted press, above a dialog and on the page.
  * Each row presses through Chrome's own keyboard and pointer and reads the page as it stands.
  */
 import { describe, test } from "node:test";
@@ -12,6 +12,7 @@ import { ACTIONS } from "../../src/routes/clientActions.shared.ts";
 import type { BrowserRow } from "./browser.helpers.ts";
 import { CONFIG } from "../../src/config/index.ts";
 import { MAIN_TAB_GROUP } from "../../src/routes/root/tabGroups.shared.ts";
+import { QUESTION_IDS } from "../../src/routes/root/question.shared.ts";
 import assert from "node:assert/strict";
 import { postJson } from "../helpers/integration.helpers.ts";
 import { setServiceOrder } from "../../src/config/services.ts";
@@ -293,7 +294,7 @@ describe("the page's dialogs in Chrome", () => {
       await row.page.keyboard.press("Escape");
 
       // eslint-disable-next-line no-await-in-loop -- The dialogs are read once the key has landed.
-      const asked = { editor: (await readDialog(row, "channel-editor")).open, question: await readDialog(row, "channel-discard") };
+      const asked = { editor: (await readDialog(row, "channel-editor")).open, question: await readDialog(row, QUESTION_IDS.dialog) };
 
       assert.deepEqual({ editor: asked.editor, inside: asked.question.inside, modal: asked.question.modal }, { editor: true, inside: true, modal: true },
         "Escape " + String(ask) + " on the changed editor asks, the question modal over the open editor and holding the focus");
@@ -302,7 +303,7 @@ describe("the page's dialogs in Chrome", () => {
       await row.page.keyboard.press("Escape");
 
       // eslint-disable-next-line no-await-in-loop -- The dialogs are read once the key has landed.
-      const kept = { editor: await readDialog(row, "channel-editor"), question: (await readDialog(row, "channel-discard")).open };
+      const kept = { editor: await readDialog(row, "channel-editor"), question: (await readDialog(row, QUESTION_IDS.dialog)).open };
 
       assert.deepEqual({ editor: kept.editor.open, inside: kept.editor.inside, question: kept.question }, { editor: true, inside: true, question: false },
         "Escape on the question closes it alone, the editor open and holding the focus");
@@ -527,5 +528,53 @@ describe("the page's dialogs in Chrome", () => {
 
     assert.deepEqual(tip, { open: true, text: true, visible: true }, "the hover shows the tooltip naming the button");
     assert.equal(await paintsOnTop(row, ".btn-icon-tooltip"), true, "the tooltip draws above the editor");
+  });
+});
+
+describe("the Undo a toast offers, in Chrome", () => {
+
+  test("with Manage Tags open, a deleted tag's Undo takes a trusted press and the tag returns", async () => {
+
+    await using row = await openRow(chrome());
+
+    const listed = async (): Promise<boolean> => row.page.evaluate(() => document.querySelector("#tag-manager-modal-content [data-tag=\"undotag\"]") !== null);
+
+    await row.load("/#channels");
+    await openManageTags(row);
+    await row.page.type("#tag-manager-input", "undotag");
+    await row.page.keyboard.press("Enter");
+    await row.page.waitForFunction(() => document.querySelector("#tag-manager-modal-content [data-tag=\"undotag\"]") !== null);
+    await row.page.click("#tag-manager-modal-content [data-click-action=\"" + ACTIONS.deleteTag + "\"][data-tag-name=\"undotag\"]");
+    await row.page.waitForFunction(() => Array.from(document.querySelectorAll("#toast-container .toast-action"), (button) => button.closest(".toast"))
+      .some((toast) => toast?.textContent.includes("undotag") && (toast.getAnimations().length === 0)));
+
+    assert.equal(await listed(), false, "precondition: the delete takes the tag out of Manage Tags");
+
+    await row.page.click("#toast-container .toast-action");
+    await row.page.waitForFunction(() => document.querySelector("#tag-manager-modal-content [data-tag=\"undotag\"]") !== null);
+
+    assert.deepEqual({ listed: await listed(), open: (await readDialog(row, "tag-manager-modal")).open }, { listed: true, open: true },
+      "the press reaches the Undo above the dialog, and the tag returns with Manage Tags still open");
+  });
+
+  test("a user channel deleted by a press and brought back by its Undo", async () => {
+
+    await using row = await openRow(chrome());
+
+    const shown = async (): Promise<boolean> => row.page.evaluate(() => document.getElementById("display-row-undo-channel") !== null);
+
+    await postJson(row, "/config/channels", { channelNumber: "", channelSelector: "", guideTitle: "", hdhrEnabled: "true", key: "undo-channel", logoUrl: "",
+      name: "Undo Channel", profile: "", stationId: "", tags: "", url: "https://example.test/undo-channel" });
+    await row.load("/#channels");
+    await row.page.click("#display-row-undo-channel [data-click-action=\"" + ACTIONS.deleteChannel + "\"]");
+    await row.page.waitForFunction(() => (document.getElementById("display-row-undo-channel") === null) &&
+      Array.from(document.querySelectorAll("#toast-container .toast-action")).some((button) => button.closest(".toast")?.getAnimations().length === 0));
+
+    assert.equal(await shown(), false, "precondition: the delete takes the row away at once");
+
+    await row.page.click("#toast-container .toast-action");
+    await row.page.waitForFunction(() => document.getElementById("display-row-undo-channel") !== null);
+
+    assert.equal(await shown(), true, "the Undo brings the channel's row back");
   });
 });

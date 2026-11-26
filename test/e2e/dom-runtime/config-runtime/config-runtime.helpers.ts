@@ -30,7 +30,9 @@
  */
 import type { DisposableDomTestContext } from "../../../helpers/dom.helpers.ts";
 import { ORDER_SETTLE_MS } from "../../../../src/webui/services/saveQueue.ts";
+import { QUESTION_IDS } from "../../../../src/routes/root/question.shared.ts";
 import type { SettingsSaveData } from "../../../../src/routes/config/settings.ts";
+import { UNDO_TOAST_MS } from "../../../../src/webui/kit/undo.ts";
 import assert from "node:assert/strict";
 import { openLandingPage } from "../../../helpers/dom.helpers.ts";
 import { postJson } from "../../../helpers/integration.helpers.ts";
@@ -581,7 +583,56 @@ export function settled(ctx: DisposableDomTestContext): SettledPage {
 }
 
 /**
- * Sends a settings save or a settings import through the page's own handler, the response answered by the routes the row installed.
+ * Holds the dismissal of each toast offering Undo that the page shows from here on, so a row presses an Undo as a person does within its time: the tier fires every
+ * timer at its first flush, and an Undo runs nothing on a toast already leaving. The timer is still armed, with its delay, so a spy on the page's timers reads it,
+ * and every other timer, another toast's dismissal among them, runs as before.
+ * @param ctx - The DOM context.
+ */
+export function holdUndoDismissal(ctx: DisposableDomTestContext): void {
+
+  ctx.evaluate("(() => { const arm = window.setTimeout; window.setTimeout = (callback, delay, ...rest) => arm(((delay === " + String(UNDO_TOAST_MS) + ") && " +
+    "(document.querySelector('#toast-container .toast:last-child .toast-action')?.textContent === 'Undo')) ? () => undefined : callback, delay, ...rest); })();");
+}
+
+/**
+ * The page's question dialog as a person reads it: whether it is open, its title, the sentence it is described by and the words of its way out and its act's button.
+ */
+export interface QuestionView {
+
+  readonly act: string;
+  readonly open: boolean;
+  readonly sentence: string;
+  readonly title: string;
+  readonly wayOut: string;
+}
+
+/**
+ * Reads the page's question dialog.
+ * @param ctx - The DOM context.
+ * @returns What it shows.
+ */
+export function readQuestion(ctx: DisposableDomTestContext): QuestionView {
+
+  const text = (id: string): string => ctx.document.getElementById(id)?.textContent ?? "";
+
+  return { act: text(QUESTION_IDS.act), open: dialogOpen(ctx, QUESTION_IDS.dialog), sentence: text(QUESTION_IDS.sentence), title: text(QUESTION_IDS.title),
+    wayOut: text(QUESTION_IDS.wayOut) };
+}
+
+/**
+ * Answers the page's question dialog as a person does, through a press on its act's button or on its way out, and lets the answer's work settle.
+ * @param ctx - The DOM context.
+ * @param answer - The button pressed.
+ */
+export async function answerQuestion(ctx: DisposableDomTestContext, answer: "act" | "wayOut"): Promise<void> {
+
+  ctx.evaluate("document.getElementById(" + JSON.stringify(QUESTION_IDS[answer]) + ").click();");
+  await ctx.flushAsync();
+}
+
+/**
+ * Sends a settings save or a settings import through the page's own handler, the response answered by the routes the row installed, an import answering the
+ * question dialog's Import.
  * @param ctx - The DOM context.
  * @param flow - Which flow to drive.
  */
@@ -594,20 +645,23 @@ export async function sendThrough(ctx: DisposableDomTestContext, flow: "import" 
     ctx.evaluate("window.harnessExports.submitSettingsForm({ preventDefault: () => {} })");
   } else {
 
-    ctx.evaluate("window.confirm = () => true;");
     ctx.evaluate("window.harnessExports.importConfig({ files: [ new File(['{}'], 'cfg.json', { type: 'application/json' }) ], value: 'unset' });");
+    await ctx.flushAsync();
+    await answerQuestion(ctx, "act");
+
+    return;
   }
 
   await ctx.flushAsync();
 }
 
 /**
- * Renders the page with the service flag set to a value, or unset, then runs resetAllToDefaults with a confirm stub that records its question and agrees. The
- * caller's flag is restored once the page is disposed, so no later row inherits it.
+ * Renders the page with the service flag set to a value, or unset, then runs resetAllToDefaults, which asks nothing. The caller's flag is restored once the page
+ * is disposed, so no later row inherits it.
  * @param service - The PRISMCAST_SERVICE value to render with, or undefined to render with the flag unset.
- * @returns The questions the reset asked and the toasts it left showing.
+ * @returns The toasts the reset left showing, and the label of each one's button.
  */
-export async function resetAllWithService(service: string | undefined): Promise<{ asked: readonly string[]; toasts: SettledPage["toasts"] }> {
+export async function resetAllWithService(service: string | undefined): Promise<{ actions: readonly string[]; toasts: SettledPage["toasts"] }> {
 
   const original = process.env["PRISMCAST_SERVICE"];
   const assign = (value: string | undefined): void => {
@@ -628,10 +682,10 @@ export async function resetAllWithService(service: string | undefined): Promise<
 
     await using ctx = await openLandingPage();
 
-    ctx.evaluate("window.harnessAsked = []; window.confirm = (question) => { window.harnessAsked.push(question); return true; };");
     ctx.evaluate("window.harnessExports.resetAllToDefaults()");
 
-    return { asked: ctx.evaluateJson("window.harnessAsked") as string[], toasts: settled(ctx).toasts };
+    return { actions: ctx.evaluateJson("Array.from(document.querySelectorAll('#toast-container .toast-action'), (button) => button.textContent)") as string[],
+      toasts: settled(ctx).toasts };
   } finally {
 
     assign(original);

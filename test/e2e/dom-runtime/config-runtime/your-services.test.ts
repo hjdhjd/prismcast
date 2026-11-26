@@ -17,8 +17,8 @@ import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
 usePageTestCatalog();
 
-const { answerListSaves, failHeld, heldRequestCount, holdRequests, installFetchSpy, installHoldRig, installSettleRig, openEditForm, pointerEvent, readGlides, readSheets,
-  releaseHeld, routeFetch, rowTop, runSettle, servedDialog, settleTimers, settled } = await import("./config-runtime.helpers.ts");
+const { answerListSaves, failHeld, heldRequestCount, holdRequests, holdUndoDismissal, installFetchSpy, installHoldRig, installSettleRig, openEditForm, pointerEvent,
+  readGlides, readSheets, releaseHeld, routeFetch, rowTop, runSettle, servedDialog, settleTimers, settled } = await import("./config-runtime.helpers.ts");
 const { dispatchPageTransition, openLandingPage, setPageHidden } = await import("../../../helpers/dom.helpers.ts");
 const { ACTIONS } = await import("../../../../src/routes/clientActions.shared.ts");
 const { ROW_LIFT_SHADOW, ROW_SLIDE_EASING, ROW_SLIDE_MS } = await import("../../../../src/routes/root/rowLanding.shared.ts");
@@ -3620,6 +3620,7 @@ describe("the count card and its reset", () => {
 
     assert.equal(ctx.evaluate("document.getElementById('own-order-card').hidden"), false, "precondition: the card shows the channel's own order");
 
+    holdUndoDismissal(ctx);
     clickIn(ctx, RESET);
     await ctx.flushAsync();
 
@@ -3660,8 +3661,9 @@ describe("the count card and its reset", () => {
 
     await using ctx = await openLandingPage();
 
-    routeFetch(ctx, { "/config/channels/reset-sources": { body: { count: 1, message: "1 channel now follows your service order.", previous: { abc: { off: ["abc"] } },
+    routeFetch(ctx, { "/config/channels/reset-sources": { body: { count: 1, message: "1 channel now follows your service order.", previous: "the reset's record",
       success: true } } });
+    holdUndoDismissal(ctx);
     clickIn(ctx, RESET);
     await ctx.flushAsync();
     ctx.evaluate(UNDO + ".click();");
@@ -3674,7 +3676,7 @@ describe("the count card and its reset", () => {
 
     await using ctx = await openLandingPage();
 
-    routeFetch(ctx, { "/config/channels/reset-sources": { body: { count: 0, message: "0 channels now follow your service order.", previous: {}, success: true } } });
+    routeFetch(ctx, { "/config/channels/reset-sources": { body: { count: 0, message: "0 channels now follow your service order.", success: true } } });
     clickIn(ctx, RESET);
     await ctx.flushAsync();
 
@@ -3702,10 +3704,10 @@ describe("a profile write on an open page", () => {
 
     assert.equal(ctx.evaluate(row + " !== null"), false, "precondition: the page was served ahead of the channel");
 
-    ctx.evaluate(one("[data-service-order]") + ".setAttribute('data-harness-old', '1'); window.confirm = () => true; " +
-      "window.harnessExports.deleteUserProfile('follow-test');");
+    ctx.evaluate(one("[data-service-order]") + ".setAttribute('data-harness-old', '1'); window.harnessExports.deleteUserProfile('follow-test');");
     await ctx.flushAsync();
 
+    assert.equal(ctx.evaluate(UNDO + ".textContent"), "Undo", "the delete's toast offers Undo");
     assert.equal(ctx.evaluate(one("[data-harness-old]") + " !== null"), false, "the delete places the answer's Services panel");
     assert.ok(!(ctx.evaluate(row + ".textContent") as string).includes("MyService"), "the patch holds every listed channel's row, this one with the service gone");
     assert.ok(!rowsIn(ctx, "other").includes("myservice"), "the panel offers no service the delete took");
@@ -3921,6 +3923,7 @@ describe("one save queue for every write that places the Services panel", () => 
       try {
 
         await giveOwnOrder(ctx);
+        holdUndoDismissal(ctx);
         clickIn(ctx, RESET);
         await ctx.flushAsync();
 
@@ -4113,6 +4116,7 @@ describe("one save queue for every write that places the Services panel", () => 
       try {
 
         await giveOwnOrder(ctx);
+        holdUndoDismissal(ctx);
         installSettleRig(ctx);
         holdRequests(ctx, [ SAVE, RESET_SAVE ]);
         await moveOut(ctx, second);
@@ -4145,7 +4149,7 @@ describe("one save queue for every write that places the Services panel", () => 
       installSettleRig(ctx);
       holdRequests(ctx, [ SAVE, QUEUE_PROFILE_DELETE ]);
       await moveOut(ctx, second);
-      ctx.evaluate("window.confirm = () => true; window.harnessExports.deleteUserProfile('queue-test');");
+      ctx.evaluate("window.harnessExports.deleteUserProfile('queue-test');");
       await ctx.flushAsync();
 
       assert.equal(heldRequestCount(ctx, QUEUE_PROFILE_DELETE), 0, "the delete waits for the list's answer");
@@ -4161,7 +4165,31 @@ describe("one save queue for every write that places the Services panel", () => 
       assert.equal(panelStands(ctx), false, "the delete's landing places the Services panel");
       assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", second, first ], "drawn after the list's move");
       assert.equal(settled(ctx).toasts.at(-1)?.type, "success", "and says the profile went");
+      assert.equal(ctx.evaluate("Array.from(document.querySelectorAll('#toast-container .toast-action')).at(-1)?.textContent"), "Undo", "offering Undo");
     });
+  });
+
+  test("a deleted profile comes back by its Undo through the save queue and the profile restore route, with its panel and the restored words", async () => {
+
+    // The routes answer for real, so the delete's record is the server's own, and the Undo puts the profile and its domain mapping back.
+    await using ctx = await openLandingPage();
+
+    const listed = (): boolean => ctx.evaluate("document.querySelector('[data-profile-key=\"queue-test\"]') !== null") as boolean;
+
+    await postJson(ctx, "/config/profiles", QUEUE_PROFILE);
+    holdUndoDismissal(ctx);
+    ctx.evaluate("window.harnessExports.deleteUserProfile('queue-test');");
+    await ctx.flushAsync();
+
+    assert.equal(listed(), false, "precondition: the delete's panel holds no row for the profile");
+
+    ctx.evaluate(UNDO + ".click();");
+    await ctx.flushAsync();
+
+    assert.equal(listed(), true, "the Undo places the panel holding the profile again");
+    assert.deepEqual(settled(ctx).toasts.at(-1), { text: "Profile \"queue-test\" restored.", type: "info" }, "and says so");
+
+    await fetch(ctx.urlFor("/config/profiles/queue-test"), { method: "DELETE" });
   });
 
   test("the setup wizard's list save made while a tab list save is out waits for that landing, then goes, and the server ends on the wizard's list", async () => {

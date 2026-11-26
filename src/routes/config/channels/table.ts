@@ -20,6 +20,7 @@ import { generateDataBlock, generateWizardModal, loginStateClass, menuHideAttrib
 import { getCachedProviderChannels, getProviderDomainMap, getProviderGuideUrls, getProviderModuleInfo } from "../../../browser/channelSelection.ts";
 import { getChannelSortKey, getSourcesSortKey, sortChannels } from "../../../config/channelSort.ts";
 import { ACTIONS } from "../../clientActions.shared.ts";
+import { CHANNEL_MENU_IDS } from "./menus.shared.ts";
 import { CHANNEL_WEBSITE_TAG } from "../../../config/services.shared.ts";
 import { CONFIG } from "../../../config/index.ts";
 import { PREDEFINED_CHANNELS } from "../../../channels/index.ts";
@@ -686,6 +687,18 @@ export function generateTagFilterContent(): string {
 }
 
 /**
+ * Generates the boxes of the inline tag menu every row shares, one for each tag of the active vocabulary, each unchecked, since the page checks them from the
+ * pressed cell's tags as the menu opens. The panel's render writes them into the menu, and the tag bundle carries them, so a tag answer rewrites the menu with
+ * the vocabulary it leaves.
+ * @returns HTML string for the menu's boxes.
+ */
+export function generateRowTagMenuContent(): string {
+
+  return getActiveTagVocabulary().map((tag) => "<label class=\"provider-option\"><input type=\"checkbox\" class=\"inline-tag-checkbox\" data-tag=\"" +
+    escapeHtml(tag) + "\"> " + escapeHtml(tag) + "</label>").join("");
+}
+
+/**
  * Generates the Tag Management modal body HTML. This is the single source of truth for tag manager content - used for both the initial server render and for
  * incremental updates after tag CRUD operations. The endpoints return this HTML in the response so the client can replace the modal content without a page reload.
  * @returns HTML string for the tag manager body (tag list, input field, deleted tags section).
@@ -703,8 +716,7 @@ export function generateTagManagerBody(): string {
     tagListItems.push("<div class=\"tag-manager-item\" data-tag=\"" + escapeHtml(tag) + "\">" +
       generateBadge(tag, { action: ACTIONS.startTagRename, className: "tag-editable", dataAttributes: { "tag-name": tag }, title: "Click to rename", variant: "tag" }) +
       "<button type=\"button\" class=\"btn-icon btn-icon-delete\" title=\"Delete tag\" data-click-action=\"" +
-      ACTIONS.deleteTag + "\" data-tag-name=\"" + escapeHtml(tag) +
-      "\">" + ICON_DELETE + "</button></div>");
+      ACTIONS.deleteTag + "\" data-tag-name=\"" + escapeHtml(tag) + "\" aria-label=\"Delete tag " + escapeHtml(tag) + "\">" + ICON_DELETE + "</button></div>");
   }
 
   // Deleted predefined tags section - show restore option for tags the user has deleted.
@@ -715,7 +727,7 @@ export function generateTagManagerBody(): string {
     deletedItems.push("<div class=\"tag-manager-item tag-deleted\" data-tag=\"" + escapeHtml(tag) + "\">" +
       generateBadge(tag, { variant: "tag" }) + " <span class=\"tag-annotation\">(deleted)</span>" +
       "<button type=\"button\" class=\"btn-icon\" title=\"Restore tag\" data-click-action=\"" + ACTIONS.restoreTag + "\" data-tag-name=\"" + escapeHtml(tag) +
-      "\">" + ICON_REVERT + "</button></div>");
+      "\" aria-label=\"Restore tag " + escapeHtml(tag) + "\">" + ICON_REVERT + "</button></div>");
   }
 
   return "<div class=\"tag-manager\">" +
@@ -1822,15 +1834,17 @@ export function generateChannelsPanel(channelMessage?: string, channelError?: bo
 
     // Tags header: the filter's button alongside the sort label. The filter is a client-side-only view filter (transient, not persisted) that shows/hides rows
     // based on their data-channel-tags attribute. Its menu renders after the table, outside this header, so a press inside it never sorts, and its content
-    // comes from generateTagFilterContent() - the single source of truth shared with the tag CRUD incremental update path.
+    // comes from generateTagFilterContent(), written into the menu as the panel renders and into the tag bundle a tag answer carries, which the page writes
+    // into the menu in its place.
     if(hdr.field === "tags") {
 
-      lines.push("<button type=\"button\" class=\"btn-icon btn-tag-filter\" title=\"Filter by tag\" popovertarget=\"tag-filter-menu\">" + ICON_FILTER + "</button>");
+      lines.push("<button type=\"button\" class=\"btn-icon btn-tag-filter\" title=\"Filter by tag\" popovertarget=\"" + CHANNEL_MENU_IDS.tagFilter + "\">" +
+        ICON_FILTER + "</button>");
 
       // Playlist hint icon. Hidden by default, shown by channelTable.applyTagColumnFilter() when the filter is active. Clicking opens a popover with the
       // playlist URL that corresponds to the current tag filter, so users can copy it for Channels DVR configuration. Its menu renders after the table too.
       lines.push("<button type=\"button\" class=\"btn-icon btn-playlist-hint\" id=\"playlist-hint-btn\" " +
-        "title=\"Playlist URL for this filter\" style=\"display: none;\" popovertarget=\"playlist-hint-menu\">" + ICON_LINK + "</button>");
+        "title=\"Playlist URL for this filter\" style=\"display: none;\" popovertarget=\"" + CHANNEL_MENU_IDS.playlistHint + "\">" + ICON_LINK + "</button>");
     }
 
     lines.push("</th>");
@@ -1896,48 +1910,23 @@ export function generateChannelsPanel(channelMessage?: string, channelError?: bo
   // The one channel editor. It stays empty until the server's form lands for the channel a user opens, and the form carries its own footer because Save submits it.
   lines.push(generateWizardModal({ buttons: [], closeAction: ACTIONS.closeChannelEditor, id: "channel-editor", title: "Edit Channel", width: "780px" }));
 
-  // The question a changed editor's X and Escape ask, which stacks over the editor. The page writes the channel's name into its message as it opens.
-  lines.push(generateWizardModal({
-
-    body: "<p id=\"channel-discard-message\" class=\"services-intro\"></p>",
-    buttons: [
-      { action: ACTIONS.keepEditingChannel, id: "channel-discard-keep", label: "Keep Editing", position: "right" },
-      { action: ACTIONS.discardChannelEdits, id: "channel-discard-yes", label: "Discard", position: "right", variant: "danger" }
-    ],
-    closeAction: ACTIONS.keepEditingChannel,
-    describedBy: "channel-discard-message",
-    id: "channel-discard",
-    title: "Discard Changes?",
-    width: "420px"
-  }));
-
   // The menus every row shares, each rendered once here beside the others, outside every row, so a patch that rebuilds a row leaves an open one open: the Log in
   // and Channel health panels, the inline tag menu, whose boxes the page checks from the pressed cell's data-tags attribute, and the copy menu, whose items copy
   // the channel it is open for. A row's button names the menu from the press that opens it, so none names one as served.
-  const vocabulary = getActiveTagVocabulary();
-
   lines.push(generateSourcePanelShell());
 
-  lines.push("<div id=\"inline-tag-portal\" class=\"dropdown-menu inline-tag-menu\" popover>");
+  lines.push("<div id=\"" + CHANNEL_MENU_IDS.rowTags + "\" class=\"dropdown-menu inline-tag-menu\" popover>" + generateRowTagMenuContent() + "</div>");
 
-  for(const tag of vocabulary) {
-
-    lines.push("<label class=\"provider-option\">" +
-      "<input type=\"checkbox\" class=\"inline-tag-checkbox\" data-tag=\"" + escapeHtml(tag) + "\"> " + escapeHtml(tag) + "</label>");
-  }
-
-  lines.push("</div>");
-
-  lines.push("<div id=\"channel-copy-menu\" class=\"dropdown-menu copy-url-menu\" popover>");
+  lines.push("<div id=\"" + CHANNEL_MENU_IDS.copy + "\" class=\"dropdown-menu copy-url-menu\" popover>");
   lines.push("<button type=\"button\" class=\"dropdown-item\" data-click-action=\"" + ACTIONS.copyStreamUrl + "\" data-protocol=\"hls\" " +
-    menuHideAttributes("channel-copy-menu") + ">Copy HLS URL</button>");
+    menuHideAttributes(CHANNEL_MENU_IDS.copy) + ">Copy HLS URL</button>");
   lines.push("<button type=\"button\" class=\"dropdown-item\" data-click-action=\"" + ACTIONS.copyStreamUrl + "\" data-protocol=\"mpegts\" " +
-    menuHideAttributes("channel-copy-menu") + ">Copy MPEG-TS URL</button>");
+    menuHideAttributes(CHANNEL_MENU_IDS.copy) + ">Copy MPEG-TS URL</button>");
   lines.push("</div>");
 
   // The Tags header's menus, the filter's and the playlist address's, beside the row menus rather than in the sortable header that holds their buttons.
-  lines.push("<div class=\"dropdown-menu\" id=\"tag-filter-menu\" popover>" + generateTagFilterContent() + "</div>");
-  lines.push("<div class=\"dropdown-menu playlist-hint-menu\" id=\"playlist-hint-menu\" popover></div>");
+  lines.push("<div class=\"dropdown-menu\" id=\"" + CHANNEL_MENU_IDS.tagFilter + "\" popover>" + generateTagFilterContent() + "</div>");
+  lines.push("<div class=\"dropdown-menu playlist-hint-menu\" id=\"" + CHANNEL_MENU_IDS.playlistHint + "\" popover></div>");
 
   return lines.join("\n");
 }

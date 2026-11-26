@@ -14,6 +14,7 @@ import { renderVersionHtml, setupRootEndpoint } from "./index.ts";
 import { ACTIONS } from "../clientActions.shared.ts";
 import type { AddressInfo } from "node:net";
 import { MAIN_TAB_GROUP } from "./tabGroups.shared.ts";
+import { QUESTION_IDS } from "./question.shared.ts";
 import type { Server } from "node:http";
 import type { SignInSubject } from "../../types/index.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
@@ -314,6 +315,22 @@ describe("setupRootEndpoint", () => {
     assert.match(body, /data-click-action="end-login">Done<\/button>/, "Done button wired to the end-login action");
     assert.equal(divDepthAt(body, "<dialog id=\"login-modal\""), divDepthAt(body, "<div id=\"panel-overview\""), "the modal sits beside the tab panels");
     assert.equal(divDepthAt(body, "<dialog id=\"login-modal\""), divDepthAt(body, "<dialog id=\"restart-dialog\""), "the modal sits beside the restart dialog");
+  });
+
+  test("includes the page's one question dialog at page level, outside every tab panel, its X and its way out declining and its act's button accepting", async () => {
+
+    // A question shows whichever tab asks it, so the dialog sits beside the tab panels, and the page writes each question's words into it as it asks.
+    const body = await (await fetch(urlFor("/"))).text();
+    const open = body.indexOf("<dialog id=\"" + QUESTION_IDS.dialog + "\"");
+    const dialog = body.slice(open, body.indexOf("</dialog>", open));
+
+    assert.equal(body.split("<dialog id=\"" + QUESTION_IDS.dialog + "\"").length, 2, "the page renders one question dialog");
+    assert.match(dialog, /closedby="none" aria-labelledby="page-question-title" aria-describedby="page-question-sentence"/,
+      "it is a dialog its title names and its sentence describes");
+    assert.ok(dialog.includes("class=\"wizard-close\" data-click-action=\"" + ACTIONS.declineQuestion + "\""), "its X declines");
+    assert.match(dialog, /data-click-action="decline-question" id="page-question-way-out"/, "so does its way out");
+    assert.match(dialog, /class="btn btn-danger" data-click-action="accept-question" id="page-question-act"/, "and its act's button accepts");
+    assert.equal(divDepthAt(body, "<dialog id=\"" + QUESTION_IDS.dialog + "\""), divDepthAt(body, "<div id=\"panel-overview\""), "it sits beside the tab panels");
   });
 
   test("includes the toast container for client-side notifications", async () => {

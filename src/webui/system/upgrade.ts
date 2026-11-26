@@ -1,6 +1,6 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * upgrade.ts: The in-place upgrade the changelog's Upgrade button starts, asked first while streams may be running.
+ * upgrade.ts: The in-place upgrade the changelog's Upgrade button starts, asked first in the page's question dialog while streams may be running.
  */
 import type { UpgradeInfo, UpgradeOutcome } from "../../routes/upgrade.shared.ts";
 import { dismissToast, showToast } from "../kit/toast.ts";
@@ -10,7 +10,9 @@ import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { FailureSentences } from "../kit/answers.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import type { RestartSettle } from "./restart.ts";
+import { askQuestion } from "../kit/question.ts";
 import { closeChangelogModal } from "./changelog.ts";
+import { plural } from "../kit/words.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 
 // How long the upgrade's outcome toasts stay, in milliseconds: an advisory about a manual step or a finished upgrade, and the longer one about an upgrade a helper
@@ -18,11 +20,17 @@ import { registerAction } from "../kit/actionRegistry.ts";
 const OUTCOME_TOAST_MS = 8000;
 const RUNNING_TOAST_MS = 12000;
 
-/* The question stands between the click and an interrupted recording, so it is asked whenever streams may be running. The stream count's read throws by name
- * while the count is unknown, until the status display has started, which is the only way the read fails, and the upgrade alone asks on through that throw: an
- * unknown count never reads as zero, which would skip the question, and the question it asks then names no number.
+// Asks the upgrade's question, the way out first.
+async function askUpgrade(sentence: string, opener: Nullable<HTMLElement>): Promise<boolean> {
+
+  return askQuestion({ act: "Upgrade", opener, sentence, title: "Upgrade PrismCast?", variant: "success", wayOut: "Cancel" }).answer;
+}
+
+/* The question stands between the click and an interrupted recording, since an upgrade cannot be undone, so it is asked whenever streams may be running. The
+ * stream count's read throws by name while the count is unknown, until the status display has started, which is the only way the read fails, and the upgrade alone
+ * asks on through that throw: an unknown count never reads as zero, which would skip the question, and the question it asks then names no number.
  */
-function upgradeConfirmed(): boolean {
+async function upgradeAgreed(opener: Nullable<HTMLElement>): Promise<boolean> {
 
   let count: number;
 
@@ -31,10 +39,16 @@ function upgradeConfirmed(): boolean {
     count = readStreamCount();
   } catch {
 
-    return confirm("The active stream count is unavailable. Upgrading will interrupt any streams that are running. Continue?");
+    return askUpgrade("The active stream count is unavailable. Upgrading will interrupt any streams that are running.", opener);
   }
 
-  return (count > 0) ? confirm("There are " + String(count) + " active stream(s). Upgrading will interrupt them. Continue?") : true;
+  if(count === 0) {
+
+    return true;
+  }
+
+  return askUpgrade((count === 1) ? "There is 1 active stream. Upgrading will interrupt it." :
+    "There are " + plural(count, "active stream") + ". Upgrading will interrupt them.", opener);
 }
 
 /**
@@ -45,8 +59,9 @@ function upgradeConfirmed(): boolean {
  * until it is closed, so the upgrade holds it and dismisses it as the failure or the give-up it waits on arrives: a refused upgrade, a thrown request, or a
  * restart wait that gives up. Each then settles in place, so no failure stands beside a claim that the upgrade runs. An upgrade that ran here dismisses it as
  * its success shows, while one a helper still runs leaves it standing, since that upgrade is still running.
+ * @param opener - The control the question's close gives the focus back to, none when absent.
  */
-export async function startUpgrade(): Promise<void> {
+export async function startUpgrade(opener: Nullable<HTMLElement> = null): Promise<void> {
 
   // The Upgrading toast once it shows, null before then and on a page that holds no toast container.
   let upgrading: Nullable<HTMLElement> = null;
@@ -75,7 +90,7 @@ export async function startUpgrade(): Promise<void> {
       return;
     }
 
-    if(!upgradeConfirmed()) {
+    if(!(await upgradeAgreed(opener))) {
 
       return;
     }
@@ -123,8 +138,8 @@ export async function startUpgrade(): Promise<void> {
  */
 export function startUpgradeButton(): void {
 
-  registerAction(ACTIONS.startUpgrade, () => {
+  registerAction(ACTIONS.startUpgrade, (target) => {
 
-    void startUpgrade();
+    void startUpgrade(target);
   });
 }

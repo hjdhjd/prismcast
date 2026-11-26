@@ -12,6 +12,7 @@ import { TAG_NAME_MAX_LENGTH, TAG_NAME_PATTERN, getActiveTagVocabulary, getPrede
   transformChannelTags } from "../../../../config/userChannels.ts";
 import { readRequestBody, sendConflictError, sendNotFoundError, sendSuccess, sendValidationError } from "../../http/envelope.ts";
 import { PREDEFINED_TAGS } from "../../../../channels/index.ts";
+import { channelsPrevious } from "../../http/signedRecord.ts";
 import { route } from "../http/handler.ts";
 
 // The tag-name rule TAG_NAME_PATTERN states, anchored so a name matches it whole. Enforced by validateTagName, the single source of truth for tag-name rules.
@@ -107,8 +108,9 @@ export function registerTagRoutes(app: Express): void {
     sendSuccess(res, { tags: true });
   }));
 
-  // DELETE /config/tags/:tag - Delete a tag from the vocabulary and cascade to all channel assignments. For predefined tags, the tag is added to deletedTags. For
-  // user-created tags, the tag is removed from the user registry.
+  // DELETE /config/tags/:tag - Delete a tag from the vocabulary and cascade to all channel assignments, in one write. For predefined tags, the tag is added to
+  // deletedTags. For user-created tags, the tag is removed from the user registry. The answer carries the record of that write, which the page posts back to the
+  // channel restore route for an Undo, and an answer that deleted nothing carries none.
   app.delete("/config/tags/:tag", route("delete tag", async (req: Request, res: Response) => {
 
     const tag = (req.params as { tag?: string }).tag?.trim() ?? "";
@@ -121,46 +123,44 @@ export function registerTagRoutes(app: Express): void {
     }
 
     const registry = getTagRegistry();
-    const isPredefined = PREDEFINED_TAGS.some((t) => tagsMatch(t, tag));
-    const isUserTag = registry.tags.some((t) => tagsMatch(t, tag));
+    const canonicalTag = PREDEFINED_TAGS.find((t) => tagsMatch(t, tag));
 
-    if(!isPredefined && !isUserTag) {
+    if(!canonicalTag && !registry.tags.some((t) => tagsMatch(t, tag))) {
 
       sendNotFoundError(res, "Only a tag in the tag manager can be deleted.");
 
       return;
     }
 
-    if(isPredefined) {
+    // Already deleted - no-op, return current state without unnecessary I/O.
+    if(canonicalTag && registry.deletedTags.some((t) => tagsMatch(t, tag))) {
 
-      const canonicalTag = PREDEFINED_TAGS.find((t) => tagsMatch(t, tag)) ?? tag;
+      sendSuccess(res, { tags: true });
 
-      // Already deleted - no-op, return current state without unnecessary I/O.
-      if(registry.deletedTags.some((t) => tagsMatch(t, tag))) {
-
-        sendSuccess(res, { tags: true });
-
-        return;
-      }
-
-      registry.deletedTags.push(canonicalTag);
-    } else {
-
-      registry.tags = registry.tags.filter((t) => !tagsMatch(t, tag));
+      return;
     }
 
-    await setTagRegistry(registry);
-
-    // Cascade: strip the deleted tag from every channel that has it. transformChannelTags handles loading, delta normalization, and persistence.
-    const { affectedKeys } = await transformChannelTags(
+    // The registry change and the cascade make one write, each read from the file as that write holds it, so its record holds the whole delete. The cascade strips
+    // the deleted tag from every channel that has it, and transformChannelTags handles loading, delta normalization, and persistence.
+    const { affectedKeys, record } = await transformChannelTags(
       (entry) => entry.channel.tags?.some((t) => tagsMatch(t, tag)) === true,
-      (tags) => tags.filter((t) => !tagsMatch(t, tag))
+      (tags) => tags.filter((t) => !tagsMatch(t, tag)),
+      (stored) => {
+
+        if(!canonicalTag) {
+
+          return { ...stored, tags: stored.tags.filter((t) => !tagsMatch(t, tag)) };
+        }
+
+        return stored.deletedTags.some((t) => tagsMatch(t, tag)) ? stored : { ...stored, deletedTags: [ ...stored.deletedTags, canonicalTag ] };
+      }
     );
 
     LOG.info("Deleted tag '%s' from vocabulary and %d channel assignments.", tag, affectedKeys.length);
 
     // The hint is included whenever the cascade touched a channel: tags render in the playlist, while a vocabulary-only change shows nothing there.
-    sendSuccess(res, { affectedKeys, message: "Tag '" + tag + "' deleted.", playlistHint: affectedKeys.length > 0, tags: true });
+    sendSuccess(res, { affectedKeys, data: { ...channelsPrevious(record) }, message: "Tag '" + tag + "' deleted.", playlistHint: affectedKeys.length > 0,
+      tags: true });
   }));
 
   // POST /config/tags/restore - Restore a previously deleted predefined tag. Removes it from deletedTags so it reappears in the active vocabulary, then cascade-

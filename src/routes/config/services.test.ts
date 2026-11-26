@@ -333,6 +333,7 @@ describe("setupProfileRoutes", () => {
      *   GET    /config/profiles
      *   POST   /config/profiles
      *   DELETE /config/profiles/:key
+     *   POST   /config/profiles/restore
      *   POST   /config/profiles/import
      *   GET    /config/profiles/export
      *   POST   /config/profiles/test
@@ -349,6 +350,7 @@ describe("setupProfileRoutes", () => {
     assert.ok(has("get", "/config/profiles"), "GET /config/profiles is registered");
     assert.ok(has("post", "/config/profiles"), "POST /config/profiles is registered");
     assert.ok(has("delete", "/config/profiles/:key"), "DELETE /config/profiles/:key is registered");
+    assert.ok(has("post", "/config/profiles/restore"), "POST /config/profiles/restore is registered");
     assert.ok(has("post", "/config/profiles/import"), "POST /config/profiles/import is registered");
     assert.ok(has("get", "/config/profiles/export"), "GET /config/profiles/export is registered");
     assert.ok(has("post", "/config/profiles/test"), "POST /config/profiles/test is registered");
@@ -358,12 +360,12 @@ describe("setupProfileRoutes", () => {
 
   test("registers exactly the documented number of routes (no extras, no drops)", () => {
 
-    // Assert the registration count so a route added or removed forces a test update. Eight registrations as enumerated above.
+    // Assert the registration count so a route added or removed forces a test update. Nine registrations as enumerated above.
     const { app, calls } = makeExpressStub();
 
     setupProfileRoutes(app as never);
 
-    assert.equal(calls.length, 8, "expected exactly 8 routes registered");
+    assert.equal(calls.length, 9, "expected exactly 9 routes registered");
   });
 
   test("does not throw on a stub Express app", () => {
@@ -670,6 +672,19 @@ describe("setupProfileRoutes and generateCustomProfilesPanel over a profile stor
     const html = generateCustomProfilesPanel();
 
     assert.match(html, /<strong>myService<\/strong>/, "the panel lists the profile the store holds");
+  });
+
+  test("each profile's Edit and Delete name their profile to a screen reader", async () => {
+
+    await mutateProfiles((data) => {
+
+      data.profiles["named-profile"] = { extends: "standard" };
+    });
+
+    const html = generateCustomProfilesPanel();
+
+    assert.match(html, /aria-label="Edit profile named-profile" data-click-action="edit-user-profile" data-profile-key="named-profile"/u, "Edit names it");
+    assert.match(html, /aria-label="Delete profile named-profile" data-click-action="delete-user-profile" data-profile-key="named-profile"/u, "and so does Delete");
   });
 
   test("POST /config/profiles - saves a held profile whose key falls outside the key rule as updated", async () => {

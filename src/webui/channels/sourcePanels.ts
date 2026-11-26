@@ -5,6 +5,7 @@
 import { attributeOf, elementIn } from "../kit/dom.ts";
 import { extractErrorMessage, readAnswer, thrownMessage } from "../kit/answers.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import { CHANNEL_MENU_IDS } from "../../routes/config/channels/menus.shared.ts";
 import type { LoginPanel } from "../../routes/config/channels/endpoints/service.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { channelTable } from "../kit/channelTable.ts";
@@ -33,9 +34,6 @@ interface ShownSourcePanel {
   readonly view: SourcePanelView;
 }
 
-// The panel's id.
-const SOURCE_PANEL = "channel-source-panel";
-
 // What the panel shows, null while it is closed.
 let shownSourcePanel: Nullable<ShownSourcePanel> = null;
 
@@ -49,7 +47,7 @@ let shownSourcePanel: Nullable<ShownSourcePanel> = null;
  */
 function toggleSourcePanel(button: HTMLElement, event: Event, view: SourcePanelView, fill: (panel: HTMLElement, shown: ShownSourcePanel) => void): void {
 
-  const panel = document.getElementById(SOURCE_PANEL);
+  const panel = document.getElementById(CHANNEL_MENU_IDS.sourcePanel);
 
   if(!panel) {
 
@@ -162,7 +160,7 @@ function focusSourcePanel(panel: HTMLElement): void {
  */
 export function startSourcePanels(): void {
 
-  dropdowns.register(SOURCE_PANEL, {
+  dropdowns.register(CHANNEL_MENU_IDS.sourcePanel, {
 
     beforeHide: () => {
 

@@ -7,6 +7,7 @@
 import { bootApp, createIntegrationContext, initializePersistence, postJson, readPersistedJson } from "../../helpers/integration.helpers.ts";
 import { countOwnOrders, getChannelSource, hasOwnOrder, isSourceAnchored, mutateServiceOrder } from "../../../src/config/services.ts";
 import { describe, test } from "node:test";
+import { forgeRecordText, readRecordText } from "../../helpers/undo.helpers.ts";
 import type { BootedApp } from "../../helpers/integration.helpers.ts";
 import type { ChannelSourceChoice } from "../../../src/types/index.ts";
 import assert from "node:assert/strict";
@@ -24,7 +25,7 @@ interface OrdersAnswer {
   message?: string;
   panelHtml?: string;
   patch?: { counts: { ownOrders: number }; rows: { key: string }[] };
-  previous?: Record<string, ChannelSourceChoice>;
+  previous?: string;
   success: boolean;
 }
 
@@ -528,7 +529,7 @@ describe("POST /config/channels/reset-sources", () => {
       assert.equal(reset.body.count, 1);
       assert.equal(readWrites(), 1, "a reset is one write");
 
-      const restored = await postOrders(app, "/config/channels/restore-sources", { channelSources: reset.body.previous });
+      const restored = await postOrders(app, "/config/channels/restore-sources", { previous: reset.body.previous });
 
       assert.equal(restored.body.count, 1);
       assert.equal(readWrites(), 1, "a restore is one write");
@@ -563,8 +564,10 @@ describe("POST /config/channels/reset-sources", () => {
       assert.equal(status, 200);
       assert.equal(body.count, 2);
       assert.equal(body.message, "2 channels now follow your service order.");
-      assert.deepEqual(body.previous, { abcnews: { off: ["abcnews-hulu"] }, cnn: { first: [ "cnn-sling", "cnn-yttv" ], off: ["cnn-sling"] } },
-        "first and off per channel, with no automatic ranking");
+      assert.deepEqual(readRecordText(body.previous), { channelSources: { abcnews: { added: [], fields: { off: ["abcnews-hulu"] }, removed: true },
+        cnn: { added: [], fields: { first: [ "cnn-sling", "cnn-yttv" ], off: ["cnn-sling"] }, removed: false } }, channels: {},
+      tagRegistry: { deletedTags: { added: [], removed: [] }, tags: { added: [], removed: [] } } }, "the record holds the first and off each channel held, with no " +
+        "automatic ranking");
       assert.deepEqual(body.patch?.rows.map((row) => row.key).sort(), [ "abcnews", "cnn" ], "the rows that changed re-render");
       assert.equal(body.patch.counts.ownOrders, 0, "the patch's count reads none left");
       assert.equal(countOwnOrders(), 0);
@@ -598,7 +601,7 @@ describe("POST /config/channels/reset-sources", () => {
     const none = await postOrders(app, "/config/channels/reset-sources", {});
 
     assert.equal(none.body.count, 0);
-    assert.deepEqual(none.body.previous, {});
+    assert.equal(none.body.previous, undefined, "a reset that cleared nothing carries no record");
     assert.equal(typeof none.body.panelHtml, "string", "the answer carries the Services panel");
     assert.deepEqual(none.body.patch?.rows, [], "and beside it the builder's patch, with no row moved");
     assert.equal(none.body.patch.counts.ownOrders, 0, "whose counts read none left");
@@ -653,7 +656,7 @@ describe("POST /config/channels/restore-sources", () => {
       });
 
       const reset = await postOrders(app, "/config/channels/reset-sources", {});
-      const { body, status } = await postOrders(app, "/config/channels/restore-sources", { channelSources: reset.body.previous });
+      const { body, status } = await postOrders(app, "/config/channels/restore-sources", { previous: reset.body.previous });
 
       assert.equal(status, 200);
       assert.equal(body.count, 2);
@@ -693,12 +696,13 @@ describe("POST /config/channels/restore-sources", () => {
         assert.equal(reset.body.count, 1, "the count names the channel that held an order of its own");
         assert.ok(reset.body.message?.startsWith("1 channel "), "and so does the message");
         assert.deepEqual(reset.body.patch?.rows.map((row) => row.key), ["cnn"], "the row that changed re-renders");
-        assert.deepEqual(reset.body.previous, { abcnews: { anchors: { "abcnews-hulu": false } }, cnn: { anchors: { "cnn-hulu": true, "cnn-sling": false } } },
-          "every anchor, the unlisted source's and the one equal to its service's included");
+        assert.deepEqual((readRecordText(reset.body.previous) as { channelSources: unknown }).channelSources, { abcnews: { added: [],
+          fields: { anchors: { "abcnews-hulu": false } }, removed: true }, cnn: { added: [], fields: { anchors: { "cnn-hulu": true, "cnn-sling": false } },
+          removed: true } }, "the record holds every anchor, the unlisted source's and the one equal to its service's included");
         assert.equal(getChannelSource("cnn"), undefined, "a choice left holding nothing goes");
         assert.equal(getChannelSource("abcnews"), undefined, "and so does the one whose anchor equaled its service's");
 
-        const restored = await postOrders(app, "/config/channels/restore-sources", { channelSources: reset.body.previous });
+        const restored = await postOrders(app, "/config/channels/restore-sources", { previous: reset.body.previous });
 
         assert.equal(restored.body.count, 1, "the count names the channel the Undo gives an order of its own");
         assert.deepEqual(getChannelSource("cnn"), { anchors: { "cnn-hulu": true, "cnn-sling": false } });
@@ -761,18 +765,29 @@ describe("POST /config/channels/restore-sources", () => {
     try {
 
       await mutateServiceOrder(LIST);
+      await mutateChannels((data) => {
+
+        data.channels["user-news"] = { name: "User News", url: "https://example.test/user-news" };
+        data.channelSources["cnn"] = { first: [ "cnn-gone", "cnn-yttv" ] };
+        data.channelSources["user-news"] = { first: ["user-news"] };
+      });
+
+      const reset = await postOrders(app, "/config/channels/reset-sources", {});
+
+      // Between the reset and its Undo, the user channel is removed and cnn takes a switch of its own.
+      await mutateChannels((data) => {
+
+        Reflect.deleteProperty(data.channels, "user-news");
+      });
       await putSources(app, "cnn", { off: ["cnn-cox"] });
 
-      const { body } = await postOrders(app, "/config/channels/restore-sources", {
-
-        channelSources: { abcnews: {}, cnn: { first: [ "cnn-gone", "cnn-yttv" ] }, "no-such-channel": { first: ["no-such-channel"] } }
-      });
+      const { body } = await postOrders(app, "/config/channels/restore-sources", { previous: reset.body.previous });
 
       assert.equal(body.count, 1, "only the channel held with a name to restore counts");
       assert.equal(body.message, "1 channel has its own order again.");
       assert.deepEqual(body.patch?.rows.map((row) => row.key), ["cnn"]);
       assert.deepEqual(getChannelSource("cnn"), { first: ["cnn-yttv"], off: ["cnn-cox"] }, "the switch stands, and the gone name prunes");
-      assert.equal(getChannelSource("no-such-channel"), undefined);
+      assert.equal(getChannelSource("user-news"), undefined, "the removed channel is passed over");
     } finally {
 
       await mutateServiceOrder([]);
@@ -790,8 +805,10 @@ describe("POST /config/channels/restore-sources", () => {
     try {
 
       await mutateServiceOrder(LIST);
+      await putSources(app, "cnn", { off: [ "cnn", "cnn-cox", "cnn-hulu", "cnn-yttv" ] });
 
-      const { body } = await postOrders(app, "/config/channels/restore-sources", { channelSources: { cnn: { off: [ "cnn", "cnn-cox", "cnn-hulu", "cnn-yttv" ] } } });
+      const reset = await postOrders(app, "/config/channels/reset-sources", {});
+      const { body } = await postOrders(app, "/config/channels/restore-sources", { previous: reset.body.previous });
 
       assert.equal(body.message, "1 channel has its own order again. Reload the playlist in Channels DVR to see this change.");
     } finally {
@@ -807,7 +824,21 @@ describe("POST /config/channels/restore-sources", () => {
     await initializePersistence(ctx);
 
     const app = await bootApp(ctx);
-    const { body } = await postOrders(app, "/config/channels/restore-sources", { channelSources: { "no-such-channel": { first: ["no-such-channel"] } } });
+
+    await mutateChannels((data) => {
+
+      data.channels["user-news"] = { name: "User News", url: "https://example.test/user-news" };
+      data.channelSources["user-news"] = { first: ["user-news"] };
+    });
+
+    const reset = await postOrders(app, "/config/channels/reset-sources", {});
+
+    await mutateChannels((data) => {
+
+      Reflect.deleteProperty(data.channels, "user-news");
+    });
+
+    const { body } = await postOrders(app, "/config/channels/restore-sources", { previous: reset.body.previous });
 
     assert.equal(body.count, 0, "precondition: the restore gives no channel an order of its own");
     assert.equal(typeof body.panelHtml, "string", "the answer carries the Services panel");
@@ -815,21 +846,27 @@ describe("POST /config/channels/restore-sources", () => {
     assert.equal(body.patch.counts.ownOrders, 0, "whose counts read none");
   });
 
-  test("a body with no channelSources answers 400 and writes nothing", async () => {
+  test("a body holding no record this process signed answers 400 with the refusal's sentence and writes nothing", async (t) => {
 
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
 
     const app = await bootApp(ctx);
+    const rename = t.mock.method(fs.promises, "rename");
+    const record = { channelSources: { cnn: { added: [], fields: { off: ["cnn-cox"] }, removed: false } }, channels: {},
+      tagRegistry: { deletedTags: { added: [], removed: [] }, tags: { added: [], removed: [] } } };
 
-    for(const channelSources of [ undefined, "cnn", ["cnn"] ]) {
+    for(const previous of [ undefined, "cnn", ["cnn"], forgeRecordText(record) ]) {
 
       // eslint-disable-next-line no-await-in-loop
-      const { body, status } = await postOrders(app, "/config/channels/restore-sources", { channelSources });
+      const { body, status } = await postOrders(app, "/config/channels/restore-sources", { previous });
 
       assert.equal(status, 400);
-      assert.equal(body.error, "channelSources must be an object.");
+      assert.equal(body.error, "This change can no longer be undone.");
     }
+
+    assert.equal(rename.mock.callCount(), 0, "the store wrote nothing");
+    assert.equal(getChannelSource("cnn"), undefined, "and the forged record put nothing back");
   });
 });

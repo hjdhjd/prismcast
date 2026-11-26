@@ -13,9 +13,10 @@ import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
 usePageTestCatalog();
 
-const { appendFormField, dialogOpen, drivePolls, failStatusStart, installFetchSpy, routeFetch, saveResponse, sendThrough, setStreamCount, settled, streamCountScript,
-  stubReloadAndPoll } = await import("./config-runtime.helpers.ts");
+const { answerQuestion, appendFormField, dialogOpen, drivePolls, failStatusStart, installFetchSpy, openEditForm, readQuestion, routeFetch, saveResponse,
+  sendThrough, setStreamCount, settled, streamCountScript, stubReloadAndPoll } = await import("./config-runtime.helpers.ts");
 const { openLandingPage } = await import("../../../helpers/dom.helpers.ts");
+const { QUESTION_IDS } = await import("../../../../src/routes/root/question.shared.ts");
 
 /**
  * Presses Escape where the focus stands, as a key reaches the page.
@@ -352,15 +353,14 @@ describe("system/upgrade: startUpgrade", () => {
     assert.match(toast.textContent, /Docker containers cannot be upgraded in-place/);
   });
 
-  test("active streams + cancel confirm aborts the upgrade (no /upgrade POST)", async () => {
+  test("active streams + the question's Cancel aborts the upgrade (no /upgrade POST)", async () => {
 
-    /* When there are active streams, the handler asks confirm() and returns early on cancel. We seed a count of one, return upgradeable info, and have confirm()
-     * return false. Only the /upgrade/info GET should appear; no /upgrade POST.
+    /* When there are active streams, the handler asks in the page's question dialog and returns early on Cancel. We seed a count of three, return upgradeable
+     * info, read the question's words and answer Cancel. Only the /upgrade/info GET should appear; no /upgrade POST.
      */
     await using ctx = await openLandingPage();
 
-    setStreamCount(ctx, 1);
-    ctx.evaluate("window.confirm = () => false;");
+    setStreamCount(ctx, 3);
     ctx.evaluate(
       "window.harnessFetchCalls = [];" +
       "window.fetch = (url, opts) => {" +
@@ -373,10 +373,49 @@ describe("system/upgrade: startUpgrade", () => {
     ctx.evaluate("window.harnessExports.startUpgrade()");
     await ctx.flushAsync();
 
+    assert.deepEqual(readQuestion(ctx), { act: "Upgrade", open: true, sentence: "There are 3 active streams. Upgrading will interrupt them.",
+      title: "Upgrade PrismCast?", wayOut: "Cancel" }, "the upgrade asks, naming the streams it would interrupt");
+
+    await answerQuestion(ctx, "wayOut");
+
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as { method: string; url: string }[];
 
-    assert.equal(calls.length, 1, "only the /upgrade/info GET must fire when confirm cancels");
+    assert.equal(calls.length, 1, "only the /upgrade/info GET must fire when the question is answered Cancel");
     assert.equal(calls[0]!.url, "/upgrade/info");
+  });
+
+  test("one active stream asks in the words for one stream", async () => {
+
+    await using ctx = await openLandingPage();
+
+    setStreamCount(ctx, 1);
+    routeFetch(ctx, { "/upgrade/info": { body: { upgradeable: true } } });
+    ctx.evaluate("window.harnessExports.startUpgrade()");
+    await ctx.flushAsync();
+
+    assert.equal(readQuestion(ctx).sentence, "There is 1 active stream. Upgrading will interrupt it.", "the question names the one stream it would interrupt");
+  });
+
+  test("the question shows Upgrade in the success look, and a Discard asked after it on the same page in the danger look", async () => {
+
+    // Each ask writes the act button's class whole, so the second question on the page takes its own look rather than the one the first left. The upgrade's
+    // info is answered here and every other request reaches the app, which serves the channel editor's form.
+    await using ctx = await openLandingPage();
+    const look = (): string | undefined => ctx.document.getElementById(QUESTION_IDS.act)?.className;
+
+    setStreamCount(ctx, 2);
+    ctx.evaluate("(() => { const app = window.fetch; window.fetch = (url, options) => (url === '/upgrade/info') ? Promise.resolve({ ok: true, json: () => " +
+      "Promise.resolve({ upgradeable: true }) }) : app(url, options); })();");
+    ctx.evaluate("window.harnessExports.startUpgrade()");
+    await ctx.flushAsync();
+
+    assert.equal(look(), "btn btn-success", "Upgrade takes the success look");
+
+    await answerQuestion(ctx, "wayOut");
+    await openEditForm(ctx, "abc");
+    ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name'; document.querySelector('#channel-editor .wizard-close').click();");
+
+    assert.deepEqual({ act: readQuestion(ctx).act, look: look() }, { act: "Discard", look: "btn btn-danger" }, "Discard asked next takes the danger look");
   });
 
   test("upgradeable + zero streams POSTs /upgrade and toasts based on the response", async () => {
@@ -413,7 +452,6 @@ describe("system/upgrade: startUpgrade", () => {
      */
     await using ctx = await openLandingPage({ beforeScripts: failStatusStart });
 
-    ctx.evaluate("window.harnessConfirmMessages = []; window.confirm = (m) => { window.harnessConfirmMessages.push(m); return false; };");
     ctx.evaluate(
       "window.harnessFetchCalls = [];" +
       "window.fetch = (url, opts) => {" +
@@ -426,12 +464,16 @@ describe("system/upgrade: startUpgrade", () => {
     ctx.evaluate("window.harnessExports.startUpgrade()");
     await ctx.flushAsync();
 
-    const messages = ctx.evaluateJson("window.harnessConfirmMessages") as string[];
+    const question = readQuestion(ctx);
+
+    await answerQuestion(ctx, "wayOut");
+
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as { method: string; url: string }[];
 
-    assert.equal(messages.length, 1, "the confirmation must still be asked when the count is unknown");
-    assert.match(messages[0] ?? "", /unavailable/, "the warning must say the count is unavailable rather than name a number");
-    assert.doesNotMatch(messages[0] ?? "", /There are/, "the count-bearing wording belongs only to the known-count case");
+    assert.equal(question.open, true, "the question must still be asked when the count is unknown");
+    assert.equal(question.sentence, "The active stream count is unavailable. Upgrading will interrupt any streams that are running.",
+      "the warning must say the count is unavailable rather than name a number");
+    assert.doesNotMatch(question.sentence, /There are/, "the count-bearing wording belongs only to the known-count case");
     assert.equal(calls.length, 1, "only the /upgrade/info GET must fire when the prompt is cancelled");
     assert.equal(calls[0]!.url, "/upgrade/info");
   });
@@ -439,7 +481,8 @@ describe("system/upgrade: startUpgrade", () => {
   test("the upgrade toast shows the server's wording, with the helper log's path and a longer duration for an upgrade a helper still runs", async () => {
 
     /* The upgrade route owns the wording. An upgrade handed to a detached helper is still running when its answer lands and names the helper's log, which the toast
-     * appends and shows as an info that stays longer, while an upgrade that ran here is done and shows as a success, the Upgrading toast dismissed as it shows.
+     * appends and shows as an info that stays longer, the Upgrading toast standing beside it, while an upgrade that ran here is done and shows as a success, the
+     * Upgrading toast dismissed as it shows.
      * The row reads how long each toast stays from the delay its dismissal asks of setTimeout.
      */
     await using ctx = await openLandingPage();
@@ -462,6 +505,8 @@ describe("system/upgrade: startUpgrade", () => {
     assert.deepEqual(await upgrade({ logPath: "upgrade-helper.log", message: "Running in the background.", success: true, willRestart: false }),
       { delays: [12000], toasts: [ upgrading, { text: "Running in the background. Helper log: upgrade-helper.log", type: "info" } ] },
       "a handed-off upgrade names its helper's log in an info that stays longer");
+    assert.deepEqual(readToastExits(ctx)[0], { leaving: false, text: "Upgrading PrismCast..." }, "and leaves the Upgrading toast standing, since the helper " +
+      "still runs the upgrade");
     assert.deepEqual(await upgrade({ message: "Upgraded here.", success: true, willRestart: false }),
       { delays: [8000], toasts: [ upgrading, { text: "Upgraded here.", type: "success" } ] }, "an upgrade that ran here shows the server's words as a success");
     assert.deepEqual(readToastExits(ctx)[0], { leaving: true, text: "Upgrading PrismCast..." }, "and dismisses the Upgrading toast as the success shows");

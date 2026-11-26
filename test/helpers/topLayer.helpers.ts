@@ -74,7 +74,7 @@ function toggled(id: string, oldState: string, newState: string, source = "-"): 
 
 /**
  * The line a read records, from the open popovers, the modal dialogs and the open dialogs, each in document order. Every query the read makes answers the open
- * popovers, so one list states them all, and the fragment, which holds no element of the page, answers none.
+ * popovers, so one list states them all.
  * @param state - The page's state.
  * @param state.dialogs - The open dialogs. Defaults to the scenario page's open one.
  * @param state.modal - The modal dialogs. Defaults to none.
@@ -87,7 +87,7 @@ function reading({ dialogs = ["shown"], modal = [], open = [] }: { readonly dial
   const list = (ids: readonly string[]): string => (ids.length > 0) ? ids.join(",") : "-";
 
   return "read open=" + list(open) + " body=" + list(open) + " first=" + (open[0] ?? "-") + " matches=" + list(open) + " closest=" + list(open) + " modal=" +
-    list(modal) + " fragment=- shown=" + list([ ...open, ...dialogs ]) + " dialogs=" + list(dialogs);
+    list(modal) + " shown=" + list([ ...open, ...dialogs ]) + " dialogs=" + list(dialogs);
 }
 
 /**
@@ -448,16 +448,12 @@ export async function runTopLayerScenario({ markup, steps }: { readonly markup: 
 
           const popovers = Array.from(document.querySelectorAll("[popover]"));
           const dialogs = Array.from(document.querySelectorAll("dialog"));
-          const fragment = document.createDocumentFragment();
-
-          fragment.append(document.createElement("div"));
 
           log.push("read open=" + list(document.querySelectorAll(":popover-open")) + " body=" + list(document.body.querySelectorAll(":popover-open")) +
             " first=" + nameOf(document.querySelector(":popover-open")) + " matches=" + list(popovers.filter((popover) => popover.matches(":popover-open"))) +
             " closest=" + list(popovers.flatMap((popover) => popover.firstElementChild?.closest(":popover-open") ?? [])) + " modal=" +
-            list(document.querySelectorAll(":modal")) + " fragment=" + nameOf(fragment.querySelector(":popover-open, :modal")) + " shown=" +
-            list([ ...popovers, ...dialogs ].filter((shown) => getComputedStyle(shown).display !== "none")) + " dialogs=" +
-            list(dialogs.filter((dialog) => dialog.open)));
+            list(document.querySelectorAll(":modal")) + " shown=" + list([ ...popovers, ...dialogs ].filter((shown) => getComputedStyle(shown).display !== "none")) +
+            " dialogs=" + list(dialogs.filter((dialog) => dialog.open)));
 
           break;
         }

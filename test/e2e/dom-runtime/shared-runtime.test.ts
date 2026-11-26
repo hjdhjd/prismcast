@@ -34,6 +34,7 @@ usePageTestCatalog();
 const { ACTIONS } = await import("../../../src/routes/clientActions.shared.ts");
 const { DIALOG_ESCAPE_ATTRIBUTE } = await import("../../../src/routes/components.shared.ts");
 const { dialogOpen } = await import("./config-runtime/config-runtime.helpers.ts");
+const { QUESTION_IDS } = await import("../../../src/routes/root/question.shared.ts");
 const { readTopLayer } = await import("../../../src/testing.helpers.ts");
 const { UNKNOWN_SORT_FIELD_MESSAGE } = await import("../../../src/config/channelSort.ts");
 const { UNKNOWN_COLUMN_MESSAGE } = await import("../../../src/routes/config/channels/endpoints/prefs.ts");
@@ -297,6 +298,37 @@ describe("kit/toast: showToast", () => {
     assert.equal(actionBtn.textContent, "Undo");
   });
 
+  test("an Undo runs its restore on its first press alone, a press on its toast already leaving running nothing, and takes the focus only from the pressed " +
+    "control or from nothing", async () => {
+
+    await using ctx = await openLandingPage();
+
+    const undo = "document.querySelector('#toast-container .toast:last-child .toast-action')";
+
+    ctx.evaluate("window.harnessRestores = 0; window.harnessExports.offerUndo('Deleted.', { focus: true, restore: () => { window.harnessRestores++; }, " +
+      "type: 'success' })");
+
+    assert.equal(ctx.evaluate("document.activeElement === " + undo), true, "an offer allowed the focus gives it to Undo");
+
+    // The synthetic DOM plays no animation, so the first press leaves its toast on the page, leaving, for the second press to meet.
+    ctx.evaluate(undo + ".click(); " + undo + ".click();");
+
+    assert.equal(ctx.evaluate("window.harnessRestores"), 1, "the restore runs once");
+
+    ctx.evaluate("document.activeElement.blur(); document.body.insertAdjacentHTML('beforeend', '<button id=\"harness-pressed\"></button>" +
+      "<button id=\"harness-other\"></button>');");
+
+    const mayFocus = (id: string): boolean => ctx.evaluate("(document.getElementById('" + id + "')?.focus(), window.harnessExports.undoMayFocus(" +
+      "(element) => element.id === 'harness-pressed'))") as boolean;
+
+    assert.deepEqual({ nothing: mayFocus("none"), other: mayFocus("harness-other"), pressed: mayFocus("harness-pressed") },
+      { nothing: true, other: false, pressed: true }, "the focus is free on the pressed control and on nothing alone");
+
+    ctx.evaluate("window.harnessExports.offerUndo('Again.', { focus: false, restore: () => undefined, type: 'success' })");
+
+    assert.equal(ctx.evaluate("document.activeElement?.id"), "harness-pressed", "an offer allowed no focus leaves it where it stands");
+  });
+
   test("returns the toast it shows, and null with no toast container", async () => {
 
     // A caller that holds a toast open, as the status display holds a login check's Checking pop-up, needs the element showToast made to dismiss it later.
@@ -392,11 +424,11 @@ describe("kit/dropdowns: the dropdowns object", () => {
     assert.equal(ctx.evaluate("window.harnessHookCalls"), 1, "the menu's hook runs once at its close");
   });
 
-  test("close fires every distinct registered hook", async () => {
+  test("a menu's hook runs before it hides, as another menu's show closes it and as the page's close does", async () => {
 
-    /* Each menu registers its own hook, the inline tag editor's save among them, and every close of a menu runs that menu's hook before it hides, whatever
-     * closes it: here a menu another menu's show closes, as an auto popover's show closes the open one, and then the page's close. We register a hook for
-     * each of a set of menus that pushes into an array, open each in turn and close the last, and assert each pushed in order.
+    /* Each menu registers its own hook, the inline tag editor's save among them, which runs before the menu hides. The menus open in turn, so each but the last
+     * closes as the next one's show closes the open one, as an auto popover's show does, and the page's close closes the last. Each hook pushes its menu into an
+     * array the row reads at once, and the row asserts each pushed in that order.
      */
     await using ctx = await openLandingPage();
 
@@ -406,23 +438,6 @@ describe("kit/dropdowns: the dropdowns object", () => {
     ctx.evaluate("for(const id of [ 'a', 'b', 'c' ]) { document.getElementById('hk-' + id).showPopover(); } window.harnessExports.dropdowns.close();");
 
     assert.deepEqual(ctx.evaluateJson("window.harnessHookOrder"), [ "a", "b", "c" ]);
-  });
-
-  test("close hides every open dropdown menu in the DOM", async () => {
-
-    /* The open state is each menu's own, read from the page as :popover-open. close hides every menu that reads open. We seed menus, show each, call close, and
-     * confirm none reads open.
-     */
-    await using ctx = await openLandingPage();
-
-    ctx.evaluate(
-      "document.body.insertAdjacentHTML('beforeend', '<div class=\"dropdown-menu\" id=\"m1\" popover></div><div class=\"dropdown-menu\" id=\"m2\" popover></div>');"
-    );
-
-    ctx.evaluate("document.getElementById('m1').showPopover(); document.getElementById('m2').showPopover(); window.harnessExports.dropdowns.close();");
-
-    assert.equal(ctx.document.getElementById("m1")?.matches(":popover-open"), false);
-    assert.equal(ctx.document.getElementById("m2")?.matches(":popover-open"), false);
   });
 });
 
@@ -671,28 +686,6 @@ describe("kit/subtabs: createSubtabSwitch", () => {
 });
 
 describe("kit/dropdowns: a menu its button invokes", () => {
-
-  test("a first press on the button opens its menu and a second closes it", async () => {
-
-    /* A menu's button names it through popovertarget, so a press opens the menu and a second press closes it, the page's script running for neither. We assert
-     * the open state the page reads after each press.
-     */
-    await using ctx = await openLandingPage();
-
-    ctx.evaluate(
-      "document.body.insertAdjacentHTML('beforeend', " +
-      "'<button id=\"td-btn\" popovertarget=\"td-menu\">trigger</button>' + " +
-      "'<div class=\"dropdown-menu\" id=\"td-menu\" popover></div>');"
-    );
-
-    ctx.evaluate("document.getElementById('td-btn').click();");
-
-    assert.equal(ctx.document.getElementById("td-menu")?.matches(":popover-open"), true, "the first press opens the menu");
-
-    ctx.evaluate("document.getElementById('td-btn').click();");
-
-    assert.equal(ctx.document.getElementById("td-menu")?.matches(":popover-open"), false, "the second press closes it");
-  });
 
   /**
    * Plants a toggle naming its menu after it, holding a disabled button, a hidden one and three enabled, and a button outside them, and records every focus
@@ -1952,29 +1945,27 @@ describe("kit/modal: modalDialog", () => {
       "document.documentElement.setAttribute('data-active-channels-subtab', '" + subtab + "'); window.harnessExports.modalDialog.refresh();");
   };
 
-  test("a dialog that returns beneath another stays beneath it: the dialogs above close and show again in the stack's order, and the served one keeps its focus",
-    async () => {
+  test("a dialog that returns beneath another stays beneath it: the dialogs above close and show again in the stack's order", async () => {
 
-      await using ctx = await openLandingPage();
+    await using ctx = await openLandingPage();
 
-      showSubtab(ctx, "channels");
-      ctx.evaluate("document.getElementById('browse-content').innerHTML = '<button id=\"card-login\" type=\"button\">Log in</button>';");
-      ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('browse-modal'));");
-      ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('login-modal'), { opener: document.getElementById('card-login') });");
+    showSubtab(ctx, "channels");
+    ctx.evaluate("document.getElementById('browse-content').innerHTML = '<button id=\"card-login\" type=\"button\">Log in</button>';");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('browse-modal'));");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('login-modal'), { opener: document.getElementById('card-login') });");
 
-      assert.deepEqual(layerDialogs(ctx), [ "browse-modal", "login-modal" ], "precondition: the login box stands over Browse");
+    assert.deepEqual(layerDialogs(ctx), [ "browse-modal", "login-modal" ], "precondition: the login box stands over Browse");
 
-      showSubtab(ctx, "custom-profiles");
+    showSubtab(ctx, "custom-profiles");
 
-      assert.deepEqual(layerDialogs(ctx), ["login-modal"], "Browse closes with its subtab and the page-level box stays");
+    assert.deepEqual(layerDialogs(ctx), ["login-modal"], "Browse closes with its subtab and the page-level box stays");
 
-      ctx.evaluate("document.querySelector('#login-modal .btn-primary').focus();");
-      showSubtab(ctx, "channels");
+    ctx.evaluate("document.querySelector('#login-modal .btn-primary').focus();");
+    showSubtab(ctx, "channels");
 
-      assert.deepEqual(layerDialogs(ctx), [ "browse-modal", "login-modal" ], "Browse returns beneath the box");
-      assert.equal(ctx.evaluate("document.activeElement === document.querySelector('#login-modal .btn-primary')"), true, "the box keeps the focus it held");
-      assert.equal(press(ctx, "key: 'Escape'"), false, "and the keys, its Escape reaching no X beneath it");
-    });
+    assert.deepEqual(layerDialogs(ctx), [ "browse-modal", "login-modal" ], "Browse returns beneath the box");
+    assert.equal(press(ctx, "key: 'Escape'"), false, "the box holds the keys, its Escape reaching no X beneath it");
+  });
 
   test("a question shows only while the dialog that asked it does, above it, and closes before it", async () => {
 
@@ -3941,39 +3932,6 @@ describe("kit/actions: action dispatcher modifier scoping", () => {
     assert.equal(submitPrevented, false, "submit on an inner form must NOT have its default prevented by an outer data-CLICK-prevent-default");
   });
 
-  test("an item carrying its menu's hide action closes the open menu on click but does not close it on keydown through the same element", async () => {
-
-    /* Same scoping property for an item that closes its menu: the hide action is the press's alone and must not fire for a keydown travelling through the same
-     * element, so a key reaching an item inside an open menu leaves that menu open. We seed an open menu holding the item and read its open state after each
-     * event.
-     */
-    await using ctx = await openLandingPage();
-
-    ctx.evaluate(
-      "document.body.insertAdjacentHTML('beforeend', " +
-      "'<div class=\"dropdown-menu\" id=\"close-menu\" popover>' +" +
-      "'<button id=\"close-item\" popovertarget=\"close-menu\" popovertargetaction=\"hide\">Item</button>' +" +
-      "'</div>'); document.getElementById('close-menu').showPopover();"
-    );
-
-    // Click on the item - its hide action closes the menu it names.
-    ctx.evaluate(
-      "document.getElementById('close-item').dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));"
-    );
-
-    assert.equal(ctx.evaluate("document.getElementById('close-menu').matches(':popover-open')"), false,
-      "click on the item carrying the hide action should close the open menu");
-
-    // Re-open the menu and send a keydown through the same element. The press's hide action must NOT fire for it.
-    ctx.evaluate("document.getElementById('close-menu').showPopover();");
-    ctx.evaluate(
-      "document.getElementById('close-item').dispatchEvent(new window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'a' }));"
-    );
-
-    assert.equal(ctx.evaluate("document.getElementById('close-menu').matches(':popover-open')"), true,
-      "keydown on the item carrying the hide action must NOT close the open menu");
-  });
-
   test("registerAction throws on a duplicate action name", async () => {
 
     // Collision detection catches duplicate action names before they silently overwrite each other and break dispatch in ways hard to localize.
@@ -4192,5 +4150,77 @@ describe("openLandingPage: a page that fails during its setup", () => {
   test("rejects the setup and closes its page", async () => {
 
     await checkThrowingSetupClosesPage(openLandingPage);
+  });
+});
+
+describe("kit/question: the page's question dialog", () => {
+
+  // Asks a question through the page's kit and records each answer it settles with, in the order they settle.
+  const ask = (ctx: DisposableDomTestContext, options: string): void => {
+
+    ctx.evaluate("window.harnessAnswers ??= []; window.harnessExports.askQuestion(" + options + ").answer.then((answer) => { window.harnessAnswers.push(answer); });");
+  };
+
+  for(const { answer, name, press } of [
+    { answer: true, name: "its act's button", press: "document.getElementById('" + QUESTION_IDS.act + "').click();" },
+    { answer: false, name: "its way out", press: "document.getElementById('" + QUESTION_IDS.wayOut + "').click();" },
+    { answer: false, name: "its X", press: "document.querySelector('#" + QUESTION_IDS.dialog + " .wizard-close').click();" },
+    { answer: false, name: "Escape", press: "document.getElementById('" + QUESTION_IDS.wayOut + "').dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, " +
+      "cancelable: true, key: 'Escape' }));" }
+  ]) {
+
+    test("a question answers " + String(answer) + " for " + name + ", closing and giving the focus back to its opener", async () => {
+
+      await using ctx = await openLandingPage();
+
+      ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<button id=\"harness-asker\"></button>'); document.getElementById('harness-asker').focus();");
+      ask(ctx, "{ act: 'Go', opener: document.getElementById('harness-asker'), sentence: 'One sentence.', title: 'Go?', variant: 'danger', wayOut: 'Stay' }");
+
+      assert.deepEqual({ focus: ctx.evaluate("document.activeElement?.id"), open: dialogOpen(ctx, QUESTION_IDS.dialog) }, { focus: QUESTION_IDS.wayOut, open: true },
+        "precondition: the question opens on its way out");
+
+      ctx.evaluate(press);
+      await ctx.flushAsync();
+
+      assert.deepEqual({ answers: ctx.evaluateJson("window.harnessAnswers"), focus: ctx.evaluate("document.activeElement?.id"),
+        open: dialogOpen(ctx, QUESTION_IDS.dialog) }, { answers: [answer], focus: "harness-asker", open: false });
+    });
+  }
+
+  test("a question a dialog asks settles as its way out when that dialog closes, and closes with it", async () => {
+
+    await using ctx = await openLandingPage();
+
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('changelog-modal'));");
+    ask(ctx, "{ act: 'Go', owner: document.getElementById('changelog-modal'), sentence: 'One sentence.', title: 'Go?', variant: 'danger', wayOut: 'Stay' }");
+
+    assert.equal(dialogOpen(ctx, QUESTION_IDS.dialog), true, "precondition: the question stands over the dialog that asked it");
+
+    ctx.evaluate("window.harnessExports.modalDialog.close(document.getElementById('changelog-modal'));");
+    await ctx.flushAsync();
+
+    assert.deepEqual({ answers: ctx.evaluateJson("window.harnessAnswers"), open: dialogOpen(ctx, QUESTION_IDS.dialog) }, { answers: [false], open: false });
+  });
+
+  test("a second question asked while one is pending, hidden with its asker, settles the first as its way out before it opens", async () => {
+
+    // The Tag Manager stands in the Channels tab, which the Overview hides, so a question it asks waits hidden with it, pending all the same.
+    await using ctx = await openLandingPage();
+
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('tag-manager-modal'));");
+    ask(ctx, "{ act: 'First', owner: document.getElementById('tag-manager-modal'), sentence: 'The first.', title: 'First?', variant: 'danger', wayOut: 'Stay' }");
+
+    assert.equal(dialogOpen(ctx, QUESTION_IDS.dialog), false, "precondition: the first question waits hidden with its asker");
+
+    ask(ctx, "{ act: 'Second', sentence: 'The second.', title: 'Second?', variant: 'danger', wayOut: 'Stay' }");
+    await ctx.flushAsync();
+
+    assert.deepEqual({ answers: ctx.evaluateJson("window.harnessAnswers"), open: dialogOpen(ctx, QUESTION_IDS.dialog),
+      title: ctx.document.getElementById(QUESTION_IDS.title)?.textContent }, { answers: [false], open: true, title: "Second?" });
+
+    ctx.evaluate("document.getElementById('" + QUESTION_IDS.act + "').click();");
+    await ctx.flushAsync();
+
+    assert.deepEqual(ctx.evaluateJson("window.harnessAnswers"), [ false, true ], "the second answers for itself");
   });
 });

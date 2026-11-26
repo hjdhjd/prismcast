@@ -2,6 +2,7 @@
  *
  * service.shared.ts: The answers of the Services tab's routes as they cross the wire, which the routes send and the page reads.
  */
+import type { UndoableAnswer } from "../../http/envelope.shared.ts";
 
 /**
  * What a save of the service list answers with beside its patch and its warning: the list as written, which the page keeps as its record, and the Services panel
@@ -24,14 +25,13 @@ export interface LoginPanel {
 
 /**
  * What a reset of every channel's own order answers with beside its patch and its message: how many channels held an order of their own, the Services panel and
- * its link, and what each of those channels held, which the page hands back whole to put them back.
+ * its link, and in previous the signed record of what the reset cleared, which the page hands back whole to put the orders back, none when it cleared nothing.
  */
-export interface SourceOrdersReset {
+export interface SourceOrdersReset extends UndoableAnswer {
 
   readonly count: number;
   readonly linkHtml: string;
   readonly panelHtml: string;
-  readonly previous: Readonly<Record<string, unknown>>;
 }
 
 /**

@@ -3,14 +3,16 @@
  * bulk.ts: Cross-channel bulk operations on the currently visible channel set.
  *
  * These endpoints operate on "visible" channels - entries that are both enabled and available under the current service list. They reuse the same listing
- * snapshot semantics so a bulk action targets exactly what the user sees in the table.
+ * snapshot semantics so a bulk action targets exactly what the user sees in the table. Each answer that wrote carries the record of its write in previous, which
+ * the page posts back to the channel restore route for an Undo.
  */
 import type { Express, Request, Response } from "express";
 import { LOG, readTextField } from "../../../../utils/index.ts";
 import { UNKNOWN_SORT_FIELD_MESSAGE, isChannelSortField, sortChannels } from "../../../../config/channelSort.ts";
-import { applyChannelDelta, getEffectiveHdhrEnabled, getVisibleChannels, isInVocabulary, isVisibleChannel, mutateChannels, tagsMatch,
+import { applyChannelDelta, getEffectiveHdhrEnabled, getVisibleChannels, isInVocabulary, isVisibleChannel, mutateChannelsRecorded, tagsMatch,
   transformChannelTags } from "../../../../config/userChannels.ts";
 import { readRequestBody, sendSuccess, sendValidationError } from "../../http/envelope.ts";
+import { channelsPrevious } from "../../http/signedRecord.ts";
 import { route } from "../http/handler.ts";
 
 /**
@@ -52,7 +54,7 @@ export function registerBulkRoutes(app: Express): void {
     const listing = sortChannels(getVisibleChannels(), { direction: sortDir, field: sortField, read: (entry) => entry });
     const affectedKeys: string[] = [];
 
-    await mutateChannels((data) => {
+    const record = await mutateChannelsRecorded((data) => {
 
       // Bulk channelNumber operations target canonical entries: channelNumber is identity (canonical-only by architectural principle), and getVisibleChannels
       // filters out variants so listing entries are always canonical keys. applyChannelDelta merges the partial delta with any existing stored entry, handling
@@ -93,7 +95,7 @@ export function registerBulkRoutes(app: Express): void {
       ("Numbered " + String(affectedKeys.length) + " channels.");
 
     // The hint is included only when channels actually changed: with an empty visible listing the message reports zero channels and nothing playlist-visible happened.
-    sendSuccess(res, { affectedKeys, message, playlistHint: affectedKeys.length > 0 });
+    sendSuccess(res, { affectedKeys, data: { ...channelsPrevious(record) }, message, playlistHint: affectedKeys.length > 0 });
   }));
 
   // POST /config/channels/hdhr-bulk - Toggle HDHomeRun lineup inclusion for all visible channels. The requested state is required, as the predefined bulk
@@ -140,7 +142,7 @@ export function registerBulkRoutes(app: Express): void {
       return;
     }
 
-    await mutateChannels((data) => {
+    const record = await mutateChannelsRecorded((data) => {
 
       // Same canonical-only narrowing as the channel-number bulk endpoint: hdhrEnabled is identity (canonical-only), and getVisibleChannels filters out
       // variants so listing keys are always canonical. applyChannelDelta handles the merge with any existing stored entry.
@@ -156,7 +158,7 @@ export function registerBulkRoutes(app: Express): void {
 
     const message = String(affectedKeys.length) + " channel(s) " + action + " the HDHomeRun lineup.";
 
-    sendSuccess(res, { affectedKeys, message });
+    sendSuccess(res, { affectedKeys, data: { ...channelsPrevious(record) }, message });
   }));
 
   // POST /config/channels/bulk-tags - Add or remove a tag on all enabled, service-available channels. Reuses the same visibility filter as the other bulk actions.
@@ -197,7 +199,7 @@ export function registerBulkRoutes(app: Express): void {
 
     // Use tagsMatch for case-insensitive membership so submitting "News" doesn't duplicate an existing "news" entry and removing "News" also clears a "news" entry.
     // Tag identity is case-insensitive throughout the system (per tagsMatch); mutation paths must honor that.
-    const { affectedKeys } = await transformChannelTags(
+    const { affectedKeys, record } = await transformChannelTags(
       isVisibleChannel,
       (tags) => (action === "add") ?
         (tags.some((t) => tagsMatch(t, tag)) ? tags : [ ...tags, tag ]) :
@@ -219,6 +221,6 @@ export function registerBulkRoutes(app: Express): void {
 
     // Include the full tag UI bundle so the filter dropdown and tag manager modal stay in sync. Tags render in the playlist as group-title and tvc-guide-tags, so
     // the reload hint is carried on the message; the early return above means this path is reached only with a non-empty affected set.
-    sendSuccess(res, { affectedKeys, message, playlistHint: true, tags: true });
+    sendSuccess(res, { affectedKeys, data: { ...channelsPrevious(record) }, message, playlistHint: true, tags: true });
   }));
 }

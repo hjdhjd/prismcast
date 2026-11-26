@@ -17,12 +17,14 @@ usePageTestCatalog();
 const { EDIT_FORM_REQUEST, SERVICE_BOXES, advancedLabel, advancedOpen, clickRowAction, createUserChannel, dialogOpen, excludeFromHdhr, getDisplay,
   hdhrBoxChecked, heldRequestCount, holdRequests, installFetchSpy, isFocused, openEditForm, openEditor, readSheets, releaseHeld, routeFetch, rowHdhrRendered,
   saveCellEditor, servedDialog, settled, showChannelsTab, valueOf } = await import("./config-runtime.helpers.ts");
+const { answerQuestion, holdUndoDismissal, readQuestion } = await import("./config-runtime.helpers.ts");
+const { QUESTION_IDS } = await import("../../../../src/routes/root/question.shared.ts");
 const { openLandingPage } = await import("../../../helpers/dom.helpers.ts");
 const { ACTIONS } = await import("../../../../src/routes/clientActions.shared.ts");
 const { UNKNOWN_COLUMN_MESSAGE } = await import("../../../../src/routes/config/channels/endpoints/prefs.ts");
 const { UNKNOWN_SERVICE_MESSAGE } = await import("../../../../src/routes/config/channels/endpoints/service.ts");
 const { patchJson, postJson } = await import("../../../helpers/integration.helpers.ts");
-const { getChannelListing, mutateChannels, promoteSource } = await import("../../../../src/config/userChannels.ts");
+const { getActiveTagVocabulary, getChannelListing, mutateChannels, promoteSource } = await import("../../../../src/config/userChannels.ts");
 const { getServiceGroup, getSourceLabel, getTuneWalk } = await import("../../../../src/config/services.ts");
 const { buildChannelTablePatch } = await import("../../../../src/routes/config/channels/table.ts");
 
@@ -44,24 +46,11 @@ function recordFocusCalls(ctx: DisposableDomTestContext): void {
 
 describe("channels/editor: revertChannel", () => {
 
-  test("aborts on cancelled confirm", async () => {
+  test("POSTs /config/channels/<encoded-key>/revert at once, its toast offering Undo", async () => {
 
     await using ctx = await openLandingPage();
 
-    installFetchSpy(ctx);
-    ctx.evaluate("window.confirm = () => false;");
-    ctx.evaluate("window.harnessExports.revertChannel('nbc')");
-    await ctx.flushAsync();
-
-    assert.equal((ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[]).length, 0);
-  });
-
-  test("POSTs /config/channels/<encoded-key>/revert when confirmed", async () => {
-
-    await using ctx = await openLandingPage();
-
-    installFetchSpy(ctx, { message: "Reverted.", success: true });
-    ctx.evaluate("window.confirm = () => true;");
+    installFetchSpy(ctx, { message: "Reverted.", previous: "the revert's record", success: true });
     ctx.evaluate("window.harnessExports.revertChannel('a/b')");
     await ctx.flushAsync();
 
@@ -69,6 +58,30 @@ describe("channels/editor: revertChannel", () => {
 
     assert.equal(calls[0]!.url, "/config/channels/a%2Fb/revert");
     assert.equal(calls[0]!.method, "POST");
+    assert.equal(ctx.evaluate("document.querySelector('#toast-container .toast-action')?.textContent"), "Undo", "its toast offers Undo");
+  });
+
+  test("a reverted channel comes back by its Undo through the channel restore route, its override and the restored words with it", async () => {
+
+    // The routes answer for real, so the revert's record is the server's own, and the Undo puts back the override the revert removed.
+    await using ctx = await openLandingPage();
+
+    excludeFromHdhr(ctx, "abc");
+    await ctx.flushAsync();
+
+    assert.equal(rowHdhrRendered(ctx, "abc"), false, "precondition: the override takes the channel out of the lineup");
+
+    holdUndoDismissal(ctx);
+    ctx.evaluate("window.harnessExports.revertChannel('abc')");
+    await ctx.flushAsync();
+
+    assert.equal(rowHdhrRendered(ctx, "abc"), true, "precondition: the revert puts the channel back in the lineup");
+
+    ctx.evaluate("document.querySelector('#toast-container .toast-action').click();");
+    await ctx.flushAsync();
+
+    assert.equal(rowHdhrRendered(ctx, "abc"), false, "the Undo puts the override back");
+    assert.equal(settled(ctx).toasts.at(-1)?.text.startsWith("Channel 'abc' restored."), true, "and says the channel came back");
   });
 });
 
@@ -564,6 +577,29 @@ describe("channels/tagDropdown: toggleInlineTagDropdown (the tags cell)", () => 
     assert.equal(ctx.evaluate(tagMenuOpen), false, "the menu closes");
     assert.deepEqual(tagSaves(ctx), [{ tags: [ "Local", "News" ], url: "/config/channels/abc" }], "its hook sending the change it held");
   });
+
+  test("a tag made in Manage Tags joins the tag menu's boxes, and the next press on a row's tags button checks them from that row's tags", async () => {
+
+    // The Tag Manager's Add answers through the app's tag route, so the boxes the menu takes are the ones the server renders for the vocabulary the create leaves.
+    await using ctx = await openLandingPage();
+
+    const boxes = "Array.from(document.querySelectorAll('#inline-tag-portal .inline-tag-checkbox'), (box) => box.getAttribute('data-tag'))";
+
+    showChannelsTab(ctx);
+    ctx.evaluate("window.harnessExports.openTagManager(); document.getElementById('tag-manager-input').value = 'Weekend'; " +
+      "document.querySelector('#tag-manager-modal [data-click-action=\"" + ACTIONS.createTag + "\"]').click();");
+    await ctx.flushAsync();
+
+    assert.equal(getActiveTagVocabulary().includes("Weekend"), true, "precondition: the create landed");
+    assert.deepEqual(ctx.evaluateJson(boxes), getActiveTagVocabulary(), "the menu holds a box for each tag of the vocabulary, the new one among them");
+
+    ctx.evaluate("window.harnessExports.closeTagManager(); " + showTagsColumn + tagsButtonOf("abc") + ".click();");
+    await ctx.flushAsync();
+
+    assert.equal(ctx.evaluate(tagMenuOpen), true, "precondition: the menu opened for the row");
+    assert.deepEqual(ctx.evaluateJson(checkedBoxes), ctx.evaluateJson("document.querySelector('#display-row-abc .col-tags').getAttribute('data-tags').split(',')"),
+      "its boxes are checked from the pressed row's tags");
+  });
 });
 
 describe("channels/addForm: the Show Advanced Options toggle and toggleProfileReference", () => {
@@ -658,6 +694,26 @@ describe("channels/columns: toggleDisabledVisibility", () => {
 });
 
 describe("channels/actions: copyStreamUrl", () => {
+
+  test("an item of a row's copy menu copies the stream address of the channel the menu is open for and closes the menu", async () => {
+
+    await using ctx = await openLandingPage();
+
+    const menuOpen = (): unknown => ctx.evaluate("document.getElementById('channel-copy-menu').matches(':popover-open')");
+
+    ctx.evaluate("window.harnessClipboardWrite = null; Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: (text) => { " +
+      "window.harnessClipboardWrite = text; return Promise.resolve(); } } });");
+    ctx.evaluate("document.querySelector('#display-row-nbc .btn-icon-copy').click();");
+    await ctx.flushAsync();
+
+    assert.equal(menuOpen(), true, "precondition: the row's copy button opens the menu");
+
+    ctx.evaluate("document.querySelector('#channel-copy-menu [data-protocol=\"hls\"]').click();");
+    await ctx.flushAsync();
+
+    assert.deepEqual({ copied: ctx.evaluate("window.harnessClipboardWrite"), open: menuOpen() },
+      { copied: String(ctx.evaluate("location.origin")) + "/hls/nbc/stream.m3u8", open: false }, "the item copies the channel's address, and the menu closes");
+  });
 
   test("HLS type composes /hls/<key>/stream.m3u8 against location.origin and dispatches to copyToClipboard", async () => {
 
@@ -969,12 +1025,6 @@ describe("channels/editor: Escape and the focus in the edit form", () => {
   // Reads whether the editor's close carried the focus to a row's Sources cell.
   const sourcesCellFocused = (ctx: DisposableDomTestContext, key: string): boolean => carriedTo(ctx, key, ".sources-cell");
 
-  // Records any native question the page asks, which the editor's discard question is not.
-  const noNativeQuestion = (ctx: DisposableDomTestContext): void => {
-
-    ctx.evaluate("window.harnessAsked = []; window.confirm = (question) => { window.harnessAsked.push(question); return false; };");
-  };
-
   test("Edit gives the focus to the form's first field", async () => {
 
     await using ctx = await openLandingPage();
@@ -997,11 +1047,10 @@ describe("channels/editor: Escape and the focus in the edit form", () => {
       await using ctx = await openLandingPage();
 
       await openEditForm(ctx, "abc");
-      noNativeQuestion(ctx);
       close(ctx);
 
       assert.equal(openEditor(ctx), null, "the editor should close");
-      assert.deepEqual(ctx.evaluateJson("window.harnessAsked"), [], "an untouched editor has nothing to discard");
+      assert.equal(dialogOpen(ctx, QUESTION_IDS.dialog), false, "an untouched editor has nothing to discard");
       assert.equal(getDisplay(ctx, "display-row-abc"), "", "the display row should show");
     });
 
@@ -1013,29 +1062,30 @@ describe("channels/editor: Escape and the focus in the edit form", () => {
 
       const opened = valueOf(ctx, "edit-name-abc");
 
-      noNativeQuestion(ctx);
       ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
       close(ctx);
 
-      assert.equal(dialogOpen(ctx, "channel-discard"), true, "the question should open");
-      assert.equal(ctx.document.getElementById("channel-discard-title")?.textContent, "Discard Changes?", "the title should read as the other dialogs' do");
-      assert.equal(ctx.document.getElementById("channel-discard-message")?.textContent, "Your changes to " + opened + " have not been saved.",
+      assert.equal(dialogOpen(ctx, QUESTION_IDS.dialog), true, "the question should open");
+      assert.equal(ctx.document.getElementById(QUESTION_IDS.title)?.textContent, "Discard Changes?", "the title should read as the other dialogs' do");
+      assert.equal(ctx.document.getElementById(QUESTION_IDS.sentence)?.textContent, "Your changes to " + opened + " have not been saved.",
         "the message should name the channel");
-      assert.equal(ctx.document.getElementById("channel-discard")?.getAttribute("aria-describedby"), "channel-discard-message",
+      assert.equal(ctx.document.getElementById(QUESTION_IDS.dialog)?.getAttribute("aria-describedby"), QUESTION_IDS.sentence,
         "the dialog should say so to a screen reader");
-      assert.equal(ctx.document.getElementById("channel-discard-keep")?.className, "btn btn-secondary", "Keep Editing takes the default size");
-      assert.equal(ctx.document.getElementById("channel-discard-yes")?.className, "btn btn-danger", "Discard takes the default size");
-      assert.equal(isFocused(ctx, "channel-discard-keep"), true, "the focus should start on Keep Editing");
-      assert.equal(servedDialog(ctx), "channel-discard", "the question should stack over the editor and hold the keys");
+      assert.equal(ctx.document.getElementById(QUESTION_IDS.wayOut)?.className, "btn btn-secondary", "Keep Editing takes the default size");
+      assert.equal(ctx.document.getElementById(QUESTION_IDS.act)?.className, "btn btn-danger", "Discard takes the default size");
+      assert.equal(isFocused(ctx, QUESTION_IDS.wayOut), true, "the focus should start on Keep Editing");
+      assert.equal(servedDialog(ctx), QUESTION_IDS.dialog, "the question should stack over the editor and hold the keys");
       assert.equal(openEditor(ctx), "abc", "the editor should stay open beneath it");
-      assert.deepEqual(ctx.evaluateJson("window.harnessAsked"), [], "the question should be the page's own");
+      assert.deepEqual(readQuestion(ctx), { act: "Discard", open: true, sentence: "Your changes to " + opened + " have not been saved.", title: "Discard Changes?",
+        wayOut: "Keep Editing" }, "the question should be the page's own");
     });
   }
 
   for(const { keep, name } of [
-    { keep: (ctx: DisposableDomTestContext): void => clickRowAction(ctx, "channel-discard", ACTIONS.keepEditingChannel), name: "Keep Editing" },
-    { keep: (ctx: DisposableDomTestContext): void => { ctx.evaluate("document.querySelector('#channel-discard .wizard-close').click();"); }, name: "The question's X" },
-    { keep: (ctx: DisposableDomTestContext): void => pressKey(ctx, "channel-discard-keep", "Escape"), name: "Escape on the question" }
+    { keep: (ctx: DisposableDomTestContext): void => clickRowAction(ctx, QUESTION_IDS.dialog, ACTIONS.declineQuestion), name: "Keep Editing" },
+    { keep: (ctx: DisposableDomTestContext): void => { ctx.evaluate("document.querySelector('#" + QUESTION_IDS.dialog + " .wizard-close').click();"); },
+      name: "The question's X" },
+    { keep: (ctx: DisposableDomTestContext): void => pressKey(ctx, QUESTION_IDS.wayOut, "Escape"), name: "Escape on the question" }
   ]) {
 
     test(name + " closes the question alone, keeps the typing, and gives the focus back to the field that held it", async () => {
@@ -1046,11 +1096,11 @@ describe("channels/editor: Escape and the focus in the edit form", () => {
       ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
       pressKey(ctx, "edit-name-abc", "Escape");
 
-      assert.equal(dialogOpen(ctx, "channel-discard"), true, "precondition: the question is open");
+      assert.equal(dialogOpen(ctx, QUESTION_IDS.dialog), true, "precondition: the question is open");
 
       keep(ctx);
 
-      assert.equal(dialogOpen(ctx, "channel-discard"), false, "the question should close");
+      assert.equal(dialogOpen(ctx, QUESTION_IDS.dialog), false, "the question should close");
       assert.equal(openEditor(ctx), "abc", "the editor should stay open");
       assert.equal(valueOf(ctx, "edit-name-abc"), "Typed Name", "the typing should stand");
       assert.equal(isFocused(ctx, "edit-name-abc"), true, "the focus should go back where it was");
@@ -1067,16 +1117,16 @@ describe("channels/editor: Escape and the focus in the edit form", () => {
     clickRowAction(ctx, "channel-editor", ACTIONS.closeChannelEditor);
     ctx.evaluate("(() => { const focus = HTMLElement.prototype.focus; window.harnessFocused = []; " +
       "HTMLElement.prototype.focus = function(...args) { window.harnessFocused.push(this.id || this.className); return focus.apply(this, args); }; })();");
-    clickRowAction(ctx, "channel-discard", ACTIONS.keepEditingChannel);
+    clickRowAction(ctx, QUESTION_IDS.dialog, ACTIONS.declineQuestion);
 
     assert.deepEqual(ctx.evaluateJson("window.harnessFocused"), ["wizard-close"], "the focus goes to the X with no detour");
     assert.equal(servedDialog(ctx), "channel-editor", "the editor holds the keys");
 
     ctx.evaluate("window.harnessFocused = [];");
-    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('channel-discard'));");
-    ctx.evaluate("document.getElementById('channel-discard-keep').focus();");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('" + QUESTION_IDS.dialog + "'));");
+    ctx.evaluate("document.getElementById('" + QUESTION_IDS.wayOut + "').focus();");
     ctx.evaluate("window.harnessFocused = [];");
-    ctx.evaluate("window.harnessExports.modalDialog.close(document.getElementById('channel-discard'));");
+    ctx.evaluate("window.harnessExports.modalDialog.close(document.getElementById('" + QUESTION_IDS.dialog + "'));");
 
     assert.equal((ctx.evaluateJson("window.harnessFocused") as string[]).length, 1, "with no opener the modal beneath takes one focus of its own");
     assert.equal(ctx.evaluate("document.getElementById('channel-editor').contains(document.activeElement)"), true, "inside it");
@@ -1090,9 +1140,10 @@ describe("channels/editor: Escape and the focus in the edit form", () => {
     ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
     recordFocusCalls(ctx);
     clickRowAction(ctx, "channel-editor", ACTIONS.closeChannelEditor);
-    clickRowAction(ctx, "channel-discard", ACTIONS.discardChannelEdits);
+    clickRowAction(ctx, QUESTION_IDS.dialog, ACTIONS.acceptQuestion);
+    await ctx.flushAsync();
 
-    assert.equal(dialogOpen(ctx, "channel-discard"), false, "the question should close");
+    assert.equal(dialogOpen(ctx, QUESTION_IDS.dialog), false, "the question should close");
     assert.equal(openEditor(ctx), null, "the editor should close");
     assert.equal(ctx.evaluate("window.harnessExports.modalDialog.isServing()"), false, "no modal should hold the keys");
     assert.equal(editButtonFocused(ctx, "abc"), true, "the focus should go back to Edit");
@@ -1107,7 +1158,7 @@ describe("channels/editor: Escape and the focus in the edit form", () => {
     clickRowAction(ctx, "channel-editor", ACTIONS.closeChannelEditor);
     ctx.evaluate("window.harnessExports.channelTable.removeRow('abc');");
 
-    assert.equal(dialogOpen(ctx, "channel-discard"), false, "the question should close");
+    assert.equal(dialogOpen(ctx, QUESTION_IDS.dialog), false, "the question should close");
     assert.equal(openEditor(ctx), null, "the editor should close");
     assert.equal(ctx.evaluate("window.harnessExports.modalDialog.isServing()"), false, "no modal should hold the keys");
   });
@@ -1120,12 +1171,12 @@ describe("channels/editor: Escape and the focus in the edit form", () => {
     ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
     clickRowAction(ctx, "channel-editor", ACTIONS.closeChannelEditor);
 
-    assert.equal(isFocused(ctx, "channel-discard-keep"), true, "precondition: the question holds the focus");
+    assert.equal(isFocused(ctx, QUESTION_IDS.wayOut), true, "precondition: the question holds the focus");
 
     recordFocusCalls(ctx);
     ctx.evaluate("window.harnessExports.hideEditForm('abc');");
 
-    assert.equal(dialogOpen(ctx, "channel-discard"), false, "the question should close");
+    assert.equal(dialogOpen(ctx, QUESTION_IDS.dialog), false, "the question should close");
     assert.equal(openEditor(ctx), null, "the editor should close");
     assert.equal(editButtonFocused(ctx, "abc"), true, "the focus should go back to Edit");
   });
@@ -1135,12 +1186,11 @@ describe("channels/editor: Escape and the focus in the edit form", () => {
     await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
-    noNativeQuestion(ctx);
     ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
     clickRowAction(ctx, "channel-editor", ACTIONS.hideEditForm);
 
     assert.equal(openEditor(ctx), null, "Cancel should close the editor");
-    assert.deepEqual(ctx.evaluateJson("window.harnessAsked"), [], "Cancel says what it does, so it asks nothing");
+    assert.equal(dialogOpen(ctx, QUESTION_IDS.dialog), false, "Cancel says what it does, so it asks nothing");
   });
 
   for(const { key, kind, name } of [ { key: "a", kind: "plain", name: "a key other than Escape" },
@@ -1242,7 +1292,6 @@ describe("channels/editor: Escape and the focus in the edit form", () => {
 
     excludeFromHdhr(ctx, "abc");
     await ctx.flushAsync();
-    ctx.evaluate("window.confirm = () => true;");
     await openEditForm(ctx, "abc");
     recordFocusCalls(ctx);
     clickRowAction(ctx, "channel-editor", ACTIONS.revertChannel);
@@ -1250,6 +1299,8 @@ describe("channels/editor: Escape and the focus in the edit form", () => {
 
     assert.equal(rowHdhrRendered(ctx, "abc"), true, "precondition: the patch rebuilt the row");
     assert.equal(editButtonFocused(ctx, "abc"), true, "the rebuilt row's Edit button should hold the focus");
+    assert.equal(ctx.evaluate("document.querySelector('#toast-container .toast-action')?.textContent"), "Undo",
+      "the revert's toast offers Undo, which takes no focus from a field the person stood on");
   });
 
   test("an editor the Sources cell opened gives the focus back to the cell of the row the held update rebuilt", async () => {
@@ -1376,7 +1427,6 @@ describe("channels: every way a channel editor closes applies the update its row
     // The override the revert removes, made through the row's own checkbox. The edit form built on its render carries Revert to Defaults.
     excludeFromHdhr(ctx, "abc");
     await ctx.flushAsync();
-    ctx.evaluate("window.confirm = () => true;");
     await openEditForm(ctx, "abc");
     clickRowAction(ctx, "channel-editor", ACTIONS.revertChannel);
     await ctx.flushAsync();
@@ -1384,6 +1434,7 @@ describe("channels: every way a channel editor closes applies the update its row
     assert.equal(openEditor(ctx), null, "the revert should close the editor");
     assert.equal(getDisplay(ctx, "display-row-abc"), "", "the revert should show the display row");
     assert.equal(rowHdhrRendered(ctx, "abc"), true, "the closed editor should be the revert's render");
+    assert.equal(ctx.evaluate("document.querySelector('#toast-container .toast-action')?.textContent"), "Undo", "its toast offers Undo");
   });
 
   test("revert from a changed form ends with the editor closed on the revert's render", async () => {
@@ -1392,11 +1443,14 @@ describe("channels: every way a channel editor closes applies the update its row
 
     excludeFromHdhr(ctx, "abc");
     await ctx.flushAsync();
-    ctx.evaluate("window.confirm = () => true;");
     await openEditForm(ctx, "abc");
     ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
     clickRowAction(ctx, "channel-editor", ACTIONS.revertChannel);
     await ctx.flushAsync();
+
+    assert.equal(readQuestion(ctx).title, "Discard Changes?", "a changed form asks Discard Changes first");
+
+    await answerQuestion(ctx, "act");
 
     assert.equal(openEditor(ctx), null, "the revert should close the editor");
     assert.equal(getDisplay(ctx, "display-row-abc"), "", "the revert should show the display row");
@@ -2050,7 +2104,6 @@ describe("channels/editor: the edit form the server builds when the user opens E
 
     excludeFromHdhr(ctx, "abc");
     await ctx.flushAsync();
-    ctx.evaluate("window.confirm = () => true;");
     await openEditForm(ctx, "abc");
     holdRequests(ctx, [EDIT_FORM_REQUEST]);
     clickRowAction(ctx, "channel-editor", ACTIONS.revertChannel);
@@ -2058,6 +2111,7 @@ describe("channels/editor: the edit form the server builds when the user opens E
 
     assert.equal(openEditor(ctx), null, "the revert should close the editor");
     assert.equal(heldRequestCount(ctx, EDIT_FORM_REQUEST), 0, "the revert's patch should find no editor to load the form for");
+    assert.equal(ctx.evaluate("document.querySelector('#toast-container .toast-action')?.textContent"), "Undo", "its toast offers Undo");
   });
 });
 

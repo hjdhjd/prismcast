@@ -14,16 +14,19 @@ import type { AutomaticLoginSave, AutomaticRankingSave, LoginPanel, ServiceAncho
 import type { ChannelAvailability, TuneWalk } from "../../../../config/services.ts";
 import { ConfigurationRejectedError, settleProcessWrites } from "../../../../config/index.ts";
 import type { Express, Request, Response } from "express";
-import { LOG, isPlainObject, ownEntry, readTextField } from "../../../../utils/index.ts";
+import { LOG, ownEntry, readTextField } from "../../../../utils/index.ts";
 import { NotFoundRefusalError, UNSAVED_CHANGE_WARNING, readRequestBody, sendErrorResponse, sendNotFoundError, sendSuccess,
   sendValidationError } from "../../http/envelope.ts";
-import { applySourceOrder, getChannelListing, getUserChannels, isHeldChannel, mutateChannels, parseChannelSources } from "../../../../config/userChannels.ts";
+import { applySourceOrder, getChannelListing, getUserChannels, isHeldChannel, mutateChannels, mutateChannelsRecorded,
+  restoreChannelsWrite } from "../../../../config/userChannels.ts";
 import { automaticLoginLabel, generateLoginPanel, generateServicesLink, generateServicesPanel } from "../servicesPanel.ts";
-import { choiceNames, choiceSources, getAllServiceTags, getCanonicalKey, getChannelAvailability, getChannelSource, getResolvedChannel, getServiceMeta, getServiceOrder,
+import { channelsPrevious, readSignedRecord } from "../../http/signedRecord.ts";
+import { choiceNames, getAllServiceTags, getCanonicalKey, getChannelAvailability, getChannelSource, getResolvedChannel, getServiceMeta, getServiceOrder,
   hasOwnOrder, listChannelSources, mutateAutomaticLoginService, mutateAutomaticRanking, mutateServiceAnchor, mutateServiceOrder, offersAutomaticLogin,
   readTuneWalk } from "../../../../config/services.ts";
 import { CHANNEL_WEBSITE_TAG } from "../../../../config/services.shared.ts";
 import type { ChannelSourceChoice } from "../../../../types/index.ts";
+import type { ChannelsWriteRecord } from "../../../../config/userChannels.ts";
 import { PLAYLIST_HINT } from "../http/playlistHint.shared.ts";
 import { buildChannelTablePatch } from "../table.ts";
 import { isDeepStrictEqual } from "node:util";
@@ -51,8 +54,23 @@ export const ANCHOR_NEEDS_LIST_MESSAGE = "Save your order to anchor a service.";
 // The sentence the automatic login endpoint refuses a service with when the Services tab offers it no automatic login switch.
 export const AUTOMATIC_LOGIN_UNOFFERED_MESSAGE = "PrismCast offers no automatic login for that service.";
 
-// Reports whether a whole-table write moved a channel into or out of the playlist Channels DVR holds, the availability read before the write against the one after it.
-const availabilityMoved = (before: ReadonlyMap<string, ChannelAvailability>): boolean => Array.from(before).some(([ key, was ]) => getChannelAvailability(key) !== was);
+/**
+ * Reads each channel's availability before a write that can move it, for availabilityMoved to read against the one after it.
+ * @param keys - The channels.
+ * @returns Each channel's availability, by key.
+ */
+export const readAvailability = (keys: Iterable<string>): ReadonlyMap<string, ChannelAvailability> => new Map(Array.from(keys, (key) => [ key,
+  getChannelAvailability(key) ]));
+
+/**
+ * Reports whether a write moved a channel into or out of the playlist Channels DVR holds, the availability read before the write against the one after it.
+ * @param before - Each channel's availability before the write.
+ * @returns True when a channel's availability moved.
+ */
+export const availabilityMoved = (before: ReadonlyMap<string, ChannelAvailability>): boolean => Array.from(before).some(([ key, was ]) => {
+
+  return getChannelAvailability(key) !== was;
+});
 
 // The tags a service write may name: each service PrismCast offers, and each tag the saved list already names though no current channel or profile produces it, so a
 // stale tag can be taken off the list without blocking the request.
@@ -181,14 +199,13 @@ export function registerServiceRoutes(app: Express): void {
   /* POST /config/channels/reset-sources - Clear every channel's own order, switches and anchors, so each follows the list, names of unlisted sources included. A
    * channel's automatic-ranking choice stands. Every choice that names a source is cleared, an anchor equal to its service's among them, because such an anchor
    * reads as following only until its service's anchor moves, and the count and the message name the channels that held an order of their own. The answer
-   * carries what each channel held, which the page posts back for an Undo, because only the page knows the Undo was asked.
+   * carries the signed record of what the reset cleared, which the page posts back for an Undo, because only the page knows the Undo was asked.
    */
   app.post("/config/channels/reset-sources", route("reset the channel orders", async (_req: Request, res: Response) => {
 
     const before = new Map<string, ChannelAvailability>();
-    const previous: Record<string, ChannelSourceChoice> = {};
 
-    await mutateChannels((data) => {
+    const record = await mutateChannelsRecorded((data) => {
 
       for(const [ key, choice ] of Object.entries(data.channelSources)) {
 
@@ -203,7 +220,6 @@ export function registerServiceRoutes(app: Express): void {
           before.set(key, getChannelAvailability(key));
         }
 
-        previous[key] = choiceSources(choice);
         applySourceOrder(data, key, { reset: true, sources: [] });
       }
     });
@@ -212,59 +228,40 @@ export function registerServiceRoutes(app: Express): void {
 
     // The answer carries the builder's patch even when no channel held an order of its own, so the page's counts are never older than the Services panel and
     // link beside them.
-    sendSuccess(res, { data: { count: before.size, linkHtml: generateServicesLink(), panelHtml: generateServicesPanel(), previous } satisfies SourceOrdersReset,
-      message: followingMessage(before.size), patch: buildChannelTablePatch(Array.from(before.keys())), playlistHint: availabilityMoved(before) });
+    sendSuccess(res, {
+
+      data: { count: before.size, linkHtml: generateServicesLink(), panelHtml: generateServicesPanel(), ...channelsPrevious(record) } satisfies SourceOrdersReset,
+      message: followingMessage(before.size),
+      patch: buildChannelTablePatch(Array.from(before.keys())),
+      playlistHint: availabilityMoved(before)
+    });
   }));
 
-  /* POST /config/channels/restore-sources - Put back the orders a reset answered with, each merged over what the channel holds, an anchor equal to its service's
-   * among them, and count the channels it gives an order of their own again. A channel a write has since removed is passed over, and a name of a source since gone
-   * prunes at the rebuild as any stale name does.
+  /* POST /config/channels/restore-sources - Put back the orders a reset answered with: the signed record its answer carried in previous, put back through the
+   * channel restore, so each choice merges over what its channel holds, an anchor equal to its service's among them, and a channel a write has since removed is
+   * passed over. The count names the channels it gives an order of their own again, and a name of a source since gone prunes at the rebuild as any stale name
+   * does.
    */
   app.post("/config/channels/restore-sources", route("restore the channel orders", async (req: Request, res: Response) => {
 
-    const body = readRequestBody<{ channelSources?: unknown }>(req, res);
+    const record = readSignedRecord<ChannelsWriteRecord>(req, res, "channels");
 
-    if(!body) {
-
-      return;
-    }
-
-    if(!isPlainObject(body.channelSources)) {
-
-      sendValidationError(res, "channelSources must be an object.");
+    if(!record) {
 
       return;
     }
 
-    const restored = parseChannelSources(body.channelSources);
-    const before = new Map<string, ChannelAvailability>();
+    const before = readAvailability(Object.keys(record.channelSources));
+    const { choices } = await restoreChannelsWrite(record);
 
-    await mutateChannels((data) => {
+    // A record's choice holds what the reset cleared of it, read as the choice it was.
+    const ordered = choices.filter((key) => hasOwnOrder(ownEntry(record.channelSources, key)?.fields as ChannelSourceChoice | undefined));
 
-      for(const [ key, choice ] of Object.entries(restored)) {
-
-        const sources = choiceSources(choice);
-
-        if(!isHeldChannel(key, data.channels) || (choiceNames(sources).size === 0)) {
-
-          continue;
-        }
-
-        if(hasOwnOrder(sources)) {
-
-          before.set(key, getChannelAvailability(key));
-        }
-
-        data.channelSources[key] = { ...ownEntry(data.channelSources, key), ...sources };
-      }
-    });
-
-    LOG.info("The own orders of %d channels were restored.", before.size);
+    LOG.info("The own orders of %d channels were restored.", ordered.length);
 
     // The answer carries the builder's patch even when nothing was restored, as the reset's does.
-    sendSuccess(res, { data: { count: before.size, linkHtml: generateServicesLink(), panelHtml: generateServicesPanel() } satisfies SourceOrdersRestore,
-      message: ownOrderMessage(before.size),
-      patch: buildChannelTablePatch(Array.from(before.keys())), playlistHint: availabilityMoved(before) });
+    sendSuccess(res, { data: { count: ordered.length, linkHtml: generateServicesLink(), panelHtml: generateServicesPanel() } satisfies SourceOrdersRestore,
+      message: ownOrderMessage(ordered.length), patch: buildChannelTablePatch(ordered), playlistHint: availabilityMoved(before) });
   }));
 
   // POST /config/service-order - Save the ranked service list. An empty array is the list a user has not chosen (all services visible).

@@ -25,6 +25,7 @@
  */
 export const ACTIONS = {
 
+  acceptQuestion: "accept-question",
   addCustomSource: "add-custom-source",
   addWizardDomain: "add-wizard-domain",
   applyTagColumnFilter: "apply-tag-column-filter",
@@ -54,10 +55,10 @@ export const ACTIONS = {
   createTag: "create-tag",
   createTagOnEnter: "create-tag-on-enter",
   cycleTheme: "cycle-theme",
+  declineQuestion: "decline-question",
   deleteChannel: "delete-channel",
   deleteTag: "delete-tag",
   deleteUserProfile: "delete-user-profile",
-  discardChannelEdits: "discard-channel-edits",
   dismissServiceLogin: "dismiss-service-login",
   editUserProfile: "edit-user-profile",
   endLogin: "end-login",
@@ -74,7 +75,6 @@ export const ACTIONS = {
   importConfig: "import-config",
   importM3u: "import-m3u",
   keepCurrentSetup: "keep-current-setup",
-  keepEditingChannel: "keep-editing-channel",
   logLevelChange: "log-level-change",
   moveChannelsSubtab: "move-channels-subtab",
   moveConfigSubtab: "move-config-subtab",

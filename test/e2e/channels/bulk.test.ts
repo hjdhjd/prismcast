@@ -4,9 +4,10 @@
  * to all visible channels, hdhr-bulk toggles HDHomeRun inclusion across the visible set, and bulk-tags applies tag operations to the visible set. The unit
  * tier covers the validation surface; this suite verifies the bulk operations actually mutate the persisted state across many channels in one transaction.
  */
-import { bootApp, createIntegrationContext, initializePersistence, readPersistedJson } from "../../helpers/integration.helpers.ts";
+import { bootApp, createIntegrationContext, initializePersistence, postJson, readPersistedJson } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
+import { mutateChannels } from "../../../src/config/userChannels.ts";
 import { mutateServiceOrder } from "../../../src/config/services.ts";
 
 describe("POST /config/channels/auto-number", () => {
@@ -167,6 +168,113 @@ describe("POST /config/channels/bulk-tags", () => {
     });
 
     assert.equal(response.status, 400, "unknown tag should reject");
+  });
+});
+
+describe("POST /config/channels/restore - a bulk change put back", () => {
+
+  test("auto-number's Undo takes each number back off, and passes over a numbered channel removed since with no fragment left for it", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const app = await bootApp(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channels["mine"] = { name: "Mine", url: "https://example.test/mine" };
+    });
+
+    const seeded = await readPersistedJson(ctx, "channels.json") as Record<string, unknown>;
+    const numbered = await postJson(app, "/config/channels/auto-number", { sortDirection: "asc", sortField: "name", start: 1 });
+
+    assert.equal(typeof numbered.body["previous"], "string", "precondition: the answer carries the record");
+
+    await mutateChannels((data) => {
+
+      Reflect.deleteProperty(data.channels, "mine");
+    });
+
+    const { body } = await postJson(app, "/config/channels/restore", { previous: numbered.body["previous"] });
+    const { mine: _mine, ...rest } = seeded;
+
+    assert.deepEqual({ message: body["message"], passedOver: body["passedOver"], playlistHint: body["playlistHint"] }, { message: "Part of the change was " +
+      "undone, because the rest of what it touched has changed since.", passedOver: 1, playlistHint: true }, "the removed channel is passed over");
+    assert.ok((body["restored"] as number) > 0, "and every other number went back");
+    assert.deepEqual(await readPersistedJson(ctx, "channels.json"), rest, "the file holds what it held before the numbers, the removed channel left out");
+  });
+
+  test("the HDHomeRun lineup's Undo puts each channel back in the lineup and carries no playlist hint", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const app = await bootApp(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channels["mine"] = { name: "Mine", url: "https://example.test/mine" };
+    });
+
+    const seeded = await readPersistedJson(ctx, "channels.json");
+    const excluded = await postJson(app, "/config/channels/hdhr-bulk", { enable: false });
+    const { body } = await postJson(app, "/config/channels/restore", { previous: excluded.body["previous"] });
+
+    assert.deepEqual({ passedOver: body["passedOver"], playlistHint: body["playlistHint"] }, { passedOver: 0, playlistHint: false },
+      "an HDHomeRun field alone carries no hint");
+    assert.deepEqual(await readPersistedJson(ctx, "channels.json"), seeded, "the file holds what it held before the change");
+  });
+
+  test("the bulk tag's Undo takes the tag back off each channel and carries the tag bundle", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const app = await bootApp(ctx);
+
+    await mutateChannels((data) => {
+
+      data.tagRegistry.tags = ["Favorites"];
+    });
+
+    const seeded = await readPersistedJson(ctx, "channels.json");
+    const tagged = await postJson(app, "/config/channels/bulk-tags", { action: "add", tag: "Favorites" });
+    const { body } = await postJson(app, "/config/channels/restore", { previous: tagged.body["previous"] });
+
+    assert.deepEqual({ passedOver: body["passedOver"], playlistHint: body["playlistHint"] }, { passedOver: 0, playlistHint: true });
+    assert.ok(Array.isArray(body["active"]) && (typeof body["modalBody"] === "string"), "the answer carries the tag bundle a tag route answers");
+    assert.deepEqual(await readPersistedJson(ctx, "channels.json"), seeded, "the file holds what it held before the tag");
+  });
+
+  test("a bulk tag removal's Undo after that tag was deleted puts back on its channels only the tags the vocabulary holds", async () => {
+
+    // The deleted name would stay out of sight until a tag of that name was made again, which would then find these channels carrying it unasked.
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const app = await bootApp(ctx);
+
+    await mutateChannels((data) => {
+
+      data.tagRegistry.tags = [ "Favorites", "Mine" ];
+      data.channels["seed-a"] = { name: "Seed A", tags: [ "Favorites", "Mine" ], url: "https://example.test/a" };
+    });
+
+    const removed = await postJson(app, "/config/channels/bulk-tags", { action: "remove", tag: "Favorites" });
+    const deleted = await fetch(app.urlFor("/config/tags/Favorites"), { method: "DELETE" });
+
+    assert.deepEqual({ deleted: deleted.status, record: typeof removed.body["previous"] }, { deleted: 200, record: "string" },
+      "precondition: the removal answered its record, and the tag is deleted");
+
+    await postJson(app, "/config/channels/restore", { previous: removed.body["previous"] });
+
+    const persisted = await readPersistedJson(ctx, "channels.json") as Record<string, { tags?: string[] }>;
+
+    assert.deepEqual(persisted["seed-a"]?.tags, ["Mine"], "the channel takes back the tags the vocabulary still holds");
   });
 });
 

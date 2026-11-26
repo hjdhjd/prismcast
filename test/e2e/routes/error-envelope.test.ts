@@ -55,6 +55,7 @@ import type { IncomingMessage } from "node:http";
 import assert from "node:assert/strict";
 import { closeServer } from "../../../src/testing.helpers.ts";
 import { defaultBootServicesDeps } from "../../../src/app.ts";
+import { forgeRecordText } from "../../helpers/undo.helpers.ts";
 import { once } from "node:events";
 import { request } from "node:http";
 import { text as streamToText } from "node:stream/consumers";
@@ -93,6 +94,9 @@ interface EndpointSpec {
  * fields first); a few use `null` or specific shapes to trip type-check guards in the validator. The expectedField/expectedStatus values are what the production
  * code actually returns today - a regression that flipped the shape would fail the matching assertion.
  */
+// Text in the shape of a signed record whose signature no process made, which every restore route refuses.
+const UNSIGNED = forgeRecordText({});
+
 const ENDPOINT_SPECS: readonly EndpointSpec[] = [
 
   // Channel CRUD - crud.ts.
@@ -140,8 +144,12 @@ const ENDPOINT_SPECS: readonly EndpointSpec[] = [
   { body: { visibleColumns: "not-an-array" }, expectedField: "error", expectedStatus: 400, method: "POST",
     registeredPath: "/config/channels/display-prefs", requestPath: "/config/channels/display-prefs" },
 
-  // Channel service - service.ts.
-  { body: {}, expectedField: "error", expectedStatus: 400, method: "POST", registeredPath: "/config/channels/restore-sources",
+  // Channel restore - restore.ts. A body whose text holds no signature this process made is refused.
+  { body: { previous: UNSIGNED }, expectedField: "error", expectedStatus: 400, method: "POST", registeredPath: "/config/channels/restore",
+    requestPath: "/config/channels/restore" },
+
+  // Channel service - service.ts. The restore of the channel orders refuses a body whose text holds no signature this process made.
+  { body: { previous: UNSIGNED }, expectedField: "error", expectedStatus: 400, method: "POST", registeredPath: "/config/channels/restore-sources",
     requestPath: "/config/channels/restore-sources" },
   { body: { order: "not-an-array" }, expectedField: "error", expectedStatus: 400, method: "PUT", registeredPath: "/config/channels/:key/sources",
     requestPath: "/config/channels/test-key/sources" },
@@ -165,6 +173,8 @@ const ENDPOINT_SPECS: readonly EndpointSpec[] = [
   { body: {}, expectedField: "error", expectedStatus: 404, method: "DELETE", registeredPath: "/config/profiles/:key",
     requestPath: "/config/profiles/nonexistent-profile" },
   { body: {}, expectedField: "error", expectedStatus: 400, method: "POST", registeredPath: "/config/profiles/import", requestPath: "/config/profiles/import" },
+  { body: { previous: UNSIGNED }, expectedField: "error", expectedStatus: 400, method: "POST", registeredPath: "/config/profiles/restore",
+    requestPath: "/config/profiles/restore" },
   { body: {}, expectedField: "error", expectedStatus: 400, method: "POST", registeredPath: "/config/profiles/test", requestPath: "/config/profiles/test" },
   { body: {}, expectedField: "error", expectedStatus: 400, method: "POST", registeredPath: "/config/profiles/test/check",
     requestPath: "/config/profiles/test/check" },
@@ -683,6 +693,9 @@ const BODY_ROUTES: readonly BodyRoute[] = [
   { method: "POST", registeredPath: "/config/channels/toggle-predefined", requestPath: "/config/channels/toggle-predefined" },
   { method: "POST", registeredPath: "/config/channels/bulk-toggle-predefined", requestPath: "/config/channels/bulk-toggle-predefined" },
 
+  // Channel restore - restore.ts.
+  { method: "POST", registeredPath: "/config/channels/restore", requestPath: "/config/channels/restore" },
+
   // Channel service - service.ts.
   { method: "POST", registeredPath: "/config/channels/restore-sources", requestPath: "/config/channels/restore-sources" },
   { method: "PUT", registeredPath: "/config/channels/:key/sources", requestPath: "/config/channels/test-key/sources" },
@@ -702,6 +715,7 @@ const BODY_ROUTES: readonly BodyRoute[] = [
   // Profiles - config/services.ts.
   { method: "POST", registeredPath: "/config/profiles", requestPath: "/config/profiles" },
   { method: "POST", registeredPath: "/config/profiles/import", requestPath: "/config/profiles/import" },
+  { method: "POST", registeredPath: "/config/profiles/restore", requestPath: "/config/profiles/restore" },
   { method: "POST", registeredPath: "/config/profiles/test", requestPath: "/config/profiles/test" },
   { method: "POST", registeredPath: "/config/profiles/test/check", requestPath: "/config/profiles/test/check" },
 

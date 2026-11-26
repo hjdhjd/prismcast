@@ -4,16 +4,21 @@
  * fields that grey out with the checkbox they depend on, and the checkbox lists whose hidden input carries the boxes checked.
  */
 import { attributeOf, pageElement } from "../kit/dom.ts";
+import { dismissToast, showToast } from "../kit/toast.ts";
+import { offerUndo, undoMayFocus } from "../kit/undo.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import { SAVE_SETTINGS_LABEL } from "../../routes/config/vocabulary.shared.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 import { setInputValue } from "../kit/controls.ts";
-import { showToast } from "../kit/toast.ts";
 
 /**
  * A settings field's control.
  */
 type FieldControl = HTMLInputElement | HTMLSelectElement;
+
+// The toasts offering the Undo of a reset, each until a settings save lands, which dismisses them, since the form they would restore then differs from what is
+// stored.
+const resetUndos = new Set<HTMLElement>();
 
 // Reads a control's value as a string, a checkbox reading whether it is checked.
 function valueOf(control: FieldControl): string {
@@ -157,37 +162,72 @@ export function resetSetting(path: string): void {
   }
 }
 
-// Puts every enabled field under a container back to its default with its mark, then each field that depends on a checkbox there follows the checkbox.
-function resetFieldsIn(container: ParentNode): void {
+// Writes each field's value as a reset writes one, with its mark, then each field that depends on a checkbox among them follows the checkbox. No event goes out, so
+// nothing a person's edit sets off runs.
+function writeFields(values: ReadonlyMap<FieldControl, string>): void {
 
-  for(const control of container.querySelectorAll<FieldControl>("input[data-default], select[data-default]")) {
+  for(const [ control, value ] of values) {
 
-    if(!control.disabled) {
-
-      setInputValue(control, attributeOf(control, "data-default"));
-      updateModifiedIndicator(control);
-    }
+    setInputValue(control, value);
+    updateModifiedIndicator(control);
   }
 
-  for(const checkbox of container.querySelectorAll<HTMLInputElement>("input[type=\"checkbox\"][data-default]")) {
+  for(const control of values.keys()) {
 
-    if(!checkbox.disabled) {
+    if((control instanceof HTMLInputElement) && (control.type === "checkbox")) {
 
-      updateDependentFields(checkbox.id);
+      updateDependentFields(control.id);
     }
   }
 }
 
+// Puts every enabled field under a container back to its default with its mark, then each field that depends on a checkbox there follows the checkbox, answering
+// the value each field held before.
+function resetFieldsIn(container: ParentNode): Map<FieldControl, string> {
+
+  const kept = new Map(Array.from(container.querySelectorAll<FieldControl>("input[data-default], select[data-default]"))
+    .filter((control) => !control.disabled).map((control) => [ control, valueOf(control) ]));
+
+  writeFields(new Map(Array.from(kept.keys(), (control) => [ control, attributeOf(control, "data-default") ])));
+
+  return kept;
+}
+
+// Resets the fields under a container at once, its toast offering Undo, which writes each field back to what it held before the reset, a later edit included.
+function resetWithUndo(container: ParentNode, message: string, action: string): void {
+
+  const focus = undoMayFocus((element) => element.getAttribute("data-click-action") === action);
+  const kept = resetFieldsIn(container);
+  const toast = offerUndo(message, { focus, restore: (): void => {
+
+    writeFields(kept);
+    showToast("Settings restored.", { type: "info" });
+  }, type: "info" });
+
+  if(toast) {
+
+    resetUndos.add(toast);
+  }
+}
+
 /**
- * Puts every field of a settings subtab back to its default in the form alone, once the user agrees, until the form is saved.
+ * Dismisses the toast of every reset's Undo still standing, as a settings save lands.
+ */
+export function dismissResetUndos(): void {
+
+  for(const toast of resetUndos) {
+
+    dismissToast(toast);
+  }
+
+  resetUndos.clear();
+}
+
+/**
+ * Puts every field of a settings subtab back to its default in the form alone at once, until the form is saved, its toast offering Undo.
  * @param tabId - The subtab's id.
  */
 export function resetTabToDefaults(tabId: string): void {
-
-  if(!confirm("Reset all settings in this tab to defaults?")) {
-
-    return;
-  }
 
   const panel = document.getElementById("subtab-" + tabId);
 
@@ -196,22 +236,16 @@ export function resetTabToDefaults(tabId: string): void {
     return;
   }
 
-  resetFieldsIn(panel);
-  showToast("Settings reset to defaults. Click " + SAVE_SETTINGS_LABEL + " to apply changes.", { type: "info" });
+  resetWithUndo(panel, "Settings reset to defaults. Click " + SAVE_SETTINGS_LABEL + " to apply changes.", ACTIONS.resetTabToDefaults);
 }
 
 /**
- * Puts every field of the settings form back to its default in the form alone, once the user agrees, until the form is saved.
+ * Puts every field of the settings form back to its default in the form alone at once, until the form is saved, its toast offering Undo.
  */
 export function resetAllToDefaults(): void {
 
-  if(!confirm("Reset ALL settings to defaults? Click " + SAVE_SETTINGS_LABEL + " after to apply.")) {
-
-    return;
-  }
-
-  resetFieldsIn(pageElement("#settings-form", HTMLFormElement));
-  showToast("All settings reset to defaults. Click " + SAVE_SETTINGS_LABEL + " to apply changes.", { type: "info" });
+  resetWithUndo(pageElement("#settings-form", HTMLFormElement), "All settings reset to defaults. Click " + SAVE_SETTINGS_LABEL + " to apply changes.",
+    ACTIONS.resetAllToDefaults);
 }
 
 /**

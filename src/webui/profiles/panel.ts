@@ -4,10 +4,12 @@
  */
 import { applySavedServiceOrder, queueServicesSave } from "../services/saveQueue.ts";
 import { attributeOf, pageElement } from "../kit/dom.ts";
-import { extractErrorMessage, readAnswer } from "../kit/answers.ts";
+import { extractErrorMessage, postJson, readAnswer } from "../kit/answers.ts";
+import { offerUndo, restoreOutcomes, undoMayFocus } from "../kit/undo.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { ChannelTablePatch } from "../../routes/config/channels/table.shared.ts";
 import type { ProfileWrite } from "../../routes/config/services.shared.ts";
+import type { UndoableAnswer } from "../../routes/config/http/envelope.shared.ts";
 import { modalDialog } from "../kit/modal.ts";
 import { processServiceDisplays } from "../kit/render.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
@@ -44,17 +46,31 @@ export function applyProfilePanel(answer: ProfileLanding): void {
 }
 
 /**
- * Deletes a custom profile and its domain mappings once the user confirms, through the Services tab's save queue, because the answer places the Services panel.
+ * Puts a deleted profile and the domain mappings its delete removed back, through the Services tab's save queue as its delete went, by the ways out every Undo's
+ * restore has. The server refuses the whole restore while a profile holds the name again, so an answer that lands always put the profile back.
+ * @param previous - The signed record the delete's answer carried, posted back unread.
+ */
+function restoreUserProfile(previous: string): void {
+
+  void queueServicesSave<ProfileWrite>({
+
+    ...restoreOutcomes<ProfileWrite>({ count: () => 1, failure: "Failed to undo the change", land: (answer) => {
+
+      applyProfilePanel(answer);
+      showToast("Profile \"" + answer.key + "\" restored.", { type: "info" });
+    } }),
+    post: async (options) => postJson<ProfileWrite>("/config/profiles/restore", { previous }, options)
+  });
+}
+
+/**
+ * Deletes a custom profile and its domain mappings at once, through the Services tab's save queue, because the answer places the Services panel, its toast offering
+ * Undo once the panels are placed.
  * @param key - The profile's name.
  */
 export async function deleteUserProfile(key: string): Promise<void> {
 
-  if(!confirm("Delete profile \"" + key + "\" and all its domain mappings?")) {
-
-    return;
-  }
-
-  await queueServicesSave<ProfileWrite>({
+  await queueServicesSave<ProfileWrite & UndoableAnswer>({
 
     fail: (error) => {
 
@@ -64,11 +80,28 @@ export async function deleteUserProfile(key: string): Promise<void> {
     },
     land: (answer) => {
 
+      const focus = undoMayFocus((element) => (element.getAttribute("data-click-action") === ACTIONS.deleteUserProfile) &&
+        (element.getAttribute("data-profile-key") === key));
+
       // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty message says nothing, so the fallback stands in as it does for an absent one.
-      showToast(answer.message || "Profile deleted.", { type: "success" });
+      const message = answer.message || "Profile deleted.";
+      const { previous } = answer;
+
       applyProfilePanel(answer);
+
+      if(previous === undefined) {
+
+        showToast(message, { type: "success" });
+
+        return;
+      }
+
+      offerUndo(message, { focus, restore: (): void => {
+
+        restoreUserProfile(previous);
+      }, type: "success" });
     },
-    post: async (options) => readAnswer<ProfileWrite>(await fetch("/config/profiles/" + encodeURIComponent(key), { method: "DELETE", ...options })),
+    post: async (options) => readAnswer<ProfileWrite & UndoableAnswer>(await fetch("/config/profiles/" + encodeURIComponent(key), { method: "DELETE", ...options })),
     refuse: (answer) => {
 
       showToast("Failed to delete profile: " + extractErrorMessage(answer, "Unknown error."), { type: "error" });

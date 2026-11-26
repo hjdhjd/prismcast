@@ -1493,11 +1493,65 @@ function detectIdentityFieldLoss(before: StoredChannelMap, after: StoredChannelM
  */
 export async function mutateChannels(fn: (data: ChannelsFileData) => void): Promise<void> {
 
+  await writeChannels(fn);
+}
+
+/**
+ * Runs mutateChannels and answers the record of what the write changed, read after the normalizer and the prune, so the record holds what the file holds.
+ * @param fn - Mutation function, as mutateChannels takes it.
+ * @returns The record of the write, empty for a write that changed nothing.
+ * @throws FileStoreParseError if channels.json contains invalid JSON and the .bak rotation is also unparseable.
+ */
+export async function mutateChannelsRecorded(fn: (data: ChannelsFileData) => void): Promise<ChannelsWriteRecord> {
+
+  let record = UNCHANGED_RECORD;
+
+  await writeChannels(fn, (before) => {
+
+    const recorded = structuredClone({ channelSources: before.channelSources, channels: before.channels, tagRegistry: before.tagRegistry });
+
+    return (after): void => {
+
+      record = recordChannelsWrite(recorded, after);
+    };
+  });
+
+  return record;
+}
+
+/**
+ * Puts back what a recorded write changed, in one write, by the rules of each kind of entry: an entry of channels the write removed returns only while its key is
+ * free, and one removed along with a channel, a variant naming it or its choice, only with that channel's own entry; a field returns to an entry only while the
+ * entry stands, a catalog key's entry always standing; a choice returns merged over the choice its channel holds while the channel is held; a tags value returns
+ * less any name the vocabulary no longer holds; and a registry name returns unless a tag of that name stands. Each field the write added goes, a channel's
+ * entry left empty is dropped, and a choice left empty goes with the prune.
+ * @param record - The record, as the write that made it answered it.
+ * @returns What went back and what was passed over.
+ * @throws FileStoreParseError if channels.json contains invalid JSON and the .bak rotation is also unparseable.
+ */
+export async function restoreChannelsWrite(record: ChannelsWriteRecord): Promise<ChannelsRestore> {
+
+  let restore: ChannelsRestore = { choices: [], entries: [], fields: [], passedOver: 0, registry: false, restored: 0, whole: false };
+
+  await mutateChannels((data) => {
+
+    restore = putBackChannelsWrite(data, record);
+  });
+
+  return restore;
+}
+
+// The write behind mutateChannels and mutateChannelsRecorded. A recorder is handed the data as read, before the caller's change, and answers what to run on the
+// data as written, after the normalizer and the prune.
+async function writeChannels(fn: (data: ChannelsFileData) => void, recorder?: (before: ChannelsFileData) => (after: ChannelsFileData) => void): Promise<void> {
+
   // Captured from inside the callback so the post-write cache hydration sees the same normalized data the framework wrote to disk. Captured before the await
   // returns, but the assignments below only run if the store mutation (including atomic file write) completed without error.
   let writtenData: ChannelsFileData | undefined;
 
   await channelsStore.mutate((data: ChannelsFileData) => {
+
+    const recorded = recorder?.(data);
 
     fn(data);
 
@@ -1514,6 +1568,8 @@ export async function mutateChannels(fn: (data: ChannelsFileData) => void): Prom
         Reflect.deleteProperty(data.channelSources, key);
       }
     }
+
+    recorded?.(data);
     writtenData = data;
   });
 
@@ -1529,6 +1585,282 @@ export async function mutateChannels(fn: (data: ChannelsFileData) => void): Prom
 
   userChannelsParseError = false;
   userChannelsParseErrorMessage = undefined;
+}
+
+/* An Undo puts back what one write changed, from a record of that write the store answers. The record is read after the normalizer and the prune, so it holds
+ * what the file holds: a choice the prune took with a removed channel is in it, and a field the normalizer dropped as equal to the catalog's is not. It names
+ * each entry of channels and of channelSources whose stored value moved, by the fields that moved with the value each held and the fields the write added, and
+ * each name the write added to or removed from a list of the tag registry. The record holds no copy of what stood unchanged, so putting it back changes only
+ * what the undone write changed, over whatever a later write left.
+ */
+
+/**
+ * What one write changed of one stored entry, a channel's or a choice's: whether the write removed it whole, the value each field held that the write moved, a
+ * null among them, and the fields the write added.
+ */
+export interface EntryChange {
+
+  readonly added: readonly string[];
+  readonly fields: Readonly<Record<string, unknown>>;
+  readonly removed: boolean;
+}
+
+/**
+ * What one write changed of a list of the tag registry: the names it added and the names it removed.
+ */
+export interface RegistryListChange {
+
+  readonly added: readonly string[];
+  readonly removed: readonly string[];
+}
+
+/**
+ * The record of what one write of the channels file changed: each key of channels and of channelSources whose stored value moved, and each list of the tag
+ * registry. A catalog key's removed entry is recorded as the fields it held, since that key always stands. A field is compared by value and an array by its
+ * members.
+ */
+export interface ChannelsWriteRecord {
+
+  readonly channelSources: Readonly<Record<string, EntryChange>>;
+  readonly channels: Readonly<Record<string, EntryChange>>;
+  readonly tagRegistry: Readonly<Record<keyof TagRegistry, RegistryListChange>>;
+}
+
+/**
+ * What a restore put back. Each entry of the record, a channel's, a choice's or a registry name, either went back or was passed over.
+ */
+export interface ChannelsRestore {
+
+  // The keys whose choice went back.
+  readonly choices: readonly string[];
+
+  // The keys of the channels entries that went back, whole or by their fields.
+  readonly entries: readonly string[];
+
+  // The name of each field that went back to a channels entry, every field of an entry that went back whole among them.
+  readonly fields: readonly string[];
+
+  // How many of the record's entries were passed over.
+  readonly passedOver: number;
+
+  // Whether a registry name went back.
+  readonly registry: boolean;
+
+  // How many of the record's entries went back.
+  readonly restored: number;
+
+  // Whether an entry of channels went back whole.
+  readonly whole: boolean;
+}
+
+// The record of a write that changed nothing.
+const UNCHANGED_RECORD: ChannelsWriteRecord = { channelSources: {}, channels: {}, tagRegistry: { deletedTags: { added: [], removed: [] },
+  tags: { added: [], removed: [] } } };
+
+// A stored entry read field by field, as a record compares and puts back a channel's entry and a choice alike.
+type StoredFields = Readonly<Record<string, unknown>>;
+
+/**
+ * Reports whether a write's record names no change, so its answer carries no record.
+ * @param record - The record.
+ * @returns True when the write changed nothing.
+ */
+export function isUnchangedRecord(record: ChannelsWriteRecord): boolean {
+
+  return isDeepStrictEqual(record, UNCHANGED_RECORD);
+}
+
+// Record each entry of a map whose stored value moved between the reading before a write and the one after it. An entry a catalog key holds is never removed
+// whole, since the key stands.
+function recordEntries(before: Readonly<Record<string, StoredFields>>, after: Readonly<Record<string, StoredFields>>, isCatalog: (key: string) => boolean):
+Record<string, EntryChange> {
+
+  const changes: [ string, EntryChange ][] = [];
+
+  for(const key of new Set([ ...Object.keys(before), ...Object.keys(after) ])) {
+
+    const was = ownEntry(before, key);
+    const now = ownEntry(after, key);
+
+    if(isDeepStrictEqual(was, now)) {
+
+      continue;
+    }
+
+    changes.push([ key, { added: Object.keys(now ?? {}).filter((field) => !was || !Object.hasOwn(was, field)),
+      fields: Object.fromEntries(Object.entries(was ?? {}).filter(([ field, value ]) => !isDeepStrictEqual(value, now?.[field]))),
+      removed: (now === undefined) && !isCatalog(key) } ]);
+  }
+
+  return Object.fromEntries(changes);
+}
+
+// Record what a write changed between the parts of the file as read and as written.
+function recordChannelsWrite(before: Pick<ChannelsFileData, "channelSources" | "channels" | "tagRegistry">, after: ChannelsFileData): ChannelsWriteRecord {
+
+  const listChange = (was: readonly string[], now: readonly string[]): RegistryListChange => ({ added: now.filter((name) => !was.includes(name)),
+    removed: was.filter((name) => !now.includes(name)) });
+
+  // A stored channel and a stored choice are read field by field, the one shape every entry of channels and of channelSources shares.
+  const entries = (map: object): Readonly<Record<string, StoredFields>> => map as Readonly<Record<string, StoredFields>>;
+
+  return {
+
+    channelSources: recordEntries(entries(before.channelSources), entries(after.channelSources), () => false),
+    channels: recordEntries(entries(before.channels), entries(after.channels), isPredefinedChannel),
+    tagRegistry: { deletedTags: listChange(before.tagRegistry.deletedTags, after.tagRegistry.deletedTags),
+      tags: listChange(before.tagRegistry.tags, after.tagRegistry.tags) }
+  };
+}
+
+// Put back what a record names into the data a restore writes, by the rules restoreChannelsWrite states.
+function putBackChannelsWrite(data: ChannelsFileData, record: ChannelsWriteRecord): ChannelsRestore {
+
+  const choices: string[] = [];
+  const entries: string[] = [];
+  const fields = new Set<string>();
+  let passedOver = 0;
+  let registry = false;
+  let restored = 0;
+  let whole = false;
+
+  // Count an entry as gone back or passed over, answering whether it goes back.
+  const settle = (back: boolean): boolean => {
+
+    if(back) {
+
+      restored++;
+    } else {
+
+      passedOver++;
+    }
+
+    return back;
+  };
+
+  const stands = (name: string): boolean => tagVocabulary(data.tagRegistry).some((tag) => tagsMatch(tag, name));
+
+  // Registry names go back first, so a tags value below reads the vocabulary they leave. A name the write took off a list returns to it, and a name the write put
+  // on one leaves it, which is how a deleted catalog tag returns, each unless a tag of that name stands.
+  for(const list of [ "deletedTags", "tags" ] as const) {
+
+    for(const [ name, returnsToList ] of [ ...record.tagRegistry[list].removed.map((name) => [ name, true ] as const),
+      ...record.tagRegistry[list].added.map((name) => [ name, false ] as const) ]) {
+
+      if(!settle(!stands(name))) {
+
+        continue;
+      }
+
+      data.tagRegistry[list] = returnsToList ? [ ...data.tagRegistry[list], name ] : data.tagRegistry[list].filter((held) => held !== name);
+      registry = true;
+    }
+  }
+
+  // A name that returns to a list is added at its end, so each list is put back into the one order storage keeps.
+  if(registry) {
+
+    data.tagRegistry = sortedRegistry(data.tagRegistry);
+  }
+
+  const vocabulary = tagVocabulary(data.tagRegistry);
+
+  // A value as it goes back: a tags value less each name the vocabulary no longer holds, and any other as the record holds it.
+  const backValue = (field: string, value: unknown): unknown => ((field === "tags") && Array.isArray(value)) ?
+    value.filter((tag: unknown) => (typeof tag === "string") && vocabulary.some((held) => tagsMatch(held, tag))) : value;
+
+  // The fields an entry takes back over what it holds, each field the write added gone.
+  const merged = (held: StoredFields | undefined, change: EntryChange): Record<string, unknown> => {
+
+    const entry: Record<string, unknown> = { ...held, ...Object.fromEntries(Object.entries(change.fields).map(([ field, value ]) => [ field, backValue(field,
+      value) ])) };
+
+    for(const field of change.added) {
+
+      Reflect.deleteProperty(entry, field);
+    }
+
+    return entry;
+  };
+
+  // The channels map, written entry by entry as the record names them.
+  const channels = data.channels as Record<string, StoredFields>;
+  const removedWhole = new Set(Object.entries(record.channels).filter(([ , change ]) => change.removed).map(([key]) => key));
+  const returnedWhole = new Set<string>();
+
+  // The channel a removed entry went with: the channel a removed variant names, when the write removed that channel's own entry too.
+  const goneWith = (change: EntryChange): Nullable<string> => {
+
+    const canonicalKey = change.fields["canonicalKey"];
+
+    return (change.removed && (typeof canonicalKey === "string") && removedWhole.has(canonicalKey)) ? canonicalKey : null;
+  };
+
+  // A channel's own entry goes back before each variant that went with it, which returns only with that entry.
+  const changes = Object.entries(record.channels).toSorted(([ , a ], [ , b ]) => Number(goneWith(a) !== null) - Number(goneWith(b) !== null));
+
+  for(const [ key, change ] of changes) {
+
+    if(change.removed) {
+
+      const channel = goneWith(change);
+
+      if(!settle(((channel === null) || returnedWhole.has(channel)) && !Object.hasOwn(channels, key))) {
+
+        continue;
+      }
+
+      channels[key] = merged(undefined, change);
+      returnedWhole.add(key);
+      whole = true;
+      entries.push(key);
+
+      for(const field of Object.keys(change.fields)) {
+
+        fields.add(field);
+      }
+
+      continue;
+    }
+
+    // A field returns only while its entry stands, and a catalog key's entry always stands.
+    if(!settle(Object.hasOwn(channels, key) || isPredefinedChannel(key))) {
+
+      continue;
+    }
+
+    const entry = merged(ownEntry(channels, key), change);
+
+    if(Object.keys(entry).length === 0) {
+
+      Reflect.deleteProperty(channels, key);
+    } else {
+
+      channels[key] = entry;
+    }
+
+    entries.push(key);
+
+    for(const field of [ ...Object.keys(change.fields), ...change.added ]) {
+
+      fields.add(field);
+    }
+  }
+
+  // A choice removed with its channel returns only with that channel's entry. Any other returns while its channel is held, merged over the choice it holds, and the
+  // prune drops a choice left holding nothing.
+  for(const [ key, change ] of Object.entries(record.channelSources)) {
+
+    if(!settle(removedWhole.has(key) ? returnedWhole.has(key) : isHeldChannel(key, data.channels))) {
+
+      continue;
+    }
+
+    data.channelSources[key] = merged(ownEntry(data.channelSources as Record<string, StoredFields>, key), change);
+    choices.push(key);
+  }
+
+  return { choices, entries, fields: Array.from(fields), passedOver, registry, restored, whole };
 }
 
 /**
@@ -2587,12 +2919,18 @@ export function getTagRegistry(): TagRegistry {
  */
 export async function setTagRegistry(registry: TagRegistry): Promise<void> {
 
-  const sorted: TagRegistry = { deletedTags: sortTags(registry.deletedTags), tags: sortTags(registry.tags) };
+  const sorted = sortedRegistry(registry);
 
   await mutateChannels((data) => {
 
     data.tagRegistry = sorted;
   });
+}
+
+// A registry with each of its lists in the one order storage keeps, read without changing the registry given.
+function sortedRegistry(registry: Readonly<TagRegistry>): TagRegistry {
+
+  return { deletedTags: sortTags(registry.deletedTags), tags: sortTags(registry.tags) };
 }
 
 /**
@@ -2603,13 +2941,19 @@ export async function setTagRegistry(registry: TagRegistry): Promise<void> {
  */
 export function getActiveTagVocabulary(): string[] {
 
-  const active = PREDEFINED_TAGS.filter((tag) => !loadedTagRegistry.deletedTags.some((d) => tagsMatch(d, tag)));
+  return tagVocabulary(loadedTagRegistry);
+}
+
+// The tag vocabulary a registry names, which getActiveTagVocabulary reads from the registry as written and a restore from the one it is writing.
+function tagVocabulary(registry: Readonly<TagRegistry>): string[] {
+
+  const active = PREDEFINED_TAGS.filter((tag) => !registry.deletedTags.some((d) => tagsMatch(d, tag)));
 
   // Merge user tags, deduplicate case-insensitively (in case a user tag matches a non-deleted predefined tag), and sort. When a predefined and user tag
   // collide case-insensitively, the predefined form wins since it appears first in the Map.
   const seen = new Map<string, string>();
 
-  for(const tag of [ ...active, ...loadedTagRegistry.tags ]) {
+  for(const tag of [ ...active, ...registry.tags ]) {
 
     const lower = tag.toLowerCase();
 
@@ -2682,21 +3026,30 @@ export function isInVocabulary(tag: string): boolean {
  * Applies a tag transformation across channels and persists the result. This is the single source of truth for batch tag mutations - delete, rename, and bulk
  * toggle all route through this function. The caller provides a filter (which channels to transform) and a transform (how to modify each channel's tags). This
  * function handles loading stored channel data, applying the transform, and saving. Delta normalization in mutateChannels() handles predefined channel
- * delta computation automatically - callers do not need to reason about deltas vs. full definitions.
+ * delta computation automatically - callers do not need to reason about deltas vs. full definitions. A change to the tag registry that goes with the cascade, as
+ * a tag's delete makes, runs in the same write, so the record of that one write holds the registry change with the cascade and an Undo puts them back together.
  * @param filter - Predicate selecting which listing entries to transform. Receives each ChannelListingEntry from getChannelListing().
  * @param transform - Pure function mapping a channel's current resolved tags to its new tags. Receives the channel's current tags array (may be empty, ordering
  *   not guaranteed). Must return the desired tags array (may be empty to clear all tags). The returned array is sorted before storage.
- * @returns Object with the affected channel keys.
+ * @param registry - The registry change the write makes with the cascade, if any: handed the registry as the file holds it inside the write, it answers the
+ *   registry to store, whose lists are sorted as setTagRegistry sorts them.
+ * @returns Object with the affected channel keys and the record of the write, for an Undo.
  * @throws FileStoreRefusalError if the channels file could not be parsed or read, with nothing written, which a route answers through its error envelope.
  */
 export async function transformChannelTags(
   filter: (entry: ChannelListingEntry) => boolean,
-  transform: (tags: string[]) => string[]
-): Promise<{ affectedKeys: string[] }> {
+  transform: (tags: string[]) => string[],
+  registry?: (registry: Readonly<TagRegistry>) => TagRegistry
+): Promise<{ affectedKeys: string[]; record: ChannelsWriteRecord }> {
 
   const affectedKeys: string[] = [];
 
-  await mutateChannels((data) => {
+  const record = await mutateChannelsRecorded((data) => {
+
+    if(registry) {
+
+      data.tagRegistry = sortedRegistry(registry(data.tagRegistry));
+    }
 
     for(const entry of getChannelListing()) {
 
@@ -2727,7 +3080,7 @@ export async function transformChannelTags(
     }
   });
 
-  return { affectedKeys };
+  return { affectedKeys, record };
 }
 
 /* Dangling-canonical warning dedup for getPredefinedChannel. The catalog flattener should make a missing canonical structurally impossible, so observing one

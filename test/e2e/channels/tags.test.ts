@@ -5,9 +5,10 @@
  * user typed first; that casing-identity rule lives in the handler and is not exercised here. This suite exercises the full CRUD: create, list, delete (with
  * cascade), rename (cascading across channels).
  */
-import { bootApp, createIntegrationContext, initializePersistence, readPersistedJson } from "../../helpers/integration.helpers.ts";
+import { bootApp, createIntegrationContext, initializePersistence, postJson, readPersistedJson } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
+import { escapeHtml } from "../../../src/utils/markup.shared.ts";
 import { mutateChannels } from "../../../src/config/userChannels.ts";
 import { stringifySorted } from "../../../src/utils/format.ts";
 
@@ -57,6 +58,21 @@ describe("POST /config/tags - create tag", () => {
 
     assert.ok(persisted.tagRegistry, "tagRegistry should be persisted");
     assert.ok(persisted.tagRegistry.tags.includes("test-new-tag"), "tag should be in the registry");
+  });
+
+  test("a create's answer carries the inline tag menu's boxes, one for each tag of the vocabulary the create leaves", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const app = await bootApp(ctx);
+    const { body } = await postJson(app, "/config/tags", { tag: "test-menu-tag" });
+    const boxes = Array.from(String(body["rowMenuContent"]).matchAll(/<input type="checkbox" class="inline-tag-checkbox" data-tag="([^"]*)">/g), ([ , tag ]) => tag);
+    const active = body["active"] as string[];
+
+    assert.equal(active.includes("test-menu-tag"), true, "precondition: the vocabulary holds the new tag");
+    assert.deepEqual(boxes, active.map((tag) => escapeHtml(tag)), "the menu's boxes are the vocabulary's tags, in its order");
   });
 
   test("rejects creating a duplicate tag with 409", async () => {
@@ -521,6 +537,118 @@ describe("DELETE /config/tags/:tag - cascade across vocabulary and channel bindi
   });
 });
 
+describe("DELETE /config/tags/:tag - an Undo through the channel restore route", () => {
+
+  /* A tag's delete is one write of the registry and the cascade, and its answer carries that write's record, which the channel restore route puts back whole: the
+   * tag returns to its list and to every channel that carried it. Each row compares the whole file after the Undo with the file before the delete, so a part of
+   * the delete the record missed, or a fragment the Undo left, fails it.
+   */
+
+  test("a user tag's delete answers its record, and its Undo puts the tag back in the registry and on each channel that carried it, with the tag bundle, the " +
+    "affected keys and the hint", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const app = await bootApp(ctx);
+
+    // One channel keeps another tag beside the deleted one, and one carries the deleted tag alone, so the cascade leaves it no tags at all.
+    await mutateChannels((data) => {
+
+      data.tagRegistry.tags = ["Favorites"];
+      data.channels["seed-a"] = { name: "Seed A", tags: [ "Favorites", "News" ], url: "https://example.test/a" };
+      data.channels["seed-b"] = { name: "Seed B", tags: ["Favorites"], url: "https://example.test/b" };
+    });
+
+    const seeded = await readPersistedJson(ctx, "channels.json");
+    const deleted = await fetch(app.urlFor("/config/tags/Favorites"), { method: "DELETE" });
+    const deleteBody = await deleted.json() as Record<string, unknown>;
+
+    assert.equal(typeof deleteBody["previous"], "string", "the delete's answer carries its record");
+
+    const { body } = await postJson(app, "/config/channels/restore", { previous: deleteBody["previous"] });
+    const keys = (body["patch"] as { rows: { key: string }[] }).rows.map((row) => row.key).toSorted();
+
+    assert.deepEqual({ keys, passedOver: body["passedOver"], playlistHint: body["playlistHint"], restored: body["restored"] },
+      { keys: [ "seed-a", "seed-b" ], passedOver: 0, playlistHint: true, restored: 3 }, "the tag and each channel that carried it went back, with the hint");
+    assert.ok(Array.isArray(body["active"]) && (body["active"] as string[]).includes("Favorites") && (typeof body["modalBody"] === "string"),
+      "the answer carries the tag bundle, the tag among the vocabulary");
+    assert.deepEqual(await readPersistedJson(ctx, "channels.json"), seeded, "the file holds what it held before the delete");
+  });
+
+  test("a predefined tag's delete answers its record, and its Undo puts it back in the vocabulary and leaves no override on the catalog channel it was " +
+    "stripped from", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const app = await bootApp(ctx);
+
+    // The channels file is written once as it stands, so the row has a file to compare the Undo's with.
+    await mutateChannels(() => undefined);
+
+    const seeded = await readPersistedJson(ctx, "channels.json");
+    const deleted = await fetch(app.urlFor("/config/tags/Lifestyle"), { method: "DELETE" });
+    const deleteBody = await deleted.json() as Record<string, unknown>;
+
+    assert.equal(typeof deleteBody["previous"], "string", "the delete's answer carries its record");
+
+    const { body } = await postJson(app, "/config/channels/restore", { previous: deleteBody["previous"] });
+    const keys = (body["patch"] as { rows: { key: string }[] }).rows.map((row) => row.key);
+
+    assert.deepEqual({ cooking: keys.includes("cooking"), passedOver: body["passedOver"], playlistHint: body["playlistHint"] },
+      { cooking: true, passedOver: 0, playlistHint: true }, "the catalog channel's row goes back, with the hint");
+    assert.ok(Array.isArray(body["active"]) && (body["active"] as string[]).includes("Lifestyle"), "the tag bundle holds the tag again");
+    assert.deepEqual(await readPersistedJson(ctx, "channels.json"), seeded, "the file holds what it held before the delete");
+  });
+
+  test("a deleted tag's Undo, after a tag of that name was made again, leaves the vocabulary holding that tag once", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const app = await bootApp(ctx);
+
+    await mutateChannels((data) => {
+
+      data.tagRegistry.tags = ["Favorites"];
+    });
+
+    const deleted = await fetch(app.urlFor("/config/tags/Favorites"), { method: "DELETE" });
+    const deleteBody = await deleted.json() as Record<string, unknown>;
+    const made = await postJson(app, "/config/tags", { tag: "Favorites" });
+
+    assert.deepEqual({ made: made.status, record: typeof deleteBody["previous"] }, { made: 200, record: "string" },
+      "precondition: the delete answered its record, and the tag is made again");
+
+    await postJson(app, "/config/channels/restore", { previous: deleteBody["previous"] });
+
+    const persisted = await readPersistedJson(ctx, "channels.json") as { tagRegistry: { tags: string[] } };
+
+    assert.deepEqual(persisted.tagRegistry.tags, ["Favorites"], "the Undo puts back no second tag of the name");
+  });
+
+  test("a delete of a predefined tag already deleted writes nothing and carries no record", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const app = await bootApp(ctx);
+
+    await fetch(app.urlFor("/config/tags/Lifestyle"), { method: "DELETE" });
+
+    const again = await fetch(app.urlFor("/config/tags/Lifestyle"), { method: "DELETE" });
+    const body = await again.json() as Record<string, unknown>;
+
+    assert.deepEqual({ previous: body["previous"], status: again.status, success: body["success"] }, { previous: undefined, status: 200, success: true },
+      "a delete that deleted nothing offers nothing to undo");
+  });
+});
+
 describe("POST /config/tags/restore - restore a deleted predefined tag", () => {
 
   /* The restore behavior is the inverse of the predefined delete: removing a predefined tag tombstones it in deletedTags (dropping it from the active
@@ -722,8 +850,8 @@ describe("DELETE /config/tags/:tag - predefined delete and already-deleted no-op
 
   /* Deleting a predefined tag differs from deleting a user tag: the user tags array is immutable for predefined names, so the endpoint records the canonical form
    * in deletedTags and cascades a tag-stripping override across bindings. Re-deleting an ALREADY-deleted predefined tag is a no-op: the handler short-circuits
-   * before setTagRegistry and the cascade, returning current state without a second write. We assert both halves - the first delete's registry + cascade effect, and
-   * the second delete's byte-identical persisted state proving no write occurred.
+   * before its one write of the registry and the cascade, returning current state without a second write. We assert both halves - the first delete's registry +
+   * cascade effect, and the second delete's byte-identical persisted state proving no write occurred.
    */
 
   test("records the canonical predefined form and cascades on first delete; re-delete is a no-op that leaves persisted state byte-identical", async () => {

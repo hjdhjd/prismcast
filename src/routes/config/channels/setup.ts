@@ -13,6 +13,7 @@ import { registerCrudRoutes } from "./endpoints/crud.ts";
 import { registerImportExportRoutes } from "./endpoints/importExport.ts";
 import { registerPredefinedRoutes } from "./endpoints/predefined.ts";
 import { registerPrefsRoutes } from "./endpoints/prefs.ts";
+import { registerRestoreRoutes } from "./endpoints/restore.ts";
 import { registerServiceRoutes } from "./endpoints/service.ts";
 import { registerTagRoutes } from "./endpoints/tags.ts";
 
@@ -28,6 +29,7 @@ export function setupChannelRoutes(app: Express): void {
   registerImportExportRoutes(app);
   registerPredefinedRoutes(app);
   registerPrefsRoutes(app);
+  registerRestoreRoutes(app);
   registerServiceRoutes(app);
   registerTagRoutes(app);
 }

@@ -539,8 +539,8 @@ describe("the page's words for the service list and channel sources", () => {
     assert.ok(text.includes("Save a channel. Body holds its identity fields, and optionally sources, order, off, anchors, automaticRanking, reset and remove."));
     assert.ok(text.includes("anchors maps a source to true or false as PUT /config/channels/:key/sources takes it."), "the save row points to the anchors' shape");
     assert.ok(text.includes("Clear every channel's own order, switches and anchors, so each follows the service list."), "the reset row names the anchors");
-    assert.ok(text.includes("Restore channel orders, switches and anchors. Body: { \"channelSources\": { \"nbc\": { \"anchors\": { \"nbc\": true }, " +
-      "\"first\": [\"nbc-hulu\"] } } }, each channel's entry merging over its current one."), "and the restore row, its example carrying them");
+    assert.ok(text.includes("Restore the channel orders, switches and anchors a reset cleared. Body: { \"previous\": \"...\" }, the text the reset returned, " +
+      "each channel's entry merging over its current one."), "and the restore row, its body the text the reset returned");
     assert.ok(text.includes("serviceWarning when the new channel's service isn't on your list."));
     assert.ok(text.includes("each channel's source order, switches and anchors as a JSON file download."), "the export names the orders and the anchors");
     assert.ok(text.includes("replacing all existing user channels, and their source orders when the file holds them."), "and the import");

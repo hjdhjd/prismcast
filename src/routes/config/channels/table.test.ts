@@ -732,6 +732,23 @@ describe("generateTagManagerBody", () => {
 
     assert.equal(pattern, TAG_NAME_PATTERN, "the attribute reads the one rule rather than a copy of it");
   });
+
+  test("each tag's Delete and each deleted tag's Restore name their tag to a screen reader", async () => {
+
+    const [deleted] = getActiveTagVocabulary();
+
+    assert.ok(deleted, "precondition: the vocabulary holds a predefined tag to delete");
+
+    await setTagRegistry({ deletedTags: [deleted], tags: ["Mine"] });
+
+    const html = generateTagManagerBody();
+    const named = (action: string): string[][] => Array.from(html.matchAll(new RegExp("data-click-action=\"" + action +
+      "\" data-tag-name=\"([^\"]*)\" aria-label=\"([^\"]*)\"", "gu")), ([ , tag = "", label = "" ]) => [ tag, label ]);
+
+    assert.deepEqual(named("delete-tag").find(([tag]) => tag === "Mine"), [ "Mine", "Delete tag Mine" ], "a tag's Delete names it");
+    assert.ok(named("delete-tag").every(([ tag, label ]) => label === "Delete tag " + String(tag)), "every Delete names its own tag");
+    assert.deepEqual(named("restore-tag"), [[ deleted, "Restore tag " + deleted ]], "a deleted tag's Restore names it");
+  });
 });
 
 describe("generateChannelsPanel", () => {

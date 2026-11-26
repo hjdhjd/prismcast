@@ -11,7 +11,7 @@
  * nothing, since the in-page functions it serves read neither.
  *
  * The stand-in rests on happy-dom's public surface alone. It marks an open popover and a modal dialog with an attribute of its own, and rewrites :popover-open
- * and :modal to those marks in matches, closest, querySelector and querySelectorAll on elements, documents and fragments. happy-dom keeps each query's, match's
+ * and :modal to those marks in matches, closest, querySelector and querySelectorAll on elements and documents. happy-dom keeps each query's, match's
  * and computed style's answer until the page's elements change, and the mark is such a change, so every show and hide is read afresh. One style rule ahead of
  * the page's sheets keeps a closed popover undisplayed, written with :where so a display the page gives a popover wins over it as it wins over the browser's
  * own rule. An observer, watching only while the top layer holds an element, takes the mark off an element found off the page.
@@ -20,7 +20,7 @@
  * document the stand-in holds state for: any other document keeps happy-dom's own answers, an absent showPopover among them. What the DOM tier models through
  * the stand-in, and where it differs from a browser on purpose, is stated in the header of test/helpers/dom.helpers.ts.
  */
-import { Document, DocumentFragment, Element, Event, EventTarget, HTMLButtonElement, HTMLDialogElement, HTMLElement, MouseEvent } from "happy-dom";
+import { Document, Element, Event, EventTarget, HTMLButtonElement, HTMLDialogElement, HTMLElement, MouseEvent } from "happy-dom";
 import type { MutationObserver, Node, Window } from "happy-dom";
 
 // The attribute the stand-in marks an open popover with, and the one it marks a modal dialog with, which :popover-open and :modal are rewritten to.
@@ -580,8 +580,7 @@ function patchPrototypes(): void {
   const selectorMethods: [ object, string[] ][] = [
 
     [ Element.prototype, [ "closest", "matches", "querySelector", "querySelectorAll" ] ],
-    [ Document.prototype, [ "querySelector", "querySelectorAll" ] ],
-    [ DocumentFragment.prototype, [ "querySelector", "querySelectorAll" ] ]
+    [ Document.prototype, [ "querySelector", "querySelectorAll" ] ]
   ];
 
   for(const [ prototype, names ] of selectorMethods) {

@@ -25,16 +25,18 @@ import { LOG, isPlainObject, ownEntry, readTextField, sanitizeString } from "../
 import { M3U_FIELDS, playlistHintForChange, playlistHintForDelta, playlistHintForStored } from "../http/playlistHint.ts";
 import { NotFoundRefusalError, readRequestBody, sendFormErrors, sendNotFoundError, sendSuccess, sendValidationError } from "../../http/envelope.ts";
 import { applyChannelDelta, applySourceOrder, clearSourceOverrides, dropSourceNames, getPredefinedChannel, getUserChannels, hasChannelOverrides, inferTargetVariant,
-  intersectBindingDeltas, isHeldChannel, isPredefinedChannel, isRemovableSource, isUserChannel, mutateChannels, normalizeTags, parseTagInput, promoteSource,
-  readSourceOrderWrite, removeUserChannel, renameSourceNames, renamedAnchors, renamedSourceKeys, replaceVariantBinding, validateChannelKey, validateChannelName,
-  validateChannelNumber, validateChannelProfile, validateChannelUrl } from "../../../../config/userChannels.ts";
+  intersectBindingDeltas, isHeldChannel, isPredefinedChannel, isRemovableSource, isUserChannel, mutateChannels, mutateChannelsRecorded, normalizeTags, parseTagInput,
+  promoteSource, readSourceOrderWrite, removeUserChannel, renameSourceNames, renamedAnchors, renamedSourceKeys, replaceVariantBinding, validateChannelKey,
+  validateChannelName, validateChannelNumber, validateChannelProfile, validateChannelUrl } from "../../../../config/userChannels.ts";
 import { bindingMatches, channelMatches, computePredefinedDelta } from "../../../../config/channelForm.ts";
 import { pickBindingFields, pickIdentityFields } from "../../../../config/channelIdentity.ts";
 import { ConfigurationRejectedError } from "../../../../config/index.ts";
 import { PLAYLIST_HINT } from "../http/playlistHint.shared.ts";
 import { PREDEFINED_CHANNELS } from "../../../../channels/index.ts";
 import type { SourceEntry } from "../../../../config/services.ts";
+import type { UndoableAnswer } from "../../http/envelope.shared.ts";
 import { buildServiceOrderWarning } from "../http/serviceWarning.ts";
+import { channelsPrevious } from "../../http/signedRecord.ts";
 import { generateChannelEditor } from "../editor.ts";
 import { getProfiles } from "../../../../config/profiles.ts";
 import { isKnownProfile } from "../../../../config/userProfiles.ts";
@@ -1052,6 +1054,7 @@ export function registerCrudRoutes(app: Express): void {
   }));
 
   // DELETE /config/channels/:key - Delete a user channel. If a predefined version exists with the same key, the patch replaces the row with the predefined original.
+  // The answer carries the record of what the delete removed, the prune's choice and variants among it, which the page posts back for an Undo.
   app.delete("/config/channels/:key", route("delete channel", async (req: Request, res: Response) => {
 
     const key = (req.params as { key?: string }).key?.trim();
@@ -1070,7 +1073,7 @@ export function registerCrudRoutes(app: Express): void {
       return;
     }
 
-    await mutateChannels((data) => {
+    const record = await mutateChannelsRecorded((data) => {
 
       // A channel the user added takes every entry naming it. A predefined channel's override or a variant's own entry removes that one key, because the channel stands.
       const stored = ownEntry(data.channels, key);
@@ -1089,14 +1092,15 @@ export function registerCrudRoutes(app: Express): void {
     sendSuccess(res, {
 
       affectedKeys: [key],
-      data: { key } satisfies ChannelSave,
+      data: { key, ...channelsPrevious(record) } satisfies ChannelSave & UndoableAnswer,
       message: "Channel '" + key + "' deleted successfully.",
       playlistHint: true
     });
   }));
 
   // POST /config/channels/:key/revert - Revert a predefined channel to the catalog's values: its identity fields and each catalog source's stored binding. What the user
-  // added stands, a custom source and each source of their own, and so do the order and the switches, so a channel holding only those has nothing to revert.
+  // added stands, a custom source and each source of their own, and so do the order and the switches, so a channel holding only those has nothing to revert. The
+  // answer carries the record of what the revert cleared, for an Undo.
   app.post("/config/channels/:key/revert", route("revert channel", async (req: Request, res: Response) => {
 
     const requestedKey = (req.params as { key?: string }).key?.trim();
@@ -1126,7 +1130,7 @@ export function registerCrudRoutes(app: Express): void {
 
     let clearedEntry: StoredChannel | undefined;
 
-    await mutateChannels((data) => {
+    const record = await mutateChannelsRecorded((data) => {
 
       clearedEntry = clearSourceOverrides(data.channels, key);
     });
@@ -1136,7 +1140,7 @@ export function registerCrudRoutes(app: Express): void {
     sendSuccess(res, {
 
       affectedKeys: [key],
-      data: { key } satisfies ChannelSave,
+      data: { key, ...channelsPrevious(record) } satisfies ChannelSave & UndoableAnswer,
       message: "Channel '" + key + "' reverted to defaults." + playlistHintForStored(clearedEntry)
     });
   }));

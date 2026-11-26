@@ -13,11 +13,13 @@ import { entryTags, moduleTag } from "../static.ts";
 import { generateApiReferenceContent, generateChannelsTabContent, generateConfigContent, generateHelpContent, generateLogsContent,
   generateOverviewContent } from "./content.ts";
 import { generateBaseStyles, generatePageWrapper, generateTabButton, generateTabPanel, generateTabStyles } from "../ui.ts";
+import { generateDataBlock, generateWizardModal } from "../components.ts";
 import { ACTIONS } from "../clientActions.shared.ts";
 import { DIALOG_ESCAPE_ATTRIBUTE } from "../components.shared.ts";
 import { LOGIN_ALERT_MENU } from "./loginAlert.shared.ts";
 import type { LoginAlertView } from "./loginAlert.shared.ts";
 import type { MainTabId } from "./tabGroups.shared.ts";
+import { QUESTION_IDS } from "./question.shared.ts";
 import { RESTART_SETTINGS_SENTENCE } from "../config/vocabulary.ts";
 import { STREAM_MENU } from "./streamMenu.shared.ts";
 import type { SettingsData } from "./settingsData.shared.ts";
@@ -25,7 +27,6 @@ import type { THEME_CHOICE } from "../theme.shared.ts";
 import { VIDEO_QUALITY_PRESETS } from "../../config/presets.ts";
 import type { VersionInfo } from "../../utils/index.ts";
 import { formatNewStreamsWarning } from "./loginVocabulary.shared.ts";
-import { generateDataBlock } from "../components.ts";
 import { generateLandingPageStyles } from "./styles.ts";
 import { generateUpgradePromptModal } from "../config/channels/servicesPanel.ts";
 import { resolveBaseUrl } from "../playlist.ts";
@@ -309,6 +310,23 @@ export function setupRootEndpoint(app: Express): void {
       "</dialog>"
     ].join("\n");
 
+    // The page's one question dialog, asked before an act that cannot be undone, into which each question writes its title, its sentence and the words of its way out and
+    // its act's button as it opens. It stands at page level, so a question shows whichever tab asks it, and its X and its Escape are its way out.
+    const questionModal = generateWizardModal({
+
+      body: "<p id=\"" + QUESTION_IDS.sentence + "\" class=\"services-intro\"></p>",
+      buttons: [
+        { action: ACTIONS.declineQuestion, id: QUESTION_IDS.wayOut, label: "Cancel", position: "right" },
+        { action: ACTIONS.acceptQuestion, id: QUESTION_IDS.act, label: "OK", position: "right", variant: "danger" }
+      ],
+      closeAction: ACTIONS.declineQuestion,
+      describedBy: QUESTION_IDS.sentence,
+      id: QUESTION_IDS.dialog,
+      title: "",
+      titleId: QUESTION_IDS.title,
+      width: "420px"
+    });
+
     /* The notice the page shows when its module files fail to load, which would otherwise leave the header and the tab bar with nothing under them. It follows the
      * tab bar, and the stylesheet shows it while the root element carries neither the main tab selection nor the load guard's pending attribute, so no script
      * shows it: the tab selection removes it once it has recorded the main tab, and a healthy load never paints it, because the entry holds the first paint until
@@ -317,7 +335,7 @@ export function setupRootEndpoint(app: Express): void {
     const loadNotice = "<p class=\"" + LOAD_NOTICE_CLASS + "\" hidden>The PrismCast webUI didn't finish loading. Reload the page to try again.</p>";
 
     // The settings data block ends the body. The toast container is a manual popover, which the page shows in the top layer above the dialog it serves.
-    const bodyContent = [ header, tabBar, loadNotice, tabPanels, restartModal, loginModal, generateUpgradePromptModal(),
+    const bodyContent = [ header, tabBar, loadNotice, tabPanels, restartModal, loginModal, questionModal, generateUpgradePromptModal(),
       generateChangelogModal(), "<div id=\"toast-container\" class=\"toast-container\" popover=\"manual\"></div>", generateSettingsData() ].join("\n");
 
     /* The head names the load guard ahead of the entry. The guard reloads the page once when the entry fails to run, and its tag names the attributes it reads and

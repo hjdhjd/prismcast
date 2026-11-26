@@ -865,7 +865,8 @@ export const channelTable: ChannelTable = {
     applyHeld(key);
   },
 
-  // Empty the shell and close the dialog as a channel's editor closes. A close for a channel the shell does not hold leaves an open editor alone.
+  // Empty the shell and close the dialog as a channel's editor closes, a question the editor asked closing with it as its own. A close for a channel the shell does
+  // not hold leaves an open editor alone.
   removeEditForm(key: string): void {
 
     if(this.editorKey() !== key) {
@@ -874,12 +875,6 @@ export const channelTable: ChannelTable = {
     }
 
     const shell = pageElement("#channel-editor", HTMLDialogElement);
-    const discard = document.getElementById("channel-discard");
-
-    if(discard instanceof HTMLDialogElement) {
-
-      modalDialog.close(discard);
-    }
 
     sendProfileReferenceHome();
     pageElement("#channel-editor-content", HTMLElement).innerHTML = "";
