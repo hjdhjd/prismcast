@@ -28,6 +28,17 @@ function pressEscape(ctx: DisposableDomTestContext): boolean {
     "key: 'Escape' }))") as boolean;
 }
 
+/**
+ * Reads every toast the host holds as its message and whether a dismissal marked it leaving, which the synthetic DOM never ends, since it plays no animation.
+ * @param ctx - The DOM test context.
+ * @returns Each toast's message and whether it is leaving, in the order shown.
+ */
+function readToastExits(ctx: DisposableDomTestContext): { leaving: boolean; text: string }[] {
+
+  return ctx.evaluateJson("Array.from(document.querySelectorAll('#toast-container .toast'), (toast) => ({ leaving: toast.classList.contains('toast-exit'), " +
+    "text: toast.firstChild.textContent }))") as { leaving: boolean; text: string }[];
+}
+
 describe("system/changelog: openChangelogModal and closeChangelogModal", () => {
 
   test("openChangelogModal shows the modal and fetches /version/changelog, populating the title and content", async () => {
@@ -428,8 +439,8 @@ describe("system/upgrade: startUpgrade", () => {
   test("the upgrade toast shows the server's wording, with the helper log's path and a longer duration for an upgrade a helper still runs", async () => {
 
     /* The upgrade route owns the wording. An upgrade handed to a detached helper is still running when its answer lands and names the helper's log, which the toast
-     * appends and shows as an info that stays longer, while an upgrade that ran here is done and shows as a success. The row reads how long each toast stays from
-     * the delay its dismissal asks of setTimeout.
+     * appends and shows as an info that stays longer, while an upgrade that ran here is done and shows as a success, the Upgrading toast dismissed as it shows.
+     * The row reads how long each toast stays from the delay its dismissal asks of setTimeout.
      */
     await using ctx = await openLandingPage();
 
@@ -453,6 +464,39 @@ describe("system/upgrade: startUpgrade", () => {
       "a handed-off upgrade names its helper's log in an info that stays longer");
     assert.deepEqual(await upgrade({ message: "Upgraded here.", success: true, willRestart: false }),
       { delays: [8000], toasts: [ upgrading, { text: "Upgraded here.", type: "success" } ] }, "an upgrade that ran here shows the server's words as a success");
+    assert.deepEqual(readToastExits(ctx)[0], { leaving: true, text: "Upgrading PrismCast..." }, "and dismisses the Upgrading toast as the success shows");
+  });
+
+  test("a refused upgrade, a thrown request and a restart wait that gives up each dismiss the Upgrading toast as their failure shows", async () => {
+
+    await using ctx = await openLandingPage();
+
+    setStreamCount(ctx, 0);
+    stubReloadAndPoll(ctx);
+
+    const upgrade = async (answer: Record<string, unknown>): Promise<{ leaving: boolean; text: string }[]> => {
+
+      ctx.evaluate("document.getElementById('toast-container').innerHTML = '';");
+      routeFetch(ctx, { "/health": { throws: true }, "/upgrade": answer, "/upgrade/info": { body: { upgradeable: true } } });
+      ctx.evaluate("window.harnessExports.startUpgrade()");
+      await ctx.flushAsync();
+
+      return readToastExits(ctx);
+    };
+    const upgrading = { leaving: true, text: "Upgrading PrismCast..." };
+
+    assert.deepEqual(await upgrade({ body: { error: "Disk full.", success: false } }), [ upgrading, { leaving: false, text: "Upgrade failed: Disk full." } ],
+      "a refused upgrade dismisses the Upgrading toast as its failure shows");
+    assert.deepEqual(await upgrade({ throws: true }), [ upgrading, { leaving: false, text: "Upgrade failed: The request failed." } ],
+      "and so does a thrown request");
+    assert.deepEqual(await upgrade({ body: { success: true, willRestart: true } }), [ { leaving: false, text: "Upgrading PrismCast..." },
+      { leaving: false, text: "Restarting server..." } ], "precondition: an upgrade that restarts the server holds its toast while the wait polls");
+
+    await drivePolls(ctx, 30);
+
+    assert.deepEqual(readToastExits(ctx), [ upgrading, { leaving: true, text: "Restarting server..." },
+      { leaving: false, text: "Server did not restart within 30 seconds. Please check the server manually." } ],
+    "the wait's give-up dismisses the Upgrading toast and its own as its sentence shows");
   });
 });
 
@@ -671,4 +715,25 @@ describe("system/restart: every restart path settles the way its opener would", 
       toasts: [ restarting, { text: "Server did not restart within 30 seconds. Please check the server manually.", type: "error" } ] },
     "the thirtieth unhealthy answer ends the wait with the did-not-restart sentence");
   });
+
+  test("a restart wait started while another polls dismisses that wait's Restarting toast, and a wait that gives up dismisses its own as its sentence shows",
+    async () => {
+
+      await using ctx = await openLandingPage();
+
+      stubReloadAndPoll(ctx);
+      routeFetch(ctx, { "/health": { throws: true } });
+      ctx.evaluate("window.harnessExports.waitForServerRestart(window.harnessExports.settleInPlace); " +
+        "window.harnessExports.waitForServerRestart(window.harnessExports.settleInPlace);");
+
+      const restarting = "Restarting server...";
+
+      assert.deepEqual(readToastExits(ctx), [ { leaving: true, text: restarting }, { leaving: false, text: restarting } ],
+        "the second wait dismisses the first one's toast and holds its own");
+
+      await drivePolls(ctx, 30);
+
+      assert.deepEqual(readToastExits(ctx), [ { leaving: true, text: restarting }, { leaving: true, text: restarting },
+        { leaving: false, text: "Server did not restart within 30 seconds. Please check the server manually." } ], "the give-up dismisses the wait's toast");
+    });
 });

@@ -3,13 +3,15 @@
  * upgrade.ts: The in-place upgrade the changelog's Upgrade button starts, asked first while streams may be running.
  */
 import type { UpgradeInfo, UpgradeOutcome } from "../../routes/upgrade.shared.ts";
+import { dismissToast, showToast } from "../kit/toast.ts";
 import { readAnswer, readBody, thrownMessage } from "../kit/answers.ts";
 import { readStreamCount, settleInPlace, waitForServerRestart } from "./restart.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { FailureSentences } from "../kit/answers.ts";
+import type { Nullable } from "../../types/common.shared.ts";
+import type { RestartSettle } from "./restart.ts";
 import { closeChangelogModal } from "./changelog.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
-import { showToast } from "../kit/toast.ts";
 
 // How long the upgrade's outcome toasts stay, in milliseconds: an advisory about a manual step or a finished upgrade, and the longer one about an upgrade a helper
 // is still running.
@@ -39,9 +41,26 @@ function upgradeConfirmed(): boolean {
  * Upgrades PrismCast in place, once the user agrees while streams run. An installation that cannot upgrade in place closes the changelog and says how to upgrade it.
  * A success that does not restart the server can still mean the upgrade is unfinished, which the server's message tells apart: an upgrade handed to a detached
  * helper is still running when the answer lands, and names the helper's log so the user can follow it, while an upgrade that ran here is done. The toast shows the
- * server's message, a fallback for an answer that carries none, and the still-running case as an advisory that stays longer.
+ * server's message, a fallback for an answer that carries none, and the still-running case as an advisory that stays longer. The Upgrading toast stays
+ * until it is closed, so the upgrade holds it and dismisses it as the failure or the give-up it waits on arrives: a refused upgrade, a thrown request, or a
+ * restart wait that gives up. Each then settles in place, so no failure stands beside a claim that the upgrade runs. An upgrade that ran here dismisses it as
+ * its success shows, while one a helper still runs leaves it standing, since that upgrade is still running.
  */
 export async function startUpgrade(): Promise<void> {
+
+  // The Upgrading toast once it shows, null before then and on a page that holds no toast container.
+  let upgrading: Nullable<HTMLElement> = null;
+
+  // Settle the upgrade in place, the Upgrading toast dismissed first.
+  const settle: RestartSettle = (message, type) => {
+
+    if(upgrading) {
+
+      dismissToast(upgrading);
+    }
+
+    settleInPlace(message, type);
+  };
 
   try {
 
@@ -62,7 +81,7 @@ export async function startUpgrade(): Promise<void> {
     }
 
     closeChangelogModal();
-    showToast("Upgrading PrismCast...", { duration: 0, type: "info" });
+    upgrading = showToast("Upgrading PrismCast...", { duration: 0, type: "info" });
 
     const outcome = await readAnswer<UpgradeOutcome>(await fetch("/upgrade", { method: "POST" }));
 
@@ -70,14 +89,14 @@ export async function startUpgrade(): Promise<void> {
 
       const failure: FailureSentences = outcome;
 
-      showToast("Upgrade failed: " + String(failure.error), { type: "error" });
+      settle("Upgrade failed: " + String(failure.error), "error");
 
       return;
     }
 
     if(outcome.willRestart) {
 
-      waitForServerRestart(settleInPlace);
+      waitForServerRestart(settle);
 
       return;
     }
@@ -85,12 +104,17 @@ export async function startUpgrade(): Promise<void> {
     // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty message is no message, so it falls through as an absent one does.
     const message = (outcome.message || "Upgrade complete. Please restart PrismCast manually.") + (outcome.logPath ? " Helper log: " + outcome.logPath : "");
 
+    if(upgrading && !outcome.logPath) {
+
+      dismissToast(upgrading);
+    }
+
     showToast(message, outcome.logPath ? { duration: RUNNING_TOAST_MS, type: "info" } : { duration: OUTCOME_TOAST_MS, type: "success" });
   } catch(error) {
 
     // eslint-disable-next-line no-console -- The toast says the upgrade failed, so the console alone carries what failed.
     console.error("Upgrade request failed.", error);
-    showToast("Upgrade failed: " + thrownMessage(error), { type: "error" });
+    settle("Upgrade failed: " + thrownMessage(error), "error");
   }
 }
 

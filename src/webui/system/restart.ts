@@ -3,6 +3,7 @@
  * restart.ts: The server's restart as the page follows it: the dialog a restart deferred for running streams waits in, the restart that dialog starts or forces,
  * and the wait for the server to come back.
  */
+import { dismissToast, showToast } from "../kit/toast.ts";
 import { readAnswer, thrownMessage } from "../kit/answers.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { FailureSentences } from "../kit/answers.ts";
@@ -12,13 +13,13 @@ import { modalDialog } from "../kit/modal.ts";
 import { pageElement } from "../kit/dom.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 import { settingsData } from "../settings/data.ts";
-import { showToast } from "../kit/toast.ts";
 import { showToastAfterReload } from "./pendingToast.ts";
 
 /* A restart settles through its opener's step: a save's and an upgrade's in place, an import's by a reload carrying its toast, because an import can change every
  * field, the grey-outs and the channel table at once. The dialog's pending restart, which is the opener's settle step while the dialog is open and null otherwise,
- * and the restart wait's poll are state of their own, since they can stand at once. The dialog's cancel, its forced restart and the automatic restart
- * at zero streams each end the pending restart before acting, so every way the dialog ends settles as its opener would.
+ * and the restart wait are state of their own, since they can stand at once. The dialog's cancel, its forced restart and the automatic restart at zero streams
+ * each end the pending restart before acting, so every way the dialog ends settles as its opener would. The wait holds its Restarting toast, which stays until it
+ * is closed, and every end of the wait dismisses it: the server back, the give-up, and a wait that takes its place.
  *
  * The stream count is the status display's, which the dialog and the upgrade read through the reader the status display registers here as its start-up ends,
  * because the status display stands above them. Its read throws by name until the status display has started, so an unknown count never reads as zero: zero is
@@ -39,8 +40,8 @@ const RESTART_POLL_MS = 1000;
 // The settle step of the restart the dialog holds, or null while the dialog is closed.
 let pendingRestart: Nullable<RestartSettle> = null;
 
-// The restart wait's poll, or null while no wait runs.
-let restartPoll: Nullable<number> = null;
+// The restart wait: its poll and the Restarting toast it holds, or null while no wait runs.
+let restartWait: Nullable<{ readonly poll: number; readonly toast: Nullable<HTMLElement> }> = null;
 
 // The reader of the status display's stream count, or null until the page registers it.
 let streamCountReader: Nullable<() => number> = null;
@@ -95,27 +96,34 @@ function endPendingRestart(): Nullable<RestartSettle> {
   return settle;
 }
 
-// Stops the restart wait's poll.
-function stopRestartPoll(): void {
+// Ends the restart wait: stops its poll and dismisses its toast.
+function endRestartWait(): void {
 
-  if(restartPoll !== null) {
+  if(restartWait === null) {
 
-    window.clearInterval(restartPoll);
-    restartPoll = null;
+    return;
   }
+
+  window.clearInterval(restartWait.poll);
+
+  if(restartWait.toast) {
+
+    dismissToast(restartWait.toast);
+  }
+
+  restartWait = null;
 }
 
 /**
- * Waits for the server to come back by polling its health once a second, then reloads the page carrying a toast that says so. A wait that gives up settles through
- * its opener's step, and a wait started while another polls replaces it.
+ * Waits for the server to come back by polling its health once a second, then reloads the page carrying a toast that says so. A wait that gives up dismisses its
+ * Restarting toast and settles through its opener's step, and a wait started while another polls replaces it, that wait's toast dismissed.
  * @param settle - The opener's settle step.
  */
 export function waitForServerRestart(settle: RestartSettle): void {
 
   let attempts = 0;
 
-  showToast("Restarting server...", { duration: 0, type: "info" });
-  stopRestartPoll();
+  endRestartWait();
 
   const poll = async (): Promise<void> => {
 
@@ -127,7 +135,7 @@ export function waitForServerRestart(settle: RestartSettle): void {
 
       if(response.ok) {
 
-        stopRestartPoll();
+        endRestartWait();
         showToastAfterReload("Server restarted.", "success");
 
         return;
@@ -139,15 +147,17 @@ export function waitForServerRestart(settle: RestartSettle): void {
 
     if(attempts >= RESTART_WAIT_TRIES) {
 
-      stopRestartPoll();
+      endRestartWait();
       settle("Server did not restart within 30 seconds. Please check the server manually.", "error");
     }
   };
 
-  restartPoll = window.setInterval(() => {
+  const toast = showToast("Restarting server...", { duration: 0, type: "info" });
+
+  restartWait = { poll: window.setInterval(() => {
 
     void poll();
-  }, RESTART_POLL_MS);
+  }, RESTART_POLL_MS), toast };
 }
 
 // Starts the restart the dialog held once the last stream has ended. A refused request settles as a failed one does, so the user learns the restart did not happen.

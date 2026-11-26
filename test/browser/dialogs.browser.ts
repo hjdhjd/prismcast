@@ -2,7 +2,8 @@
  *
  * dialogs.browser.ts: The page's modal dialogs in the installed Google Chrome. The rows hold what the DOM tier's stand-in leaves to the browser: what Chrome
  * renders of a closed and an open dialog and of a closed popover, the Escape a dialog takes or keeps, the first focus the page places over the browser's own,
- * the page behind a dialog held still and out of reach, a first visit's wizard waiting in its tab, the toast host's box, and the touch tooltip above a dialog.
+ * the page behind a dialog held still and out of reach, a first visit's wizard waiting in its tab, the toast host's box, a toast drawn above a menu opened before
+ * it, and the touch tooltip above a dialog.
  * Each row presses through Chrome's own keyboard and pointer and reads the page as it stands.
  */
 import { describe, test } from "node:test";
@@ -466,6 +467,39 @@ describe("the page's dialogs in Chrome", () => {
 
     assert.deepEqual(await readHost(), { borders: [ "0px", "0px", "0px", "0px" ], parent: "BODY", right: 20, top: 20 },
       "with none, the host stands on the body at the window's upper right with no border");
+  });
+
+  test("a toast that arrives while a menu is open shows above that menu, the menu still open, and takes a trusted press", async () => {
+
+    await using row = await openRow(chrome());
+
+    await row.load("/#channels");
+    await row.page.click("[popovertarget=\"quick-actions-menu\"]");
+
+    // The All Predefined box runs its act at once, so its toast arrives while the menu holding the box stays open. The toast is read once its entrance ends.
+    await row.page.click("#quick-actions-menu .scope-toggle[data-scope=\"all\"]");
+    await row.page.waitForFunction(() => Array.from(document.querySelectorAll("#toast-container .toast")).some((toast) => toast.getAnimations().length === 0));
+
+    assert.deepEqual(await row.page.evaluate(() => ({ menu: document.getElementById("quick-actions-menu")?.matches(":popover-open") ?? false,
+      toast: document.querySelector("#toast-container .toast:not(.toast-exit)") !== null })), { menu: true, toast: true }, "the menu is still open as the toast shows");
+
+    // The menu is drawn across the whole window, which moves nothing in the top layer, so the toast draws above it only where the layer stands the toast above it.
+    const menuBox = await row.page.$eval("#quick-actions-menu", (menu) => {
+
+      (menu as HTMLElement).style.cssText += "height: auto; inset: 0; margin: 0; max-height: none; max-width: none; position-area: none; width: auto;";
+
+      const box = menu.getBoundingClientRect();
+
+      return [ box.left, box.top, box.right - document.documentElement.clientWidth, box.bottom - document.documentElement.clientHeight ].map(Math.round);
+    });
+
+    assert.deepEqual(menuBox, [ 0, 0, 0, 0 ], "precondition: the menu covers the window");
+    assert.equal(await paintsOnTop(row, "#toast-container .toast"), true, "the toast draws above the menu");
+
+    await row.page.click("#toast-container .toast .toast-close");
+
+    assert.equal(await row.page.evaluate(() => document.querySelector("#toast-container .toast:not(.toast-exit)") === null), true,
+      "a trusted press on its close button dismisses it");
   });
 
   test("the touch tooltip shows above an open dialog, the row emulating a touch device", async () => {

@@ -201,24 +201,83 @@ describe("kit/toast: showToast", () => {
     assert.match(toast?.getAttribute("class") ?? "", /\binfo\b/);
   });
 
-  test("error type assigns role=alert; non-error types assign role=status", async () => {
+  test("each toast is announced once on itself, its message and a button's label with available, an error and a warning at high priority, and carries no role",
+    async () => {
 
-    /* The role attribute drives accessibility-tree announcements. Errors and warnings should be assertive (role=alert); routine info/success should be polite
-     * (role=status). The implementation routes both error and warning to alert; everything else falls through to status.
-     */
-    await using ctx = await openLandingPage();
+      /* A toast is heard through ariaNotify on the toast alone, which the stand-in records, and is no live region, so a role would have a screen reader speak it
+       * a second time. An error and a warning speak at high priority and an info and a success at normal, and a toast offering a button names it after its
+       * message, so a person hears that its Undo stands ready.
+       */
+      await using ctx = await openLandingPage();
 
-    ctx.evaluate("window.harnessExports.showToast('Bad', { duration: 0, type: 'error' })");
-    ctx.evaluate("window.harnessExports.showToast('Heads up', { duration: 0, type: 'warning' })");
-    ctx.evaluate("window.harnessExports.showToast('Done', { duration: 0, type: 'success' })");
+      ctx.evaluate("window.harnessExports.showToast('Bad.', { duration: 0, type: 'error' }); window.harnessExports.showToast('Heads up.', { duration: 0, " +
+        "type: 'warning' }); window.harnessExports.showToast('Done.', { action: { label: 'Undo' }, duration: 0, type: 'success' }); " +
+        "window.harnessExports.showToast('Noted.', { duration: 0 });");
 
-    const container = ctx.document.getElementById("toast-container");
-    const toasts = container?.children ?? [];
+      const toasts = Array.from(ctx.document.querySelectorAll("#toast-container .toast"));
 
-    assert.equal(toasts[0]?.getAttribute("role"), "alert", "error toast should be role=alert");
-    assert.equal(toasts[1]?.getAttribute("role"), "alert", "warning toast should be role=alert");
-    assert.equal(toasts[2]?.getAttribute("role"), "status", "success toast should be role=status");
-  });
+      assert.deepEqual(readTopLayer(ctx.document).announcements.map(({ message, priority, target }) => ({ message, priority,
+        toast: toasts.findIndex((toast) => toast === target) })), [ { message: "Bad.", priority: "high", toast: 0 }, { message: "Heads up.", priority: "high", toast: 1 },
+        { message: "Done. Undo available.", priority: "normal", toast: 2 }, { message: "Noted.", priority: "normal", toast: 3 } ],
+      "each toast is announced once, in the order shown, on the toast itself");
+      assert.deepEqual(toasts.map((toast) => toast.getAttribute("role")), [ null, null, null, null ], "and no toast carries a role");
+    });
+
+  test("a toast arriving after a menu opened raises the host above it, while one with no menu opened since or with the focus inside the host leaves it in place",
+    async () => {
+
+      await using ctx = await openLandingPage();
+
+      // Whether the host is the top of the layer and the menu still shows, how often the host left and entered the layer since the last read, and each toast's
+      // message with whether it shows with no second entrance.
+      const read = (): { menu: boolean; moves: number; toasts: [ string, boolean ][]; top: boolean } => {
+
+        const host = ctx.document.getElementById("toast-container");
+
+        return { menu: ctx.evaluate("document.getElementById('rt-menu').matches(':popover-open')") as boolean,
+          moves: ctx.evaluate("(() => { const moves = window.harnessHostMoves; window.harnessHostMoves = 0; return moves; })()") as number,
+          toasts: ctx.evaluateJson("Array.from(document.querySelectorAll('#toast-container .toast'), (toast) => [ toast.firstChild.textContent, " +
+            "toast.classList.contains('toast-shown') ])") as [ string, boolean ][], top: readTopLayer(ctx.document).elements.at(-1) === host };
+      };
+      const show = (message: string): void => {
+
+        ctx.evaluate("window.harnessExports.showToast('" + message + "', { duration: 0 });");
+      };
+
+      ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<div class=\"dropdown\"><button id=\"rt-btn\" popovertarget=\"rt-menu\">Menu</button>" +
+        "<div class=\"dropdown-menu\" id=\"rt-menu\" popover><button id=\"rt-item\">Item</button></div></div>'); window.harnessHostMoves = 0; " +
+        "document.getElementById('toast-container').addEventListener('beforetoggle', () => { window.harnessHostMoves++; });");
+      show("First.");
+      ctx.evaluate("document.getElementById('rt-btn').click();");
+
+      assert.deepEqual(read(), { menu: true, moves: 0, toasts: [[ "First.", false ]], top: false }, "precondition: the menu opened above the host, which " +
+        "showed as the page loaded");
+
+      show("Second.");
+
+      assert.deepEqual(read(), { menu: true, moves: 2, toasts: [ [ "First.", true ], [ "Second.", false ] ], top: true },
+        "the host leaves the layer and enters it on top, the menu still open, the standing toast with no second entrance");
+
+      show("Third.");
+
+      assert.deepEqual(read(), { menu: true, moves: 0, toasts: [ [ "First.", true ], [ "Second.", false ], [ "Third.", false ] ], top: true },
+        "with no menu opened since, the host stays as it stands");
+
+      ctx.evaluate("document.getElementById('rt-btn').click(); document.getElementById('rt-btn').click(); " +
+        "document.querySelector('#toast-container .toast-close').focus();");
+      show("Fourth.");
+
+      const { toasts: _held, ...held } = read();
+
+      assert.deepEqual(held, { menu: true, moves: 0, top: false }, "with the focus inside the host, the host stays beneath the menu opened since");
+
+      ctx.evaluate("document.getElementById('rt-btn').focus();");
+      show("Fifth.");
+
+      const { toasts: _raised, ...raised } = read();
+
+      assert.deepEqual(raised, { menu: true, moves: 2, top: true }, "and the next toast, the focus outside it, raises the host");
+    });
 
   test("action option appends a toast-action button before the close button", async () => {
 

@@ -4,6 +4,7 @@
  * beside, the first focus and the focus back, closing every menu, and the keys the open menu reads.
  */
 import type { Nullable } from "../../types/common.shared.ts";
+import { noteMenuOpened } from "./toast.ts";
 import { tabStops } from "./focus.ts";
 
 /* Every menu is an auto popover with an id, which its button invokes through popovertarget, so the browser shows it, closes it on a press outside it and as
@@ -238,9 +239,9 @@ export const dropdowns = {
   register: registerMenu
 };
 
-/* Hear a menu's beforetoggle. Before it shows, its feature's drawing runs, and an open a key made is noted for the first focus. Before it hides, its feature's hook
- * runs, then a focus the menu holds goes to its opener's control while that control stands on the page, ahead of the hide, so the browser's own return of the
- * focus, which a rebuilt row leaves with nowhere to go, finds none to move.
+/* Hear a menu's beforetoggle. Before it shows, its feature's drawing runs, an open a key made is noted for the first focus, and the toasts note the open, since
+ * the menu enters the top layer above their host. Before it hides, its feature's hook runs, then a focus the menu holds goes to its opener's control while that
+ * control stands on the page, ahead of the hide, so the browser's own return of the focus, which a rebuilt row leaves with nowhere to go, finds none to move.
  */
 function onBeforeToggle(event: Event): void {
 
@@ -263,6 +264,7 @@ function onBeforeToggle(event: Event): void {
     }
 
     keyPress = null;
+    noteMenuOpened();
     hooks?.beforeShow?.(menu);
 
     return;
