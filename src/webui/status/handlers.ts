@@ -15,12 +15,12 @@ import type { OverviewReadings, UptimeReading } from "./overview.ts";
 import type { RenderedSystemStatus, SourceAttemptStatus, StreamRemoval, StreamStatus, SystemStatus } from "../../streaming/statusEmitter.shared.ts";
 import { capitalize, formatDuration, plural } from "../../utils/words.shared.ts";
 import { captureSurfaceReasonLabels, clientTypeLabels, healthLabels } from "./labels.ts";
-import type { channelDisplayHtml, processServiceDisplays, serviceIconHtml } from "../kit/render.ts";
 import { countHeardSeconds, renderOverview, tickOverview } from "./overview.ts";
 import type { dismissToast, showToast } from "../kit/toast.ts";
 import { escapeHtml, html, joinMarkup } from "../../utils/markup.shared.ts";
 import { generateBadge, generateStatusDot } from "../../routes/components.shared.ts";
 import { parseMarkup, placeMarkup } from "../kit/dom.ts";
+import type { processServiceDisplays, serviceIconHtml } from "../kit/render.ts";
 import type { DurationOptions } from "../../utils/words.shared.ts";
 import { HEALTH_ATTRIBUTE } from "../../routes/theme.shared.ts";
 import type { HealthState } from "../../routes/root/overview.shared.ts";
@@ -33,6 +33,7 @@ import { STREAM_MENU } from "../../routes/root/streamMenu.shared.ts";
 import type { SnapshotEvent } from "../../routes/streams.shared.ts";
 import type { announce } from "../kit/announce.ts";
 import { announceTabActivated } from "../kit/tabActivated.ts";
+import type { channelDisplayHtml } from "../../routes/components.shared.ts";
 import type { copyToClipboard } from "../kit/clipboard.ts";
 import type { dropdowns } from "../kit/dropdowns.ts";
 import { extractDomain } from "../../utils/domain.shared.ts";
@@ -117,8 +118,8 @@ export interface ClientState {
 
 /**
  * The collaborators the handlers reach, each typed as the function or the part of the object the display calls, so a row records what a handler asks of each:
- * the kit's announcer, which says a change of Chrome's state and a new login need to a screen reader, the channel table's patch, the kit's channel display and
- * service icon drawing, its pass that draws each service display span's icon, its menus' close, its toasts, which hold and dismiss every pop-up, its clipboard,
+ * the kit's announcer, which says a change of Chrome's state and a new login need to a screen reader, the channel table's patch, the shared channel display, the
+ * kit's service icon drawing, its pass that draws each service display span's icon, its menus' close, its toasts, which hold and dismiss every pop-up, its clipboard,
  * the Browse window's login card, which follows a login check, and the restart dialog, which a stream's removal and a snapshot advance. The shared escaper is an
  * import rather than a collaborator, because it is a pure function no row stands in for and the pure formatters read it with no context.
  */

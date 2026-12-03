@@ -49,7 +49,7 @@ import { startUpgradeButton } from "./system/upgrade.ts";
 /* The page names this entry in its head with a tag that holds the first paint until it has run, so every load-time effect is in the first frame: the stored
  * theme, then each tab group's selection, which removes the load notice, then the kit, whose listeners stand ahead of every feature's. The log viewer starts before
  * the tabs, so its tabactivated listener hears the tabs' first switch. The Channels tab's features start after the tabs: its subtab bar, Custom Profiles, Browse,
- * the Setup Wizard, which a first visit opens as its start-up ends, and the tags, then the drawing of every logo and service icon, ahead of the Services tab's
+ * the Setup Wizard, which a first visit opens as its start-up ends, and the tags, then the drawing of every service icon, ahead of the Services tab's
  * copy of its panel. The channel table's features follow, in the order their listeners run, since each runs in the order it was added: the channel editor and
  * its Sources tab, the edits in a row's own cells, the inline tag menu and the source panels, then the Services tab, its reset, its controls that save as they
  * change and its row locator, then the channel actions, the columns, the add form and the selector suggestions it and the editor offer, and the upgrade prompt,

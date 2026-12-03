@@ -65,6 +65,30 @@ describe("HTML escaping guarantees - table renderer", () => {
     assert.equal(displayRow.includes("\"Test\""), false, "the literal '\"Test\"' substring must not appear unescaped");
   });
 
+  test("a channel name with HTML special characters renders escaped in its logo's title and in the name beside it", async () => {
+
+    /* The server draws a channel's logo beside its name in the name cell, the name reaching the image's title attribute and the span beside it, so each must
+     * hold the escaped name, an attribute value above all, where an unescaped double quote would end the title and let the rest of the name parse as markup.
+     */
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channels["dangerous-logo-channel"] = { logoUrl: "https://example.test/logo.png", name: DANGEROUS_NAME, url: "https://example.test/dangerous" };
+    });
+
+    const displayRow = generateChannelRowHtml("dangerous-logo-channel");
+    const escaped = escapeHtml(DANGEROUS_NAME);
+
+    assert.ok(displayRow.includes("<img src=\"https://example.test/logo.png\" class=\"channel-table-logo\" alt=\"\" title=\"" + escaped + "\""),
+      "the logo's title must hold the escaped name");
+    assert.ok(displayRow.includes("<span class=\"channel-table-text\">" + escaped + "</span>"), "the name beside the logo must be escaped");
+    assert.equal(displayRow.includes("<Channel>"), false, "the literal '<Channel>' substring must not appear unescaped");
+    assert.equal(displayRow.includes("\"Test\""), false, "the literal '\"Test\"' substring must not appear unescaped");
+  });
+
   test("a channel name with HTML special characters renders escaped in the name the edit form carries for its discard question", async () => {
 
     await using ctx = await createIntegrationContext();

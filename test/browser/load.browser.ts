@@ -20,6 +20,7 @@ import type { HTTPRequest } from "puppeteer-core";
 import { LOAD_NOTICE_CLASS } from "../../src/routes/root/loadNotice.shared.ts";
 import { THEME_CHOICE } from "../../src/routes/theme.shared.ts";
 import assert from "node:assert/strict";
+import { channelRowId } from "../../src/routes/config/channels/table.shared.ts";
 import { postJson } from "../helpers/integration.helpers.ts";
 
 const chrome = useChrome();
@@ -30,6 +31,9 @@ const MODULE_TYPE = "text/javascript; charset=utf-8";
 
 // The pending toast a row seeds, which the page shows as it loads.
 const TOAST_MESSAGE = "The seeded toast.";
+
+// The channel a row creates with a logo, whose row's name cell the recorder reads for the logo the server draws.
+const LOGO_CHANNEL = "load-logo";
 
 // The frames a recorder reads past a document's load before it settles, which lets every load-time effect and the first reload after the load be read.
 const SETTLE_FRAMES = 10;
@@ -84,7 +88,7 @@ interface FrameState {
   // The add form's address hint's display.
   readonly hint: string | null;
 
-  // The logo cells and the service displays not drawn.
+  // The name cells of the rows carrying a logo that hold no image, and the service displays not drawn.
   readonly logosUndrawn: number;
   readonly servicesUndrawn: number;
 
@@ -122,7 +126,7 @@ interface Recording {
 async function recordLoads(row: BrowserRow): Promise<void> {
 
   await row.page.evaluateOnNewDocument((local: Readonly<Record<string, string>>, session: Readonly<Record<string, string>>, toast: string, notice: string,
-    attributes: Readonly<Record<"channels" | "config" | "main" | "theme", string>>, settleFrames: number) => {
+    attributes: Readonly<Record<"channels" | "config" | "main" | "theme", string>>, settleFrames: number, logoCells: string) => {
 
     for(const [ key, value ] of Object.entries(local)) {
 
@@ -183,7 +187,7 @@ async function recordLoads(row: BrowserRow): Promise<void> {
         configSubtab: root.getAttribute(attributes.config),
         hash: location.hash,
         hint: (hint instanceof HTMLElement) ? getComputedStyle(hint).display : null,
-        logosUndrawn: document.querySelectorAll("td[data-logo]:not([data-logo-processed])").length,
+        logosUndrawn: Array.from(document.querySelectorAll(logoCells)).filter((cell) => !cell.querySelector("img")).length,
         mainTab: root.getAttribute(attributes.main),
         notice: Array.from(document.querySelectorAll("." + notice)).some((element) => element.checkVisibility()),
         prompt: open("#services-prompt"),
@@ -212,7 +216,7 @@ async function recordLoads(row: BrowserRow): Promise<void> {
 
     requestAnimationFrame(record);
   }, SEED_LOCAL, SEED_SESSION, TOAST_MESSAGE, LOAD_NOTICE_CLASS, { channels: CHANNELS_SUBTAB_GROUP.attribute, config: CONFIG_SUBTAB_GROUP.attribute,
-    main: MAIN_TAB_GROUP.attribute, theme: THEME_CHOICE.attribute }, SETTLE_FRAMES);
+    main: MAIN_TAB_GROUP.attribute, theme: THEME_CHOICE.attribute }, SETTLE_FRAMES, "#" + channelRowId(LOGO_CHANNEL) + " .channel-name-cell");
 }
 
 /**
@@ -440,8 +444,8 @@ describe("how the pages load in Chrome", () => {
 
       await using row = await openRow(chrome(), { unseenWizard: load.variant === "first visit" });
 
-      // A channel carrying a logo, so the table holds a logo cell for the load to draw, and the Services prompt's setting for its variant.
-      const created = await postJson(row, "/config/channels", { channelNumber: "", channelSelector: "", guideTitle: "", hdhrEnabled: "true", key: "load-logo",
+      // A channel carrying a logo, so the table holds a logo row the server draws, and the Services prompt's setting for its variant.
+      const created = await postJson(row, "/config/channels", { channelNumber: "", channelSelector: "", guideTitle: "", hdhrEnabled: "true", key: LOGO_CHANNEL,
         logoUrl: "https://example.test/logo.png", name: "Load Logo", profile: "", stationId: "", tags: "", url: "https://example.test/load-logo" });
 
       assert.equal(created.body["success"], true, "precondition: the logo channel is created");

@@ -15,7 +15,7 @@ import { ownEntry } from "../../utils/plainObject.shared.ts";
 import { readPageData } from "../kit/pageData.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 import { serviceChannelsPath } from "../../routes/services.shared.ts";
-import { withScheme } from "../kit/safeUrl.ts";
+import { withScheme } from "../kit/typedAddress.ts";
 
 // The channel selector data block, once it has been read.
 let data: Nullable<ChannelSelectorData> = null;

@@ -2,7 +2,7 @@
  *
  * full-catalog-smoke.test.ts: The one page test that runs the page's scripts over the whole builtin channel catalog. Every other page test renders the page-test
  * catalog, a few builtin channels with their service variants (test/helpers/catalog.helpers.ts), which keeps each page's parse cheap and leaves the scripts' walks
- * over every row - their initialization, the column sorts, the tag column filter and the logo pass - unexercised against the row markup only the
+ * over every row - their initialization, the column sorts, the tag column filter and a logos patch's draws - unexercised against the row markup only the
  * whole catalog renders. This file never calls usePageTestCatalog(), so it imports PrismCast statically, every module it loads reads the whole catalog, and the
  * row check createDomTestContext runs passes its page.
  *
@@ -30,7 +30,7 @@ const FAILURE_RECORDER = [
   "console.error = (...args) => { window.harnessFailures.push('console.error: ' + args.map(String).join(' ')); };"
 ].join("\n");
 
-// The logo URL the logo pass renders for every row: a path on the page's own origin, so a logo the synthetic DOM loads sends no request off it.
+// The logo URL a logos patch draws in every row: a path on the page's own origin, so a logo the synthetic DOM loads sends no request off it.
 const LOGO_URL = "/full-catalog-smoke-logo.png";
 
 // The selector of a channel's display row.
@@ -160,19 +160,19 @@ describe("the page's scripts over the whole builtin channel catalog", () => {
     await toggleOffAndOn(".tag-filter-checkbox", "a tag column filter checkbox");
   });
 
-  test("the logo pass renders a logo in every row's name cell", async () => {
+  test("a logos patch draws its logo in every row's name cell", async () => {
 
-    // A patch carrying a logo for every row's channel stamps each row's name cell, and the pass that follows renders each one.
+    // A patch carrying a logo for every row's channel draws each row's name cell with it.
     const ctx = onePage();
     const keys = Array.from(ctx.document.querySelectorAll(DISPLAY_ROWS)).map((row) => row.id.slice("display-row-".length));
 
     ctx.evaluate("window.harnessExports.channelTable.applyPatch(" + JSON.stringify({ logos: Object.fromEntries(keys.map((key) => [ key, LOGO_URL ])) }) + ");");
 
-    await settleWhole("the logo pass");
+    await settleWhole("the logos patch");
 
-    const rendered = (row: Element): boolean => row.querySelector(".channel-name-cell")?.parentElement?.hasAttribute("data-logo-processed") ?? false;
+    const rendered = (row: Element): boolean => row.querySelector(".channel-name-cell img")?.getAttribute("src") === LOGO_URL;
     const unrendered = Array.from(ctx.document.querySelectorAll(DISPLAY_ROWS)).filter((row) => !rendered(row)).map((row) => row.id);
 
-    assert.deepEqual(unrendered, [], "every display row's name cell renders its logo");
+    assert.deepEqual(unrendered, [], "every display row's name cell holds an image of the patch's address");
   });
 });

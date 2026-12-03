@@ -7,6 +7,7 @@
  * and reads it where it stands, and reads the rows a surface lists for one of a row's parts lying over another. The last row holds every tab, subtab, dialog,
  * menu and panel the page holds to a reading of its content by the rows before it.
  */
+import type * as ComponentsModule from "../../src/routes/components.shared.ts";
 import type * as HandlersModule from "../../src/webui/status/handlers.ts";
 import type * as ProfileTestModule from "../../src/webui/profiles/test.ts";
 import type * as QuestionModule from "../../src/webui/kit/question.ts";
@@ -543,15 +544,16 @@ describe("the page at a phone's width in Chrome", () => {
       // The streams list, opened as the stream count opens it while a stream runs and filled by the status display's own writer.
       await using handlers = await pageModule<typeof HandlersModule>(row, "webui/status/handlers.js");
       await using render = await pageModule<typeof RenderModule>(row, "webui/kit/render.js");
+      await using components = await pageModule<typeof ComponentsModule>(row, "routes/components.shared.js");
       const stream = { ...createInitialStreamStatus({ channelName: "A Channel Whose Name Runs Past The Width Of A Phone", numericStreamId: 1, serviceName: "",
         startTime: Date.now(), url: "https://example.test/measure" }), heardAt: Date.now(),
       showName: "A Show Whose Name Runs Past The Width Of A Phone And Then Some" };
 
-      findings.push(...await row.page.evaluate((module, kit, view, read) => {
+      findings.push(...await row.page.evaluate((module, kit, shared, view, read) => {
 
         const count = document.getElementById("stream-count");
         const menu = document.getElementById("stream-popover-menu");
-        const ctx = { document, externals: { channelDisplayHtml: kit.channelDisplayHtml, serviceIconHtml: kit.serviceIconHtml },
+        const ctx = { document, externals: { channelDisplayHtml: shared.channelDisplayHtml, serviceIconHtml: kit.serviceIconHtml },
           state: { ...module.createInitialState(), streamData: { [String(view.id)]: view } } } as unknown as HandlersModule.HandlerContext;
 
         if(!count || !menu) {
@@ -584,7 +586,7 @@ describe("the page at a phone's width in Chrome", () => {
         count.removeAttribute("popovertarget");
 
         return found;
-      }, handlers, render, stream, measured));
+      }, handlers, render, components, stream, measured));
 
       // The Channels subtab's toolbar menus and Table options, each opened by its button, and a row's login and last tune panels, each opened by its icon.
       await row.page.click(".tab-btn[data-category=\"channels\"]");
@@ -1358,6 +1360,7 @@ describe("the page at a phone's width in Chrome", () => {
     await using measured = await measurement(row);
     await using handlers = await pageModule<typeof HandlersModule>(row, "webui/status/handlers.js");
     await using render = await pageModule<typeof RenderModule>(row, "webui/kit/render.js");
+    await using components = await pageModule<typeof ComponentsModule>(row, "routes/components.shared.js");
     const found: string[] = [];
     const now = Date.now();
     const attempt = (label: string, domain: string, phrase: string | null, failedMidStream?: true): unknown => ({ failedMidStream, icon: { domain }, label, phrase,
@@ -1376,14 +1379,14 @@ describe("the page at a phone's width in Chrome", () => {
       showName: "A Show Whose Name Runs Past The Width Of A Phone And Then Some" }
     ];
 
-    await row.page.evaluate((module, kit, views) => {
+    await row.page.evaluate((module, kit, shared, views) => {
 
       const streamData = Object.fromEntries(views.map((view) => [ String((view as { id: number }).id), view ]));
-      const ctx = { document, externals: { channelDisplayHtml: kit.channelDisplayHtml, serviceIconHtml: kit.serviceIconHtml },
+      const ctx = { document, externals: { channelDisplayHtml: shared.channelDisplayHtml, serviceIconHtml: kit.serviceIconHtml },
         state: { ...module.createInitialState(), expandedStreams: { "1": true, "2": true }, streamData } } as unknown as HandlersModule.HandlerContext;
 
       module.renderStreamsTable(ctx);
-    }, handlers, render, streams);
+    }, handlers, render, components, streams);
 
     assert.equal(await row.page.$$eval("#streams-tbody .stream-row", (rows) => rows.length), streams.length, "precondition: the streams table holds each stream");
     assert.equal(await row.page.$$eval("#streams-tbody .details-source", (lines) => lines.length), 2, "precondition: a stream's details list the sources it tried");

@@ -11,6 +11,7 @@ import { LEDE_WIDTH, PANEL_BLOCK_INSET, PANEL_GUTTER, PHONE_PANEL_GUTTER, select
 import { LINE_HEIGHT, NO_TEXT_SELECTION } from "./base.ts";
 import { SERVICE_ICON_CLASSES, SERVICE_ICON_TILE_CLASS } from "../components.shared.ts";
 import { BAR_HEIGHT_PROPERTY } from "../config/vocabulary.shared.ts";
+import { CHANNEL_NAME_CLASSES } from "../config/channels/table.shared.ts";
 import { ICON_BUTTON_SIZE } from "./buttons.ts";
 import { MEDIA } from "./widths.ts";
 import { OPTIONAL_COLUMNS } from "../config/index.ts";
@@ -258,7 +259,7 @@ export function generateChannelTableStyles(): string {
 
     // The name, in the heading color beside its logo, and the key in the mono stack in the secondary text, a channel's and a custom profile's, whose table this is too.
     ".channel-name-cell { display: inline-flex; align-items: center; gap: 10px; color: var(--text-heading); font-weight: 600; }",
-    ".channel-table-logo { height: 18px; width: auto; max-width: 60px; flex-shrink: 0; }",
+    "." + CHANNEL_NAME_CLASSES.logo + " { height: 18px; width: auto; max-width: 60px; flex-shrink: 0; }",
     ".ch-key, .profile-key strong { color: var(--text-secondary); font-family: var(--font-mono); font-size: var(--type-hint); font-weight: 400; }",
 
     // The Sources cell, one button that reads as the row's text until pointed at, its sources on one line with their marks, its padding laid over the cell's.

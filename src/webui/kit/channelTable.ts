@@ -6,22 +6,23 @@
 import { ACTIONS, ACTION_ATTRIBUTES } from "../../routes/clientActions.shared.ts";
 import type { BulkCount, ChannelTablePatch } from "../../routes/config/channels/table.shared.ts";
 import { CHANNEL_EDITOR_IDS, TAG_FILTER_TOGGLE } from "../../routes/config/channels/menus.shared.ts";
-import { CHANNEL_ROW_ID_PREFIX, SCOPE_COUNT_UNIT, bulkCountText, channelRowId, editFormId, userCountText } from "../../routes/config/channels/table.shared.ts";
+import { CHANNEL_ROW_ID_PREFIX, SCOPE_COUNT_UNIT, bulkCountText, channelNameHtml, channelRowId, editFormId,
+  userCountText } from "../../routes/config/channels/table.shared.ts";
 import type { Nullable, SortDirection } from "../../types/common.shared.ts";
 import { ancestorOf, attributeOf, elementById, elementIn, pageElement, placeMarkup } from "./dom.ts";
-import { channelDisplayHtml, processServiceDisplays } from "./render.ts";
 import { compareChannels, sortMarks } from "../../config/channelSort.shared.ts";
 import { drawCheckboxState, setDisclosure } from "./controls.ts";
 import { BAR_HEIGHT_PROPERTY } from "../../routes/config/vocabulary.shared.ts";
 import type { ChannelSortEntry } from "../../config/channelSort.shared.ts";
 import type { Markup } from "../../utils/markup.shared.ts";
 import { dropdowns } from "./dropdowns.ts";
-import { html } from "../../utils/markup.shared.ts";
 import { keepHeightProperty } from "./heightProperty.ts";
 import { modalDialog } from "./modal.ts";
 import { ownOrderLabel } from "../../routes/config/channels/servicesPanel.shared.ts";
 import { persistDisplayPrefs } from "./displayPrefs.ts";
+import { processServiceDisplays } from "./render.ts";
 import { registerAction } from "./actionRegistry.ts";
+import { safeUrl } from "../../utils/webUrl.shared.ts";
 import { showToast } from "./toast.ts";
 import { splitTagList } from "../../config/userChannels.shared.ts";
 import { tabStops } from "./focus.ts";
@@ -65,8 +66,8 @@ export type ChannelPatch = Partial<ChannelTablePatch>;
 export type EditorState = "changed" | "none" | "untouched";
 
 /**
- * The entry held for a row whose editor holds the user's changes: the server's newest entry for the row whole, the newest logo stamped while it waited, null when
- * none was, and the render of the patch it came in, undefined for a patch that carried none.
+ * The entry held for a row whose editor holds the user's changes: the server's newest entry for the row whole, the newest logo a logos patch named while it
+ * waited, null when none did, and the render of the patch it came in, undefined for a patch that carried none.
  */
 interface HeldRow {
 
@@ -122,7 +123,6 @@ export interface ChannelTable {
   focusRowControl(key: string, selector: string): void;
   insertRow(displayRow: Markup, key: string): void;
   placeEditForm(key: string, markup: Markup): void;
-  processLogos(): void;
   recordEditForm(key: string): void;
   refilter(): void;
   releaseProfileReference(node: Node): void;
@@ -200,9 +200,9 @@ const rowRenders = new Map<string, Render>();
 let countsRender: Nullable<Render> = null;
 
 /* The entries held for rows whose editor holds the user's changes, keyed by channel key. Each record carries the server's newest entry for the row whole, its
- * display row, because the page never composes row markup, beside the newest logo URL stamped while it waited and the render of the patch the entry came in, so the
- * entry stands in the order as an applied one does and only a newer render replaces it. releaseRow applies a record once the row's editors have closed, under the
- * same order, and any entry that applies for the key, a remove among them, drops it.
+ * display row, because the page never composes row markup, beside the newest logo URL a logos patch named while it waited and the render of the patch the entry
+ * came in, so the entry stands in the order as an applied one does and only a newer render replaces it. releaseRow applies a record once the row's editors have
+ * closed, under the same order, and any entry that applies for the key, a remove among them, drops it.
  */
 const heldRows = new Map<string, HeldRow>();
 
@@ -232,10 +232,6 @@ const PROFILE_REFERENCE_LINK = "[aria-controls=\"" + CHANNEL_EDITOR_IDS.profileR
 // The table's channel rows, each a display row the server rendered.
 const CHANNEL_ROWS = "tr[id^=\"" + CHANNEL_ROW_ID_PREFIX + "\"]";
 
-// The classes processLogos draws a row's logo and name with.
-const ROW_LOGO_CLASS = html("channel-table-logo");
-const ROW_TEXT_CLASS = html("channel-table-text");
-
 // The action a control inside a row's cell runs, read by the dispatcher's own trigger reading: its click's trigger inside the cell, else its change's, or null
 // with neither there.
 function actionOf(control: Element, cell: Element): Nullable<string> {
@@ -253,9 +249,9 @@ function actionOf(control: Element, cell: Element): Nullable<string> {
   return null;
 }
 
-// Apply the entry held for a row, with the logo stamped while it waited, under the same order as an arrival, so the row's record moves to the entry's render. The
-// logo applies as a logos patch does, whatever the row does. The release calls this once the row's editors have closed, and so does an older arrival while the
-// row's editor reads untouched or closed.
+// Apply the entry held for a row, with the logo a logos patch named while it waited, under the same order as an arrival, so the row's record moves to the entry's
+// render. The logo applies as a logos patch does, whatever the row does. The release calls this once the row's editors have closed, and so does an older arrival
+// while the row's editor reads untouched or closed.
 function applyHeld(key: string): void {
 
   const held = heldRows.get(key);
@@ -608,8 +604,12 @@ export const channelTable: ChannelTable = {
       }
     }
 
-    // Apply channel logos from a logo map, each stamped on its row for processLogos to render. A row whose entry is held keeps the URL on its record as well,
-    // because the held render may predate the logo, and the release stamps it again.
+    /* Apply channel logos from a logo map, each to the row the page shows for its channel. A row whose entry is held keeps the URL on its record as well, because
+     * the held render may predate the logo, and the release applies it again. A row's name cell is drawn again only when the address differs from the one its
+     * image shows, a bare cell showing the empty address, so a logo already drawn, loaded or failed, draws nothing, a refused or absent address agrees with a bare
+     * cell, and a refused address for a cell drawn with another leaves the name alone, as a reload draws it. The name is the cell's own text, which its image adds
+     * nothing to.
+     */
     for(const [ key, logoUrl ] of Object.entries(patch.logos ?? {})) {
 
       const held = heldRows.get(key);
@@ -619,22 +619,20 @@ export const channelTable: ChannelTable = {
         held.logo = logoUrl;
       }
 
-      displayRowOf(key)?.querySelector(".channel-name-cell")?.parentElement?.setAttribute("data-logo", logoUrl);
+      const nameCell = displayRowOf(key)?.querySelector(".channel-name-cell");
+
+      if(nameCell && ((nameCell.querySelector("img")?.getAttribute("src") ?? "") !== safeUrl(logoUrl))) {
+
+        placeMarkup(nameCell, channelNameHtml({ logoUrl, name: nameCell.textContent }));
+      }
     }
 
-    // The post-update: the tag column filter applied again, the Sources cells' icons drawn and any new logos rendered. Inserted rows arrive without the filter's
-    // class and with their service spans bare, the icon pass running once over whatever landed.
-    const rowsLanded = (patch.rows?.length ?? 0) > 0;
-
-    if(rowsLanded) {
+    // The post-update: the tag column filter applied again and the Sources cells' icons drawn. Inserted rows arrive without the filter's class and with their
+    // service spans bare, the icon pass running once over whatever landed, and with each logo as the server drew it.
+    if((patch.rows?.length ?? 0) > 0) {
 
       this.refilter();
       processServiceDisplays();
-    }
-
-    if(patch.logos || rowsLanded) {
-
-      this.processLogos();
     }
 
     dropdowns.follow();
@@ -840,7 +838,6 @@ export const channelTable: ChannelTable = {
     const next = rows.find((row) => compareChannels(entry, readSortEntry(row, field), direction) < 0) ?? null;
 
     tbody.insertBefore(newDisplayRow, next);
-    this.processLogos();
   },
 
   // Put the form the server built for a channel in the editor shell, in place of what it holds, take the title the form carries, and open the dialog. A reload's
@@ -859,23 +856,6 @@ export const channelTable: ChannelTable = {
     shell.setAttribute("data-channel-key", key);
     pageElement("#" + CHANNEL_EDITOR_IDS.title, HTMLElement).textContent = attributeOf(elementById(editFormId(key), HTMLElement), "data-editor-title");
     modalDialog.open(shell);
-  },
-
-  // Render each row's logo the page holds and has not rendered yet, from its data-logo attribute, through channelDisplayHtml side by side with the name. The page
-  // calls this as it loads and after each change that inserts server-rendered rows.
-  processLogos(): void {
-
-    for(const cell of document.querySelectorAll("td[data-logo]:not([data-logo-processed])")) {
-
-      const url = attributeOf(cell, "data-logo");
-      const nameSpan = cell.querySelector(".channel-name-cell");
-
-      if(url && nameSpan) {
-
-        placeMarkup(nameSpan, channelDisplayHtml({ logoClass: ROW_LOGO_CLASS, logoUrl: url, mode: "both", name: nameSpan.textContent, textClass: ROW_TEXT_CLASS }));
-        cell.setAttribute("data-logo-processed", "1");
-      }
-    }
   },
 
   // Record a channel's edit form serialization as the form opens, the baseline editorState compares the open form against. The channel editor calls this on every
@@ -909,8 +889,8 @@ export const channelTable: ChannelTable = {
     }
   },
 
-  // Apply the entry held for a row once its editors have closed, with the logo stamped while it waited. Each editor's close calls this, and while any editor of
-  // the row is still open it changes nothing, so the entry waits for the last of them to close.
+  // Apply the entry held for a row once its editors have closed, with the logo a logos patch named while it waited. Each editor's close calls this, and while any
+  // editor of the row is still open it changes nothing, so the entry waits for the last of them to close.
   releaseRow(key: string): void {
 
     if(!heldRows.has(key) || (this.editorState(key) !== "none")) {

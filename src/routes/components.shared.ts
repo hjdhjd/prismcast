@@ -11,15 +11,18 @@
  * the page's toasts find it by, and the class of a toast's action button and the classes a toast carries for work under way, for its leave and for a move of the
  * toast host that carried it, which the page's toast writes and the stylesheet reads, and the service display span's class and attributes, which the server's
  * markup writes and the page's renderer reads, with the classes the renderer draws a service's icon, its name and the tile standing in for its icon with, which the
- * stylesheet sizes. It also holds the tri-state rule a box counting its members is drawn by, which the server's bulk toggles and debug groups and the page's kit
- * read, the attribute that marks a box to start indeterminate, which the server's debug page and the page's Browse list write and the page's kit reads, and the
- * classes of a changed field's dot and reset button, which the server's settings and channel forms and the page's settings fields and channel editor write or read
- * and the stylesheet styles.
+ * stylesheet sizes. The channel display stands beside them, the builder of a channel's logo and name, which the channel table's name cell, drawn by the server's rows and
+ * the page's late logos, and the page's status display and Browse list draw through, with its image writer, its name span writer and the fallback's marker, which the
+ * page's service icons and its image fallback read as well. It also holds the tri-state rule a box counting its members is drawn by, which the server's bulk toggles and
+ * debug groups and the page's kit read, the attribute that marks a box to start indeterminate, which the server's debug page and the page's Browse list write and the
+ * page's kit reads, and the classes of a changed field's dot and reset button, which the server's settings and channel forms and the page's settings fields and channel
+ * editor write or read and the stylesheet styles.
  */
 import { escapeHtml, html, serializeAttrs } from "../utils/markup.shared.ts";
 import { ACTION_ATTRIBUTES } from "./clientActions.shared.ts";
 import { HEALTH_ATTRIBUTE } from "./theme.shared.ts";
 import type { Markup } from "../utils/markup.shared.ts";
+import { safeUrl } from "../utils/webUrl.shared.ts";
 
 /**
  * The service display span's names: its class and the attributes serviceDisplaySpan writes on the server, the service's domain and configured icon its icon is
@@ -45,6 +48,119 @@ export const SERVICE_ICON_CLASSES = {
  * The class of the tile the page's renderer draws a service's initial in where no icon can show, which the stylesheet draws in an icon's box.
  */
 export const SERVICE_ICON_TILE_CLASS = "provider-icon-tile";
+
+/* The channel display and the writers it draws through, its image and its name span, which the page's service icons draw through as well. Each renderer escapes
+ * the name once, through the shared escaper, and reuses it for the text and the title and alt attributes, so a caller passes the raw name and this is the one
+ * escape of a channel's or a service's name wherever it is drawn: the server's channel rows, the status display and the Browse wizard among them. A URL written
+ * into an attribute that loads it is vetted for its scheme first and escaped after, escapeHtml(safeUrl(url)). A channel's classes are markup each caller builds
+ * once from its class words, so they join as they stand and a draw escapes nothing more for them.
+ *
+ * Every image these writers draw carries the fallback's marker, which the page's image fallback reads, so the markup holds no handler of its own and an image
+ * the server draws into a row runs through the same fallback as one the page draws.
+ */
+
+/**
+ * How a channel or service is drawn: its image with its name hidden as the image's fallback, its image and its name side by side, or its name alone.
+ */
+export type DisplayMode = "both" | "logo" | "text";
+
+/**
+ * The channel channelDisplayHtml draws, and how.
+ */
+export interface ChannelDisplayOptions {
+
+  // The image's class.
+  readonly logoClass: Markup;
+
+  // The logo's URL, or empty for none.
+  readonly logoUrl: string;
+
+  // How the channel is drawn, logo when absent.
+  readonly mode?: DisplayMode;
+
+  // The channel's name.
+  readonly name: string;
+
+  // The name's class.
+  readonly textClass: Markup;
+}
+
+/**
+ * What markedImage writes on the image.
+ */
+export interface MarkedImageOptions {
+
+  // The image's alternative text, empty for an image a visible name stands beside.
+  readonly alt: Markup;
+
+  // The addresses the fallback tries after the source, pipe-separated, absent for none.
+  readonly fallbacks?: Markup;
+
+  // The image's class.
+  readonly imageClass: Markup;
+
+  // Loads the image when it nears the view rather than at once.
+  readonly lazy?: boolean;
+
+  // The image's source.
+  readonly src: Markup;
+
+  // The image's title.
+  readonly title: Markup;
+}
+
+/**
+ * The attribute marking an image the page's fallback runs when it fails to load.
+ */
+export const IMAGE_FALLBACK_ATTRIBUTE = "data-img-fallback";
+
+/**
+ * Writes the image a renderer draws, marked for the fallback, so a failed load runs through it.
+ * @param options - What the image carries.
+ * @returns The image's markup.
+ */
+export function markedImage({ alt, fallbacks, imageClass, lazy = false, src, title }: MarkedImageOptions): Markup {
+
+  return html("<img ", lazy ? "loading=\"lazy\" " : "", "src=\"", src, "\" class=\"", imageClass, "\" alt=\"", alt, "\" title=\"", title, "\"",
+    (fallbacks === undefined) ? "" : html(" data-fallbacks=\"", fallbacks, "\""), " ", IMAGE_FALLBACK_ATTRIBUTE, ">");
+}
+
+/**
+ * Writes a drawn name, hidden for the name logo mode keeps as its image's fallback, which the fallback reveals once the image fails.
+ * @param textClass - The name's class.
+ * @param safeName - The name, escaped.
+ * @param hidden - Whether the name starts hidden, false when absent.
+ * @returns The name's markup.
+ */
+export function displayNameSpan(textClass: Markup, safeName: Markup, hidden = false): Markup {
+
+  return html("<span class=\"", textClass, "\"", hidden ? " hidden" : "", ">", safeName, "</span>");
+}
+
+/**
+ * Draws a channel's logo and name. Logo mode, the default, shows the logo with the name hidden as the image's fallback; both shows the logo and the name side by
+ * side, the image hidden when it fails; and text, or no logo, shows the name alone.
+ * @param options - The channel and how it is drawn.
+ * @returns The markup.
+ */
+export function channelDisplayHtml({ logoClass, logoUrl, mode = "logo", name, textClass }: ChannelDisplayOptions): Markup {
+
+  const safeName = escapeHtml(name);
+
+  if((mode === "text") || !logoUrl) {
+
+    return displayNameSpan(textClass, safeName);
+  }
+
+  const safeLogo = escapeHtml(safeUrl(logoUrl));
+
+  if(mode === "both") {
+
+    return html(markedImage({ alt: html(), imageClass: logoClass, src: safeLogo, title: safeName }), displayNameSpan(textClass, safeName));
+  }
+
+  return html(markedImage({ alt: safeName, imageClass: logoClass, src: safeLogo, title: safeName }), displayNameSpan(textClass, safeName, true));
+}
 
 /**
  * Button variant for styling: the look the button draws in, the secondary variant drawing as the plain look and the success variant as the primary look.

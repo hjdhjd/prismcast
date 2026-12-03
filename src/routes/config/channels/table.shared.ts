@@ -1,13 +1,17 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * table.shared.ts: The channel table's patch and the channel updates the status stream carries, which the server builds and the page's channel table applies, the
- * ids of a channel's display row and edit form, which the server renders and the page's channel table finds them by, the words of the summary's user count and
- * of the Quick Actions toggles' counts, which the server's first render and the page's channel table write as each patch lands, and the Channels tab's data
- * blocks, each named with its wire type, which the server writes into the page and the page's channel features read.
+ * ids of a channel's display row and edit form, which the server renders and the page's channel table finds them by, the classes and the builder of a channel
+ * row's name cell, which the server draws each row's cell through, the page's channel table draws a late logo through and the stylesheet sizes the logo by, the
+ * words of the summary's user count and of the Quick Actions toggles' counts, which the server's first render and the page's channel table write as each patch
+ * lands, and the Channels tab's data blocks, each named with its wire type, which the server writes into the page and the page's channel features read.
  */
+import { escapeHtml, html } from "../../../utils/markup.shared.ts";
 import type { CheckboxCount } from "../../components.shared.ts";
 import type { DataBlock } from "../../dataBlock.shared.ts";
 import type { Markup } from "../../../utils/markup.shared.ts";
+import { channelDisplayHtml } from "../../components.shared.ts";
+import { safeUrl } from "../../../utils/webUrl.shared.ts";
 
 /**
  * What every channel's display row id starts with, ahead of the channel's key, by which the page tells the table's channel rows from its other rows and reads a
@@ -33,6 +37,45 @@ export function channelRowId(key: string): string {
 export function editFormId(key: string): string {
 
   return "edit-channel-form-" + key;
+}
+
+/**
+ * The classes a channel row's name cell draws the channel's logo and its name with, by which the stylesheet sizes the logo.
+ */
+export const CHANNEL_NAME_CLASSES = { logo: "channel-table-logo", text: "channel-table-text" } as const;
+
+// The name cell's classes as the channel display takes them, built once because every row with a logo draws through them.
+const NAME_LOGO_CLASS = html(CHANNEL_NAME_CLASSES.logo);
+const NAME_TEXT_CLASS = html(CHANNEL_NAME_CLASSES.text);
+
+/**
+ * The channel channelNameHtml draws a row's name cell for.
+ */
+export interface ChannelNameOptions {
+
+  // The address of the channel's logo, empty for none.
+  readonly logoUrl: string;
+
+  // The channel's name.
+  readonly name: string;
+}
+
+/**
+ * Draws what a channel row's name cell holds: the channel's logo and its name side by side through the channel display when the logo's address passes the
+ * scheme check, and the name alone when it does not or the channel has none. The server draws each row's cell through this as it renders the row, and the page
+ * draws a logo that arrives after the row through it, so a refused or absent address draws no image in the server's row or the page's late logo, and a late
+ * logo draws as a reload would.
+ * @param options - The channel.
+ * @returns The cell's markup.
+ */
+export function channelNameHtml({ logoUrl, name }: ChannelNameOptions): Markup {
+
+  if(!safeUrl(logoUrl)) {
+
+    return escapeHtml(name);
+  }
+
+  return channelDisplayHtml({ logoClass: NAME_LOGO_CLASS, logoUrl, mode: "both", name, textClass: NAME_TEXT_CLASS });
 }
 
 /**
@@ -106,7 +149,8 @@ export interface ChannelTablePatch {
   // HDHR bulk toggle counts (enabled channels vs total) for the Quick Actions tri-state checkbox.
   hdhrCounts: { enabled: number; total: number };
 
-  // Channel logos keyed by channel key. Present when logos were resolved during the mutation.
+  // Channel logos keyed by channel key: the map the logo population's update carries over the status stream, and the logo the page's release of a held row
+  // carries, recorded while the row waited.
   logos?: Record<string, string>;
 
   // Where this patch stands among the server's renders: the run of the process that built it, and its order among that run's patches, counted from one. The page

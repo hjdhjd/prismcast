@@ -252,6 +252,44 @@ describe("buildChannelTablePatch", () => {
   });
 });
 
+describe("the name cell draws a channel's logo beside its name", () => {
+
+  /* The server draws a channel's logo into its row's name cell as it renders the row, so the logo shows with the page, the cell's sort value standing as it does
+   * for every row. One channel's logo address and name each need escaping, one's address is refused for its scheme and one has no logo, so the cell holds the
+   * image and the name side by side, the name alone for a refused address, and the name alone for no logo.
+   */
+  let dir: string;
+
+  beforeEach(async () => {
+
+    dir = await mkdtemp(path.join(os.tmpdir(), "prismcast-namecell-test-"));
+    initializeDataDir(dir);
+    await initializeUserChannels();
+    await mutateChannels((data) => {
+
+      data.channels["probe-logo"] = { logoUrl: "https://logo.example.test/a.png?x=1&y=\"2\"", name: "A & \"B\" <C>", url: "https://example.test/probe" };
+      data.channels["probe-refused"] = { logoUrl: "javascript:alert(1)", name: "Refused", url: "https://example.test/refused" };
+      data.channels["probe-bare"] = { name: "Bare", url: "https://example.test/bare" };
+    });
+  });
+
+  afterEach(async () => {
+
+    await rm(dir, { force: true, recursive: true });
+  });
+
+  test("a logo is drawn beside the escaped name, a refused address draws the name alone, and so does no logo", () => {
+
+    assert.ok(generateChannelRowHtml("probe-logo").includes("<td data-sort-value=\"a &amp; &quot;b&quot; &lt;c&gt;\"><span class=\"channel-name-cell\">" +
+      "<img src=\"https://logo.example.test/a.png?x=1&amp;y=&quot;2&quot;\" class=\"channel-table-logo\" alt=\"\" title=\"A &amp; &quot;B&quot; &lt;C&gt;\" " +
+      "data-img-fallback><span class=\"channel-table-text\">A &amp; &quot;B&quot; &lt;C&gt;</span></span></td>"), "the logo stands beside the name, each escaped");
+    assert.ok(generateChannelRowHtml("probe-refused").includes("<td data-sort-value=\"refused\"><span class=\"channel-name-cell\">Refused</span></td>"),
+      "a refused address draws the name alone");
+    assert.ok(generateChannelRowHtml("probe-bare").includes("<td data-sort-value=\"bare\"><span class=\"channel-name-cell\">Bare</span></td>"),
+      "no logo draws the name alone");
+  });
+});
+
 describe("login icon tri-state rendering", () => {
 
   /* The login icon reads the login panel's answer for the source the channel's record names, the source it last tuned, or with none standing for the head of

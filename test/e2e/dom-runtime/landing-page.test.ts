@@ -1,9 +1,10 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * landing-page.test.ts: DOM-runtime coverage for the landing page whole, run through its real entry: what every feature's start-up leaves standing once the entry
- * has run (each action id with its handler, each action the page writes naming one, the load pass's drawings, the status stream's listeners and its timers), the
- * status stream's close as the page is left and its one reopen as the browser restores the page, a start-up that throws failing alone, the load notice the tab
- * selection removes, the load guard's one decision at the window's load, and the stored theme read again when the browser restores the page.
+ * has run (each action id with its handler, each action the page writes naming one, the logos the server drew and the load pass's drawings, the image fallback's
+ * sweep of the images the page already holds, the status stream's listeners and its timers), the rows a sort and a tag filter move whole, the status stream's
+ * close as the page is left and its one reopen as the browser restores the page, a start-up that throws failing alone, the load notice the tab selection
+ * removes, the load guard's one decision at the window's load, and the stored theme read again when the browser restores the page.
  *
  * happy-dom dispatches the window's load itself once its window settles, a timer that runs no sooner than the row's first wait on one, so each load guard row
  * dispatches its own load in the turn its setup ends, before any wait, and the guard, which hears one load, hears the row's. Each guard row stands the page's
@@ -23,6 +24,8 @@ const { LOAD_NOTICE_CLASS, LOAD_PENDING_ATTRIBUTE } = await import("../../../src
 const { MAIN_TAB_GROUP } = await import("../../../src/routes/root/tabGroups.shared.ts");
 const { THEME_CHOICE } = await import("../../../src/routes/theme.shared.ts");
 const { createDomTestContext, dispatchPageTransition, openLandingPage, setPageHidden } = await import("../../helpers/dom.helpers.ts");
+const { clearChannelLogos, getChannelStationId, setChannelLogo } = await import("../../../src/config/userChannels.ts");
+const { postJson } = await import("../../helpers/integration.helpers.ts");
 
 // The page modules under src/webui/, whose sources a row reads beside the served page for the actions they write.
 const WEBUI_ROOT = new URL("../../../src/webui/", import.meta.url);
@@ -69,6 +72,25 @@ function guardState(ctx: DisposableDomTestContext): { mark: unknown; pending: bo
     pending: ctx.document.documentElement.hasAttribute(LOAD_PENDING_ATTRIBUTE),
     reloads: ctx.evaluate("window.harnessReloads")
   };
+}
+
+/**
+ * Files a logo for each channel named under its station, as the logo population files the one Channels DVR gives a station, so the page the server renders next
+ * draws it, and clears the logo cache, which the process holds for every row, as the returned disposal runs.
+ * @param logos - Each channel's logo address, by the channel's key.
+ * @returns The disposal that clears the logos.
+ */
+function fileStationLogos(logos: Readonly<Record<string, string>>): Disposable {
+
+  for(const [ key, address ] of Object.entries(logos)) {
+
+    const stationId = getChannelStationId(key);
+
+    assert.ok(stationId, "precondition: the catalog gives " + key + " a station ID");
+    setChannelLogo(stationId, address);
+  }
+
+  return { [Symbol.dispose]: (): void => { clearChannelLogos(); } };
 }
 
 /**
@@ -135,18 +157,70 @@ describe("the landing page whole, once its entry has run", () => {
     assert.deepEqual(Array.from(written).filter((action) => !ids.has(action)).toSorted(), [], "every action written names an action id");
   });
 
-  test("the load draws each channel's logo and each service's icon", async () => {
+  test("a channel's logo stands in its row as the server drew it before any script runs, and the load draws each service's icon", async () => {
 
-    // A logo reaches the table from the DVR, which the tier has none of, so the row gives the first channel's cell one before the entry runs.
+    // A logo reaches the table from the DVR, which the tier has none of, so the row files one under a channel's station before the page is served, and reads
+    // the channel's name cell as the page's scripts first meet it.
+    using logos = fileStationLogos({ cnn: "/landing-page-logo.png" });
+
+    let served: unknown = null;
+
     await using ctx = await openLandingPage({ beforeScripts: (page) => {
 
-      page.evaluate("document.querySelector('td .channel-name-cell').closest('td').setAttribute('data-logo', '/landing-page-logo.png');");
+      served = page.evaluate("document.querySelector('#display-row-cnn .channel-name-cell img')?.getAttribute('src') ?? null");
     } });
 
-    assert.equal(ctx.document.querySelectorAll("td[data-logo]:not([data-logo-processed])").length, 0, "every logo cell is drawn");
-    assert.ok(ctx.document.querySelector("td[data-logo-processed] .channel-name-cell img"), "with its logo");
+    assert.equal(served, "/landing-page-logo.png", "the served name cell holds the logo before any script runs");
+    assert.equal(ctx.document.querySelectorAll("[data-logo-processed]").length, 0, "no cell carries a mark standing in for whether its logo is drawn");
     assert.ok(ctx.document.querySelectorAll(".provider-display").length > 0, "precondition: the page renders service displays");
     assert.equal(ctx.document.querySelectorAll(".provider-display:not([data-processed])").length, 0, "and every service display is drawn");
+  });
+
+  test("the image fallback's start hides a marked image the page already holds whose decode fails, and leaves one whose decode succeeds", async () => {
+
+    /* A logo the server draws can fail before the page's entry runs, its error gone before the fallback's listener stands, so the start sweeps the marked images
+     * the page holds. The tier gives every image complete with a natural width of zero and a decode() that resolves, so before the entry runs the row plants a
+     * marked image whose decode() rejects as a failed image's does, and beside it a marked image left as the tier makes it.
+     */
+    await using ctx = await openLandingPage({ beforeScripts: (page) => {
+
+      page.evaluate("document.body.insertAdjacentHTML('beforeend', '<span id=\"sweep-failed\"><img src=\"/sweep-failed.png\" alt=\"\" data-img-fallback>" +
+        "<span>Failed</span></span><span id=\"sweep-loaded\"><img src=\"/sweep-loaded.png\" alt=\"\" data-img-fallback><span>Loaded</span></span>'); " +
+        "document.querySelector('#sweep-failed img').decode = () => Promise.reject(new DOMException('The image cannot be decoded.', 'EncodingError'));");
+    } });
+
+    await ctx.flushAsync();
+
+    assert.deepEqual(ctx.evaluateJson("[ '#sweep-failed img', '#sweep-loaded img' ].map((selector) => document.querySelector(selector).hidden)"), [ true, false ],
+      "the image whose decode fails is hidden, and the one whose decode succeeds is shown");
+  });
+
+  test("a sort and a tag filter move each row whole, the logo the server drew in it the same image as before", async () => {
+
+    using logos = fileStationLogos({ ae: "/landing-page-ae.png", cnn: "/landing-page-cnn.png" });
+
+    await using ctx = await openLandingPage();
+
+    // The sort's save reaches the booted server, whose running configuration every later row renders in, so the page's disposal saves back the sort it found.
+    const before = ctx.evaluateJson("(() => { const table = document.querySelector('.channel-table'); return { sortDirection: table.getAttribute('data-sort-dir'), " +
+      "sortField: table.getAttribute('data-sort-field') }; })()");
+
+    ctx.registerCleanup(async () => {
+
+      await postJson(ctx, "/config/channels/display-prefs", before);
+    });
+
+    ctx.evaluate("window.harnessImages = Array.from(document.querySelectorAll('.channel-name-cell img'));");
+
+    assert.equal(ctx.evaluate("window.harnessImages.length"), 2, "precondition: each channel with a logo shows its image");
+
+    ctx.evaluate("window.harnessExports.channelTable.sort('key');");
+    ctx.evaluate("(() => { const box = document.querySelector('.tag-filter-checkbox[data-tag=\"News\"]'); box.checked = false; " +
+      "box.dispatchEvent(new Event('change', { bubbles: true })); })();");
+    await ctx.flushAsync();
+
+    assert.deepEqual(ctx.evaluateJson("window.harnessImages.map((image) => image === document.querySelector('#' + image.closest('tr').id + " +
+      "' .channel-name-cell img'))"), [ true, true ], "each row keeps the image it was served with");
   });
 
   test("the status stream listens once for each of its event types, and a stream's arrival and removal over it move the page's count", async () => {

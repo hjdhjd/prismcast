@@ -5,7 +5,7 @@
 import { ACTIONS, ACTION_ATTRIBUTES, PREVENT_DEFAULT_ATTRIBUTES, actionAttribute } from "../../clientActions.shared.ts";
 import { BROWSE_DIALOG_IDS, CHANNEL_ACT_ATTRIBUTE, CHANNEL_EDITOR_IDS, CHANNEL_MENU_IDS, PREDEFINED_SCOPES, QUICK_ACTION_IDS, SETUP_COMPLETED_FLAG, SETUP_DIALOG_IDS,
   SHOW_DISABLED, TAG_FILTER_TOGGLE, TAG_MANAGER_IDS } from "./menus.shared.ts";
-import { BROWSE_GUIDE_URLS_DATA, BROWSE_SERVICES_DATA, CHANNEL_SELECTOR_DATA, SCOPE_COUNT_UNIT, SETUP_SERVICES_DATA, bulkCountText, channelRowId,
+import { BROWSE_GUIDE_URLS_DATA, BROWSE_SERVICES_DATA, CHANNEL_SELECTOR_DATA, SCOPE_COUNT_UNIT, SETUP_SERVICES_DATA, bulkCountText, channelNameHtml, channelRowId,
   userCountText } from "./table.shared.ts";
 import type { BrowseGuideUrls, BrowseService, ChannelSelectorData, ChannelTableCounts, ChannelTablePatch, SelectorSuggestion, SetupService } from "./table.shared.ts";
 import { CHANNEL_KEY_PATTERN, getActiveTagVocabulary, getChannelEffectiveTags, getChannelListing,
@@ -1146,7 +1146,7 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry,
   // The record the health icon describes, and the login icon while the walk holds its source: the source the channel last tuned.
   const record = readChannelRecord(key);
 
-  // A channel's name, as its row and the labels of its row's controls read it.
+  // A channel's name, escaped, as the labels of its row's controls read it.
   const safeName = escapeHtml(channel.name ?? key);
 
   // Generate display row. User-created channels and predefined overrides get distinct CSS classes - user-created channels have a subtle background tint
@@ -1185,13 +1185,10 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry,
   const channelTagsAttr = (effectiveTags.length > 0) ? html(" data-channel-tags=\"", tagList, "\"") : "";
 
   // The row's cells stand in the order of the header's columns, the name first and the key beside it, because the page reads a cell's sort value by its header's
-  // place.
-  const channelLogoUrl = resolveChannelLogo(key) ?? "";
-  const logoAttr = channelLogoUrl ? html(" data-logo=\"", escapeHtml(channelLogoUrl), "\"") : "";
-
+  // place. The name cell holds the channel's logo beside its name where the channel has one, drawn as the row renders, so the logo shows with the page.
   displayLines.push(html("<tr id=\"", escapeHtml(channelRowId(key)), "\"", rowClassAttr, rowTitleAttr, channelTagsAttr, ">"));
-  displayLines.push(html("<td data-sort-value=\"", escapeHtml(getChannelSortKey(channel, key, "name")), "\"", logoAttr,
-    "><span class=\"channel-name-cell\">", safeName, "</span></td>"));
+  displayLines.push(html("<td data-sort-value=\"", escapeHtml(getChannelSortKey(channel, key, "name")), "\"><span class=\"channel-name-cell\">",
+    channelNameHtml({ logoUrl: resolveChannelLogo(key) ?? "", name: channel.name ?? key }), "</span></td>"));
   displayLines.push(html("<td class=\"ch-key\" data-sort-value=\"", escapeHtml(getChannelSortKey(channel, key, "key")), "\">", escapedKey, "</td>"));
 
   // Sources column: what the next tune tries, in the button that opens the channel's sources. The sort value is the label of the head of the channel's rank, the row's

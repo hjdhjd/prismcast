@@ -16,7 +16,7 @@ import { generateStatusChip } from "../../routes/components.shared.ts";
 import { modalDialog } from "../kit/modal.ts";
 import { plural } from "../../utils/words.shared.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
-import { withScheme } from "../kit/safeUrl.ts";
+import { withScheme } from "../kit/typedAddress.ts";
 
 // The selectors of the test that stands, which its check sends.
 let testSelectors: TestSelectors = {};

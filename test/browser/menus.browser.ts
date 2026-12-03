@@ -10,6 +10,7 @@
  * row reads the page as it stands, and opens its menus by presses through Chrome's own keyboard and pointer but the streams list's row and the row of each menu's
  * own placement, which press in the page.
  */
+import type * as ComponentsModule from "../../src/routes/components.shared.ts";
 import type * as HandlersModule from "../../src/webui/status/handlers.ts";
 import type * as RenderModule from "../../src/webui/kit/render.ts";
 import type { AccessibleReading, BrowserRow } from "./browser.helpers.ts";
@@ -681,16 +682,17 @@ describe("the page's menus in Chrome", () => {
 
     await using handlers = await pageModule<typeof HandlersModule>(row, "webui/status/handlers.js");
     await using render = await pageModule<typeof RenderModule>(row, "webui/kit/render.js");
+    await using components = await pageModule<typeof ComponentsModule>(row, "routes/components.shared.js");
     await using reader = await boxReader(row);
     const stream = { ...createInitialStreamStatus({ channelName: "An Example Sports Network With A Long Regional Name East", numericStreamId: 1, serviceName: "",
       startTime: Date.now(), url: "https://example.test/long-names" }), heardAt: Date.now(),
     showName: "An Example Show Whose Title Runs Long Enough To Pass A Narrow Window's Width" };
 
-    const { box, open } = await row.page.evaluate((module, kit, read, view, menuId) => {
+    const { box, open } = await row.page.evaluate((module, kit, shared, read, view, menuId) => {
 
       const count = document.getElementById("stream-count");
       const menu = document.getElementById(menuId);
-      const ctx = { document, externals: { channelDisplayHtml: kit.channelDisplayHtml, serviceIconHtml: kit.serviceIconHtml },
+      const ctx = { document, externals: { channelDisplayHtml: shared.channelDisplayHtml, serviceIconHtml: kit.serviceIconHtml },
         state: { ...module.createInitialState(), streamData: { [String(view.id)]: view } } } as unknown as HandlersModule.HandlerContext;
 
       count?.setAttribute("popovertarget", menuId);
@@ -707,7 +709,7 @@ describe("the page's menus in Chrome", () => {
       count?.removeAttribute("popovertarget");
 
       return reading;
-    }, handlers, render, reader, stream, STREAM_MENU);
+    }, handlers, render, components, reader, stream, STREAM_MENU);
 
     assert.deepEqual({ inside: edgeRoom(box) >= MENU_EDGE_ROOM, open }, { inside: true, open: true }, "the streams list opens inside the window by the edge room, " +
       JSON.stringify(box));

@@ -7,10 +7,9 @@ import { ACTIONS, actionAttribute } from "../../routes/clientActions.shared.ts";
 import type { AnnotatedChannel, LineupState } from "../../routes/services.shared.ts";
 import { BROWSE_GUIDE_URLS_DATA, BROWSE_SERVICES_DATA } from "../../routes/config/channels/table.shared.ts";
 import type { BrowseGuideUrls, BrowseService } from "../../routes/config/channels/table.shared.ts";
-import { INDETERMINATE_ATTRIBUTE, generateBadge } from "../../routes/components.shared.ts";
+import { INDETERMINATE_ATTRIBUTE, channelDisplayHtml, generateBadge } from "../../routes/components.shared.ts";
 import { LOGIN_NEEDED, LOGIN_STATUS_HEADER, serviceChannelsPath } from "../../routes/services.shared.ts";
 import { attributeOf, pageElement, placeMarkup } from "../kit/dom.ts";
-import { channelDisplayHtml, serviceIconHtml } from "../kit/render.ts";
 import { dismissToast, showToast } from "../kit/toast.ts";
 import { escapeHtml, html, joinMarkup } from "../../utils/markup.shared.ts";
 import { extractErrorMessage, landedMessage, postJson, readBareAnswer, readBody, requestAnswer, showPersistenceWarning, thrownMessage } from "../kit/answers.ts";
@@ -33,6 +32,7 @@ import { ownEntry } from "../../utils/plainObject.shared.ts";
 import { plural } from "../../utils/words.shared.ts";
 import { readPageData } from "../kit/pageData.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
+import { serviceIconHtml } from "../kit/render.ts";
 
 /* The window steps from the service picker to the picked service's channels, and the channels belong to the service picked, so going back forgets the second
  * step and its marker waits for the next pick. A service the server answers as needing a login shows the login card in the list's place, recorded on the state

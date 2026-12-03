@@ -2848,3 +2848,23 @@ describe("the Sources cell's icon run", () => {
     }
   });
 });
+
+describe("kit/channelTable: a row whose name cell holds its logo", () => {
+
+  test("reads the channel's name as the name cell's text exactly, the logo beside it adding none", async () => {
+
+    // A user channel with a logo lands through the server's patch of its row, as a save's answer lands one, so its name cell holds the logo the server draws.
+    await using ctx = await openLandingPage();
+
+    await mutateChannels((data) => {
+
+      data.channels["logo-row"] = { logoUrl: "https://logo.test/logo-row.png", name: "Logo & Row", url: "https://example.test/logo-row" };
+    });
+    ctx.evaluate("window.harnessExports.channelTable.applyPatch(" + JSON.stringify(buildChannelTablePatch(["logo-row"])) + ");");
+
+    const cell = ctx.document.querySelector("#display-row-logo-row .channel-name-cell");
+
+    assert.ok(cell?.querySelector("img"), "precondition: the name cell holds the logo");
+    assert.equal(cell?.textContent, "Logo & Row", "the cell's text is the name exactly");
+  });
+});

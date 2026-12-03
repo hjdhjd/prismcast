@@ -11,8 +11,8 @@ import { armStalenessCheck, closeWhileLeft, listenStamped, readStreamEvent } fro
 import { buildStreamPopoverContent, copyOverviewAddress, createInitialState, handleChannelUpdate, handleLoginAlert, handleLoginCheck, handleOverviewFacts,
   handleSnapshot, handleSseError, handleStreamAdded, handleStreamHealthChanged, handleStreamRemoved, handleSystemStatusChanged, handleVisibilityChange,
   initIPadTooltips, streamChannelText, toggleStreamDetails, updateDurations } from "./handlers.ts";
-import { channelDisplayHtml, processServiceDisplays, serviceIconHtml } from "../kit/render.ts";
 import { dismissToast, showToast } from "../kit/toast.ts";
+import { processServiceDisplays, serviceIconHtml } from "../kit/render.ts";
 import { registerStreamCount, updateRestartDialogStatus } from "../system/restart.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { ChannelUpdate } from "../../routes/config/channels/table.shared.ts";
@@ -24,6 +24,7 @@ import type { SnapshotEvent } from "../../routes/streams.shared.ts";
 import type { StampedListen } from "../kit/eventStream.ts";
 import { announce } from "../kit/announce.ts";
 import { attributeOf } from "../kit/dom.ts";
+import { channelDisplayHtml } from "../../routes/components.shared.ts";
 import { channelTable } from "../kit/channelTable.ts";
 import { copyToClipboard } from "../kit/clipboard.ts";
 import { dropdowns } from "../kit/dropdowns.ts";

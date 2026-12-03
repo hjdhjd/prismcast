@@ -42,7 +42,10 @@ const { UNSAVED_CHANGE_WARNING } = await import("../../../src/routes/config/http
 const { checkThrowingSetupClosesPage, openLandingPage } = await import("../../helpers/dom.helpers.ts");
 const { patchJson } = await import("../../helpers/integration.helpers.ts");
 const { buildChannelTablePatch } = await import("../../../src/routes/config/channels/table.ts");
+const { buildSnapshotChannelPatch } = await import("../../../src/routes/config/channels/healthBridge.ts");
 const { disablePredefinedChannels, enablePredefinedChannels, mutateChannels } = await import("../../../src/config/userChannels.ts");
+const { getSourceDomain } = await import("../../../src/config/services.ts");
+const { markSignInVerified } = await import("../../../src/config/health.ts");
 const { CONFIG } = await import("../../../src/config/index.ts");
 
 /**
@@ -131,6 +134,40 @@ function renderedStationId(ctx: DisposableDomTestContext, key: string): string |
 function valueOf(ctx: DisposableDomTestContext, id: string): string {
 
   return ctx.evaluate("document.getElementById('" + id + "').value") as string;
+}
+
+/**
+ * Plants a display row whose name cell holds the bare name, as the server renders a channel with no logo, in a table of its own at the body's end, because
+ * happy-dom's parser drops a bare row inserted into the page's own table body. The patch finds the row by its id, so where it stands does not matter.
+ * @param ctx - The DOM test context.
+ * @param key - The row's channel key.
+ * @param name - The channel's name.
+ */
+function plantNameCell(ctx: DisposableDomTestContext, key: string, name: string): void {
+
+  ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<table><tbody><tr id=\"display-row-" + key + "\"><td><span class=\"channel-name-cell\">" + name +
+    "</span></td></tr></tbody></table>');");
+}
+
+/**
+ * A channel row's name cell as a reading finds it: the address of the logo its image shows, null for a cell holding no image, and its text, null with no cell.
+ */
+interface NameCellReading {
+
+  readonly logo: string | null;
+  readonly text: string | null;
+}
+
+/**
+ * Reads a channel row's name cell.
+ * @param ctx - The DOM test context.
+ * @param key - The channel key.
+ * @returns The cell's logo and text.
+ */
+function readNameCell(ctx: DisposableDomTestContext, key: string): NameCellReading {
+
+  return ctx.evaluateJson("(() => { const cell = document.querySelector('#display-row-" + key + " .channel-name-cell'); " +
+    "return { logo: cell?.querySelector('img')?.getAttribute('src') ?? null, text: cell?.textContent ?? null }; })()") as NameCellReading;
 }
 
 /**
@@ -1282,7 +1319,7 @@ describe("kit/clipboard: copyToClipboard", () => {
   });
 });
 
-describe("kit/render: channelDisplayHtml and serviceIconHtml", () => {
+describe("components.shared and kit/render: channelDisplayHtml and serviceIconHtml", () => {
 
   test("channelDisplayHtml mode='text' returns a span with the channel name and no <img>", async () => {
 
@@ -1493,9 +1530,9 @@ describe("kit/render: the image fallback", () => {
 
   test("an image the kit did not mark is left as the browser shows it when it fails to load", async () => {
 
-    /* The fallback runs only the images the kit draws, each carrying its marker, so an image the server renders unmarked, as the page's own logo is, keeps the
-     * browser's broken image. The unmarked image carries a fallback list and a hidden sibling, so a listener that ran every failing image would move the image and
-     * reveal its sibling, and a marked image beside it shows the listener is running.
+    /* The fallback runs only the marked images, those the channel display and the service renderer draw, so an image rendered unmarked, as the page's own logo
+     * is, keeps the browser's broken image. The unmarked image carries a fallback list and a hidden sibling, so a listener that ran every failing image would move
+     * the image and reveal its sibling, and a marked image beside it shows the listener is running.
      */
     await using ctx = await openLandingPage();
 
@@ -2817,26 +2854,55 @@ describe("kit/channelTable: the channelTable object", () => {
     assert.deepEqual([ cb.checked, cb.indeterminate ], [ false, false ], "0 of 0 → unchecked");
   });
 
-  test("applyPatch processes logos by stamping data-logo on the parent td of the matching display row", async () => {
+  test("a logos patch for a bare name cell draws the channel's logo beside its name, as the server draws a row with one", async () => {
 
-    /* The patch.logos field is a key->URL map. For each entry, the patch finds display-row-{key}, locates the .channel-name-cell within it, and stamps
-     * data-logo on the parent td (which processLogos then consumes). We seed a minimal display row inside a synthetic table at the body level - inserting
-     * a bare <tr> via insertAdjacentHTML on the production tbody is dropped by happy-dom's parser (the <tr> needs proper table context to be parsed). The
-     * row id is what the patch handler queries, so location in document is irrelevant.
+    /* The patch.logos field is a key->URL map, and each entry draws into the name cell of the row its key names. The cell holds what the channel display draws
+     * side by side with the row's classes, parsed as the page parses it, which is what the server writes into a row with a logo.
      */
     await using ctx = await openLandingPage();
 
-    ctx.evaluate(
-      "document.body.insertAdjacentHTML('beforeend', " +
-      "'<table><tbody><tr id=\"display-row-customlogo\"><td><span class=\"channel-name-cell\">Custom</span></td></tr></tbody></table>');"
-    );
+    plantNameCell(ctx, "customlogo", "Custom");
+    applyPatch(ctx, { logos: { customlogo: "https://example.test/logo.png" } });
 
-    ctx.evaluate("window.harnessExports.channelTable.applyPatch({ logos: { customlogo: 'https://example.test/logo.png' } });");
+    const [ cell, drawn ] = ctx.evaluateJson("(() => { const parsed = document.createElement('template'); parsed.innerHTML = " +
+      "window.harnessExports.channelDisplayHtml({ logoClass: 'channel-table-logo', logoUrl: 'https://example.test/logo.png', mode: 'both', name: 'Custom', " +
+      "textClass: 'channel-table-text' }); return [ document.querySelector('#display-row-customlogo .channel-name-cell').innerHTML, parsed.innerHTML ]; })()") as
+      string[];
 
-    const row = ctx.document.getElementById("display-row-customlogo");
-    const td = row?.querySelector("td");
+    assert.match(drawn ?? "", /<img/, "precondition: the channel display draws an image");
+    assert.equal(cell, drawn, "the cell holds the logo beside the name");
+  });
 
-    assert.equal(td?.getAttribute("data-logo"), "https://example.test/logo.png");
+  test("a patch's row and a snapshot's row each land holding the logo the server drew, the row landing whole with nothing drawn into its name cell", async () => {
+
+    /* The server draws a row's logo into its markup, so a row a patch lands shows that logo as its own image and the page draws nothing into the row's name cell.
+     * A MutationObserver over the table's body records each child-list change the landing makes, and none may target the landed row's name cell. The snapshot
+     * the status stream sends on a connect carries the rows a sign-in state reads, so cnn's site is marked verified for its row to stand in it.
+     */
+    await using ctx = await openLandingPage();
+
+    await mutateChannels((data) => {
+
+      data.channels["cnn"] = { logoUrl: "https://logo.test/cnn.png" };
+    });
+    markSignInVerified({ domain: getSourceDomain("cnn"), kind: "site" });
+
+    for(const [ what, build ] of [ [ "an update's", (): ChannelTablePatch => buildChannelTablePatch(["cnn"]) ],
+      [ "a snapshot's", (): ChannelTablePatch => buildSnapshotChannelPatch() ] ] as const) {
+
+      const patch = build();
+
+      assert.ok(patch.rows.some((row) => row.key === "cnn"), "precondition: " + what + " patch carries cnn's row");
+
+      ctx.evaluate("window.harnessObserver = new MutationObserver(() => {}); window.harnessObserver.observe(document.querySelector('.channel-table tbody'), " +
+        "{ childList: true, subtree: true });");
+      applyPatch(ctx, patch);
+
+      assert.deepEqual(ctx.evaluateJson("(() => { const cell = document.querySelector('#display-row-cnn .channel-name-cell'); const draws = " +
+        "window.harnessObserver.takeRecords().filter((record) => record.target === cell).length; window.harnessObserver.disconnect(); " +
+        "return { draws, logo: cell.querySelector('img')?.getAttribute('src') ?? null }; })()"), { draws: 0, logo: "https://logo.test/cnn.png" },
+      what + " row lands whole, holding its logo");
+    }
   });
 
   test("a patched row takes the class the server rendered, whichever it holds, because the page holds no pass of its own over the rows", async () => {
@@ -2997,27 +3063,60 @@ describe("kit/channelTable: the channelTable object", () => {
     assert.equal(ctx.evaluate("document.querySelector('.channel-table').getAttribute('data-sort-field')"), "name", "the table should stay sorted as clicked");
   });
 
-  test("processLogos renders channelDisplayHtml into td[data-logo] cells and marks them processed", async () => {
+  test("a logos patch naming the address a cell shows draws nothing, its image the same element whether it loaded or failed", async () => {
 
-    /* processLogos walks every td that carries data-logo, finds the .channel-name-cell within, and replaces its innerHTML with the channelDisplayHtml output.
-     * The processed cell is stamped data-logo-processed='1' to prevent re-processing.
-     *
-     * We use a body-level synthetic table (the tbody.insertAdjacentHTML('beforeend', '<tr>') path drops content in happy-dom for parser-context reasons).
+    /* A cell's drawn logo is read from the image it holds, so the address it already shows draws nothing. A channel's image carries no fallback list, so a failed
+     * image keeps the address it was drawn with, hidden, and the same address after the failure draws nothing as well.
      */
     await using ctx = await openLandingPage();
 
-    ctx.evaluate(
-      "document.body.insertAdjacentHTML('beforeend', " +
-      "'<table><tbody><tr id=\"display-row-pl1\"><td data-logo=\"https://logo.test/a.png\"><span class=\"channel-name-cell\">PL1</span></td></tr></tbody></table>');"
-    );
+    plantNameCell(ctx, "pl1", "PL1");
+    applyPatch(ctx, { logos: { pl1: "https://logo.test/a.png" } });
+    ctx.evaluate("window.harnessImage = document.querySelector('#display-row-pl1 .channel-name-cell img');");
+    applyPatch(ctx, { logos: { pl1: "https://logo.test/a.png" } });
 
-    ctx.evaluate("window.harnessExports.channelTable.processLogos();");
+    assert.equal(ctx.evaluate("document.querySelector('#display-row-pl1 .channel-name-cell img') === window.harnessImage"), true, "the drawn image stays");
 
-    const cell = ctx.document.querySelector("#display-row-pl1 td");
-    const nameSpan = cell?.querySelector(".channel-name-cell");
+    ctx.evaluate("window.harnessImage.dispatchEvent(new Event('error'));");
+    applyPatch(ctx, { logos: { pl1: "https://logo.test/a.png" } });
 
-    assert.equal(cell?.getAttribute("data-logo-processed"), "1", "cell should be marked processed");
-    assert.ok(nameSpan?.querySelector("img"), "channel-name-cell should now contain an <img> rendered by channelDisplayHtml");
+    assert.deepEqual(ctx.evaluateJson("(() => { const image = document.querySelector('#display-row-pl1 .channel-name-cell img'); " +
+      "return [ image === window.harnessImage, image.hidden ]; })()"), [ true, true ], "the failed image stays, hidden");
+  });
+
+  test("a logos patch naming another address than the one a cell shows draws the cell again with it", async () => {
+
+    await using ctx = await openLandingPage();
+
+    plantNameCell(ctx, "pl1", "PL1");
+    applyPatch(ctx, { logos: { pl1: "https://logo.test/a.png" } });
+    applyPatch(ctx, { logos: { pl1: "https://logo.test/b.png" } });
+
+    assert.deepEqual(readNameCell(ctx, "pl1"), { logo: "https://logo.test/b.png", text: "PL1" }, "the cell shows the new address beside the name");
+  });
+
+  test("a logos patch naming a refused address for a bare cell draws no image, the cell keeping the name alone", async () => {
+
+    await using ctx = await openLandingPage();
+
+    plantNameCell(ctx, "pl1", "PL1");
+    applyPatch(ctx, { logos: { pl1: "javascript:alert(1)" } });
+
+    assert.deepEqual(readNameCell(ctx, "pl1"), { logo: null, text: "PL1" }, "the bare cell stays the name alone");
+  });
+
+  test("a logos patch naming a refused address for a cell drawn with another draws the name alone, as a reload draws it", async () => {
+
+    await using ctx = await openLandingPage();
+
+    plantNameCell(ctx, "pl1", "PL1");
+    applyPatch(ctx, { logos: { pl1: "https://logo.test/a.png" } });
+
+    assert.deepEqual(readNameCell(ctx, "pl1"), { logo: "https://logo.test/a.png", text: "PL1" }, "precondition: the cell is drawn with a valid address");
+
+    applyPatch(ctx, { logos: { pl1: "javascript:alert(1)" } });
+
+    assert.deepEqual(readNameCell(ctx, "pl1"), { logo: null, text: "PL1" }, "the drawn cell takes the name alone");
   });
 
   test("insertRow places a new row in the correct sort position based on the current table sort field", async () => {
@@ -3202,7 +3301,7 @@ describe("kit/channelTable: channelTable holds a row's update while its editor h
     assert.equal(renderedStationId(ctx, "abc"), original, "the row should still show the render it had before the update");
   });
 
-  test("a logo stamped during a hold, the held render carrying no logo, is on the row after the release", async () => {
+  test("a logo a logos patch names during a hold, the held render carrying no logo, is on the row after the release", async () => {
 
     await using ctx = await openLandingPage();
 
@@ -3213,17 +3312,14 @@ describe("kit/channelTable: channelTable holds a row's update while its editor h
     const heldRow = patch.rows[0];
 
     assert.ok(heldRow?.action === "update", "precondition: the patch updates abc's row");
-    assert.doesNotMatch(heldRow.displayRow, /data-logo=/, "the held render should carry no logo, so only the recorded stamp can add one");
+    assert.doesNotMatch(heldRow.displayRow, /<img/, "the held render should carry no logo, so only the logo recorded on the hold can add one");
 
     applyPatch(ctx, patch);
     applyPatch(ctx, { logos: { abc: "https://logo.test/abc.png" } });
     closeEditForm(ctx, "abc");
 
-    const cell = ctx.document.querySelector("#display-row-abc .channel-name-cell")?.parentElement;
-
     assert.equal(renderedStationId(ctx, "abc"), "90909", "the release should apply the held render");
-    assert.equal(cell?.getAttribute("data-logo"), "https://logo.test/abc.png", "the logo stamped during the hold should be on the released row");
-    assert.ok(cell.querySelector("img"), "the released row should render the logo");
+    assert.equal(readNameCell(ctx, "abc").logo, "https://logo.test/abc.png", "the logo named during the hold should be drawn on the released row");
   });
 
   test("a release with nothing held, or with the editor still open, changes nothing", async () => {
@@ -4156,11 +4252,11 @@ describe("kit/render: escapeHtml and the renderers that consume it", () => {
   });
 });
 
-describe("kit: safeUrl and renderer URL handling", () => {
+describe("webUrl.shared: safeUrl and renderer URL handling", () => {
 
   test("the shared utilities script installs window.safeUrl and it gates schemes", async () => {
 
-    /* The page's URL check is the kit's safeUrl, beside the escaper. This asserts that the check the page holds works in a real DOM: http/https/relative pass
+    /* The page's URL check is the shared safeUrl, beside the escaper. This asserts that the check the page holds works in a real DOM: http/https/relative pass
      * through and a javascript: scheme collapses to the empty string.
      */
     await using ctx = await openLandingPage();

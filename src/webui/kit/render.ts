@@ -1,55 +1,27 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * render.ts: The page's markup for a channel's logo and name and a service's icon and name, and the fallback an image runs through when it fails to load.
+ * render.ts: The page's markup for a service's icon and name, the drawing of each service display the page holds, and the fallback an image runs through when it
+ * fails to load, with its start.
  */
-import { SERVICE_DISPLAY, SERVICE_ICON_CLASSES, SERVICE_ICON_TILE_CLASS } from "../../routes/components.shared.ts";
+import { IMAGE_FALLBACK_ATTRIBUTE, SERVICE_DISPLAY, SERVICE_ICON_CLASSES, SERVICE_ICON_TILE_CLASS, displayNameSpan,
+  markedImage } from "../../routes/components.shared.ts";
 import { escapeHtml, html } from "../../utils/markup.shared.ts";
+import type { DisplayMode } from "../../routes/components.shared.ts";
 import type { Markup } from "../../utils/markup.shared.ts";
 import { placeMarkup } from "./dom.ts";
-import { safeUrl } from "./safeUrl.ts";
+import { safeUrl } from "../../utils/webUrl.shared.ts";
 
-/* Each renderer escapes the name once, through the escaper the server shares, and reuses it for the text and the title and alt attributes, so a caller passes the
- * raw name and this is the one escape of a channel's or a service's name wherever it is drawn: the status display, the channel table and the Browse wizard among
- * them. A URL written into an attribute that loads it is vetted for its scheme first and escaped after, escapeHtml(safeUrl(url)). A channel's classes are markup
- * each caller builds once from its class words, so they join as they stand and a draw escapes nothing more for them, and a service's are the shared classes of
- * the size the caller asks for, which the stylesheet sizes.
+/* A service's icon and name are drawn through the image and name writers the channel display shares, so the service renderer escapes the name once and vets a
+ * URL for its scheme before escaping it, as the channel display does, and a service's classes are the shared classes of the size the caller asks for, which the
+ * stylesheet sizes.
  *
- * Every image a renderer draws carries the fallback's marker, and one listener on the document runs each marked image that fails to load through the fallback, so
- * the markup holds no handler of its own. An image's error does not bubble, so the listener hears it in the capture phase, and the marker keeps it to the images
- * drawn here: the page's own logo, which the server renders unmarked, keeps the browser's broken image.
+ * Every image those writers draw carries the fallback's marker, the channel logos the server draws into its rows among them, and one listener on the document
+ * runs each marked image that fails to load through the fallback. An image's error does not bubble, so the listener hears it in the capture phase, and the
+ * marker keeps it to the marked images: the page's own logo, which the server renders unmarked, keeps the browser's broken image.
  */
-
-// The attribute marking an image the fallback runs.
-const FALLBACK_ATTRIBUTE = "data-img-fallback";
 
 // The reader of a name's characters as a person reads them, built once because the channel table draws a service's tile on every row.
 const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-
-/**
- * How a channel or service is drawn: its image with its name hidden as the image's fallback, its image and its name side by side, or its name alone.
- */
-export type DisplayMode = "both" | "logo" | "text";
-
-/**
- * The channel channelDisplayHtml draws, and how.
- */
-export interface ChannelDisplayOptions {
-
-  // The image's class.
-  readonly logoClass: Markup;
-
-  // The logo's URL, or empty for none.
-  readonly logoUrl: string;
-
-  // How the channel is drawn, logo when absent.
-  readonly mode?: DisplayMode;
-
-  // The channel's name.
-  readonly name: string;
-
-  // The name's class.
-  readonly textClass: Markup;
-}
 
 /**
  * The service serviceIconHtml draws, and how.
@@ -76,68 +48,6 @@ export interface ServiceIconOptions {
 
   // Draws the icon and the name at the small size, a login row's and a stream's source's, rather than the standard size. False when absent.
   readonly small?: boolean;
-}
-
-/**
- * What markedImage writes on the image.
- */
-interface MarkedImageOptions {
-
-  // The image's alternative text, empty for an image a visible name stands beside.
-  readonly alt: Markup;
-
-  // The addresses the fallback tries after the source, pipe-separated, absent for none.
-  readonly fallbacks?: Markup;
-
-  // The image's class.
-  readonly imageClass: Markup;
-
-  // Loads the image when it nears the view rather than at once.
-  readonly lazy?: boolean;
-
-  // The image's source.
-  readonly src: Markup;
-
-  // The image's title.
-  readonly title: Markup;
-}
-
-// Writes the image a renderer draws, marked for the fallback, so a failed load runs through it.
-function markedImage({ alt, fallbacks, imageClass, lazy = false, src, title }: MarkedImageOptions): Markup {
-
-  return html("<img ", lazy ? "loading=\"lazy\" " : "", "src=\"", src, "\" class=\"", imageClass, "\" alt=\"", alt, "\" title=\"", title, "\"",
-    (fallbacks === undefined) ? "" : html(" data-fallbacks=\"", fallbacks, "\""), " ", FALLBACK_ATTRIBUTE, ">");
-}
-
-// Writes a drawn name, hidden for the name logo mode keeps as its image's fallback, which the fallback reveals once the image fails.
-function nameSpan(textClass: Markup, safeName: Markup, hidden = false): Markup {
-
-  return html("<span class=\"", textClass, "\"", hidden ? " hidden" : "", ">", safeName, "</span>");
-}
-
-/**
- * Draws a channel's logo and name. Logo mode, the default, shows the logo with the name hidden as the image's fallback; both shows the logo and the name side by
- * side, the image hidden when it fails; and text, or no logo, shows the name alone.
- * @param options - The channel and how it is drawn.
- * @returns The markup.
- */
-export function channelDisplayHtml({ logoClass, logoUrl, mode = "logo", name, textClass }: ChannelDisplayOptions): Markup {
-
-  const safeName = escapeHtml(name);
-
-  if((mode === "text") || !logoUrl) {
-
-    return nameSpan(textClass, safeName);
-  }
-
-  const safeLogo = escapeHtml(safeUrl(logoUrl));
-
-  if(mode === "both") {
-
-    return html(markedImage({ alt: html(), imageClass: logoClass, src: safeLogo, title: safeName }), nameSpan(textClass, safeName));
-  }
-
-  return html(markedImage({ alt: safeName, imageClass: logoClass, src: safeLogo, title: safeName }), nameSpan(textClass, safeName, true));
 }
 
 /**
@@ -171,18 +81,34 @@ function imgFallback(img: HTMLImageElement): void {
 }
 
 /**
- * Starts the image fallback: one listener on the document, in the capture phase, that runs each marked image failing to load through its fallbacks.
+ * Starts the image fallback: one listener on the document, in the capture phase, that runs each marked image failing to load through its fallbacks, then one
+ * sweep of the marked images the page holds as the listener stands, because a logo the server drew into a row can fail before the page's entry runs, its error
+ * gone before any listener heard it. The sweep runs once, synchronously: an image that is complete with a natural width of zero runs through decode(), and one
+ * whose decode() rejects runs through the fallback. The natural width passes over every image that loaded at no cost, Chrome and Safari reading a width above
+ * zero for each, an SVG with no size of its own among them, and decode() is the platform's own answer to whether an image is usable. An image still loading
+ * meets the listener instead, and one the listener has already hidden is hidden again to no effect.
  * @param signal - The page's signal, which owns the listener.
  */
 export function startImageFallback(signal: AbortSignal): void {
 
   document.addEventListener("error", (event) => {
 
-    if((event.target instanceof HTMLImageElement) && event.target.hasAttribute(FALLBACK_ATTRIBUTE)) {
+    if((event.target instanceof HTMLImageElement) && event.target.hasAttribute(IMAGE_FALLBACK_ATTRIBUTE)) {
 
       imgFallback(event.target);
     }
   }, { capture: true, signal });
+
+  for(const image of document.querySelectorAll<HTMLImageElement>("img[" + IMAGE_FALLBACK_ATTRIBUTE + "]")) {
+
+    if(image.complete && (image.naturalWidth === 0)) {
+
+      void image.decode().catch(() => {
+
+        imgFallback(image);
+      });
+    }
+  }
 }
 
 /**
@@ -216,7 +142,7 @@ export function serviceIconHtml({ domain, eager = false, iconUrl = "", label, mo
 
   if((mode === "text") || ((mode === "both") && !domain)) {
 
-    return nameSpan(textClass, safeName);
+    return displayNameSpan(textClass, safeName);
   }
 
   const tile = (hidden: boolean): Markup => html("<span class=\"", SERVICE_ICON_TILE_CLASS, "\" title=\"", safeLabel, "\"", hidden ? " hidden" : "", ">",
@@ -239,7 +165,7 @@ export function serviceIconHtml({ domain, eager = false, iconUrl = "", label, mo
 
   if(mode === "both") {
 
-    return html(markedImage({ ...image, alt: html() }), nameSpan(textClass, safeName));
+    return html(markedImage({ ...image, alt: html() }), displayNameSpan(textClass, safeName));
   }
 
   return html(markedImage({ ...image, alt: safeLabel }), tile(true));

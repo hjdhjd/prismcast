@@ -10,6 +10,7 @@
  * control's choice with the mode it resolves the page to.
  * Each row asserts the page as it stands and reads no script's text, so the same rows judge the page whatever form its scripts take.
  */
+import type * as ComponentsModule from "../../src/routes/components.shared.ts";
 import type * as HandlersModule from "../../src/webui/status/handlers.ts";
 import type * as RenderModule from "../../src/webui/kit/render.ts";
 import { CHANNELS_SUBTABS, CHANNELS_SUBTAB_GROUP, CONFIG_SUBTABS, CONFIG_SUBTAB_GROUP, MAIN_TABS, MAIN_TAB_GROUP } from "../../src/routes/root/tabGroups.shared.ts";
@@ -1389,6 +1390,7 @@ describe("the landing page in Chrome", () => {
 
     await using handlers = await pageModule<typeof HandlersModule>(row, "webui/status/handlers.js");
     await using render = await pageModule<typeof RenderModule>(row, "webui/kit/render.js");
+    await using components = await pageModule<typeof ComponentsModule>(row, "routes/components.shared.js");
 
     // A stream in each health state the status stream sends, as the server's status names it, the healthy one second. The map's keys are those states, which
     // Object.keys reads as strings.
@@ -1406,7 +1408,7 @@ describe("the landing page in Chrome", () => {
       color: await resolveEach("color", [ "var(--text-muted)", ...states.map((health) => "var(--stream-" + health + ")") ])
     };
 
-    const readings = await row.page.evaluate((module, kit, views, wanted) => {
+    const readings = await row.page.evaluate((module, kit, shared, views, wanted) => {
 
       const misses: string[] = [];
 
@@ -1423,7 +1425,7 @@ describe("the landing page in Chrome", () => {
       };
 
       // The display's context over the page's document, holding the drawing collaborators these writers call, which no other collaborator here is.
-      const ctx = { document, externals: { channelDisplayHtml: kit.channelDisplayHtml, serviceIconHtml: kit.serviceIconHtml },
+      const ctx = { document, externals: { channelDisplayHtml: shared.channelDisplayHtml, serviceIconHtml: kit.serviceIconHtml },
         state: module.createInitialState() } as unknown as HandlersModule.HandlerContext;
       const indicator = (): Element | null => document.querySelector("#system-health .status-dot");
 
@@ -1471,7 +1473,7 @@ describe("the landing page in Chrome", () => {
       const healthy = document.querySelector(".stream-row[data-health=\"healthy\"]");
 
       return { healthyEven: healthy?.matches(":nth-child(even)") ?? false, listDots: listDots.length, misses, rows: document.querySelectorAll(".stream-row").length };
-    }, handlers, render, streams, resolved);
+    }, handlers, render, components, streams, resolved);
 
     assert.deepEqual({ healthyEven: readings.healthyEven, listDots: readings.listDots, rows: readings.rows }, { healthyEven: true, listDots: streams.length,
       rows: streams.length }, "precondition: a stream row and a streams-list row stand for each health state, the healthy row in an even place");
