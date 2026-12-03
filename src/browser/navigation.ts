@@ -111,7 +111,7 @@ interface DocumentWaitOptions {
   // The longest the wait runs, in milliseconds, at or under PAGE_WAIT_LIMIT_MS.
   readonly ceilingMs: number;
 
-  // The clock the page wait and the settle's remainder run on.
+  // The clock the page wait and the settle's remainder run on, the remainder read as a difference of its monotonic readings.
   readonly clock: Clock;
 
   // What the wait is for, as the page wait's give-up names it.
@@ -140,7 +140,7 @@ interface DocumentWaitOptions {
  */
 async function waitForDocument({ ceilingMs, clock, describe, navigate, page, readiness, requestedUrl }: DocumentWaitOptions): Promise<void> {
 
-  const startedAt = clock.now();
+  const startedAt = clock.monotonic();
   const navigation = async (): Promise<Nullable<HTTPResponse>> => navigate(ceilingMs + NAVIGATION_RELEASE_MARGIN_MS);
 
   // The readiness is built once and raced whole. A load's ceiling never passes the page wait's limit, so the wait runs one slice and asks for it once.
@@ -165,7 +165,7 @@ async function waitForDocument({ ceilingMs, clock, describe, navigate, page, rea
 
   if(readiness === "networkIdle") {
 
-    await settleNetwork(page, Math.min(CONFIG.streaming.navigationTimeout, ceilingMs - (clock.now() - startedAt) - SETTLE_IDLE_MS, CONFIG.streaming.videoTimeout));
+    await settleNetwork(page, Math.min(CONFIG.streaming.navigationTimeout, ceilingMs - (clock.monotonic() - startedAt) - SETTLE_IDLE_MS, CONFIG.streaming.videoTimeout));
   }
 }
 

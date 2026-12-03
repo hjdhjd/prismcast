@@ -4,7 +4,8 @@
  */
 import { BROADCAST_NETWORKS, attemptGuideRecovery, createEmptyDiscoveryGuard, logAvailableChannels, normalizeChannelName, settleGuideRead, untilSelector,
   waitOnGuide, walkIntoDraft } from "../../browser/tuning/shared.ts";
-import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, GuideLineup, Nullable, ProviderModule } from "../../types/index.ts";
+import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, GuideLineup, GuideRunOptions, Nullable,
+  ProviderModule } from "../../types/index.ts";
 import { LOG, evaluateWithAbort, formatError } from "../../utils/index.ts";
 import { createProviderChannelCache, dedupeCacheEntries } from "../../browser/tuning/cache.ts";
 import { CONFIG } from "../../config/index.ts";
@@ -14,6 +15,7 @@ import type { PersistedLineupChannel } from "../../config/providerLineups.ts";
 import type { ProviderChannelCacheTarget } from "../../browser/tuning/cache.ts";
 import { loadDocument } from "../../browser/navigation.ts";
 import { spectrumSignIn as signIn } from "./signIn.ts";
+import { systemClock } from "homebridge-plugin-utils";
 
 // Base URL for Spectrum TV watch page navigation.
 const SPECTRUM_BASE_URL = "https://watch.spectrum.net";
@@ -145,11 +147,12 @@ async function discoverGuideChannels(page: Page): Promise<RawSpectrumChannel[]> 
  * Reads the guide until its rows and the names they carry have held for the settle's quiet window. A row falls back to its call sign until its rowheader arrives, so
  * the count adds the rows carrying a name, and rowheaders landing after the rows hold the wait open.
  * @param page - The Puppeteer page object positioned on the Spectrum guide.
+ * @param options - The clock the settling read runs on. See GuideRunOptions.
  * @returns The last read's rows and whether the count held.
  */
-async function settleGuideChannels(page: Page): Promise<GuideSettle<RawSpectrumChannel>> {
+async function settleGuideChannels(page: Page, { clock = systemClock }: GuideRunOptions = {}): Promise<GuideSettle<RawSpectrumChannel>> {
 
-  return settleGuideRead({ count: (rows): number => rows.length + rows.filter((row) => row.displayName !== row.callsign).length,
+  return settleGuideRead({ clock, count: (rows): number => rows.length + rows.filter((row) => row.displayName !== row.callsign).length,
     describe: "the Spectrum guide to fill in", page, read: async (): Promise<RawSpectrumChannel[]> => discoverGuideChannels(page) });
 }
 
@@ -372,16 +375,17 @@ function clearSpectrumCache(): void {
  * 6. Load the matched watch URL through the shared document load, under the navigation timeout - direct URL navigation with no clicking.
  * @param page - The Puppeteer page object.
  * @param profile - The resolved site profile with a non-null channelSelector (channel name, e.g., "ESPN", "CNN", "NBC").
+ * @param options - The clock the strategy's waits, its recovery and the watch page's load run on. See GuideRunOptions.
  * @returns Result object with success status and optional failure reason.
  */
-async function spectrumGridStrategy(page: Page, profile: ChannelSelectionProfile): Promise<ChannelSelectorResult> {
+async function spectrumGridStrategy(page: Page, profile: ChannelSelectionProfile, { clock = systemClock }: GuideRunOptions = {}): Promise<ChannelSelectorResult> {
 
   const channelName = profile.channelSelector;
 
   // Wait for the guide grid to render. The read below holds until what it counts has stopped changing.
   try {
 
-    await waitOnGuide({ describe: "the Spectrum guide's first row", page, ready: untilSelector(page, "li.channel-header-row") });
+    await waitOnGuide({ clock, describe: "the Spectrum guide's first row", page, ready: untilSelector(page, "li.channel-header-row") });
   } catch {
 
     return { guideUnavailable: true, reason: "Spectrum guide grid did not load.", success: false };
@@ -390,7 +394,7 @@ async function spectrumGridStrategy(page: Page, profile: ChannelSelectionProfile
   // Discover all channels from the guide grid. The read fills a draft taken as it begins, and its commit replaces the lineup the cache holds.
   const draft = spectrumCache.refresh();
 
-  let { rows: allChannels, settled } = await settleGuideChannels(page);
+  let { rows: allChannels, settled } = await settleGuideChannels(page, { clock });
 
   // If the guide loaded but no channels were discovered, the guide is in a degraded state - the grid container rendered but channel entries were not populated.
   // This can happen when stale AngularJS template or API response caches become inconsistent. Track consecutive occurrences and attempt recovery by clearing
@@ -401,9 +405,10 @@ async function spectrumGridStrategy(page: Page, profile: ChannelSelectionProfile
 
       allChannels = await attemptGuideRecovery(page, {
 
+        clock,
         discover: async (recovered: Page): Promise<RawSpectrumChannel[]> => {
 
-          const recovery = await settleGuideChannels(recovered);
+          const recovery = await settleGuideChannels(recovered, { clock });
 
           settled = recovery.settled;
 
@@ -454,7 +459,7 @@ async function spectrumGridStrategy(page: Page, profile: ChannelSelectionProfile
 
   try {
 
-    await loadDocument(page, spectrumWatchUrl(entry.tmsid), { ceilingMs: CONFIG.streaming.navigationTimeout, readiness: "load" });
+    await loadDocument(page, spectrumWatchUrl(entry.tmsid), { ceilingMs: CONFIG.streaming.navigationTimeout, clock, readiness: "load" });
   } catch(error) {
 
     return { cause: error, reason: "Failed to navigate to Spectrum watch page: " + formatError(error) + ".", success: false };
@@ -487,9 +492,10 @@ async function resolveSpectrumDirectUrl(channelSelector: string, _page: Page): P
  * then extracts all streamable channels until what the read counts has held into a draft of the cache, which the walk commits only while its page is still open. A
  * walk its caller stopped leaves the lineup the cache holds in place, and so does an empty read.
  * @param page - The Puppeteer page object.
+ * @param options - The clock the walk's wait and its settling read run on. See GuideRunOptions.
  * @returns The discovered channels with affiliate tagging and Gracenote station IDs, and whether they are the whole lineup.
  */
-async function discoverSpectrumChannels(page: Page): Promise<GuideLineup> {
+async function discoverSpectrumChannels(page: Page, { clock = systemClock }: GuideRunOptions = {}): Promise<GuideLineup> {
 
   return walkIntoDraft({
 
@@ -501,13 +507,13 @@ async function discoverSpectrumChannels(page: Page): Promise<GuideLineup> {
       // Wait for at least one channel header row to confirm the guide grid has rendered, holding while the guide makes progress up to the walk's budget.
       try {
 
-        await waitOnGuide({ describe: "the Spectrum guide's first row", page, ready: untilSelector(page, "li.channel-header-row") });
+        await waitOnGuide({ clock, describe: "the Spectrum guide's first row", page, ready: untilSelector(page, "li.channel-header-row") });
       } catch {
 
         return [];
       }
 
-      const { rows: allChannels, settled } = await settleGuideChannels(page);
+      const { rows: allChannels, settled } = await settleGuideChannels(page, { clock });
 
       // An empty read is never written over the held lineup. Empty results can indicate no subscription or transient failures.
       if(allChannels.length === 0) {

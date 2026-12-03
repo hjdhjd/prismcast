@@ -37,6 +37,7 @@ import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import os from "node:os";
 import path from "node:path";
 import { settleProviderLineupWrites } from "../config/providerLineups.helpers.ts";
+import { systemClock } from "homebridge-plugin-utils";
 
 // The HBO Max guide URL and the channel the persisted lineup names, the provider whose strategy publishes the direct-URL resolve and invalidate hooks, so the
 // hint is resolved and judged for real.
@@ -142,6 +143,7 @@ const deps: CreatePageWithCaptureDeps = {
 
     return null;
   },
+  clock: systemClock,
   emulateCaptureSurface: async (): Promise<PixelSize> => SURFACE,
   getCurrentBrowser: async (): Promise<Browser> => ({} as unknown as Browser),
   installActivationHeal: async (): Promise<void> => { /* The activation heal is not what this path measures. */ },

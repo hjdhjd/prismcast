@@ -1161,7 +1161,7 @@ describe("watchForLoginPage", () => {
    * the read that cadence releases settle in turn.
    */
   function startWatch(page: Page, indicators: AuthWallIndicators = INDICATORS): {
-    answer: Promise<Nullable<BlockedPageClassification>>; settled: () => boolean; step: () => Promise<void>; stop: () => void;
+    answer: Promise<Nullable<BlockedPageClassification>>; clock: TestClock; settled: () => boolean; step: () => Promise<void>; stop: () => void;
   } {
 
     const watchClock = new TestClock();
@@ -1175,6 +1175,7 @@ describe("watchForLoginPage", () => {
     return {
 
       answer,
+      clock: watchClock,
       settled: (): boolean => settled,
       step: async (): Promise<void> => {
 
@@ -1206,6 +1207,41 @@ describe("watchForLoginPage", () => {
 
     assert.equal(watch.settled(), true, "the read at the hold's end answers");
     assert.deepEqual(await watch.answer, LOGIN_PAGE, "the answer is the classification a declared selector match gives, naming the guide the read asked for");
+  });
+
+  /* The hold is a difference of the clock's monotonic readings, so a step of the time of day once the marker has first shown moves neither of its points: the
+   * read a cadence short of the hold leaves the watch holding on, and the read at the hold's end answers.
+   */
+  const holdsAcrossWallStep = async (stepMs: number): Promise<void> => {
+
+    const { page } = makeDomBackedPage(MARKER_PAGE, LOGIN_URL, [".provider-wall"]);
+    const watch = startWatch(page);
+
+    await settle();
+    watch.clock.stepWall(stepMs);
+
+    for(let elapsed = INTERVAL_MS; elapsed < HOLD_MS; elapsed += INTERVAL_MS) {
+
+      // eslint-disable-next-line no-await-in-loop -- Each read settles before the clock releases the next.
+      await watch.step();
+
+      assert.equal(watch.settled(), false, "the watch holds on at " + String(elapsed) + " ms, short of the hold");
+    }
+
+    await watch.step();
+
+    assert.equal(watch.settled(), true, "the read at the hold's end answers");
+    assert.deepEqual(await watch.answer, LOGIN_PAGE, "with the login page's classification");
+  };
+
+  test("a marker shown across the hold answers at the hold's end when the time of day steps forward an hour", async () => {
+
+    await holdsAcrossWallStep(3600000);
+  });
+
+  test("a marker shown across the hold answers at the hold's end when the time of day steps back an hour", async () => {
+
+    await holdsAcrossWallStep(-3600000);
   });
 
   test("a marker shown for less than the hold restarts it at each read that finds none, and never answers", async () => {

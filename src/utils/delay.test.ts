@@ -10,6 +10,7 @@ import { TestClock, advanceThroughSchedule, drainClock, settle } from "homebridg
 import { TimeLimitError, boundedWait, delay, pollUntil, timeoutSignal, waitWithTimeout } from "./delay.ts";
 import { describe, test } from "node:test";
 import type { Clock } from "homebridge-plugin-utils";
+import type { Nullable } from "../types/index.ts";
 import assert from "node:assert/strict";
 import { systemClock } from "homebridge-plugin-utils";
 
@@ -29,7 +30,7 @@ describe("timeoutSignal", () => {
     const timeout = timeoutSignal(1000, { clock, reason });
 
     assert.equal(clock.pending, 1, "the bound is registered on the injected clock");
-    assert.equal(clock.nextDeadline, 1000, "the bound comes due at the duration it was given");
+    assert.equal((clock.nextDeadline ?? -1) - clock.monotonic(), 1000, "the bound comes due at the duration it was given");
 
     clock.advance(999);
 
@@ -170,7 +171,7 @@ describe("waitWithTimeout", () => {
     // The expectation is attached before the clock is driven, so the rejection the advance releases is observed rather than unhandled.
     const rejection = assert.rejects(bounded, (error: unknown) => error === reason, "the supplied error object itself is thrown, by reference");
 
-    assert.equal(clock.nextDeadline, 1000, "the bound is armed at the duration the caller asked for");
+    assert.equal((clock.nextDeadline ?? -1) - clock.monotonic(), 1000, "the bound is armed at the duration the caller asked for");
 
     clock.advance(1000);
 
@@ -276,7 +277,7 @@ describe("boundedWait", () => {
     const { promise: never } = Promise.withResolvers<string>();
     const lapsing = boundedWait(never, 60000, { clock });
 
-    assert.equal(clock.nextDeadline, 60000, "the bound is armed at the duration the caller asked for");
+    assert.equal((clock.nextDeadline ?? -1) - clock.monotonic(), 60000, "the bound is armed at the duration the caller asked for");
 
     clock.advance(60000);
 
@@ -479,6 +480,49 @@ describe("pollUntil", () => {
     assert.equal(clock.requested.length, outcome.reads - 1, "one cadence sleep between each pair of reads");
     assert.equal(steps, outcome.reads - 1, "the drain stepped exactly the cadences the poll registered");
     assert.equal(clock.now(), (outcome.reads - 1) * cadenceMs, "virtual time advanced by exactly the cadences the poll released");
+  });
+
+  /* The ceiling is a difference of the clock's monotonic readings, so a step of the time of day while a read is out moves neither of its points: a read that
+   * answers a millisecond short of the ceiling is followed by another after the cadence, and that read, landing at the ceiling, lapses the poll.
+   */
+  const lapsesAcrossWallStep = async (stepMs: number): Promise<void> => {
+
+    const clock = new TestClock();
+    const firstRead = Promise.withResolvers<string>();
+    const outcome: { settled: Nullable<PollSettled<string>> } = { settled: null };
+
+    let reads = 0;
+
+    void pollUntil({ cadenceMs: 1, ceilingMs: 1000, clock, read: async (): Promise<string> => {
+
+      reads++;
+
+      return (reads === 1) ? firstRead.promise : "minimized";
+    }, until: (state: string): boolean => state === "normal" }).then((settled) => { outcome.settled = settled; });
+
+    await settle();
+    clock.stepWall(stepMs);
+    clock.advance(999);
+    firstRead.resolve("minimized");
+    await settle();
+
+    assert.equal(outcome.settled, null, "a read answering a millisecond short of the ceiling leaves the poll running");
+    assert.equal(clock.pending, 1, "its cadence parked on the clock");
+
+    clock.advance(1);
+    await settle();
+
+    assert.deepEqual(outcome.settled, { reads: 2, status: "lapsed", value: "minimized" }, "and the read at the ceiling lapses it");
+  };
+
+  test("lapses at the ceiling when the time of day steps forward an hour", async () => {
+
+    await lapsesAcrossWallStep(3600000);
+  });
+
+  test("lapses at the ceiling when the time of day steps back an hour", async () => {
+
+    await lapsesAcrossWallStep(-3600000);
   });
 
   test("propagates a read's rejection and stops polling there", async () => {

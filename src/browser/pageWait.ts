@@ -54,7 +54,8 @@ export interface PageWaitOptions<T> {
   // The longest the wait runs, in milliseconds, whatever progress the page shows.
   readonly ceilingMs: number;
 
-  // The clock the stall window, the ceiling and the slices run on. Defaults to the system clock; a test passes a virtual clock and advances it.
+  // The clock the stall window, the ceiling and the slices run on, each window measured as a difference of its monotonic readings. Defaults to the system clock;
+  // a test passes a virtual clock and advances it.
   readonly clock?: Clock;
 
   // What the wait is for, as a noun phrase its give-up and its log lines name, such as "the page at https://example.com/ to load".
@@ -180,7 +181,7 @@ export function isPageGiveUp(error: unknown): boolean {
 // narrowing of a local cannot see.
 interface PageWatch {
 
-  // The page's last activity and when it came.
+  // The page's last activity and when it came, as the clock's monotonic reading.
   activity: Nullable<{ readonly at: number; readonly url: string }>;
 
   // Whether the main frame has committed the navigation the page is loading.
@@ -192,7 +193,7 @@ interface PageWatch {
   // The main-frame navigation request the page is loading, when the wait saw it.
   navigation: Nullable<HTTPRequest>;
 
-  // When the page last showed progress, the point the stall window runs from.
+  // When the page last showed progress, as the clock's monotonic reading: the point the stall window runs from.
   progressAt: number;
 
   // Whether a navigation event has spoken for the main document's state, which outranks the answer of the readiness read.
@@ -216,7 +217,7 @@ export async function waitForPage<T>(options: PageWaitOptions<T>): Promise<T> {
 
   signal?.throwIfAborted();
 
-  const startedAt = clock.now();
+  const startedAt = clock.monotonic();
   const lifetime = new AbortController();
   const ending = Promise.withResolvers<never>();
   const watch: PageWatch = { activity: null, committed: false, loading: false, navigation: null, progressAt: startedAt, settled: false, stallTimer: null };
@@ -235,7 +236,7 @@ export async function waitForPage<T>(options: PageWaitOptions<T>): Promise<T> {
 
   const giveUp = (kind: PageWaitGiveUp): void => {
 
-    const now = clock.now();
+    const now = clock.monotonic();
     const lastActivity = watch.activity && { ageMs: now - watch.activity.at, url: watch.activity.url };
     const error = new PageWaitError({ describe, elapsedMs: now - startedAt, kind, lastActivity, requestedUrl,
       windowMs: (kind === "stalled") ? stallMs : ceilingMs });
@@ -250,7 +251,7 @@ export async function waitForPage<T>(options: PageWaitOptions<T>): Promise<T> {
    */
   const armStall = (): void => {
 
-    watch.stallTimer = clock.schedule(checkStall, Math.max(0, (watch.progressAt + stallMs) - clock.now()));
+    watch.stallTimer = clock.schedule(checkStall, Math.max(0, (watch.progressAt + stallMs) - clock.monotonic()));
   };
 
   const checkStall = (): void => {
@@ -262,7 +263,7 @@ export async function waitForPage<T>(options: PageWaitOptions<T>): Promise<T> {
       return;
     }
 
-    if((clock.now() - watch.progressAt) >= stallMs) {
+    if((clock.monotonic() - watch.progressAt) >= stallMs) {
 
       giveUp("stalled");
 
@@ -274,7 +275,7 @@ export async function waitForPage<T>(options: PageWaitOptions<T>): Promise<T> {
 
   const noteActivity = (url: string): void => {
 
-    watch.progressAt = clock.now();
+    watch.progressAt = clock.monotonic();
     watch.activity = { at: watch.progressAt, url };
   };
 
@@ -394,7 +395,7 @@ export async function waitForPage<T>(options: PageWaitOptions<T>): Promise<T> {
 
     for(;;) {
 
-      const remainingMs = ceilingMs - (clock.now() - startedAt);
+      const remainingMs = ceilingMs - (clock.monotonic() - startedAt);
       const slice = (remainingMs > PAGE_WAIT_LIMIT_MS) ? new AbortController() : null;
       const sliceTimer = slice ? clock.schedule((): void => { slice.abort(); }, PAGE_WAIT_LIMIT_MS) : null;
       const sliceSignal = slice ? AbortSignal.any([ lifetime.signal, slice.signal ]) : lifetime.signal;

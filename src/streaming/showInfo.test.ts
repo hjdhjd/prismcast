@@ -4,20 +4,24 @@
  * fetch active recording jobs and program guide entries, and populate channel logos in two tiers. The module exposes a small public API (getDvrHost, setDvrHost,
  * getShowName, clearShowName, triggerShowNameUpdate, fetchFromDvr, getDeviceMappings, matchesM3uDevice, updateChannelLogo) plus the start/stop polling
  * lifecycle. Tests focus on the show-name cache, the DVR host accessor and its configuration write, fetchFromDvr's success, failure and lapse paths,
- * matchesM3uDevice's overlap boundaries, and the device-mappings cache getDeviceMappings fills and stopShowInfoPolling clears. They never start the polling,
- * which spawns intervals, and a stop with no polling started only clears the caches. The DVR host is the running configuration's, and setDvrHost
- * writes it through a process write, so each host row runs in a temporary data directory of its own and boots the configuration from that directory's empty
- * file through the real store; the rows covering a save that changes the host or the port run in test/e2e/streaming/show-info.test.ts.
+ * matchesM3uDevice's overlap boundaries, the device-mappings cache getDeviceMappings fills and stopShowInfoPolling clears, and the cache's refresh across a step
+ * of the time of day. They start the polling only on a test clock, whose intervals fire only as a row advances it, and a stop with no polling started only clears
+ * the caches. The DVR host is the running configuration's, and setDvrHost writes it through a process write, so each host row runs in a temporary data directory
+ * of its own and boots the configuration from that directory's empty file through the real store; the rows covering a save that changes the host or the port run
+ * in test/e2e/streaming/show-info.test.ts.
  */
 import { CONFIG, initializeConfiguration } from "../config/index.ts";
 import { DEFAULTS, readConfig } from "../config/userConfig.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
-import { clearShowName, fetchFromDvr, getDeviceMappings, getDvrHost, getShowName, matchesM3uDevice, setDvrHost, stopShowInfoPolling } from "./showInfo.ts";
+import { clearShowName, fetchFromDvr, getDeviceMappings, getDvrHost, getShowName, matchesM3uDevice, setDvrHost, startShowInfoPolling,
+  stopShowInfoPolling } from "./showInfo.ts";
 import { pendingBodyFetch, withTempDir } from "../testing.helpers.ts";
+import { registerStream, unregisterStream } from "./registry.ts";
 import { LOG } from "../utils/index.ts";
 import assert from "node:assert/strict";
 import { initializeDataDir } from "../config/paths.ts";
+import { makeRegistryEntry } from "./registry.helpers.ts";
 import os from "node:os";
 
 // The DVR request's own window, mirrored from showInfo.ts so a row advances exactly the bound the module arms.
@@ -366,6 +370,102 @@ describe("getDeviceMappings / stopShowInfoPolling", () => {
     await getDeviceMappings("dvr.example.invalid", DEFAULT_DVR_PORT, 0);
 
     assert.equal(requests, 2, "the read after the stop fetches the host's mappings again");
+  });
+});
+
+describe("the device mappings' refresh across a step of the time of day", () => {
+
+  /* The show-name poll tries each stream client's address for a DVR's device mappings, which a fetch holds for MAPPINGS_REFRESH_INTERVAL_MS of the polling clock's
+   * elapsed time whatever the time of day does meanwhile. Each row starts the poll on a test clock beside a stream whose client stands at a documentation address,
+   * so the poll's start fetches that address's mappings, steps the time of day, and walks the poll's ticks: the last tick short of the refresh interval reads the
+   * mappings from the cache, and the tick at it fetches them again. The poll's intervals run on the test clock, so they fire only as the row advances it.
+   */
+
+  // Mirrors POLL_INTERVAL_MS and MAPPINGS_REFRESH_INTERVAL_MS in showInfo.ts, private to the module: the poll's cadence and the mapping cache's refresh window.
+  const POLL_INTERVAL_MS = 30000;
+  const MAPPINGS_REFRESH_INTERVAL_MS = 300000;
+
+  // An hour, the step of the time of day each row takes.
+  const WALL_STEP_MS = 3600000;
+
+  // The stream's client, at an address set aside for documentation, which the poll's discovery tries as a DVR host.
+  const CLIENT_ADDRESS = "192.0.2.10";
+
+  let originalFetch: typeof globalThis.fetch;
+
+  beforeEach(() => {
+
+    originalFetch = globalThis.fetch;
+  });
+
+  // The stop disposes the poll's intervals and clears the mappings, and the drain before the restore keeps a request the poll started from reaching the real fetch.
+  afterEach(async () => {
+
+    stopShowInfoPolling();
+    await settle(SETTLE_TURNS);
+    globalThis.fetch = originalFetch;
+  });
+
+  /**
+   * Starts the poll beside a stream with a client, steps the time of day, and counts the client address's mapping fetches at the ticks around the refresh interval.
+   * @param stepMs - The step of the time of day, forward when positive.
+   */
+  async function readRefresh(stepMs: number): Promise<void> {
+
+    await inDataDir(async () => {
+
+      const clock = new TestClock();
+      const entry = makeRegistryEntry({ clientAddress: CLIENT_ADDRESS });
+      let mappingFetches = 0;
+
+      globalThis.fetch = (async (input: Request | URL | string): Promise<Response> => {
+
+        // The poll hands a plain URL string, and the narrowing reads the other members of fetch's union without a record's toString() path.
+        const url = (typeof input === "string") ? input : (input instanceof URL ? input.toString() : input.url);
+
+        if(url === ("http://" + CLIENT_ADDRESS + ":" + String(DEFAULT_DVR_PORT) + "/devices")) {
+
+          mappingFetches++;
+        }
+
+        return new Response("[]", { status: 200 });
+      });
+
+      registerStream(entry);
+
+      try {
+
+        startShowInfoPolling(clock);
+        await settle(SETTLE_TURNS);
+
+        assert.equal(mappingFetches, 1, "precondition: the poll's start fetched the client address's mappings");
+
+        clock.stepWall(stepMs);
+        clock.advance(MAPPINGS_REFRESH_INTERVAL_MS - POLL_INTERVAL_MS);
+        await settle(SETTLE_TURNS);
+
+        assert.equal(mappingFetches, 1, "the last tick short of the refresh interval reads the mappings from the cache");
+
+        clock.advance(POLL_INTERVAL_MS);
+        await settle(SETTLE_TURNS);
+
+        assert.equal(mappingFetches, 2, "the tick at the refresh interval fetches them again");
+      } finally {
+
+        stopShowInfoPolling();
+        unregisterStream(entry.id);
+      }
+    });
+  }
+
+  test("the device mappings are fetched again at the refresh interval and not before when the time of day steps forward an hour", async () => {
+
+    await readRefresh(WALL_STEP_MS);
+  });
+
+  test("the device mappings are fetched again at the refresh interval and not before when the time of day steps back an hour", async () => {
+
+    await readRefresh(-WALL_STEP_MS);
   });
 });
 

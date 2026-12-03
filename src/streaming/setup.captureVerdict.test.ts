@@ -21,6 +21,7 @@ import type { CaptureImpairment } from "../browser/index.ts";
 import type { Nullable } from "../types/index.ts";
 import assert from "node:assert/strict";
 import { setImmediate as immediate } from "node:timers/promises";
+import { systemClock } from "homebridge-plugin-utils";
 
 // The instance every case probes. Its only job is to be recognisable when the mark reports which browser it was handed.
 const BROWSER = { connected: true } as unknown as Browser;
@@ -52,6 +53,7 @@ let recordedImpairment: Nullable<CaptureImpairment> = null;
 
 const deps: CaptureVerdictDeps = {
 
+  clock: systemClock,
   getBrowserInstance: (): Nullable<Browser> => publishedBrowser,
   getCaptureImpairment: (): Nullable<CaptureImpairment> => recordedImpairment,
   noteBrowserCaptureImpaired: async (browser: Browser, reason: string): Promise<void> => {

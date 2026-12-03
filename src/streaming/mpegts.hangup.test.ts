@@ -16,20 +16,27 @@ import { registerStream, unregisterStream } from "./registry.ts";
 import { setChannelStreamId, terminateStream } from "./lifecycle.ts";
 import { CONFIG } from "../config/index.ts";
 import type { StreamRegistryEntry } from "./registry.ts";
+import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { getClientSummary } from "./clients.ts";
 import { handleMpegTsStream } from "./mpegts.ts";
 import { makeReqRes } from "../routes/express.helpers.ts";
+import { useStreamsOnClock } from "./streamClock.helpers.ts";
 
 // The channel every row's entry is registered under, the name the route's request carries.
 const CHANNEL = "hangup-channel";
 
 describe("handleMpegTsStream: an MPEG-TS client is counted only while it is there", () => {
 
+  let clock: TestClock;
   let entry: StreamRegistryEntry;
+  let restoreStreams: () => void;
 
+  // Stream delivery runs on the row's clock, so a row reads the access stamps and the client table on the timeline the serve path writes them on.
   beforeEach(() => {
 
+    clock = new TestClock();
+    restoreStreams = useStreamsOnClock(clock);
     entry = makeRegistryEntry({ channelName: CHANNEL, identity: makeNativeIdentity({ nativeContainer: "ts" }) });
 
     registerStream(entry);
@@ -40,6 +47,7 @@ describe("handleMpegTsStream: an MPEG-TS client is counted only while it is ther
 
     terminateStream(entry.id, CHANNEL, "test cleanup");
     unregisterStream(entry.id);
+    restoreStreams();
   });
 
   test("a client gone during the init wait leaves the count at 0, registers no client and subscribes nothing", async () => {
@@ -53,7 +61,7 @@ describe("handleMpegTsStream: an MPEG-TS client is counted only while it is ther
     await serving;
 
     assert.equal(entry.mpegTsClientCount, 0, "the gone client is never counted");
-    assert.equal(getClientSummary(entry.id, Date.now()).total, 0, "nor registered");
+    assert.equal(getClientSummary(entry.id, clock.monotonic()).total, 0, "nor registered");
     assert.equal(entry.hls.segmentEmitter.listenerCount("segment"), 0, "and nothing subscribed to the stream's segments for it");
     assert.equal(on.mock.callCount(), 0, "and no close listener waits on a request that already closed");
     assert.equal(write.mock.callCount(), 0, "and nothing was written to it");
@@ -68,12 +76,12 @@ describe("handleMpegTsStream: an MPEG-TS client is counted only while it is ther
     await serving;
 
     assert.equal(entry.mpegTsClientCount, 1, "the client is counted once");
-    assert.equal(getClientSummary(entry.id, Date.now()).total, 1, "and registered once");
+    assert.equal(getClientSummary(entry.id, clock.monotonic()).total, 1, "and registered once");
 
     triggerReqEvent("close");
 
     assert.equal(entry.mpegTsClientCount, 0, "its close counts it out once");
-    assert.equal(getClientSummary(entry.id, Date.now()).total, 0, "and unregisters it");
+    assert.equal(getClientSummary(entry.id, clock.monotonic()).total, 0, "and unregisters it");
     assert.equal(entry.hls.segmentEmitter.listenerCount("segment"), 0, "and unsubscribes it");
   });
 
@@ -110,7 +118,7 @@ describe("handleMpegTsStream: an MPEG-TS client is counted only while it is ther
     assert.equal(entry.mpegTsClientCount, 1, "the first close counts one client out");
     assert.equal(entry.info.lastPlaylistRequest, SENTINEL, "and leaves the stamp, because a client is still watching");
 
-    const beforeLastClose = Date.now();
+    const beforeLastClose = clock.monotonic();
 
     second.triggerReqEvent("close");
 

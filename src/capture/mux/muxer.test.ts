@@ -888,7 +888,7 @@ describe("createSampleMuxer - a repeated sample", () => {
 
 describe("createSampleMuxer - each track's last arrival", () => {
 
-  test("stamps each track's sample frames on the recording's clock as they arrive, a repeat among them, and answers null for a track that delivered none", async () => {
+  test("stamps each track's sample frames on the recording clock's monotonic reading as they arrive, a repeat among them, and null for a track with none", async () => {
 
     const clock = new TestClock();
     const driver = createDriver(undefined, clock);
@@ -902,7 +902,7 @@ describe("createSampleMuxer - each track's last arrival", () => {
     clock.advance(1000);
     await driver.write(videoFrame(FIRST_KEY_US, true));
 
-    const keyAt = clock.now();
+    const keyAt = clock.monotonic();
 
     assert.deepEqual(driver.muxer.lastSampleArrivals(), { audio: null, video: keyAt }, "the key stamps the video track alone");
 
@@ -918,6 +918,31 @@ describe("createSampleMuxer - each track's last arrival", () => {
     await driver.write(videoFrame(FIRST_KEY_US + STEP_US));
 
     assert.deepEqual(driver.muxer.lastSampleArrivals(), { audio: keyAt + 500, video: keyAt + 1500 }, "a repeat stamps its track too");
+    assert.deepEqual(driver.errors, [], "and nothing was refused");
+  });
+
+  test("stamps each track's arrival on the monotonic reading when the time of day steps forward an hour and then back an hour", async () => {
+
+    // The stream's monitor compares each arrival with its own monotonic reading, so an arrival stamped on the time of day would read an hour stale or an hour
+    // ahead once the wall clock steps.
+    const clock = new TestClock();
+    const driver = createDriver(undefined, clock);
+
+    await driver.write(...descriptionFrames());
+
+    clock.stepWall(3600000);
+    clock.advance(1000);
+    await driver.write(videoFrame(FIRST_KEY_US, true));
+
+    const keyAt = clock.monotonic();
+
+    assert.deepEqual(driver.muxer.lastSampleArrivals(), { audio: null, video: keyAt }, "the key after the forward step stamps the monotonic reading");
+
+    clock.stepWall(-3600000);
+    clock.advance(500);
+    await driver.write(audioFrame(FIRST_KEY_US));
+
+    assert.deepEqual(driver.muxer.lastSampleArrivals(), { audio: keyAt + 500, video: keyAt }, "and the sound after the backward step stamps it too");
     assert.deepEqual(driver.errors, [], "and nothing was refused");
   });
 });

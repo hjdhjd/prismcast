@@ -164,8 +164,9 @@ export interface HLSState {
   // know which indices in the playlist sliding window are preroll entries vs real entries.
   prerollSegmentCount: number;
 
-  // The epoch millisecond instant the preroll timer fired and the progressive preroll playlist began. Compared against the instant of each playlist poll so the
-  // progressive window advances in real time, simulating a live stream. Null before the preroll timer fires.
+  // The stream clock's monotonic reading, in milliseconds, at the instant the preroll timer fired and the progressive preroll playlist began. Compared against the
+  // same clock's reading at each playlist poll and at the switch to live, so the progressive window advances in real time, simulating a live stream, and a step of
+  // the time of day moves neither. Null before the preroll timer fires.
   prerollStartTime: Nullable<number>;
 
   // Timer handle for deferred preroll seeding. The timer fires after PREROLL_DELAY_MS; if real content hasn't arrived yet, preroll is seeded and playlistReady is
@@ -196,7 +197,9 @@ export interface HLSState {
  */
 export interface StreamInfo {
 
-  // Timestamp of the last playlist request, used for idle timeout detection.
+  // The monotonic reading at the stream's last access - a playlist or segment request, an MPEG-TS client's arrival, delivery or last close, or before any of them
+  // its registration and its setup's completion - read against the same timeline by the idle sweep, the capacity reclaim, a walk's and a failover's client terms
+  // and a one-stream service's reclaim, so a step of the time of day neither reaps a watched stream nor keeps an abandoned one.
   lastPlaylistRequest: number;
 
   // Key used to look up this stream in the channel-to-stream mapping.
@@ -285,10 +288,14 @@ export type StreamIdentity = CaptureStreamIdentity | NativeStreamIdentity;
 export type SourceAttemptOutcome = { readonly kind: "failedMidStream"; readonly phrase: string } | { readonly kind: "played" } | TuneFailureReading;
 
 /**
- * One source a stream tried: the source's key and label, the URL its attempt tuned, whether a failover walk began the attempt, the epoch millisecond instants the
- * attempt began and settled, and how it settled.
+ * One source a stream tried: the source's key and label, the URL its attempt tuned, whether a failover walk began the attempt, how it settled, the epoch
+ * millisecond instant it settled at and how long it took.
  */
 export interface SourceAttempt {
+
+  // How long the attempt took from its start to its settle, in milliseconds, a difference of the walk clock's monotonic readings, so a step of the time of day
+  // while the attempt runs leaves it alone. Null while the attempt runs.
+  durationMs: Nullable<number>;
 
   // Whether a failover walk began the attempt, tuning the source in the background for a stream that already played another.
   readonly failover: boolean;
@@ -306,11 +313,12 @@ export interface SourceAttempt {
   // How the attempt settled, null while it runs.
   outcome: Nullable<SourceAttemptOutcome>;
 
-  // The instant the attempt settled, null while it runs.
+  // The time of day the attempt settled at, in epoch milliseconds, which the stream's status shows its row at. Null while it runs.
   settledAt: Nullable<number>;
 
-  // The instant the attempt began.
-  readonly startedAt: number;
+  // The walk clock's monotonic reading as the attempt began, which its duration is measured from. The status never carries it, since a page holds no monotonic
+  // reading to place it against.
+  readonly startMonotonic: number;
 
   // The URL the attempt tunes, the page it holds while it runs.
   readonly url: string;
@@ -405,12 +413,13 @@ export interface StreamRegistryEntry {
   readonly sourceAttempts: SourceAttempt[];
 
   // The Clock port's monotonic reading, in milliseconds, at the instant the stream entry was created, read from the clock its wall-clock start is read from. Every
-  // running time the server sends and the stream's end line count from it, so a step of the server's clock moves none of them. It is set once and never sent,
-  // because its origin is the platform's and means nothing to a page or after a restart.
+  // running time the server sends, the stream's end line, the tune time and the startup timing lines the logs report, the idle reclaim's setup ceiling and the
+  // preroll's settle count from it, so a step of the server's clock moves none of them. It is set once and never sent, because its origin is the platform's and
+  // means nothing to a page or after a restart.
   readonly startMonotonic: number;
 
-  // The epoch millisecond instant the stream entry was created: the start a status and the stream listing report, and the basis for the tune time and the startup
-  // timing lines the logs report, the idle reclaim's setup ceiling and the preroll's settle. The ISO form is produced where the value leaves the process.
+  // The epoch millisecond instant the stream entry was created: the start a status and the stream listing report. The ISO form is produced where the value leaves
+  // the process.
   readonly startTime: number;
 
   // String identifier for logging (e.g., "cnn-5jecl6").
@@ -690,9 +699,10 @@ export function claimPretunedStream(stream: StreamRegistryEntry, clientAddress: 
 }
 
 /**
- * Updates the last playlist request timestamp for a stream. This should be called whenever a playlist or segment is requested to keep the idle timeout accurate.
+ * Updates the last playlist request stamp for a stream. This should be called whenever a playlist or segment is requested to keep the idle timeout accurate. The
+ * caller hands the reading, so the registry reads no clock.
  * @param id - The numeric stream ID.
- * @param now - The instant of the request.
+ * @param now - The monotonic reading at the request, on the timeline every reader of the stamp measures against.
  */
 export function updateLastAccess(id: number, now: number): void {
 

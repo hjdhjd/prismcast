@@ -448,9 +448,12 @@ describe("status/handlers: a duration's words (the shared formatDuration in the 
     return (async (): Promise<void> => {
 
       await using ctx = await createDomTestContext();
+
+      // The played attempt took a minute, and its settle stands an hour and a minute past the one before it, so the line reads the duration the attempt carries
+      // and no span between the instants.
       const attempts: SourceAttemptStatus[] = [
-        { icon: SOURCE_ICON, label: "Hulu", phrase: "is at its stream limit", settledAt: 1000, startedAt: 0 },
-        { icon: SOURCE_ICON, label: "YouTube TV", phrase: null, settledAt: 61000, startedAt: 1000 }
+        { durationMs: 1000, icon: SOURCE_ICON, label: "Hulu", phrase: "is at its stream limit", settledAt: 1000 },
+        { durationMs: 60000, icon: SOURCE_ICON, label: "YouTube TV", phrase: null, settledAt: 3661000 }
       ];
       const harness = makeHandlerContext(asDomDocument(ctx), {
 
@@ -1776,8 +1779,8 @@ function fellBackAttempts(): SourceAttemptStatus[] {
   const at = (hours: number, minutes: number, seconds: number): number => new Date(now.getFullYear(), now.getMonth(), now.getDate(), hours, minutes, seconds).getTime();
 
   return [
-    { icon: SOURCE_ICON, label: "Hulu", phrase: "is at its stream limit", settledAt: at(20, 5, 2), startedAt: at(20, 5, 1) },
-    { icon: SOURCE_ICON, label: "YouTube TV", phrase: null, settledAt: at(20, 5, 16), startedAt: at(20, 5, 2) }
+    { durationMs: 1000, icon: SOURCE_ICON, label: "Hulu", phrase: "is at its stream limit", settledAt: at(20, 5, 2) },
+    { durationMs: 14000, icon: SOURCE_ICON, label: "YouTube TV", phrase: null, settledAt: at(20, 5, 16) }
   ];
 }
 
@@ -1788,7 +1791,7 @@ describe("status/handlers: the sources a stream tried (renderStreamsTable and ha
     return (async (): Promise<void> => {
 
       await using ctx = await createDomTestContext();
-      const played = [{ icon: SOURCE_ICON, label: "YouTube TV", phrase: null, settledAt: 2000, startedAt: 1000 }];
+      const played = [{ durationMs: 1000, icon: SOURCE_ICON, label: "YouTube TV", phrase: null, settledAt: 2000 }];
       const harness = makeHandlerContext(asDomDocument(ctx), {
 
         state: { streamData: { "adhoc": makeStream({ id: "adhoc", siteIcon: { domain: "unsaved.example" }, sourceAttempts: [] }),
@@ -1822,7 +1825,7 @@ describe("status/handlers: the sources a stream tried (renderStreamsTable and ha
     return (async (): Promise<void> => {
 
       await using ctx = await createDomTestContext();
-      const played = [{ icon: SOURCE_ICON, label: "YouTube TV", phrase: null, settledAt: 2000, startedAt: 1000 }];
+      const played = [{ durationMs: 1000, icon: SOURCE_ICON, label: "YouTube TV", phrase: null, settledAt: 2000 }];
       const harness = makeHandlerContext(asDomDocument(ctx), { state: { expandedStreams: { "x": true },
         streamData: { "x": makeStream({ id: "x", sourceAttempts: played }) } } });
 
@@ -1869,8 +1872,8 @@ describe("status/handlers: the sources a stream tried (renderStreamsTable and ha
 
       await using ctx = await createDomTestContext();
       const attempts = [
-        { icon: SOURCE_ICON, label: "ABC.com", phrase: null, settledAt: 2000, startedAt: 1000 },
-        { failover: true as const, icon: SOURCE_ICON, label: "Hulu", phrase: "did not start playing", settledAt: 9000, startedAt: 5000 }
+        { durationMs: 1000, icon: SOURCE_ICON, label: "ABC.com", phrase: null, settledAt: 2000 },
+        { durationMs: 4000, failover: true as const, icon: SOURCE_ICON, label: "Hulu", phrase: "did not start playing", settledAt: 9000 }
       ];
       const harness = makeHandlerContext(asDomDocument(ctx), { state: { expandedStreams: { "x": true },
         streamData: { "x": makeStream({ channel: "ABC", id: "x", sourceAttempts: attempts }) } } });
@@ -1894,9 +1897,9 @@ describe("status/handlers: the sources a stream tried (renderStreamsTable and ha
 
       // A tune that fell back from YouTube TV to ABC.com, which later stayed stuck, so the stream moved to Hulu.
       const attempts = [
-        { icon: SOURCE_ICON, label: "YouTube TV", phrase: "needs login", settledAt: 2000, startedAt: 1000 },
-        { failedMidStream: true as const, icon: SOURCE_ICON, label: "ABC.com", phrase: "stayed stuck through its tab replacements", settledAt: 9000, startedAt: 2000 },
-        { icon: SOURCE_ICON, label: "Hulu", phrase: null, settledAt: 9000, startedAt: 6000 }
+        { durationMs: 1000, icon: SOURCE_ICON, label: "YouTube TV", phrase: "needs login", settledAt: 2000 },
+        { durationMs: 7000, failedMidStream: true as const, icon: SOURCE_ICON, label: "ABC.com", phrase: "stayed stuck through its tab replacements", settledAt: 9000 },
+        { durationMs: 3000, icon: SOURCE_ICON, label: "Hulu", phrase: null, settledAt: 9000 }
       ];
       const harness = makeHandlerContext(asDomDocument(ctx), { state: { expandedStreams: { "x": true },
         streamData: { "x": makeStream({ channel: "ABC", id: "x", sourceAttempts: attempts }) } } });
@@ -1921,9 +1924,10 @@ describe("status/handlers: the sources a stream tried (renderStreamsTable and ha
 
       await using ctx = await createDomTestContext();
       const attempts = [
-        { failedMidStream: true as const, icon: SOURCE_ICON, label: "ABC.com", phrase: "kept failing its recovery", settledAt: 5000, startedAt: 1000 },
-        { failedMidStream: true as const, failover: true as const, icon: SOURCE_ICON, label: "Hulu", phrase: "is at its stream limit", settledAt: 9000, startedAt: 4000 },
-        { icon: SOURCE_ICON, label: "YouTube TV", phrase: null, settledAt: 9000, startedAt: 8000 }
+        { durationMs: 4000, failedMidStream: true as const, icon: SOURCE_ICON, label: "ABC.com", phrase: "kept failing its recovery", settledAt: 5000 },
+        { durationMs: 5000, failedMidStream: true as const, failover: true as const, icon: SOURCE_ICON, label: "Hulu", phrase: "is at its stream limit",
+          settledAt: 9000 },
+        { durationMs: 1000, icon: SOURCE_ICON, label: "YouTube TV", phrase: null, settledAt: 9000 }
       ];
       const harness = makeHandlerContext(asDomDocument(ctx), { state: { streamData: { "x": makeStream({ channel: "ABC", id: "x", sourceAttempts: attempts }) } } });
 
@@ -1943,8 +1947,8 @@ describe("status/handlers: the sources a stream tried (renderStreamsTable and ha
       await using ctx = await createDomTestContext();
       const hostile = "<b>Hulu</b> & \"Co\"";
       const attempts = [
-        { icon: SOURCE_ICON, label: hostile, phrase: "needs <i>login</i>", settledAt: 2000, startedAt: 1000 },
-        { icon: SOURCE_ICON, label: hostile, phrase: null, settledAt: 3000, startedAt: 2000 }
+        { durationMs: 1000, icon: SOURCE_ICON, label: hostile, phrase: "needs <i>login</i>", settledAt: 2000 },
+        { durationMs: 1000, icon: SOURCE_ICON, label: hostile, phrase: null, settledAt: 3000 }
       ];
       const harness = makeHandlerContext(asDomDocument(ctx), { state: { expandedStreams: { "x": true },
         streamData: { "x": makeStream({ id: "x", sourceAttempts: attempts }) } } });
@@ -1987,7 +1991,7 @@ describe("status/handlers: the sources a stream tried (renderStreamsTable and ha
 
       await using ctx = await createDomTestContext();
       const original = makeStream({ captureCodec: "h264", channel: "CNN", id: "x",
-        sourceAttempts: [{ icon: SOURCE_ICON, label: "Hulu", phrase: null, settledAt: 2000, startedAt: 1000 }] });
+        sourceAttempts: [{ durationMs: 1000, icon: SOURCE_ICON, label: "Hulu", phrase: null, settledAt: 2000 }] });
       const harness = makeHandlerContext(asDomDocument(ctx), { state: { streamData: { "x": original } } });
 
       handlers.renderStreamsTable(harness.ctx);

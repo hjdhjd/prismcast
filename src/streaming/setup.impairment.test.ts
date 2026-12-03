@@ -30,6 +30,7 @@ import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import os from "node:os";
 import path from "node:path";
 import { registerStreamController } from "./registry.helpers.ts";
+import { systemClock } from "homebridge-plugin-utils";
 
 // A URL whose domain the profile layer already maps, so profile resolution settles locally instead of following redirects to discover a destination domain.
 const STREAM_URL = "https://play.hbomax.com/channels";
@@ -90,6 +91,7 @@ function makeDeps(failure: Error): CreatePageWithCaptureDeps {
 
       return null;
     },
+    clock: systemClock,
     emulateCaptureSurface: async (): Promise<PixelSize> => ({ height: 1080, width: 1920 }),
     getCurrentBrowser: async (purpose: BrowserPurpose): Promise<Browser> => {
 

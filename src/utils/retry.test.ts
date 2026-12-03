@@ -105,7 +105,7 @@ describe("retryOperation over the library's retry loop", () => {
     });
 
     await settle();
-    assert.equal(clock.nextDeadline, 100, "the backoff deadline is the capped seed");
+    assert.equal((clock.nextDeadline ?? -1) - clock.monotonic(), 100, "the backoff deadline is the capped seed");
     clock.advance(99);
     await settle();
     assert.equal(attempts, 1, "one millisecond short of the backoff, the second attempt has not started");
@@ -496,7 +496,7 @@ describe("retryOperation over the library's retry loop", () => {
     }).catch((error: unknown) => { outcome = error; });
 
     await settle();
-    assert.equal(clock.nextDeadline, 100, "precondition: the first backoff is parked on the clock");
+    assert.equal((clock.nextDeadline ?? -1) - clock.monotonic(), 100, "precondition: the first backoff is parked on the clock");
     clock.advance(50);
     controller.abort();
     await settle();
@@ -534,7 +534,7 @@ describe("retryOperation over the library's retry loop", () => {
     }).catch((error: unknown) => { outcome = error; });
 
     await settle();
-    assert.equal(clock.nextDeadline, 100, "precondition: the first backoff is parked on the clock");
+    assert.equal((clock.nextDeadline ?? -1) - clock.monotonic(), 100, "precondition: the first backoff is parked on the clock");
     clock.advance(100);
     controller.abort();
     await settle();
@@ -615,7 +615,7 @@ describe("retryOperation over the library's retry loop", () => {
     const rejection = assert.rejects(running, /timed out after 1 second/, "the bound's default reason is the error the loop ultimately throws");
 
     await settle();
-    assert.equal(clock.nextDeadline, 1000, "the first bound is armed at timeoutMs");
+    assert.equal((clock.nextDeadline ?? -1) - clock.monotonic(), 1000, "the first bound is armed at timeoutMs");
 
     const steps = await drainClock(clock);
 

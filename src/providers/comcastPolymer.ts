@@ -3,15 +3,17 @@
  * comcastPolymer.ts: Shared Comcast Polymer SPA factory for providers built on the TV-APP platform (Xfinity Stream, Cox Contour TV).
  */
 import type { CDPSession, HTTPResponse, Page } from "puppeteer-core";
-import type { ChannelSelectionProfile, ChannelSelectionStrategy, ChannelSelectorResult, DiscoveredChannel, GuideLineup, Nullable, ProviderModule,
-  SignIn } from "../types/index.ts";
-import { LOG, delay, evaluateWithAbort, formatError, withDisposingBound, withEvaluateBound } from "../utils/index.ts";
+import type { ChannelSelectionProfile, ChannelSelectionStrategy, ChannelSelectorResult, DiscoveredChannel, GuideLineup, GuideRunOptions, Nullable,
+  ProviderModule, SignIn } from "../types/index.ts";
+import { LOG, evaluateWithAbort, formatError, withDisposingBound, withEvaluateBound } from "../utils/index.ts";
 import { installOncePerPage, logAvailableChannels, normalizeChannelName, untilRead, untilSelector, waitOnGuide, walkIntoDraft } from "../browser/tuning/shared.ts";
+import type { Clock } from "homebridge-plugin-utils";
 import type { PageWaitSlice } from "../browser/pageWait.ts";
 import type { ProviderChannelCacheTarget } from "../browser/tuning/cache.ts";
 import { createProviderChannelCache } from "../browser/tuning/cache.ts";
 import { loadDocument } from "../browser/navigation.ts";
 import { logAutoDismiss } from "../browser/consent.ts";
+import { systemClock } from "homebridge-plugin-utils";
 
 /* Comcast's Polymer SPA (`TV-APP`) manages channel playback via an internal `channelMap` object. The `channelMap.channels` property is populated from the channelmap
  * API during page load and contains the complete channel lineup. Calling `_watchChannelEventHandler(null, { channel })` on the `TV-APP` element switches channels
@@ -316,15 +318,29 @@ function isPacificCallSign(callSign: string): boolean {
 }
 
 /**
+ * Options for untilFilled().
+ */
+interface FillWaitOptions {
+
+  // The clock the read cadence runs on. Defaults to the system clock; a wait hands the clock its tune or its guide read was handed.
+  readonly clock?: Clock;
+
+  // Answers whether what the map holds is what the wait is for, read only once the map holds an entry. By default anything it holds is.
+  readonly current?: () => boolean;
+}
+
+/**
  * Builds a guide wait's readiness for a Node-side cache the page's responses fill: it reads the cache on the cold-cache cadence until it holds an entry the wait
  * can use.
  * @param cache - The map the page's responses fill.
- * @param current - Answers whether what the map holds is what the wait is for, read only once the map holds an entry. By default anything it holds is.
+ * @param options - The clock the cadence runs on and what the map must hold. See FillWaitOptions.
  * @returns The readiness.
  */
-function untilFilled(cache: ReadonlyMap<string, unknown>, current: () => boolean = (): boolean => true): (slice: PageWaitSlice) => Promise<boolean> {
+function untilFilled(cache: ReadonlyMap<string, unknown>, { clock = systemClock, current = (): boolean => true }: FillWaitOptions = {}):
+(slice: PageWaitSlice) => Promise<boolean> {
 
-  return untilRead({ cadenceMs: CACHE_POLL_INTERVAL, read: async (): Promise<boolean> => (cache.size > 0) && current(), until: (filled: boolean): boolean => filled });
+  return untilRead({ cadenceMs: CACHE_POLL_INTERVAL, clock, read: async (): Promise<boolean> => (cache.size > 0) && current(),
+    until: (filled: boolean): boolean => filled });
 }
 
 /**
@@ -972,8 +988,9 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
    * The button requires JS-based detection because multiple `button.style-scope.tv-button` elements exist on the page with zero dimensions. We filter by text
    * content ("Watch Now") and non-zero bounding rect to find the visible one.
    * @param page - The Puppeteer page object.
+   * @param options - The clock the pause between checks runs on. See GuideRunOptions.
    */
-  async function watchNowModalPoll(page: Page): Promise<void> {
+  async function watchNowModalPoll(page: Page, { clock = systemClock }: GuideRunOptions = {}): Promise<void> {
 
     const checks = Math.ceil(WATCH_NOW_POLL_DURATION / WATCH_NOW_POLL_INTERVAL);
 
@@ -983,7 +1000,7 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
       if(i > 0) {
 
         // eslint-disable-next-line no-await-in-loop
-        await delay(WATCH_NOW_POLL_INTERVAL);
+        await clock.delay(WATCH_NOW_POLL_INTERVAL);
       }
 
       try {
@@ -1029,9 +1046,10 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
    * navigation loads the SPA, and this strategy performs the channel switch within it.
    * @param page - The Puppeteer page object (on the guide page after SPA load).
    * @param profile - The resolved site profile with a non-null channelSelector.
+   * @param options - The clock the strategy's waits and the Watch Now poll run on. See GuideRunOptions.
    * @returns Result object with success status and optional failure reason.
    */
-  async function directStrategy(page: Page, profile: ChannelSelectionProfile): Promise<ChannelSelectorResult> {
+  async function directStrategy(page: Page, profile: ChannelSelectionProfile, { clock = systemClock }: GuideRunOptions = {}): Promise<ChannelSelectorResult> {
 
     const channelName = profile.channelSelector;
 
@@ -1041,7 +1059,7 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
      */
     try {
 
-      await waitOnGuide({ describe: "the " + config.signIn.name + " guide's TV-APP element", page, ready: untilSelector(page, "tv-app") });
+      await waitOnGuide({ clock, describe: "the " + config.signIn.name + " guide's TV-APP element", page, ready: untilSelector(page, "tv-app") });
     } catch {
 
       return { guideUnavailable: true, reason: config.signIn.name + " guide page did not load within timeout.", success: false };
@@ -1050,7 +1068,7 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
     // Wait for the SPA's channelMap.channels to populate. The channelmap API fires during page load and the SPA stores the response in this property.
     try {
 
-      await waitOnGuide({ describe: "the " + config.signIn.name + " guide's channel map", page, ready: async ({ signal }): Promise<void> => {
+      await waitOnGuide({ clock, describe: "the " + config.signIn.name + " guide's channel map", page, ready: async ({ signal }): Promise<void> => {
 
         await page.waitForFunction((): boolean => {
 
@@ -1084,8 +1102,8 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
      */
     try {
 
-      await waitOnGuide({ describe: "the " + config.signIn.name + " channel lineup", page,
-        ready: untilFilled(channelCache.map, () => holdsAwayLineup(channelCache.map) === (guideLoads.get(page)?.away ?? false)) });
+      await waitOnGuide({ clock, describe: "the " + config.signIn.name + " channel lineup", page,
+        ready: untilFilled(channelCache.map, { clock, current: () => holdsAwayLineup(channelCache.map) === (guideLoads.get(page)?.away ?? false) }) });
     } catch {
 
       // The empty-cache check below reports the lineup.
@@ -1171,7 +1189,7 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
     LOG.debug(config.debugCategory, "Invoked _watchChannelEventHandler for %s (callSign: %s).", channelName, targetCallSign);
 
     // Launch fire-and-forget Watch Now modal poll. Some entertainment channels show a modal after channel switch that must be clicked to start playback.
-    void watchNowModalPoll(page);
+    void watchNowModalPoll(page, { clock });
 
     return { success: true };
   }
@@ -1181,9 +1199,10 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
    * draft of the channel cache, which replaces the live lineup only when the read succeeds, so the held lineup serves every reader while the walk runs and stays
    * in place when the walk finds nothing. Sets handlesOwnNavigation so the route handler does not navigate before calling this function.
    * @param page - The Puppeteer page object (fresh page, not yet navigated).
+   * @param options - The clock the walk's load and wait run on. See GuideRunOptions.
    * @returns The discovered channels, and whether they are the whole lineup.
    */
-  async function discoverChannels(page: Page): Promise<GuideLineup> {
+  async function discoverChannels(page: Page, { clock = systemClock }: GuideRunOptions = {}): Promise<GuideLineup> {
 
     // The walk's listener is registered before navigation so it captures the channelmap API response during page load.
     return walkIntoDraft({
@@ -1195,7 +1214,7 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
 
         try {
 
-          await loadDocument(page, config.guideUrl, { readiness: "networkIdle" });
+          await loadDocument(page, config.guideUrl, { clock, readiness: "networkIdle" });
         } catch(error) {
 
           // The walk's caller closes the page to end the walk (a refresh, the walk's deadline or a stop), so a load the close cut short is recorded at debug
@@ -1222,7 +1241,7 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
 
         try {
 
-          await waitOnGuide({ describe: "the " + config.signIn.name + " channel lineup", page, ready: untilFilled(draft.map) });
+          await waitOnGuide({ clock, describe: "the " + config.signIn.name + " channel lineup", page, ready: untilFilled(draft.map, { clock }) });
         } catch(error) {
 
           failure = error;

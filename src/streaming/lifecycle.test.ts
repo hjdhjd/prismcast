@@ -30,7 +30,8 @@ import { createRecoveryMetrics } from "./recovery.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import { setGracefulShutdown } from "../browser/index.ts";
 
-// The reference instant the rows that measure a stream's lifetime count from, so their expected durations read as offsets rather than absolute epochs.
+// The wall reading the clock of each row that measures a stream's lifetime starts at. Each such row seeds its entry's starts as offsets from that clock's own
+// readings, since the clock's monotonic reading starts at an origin of its own rather than at this seed.
 const BASE = 1700000000000;
 
 /* makeSegmenter returns a stub satisfying the FMP4SegmenterResult shape that lifecycle's terminateStream calls into. We track which methods were invoked so tests
@@ -250,12 +251,13 @@ describe("terminateStream", () => {
     // The summary's duration counts from the entry's monotonic start to the clock's monotonic reading, so the row drives it directly: an entry started 65 seconds
     // before the clock's readings has to log "1m 5s". The bound logger is intercepted at withStreamId, which is where terminateStream obtains it.
     const log = capturingLog();
-    const entry = makeRegistryEntry({ startMonotonic: BASE - 65000, startTime: BASE - 65000 });
+    const clock = new TestClock(BASE);
+    const entry = makeRegistryEntry({ startMonotonic: clock.monotonic() - 65000, startTime: clock.now() - 65000 });
 
     t.mock.method(LOG, "withStreamId", log.logger.withStreamId);
 
     registerStream(entry);
-    terminateStream(entry.id, entry.channelName ?? "", "test", new TestClock(BASE));
+    terminateStream(entry.id, entry.channelName ?? "", "test", clock);
 
     const messages = log.lines().filter(({ level }) => level === "info").map(({ message }) => message);
 
@@ -267,12 +269,13 @@ describe("terminateStream", () => {
     // A wall clock stepped forward an hour during the stream leaves its wall start an hour and 65 seconds before the clock's reading, while its monotonic start
     // stands 65 seconds back, the time the stream ran.
     const log = capturingLog();
-    const entry = makeRegistryEntry({ startMonotonic: BASE - 65000, startTime: BASE - 3665000 });
+    const clock = new TestClock(BASE);
+    const entry = makeRegistryEntry({ startMonotonic: clock.monotonic() - 65000, startTime: clock.now() - 3665000 });
 
     t.mock.method(LOG, "withStreamId", log.logger.withStreamId);
 
     registerStream(entry);
-    terminateStream(entry.id, entry.channelName ?? "", "test", new TestClock(BASE));
+    terminateStream(entry.id, entry.channelName ?? "", "test", clock);
 
     const messages = log.lines().filter(({ level }) => level === "info").map(({ message }) => message);
 
@@ -284,6 +287,7 @@ describe("terminateStream", () => {
     // The stall ladder attempted nothing, and the resolution ladder issued one page reload that restored the picture. The end line carries the ladder's sentence
     // only because the summary reads the resolution ladder's steps beside the stall ladder's attempts, so a summary of the stall attempts alone drops it.
     const log = capturingLog();
+    const clock = new TestClock(BASE);
     const metrics = createRecoveryMetrics();
     const dispose = (): void => { /* The monitor double holds nothing to dispose. */ };
 
@@ -292,12 +296,12 @@ describe("terminateStream", () => {
 
     const monitor: NonNullable<StreamRegistryEntry["monitor"]> = { deliveryWindowOpen: (): boolean => false, dispose, getMetrics: () => metrics,
       holdReadyTab: (): Disposable => ({ [Symbol.dispose]: (): void => undefined }), [Symbol.dispose]: dispose };
-    const entry = makeRegistryEntry({ monitor, startMonotonic: BASE - 65000, startTime: BASE - 65000 });
+    const entry = makeRegistryEntry({ monitor, startMonotonic: clock.monotonic() - 65000, startTime: clock.now() - 65000 });
 
     t.mock.method(LOG, "withStreamId", log.logger.withStreamId);
 
     registerStream(entry);
-    terminateStream(entry.id, entry.channelName ?? "", "test", new TestClock(BASE));
+    terminateStream(entry.id, entry.channelName ?? "", "test", clock);
 
     const messages = log.lines().filter(({ level }) => level === "info").map(({ message }) => message);
 
@@ -310,14 +314,15 @@ describe("terminateStream", () => {
     // The entry's settings ask for a higher frame rate than the one the capture's encoder retuned to, so the end line names the rate it encoded at, the page's,
     // and the rate the stream asked for.
     const log = capturingLog();
+    const clock = new TestClock(BASE);
     const captureSession = makeCaptureSession({ videoRate: { configuredFps: 30, deliveredFps: 29 } });
     const entry = makeRegistryEntry({ identity: { ...makePendingCaptureIdentity(), captureSession }, settings: makeStreamSettings({ frameRate: 60 }),
-      startMonotonic: BASE - 65000, startTime: BASE - 65000 });
+      startMonotonic: clock.monotonic() - 65000, startTime: clock.now() - 65000 });
 
     t.mock.method(LOG, "withStreamId", log.logger.withStreamId);
 
     registerStream(entry);
-    terminateStream(entry.id, entry.channelName ?? "", "test", new TestClock(BASE));
+    terminateStream(entry.id, entry.channelName ?? "", "test", clock);
 
     const messages = log.lines().filter(({ level }) => level === "info").map(({ message }) => message);
 
@@ -329,14 +334,15 @@ describe("terminateStream", () => {
 
     // The report reached the session, so the plain line is the comparison's answer rather than the answer of a rate that was never stored.
     const log = capturingLog();
+    const clock = new TestClock(BASE);
     const captureSession = makeCaptureSession({ videoRate: { configuredFps: 60, deliveredFps: 60 } });
     const entry = makeRegistryEntry({ identity: { ...makePendingCaptureIdentity(), captureSession }, settings: makeStreamSettings({ frameRate: 60 }),
-      startMonotonic: BASE - 65000, startTime: BASE - 65000 });
+      startMonotonic: clock.monotonic() - 65000, startTime: clock.now() - 65000 });
 
     t.mock.method(LOG, "withStreamId", log.logger.withStreamId);
 
     registerStream(entry);
-    terminateStream(entry.id, entry.channelName ?? "", "test", new TestClock(BASE));
+    terminateStream(entry.id, entry.channelName ?? "", "test", clock);
 
     const messages = log.lines().filter(({ level }) => level === "info").map(({ message }) => message);
 
@@ -348,14 +354,15 @@ describe("terminateStream", () => {
 
     // The segmenter gathered statistics, so the end line stays plain and the statistics are their own debug line, the form the session summary takes beside it.
     const log = capturingLog();
+    const clock = new TestClock(BASE);
     const { segmenter } = makeSegmenter({ averageKeyframeIntervalMs: 2000, keyframeCount: 3, maxKeyframeIntervalMs: 2000, minKeyframeIntervalMs: 2000 });
     const entry = makeRegistryEntry({ identity: { ...makePendingCaptureIdentity(), captureSession: makeCaptureSession({ segmenter }) },
-      startMonotonic: BASE - 65000, startTime: BASE - 65000 });
+      startMonotonic: clock.monotonic() - 65000, startTime: clock.now() - 65000 });
 
     t.mock.method(LOG, "withStreamId", log.logger.withStreamId);
 
     registerStream(entry);
-    terminateStream(entry.id, entry.channelName ?? "", "test", new TestClock(BASE));
+    terminateStream(entry.id, entry.channelName ?? "", "test", clock);
 
     const messages = log.lines().filter(({ level }) => level === "info").map(({ message }) => message);
     const debugLines = log.lines().filter(({ level }) => level === "debug").map(({ args, category, message }) => [ category, message, ...args ]);

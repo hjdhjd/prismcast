@@ -2,12 +2,13 @@
  *
  * tileClick.ts: Tile click channel selection strategy for multi-channel live TV sites.
  */
-import type { ChannelSelectionProfile, ChannelSelectorResult, ChannelStrategyEntry, ClickTarget, Nullable } from "../../types/index.ts";
+import type { ChannelSelectionProfile, ChannelSelectorResult, ChannelStrategyEntry, ClickTarget, GuideRunOptions, Nullable } from "../../types/index.ts";
 import { LOG, evaluateWithAbort } from "../../utils/index.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { Page } from "puppeteer-core";
 import { clickAtPoint } from "../pointerClick.ts";
 import { resolveMatchSelector } from "./shared.ts";
+import { systemClock } from "homebridge-plugin-utils";
 
 // Maximum number of play button click attempts before giving up. The first click sometimes misses due to coordinate shifts from SPA animations or overlay
 // interference - retrying with fresh coordinates resolves most transient failures.
@@ -30,9 +31,10 @@ const PLAY_CLICK_VERIFY_TIMEOUT = 3000;
  * 4. If `playSelector` is configured: wait for the play button, click it, and verify the modal dismissed - retrying up to 3 times on silent failures
  * @param page - The Puppeteer page object.
  * @param profile - The resolved site profile with a non-null channelSelector.
+ * @param options - The clock the clicks' settles run on. See GuideRunOptions.
  * @returns Result object with success status and optional failure reason.
  */
-async function tileClickStrategyFn(page: Page, profile: ChannelSelectionProfile): Promise<ChannelSelectorResult> {
+async function tileClickStrategyFn(page: Page, profile: ChannelSelectionProfile, { clock = systemClock }: GuideRunOptions = {}): Promise<ChannelSelectorResult> {
 
   const selector = resolveMatchSelector(profile);
 
@@ -112,7 +114,7 @@ async function tileClickStrategyFn(page: Page, profile: ChannelSelectionProfile)
   }
 
   // Click the channel tile. For sites with a play button (playSelector configured), this opens a modal. For auto-play sites, this is the final action.
-  await clickAtPoint(page, tileTarget);
+  await clickAtPoint(page, tileTarget, { clock });
 
   // Step 2 (conditional): If the profile specifies a play button selector, wait for it and click it. Sites like Disney+ show a modal with a "WATCH LIVE" button
   // after clicking the tile. Sites without playSelector auto-play on tile click and skip this phase entirely.
@@ -173,7 +175,7 @@ async function tileClickStrategyFn(page: Page, profile: ChannelSelectionProfile)
 
       // Click the play button to start live playback.
       // eslint-disable-next-line no-await-in-loop
-      await clickAtPoint(page, playTarget);
+      await clickAtPoint(page, playTarget, { clock });
 
       // Verify the click worked by waiting for the play button to disappear. When the SPA transitions to the player view, the modal (and its play button) is removed
       // from the DOM. If the button is still present after the timeout, the click missed and we retry with fresh coordinates.

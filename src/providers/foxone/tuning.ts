@@ -2,13 +2,15 @@
  *
  * tuning.ts: Fox.com guide grid channel selection strategy.
  */
-import type { CategoryResolution, ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, GuideLineup, Nullable, ProviderModule } from "../../types/index.ts";
+import type { CategoryResolution, ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, GuideLineup, GuideRunOptions, Nullable,
+  ProviderModule } from "../../types/index.ts";
 import { LOG, evaluateWithAbort, formatError } from "../../utils/index.ts";
 import { logAvailableChannels, settleGuideRead, untilSelector, waitOnGuide, waitOnTunePage, walkIntoDraft } from "../../browser/tuning/shared.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { Page } from "puppeteer-core";
 import { createProviderChannelCache } from "../../browser/tuning/cache.ts";
 import { foxSignIn as signIn } from "./signIn.ts";
+import { systemClock } from "homebridge-plugin-utils";
 
 // Raw channel info extracted from each GuideChannelContainer during discovery. The stationCode comes from the button title (e.g., "FOXD2C", "FNC"), the internalCode
 // from the first data-content-impression-id prefix (e.g., the local affiliate call sign or internal station identifier), and locked from the presence of a lock-icon
@@ -225,16 +227,17 @@ async function resolveFoxCategorySelector(selector: string, page: Page): Promise
  *    guide grid and intercepts all mouse events at the element's coordinates.
  * @param page - The Puppeteer page object.
  * @param profile - The resolved site profile with a non-null channelSelector (station code like "FOXD2C" or a local affiliate call sign).
+ * @param options - The clock the strategy's waits run on. See GuideRunOptions.
  * @returns Result object with success status and optional failure reason.
  */
-async function foxGridStrategy(page: Page, profile: ChannelSelectionProfile): Promise<ChannelSelectorResult> {
+async function foxGridStrategy(page: Page, profile: ChannelSelectionProfile, { clock = systemClock }: GuideRunOptions = {}): Promise<ChannelSelectorResult> {
 
   const stationCode = profile.channelSelector;
 
   // Wait for the guide grid to render, through the shared guide wait, so a grid that never rendered is told apart from a rendered grid without the target.
   try {
 
-    await waitOnGuide({ describe: "the Fox.com guide grid", page, ready: untilSelector(page, GUIDE_CHANNEL_CONTAINER) });
+    await waitOnGuide({ clock, describe: "the Fox.com guide grid", page, ready: untilSelector(page, GUIDE_CHANNEL_CONTAINER) });
   } catch {
 
     return { guideUnavailable: true, reason: "Fox.com guide grid did not load.", success: false };
@@ -244,7 +247,7 @@ async function foxGridStrategy(page: Page, profile: ChannelSelectionProfile): Pr
   // (fallback for call-sign-based selectors that target a specific local affiliate by call sign).
   try {
 
-    await waitOnGuide({ describe: "station code " + stationCode + " in the Fox.com guide grid", page, ready: async ({ signal }): Promise<void> => {
+    await waitOnGuide({ clock, describe: "station code " + stationCode + " in the Fox.com guide grid", page, ready: async ({ signal }): Promise<void> => {
 
       await page.waitForFunction(
         (code: string): boolean => {
@@ -333,7 +336,7 @@ async function foxGridStrategy(page: Page, profile: ChannelSelectionProfile): Pr
   // with the stream or the page's close.
   try {
 
-    await waitOnTunePage({ describe: "the Bitmovin player to decode", page, ready: async ({ signal }): Promise<unknown> => page.waitForFunction(
+    await waitOnTunePage({ clock, describe: "the Bitmovin player to decode", page, ready: async ({ signal }): Promise<unknown> => page.waitForFunction(
       (): boolean => {
 
         const video = document.querySelector("video");
@@ -454,9 +457,10 @@ async function readFoxChannels(page: Page): Promise<FoxChannelInfo[]> {
  * on every call into a draft of the cache, which the walk commits only while its page is still open, and a read that finds channels replaces the cached lineup
  * whole; the tune path's category resolution checks the cache itself and walks only when it is cold.
  * @param page - The Puppeteer page object, expected to be on the Fox live channels page.
+ * @param options - The clock the walk's wait and its settling read run on. See GuideRunOptions.
  * @returns The discovered channels with station codes, affiliate tagging, and tier information, and whether they are the whole lineup.
  */
-async function discoverFoxChannels(page: Page): Promise<GuideLineup> {
+async function discoverFoxChannels(page: Page, { clock = systemClock }: GuideRunOptions = {}): Promise<GuideLineup> {
 
   return walkIntoDraft({
 
@@ -469,13 +473,13 @@ async function discoverFoxChannels(page: Page): Promise<GuideLineup> {
       // walk too, so the shared guide wait takes the tune's window under a stream and holds while the guide makes progress on a background read.
       try {
 
-        await waitOnGuide({ describe: "the Fox.com guide grid", page, ready: untilSelector(page, GUIDE_CHANNEL_CONTAINER) });
+        await waitOnGuide({ clock, describe: "the Fox.com guide grid", page, ready: untilSelector(page, GUIDE_CHANNEL_CONTAINER) });
       } catch {
 
         return [];
       }
 
-      const { rows: foxChannels, settled } = await settleGuideRead({ describe: "the Fox.com guide grid to fill in", page,
+      const { rows: foxChannels, settled } = await settleGuideRead({ clock, describe: "the Fox.com guide grid to fill in", page,
         read: async (): Promise<FoxChannelInfo[]> => readFoxChannels(page) });
 
       // An empty read is never written over the held lineup. Empty results can indicate no TV provider login.

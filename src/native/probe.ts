@@ -355,8 +355,9 @@ export function buildProbeCacheStamp(binding: ProbeCacheBinding): string {
 
 // Cache of encryption types keyed by channel key. Each entry is bound by its stamp to the user-editable binding it was derived from - the
 // DELTA_ELIGIBLE_BINDING_KEYS projection in types/channels.ts - so a reconfigured channel never reads a prior binding's classification. Entries hold only the
-// stable classification (clear/aes128/drm) plus a timestamp for TTL expiration: variant URLs and key URLs contain session-bound auth tokens that expire between
-// tunes, so they must never be cached. The DRM skip optimization in setup.ts uses this cache to avoid installing the CDP interceptor for channels known to use DRM.
+// stable classification (clear/aes128/drm) plus the writing probe's monotonic clock reading, which the TTL is measured from: variant URLs and key URLs contain
+// session-bound auth tokens that expire between tunes, so they must never be cached. The DRM skip optimization in setup.ts uses this cache to avoid installing the
+// CDP interceptor for channels known to use DRM.
 const probeCache = new Map<string, { encryption: EncryptionType; stamp: string; timestamp: number }>();
 
 // Cache entries older than this are considered stale and re-probed. 24 hours covers the case where a service changes a channel's encryption profile (e.g., free ->
@@ -368,8 +369,8 @@ const PROBE_CACHE_TTL = 24 * 60 * 60 * 1000;
  * stream setup path to skip CDP interceptor installation for channels already known to use DRM.
  *
  * @param identity - The probe-cache identity to look up: the channel key that locates the entry, and the binding stamp the entry must match.
- * @param now - The instant the entry's age is measured against, as epoch milliseconds. The caller reads it once and hands it down, so a lookup and the probe
- *              that follows it compare against one reading.
+ * @param now - The caller's clock's monotonic reading in milliseconds, which the entry's age is measured against. The caller reads it once and hands it down,
+ *              so a lookup and the probe that follows it compare against one reading.
  * @returns The cached encryption type, or null if not probed, probed under a different binding, or expired.
  */
 export function getCachedEncryption(identity: ProbeCacheIdentity, now: number): Nullable<EncryptionType> {
@@ -427,8 +428,8 @@ export function clearProbeCache(channelKey: string): void {
  * @param playlistUrl - The HLS playlist URL (master or media; contains auth tokens from the browser's original request).
  * @param identity - The probe-cache identity this stream resolves under: the channel key for lookup, and the binding stamp any entry read or written must carry.
  * @param options - Probe options.
- * @param options.clock - The clock this probe's cache instant, its timing line, and every fetch bound read. The tune path and the refresh path each pass
- *                        theirs; a caller that holds no clock omits it and takes the system clock.
+ * @param options.clock - The clock whose monotonic reading this probe ages and stamps cache entries by, and which its timing line and every fetch bound read.
+ *                        The tune path and the refresh path each pass theirs; a caller that holds no clock omits it and takes the system clock.
  * @param options.maxVariantAttempts - How many ranked variants a master playlist may fetch before giving up. Callers omit it and take the capped
  *                                     descending-bandwidth walk that is the selection policy for both tune and refresh; a caller naming a smaller number takes
  *                                     a narrower walk.
@@ -444,8 +445,9 @@ export async function probeManifest(playlistUrl: string, identity: ProbeCacheIde
 
   const { clock = systemClock, maxVariantAttempts = MAX_VARIANT_FALLBACK_ATTEMPTS, pipelineShape, rejectStaticPlaylists = false } = options;
 
-  // One reading of the probe's clock serves the whole probe: it decides which cache entries are still fresh below, and it stamps whatever this probe writes back.
-  const now = clock.now();
+  // One monotonic reading of the probe's clock serves the whole probe: it decides which cache entries are still fresh below, and it stamps whatever this probe
+  // writes back.
+  const now = clock.monotonic();
 
   // Normalize to a floor of one whole attempt. Array.prototype.slice reads a negative count from the end of the list, so an out-of-range value from a caller
   // would otherwise become a surprising selection rather than a single top-ranked try.

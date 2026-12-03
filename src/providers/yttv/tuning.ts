@@ -4,7 +4,8 @@
  */
 import { BROADCAST_NETWORKS, attemptGuideRecovery, createEmptyDiscoveryGuard, logAvailableChannels, normalizeChannelName, settleGuideRead, untilSelector,
   waitOnGuide, walkIntoDraft } from "../../browser/tuning/shared.ts";
-import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, GuideLineup, Nullable, ProviderModule } from "../../types/index.ts";
+import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, GuideLineup, GuideRunOptions, Nullable,
+  ProviderModule } from "../../types/index.ts";
 import { LOG, evaluateWithAbort, formatError } from "../../utils/index.ts";
 import { createProviderChannelCache, dedupeCacheEntries } from "../../browser/tuning/cache.ts";
 import { CONFIG } from "../../config/index.ts";
@@ -14,6 +15,7 @@ import type { PersistedLineupChannel } from "../../config/providerLineups.ts";
 import type { ProviderChannelCacheTarget } from "../../browser/tuning/cache.ts";
 import { loadDocument } from "../../browser/navigation.ts";
 import { yttvSignIn as signIn } from "./signIn.ts";
+import { systemClock } from "homebridge-plugin-utils";
 
 // Base URL for YouTube TV watch page navigation.
 const YOUTUBE_TV_BASE_URL = "https://tv.youtube.com";
@@ -230,11 +232,13 @@ async function discoverGuideChannels(page: Page): Promise<YttvLineupRow[]> {
 /**
  * Reads the guide's lineup until its row count has held for the settle's quiet window, because a row on screen proves its own section's data and no other's.
  * @param page - The Puppeteer page object positioned on the YouTube TV live guide.
+ * @param options - The clock the settling read runs on. See GuideRunOptions.
  * @returns The last read's rows and whether the count held.
  */
-async function settleGuideChannels(page: Page): Promise<GuideSettle<YttvLineupRow>> {
+async function settleGuideChannels(page: Page, { clock = systemClock }: GuideRunOptions = {}): Promise<GuideSettle<YttvLineupRow>> {
 
-  return settleGuideRead({ describe: "the YouTube TV guide's lineup to fill in", page, read: async (): Promise<YttvLineupRow[]> => discoverGuideChannels(page) });
+  return settleGuideRead({ clock, describe: "the YouTube TV guide's lineup to fill in", page,
+    read: async (): Promise<YttvLineupRow[]> => discoverGuideChannels(page) });
 }
 
 // Pattern for detecting local affiliate channels displayed as a network name followed by its channel number. The prefix is validated against the shared
@@ -322,16 +326,17 @@ function populateYttvChannelCache(rawChannels: YttvLineupRow[], target: Provider
  * 6. Load the matched watch URL through the shared document load, under the navigation timeout.
  * @param page - The Puppeteer page object.
  * @param profile - The resolved site profile with a non-null channelSelector (channel name, e.g., "CNN", "ESPN", "NBC").
+ * @param options - The clock the strategy's waits, its recovery and the watch page's load run on. See GuideRunOptions.
  * @returns Result object with success status and optional failure reason.
  */
-async function youtubeGridStrategy(page: Page, profile: ChannelSelectionProfile): Promise<ChannelSelectorResult> {
+async function youtubeGridStrategy(page: Page, profile: ChannelSelectionProfile, { clock = systemClock }: GuideRunOptions = {}): Promise<ChannelSelectorResult> {
 
   const channelName = profile.channelSelector;
 
   // Wait for the EPG grid to render. The read below holds until the sections' data has stopped changing, since a row proves its own section's data and no other's.
   try {
 
-    await waitOnGuide({ describe: "the YouTube TV guide's first row", page, ready: untilSelector(page, "ytu-epg-row") });
+    await waitOnGuide({ clock, describe: "the YouTube TV guide's first row", page, ready: untilSelector(page, "ytu-epg-row") });
   } catch {
 
     return { guideUnavailable: true, reason: "YouTube TV guide grid did not load.", success: false };
@@ -340,7 +345,7 @@ async function youtubeGridStrategy(page: Page, profile: ChannelSelectionProfile)
   // Read every channel from the guide sections' data. The read fills a draft taken as it begins, and its commit replaces the lineup the cache holds.
   const draft = yttvCache.refresh();
 
-  let { rows: allChannels, settled } = await settleGuideChannels(page);
+  let { rows: allChannels, settled } = await settleGuideChannels(page, { clock });
 
   // If the guide loaded but no channels were discovered, the guide is in a degraded state - the grid container rendered but channel entries were not populated.
   // This can happen when stale browser session state (service workers, cached SPA code) becomes inconsistent after a Chrome update. Track consecutive occurrences
@@ -351,9 +356,10 @@ async function youtubeGridStrategy(page: Page, profile: ChannelSelectionProfile)
 
       allChannels = await attemptGuideRecovery(page, {
 
+        clock,
         discover: async (recovered: Page): Promise<YttvLineupRow[]> => {
 
-          const recovery = await settleGuideChannels(recovered);
+          const recovery = await settleGuideChannels(recovered, { clock });
 
           settled = recovery.settled;
 
@@ -417,7 +423,7 @@ async function youtubeGridStrategy(page: Page, profile: ChannelSelectionProfile)
 
   try {
 
-    await loadDocument(page, watchUrl, { ceilingMs: CONFIG.streaming.navigationTimeout, readiness: "load" });
+    await loadDocument(page, watchUrl, { ceilingMs: CONFIG.streaming.navigationTimeout, clock, readiness: "load" });
   } catch(error) {
 
     return { cause: error, reason: "Failed to navigate to YouTube TV watch page: " + formatError(error) + ".", success: false };
@@ -443,9 +449,10 @@ async function resolveYttvDirectUrl(channelSelector: string, _page: Page): Promi
  * sections' data until the count has held for the settle's quiet window, into a draft of the cache, which the walk commits only while its page is still open. A walk
  * its caller stopped leaves the lineup the cache holds in place, and so does an empty read.
  * @param page - The Puppeteer page object.
+ * @param options - The clock the walk's wait and its settling read run on. See GuideRunOptions.
  * @returns The discovered channels with affiliate tagging, and whether they are the whole lineup.
  */
-async function discoverYttvChannels(page: Page): Promise<GuideLineup> {
+async function discoverYttvChannels(page: Page, { clock = systemClock }: GuideRunOptions = {}): Promise<GuideLineup> {
 
   return walkIntoDraft({
 
@@ -458,13 +465,13 @@ async function discoverYttvChannels(page: Page): Promise<GuideLineup> {
       // to the walk's budget.
       try {
 
-        await waitOnGuide({ describe: "the YouTube TV guide's first row", page, ready: untilSelector(page, "ytu-epg-row") });
+        await waitOnGuide({ clock, describe: "the YouTube TV guide's first row", page, ready: untilSelector(page, "ytu-epg-row") });
       } catch {
 
         return [];
       }
 
-      const { rows: allChannels, settled } = await settleGuideChannels(page);
+      const { rows: allChannels, settled } = await settleGuideChannels(page, { clock });
 
       // An empty read is never written over the held lineup. Empty results can indicate no subscription or transient failures.
       if(allChannels.length === 0) {

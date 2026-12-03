@@ -532,7 +532,7 @@ function makeFtyp(): Buffer {
 }
 
 /* makeMoov builds a minimal moov box with no trak children. parseMoovTrackInfo() and parseMoovCodecConfig() walk zero tracks against this payload and
- * degrade gracefully - an empty timescale map, no identified video track, and a wall-clock EXTINF fallback - exactly as they would for a malformed real moov.
+ * degrade gracefully - an empty timescale map, no identified video track, and an elapsed-time EXTINF fallback - exactly as they would for a malformed real moov.
  */
 function makeMoov(): Buffer {
 
@@ -882,6 +882,84 @@ describe("createFMP4Segmenter", () => {
 
     assert.equal(segmenter.getSegmentIndex(), 2, "elapsed time reaching the threshold cuts the second segment");
     assert.equal(onError.mock.calls.length, 0);
+  });
+
+  /* The cut is a difference of the clock's monotonic readings, the segment's start against the reading each later moof takes, so a step of the time of day
+   * neither cuts a segment early nor holds one past its threshold. The cut is read on demand at each moof, so its two points sit a millisecond apart: the
+   * threshold less one, where the buffered fragment waits, and the threshold, where the moof cuts the second segment. The moov declares no track, so the cut
+   * segment's EXTINF falls back to the same elapsed time.
+   */
+  for(const [ direction, stepMs ] of ([ [ "forward", 3600000 ], [ "back", -3600000 ] ] as const)) {
+
+    test("cuts the second segment at the segment duration less half a keyframe interval when the time of day steps " + direction + " an hour", () => {
+
+      const clock = new TestClock(1700000000000);
+      const { segmentDuration } = makeStreamSettings();
+      const thresholdMs = (segmentDuration * 1000) - ((keyFrameIntervalSecondsFor(segmentDuration) * 1000) / 2);
+      const segmenter = createFMP4Segmenter({ clock, onError: mock.fn(), onStop: mock.fn(), prerollVariant: null, segmentDuration, streamId });
+      const readable = new PassThrough();
+
+      segmenter.pipe(readable);
+
+      readable.write(makeFtyp());
+      readable.write(makeMoov());
+      readable.write(makeTestMoof());
+      readable.write(makeMdat("m0"));
+      readable.write(makeTestMoof());
+
+      assert.equal(segmenter.getSegmentIndex(), 1, "precondition: segment0 emitted via the fast path, which starts the second segment");
+
+      readable.write(makeMdat("m1"));
+      clock.stepWall(stepMs);
+      clock.advance(thresholdMs - 1);
+      readable.write(makeTestMoof());
+
+      assert.equal(segmenter.getSegmentIndex(), 1, "a millisecond short of the threshold the buffered fragment waits");
+
+      readable.write(makeMdat("m2"));
+      clock.advance(1);
+      readable.write(makeTestMoof());
+
+      const cut = listedEntries(getPlaylist(streamId) ?? "").find((entry) => entry.url === "segment1.m4s");
+
+      assert.equal(segmenter.getSegmentIndex(), 2, "at the threshold the moof cuts the second segment");
+      assert.equal(cut?.tags.at(-1), "#EXTINF:" + (thresholdMs / 1000).toFixed(3) + ",", "the cut segment lasts the elapsed time, which the step left alone");
+    });
+  }
+
+  test("dates each segment at the time of day it was cut when the time of day steps back an hour and then forward two", () => {
+
+    /* A segment's program date-time is the time of day it was cut, the one wall reading the segmenter keeps, so a step of the time of day moves the date-time of
+     * each segment cut after it. The back step lands before the fast path's cut, which needs no elapsed time, and the forward step before the second cut, which
+     * a cut on either clock makes once the segment duration has passed, so the row reads the date-times alone.
+     */
+    const clock = new TestClock(1700000000000);
+    const { segmentDuration } = makeStreamSettings();
+    const segmenter = createFMP4Segmenter({ clock, onError: mock.fn(), onStop: mock.fn(), prerollVariant: null, segmentDuration, streamId });
+    const readable = new PassThrough();
+
+    segmenter.pipe(readable);
+
+    readable.write(makeFtyp());
+    readable.write(makeMoov());
+    readable.write(makeTestMoof());
+    readable.write(makeMdat("m0"));
+    clock.stepWall(-3600000);
+    readable.write(makeTestMoof());
+
+    const firstAt = clock.now();
+
+    readable.write(makeMdat("m1"));
+    clock.stepWall(7200000);
+    clock.advance(segmentDuration * 1000);
+    readable.write(makeTestMoof());
+
+    const secondAt = clock.now();
+    const dates = listedEntries(getPlaylist(streamId) ?? "").map((entry) => entry.tags.find((tag) => tag.startsWith("#EXT-X-PROGRAM-DATE-TIME:")));
+
+    assert.equal(segmenter.getSegmentIndex(), 2, "precondition: both segments were cut");
+    assert.deepEqual(dates, [ "#EXT-X-PROGRAM-DATE-TIME:" + new Date(firstAt).toISOString(), "#EXT-X-PROGRAM-DATE-TIME:" + new Date(secondAt).toISOString() ],
+      "each segment is dated by the clock's time of day at its cut");
   });
 
   test("cuts one segment per fragment when fragments arrive once per segment duration with jitter either side of it", () => {
@@ -1496,13 +1574,13 @@ describe("createFMP4Segmenter", () => {
 
   test("the snapshot's segment history and the discontinuity count read the segments produced, on top of the history a segmenter was seeded with", () => {
 
-    /* A segmenter seeded with a pruned count and no listed segment produces two segments, the second marked. Its history reports each segment's measured duration
-     * and instant from the injected clock and the marker it tracks, and its discontinuity count adds the marker it tracks to the count it was seeded with, so a
-     * count that read one term alone would fall short of every marker the stream has emitted.
+    /* A segmenter seeded with a pruned count and no listed segment produces two segments, the second marked. Its history reports each segment's duration measured
+     * on the injected clock's monotonic readings, its instant on the clock's time of day and the marker it tracks, and its discontinuity count adds the marker it
+     * tracks to the count it was seeded with, so a count that read one term alone would fall short of every marker the stream has emitted.
      */
     const clock = new TestClock(1700000000000);
     const { segmentDuration } = makeStreamSettings();
-    const startedAt = clock.now();
+    const startedAt = clock.monotonic();
     const segmenter = createFMP4Segmenter({
 
       clock,
@@ -1528,6 +1606,7 @@ describe("createFMP4Segmenter", () => {
     segmenter.markDiscontinuity();
 
     const firstAt = clock.now();
+    const firstElapsedAt = clock.monotonic();
 
     readable.write(makeTestMoof());
     readable.write(makeMdat("m31"));
@@ -1535,13 +1614,14 @@ describe("createFMP4Segmenter", () => {
     readable.write(makeTestMoof());
 
     const secondAt = clock.now();
+    const secondElapsedAt = clock.monotonic();
 
     assert.equal(segmenter.getSegmentIndex(), 32, "precondition: the segmenter produced its two segments from its starting index");
     assert.deepEqual(segmenter.getContinuitySnapshot().priorSegmentHistory, {
 
       discontinuityIndices: new Set([31]),
       prunedDiscontinuityCount: 2,
-      segmentDurations: new Map([ [ 30, (firstAt - startedAt) / 1000 ], [ 31, (secondAt - firstAt) / 1000 ] ]),
+      segmentDurations: new Map([ [ 30, (firstElapsedAt - startedAt) / 1000 ], [ 31, (secondElapsedAt - firstElapsedAt) / 1000 ] ]),
       segmentTimestamps: new Map([ [ 30, firstAt ], [ 31, secondAt ] ])
     }, "the history holds the measured durations, the instants and the marker, beside the seeded count");
     assert.equal(segmenter.getDiscontinuityCount(), 3, "the seeded count plus the marker the segmenter tracks");
@@ -1551,7 +1631,7 @@ describe("createFMP4Segmenter", () => {
 
     /* The negative control for the stream's settings. The running configuration is assigned a duration the segmenter was not constructed with, so a segmenter
      * that read the configuration at its playlist or at its cut would declare a target duration of 4 and hold its second segment until 4 seconds elapsed.
-     * The fast-path first segment is the only entry in the window when the target is read, and its wall-clock duration floors at a tenth of a second, so the
+     * The fast-path first segment is the only entry in the window when the target is read, and its elapsed-time duration floors at a tenth of a second, so the
      * declared target is the floor the segmenter was given.
      */
     const clock = new TestClock(1700000000000);
@@ -1840,7 +1920,7 @@ describe("createFMP4Segmenter", () => {
 
     assert.ok(stream, "precondition: the stream is registered");
     assert.notDeepEqual(PREROLL_VARIANT, presetVariantKey("h264"), "precondition: the carried variant is not the preset's");
-    stream.hls.prerollStartTime = clock.now();
+    stream.hls.prerollStartTime = clock.monotonic();
 
     const segmenter = createFMP4Segmenter({
 
@@ -1907,7 +1987,7 @@ describe("createFMP4Segmenter", () => {
     assert.ok(stream, "precondition: the stream is registered");
     assert.equal(CONFIG.hls.maxSegments, 10, "precondition: the default window");
     assert.notDeepEqual(PREROLL_VARIANT, presetVariantKey("h264"), "precondition: the carried variant is not the preset's");
-    stream.hls.prerollStartTime = clock.now();
+    stream.hls.prerollStartTime = clock.monotonic();
 
     const segmenter = createFMP4Segmenter({
 

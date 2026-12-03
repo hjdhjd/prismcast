@@ -106,7 +106,6 @@ export function createInitialStreamStatus(options: {
     id: options.numericStreamId,
     lastIssueTime: null,
     lastIssueType: null,
-    lastRecoveryTime: null,
     logoUrl: options.logoUrl ?? "",
     memoryBytes: 0,
     nativeBandwidth: 0,
@@ -140,16 +139,16 @@ export function projectSiteIcon(url: string): { domain: string; iconUrl?: string
 
 /**
  * Projects a stream's record of its attempts into the rows its status lists, the one projection every status reads: each settled record in the order its attempt
- * began, by its label, its icon and its instants, with the phrase its failure reads, or null for the attempt that played, a source the stream moved off mid-stream and a
- * failed attempt a failover walk began each marked as such. A record still running lists no row.
+ * began, by its label, its icon, how long it took and the time of day it settled at, with the phrase its failure reads, or null for the attempt that played, a
+ * source the stream moved off mid-stream and a failed attempt a failover walk began each marked as such. A record still running lists no row.
  * @param attempts - The stream's record of its attempts.
  * @returns The rows the stream's status lists.
  */
 export function projectSourceAttempts(attempts: readonly SourceAttempt[]): SourceAttemptStatus[] {
 
-  return attempts.flatMap(({ failover, icon, label, outcome, settledAt, startedAt }) => {
+  return attempts.flatMap(({ durationMs, failover, icon, label, outcome, settledAt }) => {
 
-    if((outcome === null) || (settledAt === null)) {
+    if((outcome === null) || (settledAt === null) || (durationMs === null)) {
 
       return [];
     }
@@ -157,7 +156,7 @@ export function projectSourceAttempts(attempts: readonly SourceAttempt[]): Sourc
     const failed = outcome.kind !== "played";
 
     return [{ ...((outcome.kind === "failedMidStream") ? { failedMidStream: true } as const : {}), ...((failed && failover) ? { failover: true } as const : {}),
-      icon, label, phrase: failed ? outcome.phrase : null, settledAt, startedAt }];
+      durationMs, icon, label, phrase: failed ? outcome.phrase : null, settledAt }];
   });
 }
 

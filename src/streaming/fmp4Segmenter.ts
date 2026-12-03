@@ -104,8 +104,9 @@ export interface SegmenterContinuity {
  */
 export interface FMP4SegmenterOptions {
 
-  // The clock the segment-cut timing, the fallback EXTINF duration, the keyframe intervals, and the program-date-time stamps read. Defaults to the system clock; a
-  // test injects a virtual clock to drive the cut boundary without waiting on real time.
+  // The clock the segmenter reads. The segment cut, the fallback EXTINF duration and the keyframe intervals are differences of its monotonic readings, so a step of
+  // the time of day moves none of them, while each segment's program date-time is its time of day. Defaults to the system clock; a test injects a virtual clock to
+  // drive the cut boundary without waiting on real time.
   clock?: Clock;
 
   // What this segmenter continues from, when it continues from anything. Absent for a segmenter starting a stream from nothing.
@@ -311,7 +312,7 @@ interface SegmenterState {
   // Total number of moof boxes that started with a keyframe.
   keyframeCount: number;
 
-  // Timestamp of the last detected keyframe moof, for interval calculation. Null until the first keyframe is seen.
+  // The clock's monotonic reading at the last detected keyframe moof, for interval calculation. Null until the first keyframe is seen.
   lastKeyframeTime: Nullable<number>;
 
   // Maximum observed interval between consecutive keyframes in milliseconds.
@@ -352,9 +353,9 @@ interface SegmenterState {
   // this segmenter; every read sits behind a check that a preroll is active, and narrows the key with a null check of its own.
   readonly prerollVariant: Nullable<PrerollVariantKey>;
 
-  // Actual media-time durations for each segment in seconds, computed from accumulated trun sample durations divided by the track timescale. Falls back to wall-clock
-  // time when media-time data is unavailable (e.g., moov timescale parsing failed). Used by generatePlaylist() for accurate #EXTINF values. Pruned to keep only
-  // entries within the playlist sliding window.
+  // Actual media-time durations for each segment in seconds, computed from accumulated trun sample durations divided by the track timescale. Falls back to the
+  // segment's elapsed time on the monotonic clock when media-time data is unavailable (e.g., moov timescale parsing failed). Used by generatePlaylist() for
+  // accurate #EXTINF values. Pruned to keep only entries within the playlist sliding window.
   segmentDurations: Map<number, number>;
 
   // Whether the current segment's first moof has been checked for keyframe status. Reset when outputSegment() clears the fragment buffer.
@@ -363,8 +364,9 @@ interface SegmenterState {
   // Current media segment index.
   segmentIndex: number;
 
-  // Wall-clock time when the current segment started accumulating. Used for segment cutting decisions (when to start a new segment) and as a fallback for EXTINF
-  // duration when media-time data is unavailable.
+  // The clock's monotonic reading when the current segment started accumulating. Used for segment cutting decisions (when to start a new segment) and as a
+  // fallback for EXTINF duration when media-time data is unavailable, each a difference against a later monotonic reading, so a step of the time of day moves
+  // neither.
   segmentStartTime: number;
 
   // The epoch millisecond instant each real segment was produced. Used to emit #EXT-X-PROGRAM-DATE-TIME in generatePlaylist(). Pruned alongside segmentDurations.
@@ -712,7 +714,7 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
     segmentDurations: new Map(priorSegmentHistory?.segmentDurations),
     segmentFirstMoofChecked: false,
     segmentIndex: startingSegmentIndex ?? 0,
-    segmentStartTime: clock.now(),
+    segmentStartTime: clock.monotonic(),
     segmentTimestamps: new Map(priorSegmentHistory?.segmentTimestamps),
     segmentTrackDurations: new Map(),
     segmentsWithoutLeadingKeyframe: 0,
@@ -871,7 +873,7 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
 
     state.fragmentBuffer = [];
     state.segmentFirstMoofChecked = false;
-    state.segmentStartTime = clock.now();
+    state.segmentStartTime = clock.monotonic();
     state.segmentTrackDurations = new Map();
   }
 
@@ -894,9 +896,9 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
     }
 
     // Compute the segment duration from accumulated trun durations (media timeline). Both audio and video tracks should produce nearly identical real-time values. We
-    // take the maximum across tracks to handle edge cases where one track has slightly more data at a segment boundary. Falls back to wall-clock time if no media
-    // durations were accumulated (e.g., timestamp processing threw for every moof in this segment, or moov timescale parsing failed). Floored at 0.1 seconds to
-    // prevent zero-duration entries that would violate HLS expectations.
+    // take the maximum across tracks to handle edge cases where one track has slightly more data at a segment boundary. Falls back to the segment's elapsed time on
+    // the monotonic clock if no media durations were accumulated (e.g., timestamp processing threw for every moof in this segment, or moov timescale parsing
+    // failed). Floored at 0.1 seconds to prevent zero-duration entries that would violate HLS expectations.
     let mediaDuration = 0;
 
     for(const [ trackId, accumulated ] of state.segmentTrackDurations) {
@@ -914,7 +916,7 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
       }
     }
 
-    const actualDuration = Math.max(0.1, (mediaDuration > 0) ? mediaDuration : ((clock.now() - state.segmentStartTime) / 1000));
+    const actualDuration = Math.max(0.1, (mediaDuration > 0) ? mediaDuration : ((clock.monotonic() - state.segmentStartTime) / 1000));
 
     state.segmentDurations.set(state.segmentIndex, actualDuration);
     state.segmentTimestamps.set(state.segmentIndex, clock.now());
@@ -1029,16 +1031,16 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
     resetSegmentTracking();
 
     // Update the playlist.
-    updatePlaylist(streamId, generatePlaylist(), clock.now());
+    updatePlaylist(streamId, generatePlaylist(), clock.monotonic());
   }
 
   /**
    * Processes keyframe detection results for a moof box. Updates running statistics and logs a streaming:segmenter debug line when a segment doesn't start with
-   * a keyframe.
+   * a keyframe. The interval between keyframes is a difference of the clock's monotonic readings, so a step of the time of day leaves the statistics alone.
    */
   function trackKeyframe(isKeyframe: Nullable<boolean>): void {
 
-    const now = clock.now();
+    const now = clock.monotonic();
 
     if(isKeyframe === true) {
 
@@ -1110,7 +1112,7 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
           // Output the init segment.
           const initData = Buffer.concat(state.initBoxes);
 
-          storeInitSegment(streamId, initData, clock.now());
+          storeInitSegment(streamId, initData, clock.monotonic());
 
           state.hasInit = true;
           state.initSegment = initData;
@@ -1136,8 +1138,8 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
           }
 
           // Extract the per-track timescales and handler types from the moov box: the timescales for media-time EXTINF values, the handler types to name the
-          // track behind in a spread episode. Wrapped in try/catch so a malformed moov never prevents stream startup - EXTINF falls back to wall-clock time if
-          // parsing fails.
+          // track behind in a spread episode. Wrapped in try/catch so a malformed moov never prevents stream startup - EXTINF falls back to the segment's elapsed
+          // time if parsing fails.
           try {
 
             const trackInfo = parseMoovTrackInfo(box.data);
@@ -1150,11 +1152,11 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
 
             if(state.trackTimescales.size === 0) {
 
-              LOG.debug("streaming:segmenter", "No track info found in moov. EXTINF will use wall-clock fallback.");
+              LOG.debug("streaming:segmenter", "No track info found in moov. EXTINF will use the elapsed-time fallback.");
             }
           } catch {
 
-            LOG.debug("streaming:segmenter", "Failed to parse moov track info. EXTINF will use wall-clock fallback.");
+            LOG.debug("streaming:segmenter", "Failed to parse moov track info. EXTINF will use the elapsed-time fallback.");
           }
 
           // Log init segment details for debugging timescale or codec issues.
@@ -1265,7 +1267,7 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
            * fragment nearest it closes the segment. A cut that waited for the full duration would pass on a fragment that arrived a little before it and
            * close the segment one fragment later, doubling every segment after the first.
            */
-          const elapsedMs = clock.now() - state.segmentStartTime;
+          const elapsedMs = clock.monotonic() - state.segmentStartTime;
           const targetMs = segmentDuration * 1000;
           const toleranceMs = (keyFrameIntervalSecondsFor(segmentDuration) * 1000) / 2;
 

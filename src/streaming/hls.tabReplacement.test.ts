@@ -40,6 +40,7 @@ import { makeProfile } from "../config/profiles.helpers.ts";
 import { makeRegistryEntry } from "./registry.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import { snapshotStreamSettings } from "../config/streamSettings.ts";
+import { useStreamsOnClock } from "./streamClock.helpers.ts";
 
 // The segment history the outgoing segmenter hands over: a marker, a measured duration and a production instant at index 5, and a pruned count of 2.
 const OUTGOING_HISTORY: SegmentHistory = {
@@ -880,27 +881,35 @@ describe("createTabReplacementHandler: a stream terminated during its replacemen
 
 describe("createTabReplacementHandler: a native fallback whose relay stored no segment", () => {
 
-  test("switches from the placeholder still looping, numbering its capture past the reveal as the setup's capture would", async (t) => {
+  test("switches from the placeholder still looping, numbering its capture past the reveal as the setup's capture would", async () => {
 
-    // The fallback declares a capture identity with no session over a relay that never stored a segment, its placeholder seeded ten seconds before the swap.
-    const now = Date.UTC(2026, 0, 1);
+    // The fallback declares a capture identity with no session over a relay that never stored a segment, its placeholder seeded ten seconds before the swap on
+    // the stream clock, which stands still through the swap.
+    const clock = new TestClock();
+    const restore = useStreamsOnClock(clock);
+    const now = clock.monotonic();
 
-    t.mock.timers.enable({ apis: ["Date"], now });
-    entry.identity = makePendingCaptureIdentity();
-    entry.hls.prerollBaseUrl = "http://host.test";
-    entry.hls.prerollLooping = true;
-    entry.hls.prerollStartTime = now - 10000;
-    entry.hls.prerollVariant = FALLBACK_VARIANT;
+    try {
 
-    const revealed = computeProgressiveReveal({ limit: Number.POSITIVE_INFINITY, now, prerollStartTime: now - 10000, variant: FALLBACK_VARIANT });
-    const establishment = makeEstablishment();
-    const handler = makeHandler(async (): Promise<CreatePageWithCaptureResult> => establishment.result);
+      entry.identity = makePendingCaptureIdentity();
+      entry.hls.prerollBaseUrl = "http://host.test";
+      entry.hls.prerollLooping = true;
+      entry.hls.prerollStartTime = now - 10000;
+      entry.hls.prerollVariant = FALLBACK_VARIANT;
 
-    assert.ok(revealed > 4, "precondition: the reveal is past the initial window");
-    assert.notEqual(await handler(), null, "the replacement swaps");
-    assert.equal(entry.hls.prerollLooping, false, "and the swap decides the switch");
-    assert.equal(entry.hls.prerollSegmentCount, revealed, "at the reveal then");
-    assert.equal(establishment.newSession.attached()?.getSegmentIndex(), revealed, "the capture's first segment taking the reveal's next index");
+      const revealed = computeProgressiveReveal({ limit: Number.POSITIVE_INFINITY, now, prerollStartTime: now - 10000, variant: FALLBACK_VARIANT });
+      const establishment = makeEstablishment();
+      const handler = makeHandler(async (): Promise<CreatePageWithCaptureResult> => establishment.result);
+
+      assert.ok(revealed > 4, "precondition: the reveal is past the initial window");
+      assert.notEqual(await handler(), null, "the replacement swaps");
+      assert.equal(entry.hls.prerollLooping, false, "and the swap decides the switch");
+      assert.equal(entry.hls.prerollSegmentCount, revealed, "at the reveal then");
+      assert.equal(establishment.newSession.attached()?.getSegmentIndex(), revealed, "the capture's first segment taking the reveal's next index");
+    } finally {
+
+      restore();
+    }
   });
 });
 

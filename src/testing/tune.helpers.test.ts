@@ -156,17 +156,18 @@ describe("makePlayedSetupResult", () => {
     const clock = new TestClock(1700000000000);
     const handed = makePlayedSetupResult(optionsOf(), { clock });
 
-    assert.deepEqual(handed.result.captureSession.lastSampleArrivals(), { audio: 1700000000000, video: null }, "the sound's last frame reads the handed clock");
+    assert.deepEqual(handed.result.captureSession.lastSampleArrivals(), { audio: clock.monotonic(), video: null },
+      "the sound's last frame reads the handed clock's monotonic reading");
 
     clock.advance(5000);
 
-    assert.deepEqual(handed.result.captureSession.lastSampleArrivals(), { audio: 1700000005000, video: null }, "at every read, with no picture frame read");
+    assert.deepEqual(handed.result.captureSession.lastSampleArrivals(), { audio: clock.monotonic(), video: null }, "at every read, with no picture frame read");
 
-    const before = systemClock.now();
+    const before = systemClock.monotonic();
     const unhanded = makePlayedSetupResult(optionsOf());
     const { audio } = unhanded.result.captureSession.lastSampleArrivals();
 
-    assert.ok((audio !== null) && (audio >= before) && (audio <= systemClock.now()), "and a result handed no clock reads the system clock");
+    assert.ok((audio !== null) && (audio >= before) && (audio <= systemClock.monotonic()), "and a result handed no clock reads the system clock");
 
     handed.unwind();
     unhanded.unwind();

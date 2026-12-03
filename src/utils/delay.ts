@@ -8,8 +8,8 @@
  *
  * Every policy takes its clock through its options and defaults to systemClock, so a test drives the whole policy set from one TestClock: the bound, the
  * cadence, and the sleep settle on a single virtual timeline, and a wait binds on a deadline the test crosses rather than resolving whenever a double decides
- * it should. The system clock reads the host's wall clock, so a step in that clock while a bound or a poll is pending shifts that wait by the size of the
- * step, once; the next reading corrects it.
+ * it should. A bound is a timer on the platform's monotonic timeline and a poll's ceiling a difference of the clock's monotonic readings, so a step of the
+ * time of day moves neither.
  *
  * pollUntil sits beside the two bounded waits rather than among them because it binds a different thing. The bounded waits hold a promise somebody else
  * produced and decide what a lapse means; pollUntil has no promise to hold - the state it is waiting on is one the caller can only ask for - so it asks on a
@@ -83,8 +83,7 @@ export interface BoundOptions {
  * regardless of how soon afterwards the process exits. A bound left pending holds the loop open for at most its own duration, and that never delays exit,
  * because shutdown ends the process explicitly (see exitSequence.ts) rather than waiting for the loop to empty.
  *
- * The system clock reads the host's wall clock, so a step in that clock while a bound is pending shifts the bound by the size of the step, once; the next
- * reading corrects it.
+ * The bound is a timer on the platform's monotonic timeline, so a step of the time of day while it is pending never moves it.
  *
  * The default error is built inside the timer callback so a wait that finishes in time allocates nothing.
  * @param ms - The timeout duration in milliseconds.
@@ -188,8 +187,8 @@ export interface PollUntilOptions<T> {
   // The longest the poll keeps asking before it gives up and reports what it last saw. A ceiling of 0 performs exactly one read.
   readonly ceilingMs: number;
 
-  // The time port driving the cadence and the elapsed measurement. Defaults to the system clock; a test passes a virtual clock and advances it to release each
-  // cadence, so the whole poll runs on virtual time.
+  // The time port driving the cadence and the elapsed measurement, which is a difference of its monotonic readings. Defaults to the system clock; a test passes
+  // a virtual clock and advances it to release each cadence, so the whole poll runs on virtual time.
   readonly clock?: Clock;
 
   // Reads the signal once. A rejection propagates to the caller unchanged, because what a failed read means belongs to the caller, not to the poll.
@@ -250,7 +249,7 @@ export function pollUntil<T>(options: PollUntilOptions<T>): Promise<PollOutcome<
 export async function pollUntil<T>(options: PollUntilOptions<T>): Promise<PollOutcome<T>> {
 
   const { cadenceMs, ceilingMs, clock = systemClock, read, signal, until } = options;
-  const startedAt = clock.now();
+  const startedAt = clock.monotonic();
 
   // The sleep's init is built once: a signal is forwarded so the clock ends the sleep when it aborts, and an absent signal forwards nothing at all.
   const init = signal ? { signal } : undefined;
@@ -282,7 +281,7 @@ export async function pollUntil<T>(options: PollUntilOptions<T>): Promise<PollOu
     }
 
     // The ceiling is checked only after a read has already happened, so the poll always reports a value and a zero ceiling still asks once.
-    if((clock.now() - startedAt) >= ceilingMs) {
+    if((clock.monotonic() - startedAt) >= ceilingMs) {
 
       return { reads, status: "lapsed", value };
     }

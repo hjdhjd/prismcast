@@ -8,11 +8,11 @@ import type { Config, Nullable, PixelSize } from "../types/index.ts";
 import type { Express, Request, Response } from "express";
 import type { HLSState, StreamRegistryEntry } from "./registry.ts";
 import { LOG, formatProseDuration, formatResolution, resolvePrerollFFmpegPath, runOutsideStreamContext, sendTextError, timeoutSignal } from "../utils/index.ts";
-import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
 import { createMP4BoxParser, offsetMoofTimestamps, parseMoovTrackInfo } from "./mp4Parser.ts";
 import { deriveCodecLevel, getCaptureProfileArguments, getEffectiveCaptureCodec, keyFrameIntervalSecondsFor } from "./codec.ts";
 import { getAllStreams, isCaptureIdentity } from "./registry.ts";
 import { getPresetViewport, getPresetViewportFor } from "../config/presets.ts";
+import { getStreamClock, getStreamTimers } from "./streamClock.ts";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureCodec } from "./codec.ts";
 import type { Clock } from "homebridge-plugin-utils";
@@ -58,12 +58,13 @@ import { buffer as streamToBuffer } from "node:stream/consumers";
  * Preroll encodes with the bundled ffmpeg-for-homebridge binary when it is usable, because its encoder set is known to include libx265, and with an ffmpeg from
  * the system PATH otherwise. It never uses the Channels DVR FFmpeg, whose minimal encoder set may lack HEVC support.
  *
- * The preroll playlist is served progressively - segments are revealed over time based on elapsed wall-clock time, simulating a live stream. The client polls for
- * updates, sees new segments appear, and keeps playing without stalling for the full duration of the tune and the wait for live content's first segment. A tune
- * that outlasts one pass through the variant's segments loops it: an index past the last segment names that segment's pass-relative copy, served with each
- * track's timestamps moved past every pass before it, so the client sees one timeline however many passes the tune takes. When real content arrives, the fMP4
- * segmenter's composite playlist takes over, including preroll entries in its sliding window during the transition. As real segments accumulate, preroll entries
- * fall off the window and the playlist becomes purely live content.
+ * The preroll playlist is served progressively - segments are revealed over time based on the time elapsed on the stream clock's monotonic reading, simulating a
+ * live stream, so a step of the time of day neither jumps the reveal nor sends its media sequence back. The client polls for updates, sees new segments appear,
+ * and keeps playing without stalling for the full duration of the tune and the wait for live content's first segment. A tune that outlasts one pass through the
+ * variant's segments loops it: an index past the last segment names that segment's pass-relative copy, served with each track's timestamps moved past every pass
+ * before it, so the client sees one timeline however many passes the tune takes. When real content arrives, the fMP4 segmenter's composite playlist takes over,
+ * including preroll entries in its sliding window during the transition. As real segments accumulate, preroll entries fall off the window and the playlist
+ * becomes purely live content.
  */
 
 // The segments one pass of preroll content holds: the one value the encode's length and every segment URL's pass component are spelled from, so a cached
@@ -438,25 +439,6 @@ const queuedPrerollAsks: PrerollAsk[] = [];
 // How many encodes are running, across every ask.
 let runningPrerollEncodes = 0;
 
-// The clock the settle gate reads and its timer arms on. usePrerollSchedulerClock sets it, so a test puts the scheduler's gate on its own clock.
-let prerollClock: Clock = systemClock;
-
-// The registry the settle timer lives on, built over the scheduler's clock and rebuilt with it.
-let prerollTimers = new TimerRegistry({ clock: prerollClock });
-
-/**
- * Puts the scheduler's settle gate on a clock: the gate reads the clock's time against each capture stream's start, and the settle timer arms on it. The timer
- * registry is disposed and rebuilt over the clock, so a deferral armed on the outgoing clock never fires once the gate reads another. Production never calls
- * this, so the scheduler runs on the system clock, the clock every stream's start instant is read from.
- * @param clock - The clock the gate reads and the settle timer arms on.
- */
-export function usePrerollSchedulerClock(clock: Clock): void {
-
-  prerollTimers.dispose();
-  prerollClock = clock;
-  prerollTimers = new TimerRegistry({ clock });
-}
-
 /**
  * Ensures a preroll variant is generated, resolving true once it is ready and false when no FFmpeg is available, its encode fails, or its output carries no media.
  * An ask for a ready variant resolves true at once and an ask for a variant already queued or encoding joins that ask, so concurrent callers share one encode. Any
@@ -519,23 +501,24 @@ function drainPrerollQueue(): void {
   // With nothing queued there is nothing to start, and no reason to look again.
   if(queuedPrerollAsks.length === 0) {
 
-    prerollTimers.clear(PREROLL_SETTLE_TIMER);
+    getStreamTimers().clear(PREROLL_SETTLE_TIMER);
 
     return;
   }
 
-  const now = prerollClock.now();
+  // The stream clock's monotonic reading, the timeline every capture stream's start is read on, so a step of the time of day moves no stream's settle.
+  const now = getStreamClock().monotonic();
   const captures = getAllStreams().filter((entry) => isCaptureIdentity(entry));
   const recheckAt = nextSettleCheck({ captures, now });
 
   if(recheckAt !== null) {
 
-    prerollTimers.setTimeout(PREROLL_SETTLE_TIMER, (): void => { drainPrerollQueue(); }, recheckAt - now);
+    getStreamTimers().setTimeout(PREROLL_SETTLE_TIMER, (): void => { drainPrerollQueue(); }, recheckAt - now);
 
     return;
   }
 
-  prerollTimers.clear(PREROLL_SETTLE_TIMER);
+  getStreamTimers().clear(PREROLL_SETTLE_TIMER);
 
   const limit = (captures.length > 0) ? 1 : PREROLL_ENCODE_CONCURRENCY;
   const preset = getPresetViewport(CONFIG);
@@ -565,10 +548,10 @@ function drainPrerollQueue(): void {
  * Returns the instant the settle gate should look again, or null when every capture stream has settled. A capture stream younger than PREROLL_SETTLE_MS is
  * unsettled until it reaches that age, so the earliest such instant is when the gate can next open. When every capture stream is past that age, one whose status
  * is missing or not healthy holds the gate until its health changes, which no event reports to the scheduler, so the gate looks again one settle period on.
- * @param options - The capture streams the gate reads and the instant it reads them at.
+ * @param options - The capture streams the gate reads and the reading it reads them at.
  * @param options.captures - The capture streams in the registry.
- * @param options.now - The scheduler clock's time.
- * @returns The instant to look again, or null when the gate is open.
+ * @param options.now - The stream clock's monotonic reading, which each capture stream's monotonic start is read against.
+ * @returns The monotonic reading to look again at, or null when the gate is open.
  */
 function nextSettleCheck({ captures, now }: { captures: readonly StreamRegistryEntry[]; now: number }): Nullable<number> {
 
@@ -577,7 +560,7 @@ function nextSettleCheck({ captures, now }: { captures: readonly StreamRegistryE
 
   for(const entry of captures) {
 
-    const settlesAt = entry.startTime + PREROLL_SETTLE_MS;
+    const settlesAt = entry.startMonotonic + PREROLL_SETTLE_MS;
 
     if(now < settlesAt) {
 
@@ -1168,10 +1151,10 @@ export function buildPrerollInitUri(baseUrl: string, variant: PrerollVariantKey 
 }
 
 /**
- * Computes how many segments should be revealed given elapsed wall-clock time and a variant's segment durations. This is the pure reveal math, isolated from the
+ * Computes how many segments should be revealed given the elapsed time and a variant's segment durations. This is the pure reveal math, isolated from the
  * prerollVariants cache and from the clock so it can be exercised directly with plain arguments - no seeded variant, no timer mocking required. The initial window
  * (initialWindow segments) is revealed immediately so the client has enough content to begin playback per the HLS 3-from-end rule. Additional segments are revealed
- * one at a time as wall-clock time passes - a segment beyond the initial window appears once elapsed time reaches the summed duration of the segments past the
+ * one at a time as time passes - a segment beyond the initial window appears once elapsed time reaches the summed duration of the segments past the
  * initial window up to and including itself.
  *
  * The reveal loops past the variant's last segment up to its limit, each index past the last naming a segment of a later pass, so its duration is read modulo the
@@ -1181,7 +1164,7 @@ export function buildPrerollInitUri(baseUrl: string, variant: PrerollVariantKey 
  * @param totalSegments - The number of segments one pass holds (from variant.mediaSegments.length), the count every index is read modulo. Distinct from
  *   durations.length - the durations array is tracked separately and may differ in length.
  * @param durations - Per-segment duration in seconds (from variant.durations). A missing entry at a given index falls back to 2 seconds.
- * @param elapsedSec - Elapsed wall-clock time in seconds since the preroll began. May be negative if the start time is in the future.
+ * @param elapsedSec - Elapsed time in seconds since the preroll began, a difference of monotonic readings. May be negative if the start is in the future.
  * @param limit - The most segments ever revealed, any number of passes, Number.POSITIVE_INFINITY for no limit. Defaults to one pass.
  * @param initialWindow - Number of segments revealed immediately, regardless of elapsed time. Defaults to PREROLL_INITIAL_WINDOW.
  * @returns The number of segments to reveal.
@@ -1227,8 +1210,8 @@ export function computeReveal(totalSegments: number, durations: readonly number[
 }
 
 /**
- * The inputs the progressive reveal is computed from. Named members rather than positional arguments because two of them are adjacent epoch instants, which a
- * positional call could transpose without the compiler noticing.
+ * The inputs the progressive reveal is computed from. Named members rather than positional arguments because two of them are adjacent monotonic readings, which
+ * a positional call could transpose without the compiler noticing.
  */
 export interface ProgressiveRevealOptions {
 
@@ -1236,10 +1219,10 @@ export interface ProgressiveRevealOptions {
   // live set after. Absent, the reveal stops at the end of one pass.
   readonly limit?: number;
 
-  // The epoch millisecond instant of the poll the reveal is being computed for.
+  // The stream clock's monotonic reading, in milliseconds, at the poll the reveal is being computed for.
   readonly now: number;
 
-  // The epoch millisecond instant the preroll began.
+  // The stream clock's monotonic reading, in milliseconds, at the instant the preroll began.
   readonly prerollStartTime: number;
 
   // The preroll variant.
@@ -1247,8 +1230,8 @@ export interface ProgressiveRevealOptions {
 }
 
 /**
- * Computes how many preroll segments should be visible based on elapsed wall-clock time since the preroll started. Thin adapter over computeReveal: looks up the
- * cached variant, converts the poll and start instants into elapsed seconds, and delegates the reveal math.
+ * Computes how many preroll segments should be visible based on the time elapsed since the preroll started. Thin adapter over computeReveal: looks up the cached
+ * variant, converts the poll's and the start's monotonic readings into elapsed seconds, and delegates the reveal math.
  *
  * @param options - See ProgressiveRevealOptions.
  * @returns The number of preroll segments to reveal.
@@ -1287,7 +1270,7 @@ export function prerollRevealLimit(hls: HLSState): number {
  * A request served after this reads the boundary as the reveal's limit. A stream that armed no preroll, or whose boundary is already decided, is left as it is,
  * and the boundary it holds is returned.
  * @param hls - The stream's HLS state.
- * @param now - The instant live content's first segment is ready, on the clock the reveal reads.
+ * @param now - The monotonic reading at the instant live content's first segment is ready, on the clock the reveal reads.
  * @returns The boundary: how many preroll segments real content follows.
  */
 export function commitPrerollBoundary(hls: HLSState, now: number): number {
@@ -1311,7 +1294,7 @@ export function commitPrerollBoundary(hls: HLSState, now: number): number {
 
 /**
  * The inputs a progressive preroll playlist is built from. Extends the reveal options so the playlist builder hands one object to the reveal math and the two
- * epoch instants travel under their own names all the way down.
+ * monotonic readings travel under their own names all the way down.
  */
 export interface PrerollPlaylistOptions extends ProgressiveRevealOptions {
 
@@ -1324,8 +1307,8 @@ export interface PrerollPlaylistOptions extends ProgressiveRevealOptions {
 
 /**
  * Generates a progressive HLS playlist referencing the global preroll segments of the specified variant. The playlist simulates a live stream by revealing segments
- * based on elapsed wall-clock time since the preroll started. On each client poll, more segments become visible - the client sees new content appear and keeps playing
- * without stalling.
+ * based on the time elapsed since the preroll started, read on the monotonic clock. On each client poll, more segments become visible - the client sees new content
+ * appear and keeps playing without stalling.
  *
  * The playlist uses absolute URLs because preroll segments are served at global routes (/preroll/:codec/:surface/*) while the playlist itself is served under
  * /hls/:name/. Without absolute URLs, the client would request /hls/:name/preroll/... which does not exist. The playlist omits #EXT-X-ENDLIST so it behaves as a

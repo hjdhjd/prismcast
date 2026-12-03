@@ -60,7 +60,7 @@ describe("waitForPlaylist", () => {
 
     await settle();
 
-    assert.equal(clock.nextDeadline, 5, "the bound is armed at the timeout the caller asked for");
+    assert.equal((clock.nextDeadline ?? -1) - clock.monotonic(), 5, "the bound is armed at the timeout the caller asked for");
 
     clock.advance(5);
 
@@ -111,7 +111,7 @@ describe("waitForInitSegment", () => {
 
     await settle();
 
-    assert.equal(clock.nextDeadline, 5, "the bound is armed at the timeout the caller asked for");
+    assert.equal((clock.nextDeadline ?? -1) - clock.monotonic(), 5, "the bound is armed at the timeout the caller asked for");
 
     clock.advance(5);
 

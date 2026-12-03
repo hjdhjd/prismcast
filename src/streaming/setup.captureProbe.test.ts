@@ -10,23 +10,206 @@
  * The options every attempt acquires with are composed by probeCaptureOptions, which the attempt calls with the surface its page declared, so their rows read
  * the composition directly: the baseline codec's string whatever the GPU and the allowlist would decide for a stream, the probe's own fixed frame rate,
  * keyframe interval, bitrates and bitrate mode whatever the running configuration holds, and the track held to that surface.
+ *
+ * The mid-life probe a capture verdict runs judges its acquisition against the probe's bound, and its rows reach that bound through the verdict's production
+ * collaborators, handed the launched browser double and a test clock of the row's own: the start is held while the clock advances and then answered with its
+ * recording's socket, so the acquisition's measured span is the span the row advanced.
  */
 import type { Browser, Extension, Page, Target, WebWorker } from "puppeteer-core";
-import { CAPTURE_PROBE_TIMEOUT_MESSAGE, probeCaptureOptions, verifyCaptureSystem } from "./setup.ts";
+import { CAPTURE_PROBE_TIMEOUT_MESSAGE, defaultCaptureVerdictDeps, noteCaptureInfrastructureFailure, probeCaptureOptions, verifyCaptureSystem } from "./setup.ts";
 import { CaptureLaunchError, SHARED_WINDOW_TOPOLOGY } from "../browser/index.ts";
+import type { CaptureProbeOutcome, CaptureVerdictDeps } from "./setup.ts";
 import type { RecordingSettings, ResolvedEncoder } from "../capture/index.ts";
-import { TestClock, drainClock } from "homebridge-plugin-utils/testing";
+import { TestClock, drainClock, settleUntil } from "homebridge-plugin-utils/testing";
 import { describe, test } from "node:test";
 import { CONFIG } from "../config/index.ts";
 import { EventEmitter } from "node:events";
 import { LOG } from "../utils/index.ts";
+import type { Nullable } from "../types/index.ts";
 import type { OpenSharedWindowTabContext } from "../browser/tabSelection.ts";
+import type { TestContext } from "node:test";
 import { WebSocket } from "ws";
 import assert from "node:assert/strict";
 import { getEffectiveCaptureCodec } from "./codec.ts";
 import { launchWithCaptureExtension } from "../capture/index.ts";
 import { makeGpuCapabilities } from "../browser/display.helpers.ts";
 import { setGpuCapabilities } from "../browser/display.ts";
+
+// The capture extension's id, a copy of the launcher's own constant, which the capture module's entry rule keeps out of this suite's reach. A copy that drifted
+// from it fails every launch below loudly rather than passing.
+const CAPTURE_EXTENSION_ID = "gjgkkkcfgfmhljomdpapppemejjikjgi";
+
+// The bound a mid-life probe judges its acquisition against, a copy of the setup module's own, which it keeps to itself. A copy that drifted from it fails the
+// rows that read the bound, at the bound itself or a millisecond past it.
+const MIDLIFE_PROBE_BOUND_MS = 5000;
+
+// A start the worker double holds until the row releases it, with the settings the start carried.
+interface HeldStart {
+
+  readonly release: () => void;
+  readonly settings: RecordingSettings;
+}
+
+// A recording socket a row dialed over the launch's own server, and whether a stop request closed it.
+interface DialedSocket {
+
+  readonly closed: Promise<void>;
+  closedByStop: boolean;
+  readonly socket: WebSocket;
+}
+
+/**
+ * A browser launched through the capture launcher over doubles, with what its doubles record: each page it opened, each start its worker holds, the sockets a
+ * row dialed and the stops the worker was asked for.
+ */
+interface LaunchedBrowser {
+
+  readonly browser: Browser;
+
+  // Dials a held start's recording socket over the launch's own server, the way a recording worker's would, and then releases the start's answer.
+  readonly deliver: (start: HeldStart) => void;
+
+  // Disconnects the browser, which closes the launch's server, so a row holds nothing open once it settles.
+  readonly disconnect: () => void;
+
+  readonly pages: readonly { readonly closes: number; readonly title: string }[];
+  readonly sockets: ReadonlyMap<number, DialedSocket>;
+  readonly starts: readonly HeldStart[];
+  readonly stops: () => number;
+}
+
+/**
+ * Answers the tab id the worker double names for a page: one per page, in the order the browser opened them.
+ * @param index - The page's place in that order.
+ * @returns The tab id.
+ */
+function tabIdOf(index: number): number {
+
+  return 100 + index;
+}
+
+/**
+ * Launches a browser double through the capture launcher, so the capture extension is registered for it and its pages acquire through the real recording path.
+ * Its pages answer the identification's title writes and its worker double names each page's tab by the token it wears.
+ * @returns The launched browser and what its doubles record.
+ */
+async function launchBrowser(): Promise<LaunchedBrowser> {
+
+  const emitter = new EventEmitter();
+  const pages: { closes: number; title: string }[] = [];
+  const starts: HeldStart[] = [];
+  const sockets = new Map<number, DialedSocket>();
+
+  let stops = 0;
+
+  /* The worker double. It names each page's tab by the title token the page wears, holds every start until the row releases it and then answers the encoder
+   * the start resolved, and counts the stops it is asked for, closing that recording's socket for each one the way the document does once its encoders have
+   * stopped.
+   */
+  const worker = {
+
+    client: { detached: false },
+    evaluate: async (func: unknown, argument?: unknown): Promise<unknown> => {
+
+      const source = String(func);
+
+      if(source.includes("chrome.tabs.query")) {
+
+        return pages.map((page, index) => ({ id: tabIdOf(index), title: page.title }));
+      }
+
+      if(source.includes("startCapture")) {
+
+        const held = Promise.withResolvers<ResolvedEncoder>();
+
+        starts.push({ release: (): void => { held.resolve(Object.freeze({ bitrateMode: "variable", hardware: true })); }, settings: argument as RecordingSettings });
+
+        return held.promise;
+      }
+
+      if(source.includes("stopCapture")) {
+
+        const dialed = sockets.get(argument as number);
+
+        stops++;
+
+        if(dialed) {
+
+          dialed.closedByStop = true;
+          dialed.socket.close();
+        }
+
+        return undefined;
+      }
+
+      throw new Error("Unserved evaluate shape: " + source.slice(0, 160));
+    }
+  } as unknown as WebWorker;
+
+  const browser = {
+
+    connected: true,
+    installExtension: async (): Promise<Pick<Extension, "id">> => ({ id: CAPTURE_EXTENSION_ID }),
+    newPage: async (): Promise<Page> => {
+
+      const record = { closes: 0, title: "" };
+
+      pages.push(record);
+
+      return {
+
+        browser: (): Browser => browser,
+        close: async (): Promise<void> => { record.closes++; },
+
+        // The identification's title writes: the token goes in and the page's own title comes back, and then that title is restored.
+        evaluate: async (func: unknown, argument?: unknown): Promise<unknown> => {
+
+          const previous = record.title;
+
+          record.title = String(argument);
+
+          return String(func).includes("document.title = marker") ? previous : undefined;
+        },
+        isClosed: (): boolean => record.closes > 0,
+
+        // A capture that started watches its page's close, which no row here delivers.
+        once: (): void => { /* No page here closes under a running capture. */ },
+        setViewport: async (): Promise<void> => undefined
+      } as unknown as Page;
+    },
+    once: (event: string, listener: () => void): unknown => emitter.once(event, listener),
+
+    // The shared-window open lists the browser's pages when it gives up on placing a tab, and no page here was opened through the extension.
+    pages: async (): Promise<Page[]> => [],
+    uninstallExtension: async (): Promise<void> => undefined,
+
+    // The worker lookup a start's evaluate makes first, before the handshake has resolved. It answers with the worker double at once.
+    waitForTarget: async (): Promise<Target> => ({ worker: async (): Promise<WebWorker> => worker } as unknown as Target)
+  } as unknown as Browser;
+
+  const { server } = await launchWithCaptureExtension(async (): Promise<Browser> => browser, {});
+
+  return {
+
+    browser,
+    deliver: (start: HeldStart): void => {
+
+      const socket = new WebSocket("ws://127.0.0.1:" + String(server.port) + "/?index=" + String(start.settings.index) + "&token=" + server.token);
+      // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
+      const closed = Promise.withResolvers<void>();
+
+      socket.on("error", () => { /* The close that follows is what the row reads. */ });
+      socket.once("close", () => { closed.resolve(); });
+      sockets.set(start.settings.index, { closed: closed.promise, closedByStop: false, socket });
+      start.release();
+    },
+    disconnect: (): void => { emitter.emit("disconnected"); },
+    pages,
+    sockets,
+    starts,
+    stops: (): number => stops
+  };
+}
 
 describe("verifyCaptureSystem", () => {
 
@@ -121,107 +304,14 @@ describe("verifyCaptureSystem", () => {
      * late stream would fail.
      */
     const clock = new TestClock();
-    const emitter = new EventEmitter();
-    const pages: { closes: number; title: string }[] = [];
-    const starts: { release: () => void; settings: RecordingSettings }[] = [];
-    const sockets = new Map<number, { closed: Promise<void>; closedByStop: boolean; socket: WebSocket }>();
-
-    let stops = 0;
 
     t.mock.method(LOG, "warn", () => { /* The retries' warnings and the refusal diagnostics are not what this row reads. */ });
 
-    // The capture extension's id, a copy of the launcher's own constant, which the capture module's entry rule keeps out of this suite's reach. A copy that
-    // drifted from it fails the launch below loudly rather than passing.
-    const extensionId = "gjgkkkcfgfmhljomdpapppemejjikjgi";
-
-    // The tab id the worker names for a page: one per page, in the order the gate opened them.
-    const tabIdOf = (index: number): number => 100 + index;
-
-    /* The worker double. It names each page's tab by the title token the page wears, holds every start until the row releases it and then answers the encoder
-     * the start resolved, and counts the stops it is asked for, closing that recording's socket for each one the way the document does once its encoders have
-     * stopped.
-     */
-    const worker = {
-
-      client: { detached: false },
-      evaluate: async (func: unknown, argument?: unknown): Promise<unknown> => {
-
-        const source = String(func);
-
-        if(source.includes("chrome.tabs.query")) {
-
-          return pages.map((page, index) => ({ id: tabIdOf(index), title: page.title }));
-        }
-
-        if(source.includes("startCapture")) {
-
-          const held = Promise.withResolvers<ResolvedEncoder>();
-
-          starts.push({ release: (): void => { held.resolve(Object.freeze({ bitrateMode: "variable", hardware: true })); }, settings: argument as RecordingSettings });
-
-          return held.promise;
-        }
-
-        if(source.includes("stopCapture")) {
-
-          const late = sockets.get(argument as number);
-
-          stops++;
-
-          if(late) {
-
-            late.closedByStop = true;
-            late.socket.close();
-          }
-
-          return undefined;
-        }
-
-        throw new Error("Unserved evaluate shape: " + source.slice(0, 160));
-      }
-    } as unknown as WebWorker;
-
-    const browser = {
-
-      connected: true,
-      installExtension: async (): Promise<Pick<Extension, "id">> => ({ id: extensionId }),
-      newPage: async (): Promise<Page> => {
-
-        const record = { closes: 0, title: "" };
-
-        pages.push(record);
-
-        return {
-
-          browser: (): Browser => browser,
-          close: async (): Promise<void> => { record.closes++; },
-
-          // The identification's title writes: the token goes in and the page's own title comes back, and then that title is restored.
-          evaluate: async (func: unknown, argument?: unknown): Promise<unknown> => {
-
-            const previous = record.title;
-
-            record.title = String(argument);
-
-            return String(func).includes("document.title = marker") ? previous : undefined;
-          },
-          isClosed: (): boolean => record.closes > 0,
-          once: (): void => { /* A capture that started would watch its page's close; no start here ever does. */ },
-          setViewport: async (): Promise<void> => undefined
-        } as unknown as Page;
-      },
-      once: (event: string, listener: () => void): unknown => emitter.once(event, listener),
-      uninstallExtension: async (): Promise<void> => undefined,
-
-      // The worker lookup a start's evaluate makes first, before the handshake has resolved. It answers with the worker double at once.
-      waitForTarget: async (): Promise<Target> => ({ worker: async (): Promise<WebWorker> => worker } as unknown as Target)
-    } as unknown as Browser;
-
-    const { server } = await launchWithCaptureExtension(async (): Promise<Browser> => browser, {});
+    const launched = await launchBrowser();
 
     try {
 
-      const verifying = verifyCaptureSystem(browser, clock, async (target: Browser): Promise<Page> => target.newPage());
+      const verifying = verifyCaptureSystem(launched.browser, clock, async (target: Browser): Promise<Page> => target.newPage());
 
       // Observed at once, so the rejection that lands while the clock is drained is never an unhandled one; the assertion below reads the same promise.
       void verifying.catch(() => { /* Read by the assertion below. */ });
@@ -240,30 +330,83 @@ describe("verifyCaptureSystem", () => {
       }, "each attempt's lapse reports the probe's timeout message");
 
       // The late arrivals: every held start answers, and its recording's socket dials the launch's server the way a recording worker's would.
-      for(const start of starts) {
+      for(const start of launched.starts) {
 
-        const socket = new WebSocket("ws://127.0.0.1:" + String(server.port) + "/?index=" + String(start.settings.index) + "&token=" + server.token);
-        // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
-        const closed = Promise.withResolvers<void>();
-
-        socket.on("error", () => { /* The close that follows is what the row reads. */ });
-        socket.once("close", () => { closed.resolve(); });
-        sockets.set(start.settings.index, { closed: closed.promise, closedByStop: false, socket });
-        start.release();
+        launched.deliver(start);
       }
 
-      await Promise.all(Array.from(sockets.values()).map(async (late) => late.closed));
+      await Promise.all(Array.from(launched.sockets.values()).map(async (late) => late.closed));
 
-      assert.deepEqual(pages.map((page) => page.closes), [ 1, 1, 1 ], "every page the gate opened was closed");
-      assert.deepEqual(starts.map((start) => start.settings.tabId), [ tabIdOf(0), tabIdOf(1), tabIdOf(2) ],
+      assert.deepEqual(launched.pages.map((page) => page.closes), [ 1, 1, 1 ], "every page the gate opened was closed");
+      assert.deepEqual(launched.starts.map((start) => start.settings.tabId), [ tabIdOf(0), tabIdOf(1), tabIdOf(2) ],
         "exactly one start per attempt reached the extension, each for its own page's tab");
-      assert.ok(Array.from(sockets.values()).every((late) => !late.closedByStop), "each late socket was refused by the server, its route already withdrawn");
-      assert.equal(stops, 0, "and no stop request went out, so no late stream was retired");
+      assert.ok(Array.from(launched.sockets.values()).every((late) => !late.closedByStop), "each late socket was refused by the server, its route already withdrawn");
+      assert.equal(launched.stops(), 0, "and no stop request went out, so no late stream was retired");
     } finally {
 
-      // The disconnect closes the launch's server, so the row holds nothing open once it settles.
-      emitter.emit("disconnected");
+      launched.disconnect();
     }
+  });
+});
+
+describe("noteCaptureInfrastructureFailure - the mid-life probe's bound", () => {
+
+  /* A verdict's probe self-times its acquisition against the probe's bound as a difference of the clock's monotonic readings, so a step of the time of day while
+   * the acquisition is held moves neither of the bound's points: an acquisition that answers at the bound passes and leaves the browser unmarked, and one that
+   * answers a millisecond past it fails and marks the browser with the probe's timeout. Each probe runs through the verdict's production collaborators on the
+   * launched browser, its start held while the row steps the time of day and advances the clock, and then answered with its recording's socket.
+   */
+  const judgesAcrossWallStep = async (t: TestContext, stepMs: number): Promise<void> => {
+
+    t.mock.method(LOG, "info", () => { /* The probe's verified line is not what these rows read. */ });
+
+    const clock = new TestClock();
+    const launched = await launchBrowser();
+    const marks: [ Browser, string ][] = [];
+    const deps: CaptureVerdictDeps = { ...defaultCaptureVerdictDeps, clock, getBrowserInstance: (): Browser => launched.browser,
+      getCaptureImpairment: (): null => null, noteBrowserCaptureImpaired: async (browser: Browser, reason: string): Promise<void> => { marks.push([ browser, reason ]); },
+      noteBrowserCaptureRestored: (): boolean => true };
+
+    // One verdict, whose probe's start is held across the step of the time of day and answered once the clock has advanced the given span.
+    const probeAfter = async (spanMs: number): Promise<Nullable<CaptureProbeOutcome>> => {
+
+      const verdict = noteCaptureInfrastructureFailure(deps);
+      const held = launched.starts.length;
+
+      await settleUntil(() => launched.starts.length > held, { description: "the probe's capture start to reach the extension" });
+
+      assert.equal(clock.pending, 0, "precondition: nothing but the held start waits on the clock");
+
+      clock.stepWall(stepMs);
+      clock.advance(spanMs);
+      launched.deliver(launched.starts[held]!);
+
+      return verdict;
+    };
+
+    try {
+
+      assert.deepEqual(await probeAfter(MIDLIFE_PROBE_BOUND_MS), { kind: "captured" }, "an acquisition that answers at the bound passes");
+      assert.deepEqual(marks, [], "and leaves the browser unmarked");
+      assert.deepEqual(await probeAfter(MIDLIFE_PROBE_BOUND_MS + 1), { kind: "failed", reason: CAPTURE_PROBE_TIMEOUT_MESSAGE },
+        "an acquisition that answers a millisecond past the bound fails");
+      assert.deepEqual(marks, [[ launched.browser, CAPTURE_PROBE_TIMEOUT_MESSAGE ]], "and marks the browser with the probe's timeout");
+      assert.equal(launched.stops(), 2, "each probe stopped the capture it acquired");
+      assert.deepEqual(launched.pages.map((page) => page.closes), [ 1, 1 ], "and closed the page it opened");
+    } finally {
+
+      launched.disconnect();
+    }
+  };
+
+  test("judges a probe's acquisition against its bound when the time of day steps forward an hour", async (t) => {
+
+    await judgesAcrossWallStep(t, 3600000);
+  });
+
+  test("judges a probe's acquisition against its bound when the time of day steps back an hour", async (t) => {
+
+    await judgesAcrossWallStep(t, -3600000);
   });
 });
 

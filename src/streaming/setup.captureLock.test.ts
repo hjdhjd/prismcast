@@ -21,6 +21,7 @@ import type { PixelSize } from "../types/index.ts";
 import assert from "node:assert/strict";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
+import { systemClock } from "homebridge-plugin-utils";
 
 // A minimal page that reports itself already closed. setBypassCSP and evaluateOnNewDocument are the only calls createPageWithCapture makes before the lock task, and
 // the task's first statement is the isClosed() check, so a true here routes straight to the typed closed-page throw without ever reaching the acquisition.
@@ -63,6 +64,7 @@ const deps: CreatePageWithCaptureDeps = {
 
   // The closed-page path never reaches a classification, so the verdict is a stub that answers with no verdict at all.
   awaitCaptureVerdict: async (): Promise<null> => null,
+  clock: systemClock,
   emulateCaptureSurface: async (): Promise<PixelSize> => ({ height: 1080, width: 1920 }),
   getCurrentBrowser: async (): Promise<Browser> => ({ newPage: async (): Promise<Page> => makeClosedStubPage() } as unknown as Browser),
   installActivationHeal: async (): Promise<void> => { /* The activation heal is not what this path measures. */ },

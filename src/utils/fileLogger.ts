@@ -102,9 +102,9 @@ const SHUTDOWN_DRAIN_BOUND_MS = 5000;
 // only in the open state, which initialization enters after that assignment.
 let maxLogSize: number;
 
-/* The clock the flush interval arms on and the pause stamps read, set during initialization. It is per-run configuration the way the size cap is, so it stays
- * beside the state rather than inside it: a member of the open variant would put the clock's lifetime where the file keeps lifecycle, and the closing and closed
- * states read it too.
+/* The clock the flush interval arms on, whose monotonic reading the pause stamps and measures and whose time of day each line carries, set during
+ * initialization. It is per-run configuration the way the size cap is, so it stays beside the state rather than inside it: a member of the open variant would
+ * put the clock's lifetime where the file keeps lifecycle, and the closing and closed states read it too.
  */
 let loggerClock: Clock = systemClock;
 
@@ -289,7 +289,7 @@ export function writeLogEntry(level: string, message: string, color: LogColor, c
 
       if((state.kind === "open") && (state.pausedSince !== null)) {
 
-        if((loggerClock.now() - state.pausedSince) < ERROR_RETRY_DELAY_MS) {
+        if((loggerClock.monotonic() - state.pausedSince) < ERROR_RETRY_DELAY_MS) {
 
           return;
         }
@@ -404,7 +404,7 @@ export async function flushLogBuffer(): Promise<void> {
        */
       if((state.kind === "open") && (state.path === targetPath)) {
 
-        transition({ ...state, pausedSince: loggerClock.now() });
+        transition({ ...state, pausedSince: loggerClock.monotonic() });
 
         // Log to console as fallback.
         // eslint-disable-next-line no-console

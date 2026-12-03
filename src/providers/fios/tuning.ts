@@ -5,7 +5,8 @@
  */
 import { BROADCAST_NETWORKS, installOncePerPage, installReduxStoreFinder, logAvailableChannels, normalizeChannelName, untilRead, untilSelector, waitOnGuide,
   walkIntoDraft } from "../../browser/tuning/shared.ts";
-import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, GuideLineup, Nullable, ProviderModule } from "../../types/index.ts";
+import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, GuideLineup, GuideRunOptions, Nullable,
+  ProviderModule } from "../../types/index.ts";
 import { LOG, evaluateWithAbort, pollUntil, withEvaluateBound } from "../../utils/index.ts";
 import { buildDiscoveredChannelsFromCache, createProviderChannelCache, dedupeCacheEntries } from "../../browser/tuning/cache.ts";
 import { CONFIG } from "../../config/index.ts";
@@ -14,6 +15,7 @@ import type { ProviderChannelCacheTarget } from "../../browser/tuning/cache.ts";
 import { isPageWaitError } from "../../browser/pageWait.ts";
 import { logAutoDismiss } from "../../browser/consent.ts";
 import { fiosSignIn as signIn } from "./signIn.ts";
+import { systemClock } from "homebridge-plugin-utils";
 
 /* Fios TV's web guide is a React application whose react-redux store holds the account's whole lineup and its entitlements, so the lineup is read from the store
  * in one evaluate rather than from the virtualized guide grid. A channel cannot be reached by URL or by a store action: the player mounts from component-local
@@ -373,14 +375,15 @@ export function readFiosLineup(): Nullable<FiosLineupRead> {
  * Reads the lineup through the in-page reader on the render cadence until it answers, through the shared guide wait: on a tune for the video timeout, ending with
  * the tune's stream, and on a background read while the guide makes progress, up to the walk's budget.
  * @param page - The Puppeteer page on the Fios guide.
+ * @param options - The clock the wait and its cadence run on. See GuideRunOptions.
  * @returns The lineup, or null when the wait gave up before the store held it.
  * @throws The read's own failure, and the stream's or the page's end.
  */
-async function readLineup(page: Page): Promise<Nullable<FiosLineupRead>> {
+async function readLineup(page: Page, { clock = systemClock }: GuideRunOptions = {}): Promise<Nullable<FiosLineupRead>> {
 
   try {
 
-    return await waitOnGuide({ describe: "the Fios TV guide's lineup", page, ready: untilRead({ cadenceMs: RENDER_CADENCE_MS,
+    return await waitOnGuide({ clock, describe: "the Fios TV guide's lineup", page, ready: untilRead({ cadenceMs: RENDER_CADENCE_MS, clock,
       read: async (): Promise<Nullable<FiosLineupRead>> => evaluateWithAbort(page, readFiosLineup), until: (read): boolean => read !== null }) });
   } catch(error) {
 
@@ -689,15 +692,16 @@ function isFiosPlayerMounted(): boolean {
  * reason naming the step.
  * @param page - The Puppeteer page on the Fios guide.
  * @param profile - The resolved site profile with a non-null channelSelector.
+ * @param options - The clock the strategy's waits and polls run on. See GuideRunOptions.
  * @returns Result object with success status and optional failure reason.
  */
-async function fiosGuideStrategy(page: Page, profile: ChannelSelectionProfile): Promise<ChannelSelectorResult> {
+async function fiosGuideStrategy(page: Page, profile: ChannelSelectionProfile, { clock = systemClock }: GuideRunOptions = {}): Promise<ChannelSelectorResult> {
 
   const channelName = profile.channelSelector;
 
   try {
 
-    await waitOnGuide({ describe: "the Fios TV guide's first rows", page, ready: untilSelector(page, ROW_SELECTOR) });
+    await waitOnGuide({ clock, describe: "the Fios TV guide's first rows", page, ready: untilSelector(page, ROW_SELECTOR) });
   } catch {
 
     return { guideUnavailable: true, reason: "Fios TV guide did not load.", success: false };
@@ -705,7 +709,7 @@ async function fiosGuideStrategy(page: Page, profile: ChannelSelectionProfile): 
 
   // The read fills a draft taken as it begins, and its commit replaces the lineup the cache holds.
   const draft = fiosCache.refresh();
-  const lineup = await readLineup(page);
+  const lineup = await readLineup(page, { clock });
 
   if(!lineup) {
 
@@ -746,7 +750,7 @@ async function fiosGuideStrategy(page: Page, profile: ChannelSelectionProfile): 
     logAutoDismiss("modal", { selector: ".modal.show .modal-dialog .btn-close" });
   }
 
-  const dialog = await pollUntil({ cadenceMs: MODAL_CLEAR_CADENCE_MS, ceilingMs: MODAL_CLEAR_CEILING_MS,
+  const dialog = await pollUntil({ cadenceMs: MODAL_CLEAR_CADENCE_MS, ceilingMs: MODAL_CLEAR_CEILING_MS, clock,
     read: async (): Promise<boolean> => evaluateWithAbort(page, isFiosDialogOpen), until: (open): boolean => !open });
 
   if(dialog.value) {
@@ -759,7 +763,7 @@ async function fiosGuideStrategy(page: Page, profile: ChannelSelectionProfile): 
 
   try {
 
-    await waitOnGuide({ describe: "the Fios TV guide's row for " + channelName, page, ready: untilSelector(page, rowSelector) });
+    await waitOnGuide({ clock, describe: "the Fios TV guide's row for " + channelName, page, ready: untilSelector(page, rowSelector) });
   } catch {
 
     return { reason: "Fios TV guide never rendered the row for " + channelName + " at channel " + entry.num + ".", success: false };
@@ -785,7 +789,7 @@ async function fiosGuideStrategy(page: Page, profile: ChannelSelectionProfile): 
 
   LOG.debug("tuning:fios", "Clicked the current program cell for %s.", channelName);
 
-  const card = await pollUntil({ cadenceMs: CARD_CADENCE_MS, ceilingMs: CARD_CEILING_MS,
+  const card = await pollUntil({ cadenceMs: CARD_CADENCE_MS, ceilingMs: CARD_CEILING_MS, clock,
     read: async (): Promise<Nullable<FiosCardState>> => evaluateWithAbort(page, advanceFiosProgramCard), until: (state): boolean => state !== null });
   const state = card.value;
 
@@ -814,7 +818,7 @@ async function fiosGuideStrategy(page: Page, profile: ChannelSelectionProfile): 
     }
   }
 
-  const player = await pollUntil({ cadenceMs: CARD_CADENCE_MS, ceilingMs: CARD_CEILING_MS,
+  const player = await pollUntil({ cadenceMs: CARD_CADENCE_MS, ceilingMs: CARD_CEILING_MS, clock,
     read: async (): Promise<boolean> => evaluateWithAbort(page, isFiosPlayerMounted), until: (mounted): boolean => mounted });
 
   if(!player.value) {
@@ -831,9 +835,10 @@ async function fiosGuideStrategy(page: Page, profile: ChannelSelectionProfile): 
  * here, which the walk commits only while its page is still open. A walk its caller stopped leaves the lineup the cache holds in place, and so does a read that
  * never answers or whose fold lists no channel the site plays here, which returns an empty list for the next walk to try again.
  * @param page - The Puppeteer page on the Fios guide.
+ * @param options - The clock the walk's waits run on. See GuideRunOptions.
  * @returns The discovered channels the site plays here, and whether they are the whole lineup.
  */
-async function discoverFiosChannels(page: Page): Promise<GuideLineup> {
+async function discoverFiosChannels(page: Page, { clock = systemClock }: GuideRunOptions = {}): Promise<GuideLineup> {
 
   return walkIntoDraft({
 
@@ -844,13 +849,13 @@ async function discoverFiosChannels(page: Page): Promise<GuideLineup> {
 
       try {
 
-        await waitOnGuide({ describe: "the Fios TV guide's first rows", page, ready: untilSelector(page, ROW_SELECTOR) });
+        await waitOnGuide({ clock, describe: "the Fios TV guide's first rows", page, ready: untilSelector(page, ROW_SELECTOR) });
       } catch {
 
         return [];
       }
 
-      const lineup = await readLineup(page);
+      const lineup = await readLineup(page, { clock });
 
       if(!lineup) {
 

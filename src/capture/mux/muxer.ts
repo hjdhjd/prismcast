@@ -124,7 +124,8 @@ export interface VideoClock {
 }
 
 /**
- * When each track's last sample frame arrived, in milliseconds on the recording's clock, or null for a track that has delivered none.
+ * When each track's last sample frame arrived, as the recording clock's monotonic reading in milliseconds, or null for a track that has delivered none. The
+ * stream's monitor compares each with its own monotonic reading of the same clock, so a step of the time of day reads no track as stopped or as arriving.
  */
 export interface TrackArrivals {
 
@@ -319,7 +320,7 @@ export function createSampleMuxer(options: SampleMuxerOptions): SampleMuxer {
           throw new Error("The recording sent an audio sample before its description.");
         }
 
-        arrivals.audio = clock.now();
+        arrivals.audio = clock.monotonic();
 
         const placed = audio.place(frame);
 
@@ -390,7 +391,7 @@ export function createSampleMuxer(options: SampleMuxerOptions): SampleMuxer {
           throw new Error("The recording sent a video sample before its description.");
         }
 
-        arrivals.video = clock.now();
+        arrivals.video = clock.monotonic();
 
         const placed = video.place(frame);
 

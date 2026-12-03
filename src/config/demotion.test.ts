@@ -1,8 +1,9 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * demotion.test.ts: Unit tests for the demotion memory in demotion.ts on a test clock: a recent failure recorded and read under the binding it failed on, a read
- * under another binding or past the window finding none, a played clear under the binding the failure stands for and none under another, the expiry that forgets a
- * failure with the event it publishes, a second record of one source replacing the first's expiry, and the reset that empties the memory and disposes every timer.
+ * under another binding or past the window finding none, the window keeping its length when the time of day steps forward or back, a played clear under the
+ * binding the failure stands for and none under another, the expiry that forgets a failure with the event it publishes, a second record of one source replacing
+ * the first's expiry, and the reset that empties the memory and disposes every timer.
  * The stream-limit rows read a service's at-limit reading against a reader the row scripts: a learned limit followed by the count with the limit kept, dropped by a
  * count past it, the held-none window and the establishment that clears it, the launch's clear, and one event per reading that turns.
  */
@@ -15,6 +16,9 @@ import assert from "node:assert/strict";
 
 // The instant the memory's clock starts at, so a row's readings count from it.
 const BASE_TIME_MS = 1700000000000;
+
+// An hour, the step of the time of day the wall-step rows take.
+const WALL_STEP_MS = 3600000;
 
 // A source's binding as a tune of it resolves it, and the same source after the user edits its URL.
 const BINDING = { channelSelector: undefined, profile: "dynamic", url: "https://www.example.com/live" };
@@ -98,6 +102,35 @@ describe("the recent-failure memory", () => {
     assert.equal(readSourceFailure("abc", BINDING), null, "the failure is forgotten at the window's end");
     assert.deepEqual(readDemotionKeys().sourceKeys, [], "the memory holds nothing");
     assert.deepEqual(events, [{ sourceKey: "abc" }], "the expiry publishes once");
+  });
+
+  /**
+   * Records a failure, steps the time of day, and reads the failure at its window's last millisecond and at its end.
+   * @param stepMs - The step of the time of day, forward when positive.
+   */
+  function readFailureWindow(stepMs: number): void {
+
+    recordSourceFailure({ channel: BINDING, phrase: "did not find the channel", sourceKey: "abc" });
+    clock.stepWall(stepMs);
+    clock.advance(RECENT_FAILURE_MS - 1);
+
+    assert.equal(readSourceFailure("abc", BINDING), "did not find the channel", "the failure stands a millisecond inside its window");
+
+    clock.advance(1);
+
+    assert.equal(readSourceFailure("abc", BINDING), null, "the failure is forgotten at the window's end");
+  }
+
+  test("a failure lapses at RECENT_FAILURE_MS and not before when the time of day steps forward an hour", () => {
+
+    readFailureWindow(WALL_STEP_MS);
+  });
+
+  // The expiry that forgets a failure runs on the clock's timeline, which a step of the time of day leaves alone, so the backward step reads the same whichever
+  // clock reading the lapse takes.
+  test("a failure lapses at RECENT_FAILURE_MS and not before when the time of day steps back an hour", () => {
+
+    readFailureWindow(-WALL_STEP_MS);
   });
 
   test("a second failure of one source replaces the first, its expiry with it", () => {

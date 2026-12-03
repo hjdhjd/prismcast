@@ -2,7 +2,8 @@
  *
  * tuning.ts: HBO Max channel selection strategy. Lands on the /channels hub and reads the "Everything You Love From HBO" rail for live linear channel watch URLs.
  */
-import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, DocumentLoadBudget, GuideLineup, Nullable, ProviderModule } from "../../types/index.ts";
+import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, DocumentLoadBudget, GuideLineup, GuideRunOptions, Nullable,
+  ProviderModule } from "../../types/index.ts";
 import { LOG, evaluateWithAbort, formatError } from "../../utils/index.ts";
 import { ProfilePickerError, waitPastProfilePicker } from "../../browser/profilePicker.ts";
 import { createProviderChannelCache, dedupeCacheEntries } from "../../browser/tuning/cache.ts";
@@ -14,6 +15,7 @@ import type { PersistedLineupChannel } from "../../config/providerLineups.ts";
 import type { ProviderChannelCacheTarget } from "../../browser/tuning/cache.ts";
 import { loadDocument } from "../../browser/navigation.ts";
 import { hboSignIn as signIn } from "./signIn.ts";
+import { systemClock } from "homebridge-plugin-utils";
 
 // Base URL for HBO Max watch page navigation. Used to build full watch URLs by concatenating with the relative /channel/watch/<uuid>/<uuid> path read from the
 // rail. Kept as a separate constant from HBO_CHANNELS_URL so the two roles (path-concatenation base vs. landing-URL constant) stay distinct.
@@ -176,10 +178,11 @@ async function readHboRailTiles(page: Page, railSelector: string): Promise<{ nam
  * a `<p aria-hidden="true">` element containing the channel name and an `<a>` whose href points to the watch page. Returns all discovered channels so the caller
  * can populate the cache in bulk.
  * @param page - The Puppeteer page object, expected to be on https://play.hbomax.com/channels.
+ * @param options - The clock the read's waits, its settle and a load back from the profile screen run on. See GuideRunOptions.
  * @returns Object with `railFound` indicating whether the rail section was present, `channels` containing all discovered channel names and watch paths, and `settled`
  *   telling whether the rail's tile count held.
  */
-async function readHboChannelRail(page: Page): Promise<HboRailResult> {
+async function readHboChannelRail(page: Page, { clock = systemClock }: GuideRunOptions = {}): Promise<HboRailResult> {
 
   const HBO_RAIL_SELECTOR = "section[data-testid=\"channels-hub-page-everything-you-love-hbo-rail-us_rail\"]";
 
@@ -192,9 +195,9 @@ async function readHboChannelRail(page: Page): Promise<HboRailResult> {
    */
   try {
 
-    await waitPastProfilePicker(page, { navigate: async (url: string) => enterHboMax(page, url, { ceilingMs: CONFIG.streaming.navigationTimeout }),
-      url: HBO_CHANNELS_URL, wait: async (signal: AbortSignal) => waitOnGuide({ describe: "the HBO Max channel rail", page, ready: untilSelector(page, HBO_RAIL_SELECTOR),
-        signal }) });
+    await waitPastProfilePicker(page, { clock, navigate: async (url: string) => enterHboMax(page, url, { ceilingMs: CONFIG.streaming.navigationTimeout, clock }),
+      url: HBO_CHANNELS_URL, wait: async (signal: AbortSignal) => waitOnGuide({ clock, describe: "the HBO Max channel rail", page,
+        ready: untilSelector(page, HBO_RAIL_SELECTOR), signal }) });
   } catch(error) {
 
     if(error instanceof ProfilePickerError) {
@@ -218,7 +221,7 @@ async function readHboChannelRail(page: Page): Promise<HboRailResult> {
     // This second wait only needs to catch the lazy-loaded tile content populating after the scroll above; the rail section itself already exists, so a
     // short, fixed five-second budget is sufficient here, unlike CONFIG.streaming.videoTimeout used above for the section's initial appearance. It goes through the
     // shared guide wait so it ends with a tune's stream.
-    await waitOnGuide({ describe: "the HBO Max channel rail's first tile", page, ready: untilSelector(page, HBO_RAIL_SELECTOR + " a"), windowMs: 5000 });
+    await waitOnGuide({ clock, describe: "the HBO Max channel rail's first tile", page, ready: untilSelector(page, HBO_RAIL_SELECTOR + " a"), windowMs: 5000 });
   } catch {
 
     return { channels: [], railFound: false, settled: false };
@@ -232,7 +235,7 @@ async function readHboChannelRail(page: Page): Promise<HboRailResult> {
    * passes the wait races, each bounded by its own ceilings and a load back under the navigation timeout, and the section wait taken again after each,
    * which together can outrun the deadline; the deadline then ends the tune as it ends any overrun, and a pass that fails ends it sooner on its own error.
    */
-  const { rows: channels, settled } = await settleGuideRead({ describe: "the HBO Max channel rail to fill in", page,
+  const { rows: channels, settled } = await settleGuideRead({ clock, describe: "the HBO Max channel rail to fill in", page,
     read: async (): Promise<{ name: string; watchPath: string }[]> => readHboRailTiles(page, HBO_RAIL_SELECTOR) });
 
   return { channels, railFound: true, settled };
@@ -248,16 +251,17 @@ async function readHboChannelRail(page: Page): Promise<HboRailResult> {
  *
  * @param page - The Puppeteer page object, expected to be on https://play.hbomax.com/channels.
  * @param profile - The resolved site profile with a non-null channelSelector (channel name, e.g., "HBO", "HBO Hits").
+ * @param options - The clock the rail read and the watch page's load run on. See GuideRunOptions.
  * @returns Result object with success status and optional failure reason.
  */
-async function hboGridStrategy(page: Page, profile: ChannelSelectionProfile): Promise<ChannelSelectorResult> {
+async function hboGridStrategy(page: Page, profile: ChannelSelectionProfile, { clock = systemClock }: GuideRunOptions = {}): Promise<ChannelSelectorResult> {
 
   const channelName = profile.channelSelector;
 
   // Phase 1: Read the channel rail in place. The strategy's navigator put the page on the /channels hub before channel selection runs, whether the channel
   // names the hub itself or the site's home page. The read fills a draft taken as it begins, and its commit replaces the lineup the cache holds.
   const draft = hboCache.refresh();
-  const railResult = await readHboChannelRail(page);
+  const railResult = await readHboChannelRail(page, { clock });
 
   if(!railResult.railFound) {
 
@@ -292,7 +296,7 @@ async function hboGridStrategy(page: Page, profile: ChannelSelectionProfile): Pr
 
   try {
 
-    await loadDocument(page, watchUrl, { ...HBO_DOCUMENT_LOAD, ceilingMs: CONFIG.streaming.navigationTimeout });
+    await loadDocument(page, watchUrl, { ...HBO_DOCUMENT_LOAD, ceilingMs: CONFIG.streaming.navigationTimeout, clock });
   } catch(error) {
 
     return { cause: error, reason: "Failed to navigate to HBO Max watch page: " + formatError(error) + ".", success: false };
@@ -318,9 +322,10 @@ async function resolveHboDirectUrlAsync(channelSelector: string, _page: Page): P
  * provider.guideUrl before it calls this. The rail read fills a draft of the cache, which the walk commits only while its page is still open, so a walk its
  * caller stopped leaves the lineup the cache holds in place, and so does a rail that is missing or lists nothing, which returns an empty list.
  * @param page - The Puppeteer page object, on https://play.hbomax.com/channels as withProviderGuidePage loaded it.
+ * @param options - The clock the rail read runs on. See GuideRunOptions.
  * @returns The discovered channels, and whether they are the whole lineup.
  */
-async function discoverHboChannels(page: Page): Promise<GuideLineup> {
+async function discoverHboChannels(page: Page, { clock = systemClock }: GuideRunOptions = {}): Promise<GuideLineup> {
 
   return walkIntoDraft({
 
@@ -330,7 +335,7 @@ async function discoverHboChannels(page: Page): Promise<GuideLineup> {
     walk: async (draft): Promise<DiscoveredChannel[]> => {
 
       // Read the channel rail directly, on the /channels hub withProviderGuidePage loaded through provider.guideUrl.
-      const railResult = await readHboChannelRail(page);
+      const railResult = await readHboChannelRail(page, { clock });
 
       if(!railResult.railFound || (railResult.channels.length === 0)) {
 

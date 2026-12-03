@@ -39,13 +39,13 @@ export interface StalePageSnapshot {
   // Managed ids of pages an operation owns for its duration, while nothing recorded in the stream registry speaks for that ownership.
   readonly inFlightPageIds: ReadonlySet<string>;
 
-  // The caller's current timestamp in milliseconds, measured against the staleness clocks.
+  // The caller's monotonic clock reading in milliseconds, measured against the staleness clocks, so a change of the system clock moves no page's grace.
   readonly now: number;
 
   // The browser's pages in the order the browser reports them, each entry the page's managed id or undefined for a page PrismCast did not create.
   readonly pageIds: readonly (string | undefined)[];
 
-  // Managed id to the timestamp at which the page was first observed unowned - the running staleness clocks.
+  // Managed id to the monotonic reading at which the page was first observed unowned - the running staleness clocks.
   readonly staleFirstSeen: ReadonlyMap<string, number>;
 }
 
@@ -70,7 +70,7 @@ export interface StalePageActions {
 
 /**
  * Decides what stale page cleanup should do this pass. Pure: it reads only the snapshot and mutates nothing, so the caller owns every collection the actions
- * describe.
+ * describe. The snapshot's instant and its staleness clocks are monotonic readings of one clock, so a grace is measured as a difference of monotonic readings.
  * @param snapshot - The page, ownership, and clock state captured at one instant.
  * @returns The clocks to start, the marks to clear, the entries to forget, and the pages to close.
  */

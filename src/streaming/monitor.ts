@@ -133,15 +133,20 @@ interface NativeHealthState {
 interface RecoveryState {
 
   escalationLevel: number;
-  graceUntil: number;
+
+  // The monotonic reading the current recovery grace runs until, or null before the first recovery sets one, which reads as no grace.
+  graceUntil: Nullable<number>;
   inProgress: boolean;
 
-  /* The instant the most recent disruption began - any recovery action the monitor takes, from the play/unmute rung to a tab replacement - or null before the
-   * first. It is written only beside the in-progress flag and never cleared, so it outlives the flag and the grace window, which is what lets the
-   * first-minute observation ask whether a recovery began inside its window however long ago that recovery finished.
+  /* The monotonic reading at which the most recent disruption began - any recovery action the monitor takes, from the play/unmute rung to a tab replacement - or
+   * null before the first. It is written only beside the in-progress flag and never cleared, so it outlives the flag and the grace window, which is what lets
+   * the first-minute observation ask whether a recovery began inside its window however long ago that recovery finished.
    */
   lastDisruptionAt: Nullable<number>;
-  lastRecoveryTime: number;
+
+  // The monotonic reading at the latest recovery, which the sustained-playback reset times its healthy stretch from, or null before the first, which reads as a
+  // stream healthy for the whole stretch.
+  lastRecoveryTime: Nullable<number>;
   pauseCount: number;
   sourceReloadAttempted: boolean;
   stallCount: number;
@@ -155,8 +160,8 @@ interface ResolutionState {
 
   consecutiveDegradedReadings: number;
 
-  // The instant from which a first step the page navigation limit deferred may try again, zero until a step is first deferred.
-  deferredUntil: number;
+  // The monotonic reading from which a first step the page navigation limit deferred may try again, null until a step is first deferred.
+  deferredUntil: Nullable<number>;
 
   /* The reading the count was last incremented on, null until the first counted reading. It is current only while the count is positive, and the line that
    * reports a run healing on its own reads it only then, so no site that zeroes the count has to clear it as well.
@@ -257,8 +262,9 @@ type DeliveryWindow = HeldDeliveryWindow | OpenDeliveryWindow | WaitingDeliveryW
  * substitute stubs at the same collaborator-injection boundary - no loader mock - while production uses the real defaultMonitorDeps built from the functions this
  * module already imports. The impairment read belongs here for a reason of its own: a replacement starts a fresh capture, so whether one can succeed is a fact about
  * the browser, and injecting the read is what lets a test drive the ladder's availability decision without a live Chrome. The set carries the library's Clock as one
- * of its members: every grace window, every navigation and segment mark, every recovery instant, and the tick's own cadence read it, so production wires the system
- * clock while a test wires a virtual clock and drives the monitor's whole timeline from one advance.
+ * of its members: every grace window, every navigation and segment mark, every recovery instant, and the tick's own cadence read its monotonic reading, so a step of
+ * the time of day moves none of them, while an issue's time, which the page shows, reads its time of day at the write. Production wires the system clock while a
+ * test wires a virtual clock and drives the monitor's whole timeline from one advance.
  */
 export interface MonitorDeps {
 
@@ -604,8 +610,8 @@ export function monitorPlaybackHealth(
    */
   let fullscreenReapplyCount = 0;
 
-  // The clock instant of the reinforcement's last stuck warning, or null while none stands. Every reading of the video filling the viewport clears it, while
-  // resetRecoveryCounters leaves it, so a problem that lasts across a recovery still warns only every STUCK_WARNING_REPEAT_MS.
+  // The clock's monotonic reading at the reinforcement's last stuck warning, or null while none stands. Every reading of the video filling the viewport clears it,
+  // while resetRecoveryCounters leaves it, so a problem that lasts across a recovery still warns only every STUCK_WARNING_REPEAT_MS.
   let fullscreenReapplyWarnedAt: Nullable<number> = null;
 
   // The stopped marker. stopMonitoring raises it together with disposing the interval, and in-flight awaits read it so they apply nothing once the monitor has
@@ -724,10 +730,11 @@ export function monitorPlaybackHealth(
   // navigation and video reinitialization to complete before the site enforces its cutoff.
   const PROACTIVE_RELOAD_MARGIN_MS = 120000;
 
-  // Timestamp of the most recent full page navigation. Used to calculate elapsed continuous playback for proactive reload when maxContinuousPlayback is configured.
-  // Initialized to the clock's reading because the monitor starts immediately after stream setup establishes playback, meaning a page load just completed. Reset
-  // after any successful page navigation recovery or tab replacement, but NOT after source reloads (L2) which preserve the page's JavaScript context.
-  let lastPageNavigationTime = deps.clock.now();
+  // The clock's monotonic reading at the most recent full page navigation. Used to calculate elapsed continuous playback for proactive reload when
+  // maxContinuousPlayback is configured. Initialized to the clock's reading because the monitor starts immediately after stream setup establishes playback, meaning
+  // a page load just completed. Reset after any successful page navigation recovery or tab replacement, but NOT after source reloads (L2) which preserve the page's
+  // JavaScript context.
+  let lastPageNavigationTime = deps.clock.monotonic();
 
   // Pre-compute the selector type string for video element selection. This is passed to evaluate() calls.
   const selectorType = buildVideoSelectorType(profile);
@@ -746,10 +753,10 @@ export function monitorPlaybackHealth(
   const recoveryState: RecoveryState = {
 
     escalationLevel: 0,
-    graceUntil: 0,
+    graceUntil: null,
     inProgress: false,
     lastDisruptionAt: null,
-    lastRecoveryTime: 0,
+    lastRecoveryTime: null,
     pauseCount: 0,
     sourceReloadAttempted: false,
     stallCount: 0,
@@ -771,7 +778,7 @@ export function monitorPlaybackHealth(
   const segmentState: SegmentState = {
 
     lastCheckedIndex: 0,
-    lastSegmentAdvanceTime: deps.clock.now(),
+    lastSegmentAdvanceTime: deps.clock.monotonic(),
     productionStalled: false,
     seenSegmenter: null
   };
@@ -788,7 +795,7 @@ export function monitorPlaybackHealth(
     issueTime: null,
     issueType: null,
     lastCheckedSegmentIndex: 0,
-    lastSegmentAdvanceTime: deps.clock.now(),
+    lastSegmentAdvanceTime: deps.clock.monotonic(),
     recoveryAttempts: 0
   };
 
@@ -798,9 +805,9 @@ export function monitorPlaybackHealth(
   const resolutionState: ResolutionState = {
 
     consecutiveDegradedReadings: 0,
-    deferredUntil: 0,
+    deferredUntil: null,
     degradedReading: null,
-    graceEnd: deps.clock.now() + RESOLUTION_GRACE_PERIOD,
+    graceEnd: deps.clock.monotonic() + RESOLUTION_GRACE_PERIOD,
     peak: null,
     readingsSinceClimb: 0,
     recoveryAttempt: 0,
@@ -847,7 +854,10 @@ export function monitorPlaybackHealth(
     }
 
     const proxy = identity.nativeProxy;
-    const now = deps.clock.now();
+
+    // The check's one reading, the clock's monotonic reading, which the relay's staleness and the sustained-health reset are measured against. An issue's time,
+    // which the page shows, reads the time of day at its write.
+    const now = deps.clock.monotonic();
     const currentSegmentIndex = proxy.getSegmentIndex();
     const lastSegmentTime = proxy.getLastSegmentTime();
     const targetDuration = proxy.getTargetDuration();
@@ -859,7 +869,7 @@ export function monitorPlaybackHealth(
     if(proxy.hasErrored()) {
 
       nativeHealthState.issueType = "proxy error";
-      nativeHealthState.issueTime = now;
+      nativeHealthState.issueTime = deps.clock.now();
 
       if(deferFallbackInsideGrace(entry, identity)) {
 
@@ -906,9 +916,10 @@ export function monitorPlaybackHealth(
     });
 
     /* Advance the recorded issue through the pure rule in recovery.ts: an unchanged cause keeps its original start time across ticks, and a changed cause takes
-     * both the new label and a fresh stamp. A stream that degrades from fetch errors into a segment stall therefore reports the stall it is actually in.
+     * both the new label and a fresh stamp. A stream that degrades from fetch errors into a segment stall therefore reports the stall it is actually in. The
+     * stamp is the time of day, read only when the record changes, so a steady tick reads no wall clock.
      */
-    const issueRecord = nextNativeIssueRecord(nativeHealthState, decision.issueType, now);
+    const issueRecord = nextNativeIssueRecord(nativeHealthState, decision.issueType, () => deps.clock.now());
 
     nativeHealthState.issueTime = issueRecord.issueTime;
     nativeHealthState.issueType = issueRecord.issueType;
@@ -1007,10 +1018,11 @@ export function monitorPlaybackHealth(
       return;
     }
 
-    const now = deps.clock.now();
+    // The status's one reading, the clock's monotonic reading, which the client summary's TTL and the running time are both measured against.
+    const nowMonotonic = deps.clock.monotonic();
     const memoryBytes = getStreamMemoryUsage(entry).total;
     const channelKey = entry.info.storeKey;
-    const clientSummary = getClientSummary(streamInfo.numericStreamId, now);
+    const clientSummary = getClientSummary(streamInfo.numericStreamId, nowMonotonic);
 
     // Native streams have no recovery ladder, so we reuse escalationLevel purely as a UI severity encoding rather than as a recovery-level index: healthy maps to 0,
     // stalled to 1, and recovering to 2. The intended ordering is stalled < recovering because an actively-recovering stream warrants a stronger visual signal than one
@@ -1030,14 +1042,13 @@ export function monitorPlaybackHealth(
       clientCount: clientSummary.total,
       clients: clientSummary.clients,
       currentTime: 0,
-      duration: streamDurationAt(streamInfo.startMonotonic, deps.clock.monotonic()),
+      duration: streamDurationAt(streamInfo.startMonotonic, nowMonotonic),
       escalationLevel: escalation,
       hardwareAccelerated: isHardwareAccelerated(entry),
       health,
       id: streamInfo.numericStreamId,
       lastIssueTime: nativeHealthState.issueTime,
       lastIssueType: nativeHealthState.issueType,
-      lastRecoveryTime: null,
       logoUrl: channelKey ? (resolveChannelLogo(channelKey) ?? "") : "",
       memoryBytes,
       nativeBandwidth: identity.nativeBandwidth,
@@ -1098,7 +1109,7 @@ export function monitorPlaybackHealth(
 
     // The refresh is a recovery, so the sustained-health reset times from it as the capture ladder's resets time from each of its rungs: a refresh that succeeds
     // restarts the relay's staleness clock, and a relay it revives nothing on reads healthy until that clock runs out.
-    recoveryState.lastRecoveryTime = deps.clock.now();
+    recoveryState.lastRecoveryTime = deps.clock.monotonic();
 
     beginDisruption();
 
@@ -1127,7 +1138,7 @@ export function monitorPlaybackHealth(
       if(success) {
 
         // Reset staleness tracking so the monitor gives the refreshed stream time to produce segments.
-        nativeHealthState.lastSegmentAdvanceTime = deps.clock.now();
+        nativeHealthState.lastSegmentAdvanceTime = deps.clock.monotonic();
       }
     } finally {
 
@@ -1180,9 +1191,7 @@ export function monitorPlaybackHealth(
     entry.identity = makePendingCaptureIdentity();
 
     // The relay's last segment is when this stream's delivery stopped. A relay that has delivered none holds no instant, so the fallback times from its own attempt.
-    const lastSegmentTime = previousIdentity.nativeProxy.getLastSegmentTime();
-
-    recordFailureStart(metrics, (lastSegmentTime > 0) ? lastSegmentTime : null);
+    recordFailureStart(metrics, previousIdentity.nativeProxy.getLastSegmentTime());
 
     // Use the existing tab replacement infrastructure. It begins a disruption through beginDisruption(), which raises the in-progress flag, and lowers the flag in
     // finalizeTabReplacement. It creates a new page with capture, navigates, sets up playback, creates a segmenter, and swaps the registry entry over to the new
@@ -1312,7 +1321,8 @@ export function monitorPlaybackHealth(
       return;
     }
 
-    const now = deps.clock.now();
+    // The status's one reading, the clock's monotonic reading, which the client summary's TTL, the running time and the buffering figure are each measured against.
+    const nowMonotonic = deps.clock.monotonic();
 
     // Get current memory usage from the stream's HLS segment buffers.
     const entry = getStream(streamInfo.numericStreamId);
@@ -1322,7 +1332,7 @@ export function monitorPlaybackHealth(
     const channelKey = entry?.info.storeKey ?? "";
 
     // Get current client counts and type breakdown for this stream.
-    const clientSummary = getClientSummary(streamInfo.numericStreamId, now);
+    const clientSummary = getClientSummary(streamInfo.numericStreamId, nowMonotonic);
 
     // An entry that is gone projects as the capture defaults, which is the same shape the flat wire carries for a stream whose setup has not filled it in yet.
     const identity = entry?.identity;
@@ -1341,7 +1351,7 @@ export function monitorPlaybackHealth(
 
     const status: StreamStatus = {
 
-      bufferingDuration: bufferingStartTime ? Math.round((now - bufferingStartTime) / 1000) : null,
+      bufferingDuration: (bufferingStartTime !== null) ? Math.round((nowMonotonic - bufferingStartTime) / 1000) : null,
       captureBitrate: (entry && captureStream) ? entry.settings.videoBitsPerSecond : null,
       captureBitrateMode: entry ? getCaptureBitrateMode(entry) : null,
       captureCodec: identity?.captureCodec ?? null,
@@ -1352,14 +1362,13 @@ export function monitorPlaybackHealth(
       clientCount: clientSummary.total,
       clients: clientSummary.clients,
       currentTime: lastVideoState?.time ?? 0,
-      duration: streamDurationAt(streamInfo.startMonotonic, deps.clock.monotonic()),
+      duration: streamDurationAt(streamInfo.startMonotonic, nowMonotonic),
       escalationLevel: recoveryState.escalationLevel,
       hardwareAccelerated: entry ? isHardwareAccelerated(entry) : false,
       health: computeHealthStatus(),
       id: streamInfo.numericStreamId,
       lastIssueTime,
       lastIssueType,
-      lastRecoveryTime: recoveryState.lastRecoveryTime > 0 ? recoveryState.lastRecoveryTime : null,
       logoUrl: channelKey ? (resolveChannelLogo(channelKey) ?? "") : "",
       memoryBytes,
       nativeBandwidth: nativeIdentity?.nativeBandwidth ?? 0,
@@ -1403,7 +1412,7 @@ export function monitorPlaybackHealth(
     segmentState.productionStalled = false;
     segmentState.seenSegmenter = readSegmenter();
     segmentState.lastCheckedIndex = segmentState.seenSegmenter?.getSegmentIndex() ?? 0;
-    segmentState.lastSegmentAdvanceTime = deps.clock.now();
+    segmentState.lastSegmentAdvanceTime = deps.clock.monotonic();
   }
 
   /**
@@ -1450,18 +1459,19 @@ export function monitorPlaybackHealth(
   function resetResolutionState(): void {
 
     resolutionState.consecutiveDegradedReadings = 0;
-    resolutionState.graceEnd = deps.clock.now() + RESOLUTION_GRACE_PERIOD;
+    resolutionState.graceEnd = deps.clock.monotonic() + RESOLUTION_GRACE_PERIOD;
     resolutionState.recoveryAttempt = 0;
   }
 
   /**
-   * Checks the page reload rate limit. Prunes expired timestamps, checks if the limit has been reached, and records the current timestamp if allowed. Callers are
-   * responsible for logging and handling the rate-limited case - consequences differ by context (circuit break, deferral, fallback to L2).
-   * @returns True if a page reload is allowed and the timestamp has been recorded, false if the rate limit has been reached.
+   * Checks the page reload rate limit. Prunes expired readings, checks if the limit has been reached, and records the clock's monotonic reading if allowed, the
+   * window being a difference of monotonic readings. Callers are responsible for logging and handling the rate-limited case - consequences differ by context
+   * (circuit break, deferral, fallback to L2).
+   * @returns True if a page reload is allowed and its reading has been recorded, false if the rate limit has been reached.
    */
   function isPageReloadAllowed(): boolean {
 
-    const reloadWindow = deps.clock.now() - CONFIG.playback.pageReloadWindow;
+    const reloadWindow = deps.clock.monotonic() - CONFIG.playback.pageReloadWindow;
 
     pageReloadTimestamps = pageReloadTimestamps.filter((ts) => ts > reloadWindow);
 
@@ -1470,7 +1480,7 @@ export function monitorPlaybackHealth(
       return false;
     }
 
-    pageReloadTimestamps.push(deps.clock.now());
+    pageReloadTimestamps.push(deps.clock.monotonic());
 
     return true;
   }
@@ -1491,24 +1501,36 @@ export function monitorPlaybackHealth(
    * it played since, and a native stream that later falls back to capture would carry it into the capture ladder's. The grace is excluded because a failed
    * round opens one while its source is still dead, and the checks that would read the death stand aside inside it, so a reading there says nothing of health.
    * A playing video's tick makes its own reset, which clears the escalation and the failure counters beside the breaker.
-   * @param now - The tick's instant.
+   * @param now - The tick's monotonic reading.
    */
   function resetBreakerAfterSustainedHealth(now: number): void {
 
-    if((circuitBreaker.totalFailureCount > 0) && !isWithinRecoveryGrace() && ((now - recoveryState.lastRecoveryTime) > CONFIG.playback.sustainedPlaybackRequired)) {
+    if((circuitBreaker.totalFailureCount > 0) && !isWithinRecoveryGrace() && isPastSustainedPlayback(now)) {
 
       resetCircuitBreaker(circuitBreaker);
     }
   }
 
   /**
+   * Whether the stream has played the sustained-playback stretch since its latest recovery, the one rule every reset after sustained health reads. The stretch is
+   * a difference of monotonic readings, so a step of the time of day neither clears a breaker at once nor holds one past its stretch, and a stream that has run
+   * no recovery has been healthy for the whole stretch.
+   * @param now - The tick's monotonic reading.
+   * @returns True once the stretch has passed since the latest recovery, or when none has run.
+   */
+  function isPastSustainedPlayback(now: number): boolean {
+
+    return (recoveryState.lastRecoveryTime === null) || ((now - recoveryState.lastRecoveryTime) > CONFIG.playback.sustainedPlaybackRequired);
+  }
+
+  /**
    * Sets the recovery grace period after a recovery action. The grace period prevents the monitor from immediately detecting new issues while the recovery action
-   * takes effect.
+   * takes effect. Its deadline is a monotonic reading, so a step of the time of day neither ends it early nor holds it open.
    * @param level - The recovery level (1-3) to determine grace period duration.
    */
   function setRecoveryGracePeriod(level: number): void {
 
-    recoveryState.graceUntil = deps.clock.now() + (recoveryGracePeriods[level] ?? 0);
+    recoveryState.graceUntil = deps.clock.monotonic() + (recoveryGracePeriods[level] ?? 0);
   }
 
   /**
@@ -1519,7 +1541,7 @@ export function monitorPlaybackHealth(
    */
   function beginDisruption(): void {
 
-    Object.assign(recoveryState, { inProgress: true, lastDisruptionAt: deps.clock.now() });
+    Object.assign(recoveryState, { inProgress: true, lastDisruptionAt: deps.clock.monotonic() });
   }
 
   /**
@@ -1527,11 +1549,11 @@ export function monitorPlaybackHealth(
    * value it threads into the health checks from this, which the staleness gate reads, and the triggers that sit outside that thread - the
    * unresponsive-tab gate, the native fallback triggers through deferFallbackInsideGrace, and the replacement primitive's own entry gate - call it directly. A
    * second way of asking the same question is how a trigger ends up escalating inside a window every other trigger is respecting.
-   * @returns True while the grace window from the last recovery action is still open.
+   * @returns True while the grace window from the last recovery action is still open, and false before the first recovery sets one.
    */
   function isWithinRecoveryGrace(): boolean {
 
-    return deps.clock.now() < recoveryState.graceUntil;
+    return (recoveryState.graceUntil !== null) && (deps.clock.monotonic() < recoveryState.graceUntil);
   }
 
   /**
@@ -1639,7 +1661,7 @@ export function monitorPlaybackHealth(
       return { outcome: "stopped" };
     }
 
-    const cbResult = checkCircuitBreaker(circuitBreaker, deps.clock.now());
+    const cbResult = checkCircuitBreaker(circuitBreaker, deps.clock.monotonic());
 
     if(cbResult.shouldTrip) {
 
@@ -1670,7 +1692,7 @@ export function monitorPlaybackHealth(
 
     watchPageCrash();
 
-    const settledAt = deps.clock.now();
+    const settledAt = deps.clock.monotonic();
 
     /* Reset the fresh tab's state, every tally but the circuit breaker's and the stuck-round tally. The breaker keeps counting across the swap, because a fault
      * that recurs on every fresh capture would otherwise be cleared by each swap and re-tune the stream without bound; only the tick's sustained-health reset
@@ -1701,7 +1723,7 @@ export function monitorPlaybackHealth(
    * freeze check reads.
    * @param options - The reading.
    * @param options.index - The segment index the reading finds.
-   * @param options.now - The reading's instant.
+   * @param options.now - The clock's monotonic reading at the reading.
    * @param options.soundArriving - Whether the capture's sound arrives at the reading, as isSoundArriving reads it.
    * @param options.window - The window as the reading before this one left it.
    * @returns The window as this reading leaves it.
@@ -1737,7 +1759,7 @@ export function monitorPlaybackHealth(
    * segment is older than HELD_TAB_FREEZE_MS reads as the source's freeze, which answers the hold. The open window says the capture delivered, so the check reads
    * inside the recovery grace as well. The answer can move the stream off this monitor's source, which stops the monitor, so every caller reads the stop after it.
    * @param window - The window as the reading just left it.
-   * @param now - The reading's instant.
+   * @param now - The clock's monotonic reading at the reading.
    */
   function readHeldTabFreeze(window: DeliveryWindow, now: number): void {
 
@@ -1816,7 +1838,7 @@ export function monitorPlaybackHealth(
       return;
     }
 
-    const now = deps.clock.now();
+    const now = deps.clock.monotonic();
     const window = readDeliveryWindow({ index: readSegmentIndex(), now, soundArriving: isSoundArriving(now), window: undeliveredReplacement.window });
 
     if(window.phase !== "held") {
@@ -2108,13 +2130,13 @@ export function monitorPlaybackHealth(
 
     beginDisruption();
     recoveryState.totalAttempts++;
-    recoveryState.lastRecoveryTime = deps.clock.now();
+    recoveryState.lastRecoveryTime = deps.clock.monotonic();
     lastIssueType = issueType;
     lastIssueTime = deps.clock.now();
 
     const tabRecoveryElapsed = startTimer(deps.clock);
 
-    recordRecoveryAttempt(metrics, RECOVERY_METHODS.tabReplacement, deps.clock.now());
+    recordRecoveryAttempt(metrics, RECOVERY_METHODS.tabReplacement, deps.clock.monotonic());
 
     // One attempt of the handler, a throw answered as a failed attempt, so every attempt reaches the one success path and the one exhaustion below, and a limit
     // the handler learned answered as itself, which takes no retry and ends the round as the limit's end below.
@@ -2189,11 +2211,11 @@ export function monitorPlaybackHealth(
    * the count and the elapsed window read the same wherever such a trip is reached. A failed tab replacement round, an undelivered one included, trips the breaker
    * inside handleTabReplacementFailure, which writes the exhausted arm's own "Recovery exhausted (%s) - giving up on this source." form, naming what failed.
    * @param totalCount - The failure count the trip was reached at.
-   * @param now - The instant of the failure that tripped it.
+   * @param now - The clock's monotonic reading at the failure that tripped it, which the breaker's window was counted on.
    */
   function logCircuitBreakerTrip(totalCount: number, now: number): void {
 
-    const elapsedSeconds = circuitBreaker.firstFailureTime ? Math.round((now - circuitBreaker.firstFailureTime) / 1000) : 0;
+    const elapsedSeconds = (circuitBreaker.firstFailureTime !== null) ? Math.round((now - circuitBreaker.firstFailureTime) / 1000) : 0;
 
     LOG.error("Recovery failed after %s attempts in %ss - giving up on this source.", totalCount, elapsedSeconds);
   }
@@ -2243,7 +2265,7 @@ export function monitorPlaybackHealth(
       }
     } else {
 
-      const now = deps.clock.now();
+      const now = deps.clock.monotonic();
       const cbResult = checkCircuitBreaker(circuitBreaker, now);
 
       if(cbResult.shouldTrip) {
@@ -2396,7 +2418,7 @@ export function monitorPlaybackHealth(
    * navigation, because the gentle rungs act on the selected video and the selection finds none.
    *
    * Always exits the tick - no path falls through to subsequent health checks.
-   * @param now - Current timestamp for timing calculations.
+   * @param now - The tick's monotonic reading, which every timing here is measured against.
    */
   async function handleVideoNotFound(now: number): Promise<void> {
 
@@ -2523,7 +2545,7 @@ export function monitorPlaybackHealth(
    * @param options - The navigation's ending, the tick's instant, and the caller's warning.
    * @param options.announce - Logs the caller's warning once the stop check has passed. Defaults to none, for a caller that warns before the check.
    * @param options.ending - What the navigation names.
-   * @param options.now - The tick's instant, which the breaker and the recovery instant read.
+   * @param options.now - The tick's monotonic reading, which the breaker and the recovery instant read.
    */
   async function navigateForUnplayableVideo({ announce, ending, now }: { announce?: () => void; ending: VideoNavigationEnding; now: number }): Promise<void> {
 
@@ -2572,10 +2594,10 @@ export function monitorPlaybackHealth(
     recoveryState.lastRecoveryTime = now;
     recoveryState.totalAttempts++;
     lastIssueType = ending.issueType;
-    lastIssueTime = now;
+    lastIssueTime = deps.clock.now();
     beginDisruption();
 
-    recordRecoveryAttempt(metrics, RECOVERY_METHODS.pageNavigation, deps.clock.now());
+    recordRecoveryAttempt(metrics, RECOVERY_METHODS.pageNavigation, deps.clock.monotonic());
 
     const recoveryResult = await performPageNavigationRecovery();
 
@@ -2598,14 +2620,14 @@ export function monitorPlaybackHealth(
 
       currentContext = recoveryResult.newContext;
 
-      const settledAt = deps.clock.now();
+      const settledAt = deps.clock.monotonic();
       const duration = formatRecoveryDuration(metrics.currentRecoveryStartTime ?? settledAt, settledAt);
 
       LOG.info("Recovered in %s via %s.", duration, RECOVERY_METHODS.pageNavigation);
 
       recordRecoverySuccess(metrics, RECOVERY_METHODS.pageNavigation, settledAt);
 
-      lastPageNavigationTime = deps.clock.now();
+      lastPageNavigationTime = deps.clock.monotonic();
       resetRecoveryCounters();
       resetEscalationState();
       resetSegmentMonitoringState();
@@ -2632,7 +2654,7 @@ export function monitorPlaybackHealth(
    * - Audio stall detection: Reads when the capture's sound and picture last delivered a frame, and fires when the sound has gone AUDIO_STALL_MS without one while
    *   the picture keeps arriving, answering the ready tab's hold while one is armed and replacing the tab otherwise.
    *
-   * @param now - Current timestamp for timing calculations.
+   * @param now - The tick's monotonic reading, which the staleness, the delivery windows and the capture's track arrivals are each compared with.
    * @param withinRecoveryGrace - Whether the monitor is within the post-recovery grace period.
    * @returns True if the tick should exit (after a tab replacement trigger or an answered hold), false to continue.
    */
@@ -2799,7 +2821,7 @@ export function monitorPlaybackHealth(
    * Reads whether the stream's capture delivers its sound at a delivery window's reading: its last sound frame newer than AUDIO_STALL_MS, the bound past which the
    * audio stall check reads the sound as stopped. A capture whose sound has delivered no frame is not delivering it. A stream holding no capture session has no
    * sound to read, so its window reads the picture alone.
-   * @param now - The reading's instant.
+   * @param now - The clock's monotonic reading at the reading, which the capture's arrival stamps share.
    * @returns True while the capture's sound arrives, or for a stream holding no capture session.
    */
   function isSoundArriving(now: number): boolean {
@@ -2819,7 +2841,7 @@ export function monitorPlaybackHealth(
   /**
    * Logs how long each of the capture's tracks has gone without a frame, at debug under streaming:capture, right after the segment staleness warning, so the
    * stall reads against which track stopped delivering. The line is written only while the category is on, and a stream holding no capture session writes nothing.
-   * @param now - The tick's instant.
+   * @param now - The tick's monotonic reading, which the capture's arrival stamps share.
    */
   function logCaptureTrackAges(now: number): void {
 
@@ -2850,7 +2872,7 @@ export function monitorPlaybackHealth(
    * healed on its own with no step issued. The ladder's steps, the restores after them and its acceptances are counted on the resolution metrics the stream's
    * end line reads, apart from the stall ladder's.
    *
-   * @param now - Current timestamp for timing calculations.
+   * @param now - The tick's monotonic reading, which the resolution grace and a deferral are measured against.
    * @param state - Current video state with intrinsic resolution.
    * @param isProgressing - Whether the video is advancing.
    * @param withinRecoveryGrace - Whether the monitor is within the post-recovery grace period.
@@ -2962,7 +2984,7 @@ export function monitorPlaybackHealth(
 
     // Escalation step 1: page reload. Forces the service's ABR to restart quality negotiation. Only triggers once the picture has gone RESOLUTION_NO_CLIMB_PERIOD
     // without climbing, so a player still climbing out of a low rendition on its own is left to finish, and not before a deferred step's hold has ended.
-    if(waitServed && (resolutionState.recoveryAttempt === 0) && (now >= resolutionState.deferredUntil)) {
+    if(waitServed && (resolutionState.recoveryAttempt === 0) && ((resolutionState.deferredUntil === null) || (now >= resolutionState.deferredUntil))) {
 
       LOG.warn("Video resolution has been degraded to %s from its peak of %s for %s, so recovery will be attempted by %s.",
         formatResolution(state.videoWidth, state.videoHeight), formatResolution(peak.width, peak.height), degradedFor(), RECOVERY_METHODS.pageNavigation);
@@ -3012,7 +3034,7 @@ export function monitorPlaybackHealth(
       if(recoveryResult.success && recoveryResult.newContext) {
 
         currentContext = recoveryResult.newContext;
-        lastPageNavigationTime = deps.clock.now();
+        lastPageNavigationTime = deps.clock.monotonic();
 
         // Reset the general-recovery state a successful reload made stale, composed for this site. Deliberately NOT resetResolutionState() (which the proactive-reload
         // sibling calls): that zeroes the recoveryAttempt ratchet set to 1 just above, collapsing the two-step resolution ladder into an endless step-1 loop. And
@@ -3093,7 +3115,7 @@ export function monitorPlaybackHealth(
    * Folds this tick into the first-minute observation and hands any event the fold reports to the stream's delivered-size recorder. A monitor given no recorder
    * observes nothing, and one that stopped while the tick awaited applies nothing, because the stream the event would describe is already gone.
    * @param options - The tick's instant and its reading.
-   * @param options.now - The tick's instant.
+   * @param options.now - The tick's monotonic reading, the clock the disruption stamp and the observation's opening share.
    * @param options.reading - The tick's intrinsic size when the reading passes the resolution gate, or null when it does not.
    */
   function foldDeliveredSize({ now, reading }: { now: number; reading: Nullable<PixelSize> }): void {
@@ -3126,7 +3148,7 @@ export function monitorPlaybackHealth(
    *
    * Only runs when playback is healthy (escalationLevel === 0), not within a recovery grace period, and progressing normally.
    *
-   * @param now - Current timestamp for timing calculations.
+   * @param now - The tick's monotonic reading, which the continuous playback since the last page navigation is measured against.
    * @param state - Current video state.
    * @param isProgressing - Whether the video is advancing.
    * @param withinRecoveryGrace - Whether the monitor is within the post-recovery grace period.
@@ -3188,7 +3210,7 @@ export function monitorPlaybackHealth(
     if(recoveryResult.success && recoveryResult.newContext) {
 
       currentContext = recoveryResult.newContext;
-      lastPageNavigationTime = deps.clock.now();
+      lastPageNavigationTime = deps.clock.monotonic();
 
       LOG.info("Proactive reload completed successfully.");
 
@@ -3217,7 +3239,7 @@ export function monitorPlaybackHealth(
    * Also handles segment production stalls (direct escalation to tab replacement) and circuit breaker checks. Levels 1-2 use ensurePlayback() for in-page recovery,
    * level 3 uses performPageNavigationRecovery() for full page navigation.
    *
-   * @param now - Current timestamp for timing calculations.
+   * @param now - The tick's monotonic reading, which the breaker and the recovery instant read.
    * @param state - Current video state.
    * @param isProgressing - Whether the video is advancing.
    * @param isBuffering - Whether the video is actively buffering.
@@ -3317,7 +3339,7 @@ export function monitorPlaybackHealth(
     const issueType = formatIssueType(state, !isProgressing, isBuffering);
 
     lastIssueType = issueType;
-    lastIssueTime = now;
+    lastIssueTime = deps.clock.now();
 
     // If a previous recovery was pending (L1 or L2 that didn't result in healthy playback), log that it was unsuccessful before starting the new attempt.
     if(metrics.currentRecoveryMethod !== null) {
@@ -3330,7 +3352,7 @@ export function monitorPlaybackHealth(
       LOG.warn("Playback %s - recovering via %s.", issueDesc, recoveryMethod);
     }
 
-    recordRecoveryAttempt(metrics, recoveryMethod, deps.clock.now());
+    recordRecoveryAttempt(metrics, recoveryMethod, deps.clock.monotonic());
 
     beginDisruption();
 
@@ -3384,14 +3406,14 @@ export function monitorPlaybackHealth(
 
           currentContext = recoveryResult.newContext;
 
-          const settledAt = deps.clock.now();
+          const settledAt = deps.clock.monotonic();
           const duration = formatRecoveryDuration(metrics.currentRecoveryStartTime ?? settledAt, settledAt);
 
           LOG.info("Recovered in %s via %s.", duration, RECOVERY_METHODS.pageNavigation);
 
           recordRecoverySuccess(metrics, RECOVERY_METHODS.pageNavigation, settledAt);
 
-          lastPageNavigationTime = deps.clock.now();
+          lastPageNavigationTime = deps.clock.monotonic();
           resetRecoveryCounters();
           resetEscalationState();
           resetSegmentMonitoringState();
@@ -3447,12 +3469,12 @@ export function monitorPlaybackHealth(
 
   /**
    * The rule the reinforcement's stuck warning follows: a warning is due when none stands, or when the one that stands is at least STUCK_WARNING_REPEAT_MS old.
-   * @param warnedAt - The clock instant of the last warning, or null when none stands.
+   * @param warnedAt - The clock's monotonic reading at the last warning, or null when none stands.
    * @returns True when the warning is due.
    */
   function isStuckWarningDue(warnedAt: Nullable<number>): boolean {
 
-    return (warnedAt === null) || ((deps.clock.now() - warnedAt) >= STUCK_WARNING_REPEAT_MS);
+    return (warnedAt === null) || ((deps.clock.monotonic() - warnedAt) >= STUCK_WARNING_REPEAT_MS);
   }
 
   /**
@@ -3490,7 +3512,7 @@ export function monitorPlaybackHealth(
 
       if(!heldBeside) {
 
-        recordFailureStart(metrics, deps.clock.now());
+        recordFailureStart(metrics, deps.clock.monotonic());
       }
 
       void runWithStreamContext(streamContext, async (): Promise<void> => {
@@ -3583,7 +3605,7 @@ export function monitorPlaybackHealth(
     if(heldOff) {
 
       heldOff = false;
-      resolutionState.graceEnd = deps.clock.now() + RESOLUTION_GRACE_PERIOD;
+      resolutionState.graceEnd = deps.clock.monotonic() + RESOLUTION_GRACE_PERIOD;
     }
 
     // Skip this firing if the previous tick body has not settled. Emit status so SSE clients keep seeing current duration, memory, and health while a long read
@@ -3770,7 +3792,7 @@ export function monitorPlaybackHealth(
       // dead recording is the check above's to answer, the reset stands aside inside one, and a replacement in flight returns the tick at the recovery check.
       if(undeliveredReplacement === null) {
 
-        resetBreakerAfterSustainedHealth(deps.clock.now());
+        resetBreakerAfterSustainedHealth(deps.clock.monotonic());
       }
 
       emitStatusUpdate();
@@ -3808,9 +3830,9 @@ export function monitorPlaybackHealth(
       // would find nothing registered; the signal held from here still reads as aborted for the rest of the tick.
       const abortSignal = getAbortSignal(streamId);
 
-      // Capture current timestamp for all timing calculations in this check cycle. It sits above the try because a read that fails or hangs began at this instant, and
-      // the catches below hand it to the failure's start however long the read's bound took to end the tick.
-      const now = deps.clock.now();
+      // The tick's one reading, the clock's monotonic reading, which every window this check cycle reads is measured against. It sits above the try because a read that
+      // fails or hangs began at this instant, and the catches below hand it to the failure's start however long the read's bound took to end the tick.
+      const now = deps.clock.monotonic();
 
       try {
 
@@ -3921,7 +3943,7 @@ export function monitorPlaybackHealth(
         /* Buffering grace period tracking. When buffering starts, we record the timestamp. We only trigger recovery if buffering exceeds BUFFERING_GRACE_PERIOD. This
          * allows normal network buffering to resolve without intervention.
          */
-        if(isBuffering && !bufferingStartTime) {
+        if(isBuffering && (bufferingStartTime === null)) {
 
           bufferingStartTime = now;
         } else if(!isBuffering) {
@@ -3930,7 +3952,7 @@ export function monitorPlaybackHealth(
         }
 
         // Check if we're within the buffering grace period (recently started buffering and haven't exceeded the threshold).
-        const withinBufferingGrace = isBuffering && bufferingStartTime && ((now - bufferingStartTime) < CONFIG.playback.bufferingGracePeriod);
+        const withinBufferingGrace = isBuffering && (bufferingStartTime !== null) && ((now - bufferingStartTime) < CONFIG.playback.bufferingGracePeriod);
 
         // Check if we're within the recovery grace period (recently performed a recovery action and waiting for it to take effect).
         const withinRecoveryGrace = isWithinRecoveryGrace();
@@ -3981,7 +4003,7 @@ export function monitorPlaybackHealth(
 
               LOG.warn("Video still does not fill viewport after %d styling attempts.", fullscreenReapplyCount);
 
-              fullscreenReapplyWarnedAt = deps.clock.now();
+              fullscreenReapplyWarnedAt = deps.clock.monotonic();
             }
 
             await applyVideoStyles(currentContext, selectorType, useImportant, stylingBound);
@@ -4049,7 +4071,7 @@ export function monitorPlaybackHealth(
           productionStalled: segmentState.productionStalled,
           stallCount: recoveryState.stallCount,
           stallCountThreshold: CONFIG.playback.stallCountThreshold,
-          withinBufferingGrace: Boolean(withinBufferingGrace),
+          withinBufferingGrace,
           withinRecoveryGrace
         });
 
@@ -4079,11 +4101,9 @@ export function monitorPlaybackHealth(
             recordRecoverySuccess(metrics, metrics.currentRecoveryMethod, recoveredAt);
           }
 
-          const healthyDuration = now - recoveryState.lastRecoveryTime;
-
           // The gate reads the breaker's count beside the escalation level, because a tab replacement's success zeroes the level and leaves the count, so a
           // replaced stream reaches this reset of the breaker only through this term.
-          if(((recoveryState.escalationLevel > 0) || (circuitBreaker.totalFailureCount > 0)) && (healthyDuration > CONFIG.playback.sustainedPlaybackRequired)) {
+          if(((recoveryState.escalationLevel > 0) || (circuitBreaker.totalFailureCount > 0)) && isPastSustainedPlayback(now)) {
 
             // Reset escalation, failure counters, the buffering timer, segment tracking, and circuit breaker. Sustained healthy playback confirms the stream works,
             // so we clear every failure tally for a true fresh start. Without resetting the counters here, a stale consecutiveNavigationFailures count could carry

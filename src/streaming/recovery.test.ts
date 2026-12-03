@@ -440,10 +440,10 @@ describe("classifyNativeSegmentHealth", () => {
     assert.equal(classifyNativeSegmentHealth({ consecutiveErrors: 0, lastSegmentTime: 1, recoveryAttempts: 0, stalenessMs: 2000, targetDurationMs }).health, "healthy");
   });
 
-  test("staleness is ignored until at least one segment has been produced (lastSegmentTime 0)", () => {
+  test("staleness is ignored until at least one segment has been produced (lastSegmentTime null)", () => {
 
     // A brand-new stream with no segment yet must not be flagged stalled even when the staleness clock has run well past the threshold.
-    assert.deepEqual(classifyNativeSegmentHealth({ consecutiveErrors: 0, lastSegmentTime: 0, recoveryAttempts: 0, stalenessMs: 9000, targetDurationMs }),
+    assert.deepEqual(classifyNativeSegmentHealth({ consecutiveErrors: 0, lastSegmentTime: null, recoveryAttempts: 0, stalenessMs: 9000, targetDurationMs }),
       { action: "none", health: "healthy", issueType: null });
   });
 
@@ -478,12 +478,18 @@ describe("classifyNativeSegmentHealth", () => {
 
 describe("nextNativeIssueRecord", () => {
 
+  // The time of day a record that changes nothing must never read, so each row handing it reads that no clock was read for an unchanged record.
+  const unread = (): number => {
+
+    throw new Error("The time of day was read for a record that did not change.");
+  };
+
   test("a null cause leaves the record untouched", () => {
 
     // A healthy tick names no cause, so the record is not the place that clears it - the caller's segment-advance bookkeeping owns that.
     const current = { issueTime: 1000, issueType: "fetch errors" };
 
-    assert.deepEqual(nextNativeIssueRecord(current, null, 9000), { issueTime: 1000, issueType: "fetch errors" });
+    assert.deepEqual(nextNativeIssueRecord(current, null, unread), { issueTime: 1000, issueType: "fetch errors" });
   });
 
   test("a cause equal to the recorded one leaves the record untouched, so the start time survives across ticks", () => {
@@ -491,7 +497,7 @@ describe("nextNativeIssueRecord", () => {
     // The display reports how long the stream has been in trouble, which only holds if a repeated cause does not restamp itself every tick.
     const current = { issueTime: 1000, issueType: "segment stall" };
 
-    assert.deepEqual(nextNativeIssueRecord(current, "segment stall", 9000), { issueTime: 1000, issueType: "segment stall" });
+    assert.deepEqual(nextNativeIssueRecord(current, "segment stall", unread), { issueTime: 1000, issueType: "segment stall" });
   });
 
   test("fetch errors that become a segment stall replace the label and restamp the time", () => {
@@ -499,11 +505,11 @@ describe("nextNativeIssueRecord", () => {
     /* Detector for the changed-cause rule. Under a first-only guard the record would still read "fetch errors" with its original timestamp while the classifier
      * has moved on to a segment stall, so the stream reports a cause that has already passed and a duration measured from the wrong moment.
      */
-    const afterFetchErrors = nextNativeIssueRecord({ issueTime: null, issueType: null }, "fetch errors", 1000);
+    const afterFetchErrors = nextNativeIssueRecord({ issueTime: null, issueType: null }, "fetch errors", () => 1000);
 
     assert.deepEqual(afterFetchErrors, { issueTime: 1000, issueType: "fetch errors" }, "the first cause is recorded with its own start time");
 
-    const afterStall = nextNativeIssueRecord(afterFetchErrors, "segment stall", 9000);
+    const afterStall = nextNativeIssueRecord(afterFetchErrors, "segment stall", () => 9000);
 
     assert.deepEqual(afterStall, { issueTime: 9000, issueType: "segment stall" }, "the new cause takes both the label and a fresh stamp");
   });
@@ -513,8 +519,8 @@ describe("nextNativeIssueRecord", () => {
     // The two no-change rules return the record itself rather than a copy, which is what keeps the per-tick path free of an allocation on the common case.
     const current = { issueTime: 1000, issueType: "segment stall" };
 
-    assert.equal(nextNativeIssueRecord(current, "segment stall", 9000), current);
-    assert.equal(nextNativeIssueRecord(current, null, 9000), current);
+    assert.equal(nextNativeIssueRecord(current, "segment stall", unread), current);
+    assert.equal(nextNativeIssueRecord(current, null, unread), current);
   });
 });
 

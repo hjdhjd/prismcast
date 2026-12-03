@@ -13,7 +13,7 @@ import type { Browser, Page, Target, WaitForTargetOptions } from "puppeteer-core
 import type { CaptureBrowser, CaptureExtension } from "../capture/index.ts";
 import { OPEN_TARGET_WAIT_MS, TAB_NOT_FOUND_MESSAGE, WINDOW_RESTORE_CEILING_MS, WINDOW_STATE_POLL_MS, identifyTab, installStrayOpenTabReaper, minimizeWindow,
   openSharedWindowTab, readWindows, unminimizeWindow } from "./tabSelection.ts";
-import { TestClock, advanceThroughSchedule, drainClock, settle } from "homebridge-plugin-utils/testing";
+import { TestClock, advanceThroughSchedule, drainClock, settle, settleUntil } from "homebridge-plugin-utils/testing";
 import { describe, test } from "node:test";
 import { formatProseDuration, getStreamId, initDebugFilter, registerAbortController, runWithStreamContext, unregisterAbortController } from "../utils/index.ts";
 import { EventEmitter } from "node:events";
@@ -1068,6 +1068,65 @@ describe("openSharedWindowTab", () => {
     assert.equal(warnings.length, 0, "and a lapse on a hung resolve spends no pass, so nothing warned");
   });
 
+  /* What is left of the open's ceiling is a difference of the clock's monotonic readings, so a step of the time of day between the open's passes moves no part of
+   * it. The first pass's create finds its window gone, the time of day steps as that pass resolves its window, and the second pass's resolve never answers, so
+   * the open holds a millisecond short of its ceiling and ends at it on a plain page.
+   */
+  const lapsesAcrossWallStep = async (stepMs: number): Promise<void> => {
+
+    const world = makeOpenWorld();
+    const ceiling = new TestClock();
+
+    let opened = false;
+    let resolves = 0;
+
+    world.openRejects = [true];
+
+    const stepping: SharedWindowTabDeps = {
+
+      ...makeOpenDeps(world),
+      resolveWindow: async (): Promise<number | undefined> => {
+
+        resolves++;
+
+        if(resolves > 1) {
+
+          return new Promise<number | undefined>(() => undefined);
+        }
+
+        ceiling.stepWall(stepMs);
+
+        return world.window;
+      }
+    };
+
+    const opening = openSharedWindowTab(world.browser, { ceilingMs: 5000, clock: ceiling, deps: stepping });
+
+    void opening.then(() => { opened = true; });
+
+    await settleUntil(() => resolves === 2, { description: "the open's second pass to resolve its window" });
+    ceiling.advance(4999);
+    await settle();
+
+    assert.equal(opened, false, "the open holds a millisecond short of its ceiling");
+
+    ceiling.advance(1);
+    await settle();
+
+    assert.equal(opened, true, "and ends at its ceiling");
+    assert.equal(await opening, world.createdPages[0], "on the plain page");
+  };
+
+  test("ends an open at its ceiling when the time of day steps forward an hour between its passes", async () => {
+
+    await lapsesAcrossWallStep(3600000);
+  });
+
+  test("ends an open at its ceiling when the time of day steps back an hour between its passes", async () => {
+
+    await lapsesAcrossWallStep(-3600000);
+  });
+
   test("answers a create that runs twice with the one tab the first run landed, whichever way the tab reports its URL", async () => {
 
     /* The launcher runs an evaluate again when the worker's session detaches on a connected browser, so a create whose first answer was lost runs a second time. A
@@ -1259,7 +1318,7 @@ describe("openSharedWindowTab", () => {
       const opening = openSharedWindowTab(world.browser, { ceilingMs: 150, clock: ceiling, deps: makeOpenDeps(world) });
 
       await settle();
-      assert.equal((ceiling.nextDeadline ?? -1) - ceiling.now(), 150, "the ceiling is armed at the ceiling the caller named");
+      assert.equal((ceiling.nextDeadline ?? -1) - ceiling.monotonic(), 150, "the ceiling is armed at the ceiling the caller named");
 
       ceiling.advance(150);
 
@@ -1465,7 +1524,7 @@ describe("installStrayOpenTabReaper", () => {
     const opening = openSharedWindowTab(world.browser, { ceilingMs: 150, clock: ceiling, deps: makeOpenDeps(world) });
 
     await settle();
-    assert.equal((ceiling.nextDeadline ?? -1) - ceiling.now(), 150, "the open's ceiling is armed at the ceiling the caller named");
+    assert.equal((ceiling.nextDeadline ?? -1) - ceiling.monotonic(), 150, "the open's ceiling is armed at the ceiling the caller named");
 
     ceiling.advance(150);
 
@@ -1511,7 +1570,7 @@ describe("installStrayOpenTabReaper", () => {
     assert.equal(closesOf(world, tab.page), 0, "the tab the parked pass is waiting for was left where that pass could claim it");
 
     await settle();
-    assert.equal((ceiling.nextDeadline ?? -1) - ceiling.now(), 150, "the open's ceiling is armed at the ceiling the caller named");
+    assert.equal((ceiling.nextDeadline ?? -1) - ceiling.monotonic(), 150, "the open's ceiling is armed at the ceiling the caller named");
 
     ceiling.advance(150);
 
@@ -1550,7 +1609,7 @@ describe("installStrayOpenTabReaper", () => {
     const opening = openSharedWindowTab(world.browser, { ceilingMs: 150, clock: ceiling, deps: makeOpenDeps(world) });
 
     await settle();
-    assert.equal((ceiling.nextDeadline ?? -1) - ceiling.now(), 150, "the open's ceiling is armed at the ceiling the caller named");
+    assert.equal((ceiling.nextDeadline ?? -1) - ceiling.monotonic(), 150, "the open's ceiling is armed at the ceiling the caller named");
 
     ceiling.advance(150);
 
@@ -1674,7 +1733,7 @@ describe("installStrayOpenTabReaper", () => {
     const opening = openSharedWindowTab(world.browser, { ceilingMs: 150, clock: ceiling, deps: makeOpenDeps(world) });
 
     await settle();
-    assert.equal((ceiling.nextDeadline ?? -1) - ceiling.now(), 150, "the open's ceiling is armed at the ceiling the caller named");
+    assert.equal((ceiling.nextDeadline ?? -1) - ceiling.monotonic(), 150, "the open's ceiling is armed at the ceiling the caller named");
 
     ceiling.advance(150);
 

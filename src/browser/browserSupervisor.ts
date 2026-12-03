@@ -12,7 +12,7 @@ import type { Nullable } from "../types/index.ts";
  * says it can no longer start one. It is deliberately pure of Chrome I/O - the actual launch (spawn Chrome, verify the capture extension, capture display/version)
  * is injected as the `launch` port, and the impure adapter in browser/index.ts provides it. That inversion makes the riskiest logic - the gate, the loop-safe
  * governor, and the lifecycle transitions - fully unit-testable with a fake launch and a fake clock, which is exactly the logic the original outage proved must be
- * tested. The supervisor never reads the wall clock, never logs, and never touches Chrome directly; it threads injected now() and monotonic() readings and reports
+ * tested. The supervisor never reads the wall clock, never logs, and never touches Chrome directly; it threads one injected monotonic() reading and reports
  * transitions through an optional callback so the adapter can log and alarm.
  *
  * The lifecycle is one explicit discriminated union (no parallel booleans or scattered nullables): the breaker's OPEN/HALF-OPEN are the `degraded`/`trialing`
@@ -24,7 +24,7 @@ import type { Nullable } from "../types/index.ts";
 
 /**
  * The record of a browser that can no longer start a capture while the captures it is already running continue. `reason` is the text of the failure that produced
- * the verdict - the probe's message or the description of the wedge - and `since` is the supervisor's wall reading at the moment the mark was recorded.
+ * the verdict - the probe's message or the description of the wedge - and `since` is the supervisor's monotonic reading at the moment the mark was recorded.
  */
 export interface CaptureImpairment {
 
@@ -60,11 +60,11 @@ export type BrowserLifecycle =
 
 /**
  * The injected dependencies. `launch` performs the real, gated launch - it must resolve only with a capture-ready browser and reject otherwise (the adapter runs
- * the readiness gate inside it). `monotonic` is the reading the launch time is stamped from (the system clock's monotonic reading in production, a fake in
- * tests), so the browser's age, a difference from a later monotonic reading, moves with no system clock change. `now` is the time source for every other stamp,
- * the impairment's `since`, every `until` and retry horizon, and the governor's window and hold (the system clock's `now` in production, a fake in tests),
- * because the adapter reads the degraded state's `until` against a wall reading of its own. `policy` bounds the governor; it is a getter, read fresh at each
- * governor decision, so the adapter can source the bounds from live configuration and an operator's change takes effect without reconstructing the supervisor.
+ * the readiness gate inside it). `monotonic` is the time source for every stamp the supervisor takes (the system clock's monotonic reading in production, a fake
+ * in tests): the launch time, the impairment's `since`, every `until` and retry horizon, and the governor's window and hold. Each is read against a later
+ * reading of the same clock - the browser's age, a cooldown's end, the adapter's degraded line - so no change of the system clock moves a window the supervisor
+ * keeps. `policy` bounds the governor; it is a getter, read fresh at each governor decision, so the adapter can source the bounds from live configuration and an
+ * operator's change takes effect without reconstructing the supervisor.
  * `onStateChange` is an optional observer the adapter uses to log transitions and raise the loud degraded alarm; the supervisor itself stays log-free.
  */
 export interface BrowserSupervisorPorts {
@@ -79,7 +79,6 @@ export interface BrowserSupervisorPorts {
 
   readonly launch: () => Promise<Browser>;
   readonly monotonic: () => number;
-  readonly now: () => number;
   readonly onStateChange?: (next: BrowserLifecycle, previous: BrowserLifecycle) => void;
   readonly policy: () => LaunchGovernorPolicy;
 }
@@ -134,9 +133,9 @@ export interface BrowserSupervisor {
 
 /**
  * Error thrown by acquire() when it refuses to start a launch: while the governor is cooling (degraded), while a retiring Chrome is still draining, and once
- * shutdown has begun with no browser published. Carries a timestamp so the adapter can surface a Retry-After and a 503-class back-off rather than spawning
- * Chrome: the cooldown's end, the drain's bound, or, for a shutdown refusal, the moment of refusal, since no launch follows it. Distinct from a launch failure
- * (which rejects with the underlying launch error).
+ * shutdown has begun with no browser published. Carries its retry horizon as the supervisor's monotonic reading, so a Retry-After built from it subtracts that
+ * same clock's reading rather than the time of day, and a 503-class back-off is answered rather than Chrome spawned: the cooldown's end, the drain's bound, or,
+ * for a shutdown refusal, the moment of refusal, since no launch follows it. Distinct from a launch failure (which rejects with the underlying launch error).
  */
 export class BrowserUnavailableError extends Error {
 
@@ -228,7 +227,7 @@ export function createBrowserSupervisor(ports: BrowserSupervisorPorts): BrowserS
       // the state), and a superseded launch must not count a governor failure or move the state - the caller's request will retry.
       if(launchGeneration === generation) {
 
-        const outcome = noteLaunchFailure(governor, ports.now(), ports.policy(), isTrial);
+        const outcome = noteLaunchFailure(governor, ports.monotonic(), ports.policy(), isTrial);
 
         // A trip moves us to degraded (cooling, no launches until the cooldown elapses); below the threshold we return to absent so the next request relaunches
         // immediately - the common transient costs no cooldown.
@@ -259,8 +258,11 @@ export function createBrowserSupervisor(ports: BrowserSupervisorPorts): BrowserS
       throw new BrowserSupersededError();
     }
 
-    noteCaptureReady(governor, ports.now());
-    transition({ browser, impairment: null, kind: "ready", launchTime: ports.monotonic() });
+    // One reading stamps the governor's readiness anchor and the launch time, so the health hold and the browser's age are measured from the same instant.
+    const readyAt = ports.monotonic();
+
+    noteCaptureReady(governor, readyAt);
+    transition({ browser, impairment: null, kind: "ready", launchTime: readyAt });
 
     return browser;
   }
@@ -317,10 +319,10 @@ export function createBrowserSupervisor(ports: BrowserSupervisorPorts): BrowserS
          */
         if(ports.isShuttingDown()) {
 
-          throw new BrowserUnavailableError(ports.now());
+          throw new BrowserUnavailableError(ports.monotonic());
         }
 
-        if(canAttemptLaunch(governor, ports.now())) {
+        if(canAttemptLaunch(governor, ports.monotonic())) {
 
           return beginLaunch("trialing");
         }
@@ -340,16 +342,16 @@ export function createBrowserSupervisor(ports: BrowserSupervisorPorts): BrowserS
         // The shutdown refusal the degraded arm makes, for the same reason.
         if(ports.isShuttingDown()) {
 
-          throw new BrowserUnavailableError(ports.now());
+          throw new BrowserUnavailableError(ports.monotonic());
         }
 
         // canAttemptLaunch is true from absent (no cooldown is set), but we consult it for symmetry and future-proofing.
-        if(canAttemptLaunch(governor, ports.now())) {
+        if(canAttemptLaunch(governor, ports.monotonic())) {
 
           return beginLaunch("launching");
         }
 
-        throw new BrowserUnavailableError(ports.now());
+        throw new BrowserUnavailableError(ports.monotonic());
       }
 
       default: {
@@ -378,7 +380,7 @@ export function createBrowserSupervisor(ports: BrowserSupervisorPorts): BrowserS
       return false;
     }
 
-    transition({ ...state, impairment: { reason, since: ports.now() } });
+    transition({ ...state, impairment: { reason, since: ports.monotonic() } });
 
     return true;
   }
@@ -397,7 +399,7 @@ export function createBrowserSupervisor(ports: BrowserSupervisorPorts): BrowserS
       return false;
     }
 
-    noteCaptureReady(governor, ports.now());
+    noteCaptureReady(governor, ports.monotonic());
     transition({ ...state, impairment: null });
 
     return true;
@@ -441,7 +443,7 @@ export function createBrowserSupervisor(ports: BrowserSupervisorPorts): BrowserS
 
     noteReadinessLost(governor);
 
-    const closing: BrowserLifecycle = { kind: "closing", teardown, until: ports.now() + drainBoundMs };
+    const closing: BrowserLifecycle = { kind: "closing", teardown, until: ports.monotonic() + drainBoundMs };
 
     transition(closing);
 
@@ -469,7 +471,7 @@ export function createBrowserSupervisor(ports: BrowserSupervisorPorts): BrowserS
       return false;
     }
 
-    return noteSustainedHealth(governor, ports.now(), ports.policy());
+    return noteSustainedHealth(governor, ports.monotonic(), ports.policy());
   }
 
   return { acquire, captureImpairment, current, currentLaunchTime, inspect: () => state, noteCaptureImpaired: handleCaptureImpaired,

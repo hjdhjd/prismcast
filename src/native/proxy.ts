@@ -171,8 +171,9 @@ export interface NativeProxy {
   // staleness threshold.
   hasErrored: () => boolean;
 
-  // Returns the timestamp of the last successfully stored segment.
-  getLastSegmentTime: () => number;
+  // Returns the proxy clock's monotonic reading at the last successfully stored segment, or null before the first, which the monitor reads as a relay with no
+  // delivery to time a stall or a failure from.
+  getLastSegmentTime: () => Nullable<number>;
 
   // Returns the refresh attempt currently in flight, or null when none is. A caller that finds one awaits it rather than starting a second attempt against the
   // same page, and receives that attempt's own outcome.
@@ -392,7 +393,9 @@ interface VideoTrackingState {
   lastMediaSequence: number;
 
   lastUpstreamMapUri: Nullable<string>;
-  lastSegmentTime: number;
+
+  // The proxy clock's monotonic reading at the last stored segment, or null before the first.
+  lastSegmentTime: Nullable<number>;
   lastTargetDuration: number;
   metadata: SegmentMetadata;
   segmentIndex: number;
@@ -1064,7 +1067,7 @@ async function resolveTrackInit(options: { ctx: ProxyContext; fetchSegment: Segm
     tracking.initCounter++;
   }
 
-  storeNamedInitSegment(ctx.streamId, track, servedName, data, ctx.clock.now());
+  storeNamedInitSegment(ctx.streamId, track, servedName, data, ctx.clock.monotonic());
   tracking.lastUpstreamMapUri = mapUri;
 
   LOG.debug("native:proxy", "Initialization segment %s for %s (%s track, %s bytes, %s).", (existingName === undefined) ? "stored as " + servedName :
@@ -1760,7 +1763,7 @@ export function createNativeProxy(options: NativeProxyOptions): NativeProxy {
     highWaterSequence: -1,
     initCounter: 0,
     lastMediaSequence: -1,
-    lastSegmentTime: 0,
+    lastSegmentTime: null,
     lastTargetDuration: 6,
     lastUpstreamMapUri: null,
     metadata: createSegmentMetadata(),
@@ -1820,7 +1823,7 @@ export function createNativeProxy(options: NativeProxyOptions): NativeProxy {
 
     afterCommit: ({ byteLength, storedBefore }): void => {
 
-      video.lastSegmentTime = ctx.clock.now();
+      video.lastSegmentTime = ctx.clock.monotonic();
 
       // Log the first segment fetch latency for timing diagnostics.
       if(stats.totalSegmentsFetched === 1) {
@@ -1861,7 +1864,7 @@ export function createNativeProxy(options: NativeProxyOptions): NativeProxy {
 
       const cut = cutsFromPreroll && (stream.hls.prerollStartTime !== null);
 
-      prerollSegmentCount = commitPrerollBoundary(stream.hls, ctx.clock.now());
+      prerollSegmentCount = commitPrerollBoundary(stream.hls, ctx.clock.monotonic());
       video.segmentIndex = prerollSegmentCount + (cut ? 1 : 0);
 
       return cut;
@@ -2301,12 +2304,12 @@ export function createNativeProxy(options: NativeProxyOptions): NativeProxy {
           segmentIndex: video.segmentIndex,
           targetDuration,
           videoMetadata: video.metadata
-        }), clock.now());
+        }), clock.monotonic());
       } else {
 
         // No preroll in the window - the relay's own variant playlist. The segment index may still start past the boundary to reserve the index space. An MPEG-TS
         // relay lists its own segments alone, its first segment carrying the discontinuity that marks its cut from the placeholder.
-        updatePlaylist(streamId, buildVariantPlaylist(segmentEntries, video.metadata, "segment", targetDuration), clock.now());
+        updatePlaylist(streamId, buildVariantPlaylist(segmentEntries, video.metadata, "segment", targetDuration), clock.monotonic());
       }
     } else {
 
@@ -2342,7 +2345,7 @@ export function createNativeProxy(options: NativeProxyOptions): NativeProxy {
         "#EXT-X-STREAM-INF:BANDWIDTH=" + String(bandwidth) + ",AUDIO=\"audio\"\n" +
         "video.m3u8\n";
 
-      updatePlaylist(streamId, masterPlaylist, clock.now());
+      updatePlaylist(streamId, masterPlaylist, clock.monotonic());
     }
 
     // Release initialization segments the freshly-generated window no longer references. This runs after generation so the retain set reflects exactly the
@@ -2436,7 +2439,7 @@ export function createNativeProxy(options: NativeProxyOptions): NativeProxy {
     getConsecutiveErrors: (): number => video.segmentTracker.consecutiveFailures + video.consecutiveManifestFailures +
       audio.segmentTracker.consecutiveFailures + audio.consecutiveManifestFailures,
 
-    getLastSegmentTime: (): number => video.lastSegmentTime,
+    getLastSegmentTime: (): Nullable<number> => video.lastSegmentTime,
 
     getPendingRefresh: (): Nullable<Promise<boolean>> => lifecycle.pendingRefresh,
 

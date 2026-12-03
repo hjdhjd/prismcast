@@ -8,6 +8,7 @@ import { getBrowserPages, getCaptureImpairment, getChromeVersion, isBrowserConne
 import { getPackageVersion, getProcessUptime, isFFmpegAvailable } from "../utils/index.ts";
 import { CONFIG } from "../config/index.ts";
 import type { ClientType } from "../streaming/clients.shared.ts";
+import type { Clock } from "homebridge-plugin-utils";
 import type { HealthStatus } from "../types/index.ts";
 import { getClientSummary } from "../streaming/clients.ts";
 import { systemClock } from "homebridge-plugin-utils";
@@ -17,12 +18,17 @@ import { systemClock } from "homebridge-plugin-utils";
  */
 
 /**
- * HealthDeps is the state-reader boundary the /health handler folds into its payload: browser connection/pages/version, the stream registry counts and memory, and
- * the per-stream client summary. It is injected as a default parameter so a test can substitute in-memory readers through the same HealthDeps parameter - no
- * loader mock - while production uses the real defaultHealthDeps. isFFmpegAvailable, CONFIG, and the process memory/version are read directly because they are
- * not the substituted boundary. This mirrors the library's Clock port: a typed interface plus a module-const default, consumed through a defaulted parameter.
+ * HealthDeps is the state-reader boundary the /health handler folds into its payload: browser connection/pages/version, the stream registry counts and memory, the
+ * per-stream client summary, and the clock the summaries and the payload's timestamp read. It is injected as a default parameter so a test can substitute in-memory
+ * readers through the same HealthDeps parameter - no loader mock - while production uses the real defaultHealthDeps. isFFmpegAvailable, CONFIG, and the process
+ * memory/version are read directly because they are not the substituted boundary. This mirrors the library's Clock port: a typed interface plus a module-const
+ * default, consumed through a defaulted parameter.
  */
 export interface HealthDeps {
+
+  // The clock whose monotonic reading every client summary's TTL is measured against, on the timeline the clients' last-seen readings are written on, and whose
+  // time of day the payload's timestamp names.
+  readonly clock: Clock;
 
   readonly getAllStreams: typeof getAllStreams;
   readonly getBrowserPages: typeof getBrowserPages;
@@ -34,7 +40,7 @@ export interface HealthDeps {
   readonly isBrowserConnected: typeof isBrowserConnected;
 }
 
-const defaultHealthDeps: HealthDeps = { getAllStreams, getBrowserPages, getCaptureImpairment, getChromeVersion, getClientSummary, getStreamCount,
+const defaultHealthDeps: HealthDeps = { clock: systemClock, getAllStreams, getBrowserPages, getCaptureImpairment, getChromeVersion, getClientSummary, getStreamCount,
   getTotalSegmentMemory, isBrowserConnected };
 
 /**
@@ -113,8 +119,10 @@ export function setupHealthEndpoint(app: Express, deps: HealthDeps = defaultHeal
     const segmentMemory = deps.getTotalSegmentMemory();
     const ffmpegAvailable = await isFFmpegAvailable();
 
-    // The instant this response is composed at, so every stream's client TTL is measured against one reading and the payload's timestamp names that same moment.
-    const now = systemClock.now();
+    // The instant this response is composed at, read back to back from one clock: the monotonic reading every stream's client TTL is measured against, so the
+    // streams agree on which clients are live and a step of the time of day expires none, and the time of day the payload's timestamp names.
+    const nowMonotonic = deps.clock.monotonic();
+    const now = deps.clock.now();
 
     // Aggregate client data across all active streams for the system-wide summary.
     const allClientTypes = new Map<ClientType, number>();
@@ -122,7 +130,7 @@ export function setupHealthEndpoint(app: Express, deps: HealthDeps = defaultHeal
 
     for(const streamInfo of deps.getAllStreams()) {
 
-      const summary = deps.getClientSummary(streamInfo.id, now);
+      const summary = deps.getClientSummary(streamInfo.id, nowMonotonic);
 
       totalClients += summary.total;
 

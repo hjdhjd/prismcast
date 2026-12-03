@@ -150,7 +150,7 @@ interface DeviceMappingsCache {
   // List of M3U device IDs for guide lookups.
   deviceIds: string[];
 
-  // Last refresh timestamp.
+  // The polling clock's monotonic reading at the last refresh.
   lastRefresh: number;
 
   // Map of DeviceID -> the source's guide numbers and playlist URL.
@@ -209,8 +209,8 @@ interface TmsStationResult {
  */
 let timers: Nullable<TimerRegistry> = null;
 
-// The clock the poller's own reads take their instant from, set at start and reset at stop. Each operation reads its instant once at its start, so its cache
-// aging stays on one clock, while each request's bound arms on whichever clock the poller holds when the request is made.
+// The clock the poller's own reads take their monotonic reading from, set at start and reset at stop. Each operation takes its reading once at its start, so its
+// cache aging stays on one clock, while each request's bound arms on whichever clock the poller holds when the request is made.
 let pollingClock: Clock = systemClock;
 
 // Cache of show names by stream ID.
@@ -267,7 +267,7 @@ export async function setDvrHost(host: string): Promise<void> {
 
 /**
  * Starts the show info polling interval. Should be called on server startup.
- * @param clock - The clock the poll cadences, the debounce, and the mapping cache's refresh instant read; defaults to the system clock.
+ * @param clock - The clock the poll cadences and the debounce run on, whose monotonic reading the mapping cache's refresh reads; defaults to the system clock.
  */
 export function startShowInfoPolling(clock: Clock = systemClock): void {
 
@@ -355,9 +355,9 @@ export function clearShowName(streamId: number): void {
  */
 async function updateShowNames(): Promise<void> {
 
-  // One instant and one DVR port for the whole operation, read at its start, so a stop landing mid-operation cannot split this update's cache reads across two
-  // clocks and a save landing mid-operation cannot split its requests across two ports.
-  const now = pollingClock.now();
+  // One monotonic reading and one DVR port for the whole operation, read at its start, so a stop landing mid-operation cannot split this update's cache reads
+  // across two clocks and a save landing mid-operation cannot split its requests across two ports.
+  const now = pollingClock.monotonic();
   const port = CONFIG.channelsDvr.port;
   const streams = getAllStreams();
 
@@ -416,7 +416,7 @@ async function updateShowNames(): Promise<void> {
  * @param host - The DVR server hostname or IP address.
  * @param port - The DVR's API port.
  * @param hostStreams - Every active stream with its channel key, whichever client started it.
- * @param now - The instant the calling update read at its start, threaded so the whole operation ages the cache against one reading.
+ * @param now - The polling clock's monotonic reading the calling update took at its start, threaded so the whole operation ages the cache against one reading.
  */
 async function updateShowNamesForHost(host: string, port: number, hostStreams: { channelKey: string; id: number }[], now: number): Promise<void> {
 
@@ -547,7 +547,7 @@ export function matchesM3uDevice(deviceChannelIds: Set<string>, prismcastChannel
  * stands as no URL, which pretune reads as no fallback option, until then.
  * @param host - The DVR server hostname or IP address.
  * @param port - The DVR's API port.
- * @param now - The instant the cache's freshness is measured against.
+ * @param now - The caller's clock's monotonic reading, in milliseconds, which the cache's freshness is measured against and a refresh stamps.
  * @returns Map of DeviceID -> the source's guide numbers and playlist URL.
  */
 export async function getDeviceMappings(host: string, port: number, now: number): Promise<Map<string, DvrSource>> {
@@ -797,8 +797,8 @@ function populateRunningChannelLogos(): void {
  */
 async function populateChannelLogos(host: string, port: number): Promise<void> {
 
-  // One instant for the whole operation, as the show-name update reads one for its own.
-  const now = pollingClock.now();
+  // One monotonic reading for the whole operation, as the show-name update takes one for its own.
+  const now = pollingClock.monotonic();
 
   // Tier 1: fetch device data and extract logos. getDeviceMappings() handles the /devices fetch, device matching, and logo extraction into the cache as a side
   // effect. The mapping cache's refresh window means we don't re-fetch if show name polling already called this recently.

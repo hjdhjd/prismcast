@@ -281,7 +281,8 @@ async function joinOrRunDiscovery(provider: ProviderModule, signal: AbortSignal,
 
   const { clock } = deps.precachingDeps;
 
-  // The wait in force: the moment it runs out and the bound it was fixed with, set at the first held page a pass finds and cleared by a join.
+  // The wait in force: the clock's monotonic reading at which it runs out and the bound it was fixed with, set at the first held page a pass finds and cleared
+  // by a join.
   let wait: Nullable<{ readonly deadline: number; readonly waitMs: number }> = null;
 
   for(;;) {
@@ -333,7 +334,7 @@ async function joinOrRunDiscovery(provider: ProviderModule, signal: AbortSignal,
 
       const waitMs = heldPageWaitMs();
 
-      wait = { deadline: clock.now() + waitMs, waitMs };
+      wait = { deadline: clock.monotonic() + waitMs, waitMs };
     }
 
     let noticed: boolean;
@@ -342,7 +343,7 @@ async function joinOrRunDiscovery(provider: ProviderModule, signal: AbortSignal,
     try {
 
       // eslint-disable-next-line no-await-in-loop -- Each pass waits on what the service holds at that pass.
-      noticed = await deps.awaitBackgroundPageNotice(provider.signIn.id, { clock, signal, timeoutMs: Math.max(wait.deadline - clock.now(), 0) });
+      noticed = await deps.awaitBackgroundPageNotice(provider.signIn.id, { clock, signal, timeoutMs: Math.max(wait.deadline - clock.monotonic(), 0) });
     } catch(error) {
 
       throwIfDiscoveryAborted(signal);

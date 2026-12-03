@@ -13,8 +13,10 @@
  *
  * The establishment runs through the CreatePageWithCaptureDeps collaborators the sibling setup-tier suites use, so no Chrome and no CDP are involved past the
  * page double: the capture acquisition answers the capture stream double, and the page is the general page double, whose navigations the rows hold open and
- * whose request events the rows emit to stand in for a page loading. The step reads its deadline on the system clock, so every row puts the timers and the
- * clock reads on the runner's mock timers and moves them itself.
+ * whose request events the rows emit to stand in for a page loading. The step measures its deadline on the clock those collaborators carry, as a difference of
+ * its monotonic readings, and runs its backoff and its loads there, so every tune row hands the collaborators and the page double one test clock of the
+ * library's and moves it itself. The refresh's load is handed no clock and runs on the system clock, so its rows put the timers on the runner's mock timers,
+ * whose timer ends that load at its ceiling.
  */
 import type { Browser, NewDocumentScriptEvaluation, Page } from "puppeteer-core";
 import { FakeCdpSession, FakeConnection, makeCaptureStreamDouble, makeDocumentResponse, makeFakePage, makePageRequest, nthOf } from "../testing.helpers.ts";
@@ -30,6 +32,7 @@ import type { CreatePageWithCaptureDeps } from "./setup.ts";
 import { FINALIZE_SETTLE_DELAY } from "../browser/manifestInterceptor.ts";
 import { NAVIGATION_RELEASE_MARGIN_MS } from "../browser/navigation.ts";
 import { PAGE_WAIT_LIMIT_MS } from "../types/index.ts";
+import { TestClock } from "homebridge-plugin-utils/testing";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { format } from "node:util";
@@ -110,12 +113,13 @@ function makeTuneDouble(options: FakePageOptions = {}): FakePage {
 }
 
 /**
- * Builds the establishment's collaborators around the row's page.
+ * Builds the establishment's collaborators around the row's page and clock.
  * @param page - The page the tab open hands back.
+ * @param clock - The row's clock, which the navigate step runs on.
  * @param verdicts - Where each failure handed to the capture verdict is recorded, for the rows that read which failures were handed on.
  * @returns The collaborators.
  */
-function makeDeps(page: Page, verdicts: unknown[] = []): CreatePageWithCaptureDeps {
+function makeDeps(page: Page, clock: TestClock, verdicts: unknown[] = []): CreatePageWithCaptureDeps {
 
   return {
 
@@ -126,6 +130,7 @@ function makeDeps(page: Page, verdicts: unknown[] = []): CreatePageWithCaptureDe
 
       return null;
     },
+    clock,
     emulateCaptureSurface: async (): Promise<PixelSize> => SURFACE,
     getCurrentBrowser: async (): Promise<Browser> => ({ newPage: async (): Promise<Page> => page } as unknown as Browser),
     installActivationHeal: async (): Promise<void> => { /* The activation heal is not what this path measures. */ },
@@ -204,11 +209,24 @@ async function untilSettled(outcome: () => unknown): Promise<void> {
 }
 
 /**
- * Moves the mocked clock and lets every continuation the move released run.
- * @param t - The row's test context.
+ * Moves the row's test clock and lets every continuation the move released run.
+ * @param clock - The row's clock.
  * @param ms - How far to move it.
  */
-async function tick(t: TestContext, ms: number): Promise<void> {
+async function tick(clock: TestClock, ms: number): Promise<void> {
+
+  clock.advance(ms);
+
+  await immediate();
+  await immediate();
+}
+
+/**
+ * Moves the runner's mock timers, which the refresh's load runs on, and lets every continuation the move released run.
+ * @param t - The row's test context.
+ * @param ms - How far to move them.
+ */
+async function tickMocked(t: TestContext, ms: number): Promise<void> {
 
   t.mock.timers.tick(ms);
 
@@ -231,25 +249,24 @@ function emitNavigation(fake: FakePage): ReturnType<typeof makePageRequest> {
 }
 
 /**
- * Starts a tune's establishment on a fresh page double, on the row's mock timers. The tune takes the guide path outright, so no provider's direct-URL
- * resolution runs ahead of the navigate step.
+ * Starts a tune's establishment on a fresh page double, its collaborators and its page double on the row's clock. The tune takes the guide path outright, so no
+ * provider's direct-URL resolution runs ahead of the navigate step.
  * @param t - The row's test context.
+ * @param clock - The row's clock, from zero.
  * @param profileOverrides - The profile the tune loads under, the plain load unless the row says otherwise.
  * @param pageOptions - What else the row's page answers.
  * @param signal - The stream's own signal, which a row stops the stream through, and which never aborts unless a row hands one in.
  * @returns The page double, the establishment's outcome reader, the failures it handed to the capture verdict and the warnings it logged.
  */
-function startTune(t: TestContext, profileOverrides: Parameters<typeof makeProfile>[0] = {}, pageOptions: FakePageOptions = {},
+function startTune(t: TestContext, clock: TestClock, profileOverrides: Parameters<typeof makeProfile>[0] = {}, pageOptions: FakePageOptions = {},
   signal: AbortSignal = new AbortController().signal): { fake: FakePage; outcome: () => unknown; verdicts: readonly unknown[]; warnings: () => unknown[][] } {
 
-  t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
-
   const warn = t.mock.method(LOG, "warn", () => { /* The attempts' warnings are read by the rows that measure them. */ });
-  const fake = makeTuneDouble(pageOptions);
+  const fake = makeTuneDouble({ clock, ...pageOptions });
   const page = tunePage(fake);
   const verdicts: unknown[] = [];
   const establishing = createPageWithCapture({ bitrateMode: "variable", codecString: "avc1.64002A", profile: makeProfile(profileOverrides),
-    settings: makeStreamSettings(), signal, skipDirectUrl: true, skipManifestInterception: true, surface: SURFACE, url: TUNE_URL }, makeDeps(page, verdicts));
+    settings: makeStreamSettings(), signal, skipDirectUrl: true, skipManifestInterception: true, surface: SURFACE, url: TUNE_URL }, makeDeps(page, clock, verdicts));
 
   return { fake, outcome: track(establishing), verdicts, warnings: (): unknown[][] => warn.mock.calls.map((call) => call.arguments) };
 }
@@ -261,19 +278,20 @@ describe("createPageWithCapture - the navigate step's deadline", () => {
     // Two attempts at a 10 second timeout and a 3 second backoff ceiling, no jitter: a 23 second deadline the one attempt may spend whole.
     useLadder(t, { attempts: 2, jitter: 0, maxBackoff: 3000, navigationTimeout: 10000 });
 
-    const { fake, outcome } = startTune(t);
+    const clock = new TestClock();
+    const { fake, outcome } = startTune(t, clock);
 
     await untilNavigations(fake, 1);
     emitNavigation(fake);
-    await tick(t, 10001);
+    await tick(clock, 10001);
 
     assert.equal(fake.navigations.length, 1, "the loading page is not re-navigated at the navigation timeout");
 
-    await tick(t, 12998);
+    await tick(clock, 12998);
 
     assert.equal(outcome(), "pending", "and its attempt is held up to the deadline");
 
-    await tick(t, 1);
+    await tick(clock, 1);
 
     assert.equal((outcome() as Error).message, "The page did not finish loading within 23 seconds.", "where the step gives up with its own lapse, naming its deadline");
     assert.equal(fake.navigations.length, 1, "after the one navigation, the deadline spent with no second attempt");
@@ -283,27 +301,67 @@ describe("createPageWithCapture - the navigate step's deadline", () => {
 
     useLadder(t, { attempts: 2, jitter: 0, maxBackoff: 3000, navigationTimeout: 10000 });
 
-    const { fake, outcome, warnings } = startTune(t);
+    const clock = new TestClock();
+    const { fake, outcome, warnings } = startTune(t, clock);
 
     await untilNavigations(fake, 1);
-    await tick(t, CONFIG.streaming.videoTimeout);
+    await tick(clock, CONFIG.streaming.videoTimeout);
 
     assert.equal(warnings().length, 1, "the stall failed the first attempt, warned once");
     assert.ok(String(warnings()[0]?.[3]).startsWith("The page made no progress for"), "naming the page wait's give-up");
 
-    await tick(t, 1000);
+    await tick(clock, 1000);
     await untilNavigations(fake, 2);
 
     assert.equal(nthOf(fake.navigations, 1, "second navigation").at, CONFIG.streaming.videoTimeout + 1000, "the page was re-navigated after the backoff");
 
     emitNavigation(fake);
-    await tick(t, 23000 - (CONFIG.streaming.videoTimeout + 1000) - 1);
+    await tick(clock, 23000 - (CONFIG.streaming.videoTimeout + 1000) - 1);
 
     assert.equal(outcome(), "pending", "the second attempt runs to the deadline");
 
-    await tick(t, 1);
+    await tick(clock, 1);
 
     assert.equal((outcome() as Error).message, "The page did not finish loading within 23 seconds.", "and the step gives up there with its own lapse");
+  });
+
+  /* The step's deadline is a difference of the clock's monotonic readings, so a step of the time of day while its first attempt runs leaves what is left of the
+   * deadline where it was. Two attempts at a 10 second timeout and a 3 second backoff ceiling, no jitter: a 23 second deadline. The first attempt's page stalls
+   * at the video timeout, the second starts after the 1 second backoff with what is left, and the step lapses at the deadline and not a millisecond before.
+   */
+  const lapsesAcrossWallStep = async (t: TestContext, stepMs: number): Promise<void> => {
+
+    useLadder(t, { attempts: 2, jitter: 0, maxBackoff: 3000, navigationTimeout: 10000 });
+
+    const clock = new TestClock();
+    const { fake, outcome, warnings } = startTune(t, clock);
+
+    await untilNavigations(fake, 1);
+    clock.stepWall(stepMs);
+    await tick(clock, CONFIG.streaming.videoTimeout);
+
+    assert.equal(warnings().length, 1, "the stall failed the first attempt, warned once, with the deadline still to run");
+
+    await tick(clock, 1000);
+    await untilNavigations(fake, 2);
+    emitNavigation(fake);
+    await tick(clock, 23000 - (CONFIG.streaming.videoTimeout + 1000) - 1);
+
+    assert.equal(outcome(), "pending", "the second attempt runs a millisecond short of the deadline");
+
+    await tick(clock, 1);
+
+    assert.equal((outcome() as Error).message, "The page did not finish loading within 23 seconds.", "and the step gives up at the deadline with its own lapse");
+  };
+
+  test("lapses at its deadline when the time of day steps forward an hour", async (t) => {
+
+    await lapsesAcrossWallStep(t, 3600000);
+  });
+
+  test("lapses at its deadline when the time of day steps back an hour", async (t) => {
+
+    await lapsesAcrossWallStep(t, -3600000);
   });
 
   test("gives up at once on an attempt that would start past the deadline, without navigating, and leaves the ladder there", async (t) => {
@@ -315,24 +373,25 @@ describe("createPageWithCapture - the navigate step's deadline", () => {
     useLadder(t, { attempts: 3, jitter: 1000, maxBackoff: 3000, navigationTimeout: 10000 });
     t.mock.method(Math, "random", () => 0.999);
 
-    const { fake, outcome } = startTune(t);
+    const clock = new TestClock();
+    const { fake, outcome } = startTune(t, clock);
 
     await untilNavigations(fake, 1);
 
     const navigation = emitNavigation(fake);
 
-    await tick(t, 26500);
+    await tick(clock, 26500);
     fake.emit("requestfailed", navigation);
-    await tick(t, CONFIG.streaming.videoTimeout);
+    await tick(clock, CONFIG.streaming.videoTimeout);
 
     assert.equal(outcome(), "pending", "precondition: the first attempt stalled short of the deadline and the backoff is running");
 
     // The first backoff is the ladder's one second seed plus the jitter at its top.
-    await tick(t, 1998);
+    await tick(clock, 1998);
 
     assert.equal(outcome(), "pending", "the backoff is still running");
 
-    await tick(t, 1);
+    await tick(clock, 1);
 
     const error = outcome() as Error;
     const finishedAt = 26500 + CONFIG.streaming.videoTimeout + 1999;
@@ -350,15 +409,16 @@ describe("createPageWithCapture - the navigate step's deadline", () => {
     useLadder(t, { attempts: 4, jitter: 1000, maxBackoff: 3000, navigationTimeout: 10000 });
     t.mock.method(Math, "random", () => 0.5);
 
-    const { fake, outcome } = startTune(t);
+    const clock = new TestClock();
+    const { fake, outcome } = startTune(t, clock);
 
     await untilNavigations(fake, 1);
     emitNavigation(fake);
-    await tick(t, PAGE_WAIT_LIMIT_MS - 1);
+    await tick(clock, PAGE_WAIT_LIMIT_MS - 1);
 
     assert.equal(outcome(), "pending", "the loading page is waited on up to the load's cap");
 
-    await tick(t, 1);
+    await tick(clock, 1);
 
     const error = outcome() as Error;
 
@@ -366,7 +426,7 @@ describe("createPageWithCapture - the navigate step's deadline", () => {
       "where the step gives up stating the page wait's ceiling alone, its last activity at the address the load requested");
     assert.ok(isPageWaitError(error.cause) && (error.cause.kind === "ceiling"), "carrying the page wait's ceiling as its cause");
 
-    await tick(t, 52000 - PAGE_WAIT_LIMIT_MS);
+    await tick(clock, 52000 - PAGE_WAIT_LIMIT_MS);
 
     assert.equal(fake.navigations.length, 1, "with no second navigation, through the end of the deadline");
   });
@@ -379,18 +439,19 @@ describe("createPageWithCapture - the navigate step's deadline", () => {
      */
     useLadder(t, { attempts: 2, jitter: 0, maxBackoff: 3000, navigationTimeout: 10000 });
 
-    const { fake, outcome } = startTune(t);
+    const clock = new TestClock();
+    const { fake, outcome } = startTune(t, clock);
 
     await untilNavigations(fake, 1);
 
     for(let at = 5000; at < 23000; at += 5000) {
 
       // eslint-disable-next-line no-await-in-loop -- Each request lands at its own moment on the clock.
-      await tick(t, 5000);
+      await tick(clock, 5000);
       fake.emit("request", makePageRequest({ frame: fake.page.mainFrame(), url: "https://navigate.test/beacon" }));
     }
 
-    await tick(t, 23000 - 20000);
+    await tick(clock, 23000 - 20000);
 
     const error = outcome() as Error;
 
@@ -407,23 +468,24 @@ describe("createPageWithCapture - the navigate step's deadline", () => {
      */
     useLadder(t, { attempts: 2, jitter: 0, maxBackoff: 3000, navigationTimeout: 10000 });
 
-    const { fake, warnings } = startTune(t, { waitForNetworkIdle: true });
+    const clock = new TestClock();
+    const { fake, warnings } = startTune(t, clock, { waitForNetworkIdle: true });
 
     await untilNavigations(fake, 1);
     fake.commitNavigation(TUNE_URL);
-    await tick(t, 12000);
+    await tick(clock, 12000);
 
     assert.equal(fake.navigations.length, 1, "the loading page is not re-navigated at the navigation timeout");
     assert.deepEqual(fake.navigations[0]?.args, [ TUNE_URL, { timeout: 23000 + NAVIGATION_RELEASE_MARGIN_MS } ],
       "its goto carrying Puppeteer's timer past the attempt's ceiling, the whole deadline");
 
     fake.reportLifecycle("domcontentloaded");
-    await tick(t, 0);
+    await tick(clock, 0);
 
     assert.equal((nthOf(fake.networkIdleWaits, 0, "settle").args[0] as { timeout: number }).timeout, 10000,
       "the parsed page settles under the navigation timeout, the least of its bounds with 11 seconds of the deadline left");
 
-    await tick(t, 10000);
+    await tick(clock, 10000);
 
     assert.deepEqual(warnings().map((args) => args[0]), ["The network on the page at %s did not settle within %s, so the load continues with the page as it stands."],
       "the busy network warned once, and no attempt failed");
@@ -437,25 +499,26 @@ describe("createPageWithCapture - the navigate step's deadline", () => {
      */
     useLadder(t, { attempts: 1, jitter: 0, maxBackoff: 3000, navigationTimeout: 10000 });
 
-    const { fake, outcome, warnings } = startTune(t, { waitForNetworkIdle: true });
+    const clock = new TestClock();
+    const { fake, outcome, warnings } = startTune(t, clock, { waitForNetworkIdle: true });
 
     await untilNavigations(fake, 1);
     fake.commitNavigation(TUNE_URL);
-    await tick(t, 2000);
+    await tick(clock, 2000);
     fake.reportLifecycle("domcontentloaded");
-    await tick(t, 0);
+    await tick(clock, 0);
 
     assert.equal((nthOf(fake.networkIdleWaits, 0, "settle").args[0] as { timeout: number }).timeout, 7500,
       "the settle is bounded at the 8 seconds left of the ceiling, less one quiet window");
 
     // The clock moves to the settle's lapse and lets the step finish before it moves on to the deadline, as the event loop runs a timer's continuations
     // before the next timer.
-    await tick(t, 7500);
+    await tick(clock, 7500);
 
     assert.deepEqual(warnings().map((args) => args[0]), ["The network on the page at %s did not settle within %s, so the load continues with the page as it stands."],
       "the busy network warned once, and the attempt did not fail");
 
-    await tick(t, 500);
+    await tick(clock, 500);
 
     assert.equal(outcome(), "pending", "the tune went on past the navigate step rather than lapsing at the deadline");
     assert.equal(fake.navigations.length, 1, "on its one navigation");
@@ -469,27 +532,28 @@ describe("createPageWithCapture - the navigate step's deadline", () => {
      */
     useLadder(t, { attempts: 2, jitter: 0, maxBackoff: 3000, navigationTimeout: 10000 });
 
-    const { fake, outcome, warnings } = startTune(t, { waitForNetworkIdle: true });
+    const clock = new TestClock();
+    const { fake, outcome, warnings } = startTune(t, clock, { waitForNetworkIdle: true });
     const settleWarning = "The network on the page at %s did not settle within %s, so the load continues with the page as it stands.";
 
     await untilNavigations(fake, 1);
-    await tick(t, CONFIG.streaming.videoTimeout);
-    await tick(t, 1000);
+    await tick(clock, CONFIG.streaming.videoTimeout);
+    await tick(clock, 1000);
     await untilNavigations(fake, 2);
     fake.commitNavigation(TUNE_URL);
-    await tick(t, 6000);
+    await tick(clock, 6000);
     fake.reportLifecycle("domcontentloaded");
-    await tick(t, 0);
+    await tick(clock, 0);
 
     assert.equal((nthOf(fake.networkIdleWaits, 0, "settle").args[0] as { timeout: number }).timeout, 4500,
       "the settle is bounded at the 5 seconds left of the second attempt's ceiling, less one quiet window");
 
-    await tick(t, 4500);
+    await tick(clock, 4500);
 
     assert.deepEqual(warnings().map((args) => args[0]), [ "Attempt %s failed for %s: %s.", settleWarning ],
       "the first attempt's stall warned, then the second's busy network, and the second attempt did not fail");
 
-    await tick(t, 500);
+    await tick(clock, 500);
 
     assert.equal(outcome(), "pending", "the tune went on past the navigate step rather than lapsing at the deadline");
     assert.equal(fake.navigations.length, 2, "on its second navigation");
@@ -504,13 +568,15 @@ describe("createPageWithCapture - the navigate step's deadline", () => {
     useLadder(t, { attempts: 2, jitter: 0, maxBackoff: 3000, navigationTimeout: 10000 });
 
     const timeout = (): Error => Object.assign(new Error("Navigation timeout of 10000 ms exceeded"), { name: "TimeoutError" });
-    const { fake, outcome, warnings } = startTune(t, { waitForNetworkIdle: true }, { onGoto: (call) => { setTimeout(() => { call.reject(timeout()); }, 10000); } });
+    const clock = new TestClock();
+    const { fake, outcome, warnings } = startTune(t, clock, { waitForNetworkIdle: true },
+      { onGoto: (call) => { clock.schedule(() => { call.reject(timeout()); }, 10000); } });
 
     await untilNavigations(fake, 1);
-    await tick(t, 10000);
-    await tick(t, 1000);
+    await tick(clock, 10000);
+    await tick(clock, 1000);
     await untilNavigations(fake, 2);
-    await tick(t, 10000);
+    await tick(clock, 10000);
 
     const error = outcome() as Error;
     const failures = warnings().filter((args) => args[0] === "Attempt %s failed for %s: %s.").map((args) => String(args[3]));
@@ -532,21 +598,22 @@ describe("createPageWithCapture - the navigate step's deadline", () => {
      */
     useLadder(t, { attempts: 2, jitter: 0, maxBackoff: 3000, navigationTimeout: 10000 });
 
-    const { fake, outcome, warnings } = startTune(t, { channelSelection: { strategy: "guideGrid" } }, ROUTED_PAGE);
+    const clock = new TestClock();
+    const { fake, outcome, warnings } = startTune(t, clock, { channelSelection: { strategy: "guideGrid" } }, ROUTED_PAGE);
     const routeGiveUps = (): unknown[][] => warnings().filter((args) => String(args[3]).startsWith("Hulu's Live TV hub did not route to the live guide"));
 
     await untilNavigations(fake, 1);
-    await tick(t, 9999);
+    await tick(clock, 9999);
 
     assert.equal(routeGiveUps().length, 0, "the first attempt's route holds its frame wait to the navigation timeout");
 
-    await tick(t, 1);
+    await tick(clock, 1);
 
     assert.equal(routeGiveUps().length, 1, "where its page wait gives up and the route names its own give-up");
 
-    await tick(t, 1000);
+    await tick(clock, 1000);
     await untilNavigations(fake, 2);
-    await tick(t, 10000);
+    await tick(clock, 10000);
     await untilSettled(outcome);
 
     const error = outcome() as Error;
@@ -580,13 +647,14 @@ describe("createPageWithCapture - the navigate step's deadline", () => {
         call.resolve({});
       }
     };
-    const { fake, outcome } = startTune(t, { channelSelection: { strategy: "guideGrid" } }, { ...ROUTED_PAGE, onWaitForSelector: linkNeverShows });
+    const clock = new TestClock();
+    const { fake, outcome } = startTune(t, clock, { channelSelection: { strategy: "guideGrid" } }, { ...ROUTED_PAGE, onWaitForSelector: linkNeverShows });
 
     await untilNavigations(fake, 1);
-    await tick(t, 10000);
-    await tick(t, 1000);
+    await tick(clock, 10000);
+    await tick(clock, 1000);
     await untilNavigations(fake, 2);
-    await tick(t, 10000);
+    await tick(clock, 10000);
     await untilSettled(outcome);
 
     const error = outcome() as Error;
@@ -609,15 +677,16 @@ describe("createPageWithCapture - the navigate step's deadline", () => {
     useLadder(t, { attempts: 4, jitter: 1000, maxBackoff: 3000, navigationTimeout: 10000 });
     t.mock.method(Math, "random", () => 0.5);
 
-    const { fake, outcome } = startTune(t, { channelSelection: { strategy: "hboGrid" } });
+    const clock = new TestClock();
+    const { fake, outcome } = startTune(t, clock, { channelSelection: { strategy: "hboGrid" } });
 
     await untilNavigations(fake, 1);
     emitNavigation(fake);
-    await tick(t, PAGE_WAIT_LIMIT_MS - 1);
+    await tick(clock, PAGE_WAIT_LIMIT_MS - 1);
 
     assert.equal(outcome(), "pending", "the route's loading page is waited on up to the load's cap");
 
-    await tick(t, 1);
+    await tick(clock, 1);
 
     const error = outcome() as Error;
 
@@ -643,10 +712,11 @@ describe("createPageWithCapture - a navigate step whose stream is stopped", () =
       useLadder(t, { attempts: 2, jitter: 0, maxBackoff: 3000, navigationTimeout: 10000 });
 
       const stream = new AbortController();
-      const { fake, outcome, verdicts, warnings } = startTune(t, {}, {}, stream.signal);
+      const clock = new TestClock();
+      const { fake, outcome, verdicts, warnings } = startTune(t, clock, {}, {}, stream.signal);
 
       await untilNavigations(fake, 1);
-      await tick(t, CONFIG.streaming.videoTimeout / 2);
+      await tick(clock, CONFIG.streaming.videoTimeout / 2);
 
       assert.equal(outcome(), "pending", "precondition: the stalled attempt is still running");
 
@@ -660,7 +730,7 @@ describe("createPageWithCapture - a navigate step whose stream is stopped", () =
       assert.ok(fake.page.isClosed(), "the step's failure closed the page");
       assert.deepEqual(fake.listeners.map((registration) => registration.event), [], "and the load still running on it has ended and listens no more");
 
-      await tick(t, 30000);
+      await tick(clock, 30000);
 
       assert.equal(fake.navigations.length, 1, "and no second attempt followed it");
     });
@@ -675,14 +745,15 @@ describe("createPageWithCapture - a navigate step whose stream is stopped", () =
       useLadder(t, { attempts: 2, jitter: 0, maxBackoff: 3000, navigationTimeout: 10000 });
 
       const stream = new AbortController();
-      const { fake, outcome, verdicts, warnings } = startTune(t, {}, {}, stream.signal);
+      const clock = new TestClock();
+      const { fake, outcome, verdicts, warnings } = startTune(t, clock, {}, {}, stream.signal);
 
       await untilNavigations(fake, 1);
-      await tick(t, CONFIG.streaming.videoTimeout);
+      await tick(clock, CONFIG.streaming.videoTimeout);
 
       assert.deepEqual(warnings().map((args) => args[0]), ["Attempt %s failed for %s: %s."], "precondition: the stall failed the first attempt, warned once");
 
-      await tick(t, 500);
+      await tick(clock, 500);
 
       assert.equal(outcome(), "pending", "precondition: the backoff is running");
 
@@ -693,7 +764,7 @@ describe("createPageWithCapture - a navigate step whose stream is stopped", () =
       assert.ok(!isCaptureInfrastructureError(outcome()), "which is no capture fault, so the setup answers 500");
       assert.deepEqual(verdicts, [], "and which the capture verdict is not handed");
 
-      await tick(t, 30000);
+      await tick(clock, 30000);
 
       assert.equal(fake.navigations.length, 1, "no attempt followed the stop");
       assert.equal(warnings().length, 1, "and nothing was warned after it");
@@ -701,19 +772,20 @@ describe("createPageWithCapture - a navigate step whose stream is stopped", () =
 
   test("starts no attempt when its stream is stopped at the moment the backoff after a failed attempt ends", async (t) => {
 
-    /* The stop is armed after the backoff and due on the same instant, so the mocked clock fires it right behind the backoff's end, before anything resumes: the
+    /* The stop is armed after the backoff and due on the same instant, so the clock fires it right behind the backoff's end, before anything resumes: the
      * backoff's wait has already ended when the stream's signal aborts, and only the abort gate, which reads that signal before each attempt, stands between
      * the stop and a second navigation.
      */
     useLadder(t, { attempts: 2, jitter: 0, maxBackoff: 3000, navigationTimeout: 10000 });
 
     const stream = new AbortController();
-    const { fake, outcome } = startTune(t, {}, {}, stream.signal);
+    const clock = new TestClock();
+    const { fake, outcome } = startTune(t, clock, {}, {}, stream.signal);
 
     await untilNavigations(fake, 1);
-    await tick(t, CONFIG.streaming.videoTimeout);
-    setTimeout(() => { stream.abort(); }, 1000);
-    await tick(t, 1000);
+    await tick(clock, CONFIG.streaming.videoTimeout);
+    clock.schedule(() => { stream.abort(); }, 1000);
+    await tick(clock, 1000);
     await untilSettled(outcome);
 
     assert.equal(outcome(), stream.signal.reason, "the step ended with the stream's own reason");
@@ -731,13 +803,14 @@ describe("createPageWithCapture - a navigate step that gives up", () => {
      */
     useLadder(t, { attempts: 1, jitter: 0, maxBackoff: 3000, navigationTimeout: 10000 });
 
-    const slowInstall = (call: PendingPageCall<NewDocumentScriptEvaluation>): void => { setTimeout(() => { call.resolve({ identifier: "script" }); }, 1000); };
-    const { fake, outcome } = startTune(t, { channelSelection: { strategy: "fiosGuide" } }, { onEvaluateOnNewDocument: slowInstall });
+    const clock = new TestClock();
+    const slowInstall = (call: PendingPageCall<NewDocumentScriptEvaluation>): void => { clock.schedule(() => { call.resolve({ identifier: "script" }); }, 1000); };
+    const { fake, outcome } = startTune(t, clock, { channelSelection: { strategy: "fiosGuide" } }, { onEvaluateOnNewDocument: slowInstall });
 
     for(let turn = 0; (turn < 200) && (fake.navigations.length === 0); turn++) {
 
       // eslint-disable-next-line no-await-in-loop -- The clock moves in steps until the load starts.
-      await tick(t, 100);
+      await tick(clock, 100);
     }
 
     emitNavigation(fake);
@@ -745,7 +818,7 @@ describe("createPageWithCapture - a navigate step that gives up", () => {
     for(let turn = 0; (turn < 200) && (outcome() === "pending"); turn++) {
 
       // eslint-disable-next-line no-await-in-loop -- The clock moves in steps until the step's failure lands.
-      await tick(t, 100);
+      await tick(clock, 100);
     }
 
     assert.equal((outcome() as Error).message, "The page did not finish loading within 10 seconds.", "precondition: the attempt's bound ended the step");
@@ -765,8 +838,8 @@ describe("setupStream - the failure line of a tune whose navigate step gave up",
      */
     useLadder(t, { attempts: 4, jitter: 1000, maxBackoff: 3000, navigationTimeout: 10000 });
     t.mock.method(Math, "random", () => 0);
-    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
 
+    const clock = new TestClock();
     const url = "https://www.hulu.com/live";
     const errors = t.mock.method(LOG, "error", () => { /* Read below. */ });
 
@@ -782,18 +855,18 @@ describe("setupStream - the failure line of a tune whose navigate step gave up",
 
     using stream = registerStreamController("navigation-failure-line");
 
-    const fake = makeTuneDouble({ ...ROUTED_PAGE, onWaitForSelector: linkNeverShows });
+    const fake = makeTuneDouble({ ...ROUTED_PAGE, clock, onWaitForSelector: linkNeverShows });
     const outcome = track(setupStream({ bitrateMode: "variable", codecString: "avc1.64002A", numericStreamId: 9431,
       probeIdentity: { key: "navigation-failure-line", stamp: "navigation-failure-line" }, settings: makeStreamSettings(),
       signal: stream.controller.signal, startMonotonic: 0, startTime: 0, streamId: "navigation-failure-line", surface: SURFACE, url },
-    (): void => { /* No circuit break on this path. */ }, makeDeps(tunePage(fake))));
+    (): void => { /* No circuit break on this path. */ }, makeDeps(tunePage(fake), clock)));
 
     // Each attempt reaches its hub load, spends its link window, and waits out the backoff that follows it, which the last attempt has none of.
     const runAttempt = async (attempt: number, backoffMs: number): Promise<void> => {
 
       await untilNavigations(fake, attempt);
-      await tick(t, 10000);
-      await tick(t, backoffMs);
+      await tick(clock, 10000);
+      await tick(clock, backoffMs);
     };
 
     for(const [ index, backoffMs ] of [ 1000, 2000, 3000, 0 ].entries()) {
@@ -821,8 +894,8 @@ describe("setupStream - the failure line of a tune whose navigate step gave up",
      */
     useLadder(t, { attempts: 4, jitter: 1000, maxBackoff: 3000, navigationTimeout: 10000 });
     t.mock.method(Math, "random", () => 0.5);
-    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
 
+    const clock = new TestClock();
     const url = "https://www.aetv.com/live";
     const errors = t.mock.method(LOG, "error", () => { /* Read below. */ });
 
@@ -830,15 +903,15 @@ describe("setupStream - the failure line of a tune whose navigate step gave up",
 
     using stream = registerStreamController("navigation-load-line");
 
-    const fake = makeTuneDouble();
+    const fake = makeTuneDouble({ clock });
     const outcome = track(setupStream({ bitrateMode: "variable", codecString: "avc1.64002A", numericStreamId: 9432,
       probeIdentity: { key: "navigation-load-line", stamp: "navigation-load-line" }, settings: makeStreamSettings(),
       signal: stream.controller.signal, startMonotonic: 0, startTime: 0, streamId: "navigation-load-line", surface: SURFACE, url },
-    (): void => { /* No circuit break on this path. */ }, makeDeps(tunePage(fake))));
+    (): void => { /* No circuit break on this path. */ }, makeDeps(tunePage(fake), clock)));
 
     await untilNavigations(fake, 1);
     fake.emit("request", makePageRequest({ frame: fake.page.mainFrame(), navigation: true, url }));
-    await tick(t, PAGE_WAIT_LIMIT_MS);
+    await tick(clock, PAGE_WAIT_LIMIT_MS);
     await untilSettled(outcome);
 
     const line = "Stream setup failed for " + url + ": The wait for the page at " + url + " to load reached its 50 second limit; the page's last activity " +
@@ -863,11 +936,11 @@ describe("reestablishChannelManifest - the refresh's load", () => {
 
     await untilNavigations(fake, 1);
     emitNavigation(fake);
-    await tick(t, CONFIG.streaming.navigationTimeout - 1);
+    await tickMocked(t, CONFIG.streaming.navigationTimeout - 1);
 
     assert.equal(outcome(), "pending", "the refresh's loading page is waited on up to the navigation timeout");
 
-    await tick(t, 1);
+    await tickMocked(t, 1);
 
     assert.equal(outcome(), "resolved", "and the refresh answers once the load gives up there");
     const limit = "reached its " + formatProseDuration(CONFIG.streaming.navigationTimeout, { beforeNoun: true }) + " limit";
@@ -890,11 +963,11 @@ describe("reestablishChannelManifest - the refresh's load", () => {
 
     await untilNavigations(fake, 1);
     emitNavigation(fake);
-    await tick(t, CONFIG.streaming.navigationTimeout - 1);
+    await tickMocked(t, CONFIG.streaming.navigationTimeout - 1);
 
     assert.equal(passes, 0, "no pass runs while the refresh is still loading");
 
-    await tick(t, 1);
+    await tickMocked(t, 1);
 
     assert.equal(outcome(), "resolved", "precondition: the refresh answered once its load gave up");
     assert.equal(passes, 1, "and one pass ran once the refresh loaded");
@@ -948,7 +1021,7 @@ describe("reestablishChannelManifest - the refresh's load", () => {
     for(let step = 0; (step < 10) && (outcome() === "pending"); step++) {
 
       // eslint-disable-next-line no-await-in-loop -- Each step lets the refresh run up to its next timer before the clock moves again.
-      await tick(t, FINALIZE_SETTLE_DELAY);
+      await tickMocked(t, FINALIZE_SETTLE_DELAY);
     }
 
     assert.equal(await pending, null, "the refresh answers nothing");

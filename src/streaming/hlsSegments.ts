@@ -232,9 +232,9 @@ export function getVideoPlaylist(streamId: number): string | undefined {
  * retained for the entire stream lifetime (not subject to rotation).
  * @param streamId - The numeric stream ID.
  * @param data - The init segment binary data.
- * @param now - The instant of the store, for the startup timing line; defaults to the system clock's reading.
+ * @param now - The monotonic reading at the store, for the startup timing line; defaults to the system clock's monotonic reading.
  */
-export function storeInitSegment(streamId: number, data: Buffer, now: number = systemClock.now()): void {
+export function storeInitSegment(streamId: number, data: Buffer, now: number = systemClock.monotonic()): void {
 
   const stream = getStream(streamId);
 
@@ -263,13 +263,13 @@ export function storeInitSegment(streamId: number, data: Buffer, now: number = s
  * that measures it - has one implementation regardless of which storage shape produced the first init.
  *
  * @param stream - The stream registry entry whose readiness to signal.
- * @param now - The instant of the store, which the startup timing line measures against the stream's start.
+ * @param now - The monotonic reading at the store, which the startup timing line measures against the stream's monotonic start.
  */
 function signalFirstInit(stream: StreamRegistryEntry, now: number): void {
 
   stream.hls.signalInitSegmentReady();
 
-  const elapsed = ((now - stream.startTime) / 1000).toFixed(3);
+  const elapsed = ((now - stream.startMonotonic) / 1000).toFixed(3);
 
   LOG.debug("timing:startup", "Init segment ready in %ss.", elapsed);
 }
@@ -317,9 +317,9 @@ export function getInitSegment(streamId: number): Buffer | undefined {
  * @param track - The track this init belongs to.
  * @param filename - The name the init is served under.
  * @param data - The init segment binary data.
- * @param now - The instant of the store, for the startup timing line; defaults to the system clock's reading.
+ * @param now - The monotonic reading at the store, for the startup timing line; defaults to the system clock's monotonic reading.
  */
-export function storeNamedInitSegment(streamId: number, track: InitSegmentTrack, filename: string, data: Buffer, now: number = systemClock.now()): void {
+export function storeNamedInitSegment(streamId: number, track: InitSegmentTrack, filename: string, data: Buffer, now: number = systemClock.monotonic()): void {
 
   const stream = getStream(streamId);
 
@@ -470,9 +470,9 @@ export function clearNativeInitState(streamId: number): void {
  * Updates the playlist content for a stream. If this is the first playlist, signals that the stream is ready.
  * @param streamId - The numeric stream ID.
  * @param content - The m3u8 playlist content.
- * @param now - The instant of the store, for the startup timing line; defaults to the system clock's reading.
+ * @param now - The monotonic reading at the store, for the startup timing line; defaults to the system clock's monotonic reading.
  */
-export function updatePlaylist(streamId: number, content: string, now: number = systemClock.now()): void {
+export function updatePlaylist(streamId: number, content: string, now: number = systemClock.monotonic()): void {
 
   const stream = getStream(streamId);
 
@@ -501,7 +501,7 @@ export function updatePlaylist(streamId: number, content: string, now: number = 
     // this far only on a relay with separate audio, whose master playlist replaces the placeholder with no switch to decide.
     stream.hls.prerollLooping = false;
 
-    const elapsed = ((now - stream.startTime) / 1000).toFixed(3);
+    const elapsed = ((now - stream.startMonotonic) / 1000).toFixed(3);
 
     LOG.debug("streaming:preroll", "Live playlist ready for stream %d.", streamId);
     LOG.debug("timing:startup", "First playlist ready in %ss.", elapsed);

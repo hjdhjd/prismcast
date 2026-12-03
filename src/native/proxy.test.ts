@@ -70,13 +70,13 @@ describe("createNativeProxy initial state", () => {
     proxy.stop();
   });
 
-  test("returns 0 from getLastSegmentTime before any segment is stored", () => {
+  test("returns null from getLastSegmentTime before any segment is stored", () => {
 
-    // Boundary: lastSegmentTime initializes to 0, the documented "no segments yet" sentinel. Locks the contract so the monitor's staleness detector treats this
-    // as "stream not ready" rather than as "stale for ~55 years since 1970-01-01".
+    // Boundary: lastSegmentTime starts null, the "no segments yet" answer. Locks the contract so the monitor's staleness detector treats this as "stream not
+    // ready", where a zero would read on the monotonic clock as a segment at the host's boot.
     const proxy = createNativeProxy(makeProxyOptions());
 
-    assert.equal(proxy.getLastSegmentTime(), 0);
+    assert.equal(proxy.getLastSegmentTime(), null);
     proxy.stop();
   });
 

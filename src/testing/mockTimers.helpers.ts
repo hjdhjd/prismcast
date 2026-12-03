@@ -7,17 +7,17 @@
 import type { MockTimers, TestContext } from "node:test";
 import { flushMicrotasks } from "./fn.helpers.ts";
 
-/* The default step is short enough to keep the mocked clock within one step of where the code's own sleeps put it, so a ceiling measured as elapsed time lapses
- * after the reads it takes in production, and a bound armed around a held call comes due no sooner than it would in production. The default cap, at the default
- * step, allows more mocked time than any pause a unit row waits out and no more than the shortest bound a flow under the helper arms. A navigation bound at its
- * default runs exactly as long as the cap, and the evaluate bound each page call arms, the one withEvaluateBound in src/utils/evaluate.ts sets, runs longer, so a
- * flow that never settles fails at the cap's last step, on the cap's sentence or on that navigation bound, rather than on a longer bound production never reaches.
+/* The default step is short enough to keep the mocked clock within one step of where the code's own sleeps put it, so a bound armed around a held call comes
+ * due no sooner than it would in production. The default cap, at the default step, allows more mocked time than any pause a unit row waits out and no more than
+ * the shortest bound a flow under the helper arms. A navigation bound at its default runs exactly as long as the cap, and the evaluate bound each page call
+ * arms, the one withEvaluateBound in src/utils/evaluate.ts sets, runs longer, so a flow that never settles fails at the cap's last step, on the cap's sentence
+ * or on that navigation bound, rather than on a longer bound production never reaches.
  */
 const DEFAULT_MAX_STEPS = 100;
 const DEFAULT_STEP_MS = 100;
 
-/* Page pauses sleep on setTimeout, and the code that pauses measures its ceilings as elapsed time, so mockPagePauses mocks Date beside setTimeout. The mocked
- * clock starts at this fixed instant rather than at the mock's default of the Unix epoch, so a time the code under test reads is an ordinary one.
+/* Page pauses sleep on setTimeout, and mockPagePauses mocks Date beside it, so a wall reading the code under test takes moves with its pauses. The mocked clock
+ * starts at this fixed instant rather than at the mock's default of the Unix epoch, so a time the code under test reads is an ordinary one.
  */
 const PAUSE_CLOCK_START_MS = Date.UTC(2026, 0, 1);
 
@@ -83,7 +83,8 @@ export async function settleOnMockTimers<T>(promise: Promise<T>, options: Settle
 export type PauseSettle = <T>(promise: Promise<T>) => Promise<T>;
 
 /**
- * Puts a row's page pauses on the runner's mock timers, its sleeps and its elapsed-time reads alike, from a fixed instant. The mock is the row's own, enabled on
+ * Puts a row's page pauses on the runner's mock timers, from a fixed instant: the mock moves the row's sleeps and its wall readings, and never the monotonic
+ * reading, so a row whose subject measures a window on the monotonic clock runs on the library's test clock instead. The mock is the row's own, enabled on
  * its test context rather than for a whole file, so a row that never calls this keeps the real timers, a bound it arms among them.
  * @param t - The row's test context, whose mock timers are restored when the row ends.
  * @returns The settle the row awaits each call through, which moves the mocked clock through settleOnMockTimers until the call settles.

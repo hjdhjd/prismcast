@@ -902,17 +902,18 @@ describe("fMP4 relay: composite playlists with preroll", () => {
 
     assert.notDeepEqual(PREROLL_VARIANT, presetVariantKey("h264"), "precondition: the carried variant is not the preset's");
 
+    const clock = new TestClock();
+
+    // The placeholder was seeded as the relay starts, on the monotonic timeline the relay's switch reads.
     entry.hls.prerollBaseUrl = "http://host.test";
     entry.hls.prerollLooping = true;
-    entry.hls.prerollStartTime = 0;
+    entry.hls.prerollStartTime = clock.monotonic();
     entry.hls.prerollVariant = PREROLL_VARIANT;
 
     registerStream(entry);
 
     // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
     const { promise: settled, resolve: markSettled } = Promise.withResolvers<void>();
-
-    const clock = new TestClock();
 
     let stopProxy: () => void = (): void => { /* Assigned once the proxy exists. */ };
 
@@ -988,7 +989,7 @@ describe("fMP4 relay: composite playlists with preroll", () => {
     installFetchRouter({ [VARIANT_URL]: paced.handler, "https://cdn.test/init.cmfv": initRoute("VIDEO-INIT-A"), "https://cdn.test/s1":
       (url: string): Response | Promise<Response> => {
 
-        fetchedAt.set(url, clock.now());
+        fetchedAt.set(url, clock.monotonic());
 
         return fragmentRoute(url);
       } });
@@ -1000,7 +1001,7 @@ describe("fMP4 relay: composite playlists with preroll", () => {
     stopProxy = proxy.stop;
 
     // The stream was seeded thirty seconds before the relay starts, as a slow tune leaves it.
-    const seededAt = clock.now() - 30000;
+    const seededAt = clock.monotonic() - 30000;
 
     entry.hls.prerollStartTime = seededAt;
 
@@ -1060,15 +1061,15 @@ describe("TS relay: the cut from the stream's placeholder", () => {
   });
 
   /**
-   * Registers a stream looping the carried placeholder and runs an MPEG-TS relay over it until the paced route's last cycle, recording the instant the relay
-   * fetches its first segment on its virtual clock.
+   * Registers a stream looping the carried placeholder and runs an MPEG-TS relay over it until the paced route's last cycle, recording the reading at which the
+   * relay fetches its first segment on its virtual clock's monotonic timeline, the one the relay's switch reads.
    * @param bodyForCycle - The manifest the route serves at each cycle, given the registered entry.
    * @param targetCycles - The cycle the route stops the relay at.
    * @param seededAgo - How long before the relay starts the placeholder was seeded, or absent for a placeholder never seeded.
-   * @returns The registered entry and the first segment's fetch instant.
+   * @returns The registered entry, the first segment's fetch reading, and the placeholder's seed reading, NaN for a placeholder never seeded.
    */
   async function runTsRelay(bodyForCycle: (cycle: number, entry: StreamRegistryEntry) => string, targetCycles: number,
-    seededAgo?: number): Promise<{ entry: StreamRegistryEntry; firstAt: number }> {
+    seededAgo?: number): Promise<{ entry: StreamRegistryEntry; firstAt: number; seededAt: number }> {
 
     const entry = makeRegistryEntry();
 
@@ -1090,7 +1091,7 @@ describe("TS relay: the cut from the stream's placeholder", () => {
 
     installFetchRouter({ [VARIANT_URL]: paced.handler, "https://cdn.test/s1": (url: string): Response | Promise<Response> => {
 
-      fetched.push(clock.now());
+      fetched.push(clock.monotonic());
 
       return fragmentRoute(url);
     } });
@@ -1103,7 +1104,7 @@ describe("TS relay: the cut from the stream's placeholder", () => {
 
     if(seededAgo !== undefined) {
 
-      entry.hls.prerollStartTime = clock.now() - seededAgo;
+      entry.hls.prerollStartTime = clock.monotonic() - seededAgo;
     }
 
     proxy.start();
@@ -1112,7 +1113,7 @@ describe("TS relay: the cut from the stream's placeholder", () => {
     await drain();
     proxy.stop();
 
-    return { entry, firstAt: fetched[0] ?? Number.NaN };
+    return { entry, firstAt: fetched[0] ?? Number.NaN, seededAt: entry.hls.prerollStartTime ?? Number.NaN };
   }
 
   /**
@@ -1140,10 +1141,10 @@ describe("TS relay: the cut from the stream's placeholder", () => {
   test("lists a TS relay's own segments alone after a seeded placeholder whose window would still hold its entries, skipping the boundary's index (T15)",
     async () => {
 
-      const { entry, firstAt } = await runTsRelay(() => tsManifest(100, [ "s100.ts", "s101.ts" ]), 2, 0);
+      const { entry, firstAt, seededAt } = await runTsRelay(() => tsManifest(100, [ "s100.ts", "s101.ts" ]), 2, 0);
       const boundary = entry.hls.prerollSegmentCount;
 
-      assert.equal(boundary, computeProgressiveReveal({ limit: Number.POSITIVE_INFINITY, now: firstAt, prerollStartTime: 0, variant: PREROLL_VARIANT }),
+      assert.equal(boundary, computeProgressiveReveal({ limit: Number.POSITIVE_INFINITY, now: firstAt, prerollStartTime: seededAt, variant: PREROLL_VARIANT }),
         "precondition: the relay's first segment decides the switch at the reveal then");
       assert.ok(computePrerollWindow({ currentSegmentIndex: boundary + 2, maxSegments: CONFIG.hls.maxSegments, prerollSegmentCount: boundary, prerollStartIndex: 0,
         realSegmentCount: 2 }) < boundary, "precondition: a window shared with the placeholder would open on its entries");
@@ -1161,7 +1162,7 @@ describe("TS relay: the cut from the stream's placeholder", () => {
       // the stream's playlist as each poll begins, so the second poll's reading is what the first one listed.
       const names = Array.from({ length: CONFIG.hls.maxSegments + 1 }, (_, index) => "s" + String(100 + index) + ".ts");
       const served: string[] = [];
-      const { entry, firstAt } = await runTsRelay((cycle, registered) => {
+      const { entry, firstAt, seededAt } = await runTsRelay((cycle, registered) => {
 
         served.push(registered.hls.playlist);
 
@@ -1169,7 +1170,7 @@ describe("TS relay: the cut from the stream's placeholder", () => {
       }, 3, 30000);
       const boundary = entry.hls.prerollSegmentCount;
 
-      assert.equal(boundary, computeProgressiveReveal({ limit: Number.POSITIVE_INFINITY, now: firstAt, prerollStartTime: -30000, variant: PREROLL_VARIANT }),
+      assert.equal(boundary, computeProgressiveReveal({ limit: Number.POSITIVE_INFINITY, now: firstAt, prerollStartTime: seededAt, variant: PREROLL_VARIANT }),
         "precondition: the relay's first segment decides the switch at the reveal then");
       assert.equal(computePrerollWindow({ currentSegmentIndex: boundary + CONFIG.hls.maxSegments, maxSegments: CONFIG.hls.maxSegments,
         prerollSegmentCount: boundary, prerollStartIndex: 0, realSegmentCount: CONFIG.hls.maxSegments }), boundary,
@@ -1917,7 +1918,7 @@ describe("token refresh: the sequence timeline across a variant swap", () => {
    */
   async function untilParked(clock: TestClock): Promise<void> {
 
-    await waitUntil(() => (clock.pending === 1) && (clock.nextDeadline === (clock.now() + MANIFEST_BACKOFF_BASE)),
+    await waitUntil(() => (clock.pending === 1) && (((clock.nextDeadline ?? -1) - clock.monotonic()) === MANIFEST_BACKOFF_BASE),
       { description: "the relay to finish its poll cycle and park its next cadence" });
   }
 

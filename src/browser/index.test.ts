@@ -1,9 +1,10 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * index.test.ts: Unit tests for the testable, non-Chrome-driving pieces of browser/index.ts. The pieces that drive Chrome itself (detectBrowserCapabilities'
- * probing, cleanupStalePages) require Puppeteer integration, and no automated suite exercises them: the integration tier under test/ never launches Chrome. The
- * lifecycle core around them takes each of those steps as a port, so it is driven here over doubles, and the production teardown port's signal ladder runs here
- * over a child process double on a virtual clock, the adapter's own hand-off of its clock proven by the recording teardown port.
+ * index.test.ts: Unit tests for the testable, non-Chrome-driving pieces of browser/index.ts. The piece that drives Chrome itself, detectBrowserCapabilities'
+ * probing, requires Puppeteer integration, and no automated suite exercises it: the integration tier under test/ never launches Chrome. The lifecycle core around
+ * it takes each of its steps as a port, so it is driven here over doubles, and the production teardown port's signal ladder runs here over a child process double
+ * on a virtual clock, the adapter's own hand-off of its clock proven by the recording teardown port. The stale-page sweep, cleanupStalePages, runs here through
+ * the installed adapter's published browser double, whose pages it reads and closes.
  *
  * The unit tests here cover the surface that does not touch Chrome:
  *
@@ -12,6 +13,7 @@
  *   - getChromeVersion (the cached version string accessor)
  *   - getBrowserInstance / getCaptureImpairment / isBrowserConnected (the synchronous status accessors)
  *   - findChromeProcessesUsingProfile (the pure discovery filter killStaleChrome composes)
+ *   - waitForChromeExit (the exit wait killStaleChrome runs after each signal, driven on a synthetic pid with an injected clock, liveness check and pause)
  *   - findProfileHolder (the pure holder test cleanStaleProfileFiles reads)
  *   - cleanStaleProfileFiles (the one lock-file removal the sweep and the teardown reach, held to the holder test, driven on a temp profile directory)
  *   - buildLaunchOptions (the launch-option assembly that reads CONFIG)
@@ -43,9 +45,10 @@
  *     shutdown has begun, the stream termination a readiness loss runs, the teardown of the Chrome a failed launch started, the capture-restored observer a
  *     clear in place tells, the containment of a throw from that observer or from the ready observer, the saved-login approval each launch seeds and records,
  *     and the restart a moved approval rule or the browser's age makes due, run once the shared quiet reading and the moments its wait reads have stood the
- *     quiet period, and the quiet observer each tick that reads the browser quiet and runs no restart tells, and the containment of a throw from it)
- *   - the facades with no adapter installed, installBrowserAdapter's refusal of a second adapter, and the window sync, the shared window's renewal and the resting
- *     tab's successor on the adapter it installs
+ *     quiet period, and the quiet observer each tick that reads the browser quiet and runs no restart tells, and the containment of a throw from it, and the
+ *     relaunch governor's cooldown, failure window and health hold and the degraded line's minutes across a step of the time of day)
+ *   - the facades with no adapter installed, installBrowserAdapter's refusal of a second adapter, and the stale-page sweep's grace across a step of the time of
+ *     day, the window sync, the shared window's renewal and the resting tab's successor on the adapter it installs
  *   - hardwareSupportQueries / decideHardwareEncoding / describeAllowlistWithoutHardware / describeConstantModeWithoutHold (the pure capability decisions
  *     detectBrowserCapabilities calls: which codecs the capture extension is asked about at the reference capture, the hardware answer from the CDP facts and its
  *     replies, the allowlist warning, and the warning for a saved constant bitrate mode this machine cannot hold)
@@ -66,7 +69,7 @@ import { CaptureLaunchError, SHARED_WINDOW_TOPOLOGY, applyStalePageCleanupChange
   isGracefulShutdown, isSavedLoginApprovalOn, makeFocusReaffirmCallback, noteBrowserCaptureImpaired, noteBrowserCaptureRestored, noteSharedWindow,
   observeCaptureExtensionClosed, openLoginPage, prepareLoginPage, reaffirmCaptureSurface, registerManagedPage, resolveSharedWindow, restartBrowserIfImpairedAndIdle,
   seedProfilePreferences, setGracefulShutdown, startBrowserRestartChecking, startStalePageCleanup, stopBrowserRestartChecking, stopStalePageCleanup, syncWindowVisibility,
-  unregisterManagedPage } from "./index.ts";
+  unregisterManagedPage, waitForChromeExit } from "./index.ts";
 import type { Config, Nullable } from "../types/index.ts";
 import { EvaluateAbortError, EvaluateTimeoutError, LOG, formatError, formatProseDuration, getStreamContext, runWithStreamContext } from "../utils/index.ts";
 import { FakeCdpSession, firstOf, makeCaptureBrowserDouble, makeChildProcessDouble, makeFakePage, nthOf, withTempDir } from "../testing.helpers.ts";
@@ -75,7 +78,7 @@ import { after, afterEach, before, beforeEach, describe, test } from "node:test"
 import { clearLoginState, isLoginOnScreen, setLoginDeps, startLoginMode } from "./login.ts";
 import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { getGpuCapabilities, setGpuCapabilities } from "./display.ts";
-import { registerStream, unregisterStream } from "../streaming/registry.ts";
+import { getStreamCount, registerStream, unregisterStream } from "../streaming/registry.ts";
 import { systemClock, waitWithSignal } from "homebridge-plugin-utils";
 import { BrowserUnavailableError } from "./browserSupervisor.ts";
 import type { ChildProcess } from "node:child_process";
@@ -490,6 +493,71 @@ describe("findChromeProcessesUsingProfile", () => {
 
     assert.deepEqual(findChromeProcessesUsingProfile(processes, windowsProfile, 50, aliveSet(new Set([50]))), [ 100, 101, 102 ]);
   });
+});
+
+/* The steps of the time of day the wall-step rows take, an hour forward and an hour back, each named as its row's title reads it. TestClock's stepWall moves the
+ * wall reading alone, as setting the system clock leaves the platform's monotonic clock where it stood, so a window read on the monotonic clock keeps its span
+ * across each step.
+ */
+const HOUR_WALL_STEPS: readonly { readonly direction: string; readonly ms: number }[] = [ { direction: "forward", ms: 3600000 }, { direction: "back", ms: -3600000 } ];
+
+/* The exit wait is a synchronous loop, so these rows reach it alone, on a synthetic pid with a liveness check that signals nothing, and never through
+ * killStaleChrome, which signals real processes and removes lock files under the Chrome profile. The pause moves the timeline inside the loop, since the test
+ * clock's advance is synchronous and nothing else runs while the loop holds the thread.
+ */
+describe("waitForChromeExit", () => {
+
+  // killStaleChrome's wait after SIGTERM and its poll interval are module-private, so the rows state their values.
+  const TERM_WAIT_MS = 5000;
+  const POLL_INTERVAL_MS = 200;
+
+  // One call past the pauses a wait of the full span takes. A pause past it throws out of the loop, so a wait that fails to end fails its row rather than
+  // holding the file under the suite lock, which the per-test timeout cannot interrupt while a synchronous loop holds the thread.
+  const PAUSE_CAP = (TERM_WAIT_MS / POLL_INTERVAL_MS) + 1;
+
+  for(const step of HOUR_WALL_STEPS) {
+
+    test("Chrome's exit wait still ends at its five seconds when the time of day steps " + step.direction + " an hour", () => {
+
+      const clock = new TestClock();
+      const start = clock.monotonic();
+      const checks: number[] = [];
+
+      let pauses = 0;
+
+      // The process never exits, and each check records how far into the wait it ran.
+      const isProcessAlive = (): boolean => {
+
+        checks.push(clock.monotonic() - start);
+
+        return true;
+      };
+
+      // The first pause steps the time of day, and every pause lets its span pass.
+      const pause = (ms: number): void => {
+
+        pauses++;
+
+        if(pauses > PAUSE_CAP) {
+
+          throw new Error("The exit wait paused past its span.");
+        }
+
+        if(pauses === 1) {
+
+          clock.stepWall(step.ms);
+        }
+
+        clock.advance(ms);
+      };
+
+      assert.equal(waitForChromeExit(4242, { clock, isProcessAlive, pause, pollIntervalMs: POLL_INTERVAL_MS, timeoutMs: TERM_WAIT_MS }), false,
+        "a process that never exits is reported still running");
+      assert.deepEqual(checks, Array.from({ length: (TERM_WAIT_MS / POLL_INTERVAL_MS) + 1 }, (_, index) => index * POLL_INTERVAL_MS),
+        "the loop checks at every interval short of the span, and the final check runs at the span");
+      assert.equal(pauses, TERM_WAIT_MS / POLL_INTERVAL_MS, "with one pause between each check inside the loop");
+    });
+  }
 });
 
 describe("findProfileHolder", () => {
@@ -3003,12 +3071,12 @@ describe("applyStalePageCleanupChanges", () => {
     startStalePageCleanup(clock);
     await applyStalePageCleanupChanges([CHANGE], makeNext());
 
-    /* No unit row can read the instant the sweep judges staleness against, because the sweep returns before reading it while no browser is ready, so the row reads
-     * which clock the fired callback reads, that instant's one source. The test clock runs a due callback synchronously inside its advance and keeps its own time
-     * in a private field, so each spy counts the callback's reads alone.
+    /* With no browser ready the sweep returns before it reads the instant it judges staleness against, and this row runs before the adapter is installed, so it
+     * reads which clock the fired callback reads, that instant's one source, the clock's monotonic reading. The test clock runs a due callback synchronously
+     * inside its advance and keeps its own time in a private field, so each spy counts the callback's reads alone.
      */
-    const sweepReads = t.mock.method(clock, "now");
-    const systemReads = t.mock.method(systemClock, "now");
+    const sweepReads = t.mock.method(clock, "monotonic");
+    const systemReads = t.mock.method(systemClock, "monotonic");
 
     clock.advance(SAVED_INTERVAL - 1);
 
@@ -3248,6 +3316,9 @@ describe("capability detection's late results", () => {
   });
 });
 
+// The relaunch governor's bounds an adapter world runs under unless its row hands its own. A row that times a bound reads it from here rather than restating it.
+const WORLD_POLICY: LaunchGovernorPolicy = { cooldownLadderMs: [1000], failureThreshold: 3, failureWindowMs: 10000, healthHoldMs: 30000 };
+
 /**
  * One browser adapter over recording ports, the capture-browser doubles its launches hand out in order, and the holds a row can put on the capture probe and the
  * teardown. Every member is a recording port, never a production default, so no launch, restart or close here starts, signals or sweeps a real Chrome, and each
@@ -3304,14 +3375,16 @@ interface AdapterWorld {
  * @param options.captureRestoredObserver - The capture-restored observer port.
  * @param options.detect - The detection port.
  * @param options.handshakesUnanswered - Leaves each double's handshake unanswered, so a launch stands at its handshake until its bound gives up on it.
+ * @param options.policy - The relaunch governor's bounds, for a row that reads a cooldown longer than the world's own.
  * @param options.quietObserver - The quiet observer port.
  * @param options.readyObserver - The ready observer port.
  * @param options.streamTerminator - The stream terminator port.
  * @returns The world.
  */
 function makeAdapterWorld(doubles: readonly CaptureBrowserDouble[], options: { readonly captureRestoredObserver?: BrowserAdapterPorts["captureRestoredObserver"];
-  readonly detect?: BrowserAdapterPorts["detectCapabilities"]; readonly handshakesUnanswered?: boolean; readonly quietObserver?: BrowserAdapterPorts["quietObserver"];
-  readonly readyObserver?: BrowserAdapterPorts["readyObserver"]; readonly streamTerminator?: BrowserAdapterPorts["streamTerminator"]; } = {}): AdapterWorld {
+  readonly detect?: BrowserAdapterPorts["detectCapabilities"]; readonly handshakesUnanswered?: boolean; readonly policy?: LaunchGovernorPolicy;
+  readonly quietObserver?: BrowserAdapterPorts["quietObserver"]; readonly readyObserver?: BrowserAdapterPorts["readyObserver"];
+  readonly streamTerminator?: BrowserAdapterPorts["streamTerminator"]; } = {}): AdapterWorld {
 
   if(!options.handshakesUnanswered) {
 
@@ -3389,7 +3462,7 @@ function makeAdapterWorld(doubles: readonly CaptureBrowserDouble[], options: { r
 
       doubleOf(browser).timeline.push("noteSharedWindow");
     },
-    policy: (): LaunchGovernorPolicy => ({ cooldownLadderMs: [1000], failureThreshold: 3, failureWindowMs: 10000, healthHoldMs: 30000 }),
+    policy: (): LaunchGovernorPolicy => options.policy ?? WORLD_POLICY,
     quietObserver: options.quietObserver ?? ((): void => {
 
       world.quietObserverCalls++;
@@ -3958,8 +4031,8 @@ describe("createBrowserAdapter", () => {
     }
   };
 
-  // A day's step back on the wall reading, as a system clock change moves it. TestClock moves its monotonic reading on a forward step alone, so the step holds the
-  // world's wall and monotonic readings apart.
+  // A day's step back on the wall reading, as a system clock change moves it. TestClock's stepWall moves the wall reading alone, as setting the platform's clock
+  // leaves its monotonic clock, so the step leaves the world's monotonic reading where it stood.
   const WALL_STEP_BACK_MS = 86400000;
 
   test("a tick re-checks a marked browser whose streams hold its relaunch off, once, and tears nothing down", async () => {
@@ -3986,12 +4059,14 @@ describe("createBrowserAdapter", () => {
   });
 
   /* Each case is the steps the world's clock takes between a launch and its relaunch, whose restart line logs two hours and five minutes of uptime in every case.
-   * The plain case steps forward alone, and a wall step back after it leaves the monotonic reading the uptime is measured on where the forward step put it.
+   * An advance lets time pass and a wall step sets the wall reading alone. The plain case advances alone, and a wall step back after the advance leaves the
+   * monotonic reading the uptime is measured on where the advance put it.
    */
-  const uptimeCases: readonly { name: string; steps: readonly number[] }[] = [
+  const uptimeCases: readonly { name: string; steps: readonly { kind: "advance" | "wall"; ms: number }[] }[] = [
 
-    { name: "the world's clock measured since the launch", steps: [7500000] },
-    { name: "the world's monotonic reading measured when the wall reading steps back after the launch", steps: [ 7500000, -WALL_STEP_BACK_MS ] }
+    { name: "the world's clock measured since the launch", steps: [{ kind: "advance", ms: 7500000 }] },
+    { name: "the world's monotonic reading measured when the wall reading steps back after the launch",
+      steps: [ { kind: "advance", ms: 7500000 }, { kind: "wall", ms: -WALL_STEP_BACK_MS } ] }
   ];
 
   for(const uptimeCase of uptimeCases) {
@@ -4011,7 +4086,14 @@ describe("createBrowserAdapter", () => {
 
       for(const step of uptimeCase.steps) {
 
-        world.clock.advance(step);
+        if(step.kind === "wall") {
+
+          world.clock.stepWall(step.ms);
+
+          continue;
+        }
+
+        world.clock.advance(step.ms);
       }
 
       registerManagedPage(held, { inFlight: true });
@@ -4041,7 +4123,7 @@ describe("createBrowserAdapter", () => {
 
     assert.equal(world.clock.pending, 0, "nothing is armed on the world's clock before it moves");
     world.clock.advance(AHEAD_MS);
-    world.clock.advance(-WALL_STEP_BACK_MS);
+    world.clock.stepWall(-WALL_STEP_BACK_MS);
 
     await world.adapter.acquire("page");
 
@@ -4053,12 +4135,140 @@ describe("createBrowserAdapter", () => {
 
       await world.adapter.noteCaptureImpaired(marked.browser, MARK_REASON);
 
-      assert.equal(world.adapter.captureImpairment()?.since, world.clock.now(), "and the impairment's time is its wall reading");
+      assert.equal(world.adapter.captureImpairment()?.since, world.clock.monotonic(), "and the impairment's time is its monotonic reading");
     } finally {
 
       unregisterManagedPage(held);
     }
   });
+
+  /**
+   * Fails a world's next launch as a Chrome that could not start, so no Chrome exists to tear down and the failure counts once against the relaunch governor.
+   * @param world - The world whose next launch fails.
+   */
+  const failOneLaunch = async (world: AdapterWorld): Promise<void> => {
+
+    const chromeStart = Promise.withResolvers<undefined>();
+    const launched = world.launched;
+    const startFailure = new Error("Chrome could not be started.");
+
+    world.launchHold = chromeStart.promise;
+
+    const acquiring = world.adapter.acquire("page");
+
+    await until(() => world.launched === (launched + 1), "the launch to stand while its Chrome starts");
+    chromeStart.reject(startFailure);
+
+    await assert.rejects(acquiring, (error: unknown) => error === startFailure, "the launch fails with its Chrome's start");
+
+    world.launchHold = null;
+  };
+
+  /* The relaunch governor's windows across a step of the time of day. Each is stamped from the world's clock through the supervisor's time port and read against
+   * a later reading of it, so a step of the wall reading, which leaves the monotonic reading where it stood, moves none of them: each row reads its window's
+   * decision not taken at the last point short of the span and taken at the span.
+   */
+  for(const step of HOUR_WALL_STEPS) {
+
+    test("a tripped cooldown holds launches until its rung and lets a trial launch at it when the time of day steps " + step.direction + " an hour", async (t) => {
+
+      t.mock.method(LOG, "error", () => undefined);
+
+      const world = makeAdapterWorld([ makeCaptureBrowserDouble(), makeCaptureBrowserDouble(), makeCaptureBrowserDouble(), makeCaptureBrowserDouble() ], NO_STREAMS);
+
+      for(let failure = 0; failure < WORLD_POLICY.failureThreshold; failure++) {
+
+        // eslint-disable-next-line no-await-in-loop -- Each failure settles before the next launch is asked for.
+        await failOneLaunch(world);
+      }
+
+      assert.equal(world.adapter.inspect().kind, "degraded", "precondition: the last failure tripped the governor");
+
+      world.clock.stepWall(step.ms);
+      world.clock.advance(firstOf(WORLD_POLICY.cooldownLadderMs) - 1);
+
+      await assert.rejects(world.adapter.acquire("page"), BrowserUnavailableError, "a millisecond short of the rung the cooldown refuses");
+      assert.equal(world.launched, WORLD_POLICY.failureThreshold, "and starts no launch");
+
+      world.clock.advance(1);
+
+      assert.equal(await world.adapter.acquire("page"), nthOf(world.doubles, WORLD_POLICY.failureThreshold).browser, "at the rung the trial launches and is published");
+      assert.equal(world.launched, WORLD_POLICY.failureThreshold + 1, "as one launch");
+    });
+
+    test("the failure window trips on a failure short of its span and starts over at it when the time of day steps " + step.direction + " an hour", async (t) => {
+
+      t.mock.method(LOG, "error", () => undefined);
+
+      // Every failure but the last lands at one instant, the time of day steps, and the last lands the given span later: inside the window it trips the governor,
+      // and at the window's span it starts the window over from itself, below the threshold.
+      const lastFailureAfter = async (elapsedMs: number): Promise<string> => {
+
+        const world = makeAdapterWorld([ makeCaptureBrowserDouble(), makeCaptureBrowserDouble(), makeCaptureBrowserDouble() ], NO_STREAMS);
+
+        for(let failure = 1; failure < WORLD_POLICY.failureThreshold; failure++) {
+
+          // eslint-disable-next-line no-await-in-loop -- Each failure settles before the next launch is asked for.
+          await failOneLaunch(world);
+        }
+
+        world.clock.stepWall(step.ms);
+        world.clock.advance(elapsedMs);
+        await failOneLaunch(world);
+
+        return world.adapter.inspect().kind;
+      };
+
+      assert.equal(await lastFailureAfter(WORLD_POLICY.failureWindowMs - 1), "degraded", "a millisecond short of the window the last failure trips the governor");
+      assert.equal(await lastFailureAfter(WORLD_POLICY.failureWindowMs), "absent", "and at the window it starts the window over, tripping nothing");
+    });
+
+    test("the relaunch governor resets at its health hold and not before when the time of day steps " + step.direction + " an hour", async (t) => {
+
+      // One failed launch gives the governor a failure to reset, and the launch after it is published, which starts the hold. The restart tick feeds the hold and
+      // logs the reset.
+      const info = t.mock.method(LOG, "info", () => undefined);
+      const world = makeAdapterWorld([ makeCaptureBrowserDouble(), makeCaptureBrowserDouble() ], NO_STREAMS);
+      const resets = (): number => info.mock.calls.filter((call) => String(call.arguments[0]).startsWith("Chrome capture readiness has been sustained")).length;
+
+      await failOneLaunch(world);
+      await world.adapter.acquire("page");
+
+      world.clock.stepWall(step.ms);
+      world.clock.advance(WORLD_POLICY.healthHoldMs - 1);
+      await tickRestartCheck(world, world.clock);
+
+      assert.equal(resets(), 0, "a millisecond short of the hold the tick resets nothing");
+
+      world.clock.advance(1);
+      await tickRestartCheck(world, world.clock);
+
+      assert.equal(resets(), 1, "and at the hold the tick resets the governor");
+    });
+
+    test("the degraded line names its cooldown's minutes when the time of day steps " + step.direction + " an hour", async (t) => {
+
+      // A first rung long enough that the line's minutes read the rung rather than the floor the line keeps. The time of day steps before the failures, so the
+      // cooldown's horizon is stamped after the step and the line reads it at the trip.
+      const COOLDOWN_MINUTES = 15;
+      const error = t.mock.method(LOG, "error", () => undefined);
+      const world = makeAdapterWorld([ makeCaptureBrowserDouble(), makeCaptureBrowserDouble(), makeCaptureBrowserDouble() ],
+        { ...NO_STREAMS, policy: { ...WORLD_POLICY, cooldownLadderMs: [COOLDOWN_MINUTES * 60000] } });
+
+      world.clock.stepWall(step.ms);
+
+      for(let failure = 0; failure < WORLD_POLICY.failureThreshold; failure++) {
+
+        // eslint-disable-next-line no-await-in-loop -- Each failure settles before the next launch is asked for.
+        await failOneLaunch(world);
+      }
+
+      const line = error.mock.calls.find((call) => String(call.arguments[0]).startsWith("Chrome's capture system has degraded"));
+
+      assert.ok(line, "the trip logged the degraded line");
+      assert.equal(line.arguments[2], COOLDOWN_MINUTES, "naming the minutes of its cooldown");
+    });
+  }
 
   test("a tick measures an unmarked browser's age on the monotonic reading, so a wall step back still makes a restart due", async () => {
 
@@ -4072,7 +4282,7 @@ describe("createBrowserAdapter", () => {
 
     assert.equal(world.clock.pending, 0, "nothing is armed on the world's clock before it moves");
     world.clock.advance(MAX_AGE);
-    world.clock.advance(-WALL_STEP_BACK_MS);
+    world.clock.stepWall(-WALL_STEP_BACK_MS);
 
     world.adapter.checkRestart(owner);
 
@@ -5015,6 +5225,72 @@ describe("installBrowserAdapter", () => {
     assert.throws(() => { installBrowserAdapter(second.adapter); }, /A browser adapter is already installed/, "the second install is refused by name");
     assert.equal(getBrowserInstance(), null, "and the installed adapter, which has launched nothing, answers for the facades");
   });
+
+  /* The stale-page sweep reads the published browser's pages through the facades, so these rows publish the installed adapter's browser and open their pages
+   * through the double's own page creation and page list. They stand ahead of every row here that replaces the published browser's page list with a window
+   * world's, so the list the sweep reads is the double's own: its resting tab, which is unmanaged, and the pages these rows open. No stream is registered while
+   * they run, and the managed page an earlier twin left in the list is closed on the same sweep as this row's own, inside the budget that keeps a page open, so
+   * it moves nothing a row here reads. The grace is set to span several sweeps, since with the defaults, an interval longer than the grace, a page closes on the
+   * sweep after the one that first sees it, and a forward step would move no close.
+   */
+  for(const step of HOUR_WALL_STEPS) {
+
+    test("a stale page closes at its grace when the time of day steps " + step.direction + " an hour", async () => {
+
+      const browser = await installed.adapter.acquire("page");
+      const double = firstOf(installed.doubles);
+      const clock = new TestClock();
+      const interval = CONFIG.recovery.stalePageCleanupInterval;
+      const originalGrace = CONFIG.recovery.stalePageGracePeriod;
+      const managed = await browser.newPage();
+
+      let closes = 0;
+
+      // The managed page's close records its call; the unmanaged page beside it is never a candidate, so a page always survives.
+      (managed as unknown as { close: () => Promise<void> }).close = async (): Promise<void> => { closes++; };
+      await browser.newPage();
+      registerManagedPage(managed);
+
+      assert.equal(getStreamCount(), 0, "precondition: no stream owns a page the sweep reads");
+
+      // Lets one sweep's interval pass on the row's clock, and settles the reads and the close the sweep starts.
+      const sweep = async (): Promise<void> => {
+
+        const reads = double.timeline.filter((entry) => entry === "browser.pages").length;
+
+        clock.advance(interval);
+
+        assert.equal(double.timeline.filter((entry) => entry === "browser.pages").length, reads + 1, "precondition: the sweep read the published browser's pages");
+
+        await immediate();
+      };
+
+      CONFIG.recovery.stalePageGracePeriod = 3 * interval;
+
+      try {
+
+        startStalePageCleanup(clock);
+
+        // The first sweep sees the page unowned and starts its staleness clock, and the time of day steps after it.
+        await sweep();
+        clock.stepWall(step.ms);
+
+        await sweep();
+        await sweep();
+
+        assert.equal(closes, 0, "the last sweep short of the grace from the first sight leaves the page open");
+
+        await sweep();
+
+        assert.equal(closes, 1, "and the first sweep at the grace closes it");
+      } finally {
+
+        stopStalePageCleanup();
+        CONFIG.recovery.stalePageGracePeriod = originalGrace;
+        unregisterManagedPage(managed);
+      }
+    });
+  }
 
   test("answers the window a closed resting tab's renewal opens when no window was recorded, rather than none", async () => {
 
@@ -6226,13 +6502,15 @@ describe("the production teardown port's signal ladder", () => {
  *   ChildProcess). Its signal ladder is covered over a child process double and a virtual clock, the close stage it runs first over doubles in
  *   gracefulClose.test.ts, and the close and restart paths that reach the teardown through createBrowserAdapter over a recording teardown port.
  *
- * - cleanupStalePages (browser.pages() + page.close()).
+ * - cleanupStalePages against a real session (browser.pages() and page.close() on real pages). The sweep itself is exercised through the installed adapter's
+ *   published browser double.
  *
  * - getBrowserPages (browser.pages() against a real session). The window-visibility executor is exercised: its factory takes injected primitives and an
  *   injected page resolver, so windowSync.test.ts drives the whole loop with fakes and only the resolver wired in here needs a real browser, past what the
  *   installed adapter's rows drive over browser doubles.
  *
- * - killStaleChrome (process.kill, fs.unlinkSync, Atomics.wait against the real process tree).
+ * - killStaleChrome (process.kill, fs.unlinkSync, Atomics.wait against the real process tree). Its exit wait, waitForChromeExit, is covered on a synthetic pid
+ *   with an injected clock, liveness check and pause, and its discovery filter through findChromeProcessesUsingProfile.
  *
  * - emitCurrentSystemStatus's page-count read against a connected browser (browser.pages() on a published browser). The status it composes from that read is
  *   covered through composeSystemStatus.

@@ -14,6 +14,7 @@
  */
 import type { Browser, CDPSession, Page } from "puppeteer-core";
 import type { CaptureStream, CaptureStreamOptions } from "../browser/tabCapture.ts";
+import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { beforeEach, describe, test } from "node:test";
 import { CONFIG } from "../config/index.ts";
 import type { CreatePageWithCaptureDeps } from "./setup.ts";
@@ -28,7 +29,7 @@ import { isPageWaitError } from "../browser/pageWait.ts";
 import { makeCaptureStreamDouble } from "../testing.helpers.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
-import { settle } from "homebridge-plugin-utils/testing";
+import { systemClock } from "homebridge-plugin-utils";
 
 // The overlay-handling options recorded by the injected startOverlayHandling, in call order, so the test can assert the phase and the absence of an abort signal for
 // the static poll.
@@ -119,6 +120,7 @@ const deps: CreatePageWithCaptureDeps = {
 
   // The acquisition these rows record always succeeds, so no verdict is ever asked for; the stub answers with none.
   awaitCaptureVerdict: async (): Promise<null> => null,
+  clock: systemClock,
   emulateCaptureSurface: async (page: Page, surface: PixelSize): Promise<PixelSize> => {
 
     depsCalls.push("emulateCaptureSurface");
@@ -229,17 +231,17 @@ describe("createPageWithCapture - the static capture's load", () => {
 
     /* The static capture loads through the shared load under its default ceiling, so a page still loading holds the establishment past the navigation timeout.
      * The row sets the stall window past that ceiling, so the ceiling alone ends the load, and the give-up leaves the establishment as it is, with no overlay poll
-     * launched for a page that never loaded.
+     * launched for a page that never loaded. The load runs on the clock the establishment's collaborators carry, a test clock the row advances.
      */
     const videoTimeout = CONFIG.streaming.videoTimeout;
 
     CONFIG.streaming.videoTimeout = DOCUMENT_LOAD_CEILING_MS * 2;
     t.after(() => { CONFIG.streaming.videoTimeout = videoTimeout; });
-    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
 
+    const clock = new TestClock();
     const listenedEvents: string[] = [];
     const loading = Promise.withResolvers<undefined>();
-    const heldDeps: CreatePageWithCaptureDeps = { ...deps, openSharedWindowTab: async (): Promise<Page> => Object.assign(makeStubPage(), {
+    const heldDeps: CreatePageWithCaptureDeps = { ...deps, clock, openSharedWindowTab: async (): Promise<Page> => Object.assign(makeStubPage(), {
 
       // The failed establishment closes its page on the way out.
       close: async (): Promise<void> => { /* Nothing to close on a stub. */ },
@@ -262,13 +264,13 @@ describe("createPageWithCapture - the static capture's load", () => {
       .then((value) => { outcome = value; }, (error: unknown) => { outcome = error; });
 
     await loading.promise;
-    t.mock.timers.tick(DOCUMENT_LOAD_CEILING_MS - 1);
+    clock.advance(DOCUMENT_LOAD_CEILING_MS - 1);
     await settle(10);
 
     assert.equal(outcome, "pending", "the page still loading holds the capture past the navigation timeout");
     assert.ok(!listenedEvents.includes("domcontentloaded"), "its load waiting for the load event, as a static capture's goto does, listening for no earlier readiness");
 
-    t.mock.timers.tick(1);
+    clock.advance(1);
     await settle(10);
 
     assert.ok(isPageWaitError(outcome) && (outcome.kind === "ceiling") && (outcome.elapsedMs === DOCUMENT_LOAD_CEILING_MS),

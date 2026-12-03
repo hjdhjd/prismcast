@@ -7,10 +7,12 @@
  */
 import { STREAM_REGISTRY_ENTRY_KEYS, makeNativeIdentity, makeRegistryEntry, makeSourceAttempt, registerStreamController } from "./registry.helpers.ts";
 import { describe, test } from "node:test";
+import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { assertSameShape } from "../testing.helpers.ts";
 import { getAbortController } from "../utils/index.ts";
 import { makePendingCaptureIdentity } from "./registry.ts";
+import { useStreamsOnClock } from "./streamClock.helpers.ts";
 
 describe("makeRegistryEntry", () => {
 
@@ -109,15 +111,28 @@ describe("makeRegistryEntry", () => {
     assert.deepEqual(entry.info, { lastPlaylistRequest: 0, storeKey: "test-channel" });
   });
 
-  test("startTime is an epoch millisecond instant close to now", () => {
+  test("reads both starts from the stream clock, or from the clock a caller hands it", () => {
 
-    // The factory reads the wall clock for its default. Tests can override with a fixed value if they need deterministic timestamps.
-    const before = Date.now();
-    const entry = makeRegistryEntry();
-    const after = Date.now();
+    // A clock whose time of day stepped back an hour after it started, so its two readings differ, and a start read from another clock differs from both.
+    const clock = new TestClock(1700000000000);
 
-    assert.equal(typeof entry.startTime, "number");
-    assert.ok((entry.startTime >= before) && (entry.startTime <= after), "startTime is current");
+    clock.stepWall(-3600000);
+
+    const handed = makeRegistryEntry({}, { clock });
+
+    assert.deepEqual([ handed.startTime, handed.startMonotonic ], [ clock.now(), clock.monotonic() ], "a handed clock's time of day and monotonic reading");
+
+    const restore = useStreamsOnClock(clock);
+
+    try {
+
+      const entry = makeRegistryEntry();
+
+      assert.deepEqual([ entry.startTime, entry.startMonotonic ], [ clock.now(), clock.monotonic() ], "and by default the stream clock's");
+    } finally {
+
+      restore();
+    }
   });
 
   test("merges overrides shallowly on top of defaults", () => {
@@ -170,12 +185,12 @@ describe("registerStreamController", () => {
 
 describe("makeSourceAttempt", () => {
 
-  test("builds a tune's running record labeled and drawn by its key, begun at the epoch and tuning a URL its key names, and takes every member a row sets", () => {
+  test("builds a tune's running record labeled and drawn by its key, its monotonic start zero, no duration and a URL its key names, and takes every member set", () => {
 
-    assert.deepEqual(makeSourceAttempt({ key: "abc" }), { failover: false, icon: { domain: "abc.test" }, key: "abc", label: "abc", outcome: null, settledAt: null,
-      startedAt: 0, url: "https://abc.test/watch" });
-    assert.deepEqual(makeSourceAttempt({ failover: true, key: "abc", label: "ABC", outcome: { kind: "played" }, settledAt: 2000, startedAt: 1000,
-      url: "https://abc.test/live" }), { failover: true, icon: { domain: "abc.test" }, key: "abc", label: "ABC", outcome: { kind: "played" }, settledAt: 2000,
-      startedAt: 1000, url: "https://abc.test/live" });
+    assert.deepEqual(makeSourceAttempt({ key: "abc" }), { durationMs: null, failover: false, icon: { domain: "abc.test" }, key: "abc", label: "abc", outcome: null,
+      settledAt: null, startMonotonic: 0, url: "https://abc.test/watch" });
+    assert.deepEqual(makeSourceAttempt({ durationMs: 1000, failover: true, key: "abc", label: "ABC", outcome: { kind: "played" }, settledAt: 2000,
+      startMonotonic: 1000, url: "https://abc.test/live" }), { durationMs: 1000, failover: true, icon: { domain: "abc.test" }, key: "abc", label: "ABC",
+      outcome: { kind: "played" }, settledAt: 2000, startMonotonic: 1000, url: "https://abc.test/live" });
   });
 });

@@ -1733,7 +1733,7 @@ describe("isLoginOnScreen / an end's closing state", () => {
     const { counters, ending } = await endWithHeldClose(clock);
 
     assert.equal(isLoginOnScreen(), true, "precondition: the end is closing");
-    assert.equal((clock.nextDeadline ?? -1) - clock.now(), LOGIN_CLOSE_BOUND, "the close is waited for under the end's bound");
+    assert.equal((clock.nextDeadline ?? -1) - clock.monotonic(), LOGIN_CLOSE_BOUND, "the close is waited for under the end's bound");
 
     clock.advance(LOGIN_CLOSE_BOUND);
     await ending;

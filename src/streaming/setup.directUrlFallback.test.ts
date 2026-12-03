@@ -38,6 +38,7 @@ import os from "node:os";
 import path from "node:path";
 import { registerStreamController } from "./registry.helpers.ts";
 import { settleProviderLineupWrites } from "../config/providerLineups.helpers.ts";
+import { systemClock } from "homebridge-plugin-utils";
 import { tuneToChannel } from "../browser/video.ts";
 import { waitUntil } from "homebridge-plugin-utils/testing";
 
@@ -118,6 +119,7 @@ const deps: CreatePageWithCaptureDeps = {
 
     return null;
   },
+  clock: systemClock,
   emulateCaptureSurface: async (): Promise<PixelSize> => SURFACE,
   getCurrentBrowser: async (): Promise<Browser> => ({ newPage: async (): Promise<Page> => makeStubPage() } as unknown as Browser),
   installActivationHeal: async (): Promise<void> => { /* The activation heal is not what this path measures. */ },

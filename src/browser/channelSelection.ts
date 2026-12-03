@@ -465,9 +465,9 @@ export { logAvailableChannels, normalizeChannelName, resolveMatchSelector } from
 export interface SelectChannelOptions {
 
   /**
-   * The clock the pre-selection waits, the scroll poll's cadence and the channel element's wait read. Defaults to the system clock, so a caller that holds no
-   * clock passes nothing. The tune orchestrator threads its own clock here, while the provider strategies behind the shared strategy types keep running on the
-   * poll policy's default.
+   * The clock the pre-selection waits, the scroll poll's cadence and the channel element's wait read, handed on to the strategy the selection dispatches to,
+   * which runs every wait, poll, pause and load of its own on it. Defaults to the system clock, so a caller that holds no clock passes nothing. The tune
+   * orchestrator threads its own clock here, so a tune's provider waits run on the clock the tune does.
    */
   readonly clock?: Clock;
 
@@ -736,8 +736,9 @@ export async function selectChannel(page: Page, profile: ResolvedSiteProfile, op
     }
   }
 
-  // Dispatch to the appropriate strategy via the registry. The strategy receives activeProfile so it sees the resolved category selector when applicable.
-  const result = await entry.execute(page, activeProfile);
+  // Dispatch to the appropriate strategy via the registry. The strategy receives activeProfile so it sees the resolved category selector when applicable, and the
+  // selection's clock, which its own waits run on.
+  const result = await entry.execute(page, activeProfile, { clock });
 
   return result;
 }

@@ -1,22 +1,20 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * preroll.helpers.ts: The preroll encoders the preroll suites share, and the establishment that puts the preroll scheduler on a test clock. Each encoder stands in
- * for FFmpeg at the scheduler's encoder port and answers an encode with a small fragmented MP4 built here box by box - an init segment (ftyp and a moov declaring
- * one video track, and an audio track beside it when a fixture asks for one) followed by one moof and mdat pair per fragment - so a suite drives the real resolve,
- * split and store path, and every populated read behind it, with no FFmpeg binary. The synthetic encoder answers each encode at once; the gated encoder holds each
- * one until the row releases it, so a row can read what the scheduler starts, joins and queues while encodes are running.
+ * preroll.helpers.ts: The preroll encoders the preroll suites share. Each encoder stands in for FFmpeg at the scheduler's encoder port and answers an encode with a
+ * small fragmented MP4 built here box by box - an init segment (ftyp and a moov declaring one video track, and an audio track beside it when a fixture asks for one)
+ * followed by one moof and mdat pair per fragment - so a suite drives the real resolve, split and store path, and every populated read behind it, with no FFmpeg
+ * binary. The synthetic encoder answers each encode at once; the gated encoder holds each one until the row releases it, so a row can read what the scheduler
+ * starts, joins and queues while encodes are running.
  */
 import type { PrerollEncoder, PrerollVariantKey } from "./preroll.ts";
-import { prerollKeyFor, usePrerollSchedulerClock } from "./preroll.ts";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureCodec } from "./codec.ts";
-import type { Clock } from "homebridge-plugin-utils";
 import type { Nullable } from "../types/index.ts";
 import type { StreamSettings } from "../config/streamSettings.ts";
 import { getPresetViewportFor } from "../config/presets.ts";
 import { makeBox } from "../testing.helpers.ts";
+import { prerollKeyFor } from "./preroll.ts";
 import { snapshotStreamSettings } from "../config/streamSettings.ts";
-import { systemClock } from "homebridge-plugin-utils";
 
 // The path the synthetic encoder's resolver answers, standing in for a resolved FFmpeg binary that nothing ever executes.
 export const SYNTHETIC_FFMPEG_PATH = "/synthetic/ffmpeg";
@@ -329,23 +327,5 @@ export function makeGatedPrerollEncoder(output: Buffer): GatedPrerollEncoder {
     resolve: async (): Promise<string | undefined> => SYNTHETIC_FFMPEG_PATH,
     run,
     runs
-  };
-}
-
-/**
- * Puts the preroll scheduler's settle gate on the supplied clock through the production setter, usePrerollSchedulerClock(), and answers the restore that puts it
- * back on the system clock. The gate compares the clock's time against each capture stream's start, so a row that registers its entries with start instants on the
- * same clock drives the settle period and the settle timer with that clock's advance alone, and nothing the row arms outlives the restore, which retires the
- * timer the row's clock held.
- * @param clock - The clock the gate reads and the settle timer arms on until the restore.
- * @returns The restore, which puts the scheduler back on the system clock.
- */
-export function usePrerollSchedulerOnClock(clock: Clock): () => void {
-
-  usePrerollSchedulerClock(clock);
-
-  return (): void => {
-
-    usePrerollSchedulerClock(systemClock);
   };
 }

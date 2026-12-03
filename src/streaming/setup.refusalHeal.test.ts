@@ -29,6 +29,7 @@ import { createPageWithCapture } from "./setup.ts";
 import { makeCaptureStreamDouble } from "../testing.helpers.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
+import { systemClock } from "homebridge-plugin-utils";
 
 // The two browser instances a row can tell apart: the one the refused attempt ran against, and the one a relaunch would publish in its place.
 const REFUSING_BROWSER = { connected: true } as unknown as Browser;
@@ -95,6 +96,7 @@ const deps: CreatePageWithCaptureDeps = {
 
     return verdictAnswer();
   },
+  clock: systemClock,
   emulateCaptureSurface: async (): Promise<PixelSize> => ({ height: 1080, width: 1920 }),
   getCurrentBrowser: async (): Promise<Browser> => {
 

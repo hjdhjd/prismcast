@@ -375,7 +375,7 @@ interface TvEverywhereLoginRun extends TvEverywhereLoginPage {
   // The tag of the switch the TV Everywhere login reads, Channel Website's for a site and the record's own for a sign-in record.
   readonly tag: string;
 
-  // The clock's reading at which the cap ends the TV Everywhere login, set as the page's work begins.
+  // The clock's monotonic reading at which the cap ends the TV Everywhere login, set as the page's work begins.
   capAt: number;
 
   // The registrable domain the tab had committed when the standing wait found the link control, or null before then, which onSiteDomains reads beside the
@@ -385,7 +385,7 @@ interface TvEverywhereLoginRun extends TvEverywhereLoginPage {
   // Whether the page or a window raised a JavaScript dialog, which stops the TV Everywhere login at the next turn.
   dialogShown: boolean;
 
-  // When the first try's limit comes due, once the first try has begun, past which an impaired browser gives way.
+  // The clock's monotonic reading at which the first try's limit comes due, once the first try has begun, past which an impaired browser gives way.
   firstTryLimitAt: Nullable<number>;
 
   // Whether a try reached a provider's login page, which names the stop when the providers run out.
@@ -402,7 +402,7 @@ interface TvEverywhereLoginRun extends TvEverywhereLoginPage {
 
 /**
  * What the page's walk carries: the TV Everywhere login, the page, the network watch over the page and its windows, and the latest tile click, its
- * instant and its provider.
+ * instant as the clock's monotonic reading, which the watch's readings since the click are read against, and its provider.
  */
 interface TvEverywhereLoginSession {
 
@@ -440,8 +440,8 @@ interface TurnScope {
 /* What a wait does at each turn and when it lapses: the scope of the tab's read and its windows', which every turn reads before the wait's own turn, or null for
  * a wait that reads no page; the wait's end at its provider's login page, which the try's watch alone hands, asking for that provider's guide read and answering
  * the value that ends the wait there, so a password or email field on a page off the site's own domains ends that wait rather than the TV Everywhere login; the
- * wait's own turn, handed the turn's read where the wait reads the page and answering a value that ends the wait or null; and the clock's reading at which it
- * lapses.
+ * wait's own turn, handed the turn's read where the wait reads the page and answering a value that ends the wait or null; and the clock's monotonic reading at
+ * which it lapses.
  */
 type TurnWait<T> = { readonly lapseAt: number; readonly loginPage?: () => T; readonly scope: TurnScope; readonly turn: (read: TurnRead) => Promise<Nullable<T>> } |
   { readonly lapseAt: number; readonly loginPage?: never; readonly scope: null; readonly turn: () => Promise<Nullable<T>> };
@@ -454,7 +454,8 @@ type TurnPoll<T> = TvEverywhereLoginOutcome | { readonly kind: "lapsed"; readonl
 type PageLoad = { readonly kind: "loaded" | "loading" } | { readonly error: unknown; readonly kind: "failed" };
 
 // What a wait for the provider's tile shares with the try and when it lapses: the try's answers over the tile, which each of the try's tile waits reads and
-// sets, the clock's reading at which it lapses, and what each of its reads does for a picker's search box, finding it or counting the labels the search left.
+// sets, the clock's monotonic reading at which it lapses, and what each of its reads does for a picker's search box, finding it or counting the labels the
+// search left.
 interface TileWaitScope {
 
   readonly answers: TileAnswers;
@@ -1067,7 +1068,7 @@ function giveWayReason({ deps, firstTryLimitAt, tag }: TvEverywhereLoginRun): Nu
     return "a login is on screen";
   }
 
-  return ((firstTryLimitAt !== null) && (deps.clock.now() >= firstTryLimitAt) && (deps.getCaptureImpairment() !== null)) ? "the browser is impaired" : null;
+  return ((firstTryLimitAt !== null) && (deps.clock.monotonic() >= firstTryLimitAt) && (deps.getCaptureImpairment() !== null)) ? "the browser is impaired" : null;
 }
 
 /**
@@ -1115,7 +1116,7 @@ async function linkSite(run: TvEverywhereLoginRun, page: Page): Promise<TvEveryw
 
   const { deps } = run;
 
-  run.capAt = deps.clock.now() + ATTEMPT_CAP_MS;
+  run.capAt = deps.clock.monotonic() + ATTEMPT_CAP_MS;
 
   using watch = watchLinkAnswers({ clock: deps.clock, page });
 
@@ -1229,7 +1230,7 @@ async function holdLink(session: TvEverywhereLoginSession, by: string): Promise<
   LOG.debug("browser:tvEverywhereLogin", "Holding the page of %s open until the site uses its link through %s, for up to %ds.", run.name, getSignInName(by),
     LINK_HOLD_MS / 1000);
 
-  const held = await pollTurns(session, { lapseAt: run.deps.clock.now() + LINK_HOLD_MS, scope: null,
+  const held = await pollTurns(session, { lapseAt: run.deps.clock.monotonic() + LINK_HOLD_MS, scope: null,
     turn: async (): Promise<Nullable<true>> => (isPageGone(page) || watch.used(lastTile?.at)) ? true : null });
 
   return (held.kind === "aborted") ? held : { by, kind: "linked" };
@@ -1246,7 +1247,7 @@ async function holdLink(session: TvEverywhereLoginSession, by: string): Promise<
 async function walkTries(session: TvEverywhereLoginSession): Promise<TvEverywhereLoginOutcome> {
 
   const { page, run, watch } = session;
-  const startedAt = run.deps.clock.now();
+  const startedAt = run.deps.clock.monotonic();
 
   // The standing link: the page wait for the link control, which a confirmed reading ends early. The domain the tab committed where it found the control is
   // recorded once, at that finding, since a site's listed address can land on another domain, which stays one of the site's own: the overlay poll still
@@ -1397,7 +1398,7 @@ async function returnToPage(session: TvEverywhereLoginSession): Promise<Nullable
 async function tryProvider(session: TvEverywhereLoginSession, provider: TvProvider): Promise<TvEverywhereLoginOutcome | TryEnd> {
 
   const { run } = session;
-  const limitAt = run.deps.clock.now() + ATTEMPT_DEADLINE_MS;
+  const limitAt = run.deps.clock.monotonic() + ATTEMPT_DEADLINE_MS;
 
   run.firstTryLimitAt ??= limitAt;
 
@@ -1435,7 +1436,7 @@ async function clickLinkControl(session: TvEverywhereLoginSession): Promise<Null
 
   let agreed = false;
 
-  const waited = await pollTurns(session, { lapseAt: run.deps.clock.now() + PAGE_WAIT_MS, scope: { control: true, search: null, tile: null },
+  const waited = await pollTurns(session, { lapseAt: run.deps.clock.monotonic() + PAGE_WAIT_MS, scope: { control: true, search: null, tile: null },
     turn: async (read): Promise<Nullable<TvEverywhereLoginOutcome | true>> => {
 
       const linked = watchEnd(session);
@@ -1513,7 +1514,7 @@ async function clickLinkControl(session: TvEverywhereLoginSession): Promise<Null
 async function clickTile(session: TvEverywhereLoginSession, provider: TvProvider): Promise<Nullable<TvEverywhereLoginOutcome | TryEnd>> {
 
   const answers: TileAnswers = { agree: false, decline: false };
-  const waited = await waitForTile(session, provider, { answers, lapseAt: session.run.deps.clock.now() + PAGE_WAIT_MS, search: "field" });
+  const waited = await waitForTile(session, provider, { answers, lapseAt: session.run.deps.clock.monotonic() + PAGE_WAIT_MS, search: "field" });
 
   switch(waited.kind) {
 
@@ -1594,7 +1595,7 @@ async function searchPicker(session: TvEverywhereLoginSession, provider: TvProvi
 
   LOG.debug("browser:tvEverywhereLogin", "Typed the name of %s into the picker's search box on %s.", providerName(provider), landedPageOf(page));
 
-  const waited = await waitForTile(session, provider, { answers, lapseAt: run.deps.clock.now() + SEARCH_TILE_WAIT_MS, search: "scoped" });
+  const waited = await waitForTile(session, provider, { answers, lapseAt: run.deps.clock.monotonic() + SEARCH_TILE_WAIT_MS, search: "scoped" });
 
   switch(waited.kind) {
 
@@ -1664,7 +1665,7 @@ async function waitForTile(session: TvEverywhereLoginSession, provider: TvProvid
       return null;
     }
 
-    session.lastTile = { at: run.deps.clock.now(), provider };
+    session.lastTile = { at: run.deps.clock.monotonic(), provider };
 
     return { kind: "clicked" };
   } });
@@ -1711,13 +1712,13 @@ async function waitForTile(session: TvEverywhereLoginSession, provider: TvProvid
  * read in its place, as answerTryLimit states.
  * @param session - The page's walk.
  * @param provider - The provider the try is for.
- * @param limitAt - When the try's limit comes due.
+ * @param limitAt - The clock's monotonic reading at which the try's limit comes due.
  * @returns How the try ended, or the TV Everywhere login's end.
  */
 async function watchTry(session: TvEverywhereLoginSession, provider: TvProvider, limitAt: number): Promise<TvEverywhereLoginOutcome | TryEnd> {
 
   const { run, watch } = session;
-  const tileAt = session.lastTile?.at ?? run.deps.clock.now();
+  const tileAt = session.lastTile?.at ?? run.deps.clock.monotonic();
   const loginHosts = loginHostsOf(provider);
   const askPages = getSiteAskPages(run.url);
 
@@ -1770,7 +1771,7 @@ async function watchTry(session: TvEverywhereLoginSession, provider: TvProvider,
 
         if((act !== null) && !seenAt.has(act)) {
 
-          seenAt.set(act, run.deps.clock.now());
+          seenAt.set(act, run.deps.clock.monotonic());
         }
       }
 
@@ -1789,7 +1790,7 @@ async function watchTry(session: TvEverywhereLoginSession, provider: TvProvider,
         }
       }
 
-      const now = run.deps.clock.now();
+      const now = run.deps.clock.monotonic();
       const onLoginHost = urls.some((url) => {
 
         const hostname = URL.parse(url)?.hostname ?? "";
@@ -1838,7 +1839,7 @@ async function watchTry(session: TvEverywhereLoginSession, provider: TvProvider,
  * reading it ends the TV Everywhere login unfinished, naming the provider whose link the record's guide read is then asked to confirm.
  * @param session - The page's walk.
  * @param provider - The provider the try is for.
- * @param tileAt - The instant of the try's tile click.
+ * @param tileAt - The clock's monotonic reading at the try's tile click.
  * @returns The try refused, the subject linked through the provider, or the TV Everywhere login stopped with no answer, a sign-in record's ended unfinished.
  */
 async function answerTryLimit(session: TvEverywhereLoginSession, provider: TvProvider, tileAt: number): Promise<TvEverywhereLoginOutcome | TryEnd> {
@@ -1935,7 +1936,7 @@ function turnEnd(session: TvEverywhereLoginSession): Nullable<TvEverywhereLoginO
     return { kind: "verified" };
   }
 
-  if(run.deps.clock.now() >= run.capAt) {
+  if(run.deps.clock.monotonic() >= run.capAt) {
 
     return watchEnd(session) ?? stopped("noAnswer", "no answer before its time ran out");
   }
@@ -2148,7 +2149,7 @@ async function pollTurns<T>(session: TvEverywhereLoginSession, wait: TurnWait<T>
       return { kind: "satisfied", value };
     }
 
-    if(run.deps.clock.now() >= wait.lapseAt) {
+    if(run.deps.clock.monotonic() >= wait.lapseAt) {
 
       return { kind: "lapsed", read };
     }

@@ -137,7 +137,8 @@ export interface OpenSharedWindowTabContext {
   // The ceiling on the whole open. Defaults to this module's own, which sits under the deadline a capture start runs under.
   readonly ceilingMs?: number;
 
-  // The time port the ceiling runs on. Defaults to the system clock; tests inject a virtual clock.
+  // The time port the ceiling runs on, what is left of it read as a difference of its monotonic readings. Defaults to the system clock; tests inject a
+  // virtual clock.
   readonly clock?: Clock;
 
   // The shared window's resolver and the capture module's lookup.
@@ -380,7 +381,8 @@ async function setWindowState(extension: CaptureExtension, windowId: number, sta
  * @param extension - The browser's capture extension, whose worker the update and the reads run in.
  * @param windowId - The window to minimize.
  * @param signal - The bound the update and the reads run under.
- * @param clock - Clock driving the settle, the read-back's cadence and its elapsed measurement. Defaults to the system clock; tests inject a virtual clock.
+ * @param clock - Clock driving the settle, the read-back's cadence and its elapsed measurement, a difference of its monotonic readings. Defaults to the system
+ *   clock; tests inject a virtual clock.
  */
 export async function minimizeWindow(extension: CaptureExtension, windowId: number, signal: AbortSignal, clock: Clock = systemClock): Promise<void> {
 
@@ -397,11 +399,11 @@ export async function minimizeWindow(extension: CaptureExtension, windowId: numb
     return;
   }
 
-  const startedAt = clock.now();
+  const startedAt = clock.monotonic();
   const outcome = await pollUntil({ cadenceMs: WINDOW_STATE_POLL_MS, ceilingMs: WINDOW_RESTORE_CEILING_MS, clock,
     read: async (): Promise<Nullable<string>> => readWindowState(extension, windowId, signal), until: (state: Nullable<string>): boolean => state === "minimized" });
 
-  LOG.debug("browser:lifecycle", "The window reported %s %dms after the minimize was sent (%d reads).", outcome.value ?? "no state", clock.now() - startedAt,
+  LOG.debug("browser:lifecycle", "The window reported %s %dms after the minimize was sent (%d reads).", outcome.value ?? "no state", clock.monotonic() - startedAt,
     outcome.reads);
 }
 
@@ -416,14 +418,15 @@ export async function minimizeWindow(extension: CaptureExtension, windowId: numb
  * @param extension - The browser's capture extension, whose worker the update and the reads run in.
  * @param windowId - The window to restore.
  * @param signal - The bound the update and the reads run under.
- * @param clock - Clock driving the confirmation cadence and its elapsed measurement. Defaults to the system clock; tests inject a virtual clock.
+ * @param clock - Clock driving the confirmation cadence and its elapsed measurement, a difference of its monotonic readings. Defaults to the system clock;
+ *   tests inject a virtual clock.
  */
 export async function unminimizeWindow(extension: CaptureExtension, windowId: number, signal: AbortSignal, clock: Clock = systemClock): Promise<void> {
 
   await setWindowState(extension, windowId, "normal", signal);
 
   // Confirm the restore against Chrome's own report rather than against the update's answer, which arrives while the window manager is still working.
-  const startedAt = clock.now();
+  const startedAt = clock.monotonic();
   const outcome = await pollUntil({ cadenceMs: WINDOW_STATE_POLL_MS, ceilingMs: WINDOW_RESTORE_CEILING_MS, clock,
     read: async (): Promise<Nullable<string>> => readWindowState(extension, windowId, signal), until: (state: Nullable<string>): boolean => state === "normal" });
 
@@ -437,7 +440,7 @@ export async function unminimizeWindow(extension: CaptureExtension, windowId: nu
       formatProseDuration(WINDOW_RESTORE_CEILING_MS), outcome.value ?? "unknown");
   } else {
 
-    LOG.debug("browser:lifecycle", "The window reported its restore complete after %dms (%d reads).", clock.now() - startedAt, outcome.reads);
+    LOG.debug("browser:lifecycle", "The window reported its restore complete after %dms (%d reads).", clock.monotonic() - startedAt, outcome.reads);
   }
 }
 
@@ -500,9 +503,9 @@ async function openTab(browser: Browser, context: OpenSharedWindowTabContext): P
    * a fallback's.
    */
   const lapse = new Error("The capture extension's window did not take a new tab within " + formatProseDuration(ceilingMs) + ".");
-  const deadline = clock.now() + ceilingMs;
+  const deadline = clock.monotonic() + ceilingMs;
   const ceiling = timeoutSignal(ceilingMs, { clock, reason: lapse });
-  const bounded = async <T>(work: Promise<T>): Promise<T> => waitWithTimeout(work, Math.max(1, deadline - clock.now()), { clock, reason: lapse });
+  const bounded = async <T>(work: Promise<T>): Promise<T> => waitWithTimeout(work, Math.max(1, deadline - clock.monotonic()), { clock, reason: lapse });
 
   // The tab this open produced, for as long as there is one that might still need closing.
   let opened: Nullable<Page> = null;

@@ -21,7 +21,8 @@
  * site data actually revives one remains a field observation rather than something asserted here.
  *
  * waitOnGuide and waitOnTunePage hold a stream's page waits on the shared page wait, with the readinesses untilSelector and untilRead build. Their rows drive
- * the general page double on a mocked or virtual clock: each window, the stream's and the caller's endings and the page's close, and what a wait leaves behind.
+ * the general page double on the library's test clock, which each wait is handed: each window, the stream's and the caller's endings and the page's close, and
+ * what a wait leaves behind.
  *
  * walkIntoDraft runs one discovery walk into a draft of a real provider cache, and its rows read what its answer projects from the draft's mark. untilCountHolds is
  * the rule a settling guide read and Sling's cache wait share, read as a table, and settleGuideRead's rows drive the rule through the shared guide wait on mocked timers.
@@ -42,7 +43,6 @@ import type { FakePage } from "../../testing.helpers.ts";
 import type { LogEntry } from "../../utils/logEmitter.shared.ts";
 import { NAVIGATION_RELEASE_MARGIN_MS } from "../navigation.ts";
 import type { PageWaitError } from "../pageWait.ts";
-import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { createProviderChannelCache } from "./cache.ts";
 import { getEventListeners } from "node:events";
@@ -1382,60 +1382,59 @@ describe("waitOnGuide", () => {
   }
 
   /**
-   * Moves the row's mocked clock and lets every continuation the move released run.
-   * @param t - The row's test context.
+   * Moves the row's clock and lets every continuation the move released run.
+   * @param clock - The row's clock.
    * @param ms - How far to move it.
    */
-  async function tick(t: TestContext, ms: number): Promise<void> {
+  async function tick(clock: TestClock, ms: number): Promise<void> {
 
-    t.mock.timers.tick(ms);
+    clock.advance(ms);
 
     await immediate();
     await immediate();
   }
 
   /**
-   * Moves the row's mocked clock in steps, raising a request on the page after each, so the page keeps making progress the whole way.
-   * @param t - The row's test context.
+   * Moves the row's clock in steps, raising a request on the page after each, so the page keeps making progress the whole way.
+   * @param clock - The row's clock.
    * @param fake - The page double.
    * @param ms - How far to move the clock.
    */
-  async function tickBusy(t: TestContext, fake: FakePage, ms: number): Promise<void> {
+  async function tickBusy(clock: TestClock, fake: FakePage, ms: number): Promise<void> {
 
     for(let moved = 0; moved < ms; moved += 5000) {
 
       // eslint-disable-next-line no-await-in-loop -- Each step lets the wait read the request before the clock moves on.
-      await tick(t, Math.min(5000, ms - moved));
+      await tick(clock, Math.min(5000, ms - moved));
       fake.emit("request", makePageRequest({ url: "https://guide.example/beacon" }));
     }
   }
 
   /**
-   * Starts a guide wait for an element that never renders, under the tune's stream when the row asks for one, on the row's mock timers.
-   * @param t - The row's test context.
+   * Starts a guide wait for an element that never renders, under the tune's stream when the row asks for one, on the row's clock.
+   * @param clock - The row's clock, which the wait and the page double are handed.
    * @param options - The caller's signal, whether the wait runs under the tune's stream, and the window the wait names.
    * @returns The page double and the wait's outcome reader.
    */
-  function startWait(t: TestContext, options: { signal?: AbortSignal; tune?: boolean; windowMs?: number } = {}): { fake: FakePage; outcome: () => unknown } {
+  function startWait(clock: TestClock, options: { signal?: AbortSignal; tune?: boolean; windowMs?: number } = {}): { fake: FakePage; outcome: () => unknown } {
 
-    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
-
-    const fake = makeFakePage({ documentReadyState: "complete" });
-    const wait = async (): Promise<void> => waitOnGuide({ describe: "the test guide", page: fake.page, ready: untilSelector(fake.page, "li.channel-row"),
+    const fake = makeFakePage({ clock, documentReadyState: "complete" });
+    const wait = async (): Promise<void> => waitOnGuide({ clock, describe: "the test guide", page: fake.page, ready: untilSelector(fake.page, "li.channel-row"),
       signal: options.signal, windowMs: options.windowMs });
 
     return { fake, outcome: track((options.tune === true) ? runWithStreamContext({ streamId: TUNE_STREAM }, wait) : wait()) };
   }
 
-  test("on a tune, holds the video timeout as its ceiling and its stall window, so a busy page that never renders the guide gives up there", async (t) => {
+  test("on a tune, holds the video timeout as its ceiling and its stall window, so a busy page that never renders the guide gives up there", async () => {
 
-    const { fake, outcome } = startWait(t, { tune: true });
+    const clock = new TestClock();
+    const { fake, outcome } = startWait(clock, { tune: true });
 
-    await tickBusy(t, fake, CONFIG.streaming.videoTimeout - 1);
+    await tickBusy(clock, fake, CONFIG.streaming.videoTimeout - 1);
 
     assert.equal(outcome(), "pending", "the busy page holds the wait up to the video timeout");
 
-    await tick(t, 1);
+    await tick(clock, 1);
 
     const error = outcome();
 
@@ -1453,44 +1452,47 @@ describe("waitOnGuide", () => {
     registerAbortController(TUNE_STREAM, controller);
     t.after(() => { unregisterAbortController(TUNE_STREAM); });
 
-    const { fake, outcome } = startWait(t, { tune: true });
+    const clock = new TestClock();
+    const { fake, outcome } = startWait(clock, { tune: true });
 
-    await tick(t, 1000);
+    await tick(clock, 1000);
 
     assert.equal(getEventListeners(controller.signal, "abort").length, 1, "precondition: the wait listens to the stream's signal");
 
     controller.abort(new Error("The stream ended."));
-    await tick(t, 0);
+    await tick(clock, 0);
 
     assert.equal((outcome() as Error).message, "The stream ended.", "the stream's end ends the wait at once, with the stream's reason");
     assert.equal(fake.listeners.length, 0, "the wait left no listener on the page");
     assert.equal(getEventListeners(controller.signal, "abort").length, 0, "nor on the stream's signal");
 
-    await tick(t, DISCOVERY_WALK_TIMEOUT);
+    await tick(clock, DISCOVERY_WALK_TIMEOUT);
 
     assert.equal(debug.mock.calls.filter((call) => call.arguments[0] === "browser:pageWait").length, 0, "and no timer of the wait fired after it ended");
   });
 
-  test("on a tune, ends at once when the page closes", async (t) => {
+  test("on a tune, ends at once when the page closes", async () => {
 
-    const { fake, outcome } = startWait(t, { tune: true });
+    const clock = new TestClock();
+    const { fake, outcome } = startWait(clock, { tune: true });
 
-    await tick(t, 1000);
+    await tick(clock, 1000);
     fake.emit("close");
-    await tick(t, 0);
+    await tick(clock, 0);
 
     assert.equal((outcome() as Error).message, "Target closed while waiting for the test guide.", "the page's close ends the wait at once");
   });
 
-  test("on a background read, holds while the page makes progress past the video timeout, up to the walk's budget", async (t) => {
+  test("on a background read, holds while the page makes progress past the video timeout, up to the walk's budget", async () => {
 
-    const { fake, outcome } = startWait(t);
+    const clock = new TestClock();
+    const { fake, outcome } = startWait(clock);
 
-    await tickBusy(t, fake, DISCOVERY_WALK_TIMEOUT - 1);
+    await tickBusy(clock, fake, DISCOVERY_WALK_TIMEOUT - 1);
 
     assert.equal(outcome(), "pending", "the busy page holds the wait past the video timeout, to the walk's budget");
 
-    await tick(t, 1);
+    await tick(clock, 1);
 
     const error = outcome();
 
@@ -1499,15 +1501,16 @@ describe("waitOnGuide", () => {
     assert.equal(error.elapsedMs, DISCOVERY_WALK_TIMEOUT, "the walk's budget in");
   });
 
-  test("on a background read, gives a page that shows no progress up at the video timeout", async (t) => {
+  test("on a background read, gives a page that shows no progress up at the video timeout", async () => {
 
-    const { outcome } = startWait(t);
+    const clock = new TestClock();
+    const { outcome } = startWait(clock);
 
-    await tick(t, CONFIG.streaming.videoTimeout - 1);
+    await tick(clock, CONFIG.streaming.videoTimeout - 1);
 
     assert.equal(outcome(), "pending", "the quiet page holds the wait for the stall window");
 
-    await tick(t, 1);
+    await tick(clock, 1);
 
     const error = outcome();
 
@@ -1515,23 +1518,22 @@ describe("waitOnGuide", () => {
     assert.equal(error.kind, "stalled", "on the stall");
   });
 
-  test("a named window holds as the ceiling and the stall window on a tune and a background read alike", async (t) => {
+  test("a named window holds as the ceiling and the stall window on a tune and a background read alike", async () => {
 
     for(const tune of [ true, false ]) {
 
-      const { fake, outcome } = startWait(t, { tune, windowMs: 5000 });
+      const clock = new TestClock();
+      const { fake, outcome } = startWait(clock, { tune, windowMs: 5000 });
 
-      // eslint-disable-next-line no-await-in-loop -- Each path's wait runs on the clock in turn.
-      await tickBusy(t, fake, 4999);
+      // eslint-disable-next-line no-await-in-loop -- Each path's wait runs on its own clock in turn.
+      await tickBusy(clock, fake, 4999);
 
       assert.equal(outcome(), "pending", "the busy page holds the wait to its window, " + (tune ? "on a tune" : "on a background read"));
 
-      // eslint-disable-next-line no-await-in-loop -- Each path's wait runs on the clock in turn.
-      await tick(t, 1);
+      // eslint-disable-next-line no-await-in-loop -- Each path's wait runs on its own clock in turn.
+      await tick(clock, 1);
 
       assert.equal((outcome() as PageWaitError).elapsedMs, 5000, "and the wait gives up there, " + (tune ? "on a tune" : "on a background read"));
-
-      t.mock.timers.reset();
     }
   });
 
@@ -1559,9 +1561,10 @@ describe("waitOnGuide", () => {
     registerAbortController(TUNE_STREAM, stream);
     t.after(() => { unregisterAbortController(TUNE_STREAM); });
 
-    const { fake, outcome } = startWait(t, { signal: caller.signal, tune: true });
+    const clock = new TestClock();
+    const { fake, outcome } = startWait(clock, { signal: caller.signal, tune: true });
 
-    await tick(t, 1000);
+    await tick(clock, 1000);
 
     const joined = joinedFor(caller.signal);
 
@@ -1569,23 +1572,22 @@ describe("waitOnGuide", () => {
     assert.equal(getEventListeners(joined, "abort").length, 1, "precondition: the wait listens on the joined signal");
 
     caller.abort(new Error("The pass superseded the wait."));
-    await tick(t, 0);
+    await tick(clock, 0);
 
     assert.equal((outcome() as Error).message, "The pass superseded the wait.", "the caller's signal ends the wait with its reason");
     assert.equal(fake.listeners.length, 0, "and the wait left nothing on the page");
 
-    t.mock.timers.reset();
-
     const live = new AbortController();
-    const { outcome: windowOutcome } = startWait(t, { signal: live.signal, tune: true, windowMs: 5000 });
+    const windowClock = new TestClock();
+    const { outcome: windowOutcome } = startWait(windowClock, { signal: live.signal, tune: true, windowMs: 5000 });
 
-    await tick(t, 0);
+    await tick(windowClock, 0);
 
     const windowJoined = joinedFor(live.signal);
 
     assert.ok(windowJoined && (getEventListeners(windowJoined, "abort").length === 1), "precondition: a second joined wait listens on its own joined signal");
 
-    await tick(t, 5000);
+    await tick(windowClock, 5000);
 
     assert.ok(isPageWaitError(windowOutcome()), "precondition: that wait gave up at its window, with neither signal aborted");
     assert.equal(getEventListeners(windowJoined, "abort").length, 0, "and took its listener off the signal it joined");
@@ -1600,11 +1602,12 @@ describe("waitOnGuide", () => {
     registerAbortController(TUNE_STREAM, stream);
     t.after(() => { unregisterAbortController(TUNE_STREAM); });
 
-    const { fake, outcome } = startWait(t, { signal: caller.signal, tune: true });
+    const clock = new TestClock();
+    const { fake, outcome } = startWait(clock, { signal: caller.signal, tune: true });
 
-    await tick(t, 1000);
+    await tick(clock, 1000);
     stream.abort(new Error("The stream ended."));
-    await tick(t, 0);
+    await tick(clock, 0);
 
     assert.equal((outcome() as Error).message, "The stream ended.", "the stream's end ends the wait at once with its reason, the caller's signal still live");
     assert.equal(fake.listeners.length, 0, "and the wait left nothing on the page");
@@ -1622,35 +1625,34 @@ describe("waitOnGuide", () => {
       [ "li.channel-row", { signal: slice.signal, timeout: 0, visible: true } ] ], "each wait takes the slice's signal with its own timer off");
   });
 
-  test("a read readiness reads on its cadence until a read answers, and rejects with its slice's reason when the slice ends", async (t) => {
+  test("a read readiness reads on its cadence until a read answers, and rejects with its slice's reason when the slice ends", async () => {
 
-    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
-
+    const clock = new TestClock();
     const answers = [ 0, 0, 2 ];
     const reads: number[] = [];
     const read = async (): Promise<number> => {
 
-      reads.push(Date.now());
+      reads.push(clock.now());
 
       return answers[reads.length - 1] ?? 0;
     };
-    const answered = track(untilRead({ cadenceMs: 250, read, until: (count: number): boolean => count > 0 })({ signal: new AbortController().signal,
+    const answered = track(untilRead({ cadenceMs: 250, clock, read, until: (count: number): boolean => count > 0 })({ signal: new AbortController().signal,
       timeoutMs: 1000 }));
 
-    await tick(t, 0);
-    await tick(t, 250);
-    await tick(t, 250);
+    await tick(clock, 0);
+    await tick(clock, 250);
+    await tick(clock, 250);
 
     assert.equal(answered(), 2, "the readiness answers with the read that met the condition");
     assert.deepEqual(reads, [ 0, 250, 500 ], "reading once per cadence");
 
     const slice = new AbortController();
-    const ended = track(untilRead({ cadenceMs: 250, read: async (): Promise<number> => 0, until: (count: number): boolean => count > 0 })({ signal: slice.signal,
+    const ended = track(untilRead({ cadenceMs: 250, clock, read: async (): Promise<number> => 0, until: (count: number): boolean => count > 0 })({ signal: slice.signal,
       timeoutMs: 1000 }));
 
-    await tick(t, 250);
+    await tick(clock, 250);
     slice.abort(new Error("The slice ended."));
-    await tick(t, 0);
+    await tick(clock, 0);
 
     assert.equal((ended() as Error).message, "The slice ended.", "a slice that ends rejects the readiness with its reason");
   });

@@ -8,11 +8,13 @@
  */
 import type { StatusEventType, StreamStatus, SystemStatus } from "./statusEmitter.shared.ts";
 import { createInitialStreamStatus, emitChannelUpdate, emitLoginAlert, emitLoginCheck, emitStreamAdded, emitStreamHealthChanged, emitStreamRemoved,
-  emitSystemStatusChanged, getStatusSnapshot, getStreamStatus, projectSiteIcon, removeStreamStatus, streamDurationAt, subscribeToStatus } from "./statusEmitter.ts";
+  emitSystemStatusChanged, getStatusSnapshot, getStreamStatus, projectSiteIcon, projectSourceAttempts, removeStreamStatus, streamDurationAt,
+  subscribeToStatus } from "./statusEmitter.ts";
 import { describe, test } from "node:test";
 import { DOMAIN_CONFIG } from "../providers/index.ts";
 import assert from "node:assert/strict";
 import { extractDomain } from "../utils/index.ts";
+import { makeSourceAttempt } from "./registry.helpers.ts";
 
 /* makeStreamStatus returns a fully-populated StreamStatus for use as a registration payload. The shape is what callers pass into emitStreamAdded - in production
  * code, createInitialStreamStatus produces this shape. We keep a local builder so individual tests can override specific fields without rebuilding the whole record.
@@ -41,7 +43,6 @@ function makeStreamStatus(overrides: Partial<StreamStatus> = {}): StreamStatus {
     id,
     lastIssueTime: null,
     lastIssueType: null,
-    lastRecoveryTime: null,
     logoUrl: "",
     memoryBytes: 0,
     nativeBandwidth: 0,
@@ -83,6 +84,26 @@ describe("streamDurationAt", () => {
 
     // A start 65.4 seconds before the instant counts 65 and one 65.5 seconds before it counts 66: half a second rounds up and less rounds down.
     assert.deepEqual([ streamDurationAt(1000000, 1065400), streamDurationAt(1000000, 1065500) ], [ 65, 66 ]);
+  });
+});
+
+describe("projectSourceAttempts", () => {
+
+  test("lists each settled record by how long it took and the time of day it settled at, and no row for a record still running", () => {
+
+    /* Each record's duration differs from the gap between its settle and any other instant the row holds, so a projection that derived a duration from the
+     * instants, rather than carrying the one the record measured, reads otherwise. The running record has a start and no settle, and lists no row.
+     */
+    const limit = { excused: true, kind: "next", marks: false, phrase: "is at its stream limit", reason: "limit" } as const;
+    const rows = projectSourceAttempts([
+      makeSourceAttempt({ durationMs: 4000, key: "hulu", label: "Hulu", outcome: limit, settledAt: 1700000002000, startMonotonic: 5000 }),
+      makeSourceAttempt({ durationMs: 61000, key: "espn", label: "ESPN", outcome: { kind: "played" }, settledAt: 1700000090000, startMonotonic: 9000 }),
+      makeSourceAttempt({ key: "sling", label: "Sling TV", startMonotonic: 70000 })
+    ]);
+
+    assert.deepEqual(rows, [ { durationMs: 4000, icon: { domain: "hulu.test" }, label: "Hulu", phrase: "is at its stream limit", settledAt: 1700000002000 },
+      { durationMs: 61000, icon: { domain: "espn.test" }, label: "ESPN", phrase: null, settledAt: 1700000090000 } ],
+    "each settled record's duration and time of day, in the order the attempts began, and no row for the one still running");
   });
 });
 
@@ -133,8 +154,8 @@ describe("createInitialStreamStatus", () => {
       numericStreamId: 7,
       serviceName: "ESPN",
       sourceAttempts: [
-        { icon: { domain: "hulu.com", iconUrl: "https://www.hulu.com/icon.png" }, label: "Hulu", phrase: "is at its stream limit", settledAt: 2000, startedAt: 0 },
-        { icon: { domain: "espn.com" }, label: "ESPN", phrase: null, settledAt: 9000, startedAt: 2000 }
+        { durationMs: 2000, icon: { domain: "hulu.com", iconUrl: "https://www.hulu.com/icon.png" }, label: "Hulu", phrase: "is at its stream limit", settledAt: 2000 },
+        { durationMs: 7000, icon: { domain: "espn.com" }, label: "ESPN", phrase: null, settledAt: 9000 }
       ],
       startTime: 0,
       streamingMode: "native",

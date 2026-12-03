@@ -14,9 +14,10 @@
  * the channel's GUID; the lookup's bound rows hold that request open, ending it at its own bound or with the tune's stream. Every channel name and identifier
  * here is invented.
  *
- * A walk and a tune that meet the profile screen pause on the system clock - each press's settle, the pass's polls - and the provider takes no clock, so a row
- * that meets the screen puts its pauses on the runner's mock timers through mockPagePauses and awaits the provider through the settle it returns, which steps
- * the mocked clock until the provider answers.
+ * A walk and a tune that meet the profile screen pause - each press's settle, the pass's polls - on the clock their entry is handed, the system clock unless a
+ * row hands one, so a row that meets the screen and hands none puts its pauses on the runner's mock timers through mockPagePauses and awaits the provider
+ * through the settle it returns, which steps the mocked clock until the provider answers. The walk whose guide load never finishes runs on a test clock the
+ * row hands its entry.
  */
 import type { ChannelSelectionProfile, DiscoveredChannel, GuideLineup, Nullable } from "../../types/index.ts";
 import { DISCOVERY_WALK_TIMEOUT, normalizeChannelName } from "../../browser/tuning/shared.ts";
@@ -24,11 +25,13 @@ import type { FakePage, PauseSettle } from "../../testing.helpers.ts";
 import type { HTTPRequest, Page } from "puppeteer-core";
 import { LOG, TimeLimitError, formatProseDuration, initDebugFilter, registerAbortController, runWithStreamContext, subscribeToLogs,
   unregisterAbortController } from "../../utils/index.ts";
+import { TestClock, waitUntil } from "homebridge-plugin-utils/testing";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { setTimeout as delay, setImmediate as immediate } from "node:timers/promises";
 import { isDocumentReadinessRead, loadedUrlsOf, makeFakePage, makePageRequest, mockPagePauses, nthOf, settleOnMockTimers, stubRect,
   withDocument } from "../../testing.helpers.ts";
 import { CONFIG } from "../../config/index.ts";
+import type { Clock } from "homebridge-plugin-utils";
 import { NAVIGATION_RELEASE_MARGIN_MS } from "../../browser/navigation.ts";
 import { ProfilePickerError } from "../../browser/profilePicker.ts";
 import type { TestContext } from "node:test";
@@ -37,7 +40,6 @@ import { getProfilePicker } from "../../config/services.ts";
 import { isPageWaitError } from "../../browser/pageWait.ts";
 import { makeProfile } from "../../config/profiles.helpers.ts";
 import { slingProvider } from "./tuning.ts";
-import { waitUntil } from "homebridge-plugin-utils/testing";
 
 // The provider's completeness threshold: a walk reaching this many channels marks its lineup complete.
 const COMPLETE_LINEUP_SIZE = 200;
@@ -163,13 +165,15 @@ function linkedResponse(names: readonly string[], links: { readonly href?: strin
  * Builds a page double for a walk: the guide load, the channel-row wait and the scroll read settle at once, the scroll read finding no scroll host. The page's
  * first network-idle wait stays open for the row to deliver the guide's responses and settle it, and every later one, which only a walk short of the
  * completeness threshold makes, settles at once.
- * @param options - Whether the channel-row wait rejects, which is the walk's fast exit, and whether every guide load stays open for the row to settle.
+ * @param options - The clock the double's stamps read, the system clock unless the row hands one, whether the channel-row wait rejects, which is the walk's
+ *   fast exit, and whether every guide load stays open for the row to settle.
  * @returns The page double.
  */
-function makeSlingPage(options: { holdGoto?: boolean; rowWaitRejects?: boolean } = {}): FakePage {
+function makeSlingPage(options: { clock?: Clock; holdGoto?: boolean; rowWaitRejects?: boolean } = {}): FakePage {
 
   return makeFakePage({
 
+    clock: options.clock,
     onEvaluate: (call) => { call.resolve(null); },
     onGoto: options.holdGoto ? undefined : (call): void => { call.resolve(null); },
     onWaitForNetworkIdle: (call, index) => {
@@ -1182,23 +1186,23 @@ describe("Sling's direct loads", () => {
     assert.ok(isPageWaitError(answer.cause) && (answer.cause.kind === "ceiling"), "and the answer carries the load's give-up as its cause");
   });
 
-  test("a walk's guide load that never finishes holds past the navigation timeout and gives up at the stall window, failing the walk", async (t) => {
+  test("a walk's guide load that never finishes holds past the navigation timeout and gives up at the stall window, failing the walk", async () => {
 
     // A walk's guide load runs under the shared load's default ceiling, so a guide that never loads and shows no progress outlasts the navigation timeout and
-    // gives up only once it has shown none for the stall window. The walk does not catch its load, so the give-up fails the walk.
-    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
-
-    const fake = makeSlingPage({ holdGoto: true });
-    const walk = slingProvider.discoverChannels(fake.page);
+    // gives up only once it has shown none for the stall window. The walk does not catch its load, so the give-up fails the walk. The walk runs on the clock
+    // its entry is handed, the row's own.
+    const clock = new TestClock();
+    const fake = makeSlingPage({ clock, holdGoto: true });
+    const walk = slingProvider.discoverChannels(fake.page, { clock });
 
     void walk.catch(() => { /* Read below. */ });
     await immediate();
-    t.mock.timers.tick(CONFIG.streaming.navigationTimeout);
+    clock.advance(CONFIG.streaming.navigationTimeout);
     await immediate();
 
     assert.deepEqual(loadedUrlsOf(fake), [SLING_GUIDE_URL], "the walk loaded the guide once");
 
-    t.mock.timers.tick(CONFIG.streaming.videoTimeout - CONFIG.streaming.navigationTimeout);
+    clock.advance(CONFIG.streaming.videoTimeout - CONFIG.streaming.navigationTimeout);
 
     await assert.rejects(walk, { message: "The page made no progress for " + formatProseDuration(CONFIG.streaming.videoTimeout) + " while waiting for the page at " +
       SLING_GUIDE_URL + " to load; the page showed no activity.", name: "PageWaitError" }, "the walk fails with the load's give-up at the stall window");

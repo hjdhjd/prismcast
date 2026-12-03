@@ -195,7 +195,7 @@ describe("setupStreamsEndpoint - GET /streams", () => {
     try {
 
       clock.advance(RUN_MS);
-      clock.advance(-HOUR_MS);
+      clock.stepWall(-HOUR_MS);
 
       assert.equal(await listedDuration(created.port, entry.id), 65, "the listing counts the 65 seconds the stream has run");
     } finally {

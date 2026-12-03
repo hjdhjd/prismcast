@@ -12,7 +12,7 @@ import { registerClient, unregisterClient } from "./clients.ts";
 import { CONFIG } from "../config/index.ts";
 import type { Nullable } from "../types/index.ts";
 import type { StreamRegistryEntry } from "./registry.ts";
-import { systemClock } from "homebridge-plugin-utils";
+import { getStreamClock } from "./streamClock.ts";
 
 /* This module provides a continuous MPEG-TS byte stream for HDHomeRun-compatible clients (such as Plex) that expect raw MPEG-TS when tuning a channel. It supports
  * multiple delivery modes:
@@ -242,7 +242,7 @@ async function serveMpegTsStream(streamId: number, channelName: string, req: Req
 
   // The client's arrival stamps the stream's access before it waits, so a client that keeps arriving on a stream still setting up reads as a client to the tune's
   // walk, which tries another source only for a stream someone is waiting on. The client is counted only once it connects below.
-  updateLastAccess(streamId, systemClock.now());
+  updateLastAccess(streamId, getStreamClock().monotonic());
 
   // Wait for the init segment to be available. For capture-mode streams, this waits for the fMP4 init segment (ftyp+moov). A native fMP4 relay waits for its
   // video track's first upstream initialization - the same track this connection's remuxer resolves, so the guard below and this wait watch one thing. Every
@@ -451,9 +451,9 @@ function connectMpegTsClient({ beforeCatchup, endDelivery, extraCleanup, logLabe
 
   const clientAddress = req.ip ?? req.socket.remoteAddress ?? "unknown";
 
-  // The connect instant, which the stream's access stamp and this client's last-seen both carry. This handler is a connection boundary, so it reads the system
-  // clock at each point it stamps rather than reusing one reading across the connection's lifetime.
-  const now = systemClock.now();
+  // The connect instant's monotonic reading on the stream clock, which the stream's access stamp and this client's last-seen both carry. This handler is a
+  // connection boundary, so it reads the stream clock at each point it stamps rather than reusing one reading across the connection's lifetime.
+  const now = getStreamClock().monotonic();
 
   // Increment the MPEG-TS client counter to prevent idle timeout while this client is connected.
   stream.mpegTsClientCount++;
@@ -483,7 +483,7 @@ function connectMpegTsClient({ beforeCatchup, endDelivery, extraCleanup, logLabe
     writeSegment(data);
 
     // Each delivered segment refreshes the idle clock at its own delivery instant.
-    updateLastAccess(streamId, systemClock.now());
+    updateLastAccess(streamId, getStreamClock().monotonic());
   };
 
   /* Brings the connection to a graceful end exactly once, whichever event asks first. Delivery stops the moment the flag is set, because a write
@@ -544,7 +544,7 @@ function connectMpegTsClient({ beforeCatchup, endDelivery, extraCleanup, logLabe
       // channel-surfing users time to switch back without the stream being torn down immediately.
       if(currentStream.mpegTsClientCount === 0) {
 
-        updateLastAccess(streamId, systemClock.now());
+        updateLastAccess(streamId, getStreamClock().monotonic());
       }
     }
 

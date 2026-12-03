@@ -17,11 +17,11 @@ import assert from "node:assert/strict";
 import { pendingBodyFetch } from "../testing.helpers.ts";
 import { systemClock } from "homebridge-plugin-utils";
 
-/* The instant these rows read the probe cache at. The entries they assert on are stamped by a probe left on its own default reading, so one reading of
- * the same source taken here is inside the TTL window of every one of them: a read at this instant reports whether the entry exists, which is what those rows
- * ask. The TTL boundary itself has its own row, which states its stamp and every instant it reads at outright.
+/* The reading these rows read the probe cache at. The entries they assert on are stamped by a probe left on the system clock's monotonic reading, so one
+ * reading of the same source taken here is inside the TTL window of every one of them: a read at this reading reports whether the entry exists, which is what
+ * those rows ask. The TTL boundary itself has its own row, which reads its stamp and every instant it reads at from its probe's clock.
  */
-const CACHE_READ_INSTANT_MS = systemClock.now();
+const CACHE_READ_INSTANT_MS = systemClock.monotonic();
 
 // The probe's own fetch window, mirrored from probe.ts so a row advances exactly the bound the module arms.
 const FETCH_TIMEOUT = 10000;
@@ -860,10 +860,10 @@ describe("probeManifest: uncovered branches", () => {
 
   test("expires a cache entry older than PROBE_CACHE_TTL and treats it as a miss", async () => {
 
-    /* The cache compares an entry's age against the instant its reader is handed, so this row states every instant it uses. The entry is stamped at a fixed
-     * reading, read back at exactly the TTL boundary where the strictly-greater test still admits it, and read again one millisecond past that boundary where it
-     * is a miss. The final read rewinds to the stamp instant: a live entry would answer there, so a miss proves the expiry deleted the entry rather than merely
-     * comparing it.
+    /* The cache compares an entry's age against the reading its reader is handed, so this row reads every instant it uses from the stamp. The entry is stamped
+     * at its probe clock's monotonic reading, read back at exactly the TTL boundary where the strictly-greater test still admits it, and read again one millisecond
+     * past that boundary where it is a miss. The final read rewinds to the stamp: a live entry would answer there, so a miss proves the expiry deleted the entry
+     * rather than merely comparing it.
      */
     const masterUrl = "https://cdn.test/ttl-master.m3u8";
     const variantUrl = "https://cdn.test/ttl-variant.m3u8";
@@ -874,13 +874,16 @@ describe("probeManifest: uncovered branches", () => {
       [variantUrl]: () => new Response("#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://x\"\n", { status: 200 })
     });
 
-    const seededAt = 1700000000000;
+    const clock = new TestClock();
 
-    await probeManifest(masterUrl, PROBE_IDENTITY, { clock: new TestClock(seededAt) });
-    assert.equal(getCachedEncryption(PROBE_IDENTITY, seededAt), "drm", "the seed probe stamped drm at the instant it was handed");
-    assert.equal(getCachedEncryption(PROBE_IDENTITY, seededAt + PROBE_CACHE_TTL), "drm", "an entry read at exactly the TTL boundary is still live");
-    assert.equal(getCachedEncryption(PROBE_IDENTITY, seededAt + PROBE_CACHE_TTL + 1), null, "one millisecond past the boundary it reads as a miss");
-    assert.equal(getCachedEncryption(PROBE_IDENTITY, seededAt), null, "the expired entry was deleted, not merely compared against the instant");
+    await probeManifest(masterUrl, PROBE_IDENTITY, { clock });
+
+    const stampedAt = clock.monotonic();
+
+    assert.equal(getCachedEncryption(PROBE_IDENTITY, stampedAt), "drm", "the seed probe stamped drm at its clock's monotonic reading");
+    assert.equal(getCachedEncryption(PROBE_IDENTITY, stampedAt + PROBE_CACHE_TTL), "drm", "an entry read at exactly the TTL boundary is still live");
+    assert.equal(getCachedEncryption(PROBE_IDENTITY, stampedAt + PROBE_CACHE_TTL + 1), null, "one millisecond past the boundary it reads as a miss");
+    assert.equal(getCachedEncryption(PROBE_IDENTITY, stampedAt), null, "the expired entry was deleted, not merely compared against the reading");
   });
 });
 

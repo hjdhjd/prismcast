@@ -28,7 +28,9 @@
  *      "browser disconnected, no streams" environment those tests previously assumed.
  */
 import { after, before, beforeEach, describe, test } from "node:test";
+import { clearClients, getClientSummary, registerClient } from "../streaming/clients.ts";
 import { deriveHealthStatus, setupHealthEndpoint } from "./health.ts";
+import { registerStream, unregisterStream } from "../streaming/registry.ts";
 import type { AddressInfo } from "node:net";
 import type { CaptureImpairment } from "../browser/index.ts";
 import type { ClientSummary } from "../streaming/clients.ts";
@@ -39,9 +41,17 @@ import type { Nullable } from "../types/index.ts";
 import type { Page } from "puppeteer-core";
 import type { Server } from "node:http";
 import type { StreamRegistryEntry } from "../streaming/registry.ts";
+import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { closeServer } from "../testing.helpers.ts";
 import express from "express";
+import { makeRegistryEntry } from "../streaming/registry.helpers.ts";
+
+// How long an HLS client counts past its last request, a copy of clients.ts's HLS_CLIENT_TTL, which the module does not export.
+const HLS_CLIENT_TTL = 30000;
+
+// The step of the time of day the wall-step rows take, an hour each way.
+const WALL_STEP_MS = 3600000;
 
 // Module-level mock-state injection point. Each handler invocation reads through this object via the closures captured by the deps object below; tests mutate
 // fields per scenario via beforeEach defaults plus per-test overrides. The shape mirrors the production surface health.ts reads from each dependency module -
@@ -129,11 +139,16 @@ function defaultMockState(): MockState {
   };
 }
 
+// The clock the injected readers hand the handler, whose readings a row compares the payload and the summaries' instants with. It stands still while a request is
+// served, so a row reads the instants the handler took as the clock's own readings.
+const clock = new TestClock(1700000000000);
+
 // The injected health readers: the browser/registry/clients state the handler folds into its payload, backed by the per-test mockState. This one object replaces
 // the three module mocks the suite previously installed; each field reads mockState at call time so a test drives every branch by mutating mockState. Typed as the
 // production HealthDeps port so the doubles cannot drift from it.
 const deps: HealthDeps = {
 
+  clock,
   getAllStreams: (): StreamRegistryEntry[] => mockState.streams as unknown as StreamRegistryEntry[],
   getBrowserPages: async (): Promise<Page[]> => {
 
@@ -487,11 +502,11 @@ describe("setupHealthEndpoint - GET /health (client aggregation loop)", () => {
       "byType folds 3 HLS + 2 HLS = 5 HLS, 1 MPEG-TS, sorted alphabetically");
   });
 
-  test("reads one instant at the boundary and uses it for every client summary and for the payload timestamp", async () => {
+  test("reads the clock once at the boundary: one monotonic reading for every client summary, and the time of day for the payload timestamp", async () => {
 
-    /* The handler reads the clock once before the aggregation, so every stream's client TTL is measured against the same moment and the payload's timestamp names
-     * that same moment. A handler that read the clock per stream, or read it again for the timestamp, would let two streams disagree about which clients are live
-     * and would stamp a response with an instant no summary was measured at.
+    /* The handler reads the clock once before the aggregation, so every stream's client TTL is measured against the same monotonic reading, the timeline each
+     * client's last-seen is written on, and the payload's timestamp names that moment's time of day. A handler that read the clock per stream would let two
+     * streams disagree about which clients are live, and one that measured a TTL against the time of day would expire clients across a step of it.
      */
     mockState.browserConnected = true;
     mockState.streamCount = 2;
@@ -507,8 +522,9 @@ describe("setupHealthEndpoint - GET /health (client aggregation loop)", () => {
 
     assert.equal(res.status, 200);
     assert.equal(recorded.length, 2, "one summary read per stream");
-    assert.equal(recorded[0], recorded[1], "both summaries measured against one instant");
-    assert.equal(body.timestamp, new Date(recorded[0] ?? 0).toISOString(), "the payload timestamp names the instant the summaries were measured at");
+    assert.equal(recorded[0], recorded[1], "both summaries measured against one reading");
+    assert.equal(recorded[0], clock.monotonic(), "the clock's monotonic reading");
+    assert.equal(body.timestamp, new Date(clock.now()).toISOString(), "and the payload timestamp names the clock's time of day");
   });
 
   test("an empty getAllStreams() yields an empty byType array and zero total clients", async () => {
@@ -548,6 +564,55 @@ describe("setupHealthEndpoint - GET /health (client aggregation loop)", () => {
     assert.deepEqual(body.clients.byType.map((entry) => entry.type), [ "hls", "mpegts" ],
       "byType ordering is alphabetical regardless of source stream's client list order");
   });
+});
+
+describe("setupHealthEndpoint - GET /health (an HLS client's time to live)", () => {
+
+  /* An HLS client's time to live is a difference of monotonic readings, its last-seen written on the stream clock as its request is served and the handler's
+   * summary reading taken on its own clock, so a step of the time of day neither drops a client still polling nor keeps one that left. Each row serves the real
+   * client summary over one registered stream, its client registered with the reading a served playlist hands the client table, on the row's clock, and the
+   * window is read on demand, so its two points sit a millisecond apart: the time to live's own length, at which the client still counts under the strict
+   * comparison, and a millisecond past it.
+   */
+  for(const [ direction, stepMs ] of [ [ "forward", WALL_STEP_MS ], [ "back", -WALL_STEP_MS ] ] as const) {
+
+    test("an HLS client counts until its time to live has passed and stops counting a millisecond past it when the time of day steps " + direction + " an hour",
+      async () => {
+
+        const rowClock = new TestClock(1700000000000);
+        const entry = makeRegistryEntry();
+
+        registerStream(entry);
+
+        const { port, server } = await makeServer((app) => {
+
+          setupHealthEndpoint(app, { ...deps, clock: rowClock, getAllStreams: (): StreamRegistryEntry[] => [entry], getClientSummary });
+        });
+
+        const read = async (): Promise<HealthBody> => (await fetch("http://127.0.0.1:" + String(port) + "/health")).json() as Promise<HealthBody>;
+
+        try {
+
+          registerClient(entry.id, "192.168.1.80", "hls", rowClock.monotonic());
+          rowClock.stepWall(stepMs);
+          rowClock.advance(HLS_CLIENT_TTL);
+
+          const atTtl = await read();
+
+          assert.equal(atTtl.clients.total, 1, "the client still counts once its time to live has passed exactly");
+          assert.equal(atTtl.timestamp, new Date(rowClock.now()).toISOString(), "and the payload's timestamp names the clock's time of day after the step");
+
+          rowClock.advance(1);
+
+          assert.equal((await read()).clients.total, 0, "and it stops counting a millisecond past it");
+        } finally {
+
+          await closeServer(server);
+          clearClients(entry.id);
+          unregisterStream(entry.id);
+        }
+      });
+  }
 });
 
 describe("deriveHealthStatus - the pure decision core", () => {

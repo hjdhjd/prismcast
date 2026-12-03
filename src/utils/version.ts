@@ -41,10 +41,14 @@ const UPDATE_CHECK_DEBOUNCE = 60 * 1000;
 // Cached version information.
 let cachedLatestVersion: Nullable<string> = null;
 let cachedChangelog: Nullable<string> = null;
-let lastCheckTime = 0;
 
-// The clock the debounce reads and the fetch bounds arm on, taken at the start and reset at the stop, so a check that begins under one run never mixes two
-// clocks. The registry below exists only while checking runs, so the binding is also the statement of whether it is running.
+/* The monotonic reading of versionClock at the last check, which the debounce measures from, or null while no check has run on the clock versionClock holds, so the
+ * debounce applies only once one has. A reading of one clock means nothing on another, so it returns to null wherever versionClock changes, at a start and at a stop.
+ */
+let lastCheckTime: Nullable<number> = null;
+
+// The clock whose monotonic reading the debounce reads and on which the fetch bounds arm, taken at the start and reset at the stop, so a check that begins under one
+// run never mixes two clocks. The registry below exists only while checking runs, so the binding is also the statement of whether it is running.
 let versionClock: Clock = systemClock;
 let updateTimers: Nullable<TimerRegistry> = null;
 
@@ -216,10 +220,10 @@ function extractVersionChangelog(changelog: string, version: string): Nullable<s
  */
 export async function checkForUpdates(currentVersion: string, force = false): Promise<void> {
 
-  const now = versionClock.now();
+  const now = versionClock.monotonic();
 
   // Skip when a check fired within the debounce window so duplicate startup paths collapse to one network request, unless force=true bypasses the guard.
-  if(!force && ((now - lastCheckTime) < UPDATE_CHECK_DEBOUNCE)) {
+  if(!force && (lastCheckTime !== null) && ((now - lastCheckTime) < UPDATE_CHECK_DEBOUNCE)) {
 
     return;
   }
@@ -343,7 +347,8 @@ export async function getChangelogItems(version: string): Promise<Nullable<strin
 }
 
 /**
- * Starts periodic update checking. A start takes the clock the debounce reads and the periodic check and every fetch bound arm on.
+ * Starts periodic update checking. A start that finds no checker running takes the clock the debounce reads and the periodic check and every fetch bound arm on,
+ * with no check read on it yet, so its own immediate check runs.
  * @param currentVersion - The currently running version.
  * @param clock - The clock the checker runs on; defaults to the system clock.
  */
@@ -362,6 +367,7 @@ export function startUpdateChecking(currentVersion: string, clock: Clock = syste
   }
 
   versionClock = clock;
+  lastCheckTime = null;
   updateTimers = new TimerRegistry({ clock });
 
   // Do an initial check.
@@ -374,11 +380,13 @@ export function startUpdateChecking(currentVersion: string, clock: Clock = syste
 }
 
 /**
- * Stops periodic update checking. Disposing the registry drains the periodic check, and the clock returns to the system's so a later start decides it afresh.
+ * Stops periodic update checking. Disposing the registry drains the periodic check, and the clock returns to the system's with no check read on it, so a later
+ * start decides it afresh.
  */
 export function stopUpdateChecking(): void {
 
   updateTimers?.dispose();
   updateTimers = null;
   versionClock = systemClock;
+  lastCheckTime = null;
 }

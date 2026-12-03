@@ -1363,8 +1363,8 @@ describe("the page at a phone's width in Chrome", () => {
     await using components = await pageModule<typeof ComponentsModule>(row, "routes/components.shared.js");
     const found: string[] = [];
     const now = Date.now();
-    const attempt = (label: string, domain: string, phrase: string | null, failedMidStream?: true): unknown => ({ failedMidStream, icon: { domain }, label, phrase,
-      settledAt: now - 60000, startedAt: now - 65000 });
+    const attempt = (label: string, domain: string, phrase: string | null, failedMidStream?: true): unknown => ({ durationMs: 5000, failedMidStream, icon: { domain },
+      label, phrase, settledAt: now - 60000 });
     const streams = [
       { ...createInitialStreamStatus({ captureCodec: "hevc", channelName: "Measure Channel", hardwareAccelerated: true, numericStreamId: 1, serviceName: "Hulu",
         startTime: now - 4320000, url: "https://www.hulu.com/live" }), clientCount: 2, clients: [ { count: 1, type: "hls" }, { count: 1, type: "mpegts" } ],

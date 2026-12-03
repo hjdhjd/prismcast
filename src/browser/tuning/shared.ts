@@ -6,13 +6,13 @@ import type { CDPSession, ConsoleMessage, Frame, HTTPResponse, NewDocumentScript
 import type { ChannelSelectionProfile, DiscoveredChannel, GuideLineup, Nullable } from "../../types/index.ts";
 import { LOG, formatError, getStreamId, getStreamSignal, normalizeChannelName, pollUntil, withEvaluateBound } from "../../utils/index.ts";
 import type { ProviderChannelCache, ProviderChannelCacheDraft } from "./cache.ts";
+import { composeSignals, systemClock } from "homebridge-plugin-utils";
 import { isPageWaitError, waitForPage } from "../pageWait.ts";
 import { CHANNELS } from "../../channels/index.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { PageWaitSlice } from "../pageWait.ts";
 import type { PollUntilOptions } from "../../utils/index.ts";
-import { composeSignals } from "homebridge-plugin-utils";
 import { loadDocument } from "../navigation.ts";
 
 /* These utility functions are used by multiple tuning strategy files (hulu, sling, fox, etc.) and the channel selection coordinator. They live in this shared module
@@ -255,6 +255,9 @@ export const DISCOVERY_WALK_TIMEOUT = 60000;
  */
 export interface GuideWaitOptions<T> {
 
+  // The clock the wait's windows run on. Defaults to the system clock; a provider hands the clock its tune or its guide read was handed.
+  readonly clock?: Clock;
+
   // What the wait is for, as a noun phrase the page wait's give-up and log lines name.
   readonly describe: string;
 
@@ -280,20 +283,20 @@ export interface GuideWaitOptions<T> {
  * none for the video timeout, up to the walk's budget, whose deadline closes the page first and ends the wait through its close. A tune's wait and a wait at a
  * window of its own hold one window as their ceiling and their stall window alike, which is waitOnTunePage's wait, so they go through it and one function
  * builds a window wait. Each caller keeps its own answer to a wait that gives up.
- * @param options - The page, the readiness, its description, the caller's signal and the window. See GuideWaitOptions.
+ * @param options - The page, the readiness, its description, the caller's signal, the window and the clock. See GuideWaitOptions.
  * @returns What the readiness resolved with.
  * @throws PageWaitError when the page stalls or the ceiling arrives, a signal's reason when the stream or the caller ends the wait, an error naming the closed
  *   target when the page closes, and the readiness's own rejection otherwise.
  */
-export async function waitOnGuide<T>({ describe, page, ready, signal, windowMs }: GuideWaitOptions<T>): Promise<T> {
+export async function waitOnGuide<T>({ clock = systemClock, describe, page, ready, signal, windowMs }: GuideWaitOptions<T>): Promise<T> {
 
   if((windowMs !== undefined) || (getStreamId() !== undefined)) {
 
-    return waitOnTunePage({ describe, page, ready, signal, windowMs: windowMs ?? CONFIG.streaming.videoTimeout });
+    return waitOnTunePage({ clock, describe, page, ready, signal, windowMs: windowMs ?? CONFIG.streaming.videoTimeout });
   }
 
   // A background read runs under no stream, so the caller's signal is the only one it ends on.
-  return waitForPage({ ceilingMs: DISCOVERY_WALK_TIMEOUT, describe, page, ready, signal, stallMs: CONFIG.streaming.videoTimeout });
+  return waitForPage({ ceilingMs: DISCOVERY_WALK_TIMEOUT, clock, describe, page, ready, signal, stallMs: CONFIG.streaming.videoTimeout });
 }
 
 /**
@@ -419,6 +422,9 @@ export function untilCountHolds(reads: number): (count: number) => boolean {
  */
 export interface GuideSettleOptions<Row> {
 
+  // The clock the wait's windows and its read cadence run on. Defaults to the system clock; a provider hands the clock its tune or its guide read was handed.
+  readonly clock?: Clock;
+
   // What the wait counts in a read's rows. Defaults to the rows themselves; a guide whose rows fill in after they appear counts that too.
   readonly count?: (rows: readonly Row[]) => number;
 
@@ -452,11 +458,12 @@ export interface GuideSettle<Row> {
  *
  * A wait that gives up answers settled false with the last read's rows. The caller keeps those rows and marks nothing complete, so they replace no complete lineup, reach
  * no saved lineup and earn the walk's one more attempt. A stream's end, the page's close and a read that rejects end the wait as they end any guide read.
- * @param options - The read, its count, its description and the page. See GuideSettleOptions.
+ * @param options - The read, its count, its description, the page and the clock. See GuideSettleOptions.
  * @returns The last read's rows and whether the count held.
  * @throws A signal's reason when the stream ends, an error naming the closed target when the page closes, and the read's own rejection otherwise.
  */
-export async function settleGuideRead<Row>({ count = (rows): number => rows.length, describe, page, read }: GuideSettleOptions<Row>): Promise<GuideSettle<Row>> {
+export async function settleGuideRead<Row>({ clock = systemClock, count = (rows): number => rows.length, describe, page,
+  read }: GuideSettleOptions<Row>): Promise<GuideSettle<Row>> {
 
   const holds = untilCountHolds(GUIDE_SETTLE_QUIET_READS);
 
@@ -464,7 +471,7 @@ export async function settleGuideRead<Row>({ count = (rows): number => rows.leng
 
   try {
 
-    await waitOnGuide({ describe, page, ready: untilRead({ cadenceMs: GUIDE_SETTLE_CADENCE_MS, read: async (): Promise<Row[]> => {
+    await waitOnGuide({ clock, describe, page, ready: untilRead({ cadenceMs: GUIDE_SETTLE_CADENCE_MS, clock, read: async (): Promise<Row[]> => {
 
       rows = await read();
 
@@ -791,6 +798,7 @@ async function originClearIsSafe(page: Page, options: { origin: string; provider
  * channel shape - the routine counts the discovered entries but never inspects them, so each provider keeps its discovery type end to end.
  * @param page - The Puppeteer page object positioned on the provider's guide.
  * @param options - Provider-specific recovery parameters.
+ * @param options.clock - The clock the reload and the grid wait run on. Defaults to the system clock; a provider hands the clock its tune was handed.
  * @param options.discover - The provider's guide discovery function, re-run on the reloaded page.
  * @param options.origin - Origin whose cached site data is cleared (e.g., "https://tv.youtube.com").
  * @param options.providerName - Human-readable provider name for the log messages (e.g., "Spectrum TV", "YouTube TV").
@@ -800,6 +808,7 @@ async function originClearIsSafe(page: Page, options: { origin: string; provider
  * @returns Discovered channels after recovery, or an empty array if recovery failed.
  */
 export async function attemptGuideRecovery<T>(page: Page, options: {
+  clock?: Clock;
   discover: (page: Page) => Promise<T[]>;
   origin: string;
   providerName: string;
@@ -808,7 +817,7 @@ export async function attemptGuideRecovery<T>(page: Page, options: {
   waitSelector: string;
 }): Promise<T[]> {
 
-  const { discover, origin, providerName, reloadUrl, storageTypes, waitSelector } = options;
+  const { clock = systemClock, discover, origin, providerName, reloadUrl, storageTypes, waitSelector } = options;
 
   /* Clear the caching layers the caller named for this origin, but only when this page has the origin to itself - originClearIsSafe carries that judgment and
    * logs its own refusals. The cleared layers repopulate on reload; cookies and login session state are deliberately preserved to avoid forcing
@@ -848,7 +857,7 @@ export async function attemptGuideRecovery<T>(page: Page, options: {
   // safe even when the clear was skipped, and it is the half of recovery that costs sibling streams nothing.
   try {
 
-    await loadDocument(page, reloadUrl, { ceilingMs: CONFIG.streaming.navigationTimeout, readiness: "load" });
+    await loadDocument(page, reloadUrl, { ceilingMs: CONFIG.streaming.navigationTimeout, clock, readiness: "load" });
   } catch(error) {
 
     LOG.warn("Failed to reload %s guide after clearing site data: %s.", providerName, formatError(error));
@@ -859,7 +868,7 @@ export async function attemptGuideRecovery<T>(page: Page, options: {
   // Wait for the guide grid to render after reload.
   try {
 
-    await waitOnGuide({ describe: "the " + providerName + " guide grid", page, ready: untilSelector(page, waitSelector) });
+    await waitOnGuide({ clock, describe: "the " + providerName + " guide grid", page, ready: untilSelector(page, waitSelector) });
   } catch {
 
     LOG.warn("%s guide grid did not load after clearing site data.", providerName);

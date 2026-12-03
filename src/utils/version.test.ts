@@ -4,11 +4,17 @@
  * networked functions (fetchLatestVersion, getChangelogItems, checkForUpdates) are exercised by stubbing globalThis.fetch via mock.method so no real HTTP calls
  * fire. getPackageVersion returns the version from the JSON import resolved at module load; we lock its return shape (a non-empty version string).
  */
+import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import { checkForUpdates, fetchLatestVersion, getChangelogItems, getPackageVersion, getVersionInfo, isVersionLessThan, normalizeVersion, startUpdateChecking,
   stopUpdateChecking } from "./version.ts";
-import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
+
+/* The macrotask boundaries a drain crosses so the request chain a start's own check fired without awaiting has run to completion. A start forgets the last check,
+ * so that check runs and outlives a row that reads only what the start armed, and the drain before a stub's restore is what keeps its late changelog request
+ * from reaching the real network.
+ */
+const SETTLE_TURNS = 10;
 
 describe("normalizeVersion", () => {
 
@@ -227,9 +233,10 @@ describe("startUpdateChecking and stopUpdateChecking", () => {
     mock.method(globalThis, "fetch", async () => new Response(JSON.stringify({ "dist-tags": { latest: "1.0.0" } }), { status: 200 }));
   });
 
-  afterEach(() => {
+  afterEach(async () => {
 
     stopUpdateChecking();
+    await settle(SETTLE_TURNS);
     mock.reset();
   });
 
@@ -493,20 +500,26 @@ describe("the update checker on an injected clock", () => {
   const UPDATE_CHECK_INTERVAL_MS = 7200000;
   const FETCH_BOUND_MS = 5000;
 
-  /* The instant every clock in this describe starts from. It is deliberately behind any host reading, so a checker started here treats its own immediate
-   * check as inside the debounce window of whatever stamped the last check before it, and the rows count only the requests they issue themselves.
+  /* The time of day every clock in this describe starts from. A start forgets any last check, so the checker's own immediate check runs on the row's clock and
+   * issues its request, and every row counts that request, or its bound, among its own.
    */
   const BASE_TIME_MS = 1700000000000;
 
-  afterEach(() => {
+  // An hour, the step of the time of day the wall-step rows take.
+  const WALL_STEP_MS = 3600000;
+
+  afterEach(async () => {
 
     stopUpdateChecking();
+    await settle(SETTLE_TURNS);
     mock.reset();
   });
 
-  test("collapses a check inside the debounce window and admits one at its boundary", async () => {
-
-    const clock = new TestClock(BASE_TIME_MS);
+  /**
+   * Stubs the network with a release answer, counting the requests the checker issues.
+   * @returns The count's reader.
+   */
+  function countRequests(): () => number {
 
     let fetchCalls = 0;
 
@@ -517,50 +530,94 @@ describe("the update checker on an injected clock", () => {
       return new Response(JSON.stringify({ "dist-tags": { latest: "5.5.5" } }), { status: 200 });
     });
 
-    // Stamp the last-check instant at the host's reading, so the start below reads its own immediate check as debounced and issues nothing of its own.
-    await checkForUpdates("1.0.0", true);
+    return (): number => fetchCalls;
+  }
+
+  test("collapses a check inside the debounce window and admits one at its boundary", async () => {
+
+    const clock = new TestClock(BASE_TIME_MS);
+    const fetchCalls = countRequests();
 
     startUpdateChecking("1.0.0", clock);
 
-    // A forced check restamps the window's start at the injected clock's instant, so the two checks after it are measured from a reading this row chose.
+    assert.equal(fetchCalls(), 1, "the start's own check issues its request");
+
+    // A forced check restamps the window's start at the injected clock's reading, so the checks after it are measured from a reading this row chose.
     await checkForUpdates("1.0.0", true);
 
-    const afterForced = fetchCalls;
+    const afterForced = fetchCalls();
 
     await checkForUpdates("1.0.0");
 
-    assert.equal(fetchCalls, afterForced, "a check inside the window issues no request");
+    assert.equal(fetchCalls(), afterForced, "a check inside the window issues no request");
 
     clock.advance(UPDATE_CHECK_DEBOUNCE_MS);
 
     await checkForUpdates("1.0.0");
 
-    assert.ok(fetchCalls > afterForced, "a check at the window's boundary issues its request");
+    assert.ok(fetchCalls() > afterForced, "a check at the window's boundary issues its request");
   });
 
-  test("a start arms one periodic check, a second start leaves it alone, and a stop disposes it", async () => {
+  /**
+   * Starts the checker on a fresh clock and forces a check on it, steps the time of day, and reads the debounce window's last millisecond and its end.
+   * @param stepMs - The step of the time of day, forward when positive.
+   */
+  async function readDebounce(stepMs: number): Promise<void> {
+
+    const clock = new TestClock(BASE_TIME_MS);
+    const fetchCalls = countRequests();
+
+    startUpdateChecking("1.0.0", clock);
+    await checkForUpdates("1.0.0", true);
+
+    const afterForced = fetchCalls();
+
+    clock.stepWall(stepMs);
+    clock.advance(UPDATE_CHECK_DEBOUNCE_MS - 1);
+
+    await checkForUpdates("1.0.0");
+
+    assert.equal(fetchCalls(), afterForced, "a check a millisecond short of the debounce window issues no request");
+
+    clock.advance(1);
+
+    await checkForUpdates("1.0.0");
+
+    assert.ok(fetchCalls() > afterForced, "a check at the window's end issues its request");
+  }
+
+  test("admits a check at the debounce window's end and none a millisecond short of it when the time of day steps forward an hour", async () => {
+
+    await readDebounce(WALL_STEP_MS);
+  });
+
+  test("admits a check at the debounce window's end and none a millisecond short of it when the time of day steps back an hour", async () => {
+
+    await readDebounce(-WALL_STEP_MS);
+  });
+
+  test("a start arms one periodic check, a second start leaves it alone, and a stop disposes it", () => {
 
     const clock = new TestClock(BASE_TIME_MS);
     const successor = new TestClock(BASE_TIME_MS);
 
     mock.method(globalThis, "fetch", async (): Promise<Response> => new Response(JSON.stringify({ "dist-tags": { latest: "1.0.0" } }), { status: 200 }));
 
-    // Stamp the last-check instant at the host's reading, so neither start below issues a request whose bound would join the ledger these assertions read.
-    await checkForUpdates("1.0.0", true);
-
+    // Every reading below is taken before the start's own request can settle, so that request's bound stands beside the periodic check throughout.
     startUpdateChecking("1.0.0", clock);
 
-    assert.equal(clock.pending, 1, "the start armed exactly one repeating check");
-    assert.deepEqual(clock.requested, [UPDATE_CHECK_INTERVAL_MS], "the arm waits the update-check interval");
+    assert.equal(clock.pending, 2, "the start armed exactly one repeating check beside the bound of its own check's request");
+    assert.deepEqual(clock.requested, [ FETCH_BOUND_MS, UPDATE_CHECK_INTERVAL_MS ], "the request waits the fetch bound and the arm waits the update-check interval");
 
     startUpdateChecking("1.0.0", successor);
 
-    assert.equal(clock.pending, 1, "a second start leaves the running checker's one timer alone");
+    assert.equal(clock.pending, 2, "a second start leaves the running checker's timers alone, its own check inside the debounce window");
     assert.equal(successor.pending, 0, "a second start arms nothing on the clock it was handed");
 
     stopUpdateChecking();
 
-    assert.equal(clock.pending, 0, "the stop disposed the periodic check");
+    assert.equal(clock.pending, 1, "the stop disposed the periodic check");
+    assert.equal((clock.nextDeadline ?? -1) - clock.monotonic(), FETCH_BOUND_MS, "leaving only the bound of the start's request, which its settling releases");
   });
 
   test("abandons a request that never settles once the clock passes the fetch bound", async () => {

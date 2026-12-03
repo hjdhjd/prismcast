@@ -89,7 +89,7 @@ function makeFakeProxy(hooks: ProxyStubHooks, clock: TestClock): NativeProxy {
       refreshFailures = 0;
     },
     getConsecutiveErrors: (): number => 0,
-    getLastSegmentTime: (): number => 0,
+    getLastSegmentTime: (): Nullable<number> => null,
     getPendingRefresh: (): Promise<boolean> | null => pendingRefresh,
     getPipelineShape: (): PipelineShape => hooks.pipelineShape,
     getSegmentIndex: (): number => 0,
@@ -1169,8 +1169,8 @@ describe("refreshNativeManifest", () => {
     });
 
     assert.equal(result, true, "the direct-fetch refresh succeeds");
-    assert.equal(getCachedEncryption(identity, BASE_TIME_MS), "clear", "the classification is readable under the identity the refresh was threaded with");
-    assert.equal(getCachedEncryption(refreshIdentity("stamp-channel", masterUrl), BASE_TIME_MS), null,
+    assert.equal(getCachedEncryption(identity, clock.monotonic()), "clear", "the classification is readable under the identity the refresh was threaded with");
+    assert.equal(getCachedEncryption(refreshIdentity("stamp-channel", masterUrl), clock.monotonic()), null,
       "and is absent under an identity stamped from the master URL, which the refresh must never stamp with");
   });
 
@@ -1404,13 +1404,13 @@ describe("refreshNativeManifest", () => {
 
     clearProbeCache("cached-drm-channel");
 
-    // Seed the cache the way the field does: an ordinary probe classifies the channel and records it.
-    const seeded = await probeManifest(masterUrl, identity);
+    // Seed the cache the way the field does, on the clock the refresh runs on: an ordinary probe classifies the channel and records it.
+    const clock = new TestClock(BASE_TIME_MS);
+    const seeded = await probeManifest(masterUrl, identity, { clock });
 
     assert.equal(seeded?.encryption, "drm", "the seeding probe classified the channel as DRM");
     assert.equal(masterFetches, 1, "and paid one fetch to do it");
 
-    const clock = new TestClock(BASE_TIME_MS);
     const hooks: ProxyStubHooks = { audioVariantUrl: "", isStopped: false, lastRefreshDelayMs: null, pipelineShape: MUXED_TS_PIPELINE,
       setTokenRefreshTimerCalls: 0, variantUrl: "" };
 
@@ -1432,9 +1432,9 @@ describe("refreshNativeManifest", () => {
     assert.equal(hooks.audioVariantUrl, "", "and no audio URL is applied either");
 
     // The decline left the entry alone, which is the contract: an unconstrained probe still short-circuits on it, spending no fetch to do so.
-    assert.equal(getCachedEncryption(identity, BASE_TIME_MS), "drm", "the classification survives the decline");
+    assert.equal(getCachedEncryption(identity, clock.monotonic()), "drm", "the classification survives the decline");
 
-    const afterwards = await probeManifest(masterUrl, identity, { clock: new TestClock(BASE_TIME_MS) });
+    const afterwards = await probeManifest(masterUrl, identity, { clock });
 
     assert.equal(afterwards?.encryption, "drm", "an unconstrained probe still reads the entry");
     assert.equal(masterFetches, 1, "and reads it from the cache, without going back to the network");

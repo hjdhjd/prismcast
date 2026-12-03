@@ -262,18 +262,19 @@ async function fireArmed(): Promise<void> {
 }
 
 /**
- * The deadline a timer armed a delay from now would carry, for comparing against the clock's next deadline.
+ * The deadline a timer armed a delay from now would carry on the clock's monotonic timeline, for comparing against the clock's next deadline.
  * @param delayMs - The delay.
  * @returns The deadline.
  */
 function dueIn(delayMs: number): number {
 
-  return clock.now() + delayMs;
+  return clock.monotonic() + delayMs;
 }
 
 /**
- * The deadline of the cycle that stands armed, read off the clock.
- * @returns The deadline.
+ * The wall instant the cycle that stands armed fires at: how far off its deadline is on the clock's monotonic timeline, from the wall reading. The rows build
+ * stored expiries, which are times of day, from it.
+ * @returns The wall instant.
  */
 function nextFire(): number {
 
@@ -281,7 +282,7 @@ function nextFire(): number {
 
   assert.ok(deadline !== null, "a cycle stood armed");
 
-  return deadline;
+  return clock.now() + (deadline - clock.monotonic());
 }
 
 /**
@@ -548,7 +549,7 @@ describe("session renewal - the lifecycle table", () => {
 
     assert.equal(acquisitions, 1, "the flagged provider's fire opened its renewal page");
     assert.equal(page.closed, true, "which closed once the renewal landed");
-    assert.equal(clock.nextDeadline, renewed - LEAD_MS, "and the next cycle is armed at the new expiry less the lead, as a renewal arms it");
+    assert.equal(clock.nextDeadline, dueIn(renewed - LEAD_MS - clock.now()), "and the next cycle is armed at the new expiry less the lead, as a renewal arms it");
   });
 
   test("a renewal page that reads no session marks the provider's sign-in as needing login, warns once, and stays stopped past a later launch", async (t) => {
@@ -826,7 +827,7 @@ describe("session renewal - the hold", () => {
     assert.deepEqual(registrations, [{ inFlight: true }], "the helper held the page against the stale-page sweep");
     assert.equal(overlayPolls, 0, "no overlay poll ran over a page whose work reads only its storage");
     assert.equal(clock.pending, 1, "the next cycle is armed");
-    assert.equal(clock.nextDeadline, renewed - LEAD_MS, "at the new expiry less the lead");
+    assert.equal(clock.nextDeadline, dueIn(renewed - LEAD_MS - clock.now()), "at the new expiry less the lead");
   });
 
   test("a baseline further out than the lead closes the page at once and re-arms at the baseline less the lead", async () => {
@@ -837,7 +838,7 @@ describe("session renewal - the hold", () => {
 
     assert.equal(page.reads, 1, "the page was read once, for its baseline, and never polled");
     assert.equal(page.closed, true, "and closed at once");
-    assert.equal(clock.nextDeadline, baseline - LEAD_MS, "the next cycle is armed at the baseline less the lead");
+    assert.equal(clock.nextDeadline, dueIn(baseline - LEAD_MS - clock.now()), "the next cycle is armed at the baseline less the lead");
   });
 
   test("a hold that lapses with the stored expiry still ahead is a transient failure, and the page stays open no longer than the hold", async () => {
@@ -932,6 +933,77 @@ describe("session renewal - the hold", () => {
     assert.ok(timeline.loadedAt !== null, "the page loaded");
     assert.equal(timeline.closedAt, timeline.loadedAt + HOLD_MS, "and closed at its load plus the hold, the baseline read's time counted inside it");
   });
+
+  /* The hold counts from the page's load on the clock's monotonic reading, while the stored expiry is read against the time of day, and the hold's ceiling is
+   * computed in the same turn as that calendar test. A forward step of the time of day during the baseline read leaves a session the step brought near its
+   * expiry, and the hold still runs its whole span. A backward step there reads a session near its expiry as current by the time of day, so its page closes
+   * with no hold whichever clock the load's instant is read on.
+   */
+  const wallStepCases = [
+    { direction: "forward", expiry: START + REARM_DELAY_MS + 3600000 + 200000, heldMs: HOLD_MS, name: "the hold runs its whole span", stepMs: 3600000 },
+    { direction: "back", expiry: START + REARM_DELAY_MS + 200000, heldMs: 0, name: "a session the step reads current closes its page with no hold", stepMs: -3600000 }
+  ] as const;
+
+  for(const { direction, expiry, heldMs, name, stepMs } of wallStepCases) {
+
+    test(name + " when the time of day steps " + direction + " an hour during the baseline read", async () => {
+
+      const timeline: { closedAt: Nullable<number>; loadedAt: Nullable<number>; stepped: boolean } = { closedAt: null, loadedAt: null, stepped: false };
+
+      // The members of the page double the wrapper reaches.
+      interface PageCore {
+
+        close: () => Promise<void>;
+        evaluate: (fn: unknown, arg?: unknown) => Promise<unknown>;
+        goto: (url: string, options: unknown) => Promise<void>;
+      }
+
+      // The wrapper steps the time of day inside the baseline read and records the load and the close on the clock's monotonic reading.
+      deps = {
+
+        ...deps,
+        createDiscoveryPage: async (): Promise<Page> => {
+
+          const inner = makeRenewalPage() as unknown as PageCore;
+
+          return {
+
+            ...inner,
+            close: async (): Promise<void> => {
+
+              timeline.closedAt ??= clock.monotonic();
+
+              await inner.close();
+            },
+            evaluate: async (fn: unknown, arg?: unknown): Promise<unknown> => {
+
+              // An evaluate handed no argument is an expiry read, and the first of them is the baseline.
+              if((arg === undefined) && !timeline.stepped) {
+
+                timeline.stepped = true;
+                clock.stepWall(stepMs);
+              }
+
+              return inner.evaluate(fn, arg);
+            },
+            goto: async (url: string, options: unknown): Promise<void> => {
+
+              await inner.goto(url, options);
+
+              timeline.loadedAt = clock.monotonic();
+            }
+          } as unknown as Page;
+        }
+      };
+
+      await launchAndFire([], expiry);
+      await advanceThroughSchedule(clock, Array.from({ length: HOLD_MS / HOLD_CADENCE_MS }, () => HOLD_CADENCE_MS));
+
+      assert.ok(timeline.stepped, "the baseline read stepped the time of day");
+      assert.ok(timeline.loadedAt !== null, "and the page loaded");
+      assert.equal(timeline.closedAt, timeline.loadedAt + heldMs, "and the page closed " + String(heldMs) + "ms after its load");
+    });
+  }
 
   test("a re-arm computed from an expiry is clamped to the hour above and the minute below", async () => {
 

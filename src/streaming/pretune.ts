@@ -216,8 +216,9 @@ async function pollForUpcomingJobs(deps: PretuneDeps, jobRegistry: TimerRegistry
   // Track which job IDs we see this poll cycle so we can clear timers for removed jobs.
   const seenJobIds = new Set<string>();
 
-  // Get the device mappings once for resolving guide numbers. The cache ensures this is fast on repeated calls.
-  const mappings = await deps.getDeviceMappings(host, port, now);
+  // Get the device mappings once for resolving guide numbers. The cache ensures this is fast on repeated calls, and it ages on the clock's monotonic reading,
+  // while the jobs' start times are times of day, read against the wall reading above.
+  const mappings = await deps.getDeviceMappings(host, port, deps.clock.monotonic());
 
   if(mappings.size === 0) {
 

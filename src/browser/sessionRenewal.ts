@@ -403,8 +403,8 @@ async function runRenewalCycle(provider: SessionRenewalProvider, deps: SessionRe
 }
 
 /**
- * Holds the renewal page until the stored expiry moves past its first reading, the page reads no session, or the provider's hold lapses. The hold's clock starts
- * when the page has loaded, the moment this is called.
+ * Holds the renewal page until the stored expiry moves past its first reading, the page reads no session, or the provider's hold lapses. The hold counts from
+ * the page's load, the moment this is called, on the clock's monotonic reading, while the stored expiry, a time of day, is read against the clock's time of day.
  * @param page - The renewal page, loaded.
  * @param provider - The declaring provider.
  * @param signal - The stop controller's signal, which ends the poll.
@@ -414,7 +414,7 @@ async function runRenewalCycle(provider: SessionRenewalProvider, deps: SessionRe
 async function holdRenewalPage(page: Page, provider: SessionRenewalProvider, signal: AbortSignal, deps: SessionRenewalDeps): Promise<CycleOutcome> {
 
   const { holdMs, leadMs, readExpiry } = provider.signIn.renewal;
-  const loadedAt = deps.clock.now();
+  const loadedAt = deps.clock.monotonic();
   const read = async (): Promise<Nullable<number>> => evaluateWithAbort(page, readExpiry, [], { clock: deps.clock, timeoutMs: EXPIRY_READ_TIMEOUT_MS });
   const baseline = await read();
 
@@ -430,8 +430,8 @@ async function holdRenewalPage(page: Page, provider: SessionRenewalProvider, sig
     return { expiry: baseline, kind: "current" };
   }
 
-  const poll = await pollUntil({ cadenceMs: HOLD_CADENCE_MS, ceilingMs: Math.max(0, (loadedAt + holdMs) - deps.clock.now()), clock: deps.clock, read, signal,
-    until: (expiry): boolean => (expiry === null) || (expiry > baseline) });
+  const poll = await pollUntil({ cadenceMs: HOLD_CADENCE_MS, ceilingMs: Math.max(0, (loadedAt + holdMs) - deps.clock.monotonic()), clock: deps.clock, read,
+    signal, until: (expiry): boolean => (expiry === null) || (expiry > baseline) });
 
   if(poll.status === "aborted") {
 

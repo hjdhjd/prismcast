@@ -4,15 +4,16 @@
  */
 import { BROADCAST_NETWORKS, installChannelNameNormalizer, installOrReplaceOnNewDocument, logAvailableChannels, normalizeChannelName, untilRead, untilSelector,
   waitOnGuide, waitOnTunePage, walkIntoDraft } from "../../browser/tuning/shared.ts";
-import type { ChannelSelectionProfile, ChannelSelectorResult, ClickTarget, DiscoveredChannel, DocumentLoadBudget, GuideLineup, Nullable,
+import type { ChannelSelectionProfile, ChannelSelectorResult, ClickTarget, DiscoveredChannel, DocumentLoadBudget, GuideLineup, GuideRunOptions, Nullable,
   ProviderModule } from "../../types/index.ts";
 import type { ConsoleMessage, Frame, HTTPResponse, NewDocumentScriptEvaluation, Page } from "puppeteer-core";
-import { LOG, assertNever, delay, evaluateWithAbort, formatError, getStreamSignal, isCategoryEnabled, pollUntil, withDisposingBound,
+import { LOG, assertNever, evaluateWithAbort, formatError, getStreamSignal, isCategoryEnabled, pollUntil, withDisposingBound,
   withEvaluateBound } from "../../utils/index.ts";
 import { PageWaitError, isPageWaitError } from "../../browser/pageWait.ts";
 import { ProfilePickerError, waitPastProfilePicker } from "../../browser/profilePicker.ts";
 import { clickAtPoint, clickSelectorByCoordinate } from "../../browser/pointerClick.ts";
 import { CONFIG } from "../../config/index.ts";
+import type { Clock } from "homebridge-plugin-utils";
 import type { DocumentLoadOptions } from "../../browser/navigation.ts";
 import type { GridProbeResult } from "../../browser/tuning/gridSearch.ts";
 import type { GuideReadListeners } from "../../browser/tuning/shared.ts";
@@ -765,9 +766,10 @@ function inferLocalAffiliate(rendered: RenderedChannel[], targetName: string): N
  * @param page - The Puppeteer page object.
  * @param playSelector - The CSS selector for the play button, or undefined if no play button is needed.
  * @param timeout - Optional timeout in milliseconds for the play button to appear. Defaults to CONFIG.streaming.videoTimeout.
+ * @param options - The clock the click's settle runs on. See GuideRunOptions.
  * @returns Result object with success status and optional failure reason.
  */
-async function waitForPlayButton(page: Page, playSelector?: string, timeout?: number): Promise<ChannelSelectorResult> {
+async function waitForPlayButton(page: Page, playSelector?: string, timeout?: number, { clock = systemClock }: GuideRunOptions = {}): Promise<ChannelSelectorResult> {
 
   if(!playSelector) {
 
@@ -823,7 +825,7 @@ async function waitForPlayButton(page: Page, playSelector?: string, timeout?: nu
       return { reason: "Play selector " + playSelector + " found but has no dimensions.", success: false };
     }
 
-    await clickAtPoint(page, playTarget);
+    await clickAtPoint(page, playTarget, { clock });
 
     return { success: true };
   } catch(error) {
@@ -841,9 +843,11 @@ async function waitForPlayButton(page: Page, playSelector?: string, timeout?: nu
  * @param clickTarget - The normalized channel name to locate in the guide grid.
  * @param playSelector - The CSS selector for the play button, or undefined if no play button is needed.
  * @param channelName - The original channel name for logging.
+ * @param options - The clock the clicks' settles, the confirmation's poll and the pause between attempts run on. See GuideRunOptions.
  * @returns Result object with success status and optional failure reason.
  */
-async function clickOnNowCellAndPlay(page: Page, clickTarget: string, playSelector: string | undefined, channelName: string): Promise<ChannelSelectorResult> {
+async function clickOnNowCellAndPlay(page: Page, clickTarget: string, playSelector: string | undefined, channelName: string,
+  { clock = systemClock }: GuideRunOptions = {}): Promise<ChannelSelectorResult> {
 
   // Maximum number of on-now cell click attempts. The first click may not register if React hasn't finished hydrating the guide's event handlers.
   const MAX_CLICK_ATTEMPTS = 3;
@@ -879,18 +883,18 @@ async function clickOnNowCellAndPlay(page: Page, clickTarget: string, playSelect
     lastClickCoords = onNowTarget;
 
     // eslint-disable-next-line no-await-in-loop
-    await clickAtPoint(page, onNowTarget);
+    await clickAtPoint(page, onNowTarget, { clock });
 
     // Use a shorter timeout on non-final attempts to enable quick retries. The final attempt uses the full default timeout as a last chance.
     const playTimeout = (attempt < MAX_CLICK_ATTEMPTS - 1) ? RETRY_PLAY_TIMEOUT : undefined;
 
     // eslint-disable-next-line no-await-in-loop
-    const clicked = await waitForPlayButton(page, playSelector, playTimeout);
+    const clicked = await waitForPlayButton(page, playSelector, playTimeout, { clock });
 
     // Clicks that landed drew a playlist request for the row's channel. Clicks Hulu swallowed drew none, and the channel its page opened on plays on under the
     // tune's name, so they count as a missed attempt.
     // eslint-disable-next-line no-await-in-loop
-    swallowed = clicked.success && !await confirmClickedChannel(page, expectedChannelId);
+    swallowed = clicked.success && !await confirmClickedChannel(page, expectedChannelId, { clock });
 
     const result: ChannelSelectorResult = swallowed ? { reason: "Hulu requested no playlist for " + channelName + " after the click.", success: false } : clicked;
 
@@ -907,7 +911,7 @@ async function clickOnNowCellAndPlay(page: Page, clickTarget: string, playSelect
         channelName, formatError(result.reason), attempt + 2, MAX_CLICK_ATTEMPTS);
 
       // eslint-disable-next-line no-await-in-loop
-      await delay(CLICK_RETRY_DELAY);
+      await clock.delay(CLICK_RETRY_DELAY);
     }
   }
 
@@ -992,12 +996,13 @@ interface PlaylistChannels {
  * answers nothing, and the confirmation asks again.
  * @param page - The Puppeteer page object.
  * @param expected - The row's own channel id as the guide's data filed it before the clicks, or null for a row it never identified.
+ * @param options - The clock the confirmation's poll runs on. See GuideRunOptions.
  * @returns True when the last playlist request sent on carries the row's channel, or when the page holds no interceptor to ask.
  */
-async function confirmClickedChannel(page: Page, expected: Nullable<string>): Promise<boolean> {
+async function confirmClickedChannel(page: Page, expected: Nullable<string>, { clock = systemClock }: GuideRunOptions = {}): Promise<boolean> {
 
   const streamSignal = getStreamSignal();
-  const confirmed = await pollUntil({ cadenceMs: RESOLUTION_CADENCE_MS, ceilingMs: CLICK_CONFIRM_BOUND_MS, read: async (): Promise<boolean> => {
+  const confirmed = await pollUntil({ cadenceMs: RESOLUTION_CADENCE_MS, ceilingMs: CLICK_CONFIRM_BOUND_MS, clock, read: async (): Promise<boolean> => {
 
     const channels = await evaluateWithAbort(page, (): Nullable<PlaylistChannels> => {
 
@@ -1174,12 +1179,13 @@ async function releaseHeldPlaylist(page: Page): Promise<void> {
  * raced against the profile picker pass rather than preceded by a single probe. A pass that cannot answer the screen rejects with its ProfilePickerError.
  * @param page - The Puppeteer page object.
  * @param wait - The page wait for the element, handed the race's signal, which ends a wait the pass superseded.
+ * @param options - The clock the pass's polls, its presses' settles and its load run on. See GuideRunOptions.
  */
-async function waitPastHuluProfiles(page: Page, wait: (signal: AbortSignal) => Promise<void>): Promise<void> {
+async function waitPastHuluProfiles(page: Page, wait: (signal: AbortSignal) => Promise<void>, { clock = systemClock }: GuideRunOptions = {}): Promise<void> {
 
   // Hulu's screen is declared as an overlay, so the pass never loads a page back: over a hub or the guide the screen clears in place, and on the profiles page
   // the home hub routes to, Hulu itself returns to the hub once a profile is chosen. The URL only names the site whose declared screen the pass reads.
-  await waitPastProfilePicker(page, { navigate: async (url: string) => loadDocument(page, url, HULU_DOCUMENT_LOAD), url: HULU_LIVE_URL, wait });
+  await waitPastProfilePicker(page, { clock, navigate: async (url: string) => loadDocument(page, url, { ...HULU_DOCUMENT_LOAD, clock }), url: HULU_LIVE_URL, wait });
 }
 
 /**
@@ -1188,10 +1194,11 @@ async function waitPastHuluProfiles(page: Page, wait: (signal: AbortSignal) => P
  * stands instead of rewording it as a route that did not land.
  * @param page - The Puppeteer page object.
  * @param hub - The hub the route loaded, which the failure names.
+ * @param options - The clock the click's settle runs on. See GuideRunOptions.
  */
-async function clickLiveLink(page: Page, hub: HuluHub): Promise<void> {
+async function clickLiveLink(page: Page, hub: HuluHub, { clock = systemClock }: GuideRunOptions = {}): Promise<void> {
 
-  const clicked = await clickSelectorByCoordinate(page, HULU_LIVE_NAV_SELECTOR);
+  const clicked = await clickSelectorByCoordinate(page, HULU_LIVE_NAV_SELECTOR, { clock });
 
   if(!clicked) {
 
@@ -1228,9 +1235,11 @@ interface EnterHuluGuideOptions {
  */
 async function enterHuluGuide(page: Page, { budget = {}, hub }: EnterHuluGuideOptions): Promise<void> {
 
-  // The route measures what it has spent as the page wait and the load measure theirs, on the budget's clock, so its windows and its waits share one timeline.
+  /* The route runs its waits and its load on the budget's clock and measures what it has spent there too, so its windows and its waits share one timeline. What
+   * it has spent is a difference of the clock's monotonic readings, so a step of the time of day moves none of its windows.
+   */
   const { ceilingMs, clock = systemClock } = budget;
-  const startedAt = clock.now();
+  const startedAt = clock.monotonic();
 
   await loadDocument(page, hub.url, { ...HULU_DOCUMENT_LOAD, ...budget });
 
@@ -1241,7 +1250,7 @@ async function enterHuluGuide(page: Page, { budget = {}, hub }: EnterHuluGuideOp
   const waitOnRoute = async <T>(describe: string, ready: (slice: PageWaitSlice) => Promise<T>, signal?: AbortSignal): Promise<T> => {
 
     const windowMs = (ceilingMs === undefined) ? CONFIG.streaming.navigationTimeout :
-      Math.min(CONFIG.streaming.navigationTimeout, Math.max(0, ceilingMs - (clock.now() - startedAt)));
+      Math.min(CONFIG.streaming.navigationTimeout, Math.max(0, ceilingMs - (clock.monotonic() - startedAt)));
 
     if((ceilingMs !== undefined) && (windowMs === 0)) {
 
@@ -1267,7 +1276,7 @@ async function enterHuluGuide(page: Page, { budget = {}, hub }: EnterHuluGuideOp
     // DOM click carries none of that: the route lands and the guide never renders (measured 2026-09-13). The helper hit-tests the point before it dispatches,
     // falling back to the in-page click only when another element covers the link. The link waits on the route's window, handed the pass race's signal.
     await waitPastHuluProfiles(page, async (signal: AbortSignal) => waitOnRoute("Hulu's Live link", untilSelector(page, HULU_LIVE_NAV_SELECTOR, { visible: true }),
-      signal));
+      signal), { clock });
 
     /* The route is awaited on the navigation signal the application's own history push raises: Chrome reports the main frame's new URL over the protocol and
      * Puppeteer raises its frame-navigated event on it, so the wait needs nothing from inside the page - a condition polled from within the document is never
@@ -1279,7 +1288,7 @@ async function enterHuluGuide(page: Page, { budget = {}, hub }: EnterHuluGuideOp
     await Promise.all([
       waitOnRoute("Hulu's route to the live guide", async ({ signal }): Promise<Frame> => page.waitForFrame((frame) => (frame === page.mainFrame()) &&
         (new URL(frame.url()).pathname === HULU_LIVE_PATH), { signal, timeout: 0 })),
-      clickLiveLink(page, hub)
+      clickLiveLink(page, hub, { clock })
     ]);
   } catch(error) {
 
@@ -1290,6 +1299,19 @@ async function enterHuluGuide(page: Page, { budget = {}, hub }: EnterHuluGuideOp
 
     throw error;
   }
+}
+
+/**
+ * Options for openChannelList().
+ */
+interface ChannelListOptions {
+
+  // The clock the tab's wait, the profile screen's pass and the click run on, and the click's moment is read from. Defaults to the system clock; a tune and a
+  // walk hand the clock their entry was handed.
+  readonly clock?: Clock;
+
+  // The selector of the tab that reveals the channel list.
+  readonly tabSelector: string;
 }
 
 /**
@@ -1306,20 +1328,20 @@ async function enterHuluGuide(page: Page, { budget = {}, hub }: EnterHuluGuideOp
  * wait to decide, so only a rejection of the visible wait or the click leaves this function, and each caller decides what that rejection means for its own
  * path, a ProfilePickerError ending each caller's path at once.
  * @param page - The Puppeteer page object, on the live guide.
- * @param tabSelector - The selector of the tab that reveals the channel list.
- * @returns When the click resolved, on the system clock, or null when the click answered false.
+ * @param options - The tab that reveals the channel list and the clock the waits and the click run on. See ChannelListOptions.
+ * @returns When the click resolved, as the clock's monotonic reading, or null when the click answered false.
  */
-async function openChannelList(page: Page, tabSelector: string): Promise<Nullable<number>> {
+async function openChannelList(page: Page, { clock = systemClock, tabSelector }: ChannelListOptions): Promise<Nullable<number>> {
 
-  await waitPastHuluProfiles(page, async (signal: AbortSignal) => waitOnGuide({ describe: "Hulu's channel list tab", page,
-    ready: untilSelector(page, tabSelector, { visible: true }), signal }));
+  await waitPastHuluProfiles(page, async (signal: AbortSignal) => waitOnGuide({ clock, describe: "Hulu's channel list tab", page,
+    ready: untilSelector(page, tabSelector, { visible: true }), signal }), { clock });
 
-  if(!await clickSelectorByCoordinate(page, tabSelector)) {
+  if(!await clickSelectorByCoordinate(page, tabSelector, { clock })) {
 
     return null;
   }
 
-  const clickedAt = systemClock.now();
+  const clickedAt = clock.monotonic();
 
   /* The tab's selection is the tab switch's own signal: the panel it closed is gone by the time the tab reads selected, so the rows wait that follows never
    * answers on the closed panel's rows. A tab already selected answers at once; otherwise an observer over the document answers on the change that selects it,
@@ -1385,9 +1407,13 @@ async function readTabPanelEmpty(page: Page, tabSelector: string): Promise<boole
  */
 interface GuideRowsWaitOptions {
 
-  // When the tab's opening click resolved, on the system clock, which the first click again counts its second from. Defaults to the wait's start, for a caller
-  // whose click landed nowhere or that made none.
+  // When the tab's opening click resolved, as the clock's monotonic reading, which the first click again counts its second from. Defaults to the wait's start,
+  // for a caller whose click landed nowhere or that made none.
   readonly clickedAt?: number;
+
+  // The clock the wait, its reads' cadence and the clicks again run on, and each click's moment is read from. Defaults to the system clock; a tune and a walk
+  // hand the clock their entry was handed.
+  readonly clock?: Clock;
 
   // The tab to click again while its panel holds no guide row, or undefined when the caller opened no tab.
   readonly tabSelector?: string;
@@ -1412,38 +1438,40 @@ interface GuideRowsWaitOptions {
  * own cadence, and a read that fails counts as unresolved, so a destroyed context or a read past its bound leaves the rows wait waiting rather than ending it
  * as rows that never rendered.
  * @param page - The Puppeteer page object, on the live guide.
- * @param options - The tab to click again, when its opening click resolved, and whether the interceptor's resolution also answers the wait. See
+ * @param options - The tab to click again, when its opening click resolved, whether the interceptor's resolution also answers the wait, and the clock. See
  *   GuideRowsWaitOptions.
  * @returns True when the rows rendered or, on a wait that asked for it, the interceptor resolved the tune.
  */
 async function waitForGuideRows(page: Page, options: GuideRowsWaitOptions = {}): Promise<boolean> {
 
-  const { clickedAt = systemClock.now(), tabSelector, untilTuned = false } = options;
+  const { clickedAt, clock = systemClock, tabSelector, untilTuned = false } = options;
   const racers: ((slice: PageWaitSlice) => Promise<unknown>)[] = [untilSelector(page, GUIDE_ROW_SELECTOR, { visible: true })];
 
   if(untilTuned) {
 
-    racers.push(untilRead({ cadenceMs: RESOLUTION_CADENCE_MS, read: async (): Promise<boolean> => readDirectTuneResolved(page).catch((): boolean => false),
+    racers.push(untilRead({ cadenceMs: RESOLUTION_CADENCE_MS, clock, read: async (): Promise<boolean> => readDirectTuneResolved(page).catch((): boolean => false),
       until: (resolved: boolean): boolean => resolved }));
   }
 
   if(tabSelector) {
 
-    let lastClickAt = clickedAt;
+    // A caller handing no click counts the first click again from the wait's start. Each moment is the clock's monotonic reading, so the second a click stands is
+    // a difference of those readings, and a step of the time of day neither hastens a click again nor holds one off.
+    let lastClickAt = clickedAt ?? clock.monotonic();
 
     // The click is skipped once the slice has ended, because the panel read is a round trip during which the rows can render and the wait answer, and a click
     // started after the wait answered would land on a guide the tune has moved on to read. For the same reason the click carries the slice's signal, so a click
     // still in its settle when the rows show and the wait answers is dropped rather than sent.
-    racers.push(async (slice: PageWaitSlice): Promise<unknown> => untilRead({ cadenceMs: RESOLUTION_CADENCE_MS, read: async (): Promise<boolean> => {
+    racers.push(async (slice: PageWaitSlice): Promise<unknown> => untilRead({ cadenceMs: RESOLUTION_CADENCE_MS, clock, read: async (): Promise<boolean> => {
 
-      if(((systemClock.now() - lastClickAt) >= GUIDE_TAB_RECLICK_MS) && await readTabPanelEmpty(page, tabSelector).catch((): boolean => false) &&
+      if(((clock.monotonic() - lastClickAt) >= GUIDE_TAB_RECLICK_MS) && await readTabPanelEmpty(page, tabSelector).catch((): boolean => false) &&
         !slice.signal.aborted) {
 
         LOG.debug("tuning:hulu", "Hulu's %s panel showed no guide rows a second after its click, so the tab is clicked again.", tabSelector);
 
-        await clickSelectorByCoordinate(page, tabSelector, { signal: slice.signal }).catch((): boolean => false);
+        await clickSelectorByCoordinate(page, tabSelector, { clock, signal: slice.signal }).catch((): boolean => false);
 
-        lastClickAt = systemClock.now();
+        lastClickAt = clock.monotonic();
       }
 
       return false;
@@ -1452,7 +1480,7 @@ async function waitForGuideRows(page: Page, options: GuideRowsWaitOptions = {}):
 
   try {
 
-    await waitOnGuide({ describe: "Hulu's guide rows", page,
+    await waitOnGuide({ clock, describe: "Hulu's guide rows", page,
       ready: async (slice: PageWaitSlice): Promise<unknown> => Promise.race(racers.map((racer) => racer(slice))) });
 
     return true;
@@ -1489,9 +1517,10 @@ async function waitForGuideRows(page: Page, options: GuideRowsWaitOptions = {}):
  * 8. If playSelector is provided, wait for and click the play button to start live playback
  * @param page - The Puppeteer page object.
  * @param profile - The resolved site profile with a non-null channelSelector (channel name) and channelSelection config.
+ * @param options - The clock every wait, poll, pause and click of the selection runs on. See GuideRunOptions.
  * @returns Result object with success status and optional failure reason.
  */
-async function guideGridStrategy(page: Page, profile: ChannelSelectionProfile): Promise<ChannelSelectorResult> {
+async function guideGridStrategy(page: Page, profile: ChannelSelectionProfile, { clock = systemClock }: GuideRunOptions = {}): Promise<ChannelSelectorResult> {
 
   const { channelSelection, channelSelector: channelName } = profile;
   const { listSelector, playSelector } = channelSelection;
@@ -1505,7 +1534,7 @@ async function guideGridStrategy(page: Page, profile: ChannelSelectionProfile): 
 
     try {
 
-      clickedAt = await openChannelList(page, listSelector);
+      clickedAt = await openChannelList(page, { clock, tabSelector: listSelector });
     } catch(error) {
 
       if(error instanceof ProfilePickerError) {
@@ -1517,7 +1546,7 @@ async function guideGridStrategy(page: Page, profile: ChannelSelectionProfile): 
     }
   }
 
-  if(!await waitForGuideRows(page, { clickedAt: clickedAt ?? undefined, tabSelector: listSelector, untilTuned: true })) {
+  if(!await waitForGuideRows(page, { clickedAt: clickedAt ?? undefined, clock, tabSelector: listSelector, untilTuned: true })) {
 
     return { guideUnavailable: true, reason: "Channel grid rows did not render.", success: false };
   }
@@ -1545,7 +1574,7 @@ async function guideGridStrategy(page: Page, profile: ChannelSelectionProfile): 
   const tuneFoundRow = async (rowName: string): Promise<ChannelSelectorResult> => {
 
     const streamSignal = getStreamSignal();
-    const identified = await pollUntil({ cadenceMs: RESOLUTION_CADENCE_MS, ceilingMs: IDENTIFY_BOUND_MS,
+    const identified = await pollUntil({ cadenceMs: RESOLUTION_CADENCE_MS, ceilingMs: IDENTIFY_BOUND_MS, clock,
       read: async (): Promise<boolean> => tryFastPathTune(page, findHuluChannelEntry(normalizedName), channelName), signal: streamSignal,
       until: (tuned: boolean): boolean => tuned });
 
@@ -1563,7 +1592,7 @@ async function guideGridStrategy(page: Page, profile: ChannelSelectionProfile): 
     await releaseHeldPlaylist(page);
 
     // Click the on-now program cell and wait for the play button, with click retries to handle React hydration timing.
-    return clickOnNowCellAndPlay(page, rowName, playSelector, channelName);
+    return clickOnNowCellAndPlay(page, rowName, playSelector, channelName, { clock });
   };
 
   const gridMeta = await readGridMeta(page);
@@ -2726,9 +2755,10 @@ function invalidateHuluDirectUrl(channelSelector: string): void {
  * replaces the live lineup only when the read succeeds, so the held lineup serves every reader and tune while the walk runs and stays in place when the walk finds
  * nothing.
  * @param page - The Puppeteer page object; this function enters the Hulu live guide on it.
+ * @param options - The clock every wait, pause, load and click of the walk runs on. See GuideRunOptions.
  * @returns The discovered channels with affiliate detection and selector mapping, and whether they are the whole lineup.
  */
-async function discoverHuluChannels(page: Page): Promise<GuideLineup> {
+async function discoverHuluChannels(page: Page, { clock = systemClock }: GuideRunOptions = {}): Promise<GuideLineup> {
 
   /* The walk's listeners are registered BEFORE navigation so they capture the listing API responses the guide's own requests draw as it loads, which stage
    * each channel's programs. The guide makes no details request on most guide reads, so what fills the draft with every on-air channel's UUID is the walk's own
@@ -2740,7 +2770,7 @@ async function discoverHuluChannels(page: Page): Promise<GuideLineup> {
     cache: huluCache,
     listeners: (draft) => createHuluListeners(draft.map, "guideRead"),
     page,
-    walk: async (draft): Promise<DiscoveredChannel[]> => walkHuluGuide(page, draft)
+    walk: async (draft): Promise<DiscoveredChannel[]> => walkHuluGuide(page, draft, { clock })
   });
 }
 
@@ -2796,9 +2826,10 @@ function describeDetailsMiss(miss: Exclude<HuluDetailsRead, { outcome: "items" }
  * channel on air. The read waits under DETAILS_READ_BOUND_MS. A read that names no channel answers null and warns once with the reason the page gave, and a
  * read that fails or passes its bound answers null and logs its failure once.
  * @param page - The Puppeteer page object, on the live guide.
+ * @param options - The clock the read's bound runs on. See GuideRunOptions.
  * @returns The details response's items, or null when the read learned nothing.
  */
-async function readEveryChannelDetails(page: Page): Promise<Nullable<HuluDetailsItem[]>> {
+async function readEveryChannelDetails(page: Page, { clock = systemClock }: GuideRunOptions = {}): Promise<Nullable<HuluDetailsItem[]>> {
 
   try {
 
@@ -2807,7 +2838,7 @@ async function readEveryChannelDetails(page: Page): Promise<Nullable<HuluDetails
       const reader = (window as unknown as Record<string, unknown>)["__prismcastFetchFullDetails"];
 
       return (typeof reader === "function") ? (reader as () => Promise<HuluDetailsRead>)() : { outcome: "noInterceptor" };
-    }, undefined, { timeoutMs: DETAILS_READ_BOUND_MS });
+    }, undefined, { clock, timeoutMs: DETAILS_READ_BOUND_MS });
 
     if(read.outcome === "items") {
 
@@ -2845,9 +2876,11 @@ async function readEveryChannelDetails(page: Page): Promise<Nullable<HuluDetails
  * channel no tune has opened tunes directly once the draft commits. A read that learns nothing leaves the walk's channels and its mark as its scan made them.
  * @param page - The Puppeteer page object; this function enters the Hulu live guide on it.
  * @param draft - The draft the walk reads, writes and marks.
+ * @param options - The clock every wait, pause, load and click of the walk runs on. See GuideRunOptions.
  * @returns Array of discovered channels with affiliate detection and selector mapping, built from the guide rows the walk read.
  */
-async function walkHuluGuide(page: Page, draft: ProviderChannelCacheTarget<HuluChannelEntry>): Promise<DiscoveredChannel[]> {
+async function walkHuluGuide(page: Page, draft: ProviderChannelCacheTarget<HuluChannelEntry>, { clock = systemClock }: GuideRunOptions = {}):
+Promise<DiscoveredChannel[]> {
 
   // The interceptor goes in ahead of the hub's document, so it sees the guide's own requests the route to the guide makes. An install that fails leaves the
   // walk reading the guide without it, and the details read after the scan then answers nothing.
@@ -2858,7 +2891,7 @@ async function walkHuluGuide(page: Page, draft: ProviderChannelCacheTarget<HuluC
   // the pass's own error instead, because a retry would meet the same screen.
   try {
 
-    await enterHuluGuide(page, { hub: HULU_HOME_HUB });
+    await enterHuluGuide(page, { budget: { clock }, hub: HULU_HOME_HUB });
   } catch(error) {
 
     if(error instanceof ProfilePickerError) {
@@ -2876,7 +2909,7 @@ async function walkHuluGuide(page: Page, draft: ProviderChannelCacheTarget<HuluC
 
   try {
 
-    clickedAt = await openChannelList(page, HULU_CHANNELS_TAB_SELECTOR);
+    clickedAt = await openChannelList(page, { clock, tabSelector: HULU_CHANNELS_TAB_SELECTOR });
   } catch(error) {
 
     if(error instanceof ProfilePickerError) {
@@ -2887,7 +2920,7 @@ async function walkHuluGuide(page: Page, draft: ProviderChannelCacheTarget<HuluC
     return [];
   }
 
-  if(!await waitForGuideRows(page, { clickedAt: clickedAt ?? undefined, tabSelector: HULU_CHANNELS_TAB_SELECTOR })) {
+  if(!await waitForGuideRows(page, { clickedAt: clickedAt ?? undefined, clock, tabSelector: HULU_CHANNELS_TAB_SELECTOR })) {
 
     return [];
   }
@@ -2944,7 +2977,7 @@ async function walkHuluGuide(page: Page, draft: ProviderChannelCacheTarget<HuluC
 
   // The scan's rows name every channel, and the one details read after it gives each its identifier, filed ahead of the affiliate inference below so an alias
   // the inference writes shares the identified entry. A read that learns nothing files nothing.
-  const detailsItems = await readEveryChannelDetails(page);
+  const detailsItems = await readEveryChannelDetails(page, { clock });
 
   if(detailsItems) {
 

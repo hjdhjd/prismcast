@@ -33,14 +33,14 @@ export interface LaunchGovernorState {
   // The escalation index into the cooldown ladder. Zero when CLOSED; incremented (capped at the ladder length) on each trip so successive trips cool down longer.
   cooldownLevel: number;
 
-  // The timestamp before which no launch may be attempted, or null when not cooling. Set when the window trips; cleared by the health-gated reset.
+  // The monotonic reading before which no launch may be attempted, or null when not cooling. Set when the window trips; cleared by the health-gated reset.
   cooldownUntil: number | null;
 
   // The shared failure-accrual window over failed launch attempts.
   failure: FailureWindowState;
 
-  // The timestamp at which the browser most recently became capture-ready, or null when not ready. Anchors the sustained-health reset; cleared whenever readiness
-  // is lost.
+  // The monotonic reading at which the browser most recently became capture-ready, or null when not ready. Anchors the sustained-health reset; cleared whenever
+  // readiness is lost.
   readySince: number | null;
 }
 
@@ -69,7 +69,7 @@ export interface LaunchGovernorPolicy {
  */
 export interface LaunchFailureOutcome {
 
-  // The timestamp until which launches are now blocked, or null when the governor remains CLOSED (below the trip threshold).
+  // The monotonic reading until which launches are now blocked, or null when the governor remains CLOSED (below the trip threshold).
   readonly cooldownUntil: number | null;
 
   // Whether this failure tripped the governor into (or kept it in) a cooldown - i.e. the supervisor should be `degraded`.
@@ -90,7 +90,7 @@ export function createLaunchGovernorState(): LaunchGovernorState {
  * elapsed (the HALF-OPEN trial). This is the gate the supervisor consults before launching, which is what decouples relaunch from request arrival - during a
  * cooldown, requests are rejected fast without spawning Chrome.
  * @param state - The governor state.
- * @param now - The current timestamp in milliseconds.
+ * @param now - The clock's monotonic reading in milliseconds.
  * @returns True when a launch attempt is permitted.
  */
 export function canAttemptLaunch(state: LaunchGovernorState, now: number): boolean {
@@ -109,7 +109,7 @@ export function canAttemptLaunch(state: LaunchGovernorState, now: number): boole
  * trip is deliberately loose - the window reads as one fresh failure while the ladder holds its escalated level and the new cooldown. Nothing can act on that
  * gap: no launch is permitted until the cooldown elapses, the launch that follows one is itself a trial, and the sustained-health reset clears both together.
  * @param state - The governor state to update.
- * @param now - The current timestamp in milliseconds.
+ * @param now - The clock's monotonic reading in milliseconds.
  * @param policy - The policy bounds.
  * @param isTrial - Whether this attempt was the HALF-OPEN trial permitted once a cooldown elapsed.
  * @returns Whether the governor tripped into a cooldown and until when.
@@ -142,7 +142,7 @@ export function noteLaunchFailure(state: LaunchGovernorState, now: number, polic
  * Anchors the sustained-health clock but does NOT reset the failure window or cooldown escalation - that is deliberately health-gated (see noteSustainedHealth)
  * so a momentary success cannot wipe out accrued failures and let flapping evade the trip.
  * @param state - The governor state to update.
- * @param now - The current timestamp in milliseconds.
+ * @param now - The clock's monotonic reading in milliseconds.
  */
 export function noteCaptureReady(state: LaunchGovernorState, now: number): void {
 
@@ -172,7 +172,7 @@ export function noteReadinessLost(state: LaunchGovernorState): void {
  * degraded. Once the governor is back to its default CLOSED shape (no accrued failures, no cooldown escalation, not cooling), there is nothing to reset, so the
  * function returns false and the recovery is reported exactly once per degradation-and-recovery cycle.
  * @param state - The governor state to update.
- * @param now - The current timestamp in milliseconds.
+ * @param now - The clock's monotonic reading in milliseconds.
  * @param policy - The policy bounds.
  * @returns True when this call reset the governor from a non-CLOSED state back to CLOSED.
  */

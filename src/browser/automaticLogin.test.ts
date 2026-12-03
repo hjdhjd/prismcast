@@ -854,7 +854,7 @@ describe("automatic login - the fire's gates", () => {
     await step(ARM_DELAY_MS);
 
     assert.equal(acquisitions, 0, "the fire reached for no browser");
-    assert.equal(clock.nextDeadline, clock.now() + REARM_DELAY_MS, "the attempt is armed again a minute out");
+    assert.equal((clock.nextDeadline ?? -1) - clock.monotonic(), REARM_DELAY_MS, "the attempt is armed again a minute out");
     const holds = linesOf(debug).filter((line) => String(line[1]).startsWith("Holding"));
 
     assert.deepEqual(holds, [[ "browser:automaticLogin", "Holding the automatic login of %s: %s. Re-arming in %ds.", "Stub Login", "a stream on it holds its site open",
@@ -880,7 +880,7 @@ describe("automatic login - the fire's gates", () => {
       await step(ARM_DELAY_MS);
 
       assert.equal(acquisitions, 0, "the fire reached for no browser");
-      assert.equal(clock.nextDeadline, clock.now() + REARM_DELAY_MS, "the attempt is armed again a minute out");
+      assert.equal((clock.nextDeadline ?? -1) - clock.monotonic(), REARM_DELAY_MS, "the attempt is armed again a minute out");
       assert.deepEqual(linesOf(debug).filter((line) => String(line[1]).startsWith("Holding")),
         [[ "browser:automaticLogin", "Holding the automatic login of %s: %s. Re-arming in %ds.", "Stub Login", gate.reason, REARM_DELAY_MS / 1000 ]],
         "the hold names this gate");
@@ -2228,6 +2228,28 @@ describe("automatic login - a page still loading", () => {
     });
   }
 
+  // The page wait is a difference of the clock's monotonic readings, so a step of the time of day once the attempt has fired moves its stop neither way.
+  for(const [ direction, stepMs ] of [ [ "forward", 3600000 ], [ "back", -3600000 ] ] as const) {
+
+    test("a page showing nothing stops at the page wait and not before it when the time of day steps " + direction + " an hour", async (t) => {
+
+      const { warn } = mockLog(t);
+
+      current = view(GUIDE_URL);
+
+      await markAndLoad();
+      clock.stepWall(stepMs);
+      await runFor(PAGE_WAIT_MS - 1000);
+
+      assert.equal(getLoginAttemptEnd(signIn), "unfinished", "no stop a second short of the page wait");
+
+      await runFor(2000);
+
+      assert.equal(getLoginAttemptEnd(signIn), "unrecognized", "the stop at the page wait");
+      assert.equal(stopEvidence(warn), "nothing it recognizes for 20s on www.stub-login.test/guide", "the stop's words");
+    });
+  }
+
   test("a child frame's document of the service's own site leaves the page's loading as its frame detaches, the page stopping 20s after", async (t) => {
 
     const { warn } = mockLog(t);
@@ -3261,8 +3283,13 @@ describe("automatic login - the limit and the cap", () => {
         assert.deepEqual(linesOf(debug).filter((line) => [ SLOW_LINE, SLOW_UNARMED_LINE ].includes(String(line[1]))),
           [[ "browser:automaticLogin", SLOW_LINE, "Stub Login", TOO_SLOW_ON_GUIDE, 1, SLOW_RETRY_DELAY_MS / 1000 ]], "one line names the end and the next try");
         assert.equal(clock.pending, 1, "the next try stands armed");
-        assert.ok(((clock.nextDeadline ?? 0) - closedAt) >= SLOW_RETRY_DELAY_MS, "the slow retry's delay out from the end");
-        assert.ok(((clock.nextDeadline ?? 0) - closedAt) <= (SLOW_RETRY_DELAY_MS + READ_CADENCE_MS), "within the read cadence the walk took to see the close");
+
+        // How long after the close the next try stands: how far off its deadline is on the monotonic timeline, plus how long ago the page stamped its close,
+        // which is the wall reading less that stamp.
+        const afterClose = ((clock.nextDeadline ?? 0) - clock.monotonic()) - (closedAt - clock.now());
+
+        assert.ok(afterClose >= SLOW_RETRY_DELAY_MS, "the slow retry's delay out from the end");
+        assert.ok(afterClose <= (SLOW_RETRY_DELAY_MS + READ_CADENCE_MS), "within the read cadence the walk took to see the close");
       });
   }
 
@@ -3333,7 +3360,7 @@ describe("automatic login - the limit and the cap", () => {
     assert.deepEqual(await persistedRecord(), { end: "tooSlow", slowTries: 1 }, "the record ended too slow");
     assert.deepEqual(linesOf(warn), [], "nothing was logged at warn");
     assert.equal(stopCalls, 0, "no stop was told");
-    assert.equal(clock.nextDeadline, clock.now() + SLOW_RETRY_DELAY_MS, "the next try stands armed the slow retry's delay out");
+    assert.equal((clock.nextDeadline ?? -1) - clock.monotonic(), SLOW_RETRY_DELAY_MS, "the next try stands armed the slow retry's delay out");
   });
 
   const failedStarts: readonly (readonly [ string, PageWaitGiveUp, boolean ])[] = [
@@ -3431,17 +3458,17 @@ describe("automatic login - too slow and its retries", () => {
     await settleTry();
     await fireNextTry();
 
-    assert.equal(clock.nextDeadline, clock.now() + SLOW_RETRY_DELAY_MS, "the second slow try arms the next at the slow retry's delay");
+    assert.equal((clock.nextDeadline ?? -1) - clock.monotonic(), SLOW_RETRY_DELAY_MS, "the second slow try arms the next at the slow retry's delay");
 
     await fireNextTry();
 
     assert.deepEqual(await persistedRecord(), { end: "tooSlow", slowTries: SLOW_TRIES_IN_A_ROW }, "the slow try that reaches the count");
-    assert.equal(clock.nextDeadline, clock.now() + SLOW_ALERT_RETRY_DELAY_MS, "arms the next at the alert retry's delay");
+    assert.equal((clock.nextDeadline ?? -1) - clock.monotonic(), SLOW_ALERT_RETRY_DELAY_MS, "arms the next at the alert retry's delay");
 
     await fireNextTry();
 
     assert.deepEqual(await persistedRecord(), { end: "tooSlow", slowTries: 4 }, "the try after it writes a count of 4");
-    assert.equal(clock.nextDeadline, clock.now() + SLOW_ALERT_RETRY_DELAY_MS, "and the next stands armed at the alert retry's delay again");
+    assert.equal((clock.nextDeadline ?? -1) - clock.monotonic(), SLOW_ALERT_RETRY_DELAY_MS, "and the next stands armed at the alert retry's delay again");
   });
 
   test("a mark during an armed retry, and one after the count before the alert retry fires, each arm nothing, and the alert retry runs one try", async (t) => {
@@ -3613,12 +3640,12 @@ describe("automatic login - too slow and its retries", () => {
     markSignInNeedsLogin(RECORD);
 
     assert.equal(clock.pending, 1, "the next mark armed one try");
-    assert.equal(clock.nextDeadline, clock.now() + ARM_DELAY_MS, "the arm delay out");
+    assert.equal((clock.nextDeadline ?? -1) - clock.monotonic(), ARM_DELAY_MS, "the arm delay out");
 
     await fireNextTry();
 
     assert.deepEqual(await persistedRecord(), { end: "tooSlow", slowTries: SLOW_TRIES_IN_A_ROW + 1 }, "which read the count and ending slow wrote one more");
-    assert.equal(clock.nextDeadline, clock.now() + SLOW_ALERT_RETRY_DELAY_MS, "and armed the next at the alert retry's delay");
+    assert.equal((clock.nextDeadline ?? -1) - clock.monotonic(), SLOW_ALERT_RETRY_DELAY_MS, "and armed the next at the alert retry's delay");
   });
 
   test("a slow end during a graceful shutdown writes its count and arms nothing", async (t) => {
@@ -3828,7 +3855,7 @@ describe("automatic login - too slow and its retries", () => {
 
     assert.deepEqual(await persistedRecord(), { end: "tooSlow", slowTries: SLOW_TRIES_CEILING - 1 },
       "precondition: the series stands a slow try short of the ceiling");
-    assert.equal(clock.nextDeadline, clock.now() + SLOW_ALERT_RETRY_DELAY_MS, "precondition: with the alert retry armed");
+    assert.equal((clock.nextDeadline ?? -1) - clock.monotonic(), SLOW_ALERT_RETRY_DELAY_MS, "precondition: with the alert retry armed");
   }
 
   test("the slow end that reaches the ceiling writes the stop stayedSlow, warns and tells the stop observer as a stop does, and arms nothing", async (t) => {
@@ -4557,7 +4584,8 @@ describe("automatic login - the declared answer", () => {
       await runFor(answeredAt - clock.now());
       emitOnPage("response", answerOf("POST", 200));
 
-      assert.equal(clock.nextDeadline, startedAt + 4500, "precondition: the wait's next turn is due half a second past the answer's whole seconds");
+      assert.equal((clock.nextDeadline ?? -1) - clock.monotonic(), startedAt + 4500 - clock.now(),
+        "precondition: the wait's next turn is due half a second past the answer's whole seconds");
 
       clock.advanceToNext();
       emitOnPage("response", answerOf("POST", 200));
@@ -4902,18 +4930,20 @@ describe("automatic login - the declared answer", () => {
 
     await runFor(ATTEMPT_DEADLINE_MS - READ_CADENCE_MS);
 
-    // The wait's next turn is its last one before the limit, so the clock steps to that turn's instant and the browser goes away once the turn has run.
-    const lastTurnAt = clock.nextDeadline ?? assert.fail("The wait has a turn due.");
+    /* The wait's next turn is its last one before the limit, so the clock steps to that turn's instant and the browser goes away once the turn has run. Each
+     * turn is read as how far off it is on the clock's monotonic timeline, and the limit, a wall stamp, as how far off it is from the wall reading.
+     */
+    const lastTurnIn = (clock.nextDeadline ?? assert.fail("The wait has a turn due.")) - clock.monotonic();
 
-    assert.ok(lastTurnAt < limitAt, "precondition: the wait turns once more before the limit");
+    assert.ok(lastTurnIn < (limitAt - clock.now()), "precondition: the wait turns once more before the limit");
 
-    await step(lastTurnAt - clock.now());
+    await step(lastTurnIn);
 
     assert.equal(attemptPage().closedAt, null, "precondition: the wait runs");
 
     attemptPage().setBrowserConnected(false);
 
-    assert.equal(clock.nextDeadline, limitAt, "precondition: no turn of the wait comes before the limit");
+    assert.equal((clock.nextDeadline ?? -1) - clock.monotonic(), limitAt - clock.now(), "precondition: no turn of the wait comes before the limit");
 
     await runFor(1000);
 

@@ -380,10 +380,10 @@ describe("watchLinkAnswers", () => {
       // The order a TV Everywhere login's page met: logged out at its load and before its tile click, the click at 6.3 s, then logged out at 7.3 s and
       // confirmed at 7.6 s.
       const { fake, watch } = watchPage();
-      const start = clock.now();
+      const start = clock.monotonic();
       const at = async (seconds: number, response: HTTPResponse): Promise<void> => {
 
-        clock.advance((start + (seconds * 1000)) - clock.now());
+        clock.advance((start + (seconds * 1000)) - clock.monotonic());
         fake.emit("response", response);
         await flushMicrotasks();
       };
@@ -482,12 +482,13 @@ describe("watchLinkAnswers", () => {
   });
 
   /**
-   * Builds the confirming answer of Adobe's REST profiles family, a regular profile not yet expired, as a response double.
+   * Builds an answer of Adobe's REST profiles family holding one regular profile, as a response double: by default one not yet expired, which confirms.
+   * @param notAfter - The profile's end, a time of day in epoch milliseconds, a day past the clock's time of day by default.
    * @returns The response double.
    */
-  function profilesAnswer(): HTTPResponse {
+  function profilesAnswer(notAfter = clock.now() + 86400000): HTTPResponse {
 
-    return makePageResponse({ body: JSON.stringify(profilesOf("CaseProvider", { notAfter: clock.now() + 86400000, notBefore: clock.now() - 1000, type: "regular" })),
+    return makePageResponse({ body: JSON.stringify(profilesOf("CaseProvider", { notAfter, notBefore: notAfter - 86401000, type: "regular" })),
       url: "https://" + ADOBE_API + "/api/v2/casemedia/profiles" });
   }
 
@@ -521,7 +522,7 @@ describe("watchLinkAnswers", () => {
     for(const [ name, answer ] of rows) {
 
       const { fake, watch } = watchPage();
-      const before = clock.now() - 1;
+      const before = clock.monotonic() - 1;
 
       fake.emit("response", answer());
       // eslint-disable-next-line no-await-in-loop -- Each row's answer is read before the row is asked about it.
@@ -564,12 +565,12 @@ describe("watchLinkAnswers", () => {
   test("answers only for answers that arrived after its instant", async () => {
 
     const { fake, watch } = watchPage();
-    const authorizedAt = clock.now();
+    const authorizedAt = clock.monotonic();
 
     fake.emit("response", authorizeAnswer());
     clock.advance(1000);
 
-    const profiledAt = clock.now();
+    const profiledAt = clock.monotonic();
 
     fake.emit("response", profilesAnswer());
     await flushMicrotasks();
@@ -578,6 +579,35 @@ describe("watchLinkAnswers", () => {
     assert.equal(watch.used(authorizedAt), false, "an answer arriving at the instant itself is not since it, and the profiles answer after it shows no use");
     assert.equal(watch.used(profiledAt), false, "nothing arrived after the profiles answer");
     assert.deepEqual(watch.latest(authorizedAt), { arrivedAt: profiledAt, verdict: "confirmed" }, "and the latest reading since it stands as it reads");
+  });
+
+  test("reads a regular profile's end against the time of day its answer arrived when the time of day steps forward an hour", async () => {
+
+    /* The rows' time of day is seeded decades past the clock's monotonic reading, so a profile ending half an hour before the stepped time of day, and half an
+     * hour after the time of day before the step, reads expired only when its family reads the time of day the answer arrived at. The step is undone after the
+     * row, since the describe's rows share the clock.
+     */
+    clock.stepWall(3600000);
+
+    try {
+
+      const expired = watchPage();
+
+      expired.fake.emit("response", profilesAnswer(clock.now() - 1800000));
+      await flushMicrotasks();
+
+      assert.equal(expired.watch.latest(), null, "a profile whose end lies behind the time of day the answer arrived at confirms nothing");
+
+      const current = watchPage();
+
+      current.fake.emit("response", profilesAnswer(clock.now() + 1800000));
+      await flushMicrotasks();
+
+      assert.equal(current.watch.latest()?.verdict, "confirmed", "and one whose end lies ahead of it confirms");
+    } finally {
+
+      clock.stepWall(-3600000);
+    }
   });
 
   describe("the plan's refusal", () => {
@@ -596,7 +626,7 @@ describe("watchLinkAnswers", () => {
       async () => {
 
         const { fake, watch } = watchPage();
-        const refusedAt = clock.now();
+        const refusedAt = clock.monotonic();
 
         fake.emit("response", refusalAnswer());
         await flushMicrotasks();
@@ -609,7 +639,7 @@ describe("watchLinkAnswers", () => {
 
         clock.advance(1000);
 
-        const authorizedAt = clock.now();
+        const authorizedAt = clock.monotonic();
 
         fake.emit("response", authorizeAnswer());
         await flushMicrotasks();
@@ -621,7 +651,7 @@ describe("watchLinkAnswers", () => {
 
         clock.advance(1000);
 
-        const refusedAgainAt = clock.now();
+        const refusedAgainAt = clock.monotonic();
 
         fake.emit("response", refusalAnswer());
         await flushMicrotasks();
@@ -668,7 +698,7 @@ describe("watchLinkAnswers", () => {
       const tuned = makeFakePage({ clock });
       const untuned = makeFakePage({ clock });
       const watch = watchTuneLink(tuned.page, clock);
-      const refusedAt = clock.now();
+      const refusedAt = clock.monotonic();
 
       started.push(watch);
       tuned.emit("response", refusalAnswer());

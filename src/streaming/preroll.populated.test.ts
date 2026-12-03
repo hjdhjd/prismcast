@@ -6,8 +6,8 @@
  * store path with no FFmpeg binary. The synthetic encoder answers each encode at once: the boot's no-binary skip, the failed and incomplete encodes that degrade
  * to no variant, and a complete encode whose variant every populated reader, the progressive playlist and the routes then answer from. The gated encoder holds
  * each encode until the row releases it, which is what lets a row read the scheduler's sharing of one encode, its concurrency cap, its priority order, its settle
- * gate, and the asks the settings handler makes. The settle-gate rows put the scheduler on a test clock and register capture streams whose start instants and
- * statuses they set, so the settle period and the settle timer run on that clock's advance.
+ * gate, and the asks the settings handler makes. The settle-gate rows put stream delivery on a test clock and register capture streams whose monotonic starts
+ * and statuses they set, so the settle period and the settle timer run on that clock's advance and a step of its time of day moves neither.
  *
  * The variant cache and the scheduler's state live for the process and have no reset, so the rows run in order: every degradation of the boot's variant first,
  * while the cache is still empty, then the complete boot encode, then the rows that generate other variants. Each of those readies surfaces no other row
@@ -22,8 +22,8 @@
 import type { Config, PixelSize } from "../types/index.ts";
 import type { GatedPrerollEncoder, GatedPrerollRun } from "./preroll.helpers.ts";
 import { LOG, formatResolution } from "../utils/index.ts";
-import { SYNTHETIC_FFMPEG_PATH, makeGatedPrerollEncoder, makeSyntheticFmp4, makeSyntheticPrerollEncoder, presetVariantKey, syntheticInitSegment,
-  usePrerollSchedulerOnClock } from "./preroll.helpers.ts";
+import { SYNTHETIC_FFMPEG_PATH, makeGatedPrerollEncoder, makeSyntheticFmp4, makeSyntheticPrerollEncoder, presetVariantKey,
+  syntheticInitSegment } from "./preroll.helpers.ts";
 import { buildPrerollEntries, buildPrerollInitUri, choosePrerollVariant, computeProgressiveReveal, createPrerollSettingsHandler, drainPrerollEncodes,
   ensureLearnedPrerollVariants, ensurePrerollVariant, generatePreroll, generatePrerollPlaylist, getPrerollMaxDuration, getPrerollSegmentCount,
   getPrerollSegmentDuration, getPrerollTotalDurationSec, hasAnyPrerollVariant, isPrerollReady, prerollKeyFor, prerollKeysForSurface, prerollVariantId,
@@ -56,6 +56,7 @@ import { setGracefulShutdown } from "../browser/index.ts";
 import { snapshotStreamSettings } from "../config/streamSettings.ts";
 import { terminateStream } from "./lifecycle.ts";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
+import { useStreamsOnClock } from "./streamClock.helpers.ts";
 
 // The reference instant the playlist rows count from, so the reveal reads as an offset from the preroll's start.
 const BASE_TIME_MS = 1700000000000;
@@ -71,6 +72,9 @@ const PREROLL_ENCODE_CONCURRENCY = 2;
 
 // The scheduler's settle period, mirrored from preroll.ts so the settle-gate rows advance their clock to exactly the instant a capture stream settles.
 const PREROLL_SETTLE_MS = 120000;
+
+// The step of the time of day the wall-step rows take, an hour each way.
+const WALL_STEP_MS = 3600000;
 
 /**
  * Returns the configured preset's surface spelled "WxH" through formatResolution, so a row reads the variant's id and URLs against the surface the boot encodes at
@@ -136,16 +140,17 @@ function gateKey(height: number): PrerollVariantKey {
 }
 
 /**
- * Registers a capture stream for a settle-gate row: a registry entry carrying the pending capture identity a stream is born with and the given start instant,
- * and, when a health is given, the status the monitor would have emitted for it.
+ * Registers a capture stream for a settle-gate row: a registry entry carrying the pending capture identity a stream is born with and the given monotonic start,
+ * and, when a health is given, the status the monitor would have emitted for it. The row has put stream delivery on its clock, so the entry's time of day is
+ * that clock's.
  * @param options - When the stream started, and the health its status reads.
  * @param options.health - The health the stream's status reads, or none for a stream whose setup has not completed and so has no status.
- * @param options.startTime - The stream's start instant on the row's clock.
+ * @param options.startMonotonic - The stream's monotonic start on the row's clock, which the settle gate reads.
  * @returns The registered entry.
  */
-function registerCapture({ health, startTime }: { health?: StreamHealthStatus; startTime: number }): StreamRegistryEntry {
+function registerCapture({ health, startMonotonic }: { health?: StreamHealthStatus; startMonotonic: number }): StreamRegistryEntry {
 
-  const entry = makeRegistryEntry({ startTime });
+  const entry = makeRegistryEntry({ startMonotonic });
 
   registerStream(entry);
 
@@ -636,14 +641,14 @@ describe("the variant scheduler and the chooser", () => {
      */
     const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
     const clock = new TestClock(BASE_TIME_MS);
-    const restore = usePrerollSchedulerOnClock(clock);
+    const restore = useStreamsOnClock(clock);
     const disposeHealth = await useLearnedSizeStore();
     const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
     const handler = createPrerollSettingsHandler(encoder);
     const next = candidateWith({ captureAtPreset: false, captureCodecs: ["h264"], qualityPreset: "4k" });
     const fitted = keyAt("h264", { height: 956, width: 1700 });
     const preset = keyAt("h264", { height: 2160, width: 3840 });
-    const entry = registerCapture({ health: "healthy", startTime: clock.now() - PREROLL_SETTLE_MS });
+    const entry = registerCapture({ health: "healthy", startMonotonic: clock.monotonic() - PREROLL_SETTLE_MS });
 
     try {
 
@@ -1029,9 +1034,9 @@ describe("the settle gate", () => {
   test("an ask waits while a capture stream is younger than the settle period, and starts the instant it settles once its status reads healthy", async () => {
 
     const clock = new TestClock(BASE_TIME_MS);
-    const restore = usePrerollSchedulerOnClock(clock);
+    const restore = useStreamsOnClock(clock);
     const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
-    const entry = registerCapture({ startTime: clock.now() });
+    const entry = registerCapture({ startMonotonic: clock.monotonic() });
 
     try {
 
@@ -1064,12 +1069,54 @@ describe("the settle gate", () => {
     }
   });
 
+  /* The settle period is a difference of the stream clock's monotonic readings, so a step of the time of day between a capture stream's registration and an ask
+   * beside it moves neither the ask's wait nor its start: a step forward settles no stream early, and a step back holds none an hour past its period. The ask comes
+   * after the step, so its drain reads the gate across it.
+   */
+  for(const [ direction, stepMs, height ] of [ [ "forward", WALL_STEP_MS, 216 ], [ "back", -WALL_STEP_MS, 217 ] ] as const) {
+
+    test("an ask beside a capture stream younger than the settle period waits for the period and starts at it when the time of day steps " + direction +
+      " an hour", async () => {
+
+      const clock = new TestClock(BASE_TIME_MS);
+      const restore = useStreamsOnClock(clock);
+      const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
+      const entry = registerCapture({ health: "healthy", startMonotonic: clock.monotonic() });
+
+      try {
+
+        clock.stepWall(stepMs);
+
+        const asked = ensurePrerollVariant(gateKey(height), encoder);
+
+        clock.advance(PREROLL_SETTLE_MS - 1);
+        await flushMicrotasks();
+
+        assert.equal(encoder.runs.length, 0, "the ask waits a millisecond short of the settle period");
+
+        clock.advance(1);
+        await flushMicrotasks();
+
+        assert.deepEqual(startedKeys(encoder), [gateKey(height)], "and starts the instant the stream settles");
+
+        encoder.releaseAll();
+
+        assert.equal(await asked, true, "and the ask resolves ready");
+      } finally {
+
+        encoder.releaseAll();
+        removeStream(entry);
+        restore();
+      }
+    });
+  }
+
   test("a capture stream past the settle period with no status holds an ask, and the settle timer looks again one settle period on", async () => {
 
     const clock = new TestClock(BASE_TIME_MS);
-    const restore = usePrerollSchedulerOnClock(clock);
+    const restore = useStreamsOnClock(clock);
     const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
-    const entry = registerCapture({ startTime: clock.now() - PREROLL_SETTLE_MS });
+    const entry = registerCapture({ startMonotonic: clock.monotonic() - PREROLL_SETTLE_MS });
 
     try {
 
@@ -1108,9 +1155,9 @@ describe("the settle gate", () => {
   test("a capture stream past the settle period whose status is not healthy holds an ask, and the timer looks again each settle period until it is", async () => {
 
     const clock = new TestClock(BASE_TIME_MS);
-    const restore = usePrerollSchedulerOnClock(clock);
+    const restore = useStreamsOnClock(clock);
     const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
-    const entry = registerCapture({ health: "recovering", startTime: clock.now() - PREROLL_SETTLE_MS });
+    const entry = registerCapture({ health: "recovering", startMonotonic: clock.monotonic() - PREROLL_SETTLE_MS });
 
     try {
 
@@ -1150,9 +1197,9 @@ describe("the settle gate", () => {
   test("a native stream never holds the scheduler back, so asks start at once and at the full cap beside one that has just registered", async () => {
 
     const clock = new TestClock(BASE_TIME_MS);
-    const restore = usePrerollSchedulerOnClock(clock);
+    const restore = useStreamsOnClock(clock);
     const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
-    const entry = makeRegistryEntry({ identity: makeNativeIdentity(), startTime: clock.now() });
+    const entry = makeRegistryEntry({ identity: makeNativeIdentity() });
 
     registerStream(entry);
 
@@ -1178,14 +1225,14 @@ describe("the settle gate", () => {
   test("capture streams settling at different instants hold an ask until the last one settles, the timer re-armed after each earlier one", async () => {
 
     const clock = new TestClock(BASE_TIME_MS);
-    const restore = usePrerollSchedulerOnClock(clock);
+    const restore = useStreamsOnClock(clock);
     const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
-    const first = registerCapture({ health: "healthy", startTime: clock.now() });
+    const first = registerCapture({ health: "healthy", startMonotonic: clock.monotonic() });
     const stagger = PREROLL_SETTLE_MS / 4;
 
     clock.advance(stagger);
 
-    const second = registerCapture({ health: "healthy", startTime: clock.now() });
+    const second = registerCapture({ health: "healthy", startMonotonic: clock.monotonic() });
 
     try {
 
@@ -1225,10 +1272,10 @@ describe("the settle gate", () => {
   test("asks run one at a time beside a settled capture stream, and at the full cap with no stream registered", async () => {
 
     const clock = new TestClock(BASE_TIME_MS);
-    const restore = usePrerollSchedulerOnClock(clock);
+    const restore = useStreamsOnClock(clock);
     const beside = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
     const alone = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
-    const entry = registerCapture({ health: "healthy", startTime: clock.now() - PREROLL_SETTLE_MS });
+    const entry = registerCapture({ health: "healthy", startMonotonic: clock.monotonic() - PREROLL_SETTLE_MS });
 
     try {
 
@@ -1271,7 +1318,7 @@ describe("the settle gate", () => {
   test("a capture stream registering mid-encode cancels nothing: the running encode's variant is stored while an ask queued after it stays held", async () => {
 
     const clock = new TestClock(BASE_TIME_MS);
-    const restore = usePrerollSchedulerOnClock(clock);
+    const restore = useStreamsOnClock(clock);
     const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
     let entry: StreamRegistryEntry | undefined;
 
@@ -1283,7 +1330,7 @@ describe("the settle gate", () => {
 
       assert.deepEqual(startedKeys(encoder), [gateKey(214)], "precondition: with no stream registered the encode starts at once");
 
-      entry = registerCapture({ startTime: clock.now() });
+      entry = registerCapture({ startMonotonic: clock.monotonic() });
 
       const held = ensurePrerollVariant(gateKey(215), encoder);
 
@@ -1321,9 +1368,9 @@ describe("the settle gate", () => {
   test("drainPrerollEncodes starts an ask the gate held once the capture stream holding it has left the registry", async () => {
 
     const clock = new TestClock(BASE_TIME_MS);
-    const restore = usePrerollSchedulerOnClock(clock);
+    const restore = useStreamsOnClock(clock);
     const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
-    const entry = registerCapture({ startTime: clock.now() });
+    const entry = registerCapture({ startMonotonic: clock.monotonic() });
 
     try {
 
@@ -1359,9 +1406,9 @@ describe("the settle gate", () => {
     t.mock.method(LOG, "info", () => { /* The termination summary is not what this row reads. */ });
 
     const clock = new TestClock(BASE_TIME_MS);
-    const restore = usePrerollSchedulerOnClock(clock);
+    const restore = useStreamsOnClock(clock);
     const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
-    const entry = registerCapture({ health: "healthy", startTime: clock.now() });
+    const entry = registerCapture({ health: "healthy", startMonotonic: clock.monotonic() });
 
     try {
 

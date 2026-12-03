@@ -30,8 +30,9 @@
  * The variant is readied once through the synthetic encoder, whose one track runs at a 90 kHz timescale, and a one-segment variant beside it at a surface a stream
  * registers at only when its channel's learned size is that surface. The switch rows drive a pretuned stream through initializeStream with a substituted setup the row
  * releases, and a request joining it through ensureChannelStream arms the loop. The walk row drives the preroll path's registration and completeStreamSetup with a
- * substituted setup whose attempts the row fails in turn. The runner's mock timers stand in for the system clock that the arming, the switch and the deferred timer read,
- * and every row unwinds what it registered.
+ * substituted setup whose attempts the row fails in turn. Every row puts stream delivery and its tune's walk on one test clock, which the arming, the reveal, the
+ * switch and the deferred timer read and arm on, seeded at the time of day the resume store and the arming's resume read share, so a row steps that clock's time
+ * of day apart from its monotonic reading, and every row unwinds what it registered.
  */
 import { LOG, unregisterAbortController } from "../utils/index.ts";
 import type { StreamSetupOptions, StreamSetupResult } from "./setup.ts";
@@ -41,7 +42,7 @@ import { commitPrerollBoundary, computePrerollWindow, computeProgressiveReveal, 
   getPrerollTotalDurationSec, prerollKeyFor, prerollRevealLimit, setupPrerollRoutes } from "./preroll.ts";
 import { completeStreamSetup, ensureChannelStream, handleHLSPlaylist, initializeStream, registerPendingStream, validateChannel } from "./hls.ts";
 import { deleteChannelStreamId, getChannelStreamId } from "./lifecycle.ts";
-import { flushMicrotasks, makeAfterSetupDeps, makeCaptureStreamDouble, makePlayedSetupResult, settleOnMockTimers } from "../testing.helpers.ts";
+import { flushMicrotasks, makeAfterSetupDeps, makeCaptureStreamDouble, makePlayedSetupResult } from "../testing.helpers.ts";
 import { getSegment, updatePlaylist, waitForPlaylist } from "./hlsSegments.ts";
 import { getSourceDomain, setServiceOrder } from "../config/services.ts";
 import { loadResumeState, saveResumeState } from "./hlsResume.ts";
@@ -53,7 +54,6 @@ import type { CaptureStreamDouble } from "../testing.helpers.ts";
 import type { Express } from "express";
 import type { InitializeStreamDeps } from "./hls.ts";
 import type { ManifestInterceptorHandle } from "../browser/manifestInterceptor.ts";
-import type { MockTimers } from "node:test";
 import type { NativeProxy } from "../native/proxy.ts";
 import type { NativeStreamResult } from "../native/index.ts";
 import type { Nullable } from "../types/index.ts";
@@ -61,6 +61,7 @@ import type { RouteCapture } from "../routes/express.helpers.ts";
 import type { StreamRegistryEntry } from "./registry.ts";
 import { StreamSetupError } from "./setup.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
+import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { clearClients } from "./clients.ts";
 import { setImmediate as immediate } from "node:timers/promises";
@@ -72,8 +73,8 @@ import os from "node:os";
 import path from "node:path";
 import { recordDeliveredSize } from "../config/health.ts";
 import { resetSourceDemotion } from "../config/demotion.ts";
-import { systemClock } from "homebridge-plugin-utils";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
+import { useStreamsOnClock } from "./streamClock.helpers.ts";
 
 // Every row starts with an empty demotion memory and leaves one, because a source a row's tune fails is tried last by every later tune in the process.
 beforeEach(() => {
@@ -105,8 +106,11 @@ const ONE_SEGMENT_SEC = 61 / 30;
 const TRACK_ID = 1;
 const TIMESCALE = 90000;
 
-// The instant the mocked clock starts at, an ordinary epoch time.
+// The reading the pure reveal and switch rows count from, which the reveal reads only as the start of an elapsed span.
 const START_MS = Date.UTC(2026, 0, 1);
+
+// The step of the time of day the wall-step rows take, an hour each way.
+const WALL_STEP_MS = 3600000;
 
 /**
  * Returns the decode time a segment's moof carries for the synthetic track, read through offsetMoofTimestamps with an empty offset map on a copy, so the read
@@ -142,9 +146,11 @@ function readPlaylist(playlist: string): { durations: string[]; names: string[];
 
 describe("the looping preroll placeholder", () => {
 
+  let clock: TestClock;
   let dir: string;
   let disposeHealth: () => Promise<void>;
   let originalCodecs: string[];
+  let restoreStreams: () => void;
   let segmentRoute: RouteCapture;
   let unwinds: (() => void)[] = [];
 
@@ -173,6 +179,10 @@ describe("the looping preroll placeholder", () => {
 
   beforeEach(async () => {
 
+    // The clock is seeded at the system clock's time of day, because the arming's resume read stays on the system clock, so a resume a row saves at this clock's
+    // time of day reads inside its window there too.
+    clock = new TestClock(Date.now());
+    restoreStreams = useStreamsOnClock(clock);
     unwinds = [];
     dir = await mkdtemp(path.join(os.tmpdir(), "prismcast-preroll-loop-test-"));
     initializeDataDir(dir);
@@ -191,6 +201,7 @@ describe("the looping preroll placeholder", () => {
 
     deleteChannelStreamId(CHANNEL_KEY);
     CONFIG.streaming.captureCodecs = originalCodecs;
+    restoreStreams();
     await disposeHealth();
     initializeDataDir(os.tmpdir());
     await rm(dir, { force: true, recursive: true });
@@ -240,9 +251,9 @@ describe("the looping preroll placeholder", () => {
 
     return {
 
-      ...makeAfterSetupDeps(systemClock),
+      ...makeAfterSetupDeps(clock),
       ...(nativeAttempt ? { attemptNativeStreaming: async (): Promise<Nullable<NativeStreamResult>> => nativeAttempt } : {}),
-      clock: systemClock,
+      clock,
       setupStream: async (options: StreamSetupOptions): Promise<StreamSetupResult> => {
 
         await gate;
@@ -318,10 +329,12 @@ describe("the looping preroll placeholder", () => {
   /**
    * Tunes the channel on the one-segment variant through a pretune a request joins, its capture's segmenter created thirteen seconds in, six segments past the
    * initial window, before the next one is due, and its first segment cut.
-   * @param timers - The row's mock timers, which stand in for the system clock.
+   * @param options - How the row moves the clock's time of day.
+   * @param options.stepMs - How far the clock's time of day steps just before the switch, none when absent.
    * @returns The entry, the reveal at the switch, the playlist a client was served just before it, and the first live playlist.
    */
-  async function switchOneSegmentCapture(timers: MockTimers): Promise<{ entry: StreamRegistryEntry; first: string; looped: string; revealed: number }> {
+  async function switchOneSegmentCapture({ stepMs = 0 }: { stepMs?: number } = {}): Promise<{ entry: StreamRegistryEntry; first: string; looped: string;
+    revealed: number; }> {
 
     learnOneSegmentSurface();
 
@@ -331,7 +344,8 @@ describe("the looping preroll placeholder", () => {
 
     assert.deepEqual(tune.entry.hls.prerollVariant, oneSegmentKey, "precondition: the stream plays the one-segment variant");
 
-    timers.tick(13000);
+    clock.advance(13000);
+    clock.stepWall(stepMs);
 
     const revealed = computeProgressiveReveal({ limit: Number.POSITIVE_INFINITY, now: START_MS + 13000, prerollStartTime: START_MS, variant: oneSegmentKey });
     const poll = makeReqRes({ headers: { host: HOST }, params: { name: CHANNEL_KEY } });
@@ -491,34 +505,32 @@ describe("the looping preroll placeholder", () => {
     assert.equal(start, revealed - 3, "the live window opens on the three segments revealed last, so a client three segments from the end meets no skip");
   });
 
-  test("a switch decided before the deferred seed falls after one segment, and the seed that fires after it lists that one segment", (t) => {
+  test("a switch decided before the deferred seed falls after one segment, and the seed that fires after it lists that one segment", () => {
 
-    t.mock.timers.enable({ apis: [ "Date", "setTimeout" ], now: START_MS });
     learnOneSegmentSurface();
 
     const validation = validateChannel(CHANNEL_KEY);
 
     assert.ok(validation.valid, "precondition: the channel validates");
 
+    const registeredAt = clock.monotonic();
     const entry = registerPendingStream({ channelName: CHANNEL_KEY, clientAddress: null, req: makeReqRes({ headers: { host: HOST } }).req, sources: validation.sources });
 
     unwinds.push(() => unwindEntry(entry));
 
     assert.deepEqual(entry.hls.prerollVariant, oneSegmentKey, "precondition: the stream plays the one-segment variant");
 
-    t.mock.timers.tick(5000);
+    clock.advance(5000);
 
-    assert.equal(commitPrerollBoundary(entry.hls, START_MS + 5000), 1, "a switch with nothing seeded falls after one segment");
+    assert.equal(commitPrerollBoundary(entry.hls, clock.monotonic()), 1, "a switch with nothing seeded falls after one segment");
 
-    t.mock.timers.tick(4000);
+    clock.advance(4000);
 
-    assert.equal(entry.hls.prerollStartTime, START_MS + 9000, "precondition: the registration's deferred seed fired");
+    assert.equal(entry.hls.prerollStartTime, registeredAt + 9000, "precondition: the registration's deferred seed fired");
     assert.deepEqual(readPlaylist(entry.hls.playlist).names, ["segment0.m4s"], "and it lists the one segment real content follows");
   });
 
-  test("a capture whose segmenter is created during its second pass switches there, the reveal stopping at the boundary and the segmenter following it", async (t) => {
-
-    t.mock.timers.enable({ apis: [ "Date", "setTimeout" ], now: START_MS });
+  test("a capture whose segmenter is created during its second pass switches there, the reveal stopping at the boundary and the segmenter following it", async () => {
 
     const tune = await startPretune();
 
@@ -526,14 +538,14 @@ describe("the looping preroll placeholder", () => {
 
     assert.equal(tune.entry.hls.prerollLooping, true, "precondition: the joining request armed the loop");
 
-    t.mock.timers.tick(3500);
+    clock.advance(3500);
 
     assert.notEqual(await tune.release(), null, "the tune completes");
     assert.equal(tune.entry.hls.prerollSegmentCount, 2 * COUNT, "the segmenter's creation sets the boundary at the two passes begun");
     assert.equal(tune.entry.hls.prerollLooping, false, "and ends the loop");
 
     // A poll long after the switch, while no real playlist has arrived, reveals up to the boundary and no further.
-    t.mock.timers.tick(60000);
+    clock.advance(60000);
 
     const poll = makeReqRes({ headers: { host: HOST }, params: { name: CHANNEL_KEY } });
 
@@ -557,9 +569,7 @@ describe("the looping preroll placeholder", () => {
     assert.equal(decodeTime(firstReal), BigInt(2 * PASS_SEC * TIMESCALE), "and its timestamps continue from the looped total");
   });
 
-  test("a native attempt still running holds the loop, and the capture it falls back to switches at the reveal its segmenter's creation meets", async (t) => {
-
-    t.mock.timers.enable({ apis: [ "Date", "setTimeout" ], now: START_MS });
+  test("a native attempt still running holds the loop, and the capture it falls back to switches at the reveal its segmenter's creation meets", async () => {
 
     const attempt = Promise.withResolvers<null>();
     const tune = await startPretune(attempt.promise);
@@ -567,7 +577,7 @@ describe("the looping preroll placeholder", () => {
     await joinTune();
 
     // The tune completes a segment into the second pass, and its native attempt then runs on past the second pass's end.
-    t.mock.timers.tick(1500);
+    clock.advance(1500);
 
     const tuned = tune.release();
 
@@ -575,7 +585,7 @@ describe("the looping preroll placeholder", () => {
 
     assert.equal(tune.entry.hls.prerollLooping, true, "the completed tune decides nothing while its native attempt runs");
 
-    t.mock.timers.tick(10000);
+    clock.advance(10000);
 
     const poll = makeReqRes({ headers: { host: HOST }, params: { name: CHANNEL_KEY } });
 
@@ -591,11 +601,9 @@ describe("the looping preroll placeholder", () => {
   });
 
   test("a capture of a pass of one segment switches on the reveal's next segment, opening its first playlist three back under an unchanged target duration",
-    async (t) => {
+    async () => {
 
-      t.mock.timers.enable({ apis: [ "Date", "setTimeout" ], now: START_MS });
-
-      const { entry, first, looped, revealed } = await switchOneSegmentCapture(t.mock.timers);
+      const { entry, first, looped, revealed } = await switchOneSegmentCapture();
       const lines = first.split("\n");
       const firstName = "segment" + String(revealed) + ".m4s";
       const boundary = lines.slice(lines.findLastIndex((line) => line.startsWith("http://")) + 1, lines.indexOf(firstName));
@@ -612,18 +620,31 @@ describe("the looping preroll placeholder", () => {
         "its timestamps opening where the reveal's last segment ends");
     });
 
-  test("a resumed capture of a pass of one segment switches on the reveal's next segment, numbering past its prior session's position", async (t) => {
+  /* The switch to live reads the placeholder's elapsed time on the stream clock's monotonic reading, so a step of the time of day just before it moves the
+   * boundary neither past the segments a client was shown nor behind them: the boundary is the reveal at the thirteen seconds the placeholder has played.
+   */
+  for(const [ direction, stepMs ] of [ [ "forward", WALL_STEP_MS ], [ "back", -WALL_STEP_MS ] ] as const) {
 
-    t.mock.timers.enable({ apis: [ "Date", "setTimeout" ], now: START_MS });
+    test("a capture of a pass of one segment switches at the reveal its thirteen seconds of placeholder reach when the time of day steps " + direction +
+      " an hour", async () => {
+
+      const { entry, first, revealed } = await switchOneSegmentCapture({ stepMs });
+
+      assert.equal(entry.hls.prerollSegmentCount, revealed, "the boundary is the reveal at the placeholder's elapsed time");
+      assert.match(first, new RegExp("^#EXT-X-MEDIA-SEQUENCE:" + String(revealed - 3) + "$", "m"), "and the first live playlist opens three segments back from it");
+    });
+  }
+
+  test("a resumed capture of a pass of one segment switches on the reveal's next segment, numbering past its prior session's position", async () => {
 
     // The prior session of the channel ended at this index inside the resume window, so the placeholder and the capture continue its media sequence.
     const position = 40;
 
     saveResumeState([{ channelName: CHANNEL_KEY, discontinuityCount: 0, initSegment: null, initVersion: 1, segmentIndex: position, trackTimestamps: new Map() }],
-      START_MS);
-    loadResumeState(START_MS);
+      clock.now());
+    loadResumeState(clock.now());
 
-    const { first, revealed } = await switchOneSegmentCapture(t.mock.timers);
+    const { first, revealed } = await switchOneSegmentCapture();
 
     assert.match(first, new RegExp("^#EXT-X-MEDIA-SEQUENCE:" + String(position + revealed - 3) + "$", "m"),
       "the first live playlist opens three segments back from the resumed reveal");
@@ -631,9 +652,51 @@ describe("the looping preroll placeholder", () => {
       "its first real entry the resumed reveal's next");
   });
 
-  test("a relay with separate audio keeps the placeholder looping until its master playlist, which ends the loop with no switch decided", async (t) => {
+  /**
+   * Tunes a pretune of the channel, which arms no placeholder, after the prior session's resume entry was saved at the clock's time of day and the time of day
+   * stepped as the row says, and reads whether its capture resumed that session: the resume line, and the first live playlist's first segment.
+   * @param options - How the row moves the clock's time of day.
+   * @param options.stepMs - How far the clock's time of day steps after the save, none when absent.
+   * @param t - The row's test context, whose mock registry restores the info line's method.
+   * @returns How many resume lines the tune logged, and its capture's first live segment.
+   */
+  async function tuneAfterResumeSave({ stepMs = 0 }: { stepMs?: number }, t: TestContext): Promise<{ firstSegment: string | undefined; resumed: number }> {
 
-    t.mock.timers.enable({ apis: [ "Date", "setTimeout" ], now: START_MS });
+    const info = t.mock.method(LOG, "info", () => undefined);
+
+    saveResumeState([{ channelName: CHANNEL_KEY, discontinuityCount: 0, initSegment: null, initVersion: 1, segmentIndex: 40, trackTimestamps: new Map() }],
+      clock.now());
+    loadResumeState(clock.now());
+    clock.stepWall(stepMs);
+
+    const tune = await startPretune();
+
+    clock.advance(2000);
+
+    assert.notEqual(await tune.release(), null, "precondition: the tune completes on its capture");
+
+    tune.capture.write(makeSyntheticFmp4([ 2, 2, 2 ]));
+
+    await immediate();
+    await immediate();
+
+    return { firstSegment: tune.entry.hls.playlist.split("\n").find((line) => line.startsWith("segment")),
+      resumed: info.mock.calls.filter((call) => String(call.arguments[0]).startsWith("Resuming stream for %s from previous session")).length };
+  }
+
+  test("a capture does not resume a prior session whose resume time of day lies past its window once the time of day steps forward an hour", async (t) => {
+
+    assert.deepEqual(await tuneAfterResumeSave({ stepMs: WALL_STEP_MS }, t), { firstSegment: "segment0.m4s", resumed: 0 },
+      "the entry an hour old by the time of day is read as expired, so the capture numbers from the start and logs no resume");
+  });
+
+  test("a capture resumes a prior session whose resume time of day lies inside its window", async (t) => {
+
+    assert.deepEqual(await tuneAfterResumeSave({}, t), { firstSegment: "segment40.m4s", resumed: 1 },
+      "the entry inside its window is resumed, the capture numbering from its position and logging the resume once");
+  });
+
+  test("a relay with separate audio keeps the placeholder looping until its master playlist, which ends the loop with no switch decided", async () => {
 
     const attempt = Promise.withResolvers<Nullable<NativeStreamResult>>();
     const tune = await startPretune(attempt.promise);
@@ -641,7 +704,7 @@ describe("the looping preroll placeholder", () => {
     await joinTune();
 
     // The tune completes a segment into the second pass, and its native attempt upgrades it to a relay with separate audio.
-    t.mock.timers.tick(1500);
+    clock.advance(1500);
 
     const tuned = tune.release();
     const relay = { start: (): void => { /* The relay stores nothing a row reads. */ }, stop: (): void => { /* Nothing to stop. */ } } as unknown as NativeProxy;
@@ -653,7 +716,7 @@ describe("the looping preroll placeholder", () => {
     assert.equal(tune.entry.hls.prerollLooping, true, "which decides no switch");
 
     // Ten seconds on, before the relay's first playlist, a poll reveals the second pass's last segment, well past what the seed listed.
-    t.mock.timers.tick(10000);
+    clock.advance(10000);
 
     const poll = makeReqRes({ headers: { host: HOST }, params: { name: CHANNEL_KEY } });
 
@@ -670,20 +733,21 @@ describe("the looping preroll placeholder", () => {
   /**
    * Registers the channel's stream on the placeholder path, with its deferred seed armed, and completes its tune on a relay before the seed is due.
    * @param shape - The container of the relay's segments, and whether the relay carries its audio separately.
-   * @returns The entry, and the wait of the request parked on its first playlist.
+   * @returns The entry, the wait of the request parked on its first playlist, and the stream clock's monotonic reading at the registration.
    */
   async function upgradeBeforeSeed({ container, hasAudio }: Pick<NativeStreamResult, "container" | "hasAudio">): Promise<{ entry: StreamRegistryEntry;
-    parked: Promise<boolean>; }> {
+    parked: Promise<boolean>; registeredAt: number; }> {
 
     const validation = validateChannel(CHANNEL_KEY);
 
     assert.ok(validation.valid, "precondition: the channel validates");
 
+    const registeredAt = clock.monotonic();
     const entry = registerPendingStream({ channelName: CHANNEL_KEY, clientAddress: null, req: makeReqRes({ headers: { host: HOST } }).req, sources: validation.sources });
 
     unwinds.push(() => unwindEntry(entry));
 
-    const parked = waitForPlaylist(entry.id, 30000);
+    const parked = waitForPlaylist(entry.id, 30000, clock);
     const relay = { start: (): void => { /* The relay stores nothing a row reads. */ }, stop: (): void => { /* Nothing to stop. */ } } as unknown as NativeProxy;
     const upgraded = Promise.resolve({ bandwidth: 0, codec: "H264", container, frameRate: null, hasAudio, proxy: relay, resolution: null });
     const deps = makeTuneDeps({ capture: makeCaptureStreamDouble(), gate: Promise.resolve(undefined), nativeAttempt: upgraded });
@@ -692,30 +756,26 @@ describe("the looping preroll placeholder", () => {
     assert.notEqual(await completeStreamSetup({ channelName: CHANNEL_KEY, clientAddress: null, entry,
       sources: validation.sources }, deps), null, "precondition: the tune completes on its relay before the seed's delay");
 
-    return { entry, parked };
+    return { entry, parked, registeredAt };
   }
 
-  test("a muxed fMP4 relay leaves a placeholder not yet seeded armed, so its seed still covers the wait for the relay's first segment", async (t) => {
+  test("a muxed fMP4 relay leaves a placeholder not yet seeded armed, so its seed still covers the wait for the relay's first segment", async () => {
 
-    t.mock.timers.enable({ apis: [ "Date", "setTimeout" ], now: START_MS });
+    const { entry, parked, registeredAt } = await upgradeBeforeSeed({ container: "fmp4", hasAudio: false });
 
-    const { entry, parked } = await upgradeBeforeSeed({ container: "fmp4", hasAudio: false });
+    clock.advance(9000);
 
-    t.mock.timers.tick(9000);
-
-    assert.equal(await settleOnMockTimers(parked, { timers: t.mock.timers }), true, "the seed wakes the waiting request");
-    assert.equal(entry.hls.prerollStartTime, START_MS + 9000, "on its delay");
+    assert.equal(await parked, true, "the seed wakes the waiting request");
+    assert.equal(entry.hls.prerollStartTime, registeredAt + 9000, "on its delay");
     assert.equal(readPlaylist(entry.hls.playlist).names.length, 4, "with the placeholder's initial window");
   });
 
   test("a relay with separate audio that upgrades its stream before the deferred seed leaves it unseeded, its waiting request taking the master playlist",
-    async (t) => {
-
-      t.mock.timers.enable({ apis: [ "Date", "setTimeout" ], now: START_MS });
+    async () => {
 
       const { entry, parked } = await upgradeBeforeSeed({ container: "fmp4", hasAudio: true });
 
-      t.mock.timers.tick(9000);
+      clock.advance(9000);
       await flushMicrotasks();
 
       assert.equal(entry.hls.prerollStartTime, null, "the stream is never seeded");
@@ -723,13 +783,11 @@ describe("the looping preroll placeholder", () => {
 
       updatePlaylist(entry.id, "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=5000000,AUDIO=\"audio\"\nvideo.m3u8\n");
 
-      assert.equal(await settleOnMockTimers(parked, { timers: t.mock.timers }), true, "until the relay's master playlist wakes it");
+      assert.equal(await parked, true, "until the relay's master playlist wakes it");
       assert.ok(entry.hls.playlist.includes("#EXT-X-STREAM-INF"), "which is the first playlist it takes");
     });
 
-  test("a relay of MPEG-TS segments disarms a placeholder not yet seeded, so the request parked on the stream takes the relay's first playlist", async (t) => {
-
-    t.mock.timers.enable({ apis: [ "Date", "setTimeout" ], now: START_MS });
+  test("a relay of MPEG-TS segments disarms a placeholder not yet seeded, so the request parked on the stream takes the relay's first playlist", async () => {
 
     const { entry, parked } = await upgradeBeforeSeed({ container: "ts", hasAudio: false });
     const relayPlaylist = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:1\n#EXTINF:6.000,\nsegment1.ts\n";
@@ -737,7 +795,7 @@ describe("the looping preroll placeholder", () => {
     assert.equal(entry.hls.prerollTimer, null, "the relay disarms the seed");
 
     // Past the seed's delay the relay has listed nothing yet, so a seed left armed would have fired.
-    t.mock.timers.tick(10000);
+    clock.advance(10000);
     await flushMicrotasks();
 
     assert.equal(entry.hls.prerollStartTime, null, "the placeholder is never seeded");
@@ -745,37 +803,86 @@ describe("the looping preroll placeholder", () => {
 
     updatePlaylist(entry.id, relayPlaylist);
 
-    assert.equal(await settleOnMockTimers(parked, { timers: t.mock.timers }), true, "the parked request wakes");
+    assert.equal(await parked, true, "the parked request wakes");
     assert.equal(entry.hls.playlist, relayPlaylist, "to the relay's first playlist");
   });
 
-  test("the deferred timer seeds the playlist 9 seconds after the registration and wakes the request parked on it", async (t) => {
-
-    t.mock.timers.enable({ apis: [ "Date", "setTimeout" ], now: START_MS });
+  test("the deferred timer seeds the playlist 9 seconds after the registration and wakes the request parked on it", async () => {
 
     const validation = validateChannel(CHANNEL_KEY);
 
     assert.ok(validation.valid, "precondition: the channel validates");
 
+    const registeredAt = clock.monotonic();
     const entry = registerPendingStream({ channelName: CHANNEL_KEY, clientAddress: null, req: makeReqRes({ headers: { host: HOST } }).req, sources: validation.sources });
 
     unwinds.push(() => unwindEntry(entry));
 
-    const parked = waitForPlaylist(entry.id, 30000);
+    const parked = waitForPlaylist(entry.id, 30000, clock);
 
-    t.mock.timers.tick(8900);
+    clock.advance(8900);
     await flushMicrotasks();
 
     assert.equal(entry.hls.playlist, "", "nothing is seeded before the delay");
-    assert.equal(await settleOnMockTimers(parked, { timers: t.mock.timers }), true, "the parked request wakes to a playlist");
-    assert.equal(entry.hls.prerollStartTime, START_MS + 9000, "the seed fired 9 seconds after the registration");
+
+    clock.advance(100);
+
+    assert.equal(await parked, true, "the parked request wakes to a playlist");
+    assert.equal(entry.hls.prerollStartTime, registeredAt + 9000, "the seed fired 9 seconds after the registration");
     assert.equal(readPlaylist(entry.hls.playlist).names.length, 4, "and lists the initial window");
     assert.equal(entry.hls.prerollLooping, true, "with the loop running until live content's first segment is ready");
   });
 
+  /* The placeholder's reveal reads the time elapsed since its seed on the stream clock's monotonic reading, so a step of the time of day after the seed neither jumps
+   * the reveal ahead nor sends its media sequence back. The window is read on demand, at each poll, so its two points sit a millisecond apart: the seed's initial
+   * window lists four segments whose durations sum to eight seconds, and the fifth, a second and a half long, is revealed once that much time has passed.
+   */
+  for(const [ direction, stepMs ] of [ [ "forward", WALL_STEP_MS ], [ "back", -WALL_STEP_MS ] ] as const) {
+
+    test("the placeholder reveals its next segment at the summed duration, its media sequence never going back, when the time of day steps " + direction +
+      " an hour", async () => {
+
+      const validation = validateChannel(CHANNEL_KEY);
+
+      assert.ok(validation.valid, "precondition: the channel validates");
+
+      const entry = registerPendingStream({ channelName: CHANNEL_KEY, clientAddress: null, req: makeReqRes({ headers: { host: HOST } }).req,
+        sources: validation.sources });
+
+      unwinds.push(() => unwindEntry(entry));
+
+      // Polls the stream's playlist through the playlist route, as a client does.
+      const poll = async (): Promise<ReturnType<typeof readPlaylist>> => {
+
+        const request = makeReqRes({ headers: { host: HOST }, params: { name: CHANNEL_KEY } });
+
+        await handleHLSPlaylist(request.req, request.res);
+
+        return readPlaylist(String(request.send.mock.calls[0]?.arguments[0]));
+      };
+
+      // The deferred seed fires on the stream clock nine seconds after the registration.
+      clock.advance(9000);
+
+      assert.equal((await poll()).sequence, "0", "precondition: the seed lists the initial window");
+
+      clock.stepWall(stepMs);
+      clock.advance(1499);
+
+      const short = await poll();
+
+      assert.deepEqual([ short.sequence, short.names.at(-1) ], [ "0", "segment3.m4s" ], "a millisecond short of the next segment's duration the reveal holds");
+
+      clock.advance(1);
+
+      const reached = await poll();
+
+      assert.deepEqual([ reached.sequence, reached.names.at(-1) ], [ "1", "segment4.m4s" ], "and at it the next segment is revealed, the sequence moving on by one");
+    });
+  }
+
   test("a walk on the preroll path plays the placeholder its registration armed across its attempts, seeded once and never armed again", async (t) => {
 
-    t.mock.timers.enable({ apis: [ "Date", "setTimeout" ], now: START_MS });
     t.mock.method(LOG, "warn", () => undefined);
 
     // With a list saved the channel walks its website, then Hulu, then YouTube TV.
@@ -786,6 +893,7 @@ describe("the looping preroll placeholder", () => {
 
     assert.ok(validation.valid && (validation.sources.length > 1), "precondition: the channel walks more than one source");
 
+    const registeredAt = clock.monotonic();
     const entry = registerPendingStream({ channelName: CHANNEL_KEY, clientAddress: null, req: makeReqRes({ headers: { host: HOST } }).req, sources: validation.sources });
     const timer = entry.hls.prerollTimer;
 
@@ -795,7 +903,7 @@ describe("the looping preroll placeholder", () => {
     const attempts: PromiseWithResolvers<StreamSetupResult>[] = [];
     const failed = (): StreamSetupError => new StreamSetupError("Stream error.", 500, "Failed to start stream.", { cause: new Error("navigation refused") });
     const walk = completeStreamSetup({ channelName: CHANNEL_KEY, clientAddress: null, entry, sources: validation.sources },
-      { ...makeAfterSetupDeps(systemClock), clock: systemClock, setupStream: async (): Promise<StreamSetupResult> => {
+      { ...makeAfterSetupDeps(clock), clock, setupStream: async (): Promise<StreamSetupResult> => {
 
         const attempt = Promise.withResolvers<StreamSetupResult>();
 
@@ -807,20 +915,20 @@ describe("the looping preroll placeholder", () => {
     assert.notEqual(timer, null, "precondition: the registration armed the deferred seed");
 
     // The first attempt runs past the seed's delay, so the placeholder is seeded while it runs, and then it fails.
-    t.mock.timers.tick(9000);
+    clock.advance(9000);
     await flushMicrotasks();
 
-    assert.equal(entry.hls.prerollStartTime, START_MS + 9000, "precondition: the placeholder was seeded during the first attempt");
+    assert.equal(entry.hls.prerollStartTime, registeredAt + 9000, "precondition: the placeholder was seeded during the first attempt");
 
     attempts[0]?.reject(failed());
     await flushMicrotasks();
 
     assert.equal(attempts.length, 2, "precondition: the walk moved to its second source");
 
-    t.mock.timers.tick(9000);
+    clock.advance(9000);
     await flushMicrotasks();
 
-    assert.equal(entry.hls.prerollStartTime, START_MS + 9000, "the second attempt plays the placeholder already seeded, its start unchanged");
+    assert.equal(entry.hls.prerollStartTime, registeredAt + 9000, "the second attempt plays the placeholder already seeded, its start unchanged");
     assert.equal(entry.hls.prerollTimer, timer, "under the one timer the registration armed");
     assert.equal(entry.hls.prerollLooping, true, "with its loop still running");
 

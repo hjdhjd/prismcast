@@ -64,7 +64,7 @@ describe("retireRawStream", () => {
 
     await settle();
 
-    assert.equal(clock.nextDeadline, 3000, "the bound is armed at the stop-confirmation ceiling");
+    assert.equal((clock.nextDeadline ?? -1) - clock.monotonic(), 3000, "the bound is armed at the stop-confirmation ceiling");
 
     clock.advance(3000);
 

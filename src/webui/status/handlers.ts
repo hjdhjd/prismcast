@@ -820,7 +820,7 @@ function renderStreamsTable(ctx: HandlerContext): void {
 
         for(const attempt of attempts) {
 
-          const outcome = attempt.phrase ?? ("tuned in " + formatDuration(attempt.settledAt - attempt.startedAt, "ms", PAGE_DURATIONS));
+          const outcome = attempt.phrase ?? ("tuned in " + formatDuration(attempt.durationMs, "ms", PAGE_DURATIONS));
 
           markup.push(html("<div class=\"details-source\">", escapeHtml(formatTime(new Date(attempt.settledAt).toISOString(), true)), " ",
             ctx.externals.serviceIconHtml({ domain: attempt.icon.domain, eager: true, iconUrl: attempt.icon.iconUrl ?? "", name: attempt.label, small: true }),

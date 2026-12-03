@@ -30,9 +30,11 @@ import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { generatePreroll } from "../../../src/streaming/preroll.ts";
+import { getStreamClock } from "../../../src/streaming/streamClock.ts";
 import { joinChannelStream } from "../../../src/streaming/hls.ts";
 import { makeReqRes } from "../../../src/routes/express.helpers.ts";
 import { snapshotStreamSettings } from "../../../src/config/streamSettings.ts";
+import { systemClock } from "homebridge-plugin-utils";
 
 // The channel every walking row tunes. With the rows' list saved its walk names its own website, then Hulu, then YouTube TV.
 const CHANNEL = "abc";
@@ -215,7 +217,7 @@ describe("a tune's fallback option on the blocking and MPEG-TS routes", () => {
   function registerChannelStream(ctx: Awaited<ReturnType<typeof createIntegrationContext>>,
     overrides: Parameters<typeof makeRegistryEntry>[0]): ReturnType<typeof makeRegistryEntry> {
 
-    const entry = makeRegistryEntry({ info: { lastPlaylistRequest: Date.now(), storeKey: CHANNEL }, ...overrides });
+    const entry = makeRegistryEntry({ info: { lastPlaylistRequest: getStreamClock().monotonic(), storeKey: CHANNEL }, ...overrides });
 
     entry.hls.playlist = PLAYLIST;
     registerStream(entry);
@@ -301,8 +303,9 @@ describe("a tune's fallback option on the blocking and MPEG-TS routes", () => {
       const urlFor = await boot(ctx, true);
       const lines = countLines(t);
       // A pretune still tuning holds no page, its walk's attempt on the head running, as a tune's setup records each attempt as it begins.
-      const tuning = registerChannelStream(ctx, { preTuned: true, sourceAttempts: [makeSourceAttempt({ key: CHANNEL, startedAt: Date.now() })] });
-      const elsewhere = makeSourceAttempt({ key: "abc-hulu", outcome: { kind: "played" }, settledAt: Date.now(), startedAt: Date.now() });
+      const tuning = registerChannelStream(ctx, { preTuned: true, sourceAttempts: [makeSourceAttempt({ key: CHANNEL, startMonotonic: systemClock.monotonic() })] });
+      const elsewhere = makeSourceAttempt({ durationMs: 0, key: "abc-hulu", outcome: { kind: "played" }, settledAt: Date.now(),
+        startMonotonic: systemClock.monotonic() });
 
       for(const pretuned of [ tuning, null ]) {
 
@@ -340,8 +343,8 @@ describe("a tune's fallback option on the blocking and MPEG-TS routes", () => {
     await using ctx = await createIntegrationContext();
 
     const urlFor = await boot(ctx, true);
-    const entry = registerChannelStream(ctx, { page: RETURNED_PAGE, preTuned: true,
-      sourceAttempts: [makeSourceAttempt({ key: CHANNEL, outcome: { kind: "played" }, settledAt: Date.now(), startedAt: Date.now() })] });
+    const entry = registerChannelStream(ctx, { page: RETURNED_PAGE, preTuned: true, sourceAttempts: [makeSourceAttempt({ durationMs: 0, key: CHANNEL,
+      outcome: { kind: "played" }, settledAt: Date.now(), startMonotonic: systemClock.monotonic() })] });
     const optioned = await fetch(urlFor("/hls/" + CHANNEL + "/stream.m3u8?fallback=off"), { redirect: "manual" });
 
     assert.equal(optioned.status, 200, "the request joins the pretuned stream");
@@ -355,8 +358,8 @@ describe("a tune's fallback option on the blocking and MPEG-TS routes", () => {
     await using ctx = await createIntegrationContext();
 
     const urlFor = await boot(ctx, true);
-    const entry = registerChannelStream(ctx, { page: RETURNED_PAGE, preTuned: true,
-      sourceAttempts: [makeSourceAttempt({ key: CHANNEL, outcome: { kind: "played" }, settledAt: Date.now(), startedAt: Date.now() })] });
+    const entry = registerChannelStream(ctx, { page: RETURNED_PAGE, preTuned: true, sourceAttempts: [makeSourceAttempt({ durationMs: 0, key: CHANNEL,
+      outcome: { kind: "played" }, settledAt: Date.now(), startMonotonic: systemClock.monotonic() })] });
 
     assert.equal(joinChannelStream(CHANNEL, { fallbackOff: true }, makeReqRes().res), entry.id, "precondition: a request with fallback off takes the stream");
     assert.equal(entry.preTuned, true, "precondition: and, served no playlist yet, leaves it unclaimed");
@@ -382,7 +385,7 @@ describe("a tune on the ad-hoc route", () => {
 
     // The route keys a play request by a hash of its URL and its options, so a stream registered under that key is the stream the request asks for.
     const key = "play-" + createHash("sha256").update(AD_HOC_URL + "\n\n\n\n").digest("hex").slice(0, 8);
-    const entry = makeRegistryEntry({ info: { lastPlaylistRequest: Date.now(), storeKey: key } });
+    const entry = makeRegistryEntry({ info: { lastPlaylistRequest: getStreamClock().monotonic(), storeKey: key } });
 
     registerStream(entry);
     setChannelStreamId(key, entry.id);

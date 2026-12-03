@@ -4,14 +4,16 @@
  */
 import { BROADCAST_NETWORKS, installChannelNameNormalizer, installOncePerPage, installReduxStoreFinder, logAvailableChannels, normalizeChannelName, untilRead,
   untilSelector, waitOnGuide, walkIntoDraft } from "../../browser/tuning/shared.ts";
-import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, GuideLineup, Nullable, ProviderModule } from "../../types/index.ts";
+import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, GuideLineup, GuideRunOptions, Nullable,
+  ProviderModule } from "../../types/index.ts";
 import type { ConsoleMessage, Page } from "puppeteer-core";
-import { LOG, delay, evaluateWithAbort, formatError, startTimer, withEvaluateBound } from "../../utils/index.ts";
+import { LOG, evaluateWithAbort, formatError, startTimer, withEvaluateBound } from "../../utils/index.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { ProviderChannelCacheTarget } from "../../browser/tuning/cache.ts";
 import { createProviderChannelCache } from "../../browser/tuning/cache.ts";
 import { loadDocument } from "../../browser/navigation.ts";
 import { directvSignIn as signIn } from "./signIn.ts";
+import { systemClock } from "homebridge-plugin-utils";
 
 // Unified channel cache entry combining discovery metadata and tuning identifiers. Populated from the Redux store's channel lineup emitted via the
 // [DIRECTV-CHANNELS] console signal during page load. resourceId is the stable tuning artifact dispatched to the playConsumable action (as both programChannelId
@@ -334,7 +336,9 @@ async function installDirectTuneInterceptor(page: Page, channelName: string, dis
     // budget for that poll arrives as maxPollTime, passed in from Node so the waits on the other side of the console bridge derive from the same number this
     // loop spends.
     const POLL_INTERVAL = 200;
-    const pollStart = Date.now();
+
+    // The script runs in the page, where no clock can be handed in, so it reads the page's own monotonic clock.
+    const pollStart = performance.now();
 
     // One-shot diagnostic flags for the poll loop. Prevent flooding the console when the poll retries repeatedly.
     let mountPointLogged = false;
@@ -342,7 +346,7 @@ async function installDirectTuneInterceptor(page: Page, channelName: string, dis
 
     // Tracks when the page body first has children (DOM content loaded). Used for milestone-based early exit - if the page has rendered content but no React
     // mount point exists after MOUNT_SEARCH_TIMEOUT, the SPA structure is different from what we expect and continuing to poll is pointless.
-    let pageContentTime = 0;
+    let pageContentTime: Nullable<number> = null;
     const MOUNT_SEARCH_TIMEOUT = 5000;
 
     // StoreType is declared outside the poll callback so cachedStore can reference it across iterations. The store object is stable - Redux stores are
@@ -356,7 +360,7 @@ async function installDirectTuneInterceptor(page: Page, channelName: string, dis
 
     const pollTimer = setInterval((): void => {
 
-      if((Date.now() - pollStart) > maxPollTime) {
+      if((performance.now() - pollStart) > maxPollTime) {
 
         clearInterval(pollTimer);
 
@@ -386,12 +390,12 @@ async function installDirectTuneInterceptor(page: Page, channelName: string, dis
         if(!finding) {
 
           // Track when the page first has DOM content. Once content exists but no React mount is found, start the milestone countdown.
-          if(!pageContentTime && (document.body.children.length > 0)) {
+          if((pageContentTime === null) && (document.body.children.length > 0)) {
 
-            pageContentTime = Date.now();
+            pageContentTime = performance.now();
           }
 
-          if(pageContentTime && ((Date.now() - pageContentTime) > MOUNT_SEARCH_TIMEOUT)) {
+          if((pageContentTime !== null) && ((performance.now() - pageContentTime) > MOUNT_SEARCH_TIMEOUT)) {
 
             clearInterval(pollTimer);
 
@@ -436,7 +440,8 @@ async function installDirectTuneInterceptor(page: Page, channelName: string, dis
         cachedStore = finding.store;
 
         // eslint-disable-next-line no-console
-        console.log("[DIRECTV-DIAG] Found Redux store after " + String(Date.now() - pollStart) + "ms (" + String(finding.visited) + " nodes visited).");
+        console.log("[DIRECTV-DIAG] Found Redux store after " + String(Math.round(performance.now() - pollStart)) + "ms (" + String(finding.visited) +
+          " nodes visited).");
       }
 
       // Phase 3b: Extract the channel lineup from the Redux store state. The store is found early (~400ms after page load) but the SPA fetches channel data
@@ -497,7 +502,8 @@ async function installDirectTuneInterceptor(page: Page, channelName: string, dis
       clearInterval(pollTimer);
 
       // eslint-disable-next-line no-console
-      console.log("[DIRECTV-DIAG] Channel lineup populated: " + String(channels.length) + " channels (" + String(Date.now() - pollStart) + "ms total).");
+      console.log("[DIRECTV-DIAG] Channel lineup populated: " + String(channels.length) + " channels (" + String(Math.round(performance.now() - pollStart)) +
+        "ms total).");
 
       // Emit the channel lineup as a JSON array via console signal. The Node-side console listener parses this and populates the unified channel cache.
       const lineupData = channels.map((ch) => ({
@@ -753,9 +759,10 @@ async function resolveDirectvDirectUrl(channelSelector: string, page: Page): Pro
  * interceptor fails or times out.
  * @param page - The Puppeteer page object.
  * @param profile - The resolved site profile with a non-null channelSelector.
+ * @param options - The clock the tune wait and the fallback run on. See GuideRunOptions.
  * @returns Result object with success status and optional failure reason.
  */
-async function directvGridStrategy(page: Page, profile: ChannelSelectionProfile): Promise<ChannelSelectorResult> {
+async function directvGridStrategy(page: Page, profile: ChannelSelectionProfile, { clock = systemClock }: GuideRunOptions = {}): Promise<ChannelSelectorResult> {
 
   const channelName = profile.channelSelector;
 
@@ -774,7 +781,7 @@ async function directvGridStrategy(page: Page, profile: ChannelSelectionProfile)
 
     try {
 
-      tuned = await waitOnGuide({ describe: "the DirecTV interceptor's tune signal", page, ready: async (): Promise<boolean> => tuneState.promise,
+      tuned = await waitOnGuide({ clock, describe: "the DirecTV interceptor's tune signal", page, ready: async (): Promise<boolean> => tuneState.promise,
         windowMs: TUNE_TIMEOUT });
     } catch {
 
@@ -806,7 +813,7 @@ async function directvGridStrategy(page: Page, profile: ChannelSelectionProfile)
   }
 
   // Fallback: use the logo click strategy. The interceptor either failed or was not set up (should not happen in normal flow).
-  return await directvLogoClickFallback(page, channelName);
+  return await directvLogoClickFallback(page, channelName, { clock });
 }
 
 /**
@@ -821,9 +828,10 @@ async function directvGridStrategy(page: Page, profile: ChannelSelectionProfile)
  *
  * @param page - The Puppeteer page object.
  * @param channelName - The channel selector value (display name as shown in the guide).
+ * @param options - The clock the guide's load, its wait and the settle pauses run on. See GuideRunOptions.
  * @returns Result object with success status and optional failure reason.
  */
-async function directvLogoClickFallback(page: Page, channelName: string): Promise<ChannelSelectorResult> {
+async function directvLogoClickFallback(page: Page, channelName: string, { clock = systemClock }: GuideRunOptions = {}): Promise<ChannelSelectorResult> {
 
   LOG.debug("tuning:directv", "Logo click fallback for %s.", channelName);
 
@@ -831,7 +839,7 @@ async function directvLogoClickFallback(page: Page, channelName: string): Promis
 
     try {
 
-      await loadDocument(page, DIRECTV_GUIDE_URL, { ceilingMs: CONFIG.streaming.navigationTimeout, readiness: "load" });
+      await loadDocument(page, DIRECTV_GUIDE_URL, { ceilingMs: CONFIG.streaming.navigationTimeout, clock, readiness: "load" });
     } catch(error) {
 
       LOG.debug("tuning:directv", "Guide load for the logo click fallback failed for %s: %s.", channelName, formatError(error));
@@ -843,7 +851,7 @@ async function directvLogoClickFallback(page: Page, channelName: string): Promis
   // Wait for the guide grid to render. The logo column loads progressively as React renders the channel list.
   try {
 
-    await waitOnGuide({ describe: "the DirecTV guide's channel logos", page, ready: untilSelector(page, "[aria-label^=\"view \"]", { visible: true }) });
+    await waitOnGuide({ clock, describe: "the DirecTV guide's channel logos", page, ready: untilSelector(page, "[aria-label^=\"view \"]", { visible: true }) });
   } catch {
 
     return { guideUnavailable: true, reason: "DirecTV guide grid did not load (no channel logos found).", success: false };
@@ -928,7 +936,7 @@ async function directvLogoClickFallback(page: Page, channelName: string): Promis
   }
 
   // Brief settle delay after scrolling for animations and lazy content to finish.
-  await delay(300);
+  await clock.delay(300);
 
   // Click the previously-tagged logo element via DOM click.
   const logoClicked = await evaluateWithAbort(page, (): boolean => {
@@ -964,7 +972,7 @@ async function directvLogoClickFallback(page: Page, channelName: string): Promis
   }
 
   // Brief settle delay for the play button's React state to bind.
-  await delay(200);
+  await clock.delay(200);
 
   // Click the inner Pressable element inside the on-now tile. The outer element has the aria-label but the clickable Pressable is the first focusable child.
   const clicked = await evaluateWithAbort(page, (): boolean => {
@@ -1002,9 +1010,10 @@ async function directvLogoClickFallback(page: Page, channelName: string): Promis
  * The walk reads into a draft of the channel cache, which replaces the live lineup only when the read succeeds, so the held lineup serves every reader and tune
  * while the walk runs and stays in place when the walk finds nothing.
  * @param page - The Puppeteer page object (fresh page, not yet navigated).
+ * @param options - The clock the walk's load and its lineup wait run on. See GuideRunOptions.
  * @returns The discovered channels, and whether they are the whole lineup.
  */
-async function discoverDirectvChannels(page: Page): Promise<GuideLineup> {
+async function discoverDirectvChannels(page: Page, { clock = systemClock }: GuideRunOptions = {}): Promise<GuideLineup> {
 
   // The walk's console listener is registered before navigation so it captures the [DIRECTV-CHANNELS] signal.
   return walkIntoDraft({
@@ -1033,7 +1042,7 @@ async function discoverDirectvChannels(page: Page): Promise<GuideLineup> {
         return [];
       }
 
-      await loadDocument(page, DIRECTV_GUIDE_URL, { readiness: "load" });
+      await loadDocument(page, DIRECTV_GUIDE_URL, { clock, readiness: "load" });
 
       /* Wait for the channel lineup to be emitted by the interceptor, through the shared guide wait with the discovery budget as its ceiling and its stall
        * window, since the interceptor's own in-page budget ends the read well inside it whatever the page does: read the draft's completeness mark on a cadence
@@ -1046,9 +1055,8 @@ async function discoverDirectvChannels(page: Page): Promise<GuideLineup> {
 
       try {
 
-        await waitOnGuide({ describe: "the DirecTV channel lineup", page,
-          ready: untilRead({ cadenceMs: 500, read: async (): Promise<boolean> => draft.complete() || page.isClosed(), until: (done: boolean): boolean => done }),
-          windowMs: DISCOVERY_TIMEOUT });
+        await waitOnGuide({ clock, describe: "the DirecTV channel lineup", page, ready: untilRead({ cadenceMs: 500, clock,
+          read: async (): Promise<boolean> => draft.complete() || page.isClosed(), until: (done: boolean): boolean => done }), windowMs: DISCOVERY_TIMEOUT });
       } catch {
 
         // The empty-result check below reports a wait that ended without the lineup.

@@ -38,8 +38,9 @@ import type { Clock } from "homebridge-plugin-utils";
  *
  * The watch puts the readers on a page and on each window the page opens that its caller hands it, through Puppeteer's response event. It reads an answer's body
  * only when a family names the answer's method, status, host and path, and a body it cannot read gives no reading. It keeps every deciding reading with the
- * instant its answer arrived on the watch's clock, and answers the latest, or the latest that arrived after a given instant, so a caller that acted at an
- * instant reads only what the site answered since. It answers as well whether an answer, or one that arrived after a given instant, shows the site itself using
+ * watch clock's monotonic reading as its answer arrived, and answers the latest, or the latest that arrived after a given instant, a reading of the same clock,
+ * so a caller that acted at an instant reads only what the site answered since. A family reads an answer against the time of day it arrived instead, since an
+ * answer's own expiry is a time of day. It answers as well whether an answer, or one that arrived after a given instant, shows the site itself using
  * its link: a confirmed reading of a family whose confirmation is that use. Apart from those readings it keeps, for every authorize answer, whether the answer
  * refused the channel under the TV provider's denial, with the instant it arrived, and answers whether the latest authorize answer, or the latest that arrived
  * after a given instant, did, so a later answer authorizing the channel stands over an earlier refusal.
@@ -85,7 +86,8 @@ export interface LinkAnswer {
  */
 export interface LinkReading {
 
-  // The instant the answer arrived, in epoch milliseconds on the watch's clock.
+  // The watch clock's monotonic reading as the answer arrived, which the watch compares with a caller's cutoff read on the same clock, so a step of the time
+  // of day moves no answer across it.
   readonly arrivedAt: number;
 
   // What the answer read as.
@@ -94,7 +96,8 @@ export interface LinkReading {
 
 /**
  * A watch over a page's answers and the answers of each window it follows: the latest deciding reading, whether an answer shows the site itself using its link,
- * and whether the latest authorize answer refused the channel under the TV provider's denial.
+ * and whether the latest authorize answer refused the channel under the TV provider's denial. Each instant a caller hands it is the watch clock's monotonic
+ * reading.
  */
 export interface LinkWatch extends Disposable {
 
@@ -412,13 +415,15 @@ function headOf(response: HTTPResponse): Nullable<LinkAnswerHead> {
 
 /**
  * Watches a page's answers for its TV provider link, and those of each window its caller hands it through follow, until stop. Each answer a family names has
- * its body read and its reading kept with the instant the answer arrived, read on the clock as the answer's event fires, in the order of those instants, so a body
- * that finishes reading late still takes its answer's place, and beside whether it shows the site itself using its link, by what its family declares a
- * confirmation shows. Every authorize answer has, apart from that, its refusal reading kept in the same order, a refusal or nothing, so the latest authorize
- * answer decides whether the channel was refused. An answer no family names has no body read. A body that cannot be read, as one of a page that closed or
- * navigated away before it could be read, gives no reading, and a body that finishes reading once the watch has stopped is dropped.
+ * its body read against the time of day it arrived and its reading kept with the clock's monotonic reading read back to back with that time of day as the
+ * answer's event fires, in the order of those readings, so a body that finishes reading late still takes its answer's place, and beside whether it shows the
+ * site itself using its link, by what its family declares a confirmation shows. Every authorize answer has, apart from that, its refusal reading kept in the same
+ * order, a refusal or nothing, so the latest authorize answer decides whether the channel was refused. An answer no family names has no body read. A body that
+ * cannot be read, as one of a page that closed or navigated away before it could be read, gives no reading, and a body that finishes reading once the watch has
+ * stopped is dropped.
  * @param options - The page and the clock.
- * @param options.clock - The clock each answer's arrival is read on.
+ * @param options.clock - The clock each answer's arrival is read on: its time of day for the answer's own expiry, and its monotonic reading for the order the
+ *   watch keeps and every instant a caller hands it.
  * @param options.page - The page to watch.
  * @returns The watch.
  */
@@ -443,7 +448,8 @@ export function watchLinkAnswers({ clock, page }: { readonly clock: Clock; reado
 
   const onResponse = (response: HTTPResponse): void => {
 
-    const arrivedAt = clock.now();
+    const now = clock.now();
+    const nowMonotonic = clock.monotonic();
     const head = headOf(response);
     const family = (head === null) ? null : familyOf(head);
 
@@ -454,7 +460,7 @@ export function watchLinkAnswers({ clock, page }: { readonly clock: Clock; reado
 
     void response.text().then((body) => {
 
-      const answer = { ...head, arrivedAt, body };
+      const answer = { ...head, arrivedAt: now, body };
       const verdict = family.read(answer);
 
       if(stopped) {
@@ -464,7 +470,7 @@ export function watchLinkAnswers({ clock, page }: { readonly clock: Clock; reado
 
       if(family === ADOBE_AUTHORIZE) {
 
-        keepInArrivalOrder(authorizations, { arrivedAt, refused: readPlanRefusal(answer) }, (kept) => kept.arrivedAt);
+        keepInArrivalOrder(authorizations, { arrivedAt: nowMonotonic, refused: readPlanRefusal(answer) }, (kept) => kept.arrivedAt);
       }
 
       if(verdict === null) {
@@ -472,7 +478,8 @@ export function watchLinkAnswers({ clock, page }: { readonly clock: Clock; reado
         return;
       }
 
-      keepInArrivalOrder(readings, { reading: { arrivedAt, verdict }, use: (verdict === "confirmed") && (family.confirms === "use") }, (kept) => kept.reading.arrivedAt);
+      keepInArrivalOrder(readings, { reading: { arrivedAt: nowMonotonic, verdict }, use: (verdict === "confirmed") && (family.confirms === "use") },
+        (kept) => kept.reading.arrivedAt);
     }).catch(() => { /* A body that cannot be read gives no reading. */ });
   };
 
@@ -550,7 +557,7 @@ export function readTuneLink(page: Page): Nullable<LinkReading> {
  * Reads whether the latest authorize answer of a page's establishment tune, or the latest that arrived after an instant, refused the channel under the TV
  * provider's denial at this moment.
  * @param page - The page.
- * @param after - The instant on the tune's clock after which an answer counts, every answer of the tune counting when none is given.
+ * @param after - The tune clock's monotonic reading after which an answer counts, every answer of the tune counting when none is given.
  * @returns True when that answer refused the channel, and false when it did not, when none arrived, or when the page's tune ran no watch.
  */
 export function readTuneRefusal(page: Page, after?: number): boolean {

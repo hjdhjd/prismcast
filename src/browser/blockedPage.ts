@@ -493,7 +493,7 @@ export async function watchForLoginPage(page: Page, options: WatchForLoginPageOp
   const { clock, indicators, requestedUrl, signal } = options;
   const selectors = indicators.selectors ?? [];
 
-  // When the current run of reads first found a marker shown, or null while the last read found none.
+  // When the current run of reads first found a marker shown, as the clock's monotonic reading, or null while the last read found none.
   let heldSince: Nullable<number> = null;
 
   const read = async (): Promise<boolean> => {
@@ -508,9 +508,9 @@ export async function watchForLoginPage(page: Page, options: WatchForLoginPageOp
       return false;
     }
 
-    heldSince ??= clock.now();
+    heldSince ??= clock.monotonic();
 
-    return (clock.now() - heldSince) >= LOGIN_WATCH_HOLD_MS;
+    return (clock.monotonic() - heldSince) >= LOGIN_WATCH_HOLD_MS;
   };
 
   const watch = await pollUntil({ cadenceMs: LOGIN_WATCH_INTERVAL_MS, ceilingMs: Number.POSITIVE_INFINITY, clock, read, signal,

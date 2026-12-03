@@ -57,9 +57,20 @@ export interface ChannelSelectorResult {
 }
 
 /**
- * The strategy function signature. All strategies take the Puppeteer page and a narrowed profile with guaranteed non-null channelSelector.
+ * What a strategy's selection and a provider's guide read are handed beside the page.
  */
-export type ChannelStrategyHandler = (page: Page, profile: ChannelSelectionProfile) => Promise<ChannelSelectorResult>;
+export interface GuideRunOptions {
+
+  // The clock every wait, poll, pause and load the selection or the read starts runs on. Defaults to the system clock; a tune hands its own, and a guide read
+  // the clock its deadline runs on, so the provider's waits run on the timeline their caller's do.
+  readonly clock?: Clock;
+}
+
+/**
+ * The strategy function signature. All strategies take the Puppeteer page, a narrowed profile with guaranteed non-null channelSelector, and the clock their waits
+ * run on.
+ */
+export type ChannelStrategyHandler = (page: Page, profile: ChannelSelectionProfile, options?: GuideRunOptions) => Promise<ChannelSelectorResult>;
 
 /**
  * What a caller with a budget of its own hands a document load, whichever route the page takes onto its URL: the plain document load, or a strategy's own
@@ -190,9 +201,9 @@ export interface ProviderModule {
    * reads getCachedChannels first. The route handler navigates to guideUrl before calling this function unless handlesOwnNavigation is set. A read that succeeds
    * replaces the provider's cached lineup, and a read that fails, finds nothing, or is stopped leaves it in place. Returns this read's own result: its standardized
    * DiscoveredChannel array, which is empty when the read found nothing even while a lineup is held, and whether those channels are the whole lineup, so an
-   * incomplete read answers what it read.
+   * incomplete read answers what it read. The options carry the clock the read's waits run on.
    */
-  discoverChannels: (page: Page) => Promise<GuideLineup>;
+  discoverChannels: (page: Page, options?: GuideRunOptions) => Promise<GuideLineup>;
 
   /**
    * Returns the provider's own statement of which lineup facts outlive the browser session that discovered them, for the persisted lineup store. A provider whose

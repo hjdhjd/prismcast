@@ -1,9 +1,9 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * fileLogger.test.ts: Unit tests for the file-based logger's basic write and buffer paths - initializeFileLogger + writeLogEntry happy paths, flushLogBuffer,
- * flushLogBufferSync, the existing-file initialization branch, the periodic flushTimer interval, the trim/flush write-ordering race between a real trim
- * and a concurrent append, and shutdown's drain of an in-flight trim. Additional trim-path unit tests (computeTrimmedLogContent, checkAndTrimFile branches)
- * live in fileLogger.trim.test.ts; lifecycle and error-recovery paths live in fileLogger.lifecycle.test.ts.
+ * flushLogBufferSync, the existing-file initialization branch, the periodic flushTimer interval, the paused file's retry across a step of the time of day, the
+ * trim/flush write-ordering race between a real trim and a concurrent append, and shutdown's drain of an in-flight trim. Additional trim-path unit tests
+ * (computeTrimmedLogContent, checkAndTrimFile branches) live in fileLogger.trim.test.ts; lifecycle and error-recovery paths live in fileLogger.lifecycle.test.ts.
  *
  * The module holds module-scope state (the lifecycle state, the write buffer) that persists across tests. Each test scopes its filesystem state to a
  * temp directory via withTempDir and calls shutdownFileLogger() in afterEach to reset the singleton between cases. The flush timer would run in the background
@@ -12,7 +12,7 @@
 import { TestClock, waitUntil } from "homebridge-plugin-utils/testing";
 import { afterEach, describe, test } from "node:test";
 import { flushLogBuffer, flushLogBufferSync, initializeFileLogger, shutdownFileLogger, writeLogEntry } from "./fileLogger.ts";
-import { readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { setImmediate as immediate } from "node:timers/promises";
@@ -370,6 +370,85 @@ describe("flushTimer interval", () => {
 
       assert.match(afterContent, /Buffered entry\./, "periodic timer flushed the buffered entry to disk");
     });
+  });
+});
+
+describe("the paused file's retry across a step of the time of day", () => {
+
+  /* A flush that fails pauses the file, which drops lines for ERROR_RETRY_DELAY_MS of the logger clock's elapsed time whatever the time of day does meanwhile.
+   * Each row fails a flush by removing the log's directory under the running logger, restores the directory, steps the time of day, and logs a line at the
+   * pause's last millisecond, which is dropped, and one at its end, which reaches the file.
+   */
+
+  // Mirrors ERROR_RETRY_DELAY_MS in fileLogger.ts, a minute, which is private to the module.
+  const ERROR_RETRY_DELAY_MS = 60000;
+
+  // An hour, the step of the time of day each row takes.
+  const WALL_STEP_MS = 3600000;
+
+  afterEach(async () => {
+
+    await shutdownFileLogger();
+  });
+
+  /**
+   * Pauses the logger's file with a failed flush, steps the time of day, and reads which lines logged around the pause's end reach the file.
+   * @param stepMs - The step of the time of day, forward when positive.
+   */
+  async function readPause(stepMs: number): Promise<void> {
+
+    await withTempDir(async (dir) => {
+
+      const clock = new TestClock();
+      const logPath = path.join(dir, "pause.log");
+
+      await initializeFileLogger(logPath, MAX_LOG_SIZE, clock);
+
+      // The failed flush reports itself on the console, which is expected and not what the row reads.
+      // eslint-disable-next-line no-console
+      const originalConsoleError = console.error;
+
+      // eslint-disable-next-line no-console
+      console.error = (): void => { /* The failure line is expected. */ };
+
+      try {
+
+        await rm(dir, { force: true, recursive: true });
+
+        writeLogEntry("info", "Will-fail entry.", null);
+        await flushLogBuffer();
+
+        // The file is paused. The directory and the file come back, so a line the pause admits has a target.
+        await mkdir(dir, { recursive: true });
+        await writeFile(logPath, "", "utf-8");
+
+        clock.stepWall(stepMs);
+        clock.advance(ERROR_RETRY_DELAY_MS - 1);
+        writeLogEntry("info", "Inside the pause.", null);
+        clock.advance(1);
+        writeLogEntry("info", "At the pause's end.", null);
+        await flushLogBuffer();
+      } finally {
+
+        // eslint-disable-next-line no-console
+        console.error = originalConsoleError;
+      }
+
+      const content = await readFile(logPath, "utf-8");
+
+      assert.doesNotMatch(content, /Inside the pause\./, "a line logged a millisecond short of the pause's end is dropped");
+      assert.match(content, /At the pause's end\./, "a line logged at the pause's end reaches the file");
+    });
+  }
+
+  test("lines reach the file again at the end of the pause and not before when the time of day steps forward an hour", async () => {
+
+    await readPause(WALL_STEP_MS);
+  });
+
+  test("lines reach the file again at the end of the pause and not before when the time of day steps back an hour", async () => {
+
+    await readPause(-WALL_STEP_MS);
   });
 });
 

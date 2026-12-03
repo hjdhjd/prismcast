@@ -32,16 +32,17 @@ describe("makeCaptureStreamDouble", () => {
     const clock = new TestClock(START);
     const handed = makeCaptureStreamDouble({ clock });
 
-    assert.deepEqual(handed.lastSampleArrivals(), { audio: START, video: null }, "the sound's last frame reads the handed clock, with no picture frame read");
+    assert.deepEqual(handed.lastSampleArrivals(), { audio: clock.monotonic(), video: null },
+      "the sound's last frame reads the handed clock's monotonic reading, with no picture frame read");
 
     clock.advance(5000);
 
-    assert.deepEqual(handed.lastSampleArrivals(), { audio: START + 5000, video: null }, "at every read");
+    assert.deepEqual(handed.lastSampleArrivals(), { audio: clock.monotonic(), video: null }, "at every read");
 
-    const before = systemClock.now();
+    const before = systemClock.monotonic();
     const { audio } = makeCaptureStreamDouble().lastSampleArrivals();
 
-    assert.ok((audio !== null) && (audio >= before) && (audio <= systemClock.now()), "and a double handed no clock reads the system clock");
+    assert.ok((audio !== null) && (audio >= before) && (audio <= systemClock.monotonic()), "and a double handed no clock reads the system clock");
   });
 
   test("answers the encoder it is handed, and a hardware encoder at the variable mode when it is handed none", () => {
@@ -137,16 +138,17 @@ describe("makeCaptureSessionDouble", () => {
     const clock = new TestClock(START);
     const handed = makeCaptureSessionDouble({ clock });
 
-    assert.deepEqual(handed.lastSampleArrivals(), { audio: START, video: null }, "the sound's last frame reads the handed clock, with no picture frame read");
+    assert.deepEqual(handed.lastSampleArrivals(), { audio: clock.monotonic(), video: null },
+      "the sound's last frame reads the handed clock's monotonic reading, with no picture frame read");
 
     clock.advance(5000);
 
-    assert.deepEqual(handed.lastSampleArrivals(), { audio: START + 5000, video: null }, "at every read");
+    assert.deepEqual(handed.lastSampleArrivals(), { audio: clock.monotonic(), video: null }, "at every read");
 
-    const before = systemClock.now();
+    const before = systemClock.monotonic();
     const { audio } = makeCaptureSessionDouble().lastSampleArrivals();
 
-    assert.ok((audio !== null) && (audio >= before) && (audio <= systemClock.now()), "and a double handed no clock reads the system clock");
+    assert.ok((audio !== null) && (audio >= before) && (audio <= systemClock.monotonic()), "and a double handed no clock reads the system clock");
   });
 
   test("answers the encoder it is handed, and a hardware encoder at the variable mode when it is handed none", () => {

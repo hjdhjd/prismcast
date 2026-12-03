@@ -85,9 +85,11 @@ describe("createCaptureLock", () => {
     const restore = assertNoUnhandledRejections();
 
     /* B's turn-wait is shorter than A's deadline and than C's turn-wait, so advancing to B's bound alone lapses exactly one waiter. That ordering is the
-     * mechanism's own: every bound sits on one clock, so a row can only reach a later bound by crossing the earlier ones.
+     * mechanism's own: every bound sits on one clock, so a row can only reach a later bound by crossing the earlier ones. Each bound is read on the clock's
+     * monotonic timeline, against the reading the row starts at.
      */
     const clock = new TestClock();
+    const startedAt = clock.monotonic();
     const lock = createCaptureLock({ clock, wedgeFloorMs: 30000, wedgeMarginMs: 5000 });
     const aWork = Promise.withResolvers<string>();
     const calls: string[] = [];
@@ -118,14 +120,14 @@ describe("createCaptureLock", () => {
 
     await flushMicro();
 
-    assert.equal(clock.nextDeadline, 1000, "B's turn-wait is the earliest bound on the clock");
+    assert.equal(clock.nextDeadline, startedAt + 1000, "B's turn-wait is the earliest bound on the clock");
 
     clock.advance(1000);
 
     await giveUp;
     await flushMicro();
 
-    assert.equal(clock.nextDeadline, 10000, "C's turn-wait is still armed, alongside A's own deadline");
+    assert.equal(clock.nextDeadline, startedAt + 10000, "C's turn-wait is still armed, alongside A's own deadline");
     assert.equal(bRan, false, "the give-up waiter's task never ran");
     assert.deepEqual(calls, ["A"], "C is still blocked behind the unsettled A - the give-up did not advance the chain");
 

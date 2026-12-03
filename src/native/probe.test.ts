@@ -9,14 +9,15 @@ import type { ProbeCacheBinding, ProbeCacheIdentity } from "./probe.ts";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import { buildProbeCacheStamp, classifyHlsPlaylist, clearProbeCache, extractChildPlaylistUrls, getCachedEncryption, isLiveMediaPlaylist,
   probeManifest } from "./probe.ts";
+import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { systemClock } from "homebridge-plugin-utils";
 
-/* The instant these rows read the probe cache at. The entries they assert on are stamped by a probe left on its own default reading, so one reading of
- * the same source taken here is inside the TTL window of every one of them: a read at this instant reports whether the entry exists, which is what those rows
- * ask. The TTL boundary itself has its own row, which states its stamp and every instant it reads at outright.
+/* The reading these rows read the probe cache at. The entries they assert on are stamped by a probe left on the system clock's monotonic reading, so one
+ * reading of the same source taken here is inside the TTL window of every one of them: a read at this reading reports whether the entry exists, which is what
+ * those rows ask. The TTL boundary has its own rows, which read it through the probe on a clock of their own.
  */
-const CACHE_READ_INSTANT_MS = systemClock.now();
+const CACHE_READ_INSTANT_MS = systemClock.monotonic();
 
 /* makeFetchRouter installs a mock for globalThis.fetch that dispatches to URL-keyed responses. Tests register their fixtures keyed by URL prefix; any request to
  * an unregistered URL returns a 404. This keeps each test focused on the single classification branch it exercises - master returns variant URL, variant returns
@@ -158,6 +159,84 @@ describe("getCachedEncryption", () => {
     assert.ok(result, "probe resolved with a result");
     assert.equal(result.encryption, "drm", "SAMPLE-AES classified as DRM");
     assert.equal(getCachedEncryption(CHANNEL_1_IDENTITY, CACHE_READ_INSTANT_MS), "drm", "cache holds the DRM classification");
+  });
+});
+
+describe("the probe cache's day across a step of the time of day", () => {
+
+  /* A channel's classification answers for a day of the probe clock's elapsed time, whatever the time of day does meanwhile. Each row classifies the channel as
+   * DRM through a probe on its own clock, steps the time of day, and reads the entry through the probe again: at exactly a day the strictly-greater test still
+   * admits it, so the probe answers from the cache with no fetch, and one millisecond past the day it has expired, so the probe fetches the playlist again.
+   */
+
+  // Mirrors PROBE_CACHE_TTL in probe.ts, a day, which is private to the module.
+  const PROBE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+
+  // An hour, the step of the time of day each row takes.
+  const WALL_STEP_MS = 3600000;
+
+  const DAY_IDENTITY = makeIdentity("cache-day-channel");
+  const MASTER_URL = "https://cdn.test/day-master.m3u8";
+  const VARIANT_URL = "https://cdn.test/day-variant.m3u8";
+
+  let masterFetches: number;
+
+  beforeEach(() => {
+
+    clearProbeCache("cache-day-channel");
+    masterFetches = 0;
+
+    makeFetchRouter({
+
+      [MASTER_URL]: () => {
+
+        masterFetches++;
+
+        return new Response("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nday-variant.m3u8\n", { status: 200 });
+      },
+      [VARIANT_URL]: () => new Response("#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://x\"\n", { status: 200 })
+    });
+  });
+
+  afterEach(() => {
+
+    mock.reset();
+  });
+
+  /**
+   * Classifies the channel on a fresh clock, steps its time of day, and reads the entry through the probe at the day's last millisecond and one past it.
+   * @param stepMs - The step of the time of day, forward when positive.
+   */
+  async function readCacheDay(stepMs: number): Promise<void> {
+
+    const clock = new TestClock();
+    const seeded = await probeManifest(MASTER_URL, DAY_IDENTITY, { clock });
+
+    assert.equal(seeded?.encryption, "drm", "precondition: the seeding probe classified the channel as DRM");
+
+    clock.stepWall(stepMs);
+    clock.advance(PROBE_CACHE_TTL_MS);
+
+    const cached = await probeManifest(MASTER_URL, DAY_IDENTITY, { clock });
+
+    assert.equal(cached?.encryption, "drm", "the classification still answers at the day's last millisecond");
+    assert.equal(masterFetches, 1, "from the cache, with no fetch of the playlist");
+
+    clock.advance(1);
+
+    await probeManifest(MASTER_URL, DAY_IDENTITY, { clock });
+
+    assert.equal(masterFetches, 2, "one millisecond past the day the entry has expired, so the probe fetches the playlist again");
+  }
+
+  test("a DRM classification answers for its day and expires one millisecond past it when the time of day steps forward an hour", async () => {
+
+    await readCacheDay(WALL_STEP_MS);
+  });
+
+  test("a DRM classification answers for its day and expires one millisecond past it when the time of day steps back an hour", async () => {
+
+    await readCacheDay(-WALL_STEP_MS);
   });
 });
 

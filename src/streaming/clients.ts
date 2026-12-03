@@ -24,7 +24,7 @@ interface StreamClient {
   // Normalized client IP address (IPv6-mapped IPv4 prefix stripped).
   clientAddress: string;
 
-  // Timestamp of last request, used for TTL expiration of HLS clients.
+  // The stream clock's monotonic reading at the last request, used for TTL expiration of HLS clients, so a step of the time of day expires none early or late.
   lastSeen: number;
 
   // Protocol used to connect to the stream.
@@ -61,7 +61,7 @@ const clientMaps = new Map<number, Map<string, StreamClient>>();
  * @param streamId - The numeric stream ID.
  * @param clientAddress - The raw client IP address.
  * @param protocol - The protocol ("hls" or "mpegts").
- * @param now - The instant of the registration.
+ * @param now - The stream clock's monotonic reading at the registration.
  */
 export function registerClient(streamId: number, clientAddress: string, protocol: ClientType, now: number): void {
 
@@ -126,7 +126,7 @@ export function unregisterClient(streamId: number, clientAddress: string, protoc
  *
  * Called by the monitor every ~2 seconds during status emission.
  * @param streamId - The numeric stream ID.
- * @param now - The instant the TTL is measured against.
+ * @param now - The monotonic reading the TTL is measured against, on the timeline the clients' last-seen readings are written on.
  * @returns The client summary with total count and per-type breakdown.
  */
 export function getClientSummary(streamId: number, now: number): ClientSummary {

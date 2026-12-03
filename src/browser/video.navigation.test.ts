@@ -7,8 +7,9 @@
  * The rows read the decision off the page double rather than off the function's return, because the function returns nothing either way. A plain load carries the
  * URL with Puppeteer's own timer past the load's ceiling and ends where the profile's wait preference says, a network-idle profile's with a settle after it; a
  * strategy that owns its route supplies its own site's readiness and, when its site needs it, a document load somewhere else entirely. Those shapes cannot be
- * confused for each other, which is what makes them the observation. The caller's budget reaches whichever route the page takes, and a load's waiting under it
- * moves time on the runner's mock timers.
+ * confused for each other, which is what makes them the observation. The caller's budget reaches whichever route the page takes, and a row that moves time
+ * hands that budget a test clock of the library's and the page double the same one, so the load's windows, measured on the clock's monotonic readings, run on
+ * the timeline the row advances. The monitor's re-tune hands its load no clock, so its row moves time on the runner's mock timers, whose timer ends the load.
  *
  * The guideGrid rows drive the real Hulu provider through the registry rather than a stand-in, because the registry lookup is half of what is under test: a
  * dispatch that found nothing would look exactly like a profile with no navigator.
@@ -27,6 +28,7 @@ import { LOG } from "../utils/index.ts";
 import type { Page } from "puppeteer-core";
 import { ProfilePickerError } from "./profilePicker.ts";
 import { StreamLimitError } from "./streamLimit.ts";
+import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { huluProvider } from "../providers/hulu/tuning.ts";
 import { setImmediate as immediate } from "node:timers/promises";
@@ -148,22 +150,21 @@ describe("navigateToPage - the route a profile takes", () => {
       "carrying the URL and the timer past the ceiling, and no other wait");
   });
 
-  test("hands the plain load the caller's ceiling", async (t) => {
+  test("hands the plain load the caller's ceiling", async () => {
 
-    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
-
+    const clock = new TestClock();
     const profile = makeProfile({ channelSelection: { strategy: "thumbnailRow" }, waitForNetworkIdle: false });
-    const loading = makeFakePage();
+    const loading = makeFakePage({ clock });
     let outcome: unknown = "pending";
 
-    navigateToPage(loading.page, "https://plain.test/watch", profile, { ceilingMs: 12000 }).then(() => { outcome = "resolved"; }, (error: unknown) => {
+    navigateToPage(loading.page, "https://plain.test/watch", profile, { ceilingMs: 12000, clock }).then(() => { outcome = "resolved"; }, (error: unknown) => {
 
       outcome = error;
     });
 
     await immediate();
     loading.emit("request", makePageRequest({ frame: loading.page.mainFrame(), navigation: true, url: "https://plain.test/watch" }));
-    t.mock.timers.tick(12000);
+    clock.advance(12000);
     await immediate();
 
     assert.ok(isPageWaitError(outcome) && (outcome.kind === "ceiling") && (outcome.elapsedMs === 12000), "the load gives up at the ceiling it was handed");
@@ -189,41 +190,40 @@ describe("navigateToPage - the route a profile takes", () => {
     assert.equal(fake.networkIdleWaits.length, 1, "and one settle");
   });
 
-  test("hands a provider's own route the caller's budget", async (t) => {
+  test("hands a provider's own route the caller's budget", async () => {
 
     // HBO Max's navigator loads the page through the load the budget reaches, so the ceiling the caller hands the navigation is where that load gives up.
-    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
-
+    const clock = new TestClock();
     const profile = makeProfile({ channelSelection: { strategy: "hboGrid" }, waitForNetworkIdle: false });
-    const loading = makeFakePage();
+    const loading = makeFakePage({ clock });
     let outcome: unknown = "pending";
 
-    navigateToPage(loading.page, "https://play.hbomax.com/channel/watch/a/b", profile, { ceilingMs: 12000 }).then(() => { outcome = "resolved"; },
+    navigateToPage(loading.page, "https://play.hbomax.com/channel/watch/a/b", profile, { ceilingMs: 12000, clock }).then(() => { outcome = "resolved"; },
       (error: unknown) => { outcome = error; });
 
     await immediate();
     loading.emit("request", makePageRequest({ frame: loading.page.mainFrame(), navigation: true, url: "https://play.hbomax.com/channel/watch/a/b" }));
-    t.mock.timers.tick(12000);
+    clock.advance(12000);
     await immediate();
 
     assert.deepEqual(loadedUrlsOf(loading), ["https://play.hbomax.com/channel/watch/a/b"], "the route loaded the address it was handed");
     assert.ok(isPageWaitError(outcome) && (outcome.kind === "ceiling") && (outcome.elapsedMs === 12000), "and gave up at the ceiling the caller handed it");
   });
 
-  test("hands Hulu's route the caller's budget, its hub load giving up at that ceiling", async (t) => {
+  test("hands Hulu's route the caller's budget, its hub load giving up at that ceiling", async () => {
 
     // Hulu's navigator hands its budget to the hub load, the route's one document load, so the ceiling the caller hands the navigation is where the hub gives up.
-    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
-
+    const clock = new TestClock();
     const profile = makeProfile({ channelSelection: { strategy: "guideGrid" }, waitForNetworkIdle: false });
-    const loading = makeFakePage({ onEvaluateOnNewDocument: (call) => call.resolve({ identifier: "script" }) });
+    const loading = makeFakePage({ clock, onEvaluateOnNewDocument: (call) => call.resolve({ identifier: "script" }) });
     let outcome: unknown = "pending";
 
-    navigateToPage(loading.page, HULU_LIVE_URL, profile, { ceilingMs: 12000 }).then(() => { outcome = "resolved"; }, (error: unknown) => { outcome = error; });
+    navigateToPage(loading.page, HULU_LIVE_URL, profile, { ceilingMs: 12000, clock }).then(() => { outcome = "resolved"; },
+      (error: unknown) => { outcome = error; });
 
     await immediate();
     loading.emit("request", makePageRequest({ frame: loading.page.mainFrame(), navigation: true, url: HULU_LIVE_TV_HUB_URL }));
-    t.mock.timers.tick(12000);
+    clock.advance(12000);
     await immediate();
 
     assert.deepEqual(loadedUrlsOf(loading), [HULU_LIVE_TV_HUB_URL], "the route loaded its hub");

@@ -2,17 +2,18 @@
  *
  * tuning.ts: Sling TV guide grid channel selection strategy with binary search and row caching.
  */
-import type { ChannelSelectionProfile, ChannelSelectorResult, ClickTarget, DiscoveredChannel, DocumentLoadBudget, GuideLineup, Nullable,
+import type { ChannelSelectionProfile, ChannelSelectorResult, ClickTarget, DiscoveredChannel, DocumentLoadBudget, GuideLineup, GuideRunOptions, Nullable,
   ProviderModule } from "../../types/index.ts";
 import type { HTTPRequest, HTTPResponse, Page } from "puppeteer-core";
-import { LOG, chromeFetch, delay, evaluateWithAbort, formatError, getStreamSignal, pollUntil, startTimer, timeoutSignal, withEvaluateBound } from "../../utils/index.ts";
+import { LOG, chromeFetch, evaluateWithAbort, formatError, getStreamSignal, pollUntil, startTimer, timeoutSignal, withEvaluateBound } from "../../utils/index.ts";
 import { ProfilePickerError, waitPastProfilePicker } from "../../browser/profilePicker.ts";
+import { composeSignals, systemClock } from "homebridge-plugin-utils";
 import { installChannelNameNormalizer, logAvailableChannels, normalizeChannelName, untilCountHolds, untilSelector, waitOnGuide, waitOnTunePage,
   walkIntoDraft } from "../../browser/tuning/shared.ts";
 import { CONFIG } from "../../config/index.ts";
+import type { Clock } from "homebridge-plugin-utils";
 import type { GridProbeResult } from "../../browser/tuning/gridSearch.ts";
 import type { ProviderChannelCacheDraft } from "../../browser/tuning/cache.ts";
-import { composeSignals } from "homebridge-plugin-utils";
 import { createProviderChannelCache } from "../../browser/tuning/cache.ts";
 import { loadDocument } from "../../browser/navigation.ts";
 import { searchVirtualizedGrid } from "../../browser/tuning/gridSearch.ts";
@@ -319,6 +320,18 @@ const GUIDE_URL_MARKER = "grid_guide";
 const MAX_CLICK_ATTEMPTS = 3;
 
 /**
+ * Options for clickSlingOnNowAndWaitForNavigation().
+ */
+interface PlayerClickOptions {
+
+  // The clock the attempt's window runs on. Defaults to the system clock; the strategy hands the clock its tune was handed.
+  readonly clock?: Clock;
+
+  // The attempt's window in milliseconds. Defaults to CONFIG.streaming.navigationTimeout.
+  readonly timeout?: number;
+}
+
+/**
  * Clicks the on-now program cell and waits for Sling to open the player. The click routes within the document to a /1/program/{id}/watch URL rather than loading
  * a new one (measured 2026-10-31), and the navigation wait answers that same-document route as it answers a full load's DOMContentLoaded, so initializePlayback()
  * never runs against a page that is mid-transition - either finding nothing or grabbing a stale element from the guide page. DOMContentLoaded rather than load
@@ -328,12 +341,12 @@ const MAX_CLICK_ATTEMPTS = 3;
  * positioned, and any mispositioned click is caught by the wait's window.
  * @param page - The Puppeteer page object.
  * @param target - The x/y coordinates of the on-now cell to click.
- * @param timeout - The attempt's window in milliseconds. Defaults to CONFIG.streaming.navigationTimeout.
+ * @param options - The attempt's window and the clock it runs on. See PlayerClickOptions.
  * @returns Result object with success status and optional failure reason.
  * @throws The stream's reason when the tune's stream ended during the attempt.
  */
 async function clickSlingOnNowAndWaitForNavigation(
-  page: Page, target: ClickTarget, timeout = CONFIG.streaming.navigationTimeout
+  page: Page, target: ClickTarget, { clock = systemClock, timeout = CONFIG.streaming.navigationTimeout }: PlayerClickOptions = {}
 ): Promise<ChannelSelectorResult> {
 
   // The tune's stream signal, read once as the attempt starts. Termination aborts the signal and then unregisters it, so the catch below looking it up after
@@ -345,7 +358,7 @@ async function clickSlingOnNowAndWaitForNavigation(
     // The navigation wait is created before the click fires, and the page wait arms its readiness before its first await, so a route that lands during the click
     // is never missed.
     await Promise.all([
-      waitOnTunePage({ describe: "Sling TV's player page", page, ready: async ({ signal }): Promise<unknown> => page.waitForNavigation({ signal, timeout: 0,
+      waitOnTunePage({ clock, describe: "Sling TV's player page", page, ready: async ({ signal }): Promise<unknown> => page.waitForNavigation({ signal, timeout: 0,
         waitUntil: "domcontentloaded" }), windowMs: timeout }),
       withEvaluateBound(() => page.mouse.click(target.x, target.y))
     ]);
@@ -369,10 +382,11 @@ async function clickSlingOnNowAndWaitForNavigation(
  * @param initialTarget - The x/y coordinates from the initial readSlingChannelsAndLocate() call.
  * @param normalizedName - The normalized channel name for re-reading coordinates on retry.
  * @param channelName - The original channel name for log messages.
+ * @param options - The clock each attempt's window runs on. See GuideRunOptions.
  * @returns Result object with success status and optional failure reason from the last attempt.
  */
 async function clickWithRetry(
-  page: Page, initialTarget: ClickTarget, normalizedName: string, channelName: string
+  page: Page, initialTarget: ClickTarget, normalizedName: string, channelName: string, { clock = systemClock }: GuideRunOptions = {}
 ): Promise<ChannelSelectorResult> {
 
   let target = initialTarget;
@@ -417,7 +431,7 @@ async function clickWithRetry(
     const timeout = (attempt < (MAX_CLICK_ATTEMPTS - 1)) ? CLICK_RETRY_TIMEOUT : CONFIG.streaming.navigationTimeout;
 
     // eslint-disable-next-line no-await-in-loop
-    lastResult = await clickSlingOnNowAndWaitForNavigation(page, target, timeout);
+    lastResult = await clickSlingOnNowAndWaitForNavigation(page, target, { clock, timeout });
 
     if(lastResult.success) {
 
@@ -830,7 +844,7 @@ async function resolveSlingDirectUrl(channelSelector: string, page: Page): Promi
  * and how a profile screen Sling routed to is loaded back from, under the navigation timeout, the window a tune's load-back holds.
  * @param page - The Puppeteer page object.
  * @param url - The page to load.
- * @param budget - The load's ceiling. Defaults to the shared load's own.
+ * @param budget - The load's ceiling and its clock. Each defaults to the shared load's own.
  * @throws PageWaitError when the page stalls or the ceiling arrives, and the navigation's own failure otherwise.
  */
 async function loadSlingPage(page: Page, url: string, budget: DocumentLoadBudget = {}): Promise<void> {
@@ -845,11 +859,12 @@ async function loadSlingPage(page: Page, url: string, budget: DocumentLoadBudget
  * The rows wait through the shared guide wait, the pass's race ending a wait it superseded beside the tune's stream: on a tune for the video timeout, the window
  * every first-row wait holds, and on a background read while the guide makes progress, up to the walk's budget.
  * @param page - The Puppeteer page object, on the guide.
+ * @param options - The clock the rows wait, the pass and its load back run on. See GuideRunOptions.
  */
-async function waitForSlingRows(page: Page): Promise<void> {
+async function waitForSlingRows(page: Page, { clock = systemClock }: GuideRunOptions = {}): Promise<void> {
 
-  await waitPastProfilePicker(page, { navigate: async (url: string) => loadSlingPage(page, url, { ceilingMs: CONFIG.streaming.navigationTimeout }),
-    url: SLING_GUIDE_URL, wait: async (signal: AbortSignal) => waitOnGuide({ describe: "the Sling TV guide's channel rows", page,
+  await waitPastProfilePicker(page, { clock, navigate: async (url: string) => loadSlingPage(page, url, { ceilingMs: CONFIG.streaming.navigationTimeout, clock }),
+    url: SLING_GUIDE_URL, wait: async (signal: AbortSignal) => waitOnGuide({ clock, describe: "the Sling TV guide's channel rows", page,
       ready: untilSelector(page, "[data-testid^=\"channel-\"]", { visible: true }), signal }) });
 }
 
@@ -873,9 +888,10 @@ async function waitForSlingRows(page: Page): Promise<void> {
  * 6. Click the on-now program cell via clickWithRetry() - retries up to 3 times on navigation timeout before giving up
  * @param page - The Puppeteer page object.
  * @param profile - The resolved site profile with a non-null channelSelector (channel name).
+ * @param options - The clock the strategy's waits, its frontier poll, its player load and its clicks' windows run on. See GuideRunOptions.
  * @returns Result object with success status and optional failure reason.
  */
-async function slingGridStrategy(page: Page, profile: ChannelSelectionProfile): Promise<ChannelSelectorResult> {
+async function slingGridStrategy(page: Page, profile: ChannelSelectionProfile, { clock = systemClock }: GuideRunOptions = {}): Promise<ChannelSelectorResult> {
 
   const channelName = profile.channelSelector;
   const normalizedName = normalizeChannelName(channelName);
@@ -888,7 +904,7 @@ async function slingGridStrategy(page: Page, profile: ChannelSelectionProfile): 
   // the pass's own error rather than as a guide that did not render, which would reload the page into the same screen.
   try {
 
-    await waitForSlingRows(page);
+    await waitForSlingRows(page, { clock });
   } catch(error) {
 
     if(error instanceof ProfilePickerError) {
@@ -913,7 +929,7 @@ async function slingGridStrategy(page: Page, profile: ChannelSelectionProfile): 
 
   const sizeHolds = untilCountHolds(1);
 
-  const frontierPoll = await pollUntil({ cadenceMs: FRONTIER_POLL_INTERVAL, ceilingMs: FRONTIER_MAX_WAIT,
+  const frontierPoll = await pollUntil({ cadenceMs: FRONTIER_POLL_INTERVAL, ceilingMs: FRONTIER_MAX_WAIT, clock,
     read: async (): Promise<{ found: boolean; frontier: Nullable<string>; stopped: boolean }> => {
 
       const size = slingCache.map.size;
@@ -950,7 +966,7 @@ async function slingGridStrategy(page: Page, profile: ChannelSelectionProfile): 
 
     try {
 
-      await loadDocument(page, playerUrl, { ceilingMs: CONFIG.streaming.navigationTimeout, readiness: "domcontentloaded" });
+      await loadDocument(page, playerUrl, { ceilingMs: CONFIG.streaming.navigationTimeout, clock, readiness: "domcontentloaded" });
 
       return { success: true };
     } catch(error) {
@@ -1034,7 +1050,7 @@ async function slingGridStrategy(page: Page, profile: ChannelSelectionProfile): 
 
     if(channels && clickTarget) {
 
-      return await clickWithRetry(page, clickTarget, normalizedName, channelName);
+      return await clickWithRetry(page, clickTarget, normalizedName, channelName, { clock });
     }
 
     // Cache hit but channel not found at expected position. Clear this entry and fall through to binary search.
@@ -1126,7 +1142,7 @@ async function slingGridStrategy(page: Page, profile: ChannelSelectionProfile): 
 
   // Phase 5: Click the on-now program cell and wait for Sling to navigate to the player page. Uses the retry loop to handle transient click or navigation failures
   // without tearing down the entire attempt and reloading the guide page.
-  return await clickWithRetry(page, foundClickTarget, normalizedName, channelName);
+  return await clickWithRetry(page, foundClickTarget, normalizedName, channelName, { clock });
 }
 
 /**
@@ -1138,9 +1154,10 @@ async function slingGridStrategy(page: Page, profile: ChannelSelectionProfile): 
  * The walk reads into a draft of the channel cache, which replaces the live lineup only when the read succeeds, so the held lineup serves every reader and tune
  * while the walk runs and stays in place when the walk finds nothing, and a partial walk never replaces a complete lineup.
  * @param page - The Puppeteer page object (fresh page, not yet navigated).
+ * @param options - The clock the walk's load, its waits and its scroll pauses run on. See GuideRunOptions.
  * @returns The discovered channels with tier tagging, and whether they are the whole lineup.
  */
-async function discoverSlingChannels(page: Page): Promise<GuideLineup> {
+async function discoverSlingChannels(page: Page, { clock = systemClock }: GuideRunOptions = {}): Promise<GuideLineup> {
 
   // The statuses the guide refused this walk's grid pages with, which the walk reads, and which end with this read.
   const refusals = new Set<number>();
@@ -1167,7 +1184,7 @@ async function discoverSlingChannels(page: Page): Promise<GuideLineup> {
       } };
     },
     page,
-    walk: async (draft): Promise<DiscoveredChannel[]> => walkSlingGuide(page, draft, refusals, chain)
+    walk: async (draft): Promise<DiscoveredChannel[]> => walkSlingGuide(page, draft, refusals, chain, { clock })
   });
 }
 
@@ -1179,20 +1196,21 @@ async function discoverSlingChannels(page: Page): Promise<GuideLineup> {
  * @param draft - The draft the walk reads, marks and projects.
  * @param refusals - The statuses the guide has refused this walk's grid pages with.
  * @param chain - The page chain this walk's grid bodies fill.
+ * @param options - The clock the walk's load, its waits and its scroll pauses run on. See GuideRunOptions.
  * @returns Array of discovered channels with tier tagging, projected from the draft.
  */
 async function walkSlingGuide(
   page: Page, draft: Pick<ProviderChannelCacheDraft<SlingChannelEntry>, "discovered" | "map" | "markComplete">, refusals: ReadonlySet<number>,
-  chain: Pick<GridPageChain, "whole">
+  chain: Pick<GridPageChain, "whole">, { clock = systemClock }: GuideRunOptions = {}
 ): Promise<DiscoveredChannel[]> {
 
-  await loadSlingPage(page, SLING_GUIDE_URL);
+  await loadSlingPage(page, SLING_GUIDE_URL, { clock });
 
   // Wait for channel entries to appear in the DOM (confirms guide grid has loaded), passing the profile screen Sling may route to first. A profile screen the pass
   // could not answer ends the walk on the pass's own error, because the incomplete-walk retry an empty answer would earn meets the same screen.
   try {
 
-    await waitForSlingRows(page);
+    await waitForSlingRows(page, { clock });
   } catch(error) {
 
     if(error instanceof ProfilePickerError) {
@@ -1240,7 +1258,7 @@ async function walkSlingGuide(
       }, [scrollTop]);
 
       // eslint-disable-next-line no-await-in-loop
-      await delay(300);
+      await clock.delay(300);
     }
 
   }

@@ -15,7 +15,8 @@ import type { StreamHealthStatus } from "./statusEmitter.shared.ts";
 
 /**
  * Recovery metrics tracked throughout the stream's lifetime. The termination prologue reads them through MonitorHandle.getMetrics() for the stream-end log, and
- * they remain valid after the monitor is disposed.
+ * they remain valid after the monitor is disposed. Every instant they hold is a monotonic reading of the monitor's clock, so the durations read from them keep
+ * their length across a step of the time of day.
  */
 export interface RecoveryMetrics {
 
@@ -245,9 +246,10 @@ function getResolutionSteps(resolution: ResolutionRecoveryMetrics): number {
 }
 
 /**
- * Formats recovery duration from start time to the supplied instant.
- * @param startTime - The instant the recovery's failure began.
- * @param now - The instant to measure against.
+ * Formats recovery duration from start time to the supplied instant, a difference of the monitor's monotonic readings, so a step of the time of day during the
+ * recovery moves no figure.
+ * @param startTime - The monitor clock's monotonic reading when the recovery's failure began.
+ * @param now - The monitor clock's monotonic reading to measure against.
  * @returns Formatted duration string like "2.1s".
  */
 export function formatRecoveryDuration(startTime: number, now: number): string {
@@ -318,7 +320,7 @@ export function getRecoveryMethod(level: number): string {
  * attempt, not per callback invocation.
  * @param metrics - The metrics object to update.
  * @param method - The recovery method being attempted.
- * @param now - The instant the attempt starts, which is the recovery's start when no recovery is pending and no failure stands.
+ * @param now - The monitor clock's monotonic reading as the attempt starts, which is the recovery's start when no recovery is pending and no failure stands.
  */
 export function recordRecoveryAttempt(metrics: RecoveryMetrics, method: string, now: number): void {
 
@@ -342,7 +344,7 @@ export function recordRecoveryAttempt(metrics: RecoveryMetrics, method: string, 
  * eliminating the need for if/else chains. This makes adding new recovery methods trivial - just add an entry to SUCCESS_FIELDS.
  * @param metrics - The metrics object to update.
  * @param method - The recovery method that succeeded.
- * @param now - The instant the recovery succeeded.
+ * @param now - The monitor clock's monotonic reading at the recovery's success, which the stream end line's average measures to.
  */
 export function recordRecoverySuccess(metrics: RecoveryMetrics, method: string, now: number): void {
 
@@ -377,7 +379,7 @@ export function clearPendingRecovery(metrics: RecoveryMetrics): void {
 /**
  * Moves the current failure's start back to an instant a trigger holds, so the earlier instant stands. An absent instant moves nothing.
  * @param metrics - The metrics object to update.
- * @param instant - The instant the trigger holds, or null when it holds none.
+ * @param instant - The monotonic reading the trigger holds, on the monitor's clock, or null when it holds none.
  */
 export function recordFailureStart(metrics: RecoveryMetrics, instant: Nullable<number>): void {
 
@@ -396,7 +398,7 @@ export function recordFailureStart(metrics: RecoveryMetrics, instant: Nullable<n
  * while a recovery is pending.
  * @param metrics - The metrics object to update.
  * @param progressing - Whether the tick read playback as progressing: advancing, and neither paused, ended nor errored.
- * @param now - The tick's instant.
+ * @param now - The tick's monotonic reading on the monitor's clock.
  */
 export function recordRecoveryProgress(metrics: RecoveryMetrics, progressing: boolean, now: number): void {
 
@@ -525,7 +527,7 @@ export function formatRecoveryMetricsSummary(metrics: RecoveryMetrics): Nullable
  */
 export interface FailureWindowState {
 
-  // Timestamp of the first failure in the current window, or null when no failure has been recorded since the last reset. Anchors the window.
+  // The caller's clock reading at the first failure in the current window, or null when no failure has been recorded since the last reset. Anchors the window.
   firstFailureTime: Nullable<number>;
 
   // Number of failures recorded within the current window.
@@ -567,12 +569,12 @@ export interface FailureWindowResult {
 
 /**
  * Records a failure against a sliding window and reports whether the window has tripped. Deterministic over (state, now, options): given the same inputs it always
- * mutates the supplied state the same way and returns the same decision plus diagnostics, with no reliance on the wall clock or any module-level state. A failure
+ * mutates the supplied state the same way and returns the same decision plus diagnostics, reading no clock and no module-level state of its own. A failure
  * at or past the window's end does what the lapse policy says: under "restart" the window restarts from it (count resets to 1), so accrual reflects only the
  * recent window, and under "trip" the window trips on it and keeps its count and anchor, so the trip reads every failure since the window opened. This is the
  * single source of truth for failure accrual; consumers differ only in the options they pass and what a trip means to them.
  * @param state - The failure-window state to update.
- * @param now - The current timestamp in milliseconds.
+ * @param now - A reading in milliseconds of the clock the caller measures its window on, the same clock for every failure of one window.
  * @param options - The window duration, the trip threshold and the lapse policy.
  * @returns The trip decision and diagnostics.
  */
@@ -636,7 +638,7 @@ export interface CircuitBreakerResult {
  * its count: sustained healthy playback is what clears the window (resetCircuitBreaker), so a source whose failures recur too slowly to reach the threshold
  * inside one window has gone that whole window without recovering, and a restart would let it run recoveries forever.
  * @param state - The circuit breaker state to update.
- * @param now - The current timestamp.
+ * @param now - The monitor clock's monotonic reading at the failure, so a step of the time of day neither lapses the window early nor holds it open.
  * @returns Result indicating whether the circuit breaker should trip and diagnostic info.
  */
 export function checkCircuitBreaker(state: CircuitBreakerState, now: number): CircuitBreakerResult {
@@ -943,12 +945,13 @@ export interface NativeIssueRecord {
  * least one segment has been produced, staleness beyond 2x the target duration reports "stalled", with escalation to an L2 page reload at 4x on the first attempt
  * and, once that reload has not resolved the stall, an L3 capture fallback. Below the staleness threshold the stream is healthy. Pure and total; the
  * caller owns the segment-advance bookkeeping, issue-timestamp recording, logging, and firing of the returned action.
- * @param inputs - Consecutive fetch errors, the last-segment timestamp, prior recovery attempts, staleness in milliseconds, and the target duration in milliseconds.
+ * @param inputs - Consecutive fetch errors, the relay's monotonic reading at its last segment or null before its first, prior recovery attempts, staleness in
+ *   milliseconds, and the target duration in milliseconds.
  * @returns The health status, the warranted escalation action, and the issue label to record.
  */
 export function classifyNativeSegmentHealth(inputs: {
   consecutiveErrors: number;
-  lastSegmentTime: number;
+  lastSegmentTime: Nullable<number>;
   recoveryAttempts: number;
   stalenessMs: number;
   targetDurationMs: number;
@@ -961,7 +964,7 @@ export function classifyNativeSegmentHealth(inputs: {
   }
 
   // Staleness is only meaningful once at least one segment has been produced.
-  const isStale = (inputs.stalenessMs > (inputs.targetDurationMs * 2)) && (inputs.lastSegmentTime > 0);
+  const isStale = (inputs.stalenessMs > (inputs.targetDurationMs * 2)) && (inputs.lastSegmentTime !== null);
 
   if(!isStale) {
 
@@ -993,20 +996,21 @@ export function classifyNativeSegmentHealth(inputs: {
  * A null decision leaves the record alone, so a stream that recovers keeps whatever the caller's own recovery bookkeeping cleared or kept. A cause equal to the
  * recorded one leaves the record alone too, and that rule is why the record cannot simply be overwritten: the start time has to survive across every tick the cause
  * persists, so the display reports how long the stream has been in trouble rather than how long ago the last tick ran. A different cause replaces both fields, so a
- * stream that degrades from fetch errors into a segment stall reports the stall and the moment the stall began.
+ * stream that degrades from fetch errors into a segment stall reports the stall and the moment the stall began. The stamp is a time of day, which the page shows,
+ * and it is read only when the cause changes, so a tick whose cause holds reads no clock at all.
  * @param current - The record as it stands.
  * @param issueType - The cause this tick named, or null when the stream is healthy.
- * @param now - The current time in milliseconds, stamped when the cause changes.
+ * @param readTimeOfDay - Reads the time of day in epoch milliseconds, called only when the cause changes, for the new record's stamp.
  * @returns The record for the next tick, which is the same object when nothing changed.
  */
-export function nextNativeIssueRecord(current: NativeIssueRecord, issueType: Nullable<string>, now: number): NativeIssueRecord {
+export function nextNativeIssueRecord(current: NativeIssueRecord, issueType: Nullable<string>, readTimeOfDay: () => number): NativeIssueRecord {
 
   if((issueType === null) || (issueType === current.issueType)) {
 
     return current;
   }
 
-  return { issueTime: now, issueType };
+  return { issueTime: readTimeOfDay(), issueType };
 }
 
 /**
@@ -1113,7 +1117,7 @@ export type DeliveredSizeObservation = { readonly phase: "pending" } | { readonl
  * that steps up after its first minute is remembered at its best. A tick with no gated reading changes nothing but the disqualification. Pure over its inputs.
  * @param options - The tick's inputs.
  * @param options.disrupted - Whether a recovery of any kind began at or after the open observation's opening instant. Read only for an open observation.
- * @param options.now - The tick's instant on the monitor's clock.
+ * @param options.now - The tick's monotonic reading on the monitor's clock, which the observation's opening and the disruption stamp share.
  * @param options.observation - The observation as it stands.
  * @param options.reading - The tick's intrinsic size when the reading is gated, or null when this tick has no reading the observation may use.
  * @returns The observation to carry forward, the same object when nothing changed, and the event to report, or null.

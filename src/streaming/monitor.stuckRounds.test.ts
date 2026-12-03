@@ -396,7 +396,7 @@ describe("monitorPlaybackHealth: a tab that stays stuck through failed replaceme
     const proxy = {
 
       getConsecutiveErrors: (): number => 0,
-      getLastSegmentTime: (): number => 0,
+      getLastSegmentTime: (): Nullable<number> => null,
       getSegmentIndex: (): number => 0,
       getStats: (): { fetchErrors: number; segmentsFetched: number; tokenRefreshes: number } => ({ fetchErrors: 0, segmentsFetched: 0, tokenRefreshes: 0 }),
       getTargetDuration: (): number => 2,
@@ -1059,6 +1059,69 @@ describe("monitorPlaybackHealth: a replacement whose capture delivers no segment
       assert.deepEqual(reasons, [], "and the round is the stream's first stuck round");
     });
 
+  for(const [ offset, [ direction, stepMs ] ] of ([ [ "forward", 3600000 ], [ "back", -3600000 ] ] as const).entries()) {
+
+    test("a replacement's delivery window holds at its first rising reading a whole staleness window past its first segment when the time of day steps " +
+      direction + " an hour", async (t) => {
+
+      /* The frozen index fires a round at twenty-four, which swaps, and the swap's capture cuts its first segment at twenty-six and one every tick after it. The
+       * window is a difference of the monitor clock's monotonic readings, so the reading at forty-four, short of its close, confirms nothing and the reading at
+       * forty-six, at its close, holds it, whichever way the time of day steps.
+       */
+      const clock = new TestClock();
+      const numericStreamId = 9690 + offset;
+
+      let index = 5;
+
+      register({ ...makeRegistryEntry({ id: numericStreamId }), identity: { ...makePendingCaptureIdentity(),
+        captureSession: makeCaptureSessionDouble({ clock, segmentIndex: () => index }) } });
+
+      const messages = captureLogs(t);
+      const fake = makeAnsweringPage(clock);
+
+      let answers: Nullable<TabReplacementResult>[] = [{ context: fake.page, page: fake.page }];
+
+      handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), URL, "stuck-rounds-" + String(numericStreamId), streamInfo(numericStreamId, clock), {
+
+        onSourceFailed: (): void => undefined,
+        onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+          const [ answer = null, ...rest ] = answers;
+
+          answers = rest;
+
+          return answer;
+        }
+      }, makeDeps(clock));
+
+      await advance(clock, SEGMENT_STALENESS_TIMEOUT_MS + (MONITOR_INTERVAL * 2));
+
+      assert.equal(answers.length, 0, "precondition: the frozen index fired a round, which swapped");
+
+      index = 6;
+
+      await advance(clock, MONITOR_INTERVAL);
+      clock.stepWall(stepMs);
+
+      // Tick by tick, a segment each, through the reading short of the window's close.
+      for(let tick = 0; tick < ((SEGMENT_STALENESS_TIMEOUT_MS / MONITOR_INTERVAL) - 1); tick++) {
+
+        index++;
+
+        // Sequential by definition: each segment is read on its own tick.
+        // eslint-disable-next-line no-await-in-loop
+        await advance(clock, MONITOR_INTERVAL);
+      }
+
+      assert.equal(countMessages(messages, RECOVERED_PREFIX), 0, "the reading short of the window's close confirms nothing");
+
+      index++;
+      await advance(clock, MONITOR_INTERVAL);
+
+      assert.equal(countMessages(messages, RECOVERED_PREFIX), 1, "and the reading at its close holds the window and writes the recovery line");
+    });
+  }
+
   test("a play/unmute that recovers the fresh page before its capture delivers writes the one recovery line, and the delivery after it writes none", async (t) => {
 
     /* The frozen index fires a round that swaps in a capture that has not yet delivered, and the fresh page pauses until the ladder's play/unmute answers it.
@@ -1269,7 +1332,7 @@ describe("monitorPlaybackHealth: a replacement whose capture delivers no segment
     const proxy = {
 
       getConsecutiveErrors: (): number => 0,
-      getLastSegmentTime: (): number => 0,
+      getLastSegmentTime: (): Nullable<number> => null,
       getSegmentIndex: (): number => 0,
       getStats: (): { fetchErrors: number; segmentsFetched: number; tokenRefreshes: number } => ({ fetchErrors: 0, segmentsFetched: 0, tokenRefreshes: 0 }),
       getTargetDuration: (): number => 2,
@@ -1606,7 +1669,7 @@ describe("monitorPlaybackHealth: a struggling source's hand-offs, its delivery w
         if(answer !== null) {
 
           entry.identity = { ...makePendingCaptureIdentity(),
-            captureSession: makeCaptureSessionDouble({ lastSampleArrivals: (): { audio: Nullable<number>; video: null } => ({ audio: sound ? clock.now() : null,
+            captureSession: makeCaptureSessionDouble({ lastSampleArrivals: (): { audio: Nullable<number>; video: null } => ({ audio: sound ? clock.monotonic() : null,
               video: null }), segmentIndex: () => index }) };
         }
 
@@ -1742,6 +1805,41 @@ describe("monitorPlaybackHealth: a struggling source's hand-offs, its delivery w
 
     assert.equal(freezes.length, 1, "the answered check is disarmed");
   });
+
+  for(const [ offset, [ direction, stepMs ] ] of ([ [ "forward", 3600000 ], [ "back", -3600000 ] ] as const).entries()) {
+
+    test("with a ready tab held, a capture frozen inside its window reads as the source's freeze on the first tick past the freeze bound when the time of day " +
+      "steps " + direction + " an hour", async (t) => {
+
+      // The freeze bound is a difference of the monitor clock's monotonic readings from the window's latest segment, so the step moves neither of its points.
+      const clock = new TestClock();
+      const { deliver, monitor } = await startStruggling({ clock, numericStreamId: 9692 + offset, t });
+      const freezes: number[] = [];
+
+      deliver();
+      await advance(clock, MONITOR_INTERVAL);
+
+      assert.equal(monitor.deliveryWindowOpen(), true, "precondition: the resumed capture opened its window");
+
+      monitor.holdReadyTab(() => { freezes.push(clock.monotonic()); });
+
+      deliver();
+      await advance(clock, MONITOR_INTERVAL);
+
+      const lastSegmentAt = clock.monotonic();
+      const freezeMs = HELD_TAB_FREEZE_SEGMENTS * CONFIG.hls.segmentDuration * 1000;
+      const lastTickInside = Math.floor(freezeMs / MONITOR_INTERVAL) * MONITOR_INTERVAL;
+
+      clock.stepWall(stepMs);
+      await advance(clock, lastTickInside);
+
+      assert.deepEqual(freezes, [], "the last tick inside the bound reads no freeze");
+
+      await advance(clock, MONITOR_INTERVAL);
+
+      assert.deepEqual(freezes, [lastSegmentAt + lastTickInside + MONITOR_INTERVAL], "and the first tick past it reads the freeze");
+    });
+  }
 
   test("a capture frozen inside its window with no tab held reads stale at the staleness timeout and not at the held tab's freeze bound", async (t) => {
 
@@ -1932,15 +2030,15 @@ describe("monitorPlaybackHealth: a struggling source's hand-offs, its delivery w
    * @param options.clock - The row's clock.
    * @param options.numericStreamId - The id the monitor and registry agree on.
    * @param options.t - The row's test context, whose mocks capture the lines.
-   * @returns The struggling source's drive, with the instant of the sound's last frame.
+   * @returns The struggling source's drive, with the clock's monotonic reading at the sound's last frame.
    */
   async function startHeldSoundStall({ answer, clock, numericStreamId, t }: { answer: (monitor: MonitorHandle) => void; clock: TestClock; numericStreamId: number;
     t: TestContext; }): Promise<Awaited<ReturnType<typeof startStruggling>> & { soundStoppedAt: number }> {
 
     let soundStoppedAt: Nullable<number> = null;
 
-    const struggling = await startStruggling({ clock, lastSampleArrivals: (): { audio: number; video: number } => ({ audio: soundStoppedAt ?? clock.now(),
-      video: clock.now() }), numericStreamId, t });
+    const struggling = await startStruggling({ clock, lastSampleArrivals: (): { audio: number; video: number } => ({ audio: soundStoppedAt ?? clock.monotonic(),
+      video: clock.monotonic() }), numericStreamId, t });
     const { deliver, monitor } = struggling;
 
     deliver();
@@ -1952,7 +2050,7 @@ describe("monitorPlaybackHealth: a struggling source's hand-offs, its delivery w
 
     await tickUntil(clock, () => false, RECOVERY_GRACE_MS, deliver);
 
-    soundStoppedAt = clock.now();
+    soundStoppedAt = clock.monotonic();
 
     return { ...struggling, soundStoppedAt };
   }
@@ -1966,7 +2064,7 @@ describe("monitorPlaybackHealth: a struggling source's hand-offs, its delivery w
     // The answer moves the stream off this source, as the owner's switch does, which stops this monitor in the same frame.
     const { calls, deliver, messages, replacements, soundStoppedAt } = await startHeldSoundStall({ answer: (monitor): void => {
 
-      answers.push(clock.now());
+      answers.push(clock.monotonic());
       monitor.dispose();
     }, clock, numericStreamId: 9644, t });
     const roundReplacements = replacements();
@@ -2021,7 +2119,7 @@ describe("monitorPlaybackHealth: a struggling source's hand-offs, its delivery w
     messages: string[]; monitor: MonitorHandle; swaps: number[]; } {
 
     const soundless = (): CaptureSession => makeCaptureSessionDouble({ lastSampleArrivals: (): { audio: null; video: number } => ({ audio: null,
-      video: clock.now() }), segmentIndex: () => Math.floor(clock.now() / 1000) });
+      video: clock.monotonic() }), segmentIndex: () => Math.floor(clock.now() / 1000) });
 
     register({ ...makeRegistryEntry({ id: numericStreamId }), identity: { ...makePendingCaptureIdentity(), captureSession: soundless() } });
 
@@ -2244,7 +2342,7 @@ describe("monitorPlaybackHealth: a stream limit screen a replacement round meets
     const proxy = {
 
       getConsecutiveErrors: (): number => 0,
-      getLastSegmentTime: (): number => 0,
+      getLastSegmentTime: (): Nullable<number> => null,
       getSegmentIndex: (): number => 0,
       getStats: (): { fetchErrors: number; segmentsFetched: number; tokenRefreshes: number } => ({ fetchErrors: 0, segmentsFetched: 0, tokenRefreshes: 0 }),
       getTargetDuration: (): number => 2,

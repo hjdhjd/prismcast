@@ -211,15 +211,15 @@ describe("initializeStream - a tune's marks name the source validation chose", (
     const attempts = getStream(handed[0]?.numericStreamId ?? 0)?.sourceAttempts ?? [];
 
     assert.equal(sourceKey, "abc-hulu", "precondition: the tune reaches the Hulu source");
-    assert.deepEqual(during[0]?.attempts.map(({ key, outcome, settledAt }) => ({ key, outcome, settledAt })), [{ key: "abc-hulu", outcome: null, settledAt: null }],
-      "the attempt is recorded as it begins and stands unsettled while setup runs");
+    assert.deepEqual(during[0]?.attempts.map(({ durationMs, key, outcome, settledAt }) => ({ durationMs, key, outcome, settledAt })),
+      [{ durationMs: null, key: "abc-hulu", outcome: null, settledAt: null }], "the attempt is recorded as it begins and stands unsettled while setup runs");
     assert.equal(during[0].url, handed[0]?.url, "the entry's URL is the attempt's from its start");
     assert.deepEqual(attempts.map(({ key, outcome }) => ({ key, outcome })), [{ key: "abc-hulu", outcome: { kind: "played" } }],
       "the tune made one attempt, which played");
-    assert.ok((attempts[0]?.settledAt ?? 0) >= (attempts[0]?.startedAt ?? Number.POSITIVE_INFINITY), "settling once setup returned");
+    assert.ok((attempts[0]?.durationMs ?? -1) >= 0, "settling once setup returned, how long it took measured");
     assert.equal(during[0].attempts[0]?.url, handed[0]?.url, "the record carries the URL the attempt tunes from its start");
-    assert.deepEqual(getStreamStatus(handed[0]?.numericStreamId ?? 0)?.sourceAttempts, [{ icon: attempts[0]?.icon, label: attempts[0]?.label, phrase: null,
-      settledAt: attempts[0]?.settledAt, startedAt: attempts[0]?.startedAt }], "and the stream's first status lists the attempt by its record");
+    assert.deepEqual(getStreamStatus(handed[0]?.numericStreamId ?? 0)?.sourceAttempts, [{ durationMs: attempts[0]?.durationMs, icon: attempts[0]?.icon,
+      label: attempts[0]?.label, phrase: null, settledAt: attempts[0]?.settledAt }], "and the stream's first status lists the attempt by its record");
   });
 
   test("setup is handed a signal the termination controller the stream's registration registered ends", async () => {

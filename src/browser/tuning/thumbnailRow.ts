@@ -2,12 +2,13 @@
  *
  * thumbnailRow.ts: Thumbnail row channel selection strategy.
  */
-import type { ChannelSelectionProfile, ChannelSelectorResult, ChannelStrategyEntry, ClickTarget, Nullable } from "../../types/index.ts";
+import type { ChannelSelectionProfile, ChannelSelectorResult, ChannelStrategyEntry, ClickTarget, GuideRunOptions, Nullable } from "../../types/index.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { Page } from "puppeteer-core";
 import { clickAtPoint } from "../pointerClick.ts";
 import { evaluateWithAbort } from "../../utils/index.ts";
 import { resolveMatchSelector } from "./shared.ts";
+import { systemClock } from "homebridge-plugin-utils";
 
 /**
  * Thumbnail row strategy: finds a channel element using the profile's matchSelector (defaults to image URL matching), then clicks an adjacent clickable element on
@@ -23,9 +24,10 @@ import { resolveMatchSelector } from "./shared.ts";
  * 7. Click the found element to switch to the channel
  * @param page - The Puppeteer page object.
  * @param profile - The resolved site profile with a non-null channelSelector.
+ * @param options - The clock the click's settle runs on. See GuideRunOptions.
  * @returns Result object with success status and optional failure reason.
  */
-async function thumbnailRowStrategyFn(page: Page, profile: ChannelSelectionProfile): Promise<ChannelSelectorResult> {
+async function thumbnailRowStrategyFn(page: Page, profile: ChannelSelectionProfile, { clock = systemClock }: GuideRunOptions = {}): Promise<ChannelSelectorResult> {
 
   const selector = resolveMatchSelector(profile);
 
@@ -136,7 +138,7 @@ async function thumbnailRowStrategyFn(page: Page, profile: ChannelSelectionProfi
 
   if(clickTarget) {
 
-    await clickAtPoint(page, clickTarget);
+    await clickAtPoint(page, clickTarget, { clock });
 
     // Poll for the video readyState to drop below 3, indicating the channel switch has started loading new content. This replaces a fixed post-click delay with
     // early exit. If no video exists yet or readyState never drops (channel already selected), the timeout expires harmlessly and waitForVideoReady() handles the

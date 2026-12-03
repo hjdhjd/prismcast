@@ -33,6 +33,7 @@ import type { MonitorDeps, StreamEndKind } from "./monitor.ts";
 import type { Nullable, PixelSize, ResolvedSiteProfile } from "../types/index.ts";
 import { STREAM_END_REASONS, monitorPlaybackHealth } from "./monitor.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
+import { clearClients, registerClient } from "./clients.ts";
 import { describe, test } from "node:test";
 import { makeNativeIdentity, makeRegistryEntry } from "./registry.helpers.ts";
 import { makePendingCaptureIdentity, registerStream, unregisterStream } from "./registry.ts";
@@ -2212,7 +2213,7 @@ describe("monitorPlaybackHealth: the first-minute observation", () => {
     const nativeProxy = {
 
       getConsecutiveErrors: (): number => 0,
-      getLastSegmentTime: (): number => clock.now(),
+      getLastSegmentTime: (): number => clock.monotonic(),
       getSegmentIndex: (): number => ++segmentIndex,
       getTargetDuration: (): number => 2,
       hasErrored: (): boolean => false
@@ -3127,7 +3128,7 @@ describe("monitorPlaybackHealth: the circuit breaker's window", () => {
     return {
 
       getConsecutiveErrors: (): number => 0,
-      getLastSegmentTime: (): number => clock.now(),
+      getLastSegmentTime: (): number => clock.monotonic(),
       getSegmentIndex: (): number => Math.floor(clock.now() / 1000),
       getStats: (): { fetchErrors: number; segmentsFetched: number; tokenRefreshes: number } => ({ fetchErrors: 0, segmentsFetched: 0, tokenRefreshes: 0 }),
       getTargetDuration: (): number => 2,
@@ -3317,7 +3318,7 @@ describe("monitorPlaybackHealth: the circuit breaker's window", () => {
 
         clearRefreshFailures: (): void => { /* The relay double keeps no refresh failures to clear. */ },
         getConsecutiveErrors: (): number => 0,
-        getLastSegmentTime: (): number => Math.max(1, deliveredUntil()),
+        getLastSegmentTime: (): number => clock.monotonic() - (clock.now() - deliveredUntil()),
         getPendingRefresh: (): Promise<boolean> => Promise.resolve(refreshSucceeds),
         getSegmentIndex: (): number => index(),
         getStats: (): { fetchErrors: number; segmentsFetched: number; tokenRefreshes: number } => ({ fetchErrors: 0, segmentsFetched: 0, tokenRefreshes: 0 }),
@@ -3801,8 +3802,8 @@ describe("monitorPlaybackHealth: the capture tracks at a stalled capture", () =>
     const clock = new TestClock();
     const lines = captureRenderedLogs(t);
     const numericStreamId = 9450;
-    const captureSession = makeCaptureSessionDouble({ lastSampleArrivals: (): { audio: number; video: number } => ({ audio: clock.now() - 500,
-      video: clock.now() - 9000 }), segmentIndex: (): number => ((clock.now() >= 4000) ? 1 : 0) });
+    const captureSession = makeCaptureSessionDouble({ lastSampleArrivals: (): { audio: number; video: number } => ({ audio: clock.monotonic() - 500,
+      video: clock.monotonic() - 9000 }), segmentIndex: (): number => ((clock.now() >= 4000) ? 1 : 0) });
 
     initDebugFilter("streaming:capture");
     t.after(() => { initDebugFilter(""); });
@@ -3937,8 +3938,15 @@ describe("monitorPlaybackHealth: a capture whose sound stops arriving", () => {
     const lines = captureRenderedLogs(t);
     const numericStreamId = 9480;
     const replacedAt: number[] = [];
-    const captureSession = makeCaptureSessionDouble({ lastSampleArrivals: (): { audio: Nullable<number>; video: number } => ({ audio: audioAt(clock.now()),
-      video: videoAt(clock.now()) }) });
+    // The row programs each track's arrivals on the run's own timeline from zero, and the capture stamps them on the clock's monotonic reading, as the muxer does.
+    const origin = clock.monotonic();
+    const elapsed = (): number => clock.monotonic() - origin;
+    const captureSession = makeCaptureSessionDouble({ lastSampleArrivals: (): { audio: Nullable<number>; video: number } => {
+
+      const audio = audioAt(elapsed());
+
+      return { audio: (audio === null) ? null : (origin + audio), video: origin + videoAt(elapsed()) };
+    } });
 
     registerStream(makeRegistryEntry({ id: numericStreamId, identity: { ...makePendingCaptureIdentity(), captureSession } }));
 
@@ -5177,7 +5185,7 @@ describe("monitorPlaybackHealth: the stream page's metrics", () => {
     const nativeProxy = {
 
       getConsecutiveErrors: (): number => 0,
-      getLastSegmentTime: (): number => clock.now(),
+      getLastSegmentTime: (): number => clock.monotonic(),
       getSegmentIndex: (): number => ++segmentIndex,
       getTargetDuration: (): number => 2,
       hasErrored: (): boolean => false
@@ -5514,7 +5522,7 @@ describe("monitorPlaybackHealth: the running time a status counts through a step
       const nativeProxy = {
 
         getConsecutiveErrors: (): number => 0,
-        getLastSegmentTime: (): number => clock.now(),
+        getLastSegmentTime: (): number => clock.monotonic(),
         getSegmentIndex: (): number => ++segmentIndex,
         getTargetDuration: (): number => 2,
         hasErrored: (): boolean => false
@@ -5531,5 +5539,663 @@ describe("monitorPlaybackHealth: the running time a status counts through a step
         unregisterStream(numericStreamId);
       }
     });
+  }
+});
+
+describe("monitorPlaybackHealth: the client count a status carries through a step of the wall clock", () => {
+
+  // How long an HLS client counts past its last request, a copy of clients.ts's HLS_CLIENT_TTL, which the module does not export, and the wall clock's step.
+  const HLS_CLIENT_TTL = 30000;
+  const HOUR_MS = 3600000;
+
+  // The last tick at or inside an HLS client's time to live from the monitor's start, at which the strict comparison still counts the client.
+  const LAST_TICK_INSIDE = Math.floor(HLS_CLIENT_TTL / MONITOR_INTERVAL);
+
+  /* An HLS client's time to live is a difference of monotonic readings: its last-seen, the reading a served playlist hands the client table, and the status's
+   * own reading of the monitor's clock, so a step of the time of day neither drops a client still polling nor keeps one that left. The window is read on the
+   * monitor's tick, so its two points are ticks: the last one at or inside the time to live, and the first one past it. The client registers as the monitor
+   * starts, at the reading its first tick counts from.
+   */
+  for(const [ index, [ direction, stepMs ] ] of ([ [ "forward", HOUR_MS ], [ "back", -HOUR_MS ] ] as const).entries()) {
+
+    test("a status counts an HLS client through its time to live and drops it at the first tick past it when the time of day steps " + direction + " an hour",
+      async () => {
+
+        const clock = new TestClock();
+        const numericStreamId = 9861 + index;
+        const { fake } = makeSteadyPage(clock);
+
+        registerStream(makeRegistryEntry({ id: numericStreamId }));
+
+        const collector = collectStreamStatuses(numericStreamId);
+        const handle = await startSteadyMonitor({ clock, id: numericStreamId, page: fake.page });
+
+        try {
+
+          registerClient(numericStreamId, "192.168.1.81", "hls", clock.monotonic());
+          clock.stepWall(stepMs);
+
+          await runTicks(clock, LAST_TICK_INSIDE);
+
+          assert.equal(collector.statuses.length, LAST_TICK_INSIDE, "precondition: every tick emitted its status");
+          assert.equal(collector.statuses.at(-1)?.clientCount, 1, "the last tick inside the time to live still counts the client");
+
+          await runTicks(clock, 1);
+
+          assert.equal(collector.statuses.at(-1)?.clientCount, 0, "and the first tick past it drops the client");
+        } finally {
+
+          handle.dispose();
+          collector[Symbol.dispose]();
+          clearClients(numericStreamId);
+          unregisterStream(numericStreamId);
+        }
+      });
+  }
+});
+
+describe("monitorPlaybackHealth: the playback windows through a step of the time of day", () => {
+
+  /* Every window the monitor keeps is a difference of its clock's monotonic readings, so a step of the time of day moves none of them. Each row arms its window
+   * through the monitor's own path, steps the wall reading an hour forward or back, and reads the decision the window makes at its two points on the monitor's
+   * ticks: not taken at the last tick short of the window's span, and taken at the first tick at or past it. A row ticks every two seconds unless it says
+   * otherwise, the read of index zero landing at two seconds.
+   */
+  const HOUR_MS = 3600000;
+  const STEPS = [ [ "forward", HOUR_MS ], [ "back", -HOUR_MS ] ] as const;
+
+  // The grace a page navigation arms, which spaces a deferred proactive reload's tries. Held here as a literal on purpose: the monitor's own table is closure
+  // scoped, so asserting the contracted value from outside is what makes a change to it visible.
+  const PAGE_NAVIGATION_GRACE_MS = 10000;
+
+  // How long a capture's sound may go without a frame before the monitor reads it as stopped, a copy of the monitor's closure-scoped constant.
+  const AUDIO_STALL_LIMIT_MS = 6000;
+
+  // The rendered recovery lines a row reads.
+  const recoveredLines = (lines: string[]): string[] => lines.filter((line) => line.startsWith("Recovered in "));
+
+  // A reading of a video that is paused and otherwise ready to play.
+  const PAUSED = { ...playing({ size: SIZE_720, time: 1 }), paused: true, readyState: 4 };
+
+  /**
+   * Starts a monitor whose paused readings at four, six and eight seconds run the play/unmute rung at eight, its three-second grace running to eleven, and whose
+   * playback progresses from ten.
+   * @param t - The row's test context, whose mocks capture the rendered lines.
+   * @param id - The numeric stream id.
+   * @returns The clock, the handle and the rendered lines.
+   */
+  function startPausedOnce(t: TestContext, id: number): { clock: TestClock; handle: MonitorHandle; lines: string[] } {
+
+    const clock = new TestClock();
+    const lines = captureRenderedLogs(t);
+    const { fake } = makeObservedPage({ clock, reading: (index) => (((index >= 1) && (index <= 3)) ? PAUSED : playing({ size: SIZE_720, time: index + 1 })),
+      recoveryReads: "answered" });
+    const handle = startMonitor(fake.page, "wall-step-" + String(id), id, clock);
+
+    t.after(() => { handle.dispose(); });
+
+    return { clock, handle, lines };
+  }
+
+  /**
+   * Builds a relay double whose segment index rises once, at the first tick that reads it, and never again, and whose consecutive fetch errors the row programs.
+   * @param clock - The clock the relay's last segment reads.
+   * @param errorsAt - The consecutive fetch errors the relay reports at the given monotonic reading.
+   * @returns The relay double.
+   */
+  function makeStalledRelay(clock: TestClock, errorsAt: (monotonic: number) => number = (): number => 0): NativeProxy {
+
+    const deliveredAt = clock.monotonic();
+
+    return {
+
+      getConsecutiveErrors: (): number => errorsAt(clock.monotonic()),
+      getLastSegmentTime: (): number => deliveredAt,
+      getSegmentIndex: (): number => 1,
+      getStats: (): { fetchErrors: number; segmentsFetched: number; tokenRefreshes: number } => ({ fetchErrors: 0, segmentsFetched: 0, tokenRefreshes: 0 }),
+      getTargetDuration: (): number => 2,
+      hasErrored: (): boolean => false,
+      isStopped: (): boolean => false,
+      stop: (): void => { /* The relay double holds nothing to release. */ }
+    } as unknown as NativeProxy;
+  }
+
+  test("an issue's time on the status reads the time of day at the tick that met it when the time of day steps forward an hour", async (t) => {
+
+    // The step lands at seven, and the rung at eight names the paused video as the stream's last issue at that tick's time of day.
+    const numericStreamId = 9905;
+
+    using collector = collectStreamStatuses(numericStreamId);
+
+    const { clock } = startPausedOnce(t, numericStreamId);
+
+    await advanceSettled({ clock, totalMs: 7000 });
+    clock.stepWall(HOUR_MS);
+
+    const issueAt = clock.now() + 1000;
+
+    await advanceSettled({ clock, totalMs: 3500 });
+
+    assert.deepEqual([ collector.statuses.at(-1)?.lastIssueType, collector.statuses.at(-1)?.lastIssueTime ], [ "paused, stalled", issueAt ],
+      "the status names the issue at the time of day the rung met it");
+  });
+
+  for(const [ index, [ direction, stepMs ] ] of STEPS.entries()) {
+
+    test("the recovery grace holds a play/unmute's confirmation to its first tick past the grace when the time of day steps " + direction + " an hour",
+      async (t) => {
+
+        // The rung at eight arms its three-second grace, the step lands inside it, and the tick at ten is the last short of the grace's end at eleven.
+        const { clock, lines } = startPausedOnce(t, 9901 + index);
+
+        await advanceSettled({ clock, totalMs: 9000 });
+        clock.stepWall(stepMs);
+        await advanceSettled({ clock, totalMs: 2000 });
+
+        assert.deepEqual(recoveredLines(lines), [], "the tick at ten, inside the grace, confirms nothing");
+
+        await advanceSettled({ clock, totalMs: 2000 });
+
+        assert.deepEqual(recoveredLines(lines), ["Recovered in 6.0s via play/unmute."], "and the tick at twelve, past it, confirms the rung");
+      });
+
+    test("the sustained-playback reset clears a play/unmute's escalation at its first tick past the sustained interval when the time of day steps " + direction +
+      " an hour", async (t) => {
+
+      // The rung at eight is the latest recovery, so the reset reads the tick at sixty-eight as exactly the sustained interval after it and the tick at seventy
+      // as the first past it.
+      const numericStreamId = 9903 + index;
+
+      using collector = collectStreamStatuses(numericStreamId);
+
+      const { clock } = startPausedOnce(t, numericStreamId);
+
+      await advanceSettled({ clock, totalMs: 9000 });
+      clock.stepWall(stepMs);
+      await advanceSettled({ clock, totalMs: 59500 });
+
+      assert.equal(collector.statuses.at(-1)?.escalationLevel, 1, "the tick at sixty-eight keeps the rung's escalation");
+
+      await advanceSettled({ clock, totalMs: 2000 });
+
+      assert.equal(collector.statuses.at(-1)?.escalationLevel, 0, "and the tick at seventy clears it");
+    });
+
+    test("a capture's segment staleness reaches its timeout at its first tick past it when the time of day steps " + direction + " an hour", async (t) => {
+
+      /* The registered capture's segment index never rises, so the staleness check times the stall from the first tick that read its segmenter, at two seconds:
+       * the tick at twenty-two reads it exactly the timeout old and the tick at twenty-four is the first past it.
+       */
+      const clock = new TestClock();
+      const lines = captureRenderedLogs(t);
+      const numericStreamId = 9907 + index;
+      const captureSession = makeCaptureSessionDouble({ clock, segmentIndex: (): number => 0 });
+
+      registerStream(makeRegistryEntry({ id: numericStreamId, identity: { ...makePendingCaptureIdentity(), captureSession } }));
+      t.after(() => { unregisterStream(numericStreamId); });
+
+      const { fake } = makeObservedPage({ clock, reading: (index) => playing({ size: SIZE_720, time: index + 1 }), recoveryReads: "answered" });
+      const handle = startMonitor(fake.page, "wall-step-" + String(numericStreamId), numericStreamId, clock);
+
+      t.after(() => { handle.dispose(); });
+
+      await advanceSettled({ clock, totalMs: 3000 });
+      clock.stepWall(stepMs);
+      await advanceSettled({ clock, totalMs: 20000 });
+
+      const stalled = (): number => countMessages(lines, "No new segments produced for 20s");
+
+      assert.equal(stalled(), 0, "the tick at twenty-two reads the capture inside the timeout");
+
+      await advanceSettled({ clock, totalMs: 1500 });
+
+      assert.equal(stalled(), 1, "and the tick at twenty-four reads it stalled");
+    });
+
+    test("a relay's staleness reads stalled past twice its target duration and reloads past four times it when the time of day steps " + direction + " an hour",
+      async (t) => {
+
+        /* The relay delivers its one segment at the first tick, at two seconds, and nothing after it, on a two-second target duration: the tick at six reads it
+         * exactly twice the target stale and the tick at eight past it, and the tick at ten reads it exactly four times the target stale and the tick at twelve
+         * past it, where the reload is attempted.
+         */
+        const clock = new TestClock();
+        const lines = captureRenderedLogs(t);
+        const numericStreamId = 9909 + index;
+
+        using collector = collectStreamStatuses(numericStreamId);
+
+        registerStream({ ...makeRegistryEntry({ id: numericStreamId }), identity: makeNativeIdentity({ nativeProxy: makeStalledRelay(clock) }) });
+        t.after(() => { unregisterStream(numericStreamId); });
+
+        const handle = startMonitor(makeFakePage({ clock }).page, "wall-step-" + String(numericStreamId), numericStreamId, clock);
+
+        t.after(() => { handle.dispose(); });
+
+        const healths = (): string[] => collector.statuses.map((status) => status.health);
+        const reloads = (): number => countMessages(lines, "Native stream stalled for");
+
+        await advanceSettled({ clock, totalMs: 3000 });
+        clock.stepWall(stepMs);
+        await advanceSettled({ clock, totalMs: 3500 });
+
+        assert.deepEqual(healths(), [ "healthy", "healthy", "healthy" ], "the ticks through six read the relay inside twice its target duration");
+
+        await advanceSettled({ clock, totalMs: 2000 });
+
+        assert.deepEqual(healths(), [ "healthy", "healthy", "healthy", "stalled" ], "and the tick at eight reads it stalled");
+
+        await advanceSettled({ clock, totalMs: 2000 });
+
+        assert.deepEqual([ healths().at(-1), healths().length, reloads() ], [ "stalled", 5, 0 ], "the tick at ten reads it stalled and attempts no reload");
+
+        await advanceSettled({ clock, totalMs: 2000 });
+
+        assert.equal(reloads(), 1, "and the tick at twelve attempts one");
+      });
+
+    test("a native stream's issue time reads the time of day at the tick that met it and holds across the ticks after it when the time of day steps " +
+      direction + " an hour", async (t) => {
+
+      // The relay reports fetch errors from the tick at eight, which names them as the stream's issue at that tick's time of day, and every tick after it keeps it.
+      const clock = new TestClock();
+      const numericStreamId = 9911 + index;
+      const origin = clock.monotonic();
+
+      using collector = collectStreamStatuses(numericStreamId);
+
+      registerStream({ ...makeRegistryEntry({ id: numericStreamId }), identity: makeNativeIdentity({ nativeProxy: makeStalledRelay(clock,
+        (monotonic) => (((monotonic - origin) >= 8000) ? 3 : 0)) }) });
+      t.after(() => { unregisterStream(numericStreamId); });
+
+      captureLogs(t);
+
+      const handle = startMonitor(makeFakePage({ clock }).page, "wall-step-" + String(numericStreamId), numericStreamId, clock);
+
+      t.after(() => { handle.dispose(); });
+
+      await advanceSettled({ clock, totalMs: 7000 });
+      clock.stepWall(stepMs);
+
+      const issueAt = clock.now() + 1000;
+
+      await advanceSettled({ clock, totalMs: 1500 });
+
+      assert.deepEqual([ collector.statuses.at(-1)?.lastIssueType, collector.statuses.at(-1)?.lastIssueTime ], [ "fetch errors", issueAt ],
+        "the tick at eight names the issue at its time of day");
+
+      await advanceSettled({ clock, totalMs: 4000 });
+
+      assert.deepEqual([ collector.statuses.at(-1)?.lastIssueType, collector.statuses.at(-1)?.lastIssueTime ], [ "fetch errors", issueAt ],
+        "and the ticks after it keep that time");
+    });
+
+    test("the proactive reload comes at its first tick past the site's limit less its margin when the time of day steps " + direction + " an hour", async (t) => {
+
+      // A site that cuts playback at three minutes is reloaded two minutes before the cut, so the tick at fifty-eight is the last short of the reload at sixty.
+      const clock = new TestClock();
+      const lines = captureRenderedLogs(t);
+      const { fake } = makeObservedPage({ clock, reading: (index) => playing({ size: SIZE_720, time: index + 1 }), recoveryReads: "answered" });
+      const handle = startMonitor(fake.page, "wall-step-" + String(9913 + index), 9913 + index, clock, { profile: makeProfile({ maxContinuousPlayback: 0.05 }) });
+
+      t.after(() => { handle.dispose(); });
+
+      await advanceSettled({ clock, totalMs: 1000 });
+      clock.stepWall(stepMs);
+      await advanceSettled({ clock, totalMs: 57500 });
+
+      const reloads = (): number => countMessages(lines, "Proactive reload after");
+
+      assert.equal(reloads(), 0, "the tick at fifty-eight reloads nothing");
+
+      await advanceSettled({ clock, totalMs: 2000 });
+
+      assert.equal(reloads(), 1, "and the tick at sixty reloads the page");
+    });
+
+    test("the page navigation limit turns a proactive reload back until the window from the first navigation has passed when the time of day steps " + direction +
+      " an hour", async (t) => {
+
+      /* The limit allows one navigation in its window. The site's limit brings a proactive reload at sixty, whose navigation fails, so each tick after the
+       * reload's grace tries again, and the limit turns each try back until the window from the first navigation has passed. The row records each navigation
+       * and each try the limit turned back at its instant on the monotonic clock.
+       */
+      const clock = new TestClock();
+      const lines = captureRenderedLogs(t);
+      const origin = clock.monotonic();
+      const maxPageReloads = CONFIG.playback.maxPageReloads;
+      const windowMs = CONFIG.playback.pageReloadWindow;
+
+      CONFIG.playback.maxPageReloads = 1;
+      t.after(() => { CONFIG.playback.maxPageReloads = maxPageReloads; });
+
+      const { fake } = makeObservedPage({ clock, reading: (index) => playing({ size: SIZE_720, time: index + 1 }), recoveryReads: "answered" });
+      const handle = startMonitor(fake.page, "wall-step-" + String(9915 + index), 9915 + index, clock, { profile: makeProfile({ maxContinuousPlayback: 0.05 }) });
+
+      t.after(() => { handle.dispose(); });
+
+      const navigatedAt: number[] = [];
+      const deferredAt: number[] = [];
+      const record = async (totalMs: number): Promise<void> => {
+
+        for(let elapsed = 0; elapsed < totalMs; elapsed += MONITOR_INTERVAL) {
+
+          const navigations = fake.navigations.length;
+          const deferrals = countMessages(lines, "Proactive reload deferred");
+
+          // Sequential by definition: each tick's navigation and deferral are read at the instant it ends, before the next tick fires.
+          // eslint-disable-next-line no-await-in-loop
+          await advanceSettled({ clock, totalMs: MONITOR_INTERVAL });
+
+          navigatedAt.push(...Array.from({ length: fake.navigations.length - navigations }, () => clock.monotonic() - origin));
+          deferredAt.push(...Array.from({ length: countMessages(lines, "Proactive reload deferred") - deferrals }, () => clock.monotonic() - origin));
+        }
+      };
+
+      await record(62000);
+
+      const first = navigatedAt[0];
+
+      assert.ok(first !== undefined, "precondition: the proactive reload navigated");
+
+      clock.stepWall(stepMs);
+      await record(windowMs + 30000);
+
+      const second = navigatedAt[1];
+      const turnedBack = deferredAt.filter((at) => at < (second ?? Infinity));
+
+      assert.ok(turnedBack.length > 0, "precondition: the limit turned tries back");
+      assert.ok(turnedBack.every((at) => at < (first + windowMs)), "every try the limit turned back came inside the window from the first navigation");
+      assert.ok((second !== undefined) && (second >= (first + windowMs)), "and the next navigation came at or past the window's end");
+      assert.ok(second < (first + windowMs + PAGE_NAVIGATION_GRACE_MS + MONITOR_INTERVAL), "on the first try at or past it");
+    });
+
+    test("the first-minute observation learns at its first tick a minute past its first reading when the time of day steps " + direction + " an hour", async () => {
+
+      // The window opens on the first tick at two seconds, so the tick at sixty is the last inside it and the tick at sixty-two closes it.
+      const clock = new TestClock();
+      const events: DeliveredSizeEvent[] = [];
+      const { fake } = makeObservedPage({ clock, reading: (index) => playing({ size: SIZE_720, time: index + 1 }), recoveryReads: "answered" });
+      const handle = startMonitor(fake.page, "wall-step-" + String(9917 + index), 9917 + index, clock, { onDeliveredSize: (event): void => { events.push(event); } });
+
+      try {
+
+        await advanceSettled({ clock, totalMs: 3000 });
+        clock.stepWall(stepMs);
+        await advanceSettled({ clock, totalMs: 58000 });
+
+        assert.deepEqual(events, [], "the tick at sixty learns nothing");
+
+        await advanceSettled({ clock, totalMs: 1500 });
+
+        assert.deepEqual(events, [{ kind: "learned", size: SIZE_720 }], "and the tick at sixty-two learns the size");
+      } finally {
+
+        handle.dispose();
+      }
+    });
+
+    test("the buffering grace counts no stall until its first tick past the grace when the time of day steps " + direction + " an hour", async (t) => {
+
+      /* The video buffers at one playhead from four seconds, so the grace runs to fourteen: the tick at twelve is the last inside it and the tick at fourteen the
+       * first stall counted, and the source reload follows once the count passes its threshold, at eighteen.
+       */
+      const clock = new TestClock();
+      const lines = captureRenderedLogs(t);
+      const { fake } = makeObservedPage({ clock, reading: (index) => ((index >= 1) ? { ...playing({ size: SIZE_720, time: 1 }), networkState: 2, readyState: 2 } :
+        playing({ size: SIZE_720, time: 1 })), recoveryReads: "answered" });
+      const handle = startMonitor(fake.page, "wall-step-" + String(9919 + index), 9919 + index, clock);
+
+      t.after(() => { handle.dispose(); });
+
+      await advanceSettled({ clock, totalMs: 5000 });
+      clock.stepWall(stepMs);
+      await advanceSettled({ clock, totalMs: 12500 });
+
+      const reloads = (): number => countMessages(lines, "Playback buffering - recovering via source reload.");
+
+      assert.equal(reloads(), 0, "the tick at sixteen has counted the stalls from fourteen alone, short of the threshold");
+
+      await advanceSettled({ clock, totalMs: 1000 });
+
+      assert.equal(reloads(), 1, "and the tick at eighteen reloads the source");
+    });
+
+    test("a page navigation that settles after the time of day steps " + direction + " an hour logs the recovery's time on the monotonic clock", async (t) => {
+
+      /* An errored reading at four seconds runs the source reload, whose video reads ready at once, and errored readings run on through its grace, so the tick
+       * at fourteen escalates to a page navigation whose document loads and whose video validates, ten seconds after the failure began. The step lands inside
+       * the reload's grace.
+       */
+      const clock = new TestClock();
+      const lines = captureRenderedLogs(t);
+      const { fake } = makeObservedPage({ clock, navigations: "loaded", reading: (index) => (((index >= 1) && (index <= 6)) ?
+        { ...playing({ size: SIZE_720, time: index + 1 }), error: true } : playing({ size: SIZE_720, time: index + 1 })), recoveryReads: "answered",
+      reloadedReadyState: 4 });
+      const handle = startMonitor(fake.page, "wall-step-" + String(9921 + index), 9921 + index, clock);
+
+      t.after(() => { handle.dispose(); });
+
+      await advanceSettled({ clock, totalMs: 6000 });
+      clock.stepWall(stepMs);
+      await advanceSettled({ clock, totalMs: 30000 });
+
+      assert.deepEqual(recoveredLines(lines), ["Recovered in 10.0s via page navigation."], "the line reads the span the clock advanced from the failure's start");
+    });
+
+    test("a video that never becomes ready navigates at its first tick past the gentle ladder's wait when the time of day steps " + direction + " an hour",
+      async (t) => {
+
+        /* Ticking every three seconds on a profile that selects a ready video: the reading at three seconds plays and no video is ready from six, so the episode
+         * opens at six and its wait has passed by the tick at thirty, the tick at twenty-seven the last short of it. Each page navigation is rejected.
+         */
+        const clock = new TestClock();
+
+        captureLogs(t);
+
+        const { fake } = makeObservedPage({ clock, presence: (): Record<string, unknown> => ({ anyVideoExists: true, maxReadyState: 2, readyVideoFound: false,
+          videoCount: 1 }), reading: (index) => ((index === 0) ? playing({ size: SIZE_720, time: 1 }) : null), recoveryReads: "answered" });
+        const handle = startMonitor(fake.page, "wall-step-" + String(9923 + index), 9923 + index, clock, { profile: makeProfile({ selectReadyVideo: true }),
+          settings: makeStreamSettings({ monitorInterval: 3000 }) });
+
+        t.after(() => { handle.dispose(); });
+
+        await advanceSettled({ clock, totalMs: 7000 });
+        clock.stepWall(stepMs);
+        await advanceSettled({ clock, totalMs: 21000 });
+
+        assert.equal(fake.navigations.length, 0, "the tick at twenty-seven navigates nothing");
+
+        await advanceSettled({ clock, totalMs: 2500 });
+
+        assert.equal(fake.navigations.length, 1, "and the tick at thirty navigates the page");
+      });
+
+    test("the resolution grace counts no degraded reading until its first tick at the grace's end when the time of day steps " + direction + " an hour",
+      async (t) => {
+
+        /* The grace runs thirty seconds from the monitor's start. The picture drops from its peak for the readings at twenty-eight and thirty and climbs back at
+         * thirty-two, so only the reading at thirty is counted, and the run that heals is one reading long.
+         */
+        const clock = new TestClock();
+        const lines = captureRenderedLogs(t);
+        const { fake } = makeObservedPage({ clock, reading: (index) => playing({ size: ((index === 13) || (index === 14)) ? SIZE_480 : SIZE_1080, time: index + 1 }),
+          recoveryReads: "answered" });
+        const handle = startMonitor(fake.page, "wall-step-" + String(9925 + index), 9925 + index, clock);
+
+        t.after(() => { handle.dispose(); });
+
+        await advanceSettled({ clock, totalMs: 1000 });
+        clock.stepWall(stepMs);
+        await advanceSettled({ clock, totalMs: 32000 });
+
+        assert.deepEqual(lines.filter((line) => line.startsWith("Video resolution recovered on its own")), ["Video resolution recovered on its own to 1920x1080 " +
+          "after " + formatProseDuration(MONITOR_INTERVAL) + " at 854x480 (peak 1920x1080)."],
+        "the reading at twenty-eight counted nothing and the one at thirty counted");
+      });
+
+    test("a first resolution step the page navigation limit deferred is tried again at its first tick past the hold when the time of day steps " + direction +
+      " an hour", async (t) => {
+
+      // The reload limit is zero, so the first step is deferred once the wait completes and tried again as its thirty-second hold ends, fifteen ticks later.
+      const clock = new TestClock();
+      const lines = captureRenderedLogs(t);
+      const origin = clock.monotonic();
+      const maxPageReloads = CONFIG.playback.maxPageReloads;
+
+      CONFIG.playback.maxPageReloads = 0;
+      t.after(() => { CONFIG.playback.maxPageReloads = maxPageReloads; });
+
+      const { fake } = makeObservedPage({ clock, reading: (index) => playing({ size: (index < 16) ? SIZE_1080 : SIZE_480, time: index + 1 }),
+        recoveryReads: "answered" });
+      const handle = startMonitor(fake.page, "wall-step-" + String(9927 + index), 9927 + index, clock);
+
+      t.after(() => { handle.dispose(); });
+
+      const deferredAt: number[] = [];
+      const record = async (totalMs: number): Promise<void> => {
+
+        for(let elapsed = 0; elapsed < totalMs; elapsed += MONITOR_INTERVAL) {
+
+          const deferrals = countMessages(lines, "Resolution recovery deferred");
+
+          // Sequential by definition: each tick's deferral is read at the instant it ends, before the next tick fires.
+          // eslint-disable-next-line no-await-in-loop
+          await advanceSettled({ clock, totalMs: MONITOR_INTERVAL });
+
+          deferredAt.push(...Array.from({ length: countMessages(lines, "Resolution recovery deferred") - deferrals }, () => clock.monotonic() - origin));
+        }
+      };
+
+      await record((16 + NO_CLIMB_READINGS) * MONITOR_INTERVAL);
+
+      const first = deferredAt[0];
+
+      assert.ok(first !== undefined, "precondition: the first step was deferred");
+
+      clock.stepWall(stepMs);
+      await record(RESOLUTION_GRACE_PERIOD - MONITOR_INTERVAL);
+
+      assert.deepEqual(deferredAt, [first], "the tick short of the hold's end tries nothing");
+
+      await record(MONITOR_INTERVAL);
+
+      assert.deepEqual(deferredAt, [ first, first + RESOLUTION_GRACE_PERIOD ], "and the tick at its end tries the step again");
+    });
+
+    test("a replacement's delivery window reads the capture's sound as arriving inside the sound limit and stopped at it when the time of day steps " + direction +
+      " an hour", async (t) => {
+
+      /* The capture's sound stops at four seconds, so the tick at ten replaces the tab, and the swap's capture delivers its first segment at twelve, so its window
+       * closes at thirty-two. The sound arrives again from the swap and stops once more, either four seconds before the close or six, the sound limit: the window
+       * holds at its close while the sound reads arriving, and a sound that has gone the limit without a frame reads stopped and holds nothing there.
+       */
+      const readHold = async (silentForMs: number, id: number): Promise<number> => {
+
+        const clock = new TestClock();
+        const lines = captureRenderedLogs(t);
+        const origin = clock.monotonic();
+        const elapsed = (): number => clock.monotonic() - origin;
+
+        let swappedAt: Nullable<number> = null;
+
+        const soundAt = (at: number): number => ((swappedAt === null) ? Math.min(at, 4000) : Math.min(at, 32000 - silentForMs));
+        const captureSession = makeCaptureSessionDouble({ lastSampleArrivals: (): { audio: number; video: number } => ({ audio: origin + soundAt(elapsed()),
+          video: origin + elapsed() }) });
+
+        registerStream(makeRegistryEntry({ id, identity: { ...makePendingCaptureIdentity(), captureSession } }));
+
+        const { fake } = makeObservedPage({ clock, reading: (index) => playing({ size: SIZE_720, time: index + 1 }), recoveryReads: "answered" });
+        const handle = startMonitor(fake.page, "wall-step-" + String(id), id, clock, { onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+          swappedAt ??= elapsed();
+
+          return { context: fake.page, page: fake.page };
+        } });
+
+        try {
+
+          await advanceSettled({ clock, totalMs: 29000 });
+
+          assert.equal(swappedAt, 10000, "precondition: the stopped sound replaced the tab at ten seconds");
+
+          clock.stepWall(stepMs);
+          await advanceSettled({ clock, totalMs: 3500 });
+
+          return recoveredLines(lines).filter((line) => line.endsWith("via tab replacement.")).length;
+        } finally {
+
+          handle.dispose();
+          unregisterStream(id);
+        }
+      };
+
+      assert.equal(await readHold(4000, 9929 + (2 * index)), 1, "a sound four seconds silent at the close reads arriving, and the window holds");
+      assert.equal(await readHold(AUDIO_STALL_LIMIT_MS, 9930 + (2 * index)), 0, "and one silent for the sound limit reads stopped, and holds nothing");
+    });
+
+    test("the circuit breaker gives up on a source at the first recovery at or past its window's end when the time of day steps " + direction + " an hour",
+      async (t) => {
+
+        /* The circuit breaker's window row, timed on the monotonic clock: every reading is errored, the page-reload budget is zero and the reloads hold their ticks
+         * for the whole Source Reload Delay, so the recoveries come too slowly to reach the threshold, and the breaker gives up on the source at the first
+         * recovery at or past the window's end from the first recovery. The step lands just after the first recovery.
+         */
+        const clock = new TestClock();
+        const lines = captureRenderedLogs(t);
+        const origin = clock.monotonic();
+        const breaks: number[] = [];
+        const { maxPageReloads, sourceReloadDelay } = CONFIG.playback;
+        const windowMs = CONFIG.recovery.circuitBreakerWindow;
+
+        CONFIG.playback.maxPageReloads = 0;
+        CONFIG.playback.sourceReloadDelay = 30000;
+        t.after(() => { Object.assign(CONFIG.playback, { maxPageReloads, sourceReloadDelay }); });
+
+        const { fake } = makeObservedPage({ clock, reading: (index) => ({ ...playing({ size: SIZE_720, time: index + 1 }), error: true }), recoveryReads: "answered" });
+        const handle = startMonitor(fake.page, "wall-step-" + String(9933 + index), 9933 + index, clock, { onSourceFailed: (): void => {
+
+          breaks.push(clock.monotonic() - origin);
+        }, settings: makeStreamSettings({ monitorInterval: 30000 }) });
+
+        t.after(() => { handle.dispose(); });
+
+        // The instants of the recoveries the ladder ran, each of which writes the line naming its rung before its first await, read at the end of each step.
+        const rungPhrases = [ " - recovering via ", " did not resolve the issue - escalating to " ];
+        const recoveries: number[] = [];
+        const record = async (untilMs: number, done: () => boolean): Promise<void> => {
+
+          while(((clock.monotonic() - origin) < untilMs) && (breaks.length === 0) && !done()) {
+
+            const seen = lines.length;
+
+            // Sequential by definition: each step's lines are read at the instant it ends, before the next step fires.
+            // eslint-disable-next-line no-await-in-loop
+            await advanceSettled({ clock, totalMs: 2000 });
+
+            if(lines.slice(seen).some((line) => rungPhrases.some((phrase) => line.includes(phrase)))) {
+
+              recoveries.push(clock.monotonic() - origin);
+            }
+          }
+        };
+
+        await record(windowMs, () => (recoveries.length > 0));
+
+        const first = recoveries[0];
+
+        assert.ok(first !== undefined, "precondition: the ladder ran a recovery");
+
+        clock.stepWall(stepMs);
+        await record(first + (2 * windowMs), () => false);
+
+        const trip = breaks[0];
+
+        assert.ok(trip !== undefined, "the breaker gave up on the source");
+        assert.ok(recoveries.filter((at) => at < trip).every((at) => at < (first + windowMs)), "every recovery before it fell inside the window from the first");
+        assert.ok(trip >= (first + windowMs), "and it gave up at the first recovery at or past the window's end");
+        assert.ok(lines.includes("Recovery failed after " + String(recoveries.filter((at) => at < trip).length + 1) + " attempts in " +
+          String(Math.round((trip - first) / 1000)) + "s - giving up on this source."), "its line counting every recovery since the first and the seconds since it");
+      });
   }
 });

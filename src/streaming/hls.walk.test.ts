@@ -80,6 +80,8 @@ import path from "node:path";
 import { readChannelRecord } from "../routes/config/channels/table.ts";
 import { resolveProfile } from "../config/profiles.ts";
 import { setupStreamsEndpoint } from "../routes/streams.ts";
+import { systemClock } from "homebridge-plugin-utils";
+import { useStreamsOnClock } from "./streamClock.helpers.ts";
 import { watchTuneLink } from "../browser/linkReading.ts";
 
 // Every row starts with an empty demotion memory and leaves one, because a source a row's walk fails is tried last by every later tune in the process, which would
@@ -232,12 +234,16 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
 
   let clock: TestClock;
   let dir: string;
+  let restoreStreams: () => void;
 
   beforeEach(async () => {
 
     handed = [];
     unwinds = [];
     clock = new TestClock(Date.now());
+
+    // Stream delivery reads the walk's clock, so a request a row sends stamps the stream on the timeline the walk's client terms read.
+    restoreStreams = useStreamsOnClock(clock);
     dir = await mkdtemp(path.join(os.tmpdir(), "prismcast-walk-test-"));
     initializeDataDir(dir);
     await initializeUserChannels();
@@ -251,6 +257,8 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
   });
 
   afterEach(async () => {
+
+    restoreStreams();
 
     for(const unwind of unwinds) {
 
@@ -592,11 +600,30 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
     getAbortController(first.streamId)?.abort();
 
     assert.deepEqual([ first.signal.aborted, second.signal.aborted ], [ true, true ], "and each follows the stream's one stop signal");
-    assert.deepEqual(getStreamStatus(entry.id)?.sourceAttempts, [ { icon: entry.sourceAttempts[0]?.icon, label: "ABC.com", phrase: "did not start playing",
-      settledAt: entry.sourceAttempts[0]?.settledAt, startedAt: entry.sourceAttempts[0]?.startedAt }, { icon: entry.sourceAttempts[1]?.icon,
-      label: entry.sourceAttempts[1]?.label, phrase: null, settledAt: entry.sourceAttempts[1]?.settledAt, startedAt: entry.sourceAttempts[1]?.startedAt } ],
+    assert.deepEqual(getStreamStatus(entry.id)?.sourceAttempts, [ { durationMs: entry.sourceAttempts[0]?.durationMs, icon: entry.sourceAttempts[0]?.icon,
+      label: "ABC.com", phrase: "did not start playing", settledAt: entry.sourceAttempts[0]?.settledAt }, { durationMs: entry.sourceAttempts[1]?.durationMs,
+      icon: entry.sourceAttempts[1]?.icon, label: entry.sourceAttempts[1]?.label, phrase: null, settledAt: entry.sourceAttempts[1]?.settledAt } ],
     "so the stream's first status lists each attempt's record, by its label, its icon and what it did");
   });
+
+  /* An attempt's duration is a difference of the walk clock's monotonic readings, its start against its settle, so a step of the time of day while it tunes moves
+   * the time of day its record settles at and never how long it took. The figure is read once the attempt plays, a reading rather than a window, so the row
+   * reads it whole: the span the clock advanced while the attempt tuned.
+   */
+  for(const [ direction, stepMs ] of ([ [ "forward", 3600000 ], [ "back", -3600000 ] ] as const)) {
+
+    test("an attempt that plays reads its duration as the span it tuned for when the time of day steps " + direction + " an hour while it tunes", async () => {
+
+      const { streamId } = await tune([{ answer: "play", during: (): void => { clock.stepWall(stepMs); clock.advance(12000); } }]);
+      const entry = getStream(streamId ?? 0);
+      const record = entry?.sourceAttempts[0];
+
+      assert.ok(entry && record, "precondition: the attempt played and the stream holds its record");
+      assert.equal(record.durationMs, 12000, "the record's duration is the span the attempt tuned for, which the step left alone");
+      assert.equal(record.settledAt, clock.now(), "and the record settled at the clock's time of day");
+      assert.equal(getStreamStatus(entry.id)?.sourceAttempts[0]?.durationMs, 12000, "the stream's status carries the same duration");
+    });
+  }
 
   test("the stream's first status carries the seconds the stream has run as its setup finishes, counted on the walk's clock", async () => {
 
@@ -900,7 +927,7 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
 
     assert.ok(entry, "precondition: the stream is registered");
 
-    entry.info.lastPlaylistRequest = clock.now() - CONFIG.hls.idleTimeout;
+    entry.info.lastPlaylistRequest = clock.monotonic() - CONFIG.hls.idleTimeout;
   }
 
   test("a stream with no client left stops the walk, and one with a stamp inside the idle window walks on", async () => {
@@ -916,6 +943,30 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
 
     assert.equal(handed.length, 2, "the control: a stream requested within the window tries its next source");
   });
+
+  /* The walk reads a stream's client terms on the monotonic readings its registration stamped and its failed attempt settles at, so a step of the time of day
+   * during an attempt neither stops a walk whose client is there nor walks on for one that left. The boundary is read on demand, so its two points sit a
+   * millisecond apart: a millisecond short of the idle timeout the walk tries its next source, and at it the walk stops.
+   */
+  for(const [ direction, stepMs ] of [ [ "forward", 3600000 ], [ "back", -3600000 ] ] as const) {
+
+    test("a walk stops for no client at the idle timeout from the stream's registration and walks on short of it when the time of day steps " + direction +
+      " an hour", async () => {
+
+      const failAfter = (spanMs: number): Answer => ({ answer: unplayed(), during: (): void => { clock.stepWall(stepMs); clock.advance(spanMs); } });
+
+      await tune([failAfter(CONFIG.hls.idleTimeout - 1)]);
+
+      assert.equal(handed.length, 2, "a millisecond short of the idle timeout the walk tries its next source");
+
+      handed = [];
+      deleteChannelStreamId(CHANNEL);
+
+      await tune([failAfter(CONFIG.hls.idleTimeout)]);
+
+      assert.equal(handed.length, 1, "and at it the walk stops");
+    });
+  }
 
   test("a blocking starter still waiting keeps the walk going, and one that left stops it", async () => {
 
@@ -1620,7 +1671,7 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
 
     const peer = makeRegistryEntry({ page: OPEN_PAGE, url: DIRECTV_URL, ...overrides });
 
-    peer.info.lastPlaylistRequest = clock.now() - ageMs;
+    peer.info.lastPlaylistRequest = clock.monotonic() - ageMs;
     registerStream(peer);
     unwinds.push(() => { unregisterStream(peer.id); });
 
@@ -1809,6 +1860,41 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
     assert.equal(readStreamLimit(DIRECTV_DOMAIN), null, "with that stream ended DirecTV reads below its limit");
     assert.deepEqual(readDemotionKeys().domains, [DIRECTV_DOMAIN], "while the memory keeps the limit it learned");
   });
+
+  /* A tune at a one-stream service's limit reads PrismCast's stream there against the monotonic reading its limit attempt settles at, on the timeline the
+   * stream's last request was stamped on, so a step of the time of day neither ends a stream whose client is there nor keeps one whose client left. The window is
+   * read on demand, so its two points sit a millisecond apart: three of the stream's target durations from its last request, a millisecond short of which the
+   * stream keeps its client, and at which the tune ends it and tries the source again. The demotion memory is cleared between the row's two tunes, so the second
+   * walks the first one's order.
+   */
+  for(const [ direction, stepMs ] of [ [ "forward", 3600000 ], [ "back", -3600000 ] ] as const) {
+
+    test("a limit on a one-stream service ends PrismCast's idle stream there at its no-client window and keeps it short of the window when the time of day " +
+      "steps " + direction + " an hour", async (t) => {
+
+      t.mock.method(LOG, "info", () => undefined);
+      t.mock.method(LOG, "warn", () => undefined);
+      rankDirecTVFirst();
+
+      const peer = registerPeer(0);
+      const windowMs = 3 * peer.settings.segmentDuration * 1000;
+      const limitAfter = (spanMs: number): Answer => ({ answer: atLimit(), during: (): void => { clock.stepWall(stepMs); clock.advance(spanMs); } });
+
+      await tune([ ...failAhead(), limitAfter(windowMs - 1) ]);
+
+      assert.ok(getStream(peer.id), "a millisecond short of the window the stream there keeps its client");
+
+      handed = [];
+      deleteChannelStreamId(CHANNEL);
+      resetSourceDemotion(clock);
+      setServiceStreamReader(serviceStreamReader);
+
+      await tune([ ...failAhead(), limitAfter(1) ]);
+
+      assert.equal(getStream(peer.id), undefined, "and at it the tune ends the stream");
+      assert.deepEqual(handed.map(({ sourceKey }) => sourceKey), [ ...AHEAD_OF_DIRECTV, "abc-directv", "abc-directv" ], "and tries DirecTV again");
+    });
+  }
 
   test("a limit ends no stream with a client, still setting up or on another service, the walk ending on it as its last source", async (t) => {
 
@@ -2255,6 +2341,36 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
       assert.deepEqual(linesOf(error, OWNER_LINE), [[ OWNER_LINE, "ABC" ]], "under the owner's line");
       assert.ok(log.lines().some(({ message }) => message.endsWith("(" + STREAM_END_REASONS.captureStalled + ").")), "and the ending's reason");
     });
+
+    /* A failover reads the stream's client terms on the monotonic reading its decision is made at, on the timeline the stream's access was stamped on as its
+     * setup completed, so a step of the time of day neither stops a failover whose client is there nor moves a stream whose client left. The boundary is read on
+     * demand, at each ending, so its two points sit a millisecond apart: short of the idle timeout the ending moves the stream to its next source, and at it the
+     * next ending stops the failover with a candidate still in the order, the stream ending.
+     */
+    for(const [ direction, stepMs ] of [ [ "forward", 3600000 ], [ "back", -3600000 ] ] as const) {
+
+      test("a failover moves a stream short of the idle timeout from its last access and stops for no client at it when the time of day steps " + direction +
+        " an hour", async (t) => {
+
+        t.mock.method(LOG, "error", () => undefined);
+        t.mock.method(LOG, "warn", () => undefined);
+
+        const entry = await tuneStream(makeSwitchDeps([]));
+
+        clock.stepWall(stepMs);
+        clock.advance(CONFIG.hls.idleTimeout - 1);
+        await giveUp("tabStayedStuck");
+
+        assert.equal(handed.length, 2, "short of the idle timeout the ending moves the stream to its next source");
+        assert.ok(getStream(entry.id), "which plays on");
+
+        clock.advance(1);
+        await giveUp("tabStayedStuck");
+
+        assert.equal(getStream(entry.id), undefined, "and at it the failover stops, the stream ending");
+        assert.equal(handed.length, 2, "with the candidate left in its order tuned for no one");
+      });
+    }
 
     test("an impaired browser, fallback turned off, a profile override and a single source each end the stream on a fixable ending under the owner's line", async (t) => {
 
@@ -2851,7 +2967,7 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
 
         if(polled) {
 
-          polled.info.lastPlaylistRequest = clock.now();
+          polled.info.lastPlaylistRequest = clock.monotonic();
         }
 
         // Sequential by definition: each step must let the work it caused settle before the next step fires.
@@ -3433,7 +3549,7 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
 
           if(polled) {
 
-            polled.info.lastPlaylistRequest = clock.now();
+            polled.info.lastPlaylistRequest = clock.monotonic();
           }
 
           // Sequential by definition: each step must let the work it caused settle before the next step fires.
@@ -4042,7 +4158,7 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
 
       assert.deepEqual(readDemotionKeys().domains, [], "precondition: DirecTV's limit is not learned while the head start tunes");
 
-      peer.info.lastPlaylistRequest = clock.now();
+      peer.info.lastPlaylistRequest = clock.monotonic();
       tunes[1]?.fail(unplayed());
       await flushMicrotasks();
 
@@ -4205,7 +4321,7 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
 
       tunes[0]?.acquire();
 
-      assert.equal(clock.nextDeadline, clock.now() + HEAD_START_MS, "the first acquisition arms the head start's one-shot");
+      assert.equal((clock.nextDeadline ?? -1) - clock.monotonic(), HEAD_START_MS, "the first acquisition arms the head start's one-shot");
       assert.equal(clock.pending, beforeAcquired + 1, "precondition: one timer beside the limit");
 
       tunes[0]?.acquire();
@@ -4273,12 +4389,16 @@ describe("completeStreamSetup - the time limit on a tune's walk", () => {
 
   let clock: TestClock;
   let dir: string;
+  let restoreStreams: () => void;
 
   beforeEach(async () => {
 
     handed = [];
     unwinds = [];
     clock = new TestClock(Date.now());
+
+    // Stream delivery reads the walk's clock, so a request a row sends stamps the stream on the timeline the walk's client terms read.
+    restoreStreams = useStreamsOnClock(clock);
     dir = await mkdtemp(path.join(os.tmpdir(), "prismcast-walk-limit-test-"));
     initializeDataDir(dir);
     await initializeUserChannels();
@@ -4287,6 +4407,8 @@ describe("completeStreamSetup - the time limit on a tune's walk", () => {
   });
 
   afterEach(async () => {
+
+    restoreStreams();
 
     for(const unwind of unwinds) {
 
@@ -4349,7 +4471,7 @@ describe("completeStreamSetup - the time limit on a tune's walk", () => {
    * Validates the channel and starts its tune through the blocking path, its starter waiting throughout, returning the tune's pending answer and the instant its
    * time limit falls due.
    * @param deps - The collaborators.
-   * @returns The tune, settling to its stream id or the failure it threw, and the limit's deadline on the clock and its length.
+   * @returns The tune, settling to its stream id or the failure it threw, the wall reading the limit falls due at, which a row steps the clock to, and its length.
    */
   function startTune(deps: InitializeStreamDeps): { deadline: number; limitMs: number; outcome: Promise<{ error?: unknown; streamId?: Nullable<number> }> } {
 
@@ -4362,7 +4484,8 @@ describe("completeStreamSetup - the time limit on a tune's walk", () => {
       (error: unknown) => ({ error }));
     const deadline = clock.now() + SETUP_CEILING_MS;
 
-    assert.equal(clock.nextDeadline, deadline, "precondition: the walk armed its limit as it began, in the registration's own frame");
+    assert.equal((clock.nextDeadline ?? -1) - clock.monotonic(), SETUP_CEILING_MS,
+      "precondition: the walk armed its limit as it began, in the registration's own frame");
 
     return { deadline, limitMs: SETUP_CEILING_MS, outcome };
   }
@@ -4601,7 +4724,7 @@ describe("completeStreamSetup - the time limit on a tune's walk", () => {
 
     assert.ok(entry, "precondition: the stream is registered");
 
-    entry.info.lastPlaylistRequest = clock.now() - CONFIG.hls.idleTimeout;
+    entry.info.lastPlaylistRequest = clock.monotonic() - CONFIG.hls.idleTimeout;
     waiting = false;
     held[0]?.fail(unplayed());
     await outcome;
@@ -4734,6 +4857,7 @@ describe("completeStreamSetup - the walk over the real setup", () => {
 
         return null;
       },
+      clock: systemClock,
       emulateCaptureSurface: async (): Promise<PixelSize> => SURFACE,
       getCurrentBrowser: async (): Promise<Browser> => ({}) as unknown as Browser,
       installActivationHeal: async (): Promise<void> => { /* The activation heal is not what this path measures. */ },
@@ -4745,7 +4869,7 @@ describe("completeStreamSetup - the walk over the real setup", () => {
     };
   }
 
-  test("a walk whose second source plays reports the first attempt's row by its label and failure, then the played row with its own start", async (t) => {
+  test("a walk whose second source plays reports the first attempt's row by its label and failure, then the played row with its own duration", async (t) => {
 
     t.mock.method(LOG, "error", () => undefined);
     t.mock.method(LOG, "warn", () => undefined);
@@ -4768,7 +4892,7 @@ describe("completeStreamSetup - the walk over the real setup", () => {
         { label: labelTuneSource(FIRST, "walk-test"), phrase: "did not start playing" },
         { label: labelTuneSource(SECOND, "walk-test-second"), phrase: null }
       ], "the first status lists the failed attempt by its label and what it did, then the attempt that played");
-      assert.equal(status.sourceAttempts[1]?.startedAt, entry.sourceAttempts[1]?.startedAt, "the played row starts when its own attempt began");
+      assert.equal(status.sourceAttempts[1]?.durationMs, entry.sourceAttempts[1]?.durationMs, "the played row lasts as long as its own attempt took");
     } finally {
 
       terminateStream(streamId ?? 0, "walk-test", "test cleanup");

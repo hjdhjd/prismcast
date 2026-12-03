@@ -1,8 +1,8 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * browserSupervisor.test.ts: Unit tests for the browser capture-readiness supervisor. The supervisor's launch is an injected port and its clock is an injected
- * now() and monotonic(), so the entire lifecycle state machine - the gate, the loop-safe governor wiring, and every transition - is exercised here with a fake
- * launch and a fake clock, without ever spawning Chrome. The headline guarantees asserted below: single-flight launches, and NO launch attempt while the governor
+ * monotonic(), so the entire lifecycle state machine - the gate, the loop-safe governor wiring, and every transition - is exercised here with a fake launch and
+ * a fake clock, without ever spawning Chrome. The headline guarantees asserted below: single-flight launches, and NO launch attempt while the governor
  * is cooling (the loop bound).
  */
 import { BrowserCaptureImpairedError, BrowserSupersededError, BrowserUnavailableError, createBrowserSupervisor } from "./browserSupervisor.ts";
@@ -24,17 +24,17 @@ const stubBrowser = {} as unknown as Browser;
 const otherBrowser = {} as unknown as Browser;
 
 /* Test harness: a controllable launch port and clock. `env.launchImpl` is the per-test launch behavior (resolve a stub, reject, or return a deferred promise for
- * single-flight); `env.launchCalls` counts how many times the port was actually invoked - the assertion that proves the loop bound; `env.clock` is the injected now;
- * `env.monotonic` is the injected monotonic reading; `env.shuttingDown` is what the shutdown port reads at each launch decision. The governor policy defaults to the
- * fixture above; a test that needs different bounds passes its own rather than building its own ports.
+ * single-flight); `env.launchCalls` counts how many times the port was actually invoked - the assertion that proves the loop bound; `env.monotonic` is the
+ * injected monotonic reading, the time source of every stamp; `env.shuttingDown` is what the shutdown port reads at each launch decision. The governor policy
+ * defaults to the fixture above; a test that needs different bounds passes its own rather than building its own ports.
  */
 function makeHarness(policy: LaunchGovernorPolicy = POLICY): {
-  env: { clock: number; closeCalls: number; launchCalls: number; launchImpl: () => Promise<Browser>; monotonic: number; shuttingDown: boolean };
+  env: { closeCalls: number; launchCalls: number; launchImpl: () => Promise<Browser>; monotonic: number; shuttingDown: boolean };
   sup: ReturnType<typeof createBrowserSupervisor>;
   transitions: string[];
 } {
 
-  const env = { clock: 0, closeCalls: 0, launchCalls: 0, launchImpl: ((): Promise<Browser> => Promise.resolve(stubBrowser)), monotonic: 0, shuttingDown: false };
+  const env = { closeCalls: 0, launchCalls: 0, launchImpl: ((): Promise<Browser> => Promise.resolve(stubBrowser)), monotonic: 0, shuttingDown: false };
   const transitions: string[] = [];
 
   const ports: BrowserSupervisorPorts = {
@@ -48,7 +48,6 @@ function makeHarness(policy: LaunchGovernorPolicy = POLICY): {
       return env.launchImpl();
     },
     monotonic: (): number => env.monotonic,
-    now: (): number => env.clock,
     onStateChange: (next): void => {
 
       // A marked ready state records as its own marker, so an assertion can count the transition that carries the mark without reading the state back. Every other
@@ -103,21 +102,20 @@ describe("browserSupervisor: acquire happy path", () => {
 
 describe("browserSupervisor: the time ports", () => {
 
-  test("stamps the launch time from the monotonic reading and every other time from now", async () => {
+  test("stamps every time from the monotonic reading", async () => {
 
-    /* The wall and monotonic readings are held apart throughout, so each stamp reads as the port it came from. The launch time is the base the browser's age is
-     * measured from, so it comes from the monotonic reading, and every other stamp, the cooldown's horizon, the impairment's time and the drain's horizon among
-     * them, comes from now, the reading the adapter compares the cooldown's horizon with. A launch time stamped from now, or a `since` or `until` stamped from the
-     * monotonic reading, reads the other port's value.
+    /* The monotonic reading is the supervisor's one time source: the launch time the browser's age is measured from, and every horizon, the cooldown's `until`,
+     * the health hold, the impairment's `since`, the drain's horizon and each refusal's `retryAfter`, is stamped from it and read against a later reading of it.
+     * The reading starts away from zero and moves before the launch, the mark and the drain, so a stamp that echoed an earlier one, or a hardcoded zero, reads
+     * otherwise.
      */
     const h = makeHarness();
 
-    h.env.clock = 1000;
-    h.env.monotonic = 50;
+    h.env.monotonic = 1000;
     h.env.launchImpl = failLaunch;
     h.env.shuttingDown = true;
 
-    await assert.rejects(h.sup.acquire("page"), { constructor: BrowserUnavailableError, retryAfter: 1000 }, "a shutdown refusal from absent carries now");
+    await assert.rejects(h.sup.acquire("page"), { constructor: BrowserUnavailableError, retryAfter: 1000 }, "a shutdown refusal from absent carries the reading");
     h.env.shuttingDown = false;
 
     await assert.rejects(h.sup.acquire("page"));
@@ -126,42 +124,46 @@ describe("browserSupervisor: the time ports", () => {
     const degraded = h.sup.inspect();
 
     assert.equal(degraded.kind, "degraded");
-    assert.equal(degraded.until, 1000 + 1000, "the cooldown's horizon is measured from now");
+    assert.equal(degraded.until, 1000 + 1000, "the cooldown's horizon is measured from the reading");
+
+    // A millisecond short of the horizon the cooldown still refuses, carrying its horizon as the retry-after, and a shutdown refusal carries the reading itself.
+    h.env.monotonic = degraded.until - 1;
+    await assert.rejects(h.sup.acquire("page"), { constructor: BrowserUnavailableError, retryAfter: degraded.until }, "a cooling refusal carries the horizon");
 
     h.env.shuttingDown = true;
-    await assert.rejects(h.sup.acquire("page"), { constructor: BrowserUnavailableError, retryAfter: 1000 }, "a shutdown refusal's horizon is now");
+    await assert.rejects(h.sup.acquire("page"), { constructor: BrowserUnavailableError, retryAfter: degraded.until - 1 }, "a shutdown refusal's horizon is the reading");
     h.env.shuttingDown = false;
 
-    h.env.clock = degraded.until;
-    h.env.monotonic = 1050;
+    h.env.monotonic = degraded.until;
     h.env.launchImpl = (): Promise<Browser> => Promise.resolve(stubBrowser);
 
     await h.sup.acquire("page");
 
-    assert.equal(h.sup.currentLaunchTime(), 1050, "the launch time is the monotonic reading at the launch");
+    assert.equal(h.sup.currentLaunchTime(), degraded.until, "the launch time is the reading at the launch");
 
-    // The hold is measured from the wall reading at the launch, so it has not elapsed a millisecond short of the hold, and it has at the hold.
-    h.env.clock = degraded.until + POLICY.healthHoldMs - 1;
-    assert.equal(h.sup.noteSustainedHealth(), false, "the health hold is measured from now");
-    h.env.clock = degraded.until + POLICY.healthHoldMs;
+    // The hold is measured from the reading at the launch, so it has not elapsed a millisecond short of the hold, and it has at the hold.
+    h.env.monotonic = degraded.until + POLICY.healthHoldMs - 1;
+    assert.equal(h.sup.noteSustainedHealth(), false, "the health hold is measured from the reading at the launch");
+    h.env.monotonic = degraded.until + POLICY.healthHoldMs;
     assert.equal(h.sup.noteSustainedHealth(), true, "and it resets the governor at the hold");
 
-    h.env.clock = 5000;
-    h.env.monotonic = 4050;
+    h.env.monotonic = 50000;
 
     assert.equal(h.sup.noteCaptureImpaired(stubBrowser, "Could not start video source"), true, "the mark records");
-    assert.equal(h.sup.captureImpairment()?.since, 5000, "the impairment's time is now");
+    assert.equal(h.sup.captureImpairment()?.since, 50000, "the impairment's time is the reading");
 
     // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
     const { promise: teardown } = Promise.withResolvers<void>();
 
+    h.env.monotonic = 60000;
     h.sup.noteReadinessLost();
     h.sup.noteTeardownBegun(teardown, 7000);
 
     const closing = h.sup.inspect();
 
     assert.equal(closing.kind, "closing");
-    assert.equal(closing.until, 5000 + 7000, "the drain's horizon is measured from now");
+    assert.equal(closing.until, 60000 + 7000, "the drain's horizon is measured from the reading");
+    await assert.rejects(h.sup.acquire("page"), { constructor: BrowserUnavailableError, retryAfter: 60000 + 7000 }, "and a refusal mid-drain carries it");
   });
 });
 
@@ -269,7 +271,7 @@ describe("browserSupervisor: HALF-OPEN trial and escalation", () => {
     assert.equal(degraded.kind, "degraded");
 
     // Advance past the cooldown; the next acquire is the HALF-OPEN trial. assert.equal above narrows the union by its kind tag, so .until is directly accessible.
-    h.env.clock = degraded.until;
+    h.env.monotonic = degraded.until;
     h.env.launchImpl = (): Promise<Browser> => Promise.resolve(stubBrowser);
 
     const browser = await h.sup.acquire("page");
@@ -296,7 +298,7 @@ describe("browserSupervisor: HALF-OPEN trial and escalation", () => {
     assert.equal(firstUntil, 0 + 1000, "first cooldown is the first ladder rung");
 
     // Cooldown elapses; the trial also fails -> escalate to the second rung.
-    h.env.clock = firstUntil;
+    h.env.monotonic = firstUntil;
     await assert.rejects(h.sup.acquire("page"), /extension dead/);
 
     const second = h.sup.inspect();
@@ -320,7 +322,7 @@ describe("browserSupervisor: HALF-OPEN trial with a cooldown longer than the fai
     h.env.launchImpl = failLaunch;
     await assert.rejects(h.sup.acquire("page"), /extension dead/);
 
-    h.env.clock = 100;
+    h.env.monotonic = 100;
     await assert.rejects(h.sup.acquire("page"), /extension dead/);
 
     const first = h.sup.inspect();
@@ -332,7 +334,7 @@ describe("browserSupervisor: HALF-OPEN trial with a cooldown longer than the fai
     assert.equal(firstUntil, 100 + 2000, "the second failure trips to the first rung");
 
     // The cooldown outlasts the failure window, so the trial's failure arrives after the window has lapsed - the case the trial rule exists for.
-    h.env.clock = firstUntil;
+    h.env.monotonic = firstUntil;
     await assert.rejects(h.sup.acquire("page"), /extension dead/);
 
     const second = h.sup.inspect();
@@ -406,7 +408,7 @@ describe("browserSupervisor: readiness loss and health-gated reset", () => {
 
     assert.equal(degraded.kind, "degraded");
 
-    h.env.clock = degraded.until;
+    h.env.monotonic = degraded.until;
     h.env.launchImpl = (): Promise<Browser> => Promise.resolve(stubBrowser);
     await h.sup.acquire("page");
     assert.equal(h.sup.inspect().kind, "ready");
@@ -415,7 +417,7 @@ describe("browserSupervisor: readiness loss and health-gated reset", () => {
     assert.equal(h.sup.noteSustainedHealth(), false);
 
     // After the hold, the tick resets the governor to CLOSED.
-    h.env.clock += POLICY.healthHoldMs;
+    h.env.monotonic += POLICY.healthHoldMs;
     assert.equal(h.sup.noteSustainedHealth(), true, "sustained readiness recovers to CLOSED");
 
     // Prove the reset: a single subsequent failure no longer trips (fresh window), so we land in absent rather than degraded.
@@ -440,7 +442,7 @@ describe("browserSupervisor: the teardown drain", () => {
     const { promise: teardown } = Promise.withResolvers<void>();
 
     // The adapter's order: retire the session, then publish the teardown of the Chrome that is still exiting.
-    h.env.clock = 9000;
+    h.env.monotonic = 9000;
     h.sup.noteReadinessLost();
     h.sup.noteTeardownBegun(teardown, 7000);
 
@@ -552,7 +554,7 @@ describe("browserSupervisor: the teardown drain", () => {
     const { promise: secondDrain, resolve: settleSecond } = Promise.withResolvers<void>();
 
     // Distinct bounds so the horizon identifies which episode owns the state.
-    h.env.clock = 9000;
+    h.env.monotonic = 9000;
     h.sup.noteReadinessLost();
     h.sup.noteTeardownBegun(firstDrain, 7000);
     h.sup.noteTeardownBegun(secondDrain, 3000);
@@ -582,7 +584,7 @@ describe("browserSupervisor: capture impairment", () => {
   test("marks the published browser without disturbing anything else about it", async () => {
 
     /* The mark is a fact recorded on the instance that earned it, so nothing else about the ready state moves: the same browser is still current, and the launch
-     * time still reads the monotonic reading at which the launch completed rather than the one at which the mark landed. Each reading is advanced between the
+     * time still reads the monotonic reading at which the launch completed rather than the one at which the mark landed. The reading is advanced between the
      * launch and the mark so a `since` that echoed the launch time, or a hardcoded zero, would fail the reading.
      */
     const h = makeHarness();
@@ -592,11 +594,10 @@ describe("browserSupervisor: capture impairment", () => {
 
     const before = h.transitions.length;
 
-    h.env.clock = 5000;
     h.env.monotonic = 5300;
 
     assert.equal(h.sup.noteCaptureImpaired(stubBrowser, "Could not start video source"), true, "the first mark on the published browser records");
-    assert.deepEqual(h.sup.captureImpairment(), { reason: "Could not start video source", since: 5000 }, "the record carries the reason and the mark's own clock");
+    assert.deepEqual(h.sup.captureImpairment(), { reason: "Could not start video source", since: 5300 }, "the record carries the reason and the mark's own clock");
     assert.equal(h.sup.current(), stubBrowser, "the browser is still published");
     assert.equal(h.sup.currentLaunchTime(), 300, "and its launch time is untouched by the mark");
     assert.deepEqual(h.transitions.slice(before), ["ready:impaired"], "the observer fired exactly once, for the transition carrying the mark");
@@ -622,12 +623,12 @@ describe("browserSupervisor: capture impairment", () => {
 
     await h.sup.acquire("page");
 
-    h.env.clock = 5000;
+    h.env.monotonic = 5000;
     h.sup.noteCaptureImpaired(stubBrowser, "Could not start video source");
 
     const after = h.transitions.length;
 
-    h.env.clock = 60000;
+    h.env.monotonic = 60000;
 
     assert.equal(h.sup.noteCaptureImpaired(stubBrowser, "a later, different failure"), false, "the second mark does not record");
     assert.deepEqual(h.sup.captureImpairment(), { reason: "Could not start video source", since: 5000 }, "the first reason and its timestamp survive");
@@ -643,7 +644,7 @@ describe("browserSupervisor: capture impairment", () => {
 
     await h.sup.acquire("page");
 
-    h.env.clock = 5000;
+    h.env.monotonic = 5000;
     h.sup.noteCaptureImpaired(stubBrowser, "Could not start video source");
 
     const launches = h.env.launchCalls;
@@ -684,7 +685,7 @@ describe("browserSupervisor: capture impairment", () => {
 
     await h.sup.acquire("page");
 
-    h.env.clock = 5000;
+    h.env.monotonic = 5000;
     h.sup.noteCaptureImpaired(stubBrowser, "Could not start video source");
     h.sup.noteReadinessLost();
 
@@ -768,7 +769,7 @@ describe("browserSupervisor: capture impairment", () => {
 
     await h.sup.acquire("page");
 
-    h.env.clock = 5000;
+    h.env.monotonic = 5000;
     h.sup.noteCaptureImpaired(stubBrowser, "Could not start video source");
 
     const mark = h.sup.captureImpairment();
@@ -806,7 +807,7 @@ describe("browserSupervisor: capture impairment", () => {
     assert.ok(first, "precondition: the published browser carries a mark");
     h.sup.noteCaptureRestored(stubBrowser, first);
 
-    h.env.clock = 9000;
+    h.env.monotonic = 9000;
 
     assert.equal(h.sup.noteCaptureImpaired(stubBrowser, "a later failure"), true, "the second mark records");
     assert.deepEqual(h.sup.captureImpairment(), { reason: "a later failure", since: 9000 }, "carrying its own reason and clock");
@@ -822,7 +823,7 @@ describe("browserSupervisor: capture impairment", () => {
       h.env.launchImpl = failLaunch;
       await assert.rejects(h.sup.acquire("page"), /extension dead/);
       h.env.launchImpl = (): Promise<Browser> => Promise.resolve(stubBrowser);
-      h.env.clock = 1000;
+      h.env.monotonic = 1000;
       await h.sup.acquire("page");
     };
 
@@ -832,11 +833,11 @@ describe("browserSupervisor: capture impairment", () => {
     await accrue(marked);
     await accrue(unmarked);
 
-    marked.env.clock = 2000;
+    marked.env.monotonic = 2000;
     marked.sup.noteCaptureImpaired(stubBrowser, "Could not start video source");
 
-    marked.env.clock = 1000 + POLICY.healthHoldMs + 1;
-    unmarked.env.clock = 1000 + POLICY.healthHoldMs + 1;
+    marked.env.monotonic = 1000 + POLICY.healthHoldMs + 1;
+    unmarked.env.monotonic = 1000 + POLICY.healthHoldMs + 1;
 
     assert.equal(marked.sup.noteSustainedHealth(), false, "the marked browser declines the reset past the hold");
     assert.equal(unmarked.sup.noteSustainedHealth(), true, "while the same timeline unmarked resets, the control");
@@ -852,23 +853,23 @@ describe("browserSupervisor: capture impairment", () => {
     h.env.launchImpl = failLaunch;
     await assert.rejects(h.sup.acquire("page"), /extension dead/);
     h.env.launchImpl = (): Promise<Browser> => Promise.resolve(stubBrowser);
-    h.env.clock = t;
+    h.env.monotonic = t;
     await h.sup.acquire("page");
 
-    h.env.clock = t + 1000;
+    h.env.monotonic = t + 1000;
     h.sup.noteCaptureImpaired(stubBrowser, "Could not start video source");
 
     const mark = h.sup.captureImpairment();
 
     assert.ok(mark, "precondition: the published browser carries a mark");
 
-    h.env.clock = t + 5000;
+    h.env.monotonic = t + 5000;
     h.sup.noteCaptureRestored(stubBrowser, mark);
 
-    h.env.clock = t + 31000;
+    h.env.monotonic = t + 31000;
     assert.equal(h.sup.noteSustainedHealth(), false, "the hold has not elapsed from the clear");
 
-    h.env.clock = t + 35000;
+    h.env.monotonic = t + 35000;
     assert.equal(h.sup.noteSustainedHealth(), true, "and it has once the hold is measured out from the clear");
   });
 });
@@ -899,7 +900,7 @@ describe("browserSupervisor: the shutdown refusal", () => {
     assert.equal(degraded.kind, "degraded");
 
     // The cooldown has elapsed, so the acquire below would run the trial if shutdown had not begun.
-    h.env.clock = degraded.until;
+    h.env.monotonic = degraded.until;
     h.env.shuttingDown = true;
 
     await assert.rejects(h.sup.acquire("page"), BrowserUnavailableError, "the request meets the retryable refusal");

@@ -141,16 +141,19 @@ function requireAdapter(): BrowserAdapter {
  * clears a mark on the published browser, and emits the SSE system status whenever a ready browser is published. It reports rather than acts: the caller
  * holding a verdict is what drives any recovery from it, because a restart begun from inside this observer would re-enter the supervisor while the transition
  * that notified it is still on the stack.
- * @param next - The state being entered.
- * @param previous - The state being left.
+ * @param options - The transition and the clock the supervisor stamps on.
+ * @param options.clock - The clock whose monotonic reading the supervisor stamps every horizon from, so the degraded line reads the cooldown's `until` against
+ *   that same reading and a change of the system clock moves none of its minutes.
+ * @param options.next - The state being entered.
+ * @param options.previous - The state being left.
  */
-function onSupervisorStateChange(next: BrowserLifecycle, previous: BrowserLifecycle): void {
+function onSupervisorStateChange({ clock, next, previous }: { readonly clock: Clock; readonly next: BrowserLifecycle; readonly previous: BrowserLifecycle }): void {
 
   // The governor just tripped: relaunches are paused while the browser's capture system cools down. We log loudly at ERROR with the cooldown horizon so the
   // condition is never invisible - the enforceable form of "it is impossible to be silently un-tunable."
   if((next.kind === "degraded") && (previous.kind !== "degraded")) {
 
-    const cooldownMinutes = Math.max(1, Math.round((next.until - systemClock.now()) / 60000));
+    const cooldownMinutes = Math.max(1, Math.round((next.until - clock.monotonic()) / 60000));
 
     LOG.error("Chrome's capture system has degraded and the relaunch governor has tripped: %s Relaunches are paused for approximately %d minute(s) while it " +
       "cools down; new stream requests will receive a 503 back-off until it recovers.", next.reason, cooldownMinutes);
@@ -191,7 +194,7 @@ const STALE_PAGE_SWEEP_KEY = "sweep";
  */
 interface StalePageSweep {
 
-  // The clock the sweep's interval arms on and whose reading each sweep judges staleness against.
+  // The clock the sweep's interval arms on and whose monotonic reading each sweep judges staleness against.
   readonly clock: Clock;
 
   // The registry the sweep's interval lives on, disposed by the stop so the sweep can never outlive the owner.
@@ -303,8 +306,9 @@ const pageToId = new WeakMap<Page, string>();
 // candidates for stale page cleanup.
 const managedPageIds = new Set<string>();
 
-// Map from page ID to timestamp when a page was first observed as potentially stale (not associated with an active stream). Pages must remain in this state for
-// the configured grace period before being closed. This prevents race conditions where pages are briefly untracked during initialization or cleanup transitions.
+// Map from page ID to the sweep clock's monotonic reading when a page was first observed as potentially stale (not associated with an active stream). Pages must
+// remain in this state for the configured grace period before being closed. This prevents race conditions where pages are briefly untracked during
+// initialization or cleanup transitions.
 const potentiallyStalePages = new Map<string, number>();
 
 /* Set of IDs for pages an operation owns for its whole duration while nothing the cleanup walk reads records that ownership. Stream setup is one such owner: it
@@ -1311,7 +1315,7 @@ export function killStaleChrome(): void {
 
       LOG.debug("browser:lifecycle", "Sent SIGTERM to Chrome process %d.", pid);
 
-      if(!waitForChromeExit(pid, TERM_WAIT_MS, POLL_INTERVAL_MS)) {
+      if(!waitForChromeExit(pid, { pollIntervalMs: POLL_INTERVAL_MS, timeoutMs: TERM_WAIT_MS })) {
 
         // SIGTERM didn't work. Escalate to SIGKILL. Orphaned Chrome processes (from a crashed parent or previous container) may not respond to SIGTERM.
         LOG.debug("browser:lifecycle", "Chrome did not exit after SIGTERM. Escalating to SIGKILL.");
@@ -1324,7 +1328,7 @@ export function killStaleChrome(): void {
           // ESRCH - Chrome exited between the poll check and the kill call.
         }
 
-        if(!waitForChromeExit(pid, KILL_WAIT_MS, POLL_INTERVAL_MS)) {
+        if(!waitForChromeExit(pid, { pollIntervalMs: POLL_INTERVAL_MS, timeoutMs: KILL_WAIT_MS })) {
 
           LOG.warn("Chrome process %d did not exit after %s of signal escalation. Proceeding anyway.", pid, formatProseDuration(TERM_WAIT_MS + KILL_WAIT_MS));
         }
@@ -1343,29 +1347,56 @@ export function killStaleChrome(): void {
 }
 
 /**
- * Polls until the Chrome process with the given PID has exited, or the timeout expires. Uses process.kill(pid, 0) to check process existence - throws ESRCH
- * when the process is gone. The wait runs inside the synchronous exit handler, so it reads the port for its instants and sleeps synchronously between them
- * using Atomics.wait() for cross-platform compatibility.
+ * What the Chrome exit wait reads: the bounds its caller hands it, and the clock, liveness check and pause, which default to what production uses and which a
+ * suite hands in so the wait runs on a synthetic process and a virtual clock.
+ */
+export interface ChromeExitWaitOptions {
+
+  // The clock whose monotonic reading the deadline and the loop's test read, so a change of the system clock neither ends the wait early nor stretches it.
+  // Defaults to the system clock.
+  readonly clock?: Clock;
+
+  // Predicate that returns true when the given PID is currently a live process. Defaults to isProcessRunning, which checks with process.kill(pid, 0) and so
+  // signals nothing.
+  readonly isProcessAlive?: (pid: number) => boolean;
+
+  // The synchronous pause between checks, in milliseconds. Defaults to syncSleep, since the wait runs inside the synchronous exit handler, where nothing
+  // asynchronous can run.
+  readonly pause?: (ms: number) => void;
+
+  // Time between existence checks in milliseconds.
+  readonly pollIntervalMs: number;
+
+  // Maximum time to wait in milliseconds.
+  readonly timeoutMs: number;
+}
+
+/**
+ * Polls until the Chrome process with the given PID has exited, or the timeout expires. The wait runs inside the synchronous exit handler, so it checks the
+ * process and pauses synchronously between checks, and it bounds itself on the clock's monotonic reading.
+ *
+ * Exported for unit-test coverage. Production callers reach this only through killStaleChrome, never directly.
+ *
  * @param pid - The Chrome process ID to wait for.
- * @param timeoutMs - Maximum time to wait in milliseconds.
- * @param pollIntervalMs - Time between existence checks in milliseconds.
+ * @param options - The bounds of the wait, and the clock, liveness check and pause it runs on.
  * @returns True if the process exited within the timeout, false otherwise.
  */
-function waitForChromeExit(pid: number, timeoutMs: number, pollIntervalMs: number): boolean {
+export function waitForChromeExit(pid: number, { clock = systemClock, isProcessAlive = isProcessRunning, pause = syncSleep, pollIntervalMs,
+  timeoutMs }: ChromeExitWaitOptions): boolean {
 
-  const deadline = systemClock.now() + timeoutMs;
+  const deadline = clock.monotonic() + timeoutMs;
 
-  while(systemClock.now() < deadline) {
+  while(clock.monotonic() < deadline) {
 
-    if(!isProcessRunning(pid)) {
+    if(!isProcessAlive(pid)) {
 
       return true;
     }
 
-    syncSleep(pollIntervalMs);
+    pause(pollIntervalMs);
   }
 
-  return !isProcessRunning(pid);
+  return !isProcessAlive(pid);
 }
 
 /**
@@ -2586,8 +2617,9 @@ export interface BrowserAdapter {
 export interface BrowserAdapterChromePorts {
 
   // The adapter's time source. The adapter reads it for a launch's evaluate and handshake bounds and its stopwatches, and its monotonic reading for a restart's
-  // logged uptime; the supervisor reads it through the time ports the adapter hands it, the monotonic reading for the launch time it stamps and the wall reading
-  // for the impairment times it stamps, the relaunch governor's failure window, every retry horizon it computes and its sustained-health hold.
+  // logged uptime; the supervisor reads its monotonic reading through the time port the adapter hands it, for the launch time and the impairment times it stamps,
+  // the relaunch governor's failure window, every retry horizon it computes and its sustained-health hold, and the degraded line reads a cooldown's horizon
+  // against that same reading.
   readonly clock: Clock;
 
   // Probes a launched browser's GPU hardware-encoding capabilities and caches the answer codec selection reads. It never rejects.
@@ -2683,11 +2715,14 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
   /* This adapter's capture-readiness supervisor. It owns the lifecycle state (one discriminated union covering every phase from absent to closing) that unifies
    * the browser reference, launch promise, and launch timestamp, and routes every relaunch through one loop-safe governor. The adapter injects the impure
    * ports: launchReadyBrowser (spawn Chrome and run the readiness gate), closeInstance (teardown), the graceful-shutdown flag (no launch once shutdown has
-   * begun), the ports' clock (time) and policy (live config bounds), and onSupervisorStateChange (the loud degraded alarm and the recovery notice). Every path
-   * below goes through it: acquire is its acquire(), and the non-launching reads derive from current() and currentLaunchTime().
+   * begun), the ports' clock (its monotonic reading, the one time source) and policy (live config bounds), and onSupervisorStateChange over that same clock (the
+   * loud degraded alarm and the recovery notice). Every path below goes through it: acquire is its acquire(), and the non-launching reads derive from current()
+   * and currentLaunchTime().
    */
   const browserSupervisor = createBrowserSupervisor({ close: closeInstance, isShuttingDown: (): boolean => gracefulShutdownInProgress, launch: launchReadyBrowser,
-    monotonic: (): number => ports.clock.monotonic(), now: (): number => ports.clock.now(), onStateChange: onSupervisorStateChange, policy: ports.policy });
+    monotonic: (): number => ports.clock.monotonic(),
+    onStateChange: (next: BrowserLifecycle, previous: BrowserLifecycle): void => onSupervisorStateChange({ clock: ports.clock, next, previous }),
+    policy: ports.policy });
 
   /**
    * Relinquishes the current browser's capture readiness and tears down everything that depended on it. This is the single source of truth for "the published browser
@@ -3680,8 +3715,8 @@ export async function closeBrowser(): Promise<void> {
  * 2. Exclude pages associated with active streams, and pages an operation still holds in flight
  * 3. Apply a grace period before closing (to handle race conditions)
  * 4. Preserve at least one page to keep the browser alive
- * @param now - The instant the sweep judges staleness against, read from the interval's own clock so the staleness clocks this sweep starts and the ones it
- * later reads are stamped on one time source.
+ * @param now - The interval clock's monotonic reading the sweep judges staleness against, so the staleness clocks this sweep starts and the ones it later reads
+ * are stamped on one time source and a change of the system clock moves no page's grace.
  */
 export async function cleanupStalePages(now: number): Promise<void> {
 
@@ -3798,22 +3833,22 @@ export async function cleanupStalePages(now: number): Promise<void> {
 }
 
 /**
- * Arms the stale-page sweep's interval on the owner's registry: cleanupStalePages at the owner's clock reading, every interval. Arming under the sweep's key
+ * Arms the stale-page sweep's interval on the owner's registry: cleanupStalePages at the owner's clock's monotonic reading, every interval. Arming under the sweep's key
  * replaces an interval already armed there, so a re-arm leaves one sweep, on the new cadence from the moment it is armed.
  * @param sweep - The running stale-page owner.
  * @param interval - Milliseconds between sweeps.
  */
 function armStalePageSweep(sweep: StalePageSweep, interval: number): void {
 
-  sweep.timers.setInterval(STALE_PAGE_SWEEP_KEY, () => { void cleanupStalePages(sweep.clock.now()); }, interval);
+  sweep.timers.setInterval(STALE_PAGE_SWEEP_KEY, () => { void cleanupStalePages(sweep.clock.monotonic()); }, interval);
 }
 
 /**
  * Starts the periodic stale page cleanup. This should be called once during server startup, after the browser is initialized. The sweep runs indefinitely until
  * stopStalePageCleanup() is called (typically during graceful shutdown), and a saved interval re-arms it through applyStalePageCleanupChanges(). A second start
  * while one is running changes nothing.
- * @param clock - The clock the sweep's interval arms on and whose reading each sweep judges staleness against, so the cadence and the judgment share one time
- * source. Defaults to the system clock.
+ * @param clock - The clock the sweep's interval arms on and whose monotonic reading each sweep judges staleness against, so the cadence and the judgment share
+ * one time source. Defaults to the system clock.
  */
 export function startStalePageCleanup(clock: Clock = systemClock): void {
 

@@ -864,6 +864,10 @@ export interface CreatePageWithCaptureDeps {
   // directions of that decision needs a verdict a test can script.
   readonly awaitCaptureVerdict: (error: unknown) => Promise<Nullable<CaptureProbeOutcome>>;
 
+  // The clock the navigate step measures its deadline on and runs its backoff and its loads on, a static capture's load among them. Production hands the system
+  // clock through defaultCreatePageWithCaptureDeps; a test hands its own, so the tune's page waits run on the timeline it drives.
+  readonly clock: Clock;
+
   readonly emulateCaptureSurface: typeof emulateCaptureSurface;
   readonly getCurrentBrowser: typeof getCurrentBrowser;
   readonly installActivationHeal: typeof installActivationHeal;
@@ -874,7 +878,7 @@ export interface CreatePageWithCaptureDeps {
   readonly syncWindowVisibility: typeof syncWindowVisibility;
 }
 
-const defaultCreatePageWithCaptureDeps: CreatePageWithCaptureDeps = { acquireCaptureStream, awaitCaptureVerdict: noteClassifiedCaptureFailure,
+const defaultCreatePageWithCaptureDeps: CreatePageWithCaptureDeps = { acquireCaptureStream, awaitCaptureVerdict: noteClassifiedCaptureFailure, clock: systemClock,
   emulateCaptureSurface, getCurrentBrowser, installActivationHeal, installStreamPageLogging, openSharedWindowTab, reaffirmCaptureSurface, startOverlayHandling,
   syncWindowVisibility };
 
@@ -1259,13 +1263,14 @@ async function establishPageWithCapture(options: CreatePageWithCaptureOptions, d
           // Navigate with retry under the step's deadline, the one the interception window above is sized from. The retry ladder is this path's own policy,
           // kept separate from channel selection so its bounds do not race the internal click retry loops in channel selection strategies (guideGrid can take
           // 15-20 seconds for binary search + click retries).
-          navigate: async (): Promise<void> => navigateWithRetry({ deadlineMs: navigateBudgetMs, page, profile, signal: options.signal, url: navigationUrl })
+          navigate: async (): Promise<void> => navigateWithRetry({ clock: deps.clock, deadlineMs: navigateBudgetMs, page, profile, signal: options.signal,
+            url: navigationUrl })
         });
 
         return { context: tuneResult.context, strategyDirectTune: tuneResult.directTune ?? false };
       }
 
-      await loadDocument(page, url, { readiness: "load" });
+      await loadDocument(page, url, { clock: deps.clock, readiness: "load" });
 
       // A static capture navigates once and takes the page as-is, with no channel selection or video wait, so it never reaches the tune path's overlay poll. Launch
       // a bounded staticCapture poll so a cookie banner or per-site modal is dismissed on the captured page. There is no controller: the phase's window bounds it and
@@ -1469,6 +1474,9 @@ export function establishmentBudgetMs(navigationAllowanceMs: number): number {
  */
 interface NavigateWithRetryOptions {
 
+  // The clock the step's deadline is measured on, as a difference of its monotonic readings, and its backoff and its loads run on. Defaults to the system clock.
+  readonly clock?: Clock;
+
   // The step's deadline, in milliseconds from its start: the ladder's worst case, computed by the caller from the navigation timeout.
   readonly deadlineMs: number;
 
@@ -1512,14 +1520,14 @@ interface NavigateWithRetryOptions {
  * cause, as Hulu's route names the wait its guide never landed in. The step's own lapse alone names the deadline, because a give-up already names the limit its
  * wait held, so one that arrives as the deadline is spent is stated the same way. The step knows a give-up by its type and a route's lapse by the give-up it
  * carries, and its own lapse is neither, so no message text decides which failures it restates; every other failure leaves as it stands.
- * @param options - The page, its URL, its profile, the stream's signal and the step's deadline. See NavigateWithRetryOptions.
+ * @param options - The page, its URL, its profile, the stream's signal, the step's deadline and the clock it runs on. See NavigateWithRetryOptions.
  * @throws The step's lapse when its deadline ran out, a TimeLimitError stating a give-up, the stream's own reason when it was stopped, or the last attempt's
  *   other failure as it stands.
  */
-async function navigateWithRetry({ deadlineMs, page, profile, signal, url }: NavigateWithRetryOptions): Promise<void> {
+async function navigateWithRetry({ clock = systemClock, deadlineMs, page, profile, signal, url }: NavigateWithRetryOptions): Promise<void> {
 
-  const startedAt = systemClock.now();
-  const remainingMs = (): number => Math.max(0, deadlineMs - (systemClock.now() - startedAt));
+  const startedAt = clock.monotonic();
+  const remainingMs = (): number => Math.max(0, deadlineMs - (clock.monotonic() - startedAt));
 
   // The step's own lapse, one object for the whole step, carrying no cause and naming no wait, so it is no give-up isPageGiveUp reads and leaves as it stands.
   const deadline = formatProseDuration(deadlineMs);
@@ -1533,7 +1541,7 @@ async function navigateWithRetry({ deadlineMs, page, profile, signal, url }: Nav
     await retryOperation({
 
       backoffJitter: CONFIG.recovery.backoffJitter,
-      clock: systemClock,
+      clock,
       description: "page navigation for " + url,
       maxAttempts: CONFIG.streaming.maxNavigationRetries,
       maxBackoffDelay: CONFIG.recovery.maxBackoffDelay,
@@ -1546,7 +1554,7 @@ async function navigateWithRetry({ deadlineMs, page, profile, signal, url }: Nav
           throw stepLapse;
         }
 
-        await navigateToPage(page, url, profile, { ceilingMs });
+        await navigateToPage(page, url, profile, { ceilingMs, clock });
       },
       shouldAbort: () => page.isClosed(),
       shouldPassThrough: (error: unknown): boolean => (error instanceof ProfilePickerError) || endsStep(error),
@@ -1816,9 +1824,10 @@ export async function setupStream(options: StreamSetupOptions, onSourceFailed: M
       /* Skip CDP manifest interception when the channel is locked to screen capture, or when the probe cache already knows this stream's binding resolves to
        * DRM. The per-channel override short-circuits first, so a forced channel never installs the interceptor: nothing intercepts a manifest, no native
        * attempt runs, no probe fires, and the encryption cache stays untouched by that stream. The cache half avoids creating a CDP observer that can produce
-       * nothing a DRM stream could use; every stream carries an identity, ad-hoc URLs included, so that lookup needs no guard.
+       * nothing a DRM stream could use; every stream carries an identity, ad-hoc URLs included, so that lookup needs no guard. The lookup reads the setup clock's
+       * monotonic reading, the timeline the probe ages and stamps its entries on.
        */
-      const skipInterception = (channel?.forceCapture === true) || (getCachedEncryption(probeIdentity, systemClock.now()) === "drm");
+      const skipInterception = (channel?.forceCapture === true) || (getCachedEncryption(probeIdentity, deps.clock.monotonic()) === "drm");
 
       // Build the persistResolution closure for the tuned source. When the resolution layer in selectChannel() converts a category selector to a concrete call sign,
       // this closure writes the result to the user's channel store on that source - the same shape produced when a user manually edits the selector via the web UI.
@@ -2319,7 +2328,8 @@ export function probeCaptureOptions(surface: PixelSize): CaptureStreamOptions {
  * was opened, and the gate's retry loop goes on to its next attempt. The modes differ only in how the acquisition is bounded - see CaptureProbeMode.
  * @param browser - The Chrome instance to probe.
  * @param mode - The operating mode: gate (an acquisition bounded by a signal of its own) or midlife (self-timed acquisition on the lock).
- * @param clock - Clock used for the open, the mid-life self-timing and the teardown confirmation. Defaults to the system clock.
+ * @param clock - Clock used for the open, the mid-life self-timing and the teardown confirmation, the self-timing a difference of its monotonic readings.
+ *   Defaults to the system clock.
  * @param open - The open the attempt's page goes through. Defaults to the tab-selection module's own.
  * @returns Null on success, or an error message string on a failed attempt.
  */
@@ -2390,9 +2400,9 @@ async function attemptCaptureProbe(browser: Browser, mode: CaptureProbeMode, clo
     // MID-LIFE mode: await the acquisition under the lock's signal and self-time it. The turn (owned by the lock) spans the whole task, but the pass/fail
     // CRITERION is the acquisition's own latency against boundMs, measured without racing or abandoning anything, so the teardown that follows never counts
     // against it.
-    const startedAt = clock.now();
+    const startedAt = clock.monotonic();
     const stream = await acquireCaptureStream(page, streamOptions, { signal: mode.signal });
-    const elapsed = clock.now() - startedAt;
+    const elapsed = clock.monotonic() - startedAt;
 
     await teardown(stream);
 
@@ -2478,23 +2488,36 @@ export function classifyCaptureProbeFailure(error: unknown): CaptureProbeOutcome
 }
 
 /**
+ * What one mid-life capture probe runs under: the bound its acquisition is judged against, and the clock it runs on.
+ */
+interface MidlifeProbeOptions {
+
+  // The criterion the probe's acquisition is self-timed against, in milliseconds: the longest the acquisition may take to respond.
+  readonly boundMs: number;
+
+  // The clock the probe's open, its self-timing and its teardown confirmation run on, the self-timing a difference of its monotonic readings. Defaults to the
+  // system clock.
+  readonly clock?: Clock;
+}
+
+/**
  * Runs one capture probe as a task on the capture lock, so it cannot race a concurrent capture acquisition (which would draw a spurious "Cannot capture a tab
  * with an active stream"). The lock holds the turn across the probe's full task - the acquisition plus the stop confirmation inside attemptCaptureProbe - so the
- * next initialization does not start until the probe's capture is fully released. The mid-life probe self-times its acquisition against `timeout`; the lock's
+ * next initialization does not start until the probe's capture is fully released. The mid-life probe self-times its acquisition against its bound; the lock's
  * outer deadline adds a teardown allowance over it as a safety net.
  * @param browser - The Chrome instance to probe.
- * @param timeout - Maximum time in milliseconds to wait for the probe's acquisition to respond (the self-timed criterion).
+ * @param options - The self-timed criterion and the clock the probe runs on. See MidlifeProbeOptions.
  * @returns Captured when the browser started a capture, failed when it could not, inconclusive when the probe never obtained its turn.
  */
-async function probeCaptureSerialized(browser: Browser, timeout: number): Promise<CaptureProbeOutcome> {
+async function probeCaptureSerialized(browser: Browser, { boundMs, clock = systemClock }: MidlifeProbeOptions): Promise<CaptureProbeOutcome> {
 
   try {
 
-    const failure = await captureLock.run((signal: AbortSignal): Promise<Nullable<string>> => attemptCaptureProbe(browser, { boundMs: timeout, kind: "midlife",
-      signal }), {
+    const failure = await captureLock.run((signal: AbortSignal): Promise<Nullable<string>> => attemptCaptureProbe(browser, { boundMs, kind: "midlife", signal },
+      clock), {
 
       deadlineMessage: CAPTURE_PROBE_TIMEOUT_MESSAGE,
-      deadlineMs: timeout + PROBE_TEARDOWN_ALLOWANCE_MS,
+      deadlineMs: boundMs + PROBE_TEARDOWN_ALLOWANCE_MS,
 
       // The probe's wedge is a loud warning only, never a second verdict: by wedge time the detector has already marked this browser from the returned failure
       // (the outer deadline always fires first, because the lock derives the wedge bound to land strictly after the deadline), so a mark raised here would land
@@ -2563,16 +2586,24 @@ async function noteClassifiedCaptureFailure(error: unknown): Promise<Nullable<Ca
  */
 export interface CaptureVerdictDeps {
 
+  // The clock the verdict's probe runs on, handed to the probe each verdict starts. Production hands the system clock through defaultCaptureVerdictDeps; a test
+  // hands its own, so the probe's self-timing runs on the timeline it drives.
+  readonly clock: Clock;
+
   readonly getBrowserInstance: typeof getBrowserInstance;
   readonly getCaptureImpairment: typeof getCaptureImpairment;
   readonly noteBrowserCaptureImpaired: typeof noteBrowserCaptureImpaired;
   readonly noteBrowserCaptureRestored: typeof noteBrowserCaptureRestored;
-  readonly probe: (browser: Browser) => Promise<CaptureProbeOutcome>;
+  readonly probe: (browser: Browser, options: Pick<MidlifeProbeOptions, "clock">) => Promise<CaptureProbeOutcome>;
 }
 
-// The production collaborators, with the probe bound to the criterion every mid-life verdict is judged against.
-const defaultCaptureVerdictDeps: CaptureVerdictDeps = { getBrowserInstance, getCaptureImpairment, noteBrowserCaptureImpaired, noteBrowserCaptureRestored,
-  probe: (browser: Browser): Promise<CaptureProbeOutcome> => probeCaptureSerialized(browser, CAPTURE_PROBE_TIMEOUT_MS) };
+/**
+ * The production collaborators, with the probe bound to the criterion every mid-life verdict is judged against. Exported for unit-test coverage of that bound,
+ * which the probe reaches only through a verdict, so a test hands these with a browser double and a clock of its own and reads the bound the probe judges by.
+ */
+export const defaultCaptureVerdictDeps: CaptureVerdictDeps = { clock: systemClock, getBrowserInstance, getCaptureImpairment, noteBrowserCaptureImpaired,
+  noteBrowserCaptureRestored, probe: (browser: Browser, { clock }: Pick<MidlifeProbeOptions, "clock">): Promise<CaptureProbeOutcome> => probeCaptureSerialized(browser,
+    { boundMs: CAPTURE_PROBE_TIMEOUT_MS, clock }) };
 
 /**
  * Passive mid-life capture-death detection, called from the stream-setup failure path when the failure carries a capture-infrastructure signature. It re-verifies
@@ -2671,7 +2702,7 @@ function startCaptureVerdict(browser: Browser, deps: CaptureVerdictDeps): Promis
 
     try {
 
-      const outcome = await deps.probe(browser);
+      const outcome = await deps.probe(browser, { clock: deps.clock });
 
       switch(outcome.kind) {
 

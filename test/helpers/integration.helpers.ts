@@ -52,6 +52,8 @@ import path from "node:path";
 import { resetSourceDemotion } from "../../src/config/demotion.ts";
 import { setupRoutes } from "../../src/routes/index.ts";
 import { stopPrecaching } from "../../src/browser/precaching.ts";
+import { systemClock } from "homebridge-plugin-utils";
+import { useStreamClock } from "../../src/streaming/streamClock.ts";
 
 /**
  * Prefix for integration-tier temp directory names. Distinct from the unit-tier `TMPDIR_PREFIX` in src/testing/fs.helpers.ts so orphaned temp dirs reveal
@@ -274,6 +276,10 @@ export async function initializePersistence(ctx: IntegrationContext): Promise<vo
 
   // The demotion memory lives in the process alone, so a boot forgets every recent failure as a restart does, and no earlier suite's failures move this one's walks.
   resetSourceDemotion();
+
+  // A boot resets the process's module state as a restart does, so stream delivery runs on the system clock again and no integration suite inherits an earlier
+  // one's clock or the timers armed on it.
+  useStreamClock(systemClock);
 }
 
 /**

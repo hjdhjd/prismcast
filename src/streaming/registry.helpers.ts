@@ -19,6 +19,7 @@ import type { NativeStreamIdentity, SourceAttempt, StreamRegistryEntry } from ".
 import { createHLSState, getNextStreamId, makePendingCaptureIdentity } from "./registry.ts";
 import { registerAbortController, unregisterAbortController } from "../utils/index.ts";
 import { CAPTURE_BASELINE_CODEC } from "../types/index.ts";
+import type { Clock } from "homebridge-plugin-utils";
 import { DEFAULTS } from "../config/userConfig.ts";
 import type { ManifestInterceptionResult } from "../browser/manifestInterceptor.ts";
 import type { Nullable } from "../types/index.ts";
@@ -26,8 +27,8 @@ import { declareKeysOf } from "../testing.helpers.ts";
 import { generateStreamId } from "./setup.ts";
 import { getCaptureCodecString } from "./codec.ts";
 import { getPresetViewport } from "../config/presets.ts";
+import { getStreamClock } from "./streamClock.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
-import { systemClock } from "homebridge-plugin-utils";
 
 /**
  * Compile-time-complete enumeration of every key in StreamRegistryEntry. Pair with assertSameShape in registry.helpers.test.ts to catch drift in either
@@ -112,10 +113,16 @@ export function makeNativeIdentity(overrides: Partial<NativeStreamIdentity> = {}
  * production writes (e.g., "channelName-abc123" or "domain-abc123"). Tests that need a deterministic stream-id-string for log-prefix assertions should set it
  * explicitly via overrides.streamIdStr.
  *
+ * The two starts are read back to back from one clock, as a registration reads them: the stream clock, which a suite sets through useStreamsOnClock(), unless the
+ * caller hands another. A suite whose clock stamps the entry needs to override neither start, and the access stamp's default of 0 reads as long ago on either
+ * clock.
+ *
  * @param overrides - Partial fields to override the defaults. Spread into the returned entry.
+ * @param options - How the entry's starts are read.
+ * @param options.clock - The clock both starts are read from. Defaults to the stream clock.
  * @returns A fully-populated StreamRegistryEntry suitable for use in registry/lifecycle/clients tests.
  */
-export function makeRegistryEntry(overrides: Partial<StreamRegistryEntry> = {}): StreamRegistryEntry {
+export function makeRegistryEntry(overrides: Partial<StreamRegistryEntry> = {}, { clock = getStreamClock() }: { clock?: Clock } = {}): StreamRegistryEntry {
 
   const id = overrides.id ?? getNextStreamId();
   const channelName = overrides.channelName ?? null;
@@ -144,8 +151,8 @@ export function makeRegistryEntry(overrides: Partial<StreamRegistryEntry> = {}):
     probeIdentity: null,
     settings,
     sourceAttempts: [],
-    startMonotonic: systemClock.monotonic(),
-    startTime: Date.now(),
+    startMonotonic: clock.monotonic(),
+    startTime: clock.now(),
     streamIdStr,
     surface: { ...viewport, reason: "preset" },
     url,
@@ -154,14 +161,15 @@ export function makeRegistryEntry(overrides: Partial<StreamRegistryEntry> = {}):
 }
 
 /**
- * Constructs a stream's record of one source attempt with neutral defaults for tests: a tune's attempt still running, labeled by its key, begun at the epoch, and
- * tuning a URL its key names. A row sets the outcome and the settle instant for a record that settled, as the walk writes them.
+ * Constructs a stream's record of one source attempt with neutral defaults for tests: a tune's attempt still running, labeled by its key, begun at a monotonic
+ * start of zero with no duration yet, and tuning a URL its key names. A row sets the outcome, the settle instant and the duration for a record that settled, as
+ * the walk writes them.
  * @param overrides - The record's members to set, its key among them.
  * @returns The record.
  */
 export function makeSourceAttempt(overrides: Partial<SourceAttempt> & Pick<SourceAttempt, "key">): SourceAttempt {
 
-  return { failover: false, icon: { domain: overrides.key + ".test" }, label: overrides.key, outcome: null, settledAt: null, startedAt: 0,
+  return { durationMs: null, failover: false, icon: { domain: overrides.key + ".test" }, label: overrides.key, outcome: null, settledAt: null, startMonotonic: 0,
     url: "https://" + overrides.key + ".test/watch", ...overrides };
 }
 

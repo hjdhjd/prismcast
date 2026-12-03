@@ -14,20 +14,22 @@
  * as its call sign; a channel whose guide name differs from the user's channelSelector by punctuation is filed under the guide's spelling and found through a
  * fuzzy key. Both cases are one cache entry reachable by two names, so entry identity is what recognizes the row, and both are asserted below.
  *
- * A tune and a discovery walk pause on the system clock between their steps - a click's settle, the profile screen's clear poll - and the provider takes no
- * clock, so a row that reaches a pause puts its pauses on the runner's mock timers through mockPagePauses and awaits the provider through the settle it returns,
- * which steps the mocked clock until the provider answers.
+ * A tune and a discovery walk run every wait, poll, pause and load between their steps - a click's settle, the profile screen's clear poll - on the clock their
+ * entry is handed, so a row hands the provider a test clock of its own, which the page doubles read too, and awaits the provider through the settle rowClock
+ * answers, which steps that clock from deadline to deadline until the provider answers. The page functions a row runs against a synthetic document arm timers
+ * of their own, as a page does in Chrome, so a row that drives one of those bounds puts it on the runner's mock timers.
  */
 import type { ChannelSelectionProfile, DocumentLoadBudget, Nullable } from "../../types/index.ts";
 import { DISCOVERY_WALK_TIMEOUT, normalizeChannelName } from "../../browser/tuning/shared.ts";
-import type { FakePage, PauseSettle, PendingPageCall } from "../../testing.helpers.ts";
+import type { FakePage, PendingPageCall } from "../../testing.helpers.ts";
 import { LOG, TimeLimitError, initDebugFilter, registerAbortController, retryOperation, runWithStreamContext, subscribeToLogs,
   unregisterAbortController } from "../../utils/index.ts";
+import { TestClock, advanceUntil, settle as settleQueue } from "homebridge-plugin-utils/testing";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { findCurrentEabFromPrograms, huluProvider, readStatedRowTotal } from "./tuning.ts";
-import { flushMicrotasks, isDocumentReadinessRead, loadedUrlsOf, makeDocumentResponse, makeFakePage, mockPagePauses, settleOnMockTimers,
-  withDocument } from "../../testing.helpers.ts";
+import { flushMicrotasks, isDocumentReadinessRead, loadedUrlsOf, makeDocumentResponse, makeFakePage, withDocument } from "../../testing.helpers.ts";
 import { CONFIG } from "../../config/index.ts";
+import type { Clock } from "homebridge-plugin-utils";
 import type { HuluListingProgram } from "./tuning.ts";
 import { PAGE_WAIT_LIMIT_MS } from "../../types/index.ts";
 import type { Page } from "puppeteer-core";
@@ -37,6 +39,7 @@ import assert from "node:assert/strict";
 import { isCaptureInfrastructureError } from "../../streaming/recovery.ts";
 import { isPageWaitError } from "../../browser/pageWait.ts";
 import { makeProfile } from "../../config/profiles.helpers.ts";
+import { systemClock } from "homebridge-plugin-utils";
 
 // One guide row as readRenderedChannels reads it out of the DOM: the lowercased data-testid name it matches on, the original-cased display name, and the
 // zero-based row number recovered from the row's screen-reader text.
@@ -49,7 +52,7 @@ interface RenderedRow {
 
 interface GuidePage {
 
-  // The mocked clock's reading at each pointer click, in the same order as clicks.
+  // The row clock's reading at each pointer click, in the same order as clicks.
   readonly clickTimes: number[];
 
   // Every coordinate pair clicked, in order.
@@ -72,7 +75,7 @@ interface GuidePage {
   // Every channel name the strategy asked to locate an on-now cell for, in order. The last one is the row it actually clicked.
   readonly locates: string[];
 
-  // Every key press, with the mocked clock's reading as it was pressed.
+  // Every key press, with the row clock's reading as it was pressed.
   readonly presses: readonly { readonly at: number; readonly key: string }[];
 
   // Every read of whether the tab's panel holds no rows, with the page function it handed the page and its arguments, which a row runs against a synthetic
@@ -92,7 +95,7 @@ interface GuidePage {
   // the scrolled-to row, the last row the read after it needs and the wait's bound. A row runs the function against a synthetic document.
   readonly scrollCalls: readonly { readonly args: readonly unknown[]; readonly pageFunction: unknown }[];
 
-  // The mocked clock's reading at each scroll and at each read of the rendered rows, in the order the strategy made them.
+  // The row clock's reading at each scroll and at each read of the rendered rows, in the order the strategy made them.
   readonly scrollReads: readonly { readonly at: number; readonly kind: "read" | "scroll" }[];
 
   // Every scroll offset the strategy asked for, in order. Its length is the probe count that separates a shortcut from a search.
@@ -114,7 +117,7 @@ interface GuidePage {
   // The Page-shaped stub to hand the provider.
   readonly stub: Page;
 
-  // The mocked clock's reading as each wait in waits began, in the same order.
+  // The row clock's reading as each wait in waits began, in the same order.
   readonly waitedAt: number[];
 
   // Every selector the strategy waited for, in order.
@@ -122,11 +125,14 @@ interface GuidePage {
 }
 
 // What a guide stub can be told to withhold: selectors whose first wait rejects, the tab's layout, which leaves the pointer click answering false, reads of the
-// interceptor's resolution that fail before one answers, the rows, which render that long after their wait starts on the runner's mock timers, or never at an
+// interceptor's resolution that fail before one answers, the rows, which render that long after their wait starts on the row's clock, or never at an
 // infinite delay, the tab's panel standing empty until they do when the stub is told so, and the tab's selection after its click, which reads selected that
 // long after the wait for it starts, and at once otherwise, unless the stub is told to fail that read. It can also lay the "Who's Watching?" screen over the
 // guide from the start, which a press on its first profile either clears or leaves standing.
 interface GuidePageOptions {
+
+  // The row's clock, which the double's stamps read and its delayed answers run on.
+  readonly clock: TestClock;
 
   readonly panelEmpty?: boolean;
   readonly playNeverShows?: boolean;
@@ -190,13 +196,90 @@ const PUNCTUATED_LINEUP: RenderedRow[] = [
   { displayName: "Zulu", name: "zulu", rowNumber: 6 }
 ];
 
+// The wall reading a row's clock starts at, an ordinary time of day.
+const ROW_CLOCK_START_MS = Date.UTC(2026, 0, 1);
+
+// How many of the clock's deadlines a settle steps through before it fails: past what the longest row here meets, a walk held to its budget.
+const ROW_CLOCK_STEPS = 2000;
+
+/**
+ * A row's clock and the settle it awaits the provider through.
+ */
+interface RowClock {
+
+  // The clock the row hands the provider's entry and its page doubles, on which every wait, poll, pause and load the provider starts runs.
+  readonly clock: TestClock;
+
+  // Steps the clock from deadline to deadline until the promise settles, at most the steps given, and answers it, a rejection passing through unchanged. A
+  // settle handed no steps reads the promise settled with no time passing.
+  readonly settle: <T>(promise: Promise<T>, steps?: number) => Promise<T>;
+}
+
+/**
+ * Builds a row's clock, seeded at an ordinary time of day, and the settle the row awaits each provider call through.
+ * @returns The clock and its settle.
+ */
+function rowClock(): RowClock {
+
+  const clock = new TestClock(ROW_CLOCK_START_MS);
+
+  const settle = async <T>(promise: Promise<T>, steps = ROW_CLOCK_STEPS): Promise<T> => {
+
+    let settled = false;
+
+    void promise.then(() => { settled = true; }, () => { settled = true; });
+
+    await advanceUntil(clock, () => settled, { description: "the provider to answer", steps });
+
+    return promise;
+  };
+
+  return { clock, settle };
+}
+
+// The step of the time of day the wall-step rows take, forward and back.
+const HOUR_MS = 3600000;
+
+// The steps of the time of day each wall-step row is run across, forward and back, with the word its name carries.
+const WALL_STEPS = [ { direction: "forward", stepMs: HOUR_MS }, { direction: "back", stepMs: -HOUR_MS } ] as const;
+
+/**
+ * Steps a row's clock from deadline to deadline up to an instant on its monotonic timeline and lands on it, letting the queue come to rest at each step, so a
+ * row reads a decision at a point no deadline falls on.
+ * @param clock - The row's clock.
+ * @param instant - The monotonic reading to land on.
+ */
+async function advanceTo(clock: TestClock, instant: number): Promise<void> {
+
+  for(;;) {
+
+    // eslint-disable-next-line no-await-in-loop -- Each step has to come to rest before the clock is asked for its next deadline.
+    await settleQueue();
+
+    const next = clock.nextDeadline;
+
+    if((next === null) || (next > instant)) {
+
+      clock.advance(Math.max(0, instant - clock.monotonic()));
+
+      // eslint-disable-next-line no-await-in-loop -- The landing step comes to rest before the walk returns.
+      await settleQueue();
+
+      return;
+    }
+
+    clock.advance(Math.max(0, next - clock.monotonic()));
+  }
+}
+
 /* makeGuidePage returns a Page-shaped stub for the surfaces guideGridStrategy touches. Every evaluate is dispatched by the source of the page function it was
  * handed, because the strategy's reads are distinguished by what they look for in the DOM rather than by any argument: a marker unique to each read picks the
  * canned answer for it. An evaluate whose source matches nothing throws rather than returning undefined, so a read this stub does not know about surfaces as a
  * failure naming itself instead of as a mystery further down the strategy.
  */
-function makeGuidePage(rows: RenderedRow[] = [], options: GuidePageOptions = {}): GuidePage {
+function makeGuidePage(rows: RenderedRow[], options: GuidePageOptions): GuidePage {
 
+  const { clock } = options;
   const clickTimes: number[] = [];
   const clicks: { x: number; y: number }[] = [];
   const dismissCalls: { args: readonly unknown[]; pageFunction: unknown }[] = [];
@@ -297,7 +380,7 @@ function makeGuidePage(rows: RenderedRow[] = [], options: GuidePageOptions = {})
       }
 
       scrollCalls.push({ args, pageFunction });
-      scrollReads.push({ at: Date.now(), kind: "scroll" });
+      scrollReads.push({ at: clock.now(), kind: "scroll" });
       scrolls.push(step.top);
 
       return null;
@@ -306,7 +389,7 @@ function makeGuidePage(rows: RenderedRow[] = [], options: GuidePageOptions = {})
     // The rendered-row read. Its screen-reader lookup is what distinguishes it from the other reads over the same containers.
     if(source.includes("sr-only")) {
 
-      scrollReads.push({ at: Date.now(), kind: "read" });
+      scrollReads.push({ at: clock.now(), kind: "read" });
 
       return lineup;
     }
@@ -368,7 +451,7 @@ function makeGuidePage(rows: RenderedRow[] = [], options: GuidePageOptions = {})
 
       if(options.selectedAfterMs !== undefined) {
 
-        await new Promise((resolve) => { setTimeout(resolve, options.selectedAfterMs); });
+        await clock.delay(options.selectedAfterMs);
       }
 
       return undefined;
@@ -412,7 +495,7 @@ function makeGuidePage(rows: RenderedRow[] = [], options: GuidePageOptions = {})
 
       press: async (key: string): Promise<undefined> => {
 
-        presses.push({ at: Date.now(), key });
+        presses.push({ at: clock.now(), key });
 
         await Promise.resolve();
 
@@ -424,7 +507,7 @@ function makeGuidePage(rows: RenderedRow[] = [], options: GuidePageOptions = {})
       // A press on the screen's first profile clears a screen that clears, and leaves one that stays.
       click: async (x: number, y: number): Promise<undefined> => {
 
-        clickTimes.push(Date.now());
+        clickTimes.push(clock.now());
         clicks.push({ x, y });
         sequence.push("click " + String(x) + "," + String(y));
 
@@ -449,7 +532,7 @@ function makeGuidePage(rows: RenderedRow[] = [], options: GuidePageOptions = {})
     waitForSelector: async (selector: string, waitOptions?: { signal?: AbortSignal }): Promise<null> => {
 
       waits.push(selector);
-      waitedAt.push(Date.now());
+      waitedAt.push(clock.now());
 
       await Promise.resolve();
 
@@ -462,15 +545,15 @@ function makeGuidePage(rows: RenderedRow[] = [], options: GuidePageOptions = {})
 
         const rendered = Promise.withResolvers<null>();
         const signal = waitOptions?.signal;
-        const timer = Number.isFinite(options.rowsAfterMs) ? setTimeout(() => {
+        const timer = clock.schedule(() => {
 
           rowsRendered = true;
           rendered.resolve(null);
-        }, options.rowsAfterMs) : undefined;
+        }, options.rowsAfterMs);
 
         signal?.addEventListener("abort", () => {
 
-          clearTimeout(timer);
+          timer[Symbol.dispose]();
           rendered.reject(signal.reason);
         }, { once: true });
 
@@ -587,23 +670,23 @@ afterEach(() => {
 
 describe("warm guide cache shortcut", () => {
 
-  test("scrolls straight to a local affiliate's row and clicks its call sign", async (t) => {
+  test("scrolls straight to a local affiliate's row and clicks its call sign", async () => {
 
     /* The first tune has to find the affiliate the hard way: the search converges on the window where "abc" would sort, position inference names the call sign
      * sitting there, and the cross-reference files the network name against the affiliate's own cache entry. That alias is what the second tune resolves, and
      * the row it lands on renders as "WXXD" rather than as anything named "abc" - so recognizing it is a question about which entry the row belongs to.
      */
-    const settle = mockPagePauses(t);
-    const guide = makeGuidePage(AFFILIATE_LINEUP);
+    const { clock, settle } = rowClock();
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { clock });
 
-    const cold = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("abc")));
+    const cold = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("abc"), { clock }));
 
     assert.equal(cold.success, true, "the cold tune finds the affiliate through position inference");
     assert.equal(guide.scrolls.length, 1, "the first tune converges on the affiliate's window in a single probe");
 
     const coldScrolls = guide.scrolls.length;
 
-    const warm = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("abc")));
+    const warm = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("abc"), { clock }));
 
     assert.ok(captured.some((message) => message.includes("Guide cache hit")), "the second tune enters the shortcut rather than searching from cold");
     assert.equal(guide.scrolls.length - coldScrolls, 1, "the shortcut scrolls once to the remembered row and stops there");
@@ -611,21 +694,21 @@ describe("warm guide cache shortcut", () => {
     assert.equal(guide.locates.at(-1), "wxxd", "the row that was clicked is the affiliate's call sign, which is what the guide actually renders");
   });
 
-  test("scrolls straight to a row whose guide spelling differs from the channel selector", async (t) => {
+  test("scrolls straight to a row whose guide spelling differs from the channel selector", async () => {
 
     /* The other way one entry answers to two names: a channelSelector written without the guide's spacing resolves through the fuzzy key lookup. The entry the
      * shortcut trusted is filed under the guide's spelling, so the rendered row never carries the name that was asked for.
      */
-    const settle = mockPagePauses(t);
-    const guide = makeGuidePage(PUNCTUATED_LINEUP);
+    const { clock, settle } = rowClock();
+    const guide = makeGuidePage(PUNCTUATED_LINEUP, { clock });
 
-    const seed = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("C-SPAN 3")));
+    const seed = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("C-SPAN 3"), { clock }));
 
     assert.equal(seed.success, true, "tuning by the guide's own spelling caches the row");
 
     const seedScrolls = guide.scrolls.length;
 
-    const warm = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("C-SPAN3")));
+    const warm = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("C-SPAN3"), { clock }));
 
     assert.ok(captured.some((message) => message.includes("Guide cache hit")), "the fuzzy key resolves to the cached entry and enters the shortcut");
     assert.equal(guide.scrolls.length - seedScrolls, 1, "the shortcut scrolls once to the remembered row and stops there");
@@ -633,34 +716,34 @@ describe("warm guide cache shortcut", () => {
     assert.equal(guide.locates.at(-1), "c-span 3", "the row that was clicked is the one the guide renders, not the spelling the request used");
   });
 
-  test("opens the Channels tab with a pointer click at the tab's own coordinates", async (t) => {
+  test("opens the Channels tab with a pointer click at the tab's own coordinates", async () => {
 
     /* The guide populates its rows for a page that has seen a pointer, so the tab that opens it is clicked the way the on-now cell is: at a point the page
      * resolved, through the full pointer chain. The order is the other half of the assertion, because the tab click is what makes the rows the on-now click
      * needs exist at all.
      */
-    const settle = mockPagePauses(t);
-    const guide = makeGuidePage(AFFILIATE_LINEUP);
+    const { clock, settle } = rowClock();
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { clock });
 
-    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu")));
+    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu"), { clock }));
 
     assert.equal(result.success, true, "the tune succeeds");
     assert.equal(guide.clicks.length, 2, "the tab and the on-now cell, each clicked once");
     assert.deepEqual(guide.clicks[0], TAB_CENTER, "the tab first, at the point it was located at");
   });
 
-  test("clicks the requested name when the row renders under it", async (t) => {
+  test("clicks the requested name when the row renders under it", async () => {
 
     // The ordinary case, where the cached entry's key and the rendered row's name are the same string. Nothing about recognizing an aliased row may change what
     // this one does.
-    const settle = mockPagePauses(t);
-    const guide = makeGuidePage(AFFILIATE_LINEUP);
+    const { clock, settle } = rowClock();
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { clock });
 
-    await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu")));
+    await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu"), { clock }));
 
     const coldScrolls = guide.scrolls.length;
 
-    const warm = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu")));
+    const warm = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu"), { clock }));
 
     assert.equal(warm.success, true, "the warm tune succeeds");
     assert.equal(guide.scrolls.length - coldScrolls, 1, "the shortcut scrolls once to the remembered row");
@@ -668,89 +751,86 @@ describe("warm guide cache shortcut", () => {
     assert.equal(guide.locateBounds.at(-1), 200, "and its read waits to the step's bound");
   });
 
-  test("warns of a click that never opens the play button with the on-now cell as the click's own read finds it", async (t) => {
+  test("warns of a click that never opens the play button with the on-now cell as the click's own read finds it", async () => {
 
     // Every click attempt misses, so the tune reads the page's state for the warning: the point's stack in one read, and the cell through the read the click made.
-    const settle = mockPagePauses(t);
-    const guide = makeGuidePage(AFFILIATE_LINEUP, { playNeverShows: true });
-    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu", PLAY_SELECTOR)));
+    const { clock, settle } = rowClock();
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { clock, playNeverShows: true });
+    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu", PLAY_SELECTOR), { clock }));
 
     assert.equal(result.success, false, "the tune ends on the play button that never showed");
     assert.deepEqual(guide.locates, [ "zulu", "zulu", "zulu", "zulu" ], "each click attempt reads the cell, and the diagnostics read it once more");
     assert.ok(captured.some((message) => message.includes("onNowCell=present") && message.includes("reactHydrated=yes")), "the warning reports what that read found");
   });
 
-  test("fails a tune whose clicks drew no playlist request for the row's channel, after every click attempt", async (t) => {
+  test("fails a tune whose clicks drew no playlist request for the row's channel, after every click attempt", async () => {
 
     /* The release that precedes the clicks sends the page's own request for the channel it opened on, so clicks Hulu swallows leave that channel playing under
      * the tune's name. The interceptor's record still names the opening channel as the last one sent, so each attempt counts as a miss and the tune ends on a
      * failure that names it, where a tune that trusted the click would report the wrong channel as a success.
      */
-    mockPagePauses(t);
+    const { clock, settle } = rowClock();
 
-    const guide = makeGuidePage(AFFILIATE_LINEUP, { playlistChannels: { opening: "opening-channel", sent: "opening-channel" } });
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { clock, playlistChannels: { opening: "opening-channel", sent: "opening-channel" } });
 
-    // The identification wait and each attempt's confirmation run to their bounds here, which together pass the span the settle steps through on its own.
-    const result = await settleOnMockTimers(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu", PLAY_SELECTOR)),
-      { maxSteps: 120, timers: t.mock.timers });
+    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu", PLAY_SELECTOR), { clock }));
 
     assert.equal(result.success, false, "the tune ends on the channel Hulu never switched to");
     assert.match(String(result.reason), /did not switch to zulu/, "and its reason names the switch that never came");
     assert.deepEqual(guide.locates, [ "zulu", "zulu", "zulu", "zulu" ], "each click attempt reads the cell, and the diagnostics read it once more");
   });
 
-  test("accepts clicks that drew a playlist request for a channel other than the one the page opened on", async (t) => {
+  test("accepts clicks that drew a playlist request for a channel other than the one the page opened on", async () => {
 
     // The row's channel was never identified, so the request the clicks drew is known only as one the page did not make on its own.
-    const settle = mockPagePauses(t);
-    const guide = makeGuidePage(AFFILIATE_LINEUP, { playlistChannels: { opening: "opening-channel", sent: "clicked-channel" } });
-    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu", PLAY_SELECTOR)));
+    const { clock, settle } = rowClock();
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { clock, playlistChannels: { opening: "opening-channel", sent: "clicked-channel" } });
+    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu", PLAY_SELECTOR), { clock }));
 
     assert.equal(result.success, true, "the tune ends on the click's own request");
     assert.deepEqual(guide.locates, ["zulu"], "after a single click attempt");
   });
 
-  test("accepts an identified row that is the channel the page opened on, by the row's own identifier", async (t) => {
+  test("accepts an identified row that is the channel the page opened on, by the row's own identifier", async () => {
 
     // The guide's data named the row's channel, and the page opened on that same channel, so the click draws no request of its own and the request the release
     // sent on already carries the row's identifier. Read against the opening channel alone, this tune would be refused while its channel plays.
     await fileIdentifier("Zulu", "uuid-zulu");
 
-    const settle = mockPagePauses(t);
-    const guide = makeGuidePage(AFFILIATE_LINEUP, { playlistChannels: { opening: "uuid-zulu", sent: "uuid-zulu" } });
-    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu", PLAY_SELECTOR)));
+    const { clock, settle } = rowClock();
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { clock, playlistChannels: { opening: "uuid-zulu", sent: "uuid-zulu" } });
+    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu", PLAY_SELECTOR), { clock }));
 
     assert.equal(result.success, true, "the tune ends on the request that carries the row's identifier");
     assert.deepEqual(guide.locates, ["zulu"], "after a single click attempt");
   });
 
-  test("fails a tune whose clicks drew a request for a channel other than the identified row's", async (t) => {
+  test("fails a tune whose clicks drew a request for a channel other than the identified row's", async () => {
 
     // The guide's data named the row's channel, and the request the clicks drew carries another channel that is not the one the page opened on, which is a
     // click that landed on the wrong row. Read against the opening channel alone, that channel would play under the tune's name.
     await fileIdentifier("Zulu", "uuid-zulu");
 
-    mockPagePauses(t);
+    const { clock, settle } = rowClock();
 
-    const guide = makeGuidePage(AFFILIATE_LINEUP, { playlistChannels: { opening: "opening-channel", sent: "uuid-other" } });
-    const result = await settleOnMockTimers(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu", PLAY_SELECTOR)),
-      { maxSteps: 120, timers: t.mock.timers });
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { clock, playlistChannels: { opening: "opening-channel", sent: "uuid-other" } });
+    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu", PLAY_SELECTOR), { clock }));
 
     assert.equal(result.success, false, "the tune ends on the channel its row never got");
     assert.match(String(result.reason), /did not switch to zulu/, "and its reason names the switch that never came");
   });
 
-  test("releases the held playlist before the remembered row's click", async (t) => {
+  test("releases the held playlist before the remembered row's click", async () => {
 
     // A tune that finds its channel at its remembered position ends as a searched tune does: the fast path first, then the held playlist released, then the
     // on-now cell's click, so the request the click draws is not held behind a playlist nothing will swap.
-    const settle = mockPagePauses(t);
-    const guide = makeGuidePage(AFFILIATE_LINEUP);
+    const { clock, settle } = rowClock();
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { clock });
 
-    await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu")));
+    await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu"), { clock }));
 
     const warmFrom = guide.sequence.length;
-    const warm = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu")));
+    const warm = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu"), { clock }));
 
     assert.equal(warm.success, true, "the warm tune succeeds");
     assert.ok(captured.some((message) => message.includes("Guide cache hit")), "through the remembered row");
@@ -761,18 +841,18 @@ describe("warm guide cache shortcut", () => {
 
 describe("cold tune fast path", () => {
 
-  test("returns as soon as the interceptor resolves the tune, skipping the release and the click", async (t) => {
+  test("returns as soon as the interceptor resolves the tune, skipping the release and the click", async () => {
 
     /* The interceptor matches a channel by its name in the guide's own data, so a channel that is not an affiliate resolves on its own, and once it has swapped
      * the playlist request the tune is done: there is no guide to search, nothing left to release and no cell to click. Each of those is asserted by its
      * absence, because a resolution that fell through to them would still report success while doing the work twice.
      */
-    const settle = mockPagePauses(t);
-    const guide = makeGuidePage(AFFILIATE_LINEUP);
+    const { clock, settle } = rowClock();
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { clock });
 
     guide.setSelfResolved(true);
 
-    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu")));
+    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu"), { clock }));
 
     assert.equal(result.success, true, "the resolved fast path is the tune's result");
     assert.deepEqual(guide.scrolls, [], "the tune stops at the resolution rather than searching the guide");
@@ -781,15 +861,15 @@ describe("cold tune fast path", () => {
     assert.deepEqual(guide.clicks, [TAB_CENTER], "the tab that opened the guide is the only click; no second tab click and no cell click follow the resolution");
   });
 
-  test("waits for the interceptor to identify a found row's channel, skipping the release and the click", async (t) => {
+  test("waits for the interceptor to identify a found row's channel, skipping the release and the click", async () => {
 
     /* The rows render from the guide's listing before the details response that names each channel arrives, so a row is found while the interceptor still holds
      * the page's request for the channel it opened on. A release at that moment plays that channel unless the clicks land, so the tune asks the fast path again
      * until the interceptor has swapped the request. Here the interceptor resolves only once a read of it has missed after the search's scroll, wherever on
-     * the mocked clock that falls, so the tune that ends resolved asked again after a miss, and the release and the click are asserted by their absence.
+     * the row's clock that falls, so the tune that ends resolved asked again after a miss, and the release and the click are asserted by their absence.
      */
-    const settle = mockPagePauses(t);
-    const guide = makeGuidePage(AFFILIATE_LINEUP);
+    const { clock, settle } = rowClock();
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { clock });
 
     let readsAtScroll: number | undefined;
 
@@ -807,12 +887,12 @@ describe("cold tune fast path", () => {
         }
       }
 
-      setTimeout(resolveAfterMiss, 1);
+      clock.schedule(resolveAfterMiss, 1);
     };
 
     resolveAfterMiss();
 
-    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu")));
+    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu"), { clock }));
 
     assert.equal(result.success, true, "the tune ends on the interceptor's resolution");
     assert.ok(guide.scrolls.length > 0, "the search found the row before the interceptor resolved");
@@ -820,12 +900,12 @@ describe("cold tune fast path", () => {
     assert.deepEqual(guide.locates, [], "and no on-now cell is looked up for a tune the interceptor resolved");
   });
 
-  test("releases the held playlist and clicks once a found row's channel stays unidentified to the bound", async (t) => {
+  test("releases the held playlist and clicks once a found row's channel stays unidentified to the bound", async () => {
 
     // A channel the guide's data never names is still tuned by its row's click, after the wait for its identification has run its full bound.
-    const settle = mockPagePauses(t);
-    const guide = makeGuidePage(AFFILIATE_LINEUP);
-    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu")));
+    const { clock, settle } = rowClock();
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { clock });
+    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu"), { clock }));
     const foundAt = guide.scrollReads.at(-1)?.at ?? assert.fail("the search read the guide");
 
     assert.equal(result.success, true, "the tune ends on the row's click");
@@ -836,50 +916,44 @@ describe("cold tune fast path", () => {
   test("ends a found row's wait at once with the tune's stream, with no release and no click after it", async (t) => {
 
     // The wait for a found row's channel runs on the stream's page, so it ends with the tune's stream, and a stopped tune releases nothing and clicks nothing.
-    mockPagePauses(t);
+    const { clock, settle } = rowClock();
 
     const stream = new AbortController();
-    const guide = makeGuidePage(AFFILIATE_LINEUP);
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { clock });
 
     registerAbortController("hulu-identify-stream", stream);
     t.after(() => { unregisterAbortController("hulu-identify-stream"); });
 
-    const tuned = runWithStreamContext({ streamId: "hulu-identify-stream" }, async () => huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu")));
+    const tuned = runWithStreamContext({ streamId: "hulu-identify-stream" }, async () => huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu"), { clock }));
 
     // The clock steps until the search has scrolled to the row, and then half a second into the wait that follows it.
-    for(let step = 0; (step < 50) && (guide.scrolls.length === 0); step++) {
-
-      // eslint-disable-next-line no-await-in-loop -- Each step has to settle before the scrolls are read again.
-      await flushMicrotasks();
-
-      t.mock.timers.tick(100);
-    }
+    await advanceUntil(clock, () => guide.scrolls.length > 0, { description: "the search to scroll to the row" });
 
     assert.ok(guide.scrolls.length > 0, "precondition: the search found the row");
 
     await flushMicrotasks();
-    t.mock.timers.tick(500);
+    clock.advance(500);
     await flushMicrotasks();
     stream.abort();
 
-    await assert.rejects(settleOnMockTimers(tuned, { maxSteps: 5, timers: t.mock.timers }), (error: unknown) => error === stream.signal.reason,
+    await assert.rejects(settle(tuned, 0), (error: unknown) => error === stream.signal.reason,
       "the tune left on the stream's reason at once");
     assert.equal(guide.releases(), 0, "the held playlist is not released for a stopped tune");
     assert.deepEqual(guide.locates, [], "and no on-now cell is looked up");
   });
 
-  test("hands the page the guide and its bound after the Escape that dismisses it, and ends the tune with no pause of its own", async (t) => {
+  test("hands the page the guide and its bound after the Escape that dismisses it, and ends the tune with no pause of its own", async () => {
 
     // The guide's leaving the player is waited for in the page, which answers once the center of the viewport is uncovered, here at once, so the tune ends
-    // within a step of the mocked clock after the Escape, short of the 300 ms a pause of its own would hold.
-    const settle = mockPagePauses(t);
-    const guide = makeGuidePage(AFFILIATE_LINEUP);
+    // after the Escape short of the 300 ms a pause of its own would hold.
+    const { clock, settle } = rowClock();
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { clock });
 
     guide.setSelfResolved(true);
 
-    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu")));
+    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu"), { clock }));
     const escape = guide.presses.find((press) => (press.key === "Escape")) ?? assert.fail("the tune pressed Escape");
-    const sinceEscape = Date.now() - escape.at;
+    const sinceEscape = clock.now() - escape.at;
 
     assert.equal(result.success, true, "the resolved fast path is the tune's result");
     assert.deepEqual(guide.dismissCalls.map((call) => call.args), [[ "[data-testid^=\"live-guide\"]", 300 ]],
@@ -894,12 +968,14 @@ describe("cold tune fast path", () => {
      * answers the guide's cell while the guide stands unhidden and the player once it is gone or hidden: a guide already gone, one the page removes, one the
      * page hides by an attribute, and one that stays.
      */
-    const settle = mockPagePauses(t);
-    const guide = makeGuidePage(AFFILIATE_LINEUP);
+    const { clock, settle } = rowClock();
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { clock });
 
     guide.setSelfResolved(true);
 
-    await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu")));
+    await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu"), { clock }));
+
+    t.mock.timers.enable({ apis: ["setTimeout"] });
 
     const { args, pageFunction } = guide.dismissCalls[0] ?? assert.fail("the tune waited for the guide to leave");
     const page = (withGuide: boolean): string => (withGuide ? "<div data-testid=\"live-guide-grid\" id=\"guide\"><div id=\"cell\"></div></div>" : "") +
@@ -965,16 +1041,16 @@ describe("cold tune fast path", () => {
     await never.done;
   });
 
-  test("a resolution that lands before the rows render tunes the channel, with no scroll and no second click of the tab", async (t) => {
+  test("a resolution that lands before the rows render tunes the channel, with no scroll and no second click of the tab", async () => {
 
     // The details response the guide's data request draws can identify the channel while the rows are still to render, so the rows wait answers on the
     // interceptor's resolution: the tune ends there, with no row rendered, no search and no second click of the tab.
-    const settle = mockPagePauses(t);
-    const guide = makeGuidePage(AFFILIATE_LINEUP, { rowsAfterMs: Number.POSITIVE_INFINITY });
+    const { clock, settle } = rowClock();
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { clock, rowsAfterMs: Number.POSITIVE_INFINITY });
 
     guide.setSelfResolved(true);
 
-    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu")));
+    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu"), { clock }));
 
     assert.equal(result.success, true, "the resolution is the tune's result");
     assert.deepEqual(guide.waits, [ "#CHANNELS", GUIDE_ROW_SELECTOR ], "one rows wait, which the resolution answered");
@@ -983,14 +1059,14 @@ describe("cold tune fast path", () => {
     assert.equal(guide.releases(), 0, "nor a release of the playlist the interceptor swapped");
   });
 
-  test("a resolution read that fails leaves the rows wait waiting for the rows", async (t) => {
+  test("a resolution read that fails leaves the rows wait waiting for the rows", async () => {
 
     // A read of the resolution can fail on a context the guide's route destroyed, and that says nothing about the rows, so the wait reads the failure as an
     // unresolved tune and goes on: the rows render a second in, and the tune searches and clicks with no second click of the tab.
-    const settle = mockPagePauses(t);
-    const guide = makeGuidePage(AFFILIATE_LINEUP, { resolveReadFailures: 1, rowsAfterMs: 1000 });
+    const { clock, settle } = rowClock();
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { clock, resolveReadFailures: 1, rowsAfterMs: 1000 });
 
-    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu")));
+    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu"), { clock }));
 
     assert.equal(result.success, true, "the tune succeeds through the guide");
     assert.deepEqual(guide.waits, [ "#CHANNELS", GUIDE_ROW_SELECTOR ], "one rows wait, which the rows answered");
@@ -1055,20 +1131,20 @@ describe("guide channel list", () => {
     // A first click can select the tab and leave its panel empty, which a click on the selected tab fills, so the one rows wait clicks the tab again while the
     // panel stands empty, a second after the tab's click rather than after the wait's start, which the tab's selection holds back a fifth of a second, and
     // answers when the rows show after that.
-    const settle = mockPagePauses(t);
+    const { clock, settle } = rowClock();
     const announced: number[] = [];
     const stop = subscribeToLogs((entry) => {
 
       if(entry.message.includes("panel showed no guide rows")) {
 
-        announced.push(Date.now());
+        announced.push(clock.now());
       }
     });
 
     t.after(stop);
 
-    const guide = makeGuidePage(AFFILIATE_LINEUP, { panelEmpty: true, rowsAfterMs: 1500, selectedAfterMs: 200 });
-    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu")));
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { clock, panelEmpty: true, rowsAfterMs: 1500, selectedAfterMs: 200 });
+    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu"), { clock }));
     const clickedAt = guide.clickTimes[0] ?? 0;
 
     assert.equal(result.success, true, "the tune succeeds once the rows render");
@@ -1079,26 +1155,56 @@ describe("guide channel list", () => {
     assert.ok(captured.includes("Hulu's #CHANNELS panel showed no guide rows a second after its click, so the tab is clicked again."), "in the ruled words");
   });
 
-  test("draws no second click of the tab from rows that show within a second of its click", async (t) => {
+  for(const { direction, stepMs } of WALL_STEPS) {
+
+    test("clicks the tab again a second after its click when the time of day steps " + direction + " an hour", async () => {
+
+      /* The time of day steps an hour once the tab's click has landed, and the second the click is let stand is elapsed time, so the step moves no click: the
+       * rows wait's reads fall a fifth of a second after the click and every quarter second on, and the last read short of a second after the click leaves
+       * the tab alone while the first read past it clicks the tab again.
+       */
+      const { clock, settle } = rowClock();
+      const guide = makeGuidePage(AFFILIATE_LINEUP, { clock, panelEmpty: true, rowsAfterMs: 1500, selectedAfterMs: 200 });
+      const reclicks = (): number => captured.filter((message) => message.includes("panel showed no guide rows")).length;
+      const tuned = huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu"), { clock });
+
+      await advanceUntil(clock, () => guide.clicks.length > 0, { description: "the tab's click" });
+
+      const clickedAt = clock.monotonic();
+
+      clock.stepWall(stepMs);
+
+      await advanceTo(clock, clickedAt + 950);
+
+      assert.equal(reclicks(), 0, "the last read short of a second after the click leaves the tab alone");
+
+      await advanceTo(clock, clickedAt + 1200);
+
+      assert.equal(reclicks(), 1, "and the first read past it clicks the tab again");
+      assert.equal((await settle(tuned)).success, true, "the tune succeeds once the rows render");
+    });
+  }
+
+  test("draws no second click of the tab from rows that show within a second of its click", async () => {
 
     // The tab reads selected a fifth of a second after its click and the rows show seven tenths of a second into their wait, so they show nine tenths of a
     // second after the click, inside the second the click is let stand.
-    const settle = mockPagePauses(t);
-    const guide = makeGuidePage(AFFILIATE_LINEUP, { panelEmpty: true, rowsAfterMs: 700, selectedAfterMs: 200 });
-    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu")));
+    const { clock, settle } = rowClock();
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { clock, panelEmpty: true, rowsAfterMs: 700, selectedAfterMs: 200 });
+    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu"), { clock }));
 
     assert.equal(result.success, true, "the tune succeeds once the rows render");
     assert.ok(!captured.some((message) => message.includes("panel showed no guide rows")), "no second click was started");
     assert.deepEqual(guide.clicks, [ TAB_CENTER, ON_NOW_CENTER ], "the tab once, then the on-now cell");
   });
 
-  test("hands the page the tab and its bound after a landed click, and goes on to the rows with no pause of its own", async (t) => {
+  test("hands the page the tab and its bound after a landed click, and goes on to the rows with no pause of its own", async () => {
 
-    // The tab's selection is waited for in the page, which answers once the tab reads selected, here at once, so the rows wait starts within a step of the
-    // mocked clock after the click, short of the 300 ms a pause of its own would hold.
-    const settle = mockPagePauses(t);
-    const guide = makeGuidePage(AFFILIATE_LINEUP);
-    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu")));
+    // The tab's selection is waited for in the page, which answers once the tab reads selected, here at once, so the rows wait starts after the click short
+    // of the 300 ms a pause of its own would hold.
+    const { clock, settle } = rowClock();
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { clock });
+    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu"), { clock }));
     const sinceClick = (guide.waitedAt[guide.waits.indexOf(GUIDE_ROW_SELECTOR)] ?? 0) - (guide.clickTimes[0] ?? 0);
 
     assert.equal(result.success, true, "the tune succeeds");
@@ -1110,10 +1216,12 @@ describe("guide channel list", () => {
 
     // The wait runs in the page, so the row takes the page function the tune handed the page and runs it against a synthetic document, the observer it arms
     // being the document's own and its bound on the runner's mock timers: a tab already selected, one the page selects, and one never selected.
-    const settle = mockPagePauses(t);
-    const guide = makeGuidePage(AFFILIATE_LINEUP);
+    const { clock, settle } = rowClock();
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { clock });
 
-    await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu")));
+    await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu"), { clock }));
+
+    t.mock.timers.enable({ apis: ["setTimeout"] });
 
     const { args, pageFunction } = guide.selectionReadCalls[0] ?? assert.fail("the tune waited for the tab's selection");
     const waitForSelection = async (): Promise<unknown> => (pageFunction as (selector: string, boundMs: number) => Promise<void>)(String(args[0]),
@@ -1161,23 +1269,23 @@ describe("guide channel list", () => {
   test("drops a second click of the tab still in its settle when the rows show, sending no pointer", async (t) => {
 
     // The second click starts at the first panel read a second past the tab's click and settles for a fifth of a second, and the rows show partway into that
-    // settle, so the rows wait answers and its end drops the click before its pointer goes out. Where the mocked clock's steps land each read is the harness's
-    // own, so the row reads the click's start and asserts the rows did show inside its settle.
-    const settle = mockPagePauses(t);
+    // settle, a tenth of a second in, so the rows wait answers and its end drops the click before its pointer goes out. The row reads the click's start and asserts
+    // the rows did show inside its settle.
+    const { clock, settle } = rowClock();
     const announced: number[] = [];
     const stop = subscribeToLogs((entry) => {
 
       if(entry.message.includes("panel showed no guide rows")) {
 
-        announced.push(Date.now());
+        announced.push(clock.now());
       }
     });
 
     t.after(stop);
 
-    const guide = makeGuidePage(AFFILIATE_LINEUP, { panelEmpty: true, rowsAfterMs: 1000 });
-    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu")));
-    const rowsAt = (guide.waitedAt[guide.waits.indexOf(GUIDE_ROW_SELECTOR)] ?? 0) + 1000;
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { clock, panelEmpty: true, rowsAfterMs: 1100 });
+    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu"), { clock }));
+    const rowsAt = (guide.waitedAt[guide.waits.indexOf(GUIDE_ROW_SELECTOR)] ?? 0) + 1100;
 
     assert.equal(result.success, true, "the tune succeeds once the rows render");
     assert.equal(announced.length, 1, "the second click was started");
@@ -1185,25 +1293,25 @@ describe("guide channel list", () => {
     assert.deepEqual(guide.clicks, [ TAB_CENTER, ON_NOW_CENTER ], "and its pointer never went out: the tab once, then the on-now cell");
   });
 
-  test("leaves a tab whose panel holds rows alone while the rows wait waits for them to show", async (t) => {
+  test("leaves a tab whose panel holds rows alone while the rows wait waits for them to show", async () => {
 
-    const settle = mockPagePauses(t);
-    const guide = makeGuidePage(AFFILIATE_LINEUP, { rowsAfterMs: 3000 });
-    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu")));
+    const { clock, settle } = rowClock();
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { clock, rowsAfterMs: 3000 });
+    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu"), { clock }));
 
     assert.equal(result.success, true, "the tune succeeds once the rows show");
     assert.ok(guide.panelReads() > 0, "the panel was read while the rows wait ran");
     assert.deepEqual(guide.clicks, [ TAB_CENTER, ON_NOW_CENTER ], "and the tab was clicked once, the on-now cell after it");
   });
 
-  test("reads a tab's panel as empty in the page only while the panel the tab names stands in the document with no guide row", async (t) => {
+  test("reads a tab's panel as empty in the page only while the panel the tab names stands in the document with no guide row", async () => {
 
     // The read runs in the page, so the row takes the page function the rows wait handed the page and runs it against a synthetic document: a tab naming an
     // empty panel, a tab naming a panel that holds a row, a tab naming no panel, and a tab naming a panel the document does not hold yet.
-    const settle = mockPagePauses(t);
-    const guide = makeGuidePage(AFFILIATE_LINEUP, { panelEmpty: true, rowsAfterMs: 1500 });
+    const { clock, settle } = rowClock();
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { clock, panelEmpty: true, rowsAfterMs: 1500 });
 
-    await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu")));
+    await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu"), { clock }));
 
     const { args, pageFunction } = guide.panelReadCalls[0] ?? assert.fail("the rows wait read the tab's panel");
     const tab = "<button id=\"CHANNELS\" aria-controls=\"channels-panel\"></button>";
@@ -1217,12 +1325,12 @@ describe("guide channel list", () => {
     assert.equal(readIn(tab), false, "nor a tab whose panel the document does not hold yet");
   });
 
-  test("warns when the tab will not open, and still waits for the rows", async (t) => {
+  test("warns when the tab will not open, and still waits for the rows", async () => {
 
-    const settle = mockPagePauses(t);
-    const guide = makeGuidePage(AFFILIATE_LINEUP, { rejectFirstWaits: ["#CHANNELS"] });
+    const { clock, settle } = rowClock();
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { clock, rejectFirstWaits: ["#CHANNELS"] });
 
-    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu")));
+    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu"), { clock }));
 
     assert.equal(result.success, true, "the tune carries on to the rows, which render");
     assert.ok(captured.some((message) => message.includes("Could not click channel list selector #CHANNELS: Waiting failed for #CHANNELS.")),
@@ -1231,14 +1339,14 @@ describe("guide channel list", () => {
     assert.deepEqual(guide.clicks, [ON_NOW_CENTER], "and no tab click was made, only the on-now cell's");
   });
 
-  test("reaches the row wait when the tab click lands nowhere", async (t) => {
+  test("reaches the row wait when the tab click lands nowhere", async () => {
 
     // A tab with no layout to click answers false, and the list's opening hands over to the row wait at once, waiting for no selection a click never made, with
     // nothing warned.
-    const settle = mockPagePauses(t);
-    const guide = makeGuidePage(AFFILIATE_LINEUP, { tabUnlocated: true });
+    const { clock, settle } = rowClock();
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { clock, tabUnlocated: true });
 
-    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu")));
+    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu"), { clock }));
 
     assert.equal(result.success, true, "the tune succeeds on the rows that rendered");
     assert.deepEqual(guide.waits, [ "#CHANNELS", GUIDE_ROW_SELECTOR ], "the tab's wait, then the row wait");
@@ -1247,13 +1355,13 @@ describe("guide channel list", () => {
     assert.deepEqual(guide.clicks, [ON_NOW_CENTER], "and the on-now cell is the only pointer click");
   });
 
-  test("reaches the row wait when the read of the tab's selection fails", async (t) => {
+  test("reaches the row wait when the read of the tab's selection fails", async () => {
 
     // A selection read that fails after a click that landed is let go, so the list's opening hands over to the row wait with nothing warned.
-    const settle = mockPagePauses(t);
-    const guide = makeGuidePage(AFFILIATE_LINEUP, { selectionReadFails: true });
+    const { clock, settle } = rowClock();
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { clock, selectionReadFails: true });
 
-    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu")));
+    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu"), { clock }));
 
     assert.equal(result.success, true, "the tune succeeds on the rows that rendered");
     assert.equal(guide.selectionReadCalls.length, 1, "precondition: the wait for the tab's selection ran, and failed");
@@ -1261,12 +1369,12 @@ describe("guide channel list", () => {
     assert.deepEqual(guide.waits, [ "#CHANNELS", GUIDE_ROW_SELECTOR ], "and the tab's wait was followed by the row wait");
   });
 
-  test("passes a profile screen over the guide, then opens the channel list", async (t) => {
+  test("passes a profile screen over the guide, then opens the channel list", async () => {
 
-    const settle = mockPagePauses(t);
-    const guide = makeGuidePage(AFFILIATE_LINEUP, { profileScreen: "clears" });
+    const { clock, settle } = rowClock();
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { clock, profileScreen: "clears" });
 
-    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu")));
+    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu"), { clock }));
 
     assert.equal(result.success, true, "the tune succeeds past the screen");
     assert.ok(captured.includes(HULU_CHOSE), "the choice of the first profile is logged");
@@ -1274,14 +1382,15 @@ describe("guide channel list", () => {
     assert.deepEqual(guide.clicks, [ TILE_CENTER, TAB_CENTER, ON_NOW_CENTER ], "the first profile, the tab, then the on-now cell");
   });
 
-  test("ends the tune on the pass's own error when the profile screen stays, with no tab warning and no row wait", async (t) => {
+  test("ends the tune on the pass's own error when the profile screen stays, with no tab warning and no row wait", async () => {
 
     // The screen stands over every control in the guide, so a tab that cannot be opened behind it is not warned about and waited past: the tune ends on the
     // sentence the pass logged.
-    const settle = mockPagePauses(t);
-    const guide = makeGuidePage(AFFILIATE_LINEUP, { profileScreen: "stays" });
+    const { clock, settle } = rowClock();
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { clock, profileScreen: "stays" });
 
-    await assert.rejects(settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu"))), { constructor: ProfilePickerError, message: HULU_STAYED_OPEN },
+    await assert.rejects(settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu"), { clock })),
+      { constructor: ProfilePickerError, message: HULU_STAYED_OPEN },
       "the pass's own error leaves the strategy");
 
     assert.ok(captured.includes(HULU_STAYED_OPEN), "the pass's warning is the one logged");
@@ -1328,18 +1437,18 @@ function guideRowsMarkup(rows: readonly number[]): string {
  */
 describe("guide scrolls", () => {
 
-  test("hands each search scroll its offset, its own row as the last its read needs, and its bound, and reads at once", async (t) => {
+  test("hands each search scroll its offset, its own row as the last its read needs, and its bound, and reads at once", async () => {
 
     // A cold tune's search probes the middle row, and a warm tune's shortcut scrolls to the row it remembers, and each read needs that one row.
-    const settle = mockPagePauses(t);
-    const guide = makeGuidePage(AFFILIATE_LINEUP);
+    const { clock, settle } = rowClock();
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { clock });
 
-    await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu")));
+    await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu"), { clock }));
 
     assert.deepEqual(guide.scrollCalls.map((call) => call.args), [[ { boundMs: 200, firstRow: 9, kind: "scroll", lastRow: 9, top: 900 }, ...STEP_ARGS ]],
       "the search's one probe, at the middle row, waiting on rows alone");
 
-    await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu")));
+    await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu"), { clock }));
 
     assert.deepEqual(guide.scrollCalls.at(-1)?.args, [ { boundMs: 200, firstRow: 6, kind: "scroll", lastRow: 6, top: 600 }, ...STEP_ARGS ],
       "and the shortcut's scroll, at the remembered row");
@@ -1356,25 +1465,25 @@ describe("guide scrolls", () => {
     }
   });
 
-  test("hands each step of a scan the last row of its step", async (t) => {
+  test("hands each step of a scan the last row of its step", async () => {
 
     // A channel the search cannot find falls through to the linear scan, whose steps each need the whole step's rows: the rows the guide holds come in two
     // steps, the second ending on the guide's last row.
-    const settle = mockPagePauses(t);
-    const guide = makeGuidePage(AFFILIATE_LINEUP);
-    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zzz")));
+    const { clock, settle } = rowClock();
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { clock });
+    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zzz"), { clock }));
 
     assert.equal(result.success, false, "a channel the guide does not hold is not found");
     assert.deepEqual(guide.scrollCalls.slice(-2).map((call) => call.args), [ [ { boundMs: 200, firstRow: 0, kind: "scroll", lastRow: 9, top: 0 }, ...STEP_ARGS ],
       [ { boundMs: 200, firstRow: 10, kind: "scroll", lastRow: 19, top: 1000 }, ...STEP_ARGS ] ], "the scan's two steps");
   });
 
-  test("hands a walk's scan step the last row of its step, held to the guide's last row", async (t) => {
+  test("hands a walk's scan step the last row of its step, held to the guide's last row", async () => {
 
-    const settle = mockPagePauses(t);
-    const walkPage = makeWalkPage(FIRST_GUIDE);
+    const { clock, settle } = rowClock();
+    const walkPage = makeWalkPage(FIRST_GUIDE, { clock });
 
-    await settle(huluProvider.discoverChannels(walkPage.page));
+    await settle(huluProvider.discoverChannels(walkPage.page, { clock }));
 
     // The grid metadata read also reads the document's scroll offset, so the scroll is told apart from it by the metadata read's own marker.
     const scrolls = walkPage.evaluations.map((call) => call.args).filter((args) => String(args[0]).includes("documentElement.scrollTop") &&
@@ -1389,10 +1498,12 @@ describe("guide scrolls", () => {
     // The wait runs in the page, so the row takes the page function the tune handed the page and runs it against a synthetic document, the observer it arms
     // being the document's own and its bound on the runner's mock timers: a step's rows all rendered, a step holding only its first row, which a wait for the
     // scrolled-to row alone would answer on at once, and a step whose last row renders before the bound.
-    const settle = mockPagePauses(t);
-    const guide = makeGuidePage(AFFILIATE_LINEUP);
+    const { clock, settle } = rowClock();
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { clock });
 
-    await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu")));
+    await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu"), { clock }));
+
+    t.mock.timers.enable({ apis: ["setTimeout"] });
 
     const { pageFunction } = guide.scrollCalls[0] ?? assert.fail("the tune scrolled the guide");
     const scrollStep = async (): Promise<unknown> => (pageFunction as GuideCellStep)({ boundMs: 200, firstRow: 0, kind: "scroll", lastRow: 9, top: 0 },
@@ -1445,10 +1556,12 @@ describe("guide scrolls", () => {
      * channel's row before its cell, a cell with no box, and rows without the channel. The synthetic document lays nothing out, so a cell with a box is one
      * whose rectangle the row stands in.
      */
-    const settle = mockPagePauses(t);
-    const guide = makeGuidePage(AFFILIATE_LINEUP);
+    const { clock, settle } = rowClock();
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { clock });
 
-    await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu")));
+    await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu"), { clock }));
+
+    t.mock.timers.enable({ apis: ["setTimeout"] });
 
     const { pageFunction } = guide.scrollCalls[0] ?? assert.fail("the tune scrolled the guide");
     const cellRead = async (target: string): Promise<unknown> => (pageFunction as GuideCellStep)({ boundMs: 200, kind: "cell", target }, ...STEP_ARGS);
@@ -1526,12 +1639,12 @@ describe("guide scrolls", () => {
     await neverClickable(guideRowsMarkup(stepRows.filter((row) => (row !== 3))), "rows without the channel");
   });
 
-  test("reads the grid's metadata from the first row the selector it hands the page finds", async (t) => {
+  test("reads the grid's metadata from the first row the selector it hands the page finds", async () => {
 
-    const settle = mockPagePauses(t);
-    const guide = makeGuidePage(AFFILIATE_LINEUP);
+    const { clock, settle } = rowClock();
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { clock });
 
-    await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu")));
+    await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu"), { clock }));
 
     const { args, pageFunction } = guide.gridMetaCalls[0] ?? assert.fail("the tune read the grid's metadata");
 
@@ -1550,10 +1663,12 @@ describe("guide scrolls", () => {
 
   test("the click's read matches a channel the guide writes with a curly apostrophe to the name typed with a straight one", async (t) => {
 
-    const settle = mockPagePauses(t);
-    const guide = makeGuidePage(AFFILIATE_LINEUP);
+    const { clock, settle } = rowClock();
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { clock });
 
-    await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu")));
+    await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu"), { clock }));
+
+    t.mock.timers.enable({ apis: ["setTimeout"] });
 
     const { pageFunction } = guide.scrollCalls[0] ?? assert.fail("the tune scrolled the guide");
     const markup = "<div data-testid=\"live-guide-row\"><div data-testid=\"live-guide-channel-kyber-Kim\u2019s Corner\"></div>" +
@@ -1621,11 +1736,11 @@ function standInFramePage(): { cleared: unknown[]; drawFrame: () => void; releas
  */
 describe("the wait before the play click", () => {
 
-  test("waits for frames between the play button's wait and its click, handing the page its frame bound", async (t) => {
+  test("waits for frames between the play button's wait and its click, handing the page its frame bound", async () => {
 
-    const settle = mockPagePauses(t);
-    const guide = makeGuidePage(AFFILIATE_LINEUP);
-    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu", PLAY_SELECTOR)));
+    const { clock, settle } = rowClock();
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { clock });
+    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu", PLAY_SELECTOR), { clock }));
 
     assert.equal(result.success, true, "the tune clicks the play button and succeeds");
     assert.deepEqual(guide.frameWaitCalls.map((call) => call.args), [[PLAY_FRAME_BOUND_MS]], "the frame wait is handed its bound");
@@ -1636,12 +1751,15 @@ describe("the wait before the play click", () => {
 
   test("answers at its bound when no frame comes, as in a page Chrome does not draw", async (t) => {
 
-    const settle = mockPagePauses(t);
-    const guide = makeGuidePage(AFFILIATE_LINEUP);
+    const { clock, settle } = rowClock();
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { clock });
 
-    await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu", PLAY_SELECTOR)));
+    await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu", PLAY_SELECTOR), { clock }));
 
     const { pageFunction } = guide.frameWaitCalls[0] ?? assert.fail("the tune waited for frames before the play click");
+
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+
     const page = standInFramePage();
 
     try {
@@ -1667,12 +1785,12 @@ describe("the wait before the play click", () => {
     }
   });
 
-  test("answers on the second frame, short of its bound, and clears its bound's timer", async (t) => {
+  test("answers on the second frame, short of its bound, and clears its bound's timer", async () => {
 
-    const settle = mockPagePauses(t);
-    const guide = makeGuidePage(AFFILIATE_LINEUP);
+    const { clock, settle } = rowClock();
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { clock });
 
-    await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu", PLAY_SELECTOR)));
+    await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu", PLAY_SELECTOR), { clock }));
 
     const { pageFunction } = guide.frameWaitCalls[0] ?? assert.fail("the tune waited for frames before the play click");
     const page = standInFramePage();
@@ -1766,6 +1884,7 @@ interface EntryPage {
 // What a guide-entry row varies about its page double.
 interface EntryPageOptions {
 
+  readonly clock?: Clock;
   readonly holdSelectors?: readonly string[];
   readonly linkAfterMs?: number;
   readonly loading?: boolean;
@@ -1783,11 +1902,12 @@ interface EntryPageOptions {
  * @param options - The selectors whose waits stay open, a document still loading, the selectors whose waits reject, a route that never lands, which holds the
  *   frame wait open, the error the frame wait rejects with when a row wants it to fail, a "Who's Watching?" screen over the hub from the start, which a press on
  *   its first profile clears or leaves standing, and how long the screen takes to draw that profile, the hub's network to settle and the Live link to show once
- *   each is waited on, on the runner's mock timers, each answering at once when unset.
+ *   each is waited on, on the row's clock, the system clock unless the row hands one, each answering at once when unset.
  * @returns The double and its event log.
  */
 function makeEntryPage(options: EntryPageOptions = {}): EntryPage {
 
+  const { clock = systemClock } = options;
   const events: string[] = [];
   const rejectSelectors = options.rejectSelectors ?? [];
 
@@ -1798,11 +1918,12 @@ function makeEntryPage(options: EntryPageOptions = {}): EntryPage {
 
   if(options.profileDrawnAfterMs !== undefined) {
 
-    setTimeout(() => { profileDrawn = true; }, options.profileDrawnAfterMs);
+    clock.schedule(() => { profileDrawn = true; }, options.profileDrawnAfterMs);
   }
 
   const fake = makeFakePage({
 
+    clock,
     documentReadyState: (options.loading === true) ? "interactive" : "complete",
     onElementEvaluate: (call) => {
 
@@ -1910,7 +2031,7 @@ function makeEntryPage(options: EntryPageOptions = {}): EntryPage {
 
       if(options.settleMs !== undefined) {
 
-        setTimeout(() => { call.resolve(undefined); }, options.settleMs);
+        clock.schedule(() => { call.resolve(undefined); }, options.settleMs);
 
         return;
       }
@@ -1930,7 +2051,7 @@ function makeEntryPage(options: EntryPageOptions = {}): EntryPage {
 
       if((selector === HULU_LIVE_NAV_SELECTOR) && (options.linkAfterMs !== undefined)) {
 
-        setTimeout(() => { call.resolve({}); }, options.linkAfterMs);
+        clock.schedule(() => { call.resolve({}); }, options.linkAfterMs);
 
         return;
       }
@@ -1967,16 +2088,16 @@ async function navigateHulu(page: Page, url: string, budget: DocumentLoadBudget 
 
 describe("live guide entry", () => {
 
-  test("enters through the hub: loads and settles it, waits for the Live link past any profile screen, arms the frame wait, then clicks the link", async (t) => {
+  test("enters through the hub: loads and settles it, waits for the Live link past any profile screen, arms the frame wait, then clicks the link", async () => {
 
     /* The whole route, in issue order. The guide's own URL is never requested: the hub is the entry, whatever URL the caller asked to be put on. The Live link's
      * wait races a watch for the "Who's Watching?" screen, whose first read follows the wait's start, and the wait's answer is followed by one more read of the
      * screen, so an account that was never prompted reads the screen twice and presses nothing.
      */
-    const settle = mockPagePauses(t);
-    const hulu = makeEntryPage();
+    const { clock, settle } = rowClock();
+    const hulu = makeEntryPage({ clock });
 
-    await settle(navigateHulu(hulu.fake.page, HULU_LIVE_URL));
+    await settle(navigateHulu(hulu.fake.page, HULU_LIVE_URL, { clock }));
 
     assert.deepEqual(hulu.events, [ "goto:" + HULU_LIVE_TV_HUB_URL, "settle", "wait:" + HULU_LIVE_NAV_SELECTOR, "probe", "probe", "waitForFrame",
       "locate:" + HULU_LIVE_NAV_SELECTOR, "hit:" + HULU_LIVE_NAV_SELECTOR, "click" ],
@@ -1984,14 +2105,14 @@ describe("live guide entry", () => {
     assert.deepEqual(loadedUrlsOf(hulu.fake), [HULU_LIVE_TV_HUB_URL], "one document load, at the hub rather than the URL the caller named");
   });
 
-  test("passes a profile screen over the hub, then waits for the Live link again and clicks it", async (t) => {
+  test("passes a profile screen over the hub, then waits for the Live link again and clicks it", async () => {
 
     // The screen arrives with the hub and would swallow the Live link's click, so the wait's answer is followed by the pass, and the link is waited for again on
     // the cleared hub before the route clicks it.
-    const settle = mockPagePauses(t);
-    const hulu = makeEntryPage({ profileScreen: "clears" });
+    const { clock, settle } = rowClock();
+    const hulu = makeEntryPage({ clock, profileScreen: "clears" });
 
-    await settle(navigateHulu(hulu.fake.page, HULU_LIVE_URL));
+    await settle(navigateHulu(hulu.fake.page, HULU_LIVE_URL, { clock }));
 
     assert.equal(hulu.events.filter((event) => event === "wait:" + HULU_LIVE_NAV_SELECTOR).length, 2, "the Live link was waited for before and after the pass");
     assert.ok(captured.includes(HULU_CHOSE), "the choice of the first profile is logged");
@@ -2000,32 +2121,32 @@ describe("live guide entry", () => {
     assert.deepEqual(loadedUrlsOf(hulu.fake), [HULU_LIVE_TV_HUB_URL], "the hub was loaded once, the screen passed in place");
   });
 
-  test("clicks the Live link with the pointer, at the coordinates the link was located at", async (t) => {
+  test("clicks the Live link with the pointer, at the coordinates the link was located at", async () => {
 
     /* What a bare DOM click withholds is the pointer's arrival at the link. Hulu's live page reveals its guide on pointer activity, so the route clicks the way
      * a viewer's mouse does: resolve where the link sits, confirm the link is what paints there, and click that point. A click dispatched at the element
      * instead routes the application and leaves the guide empty.
      */
-    const settle = mockPagePauses(t);
-    const hulu = makeEntryPage();
+    const { clock, settle } = rowClock();
+    const hulu = makeEntryPage({ clock });
 
-    await settle(navigateHulu(hulu.fake.page, HULU_LIVE_URL));
+    await settle(navigateHulu(hulu.fake.page, HULU_LIVE_URL, { clock }));
 
     assert.equal(hulu.fake.mouseClicks.length, 1, "the Live link was clicked once, with the mouse");
     assert.deepEqual(hulu.fake.mouseClicks[0]?.args, [ LIVE_LINK_CENTER.x, LIVE_LINK_CENTER.y ], "at the coordinates the link was located at");
     assert.equal(hulu.fake.elementEvaluations.length, 0, "and nothing was clicked inside the page");
   });
 
-  test("asks the frame wait for the main frame on the guide's path and nothing else", async (t) => {
+  test("asks the frame wait for the main frame on the guide's path and nothing else", async () => {
 
     /* The predicate is what the whole route turns on, so it is read back off the recorded call and exercised directly rather than inferred from the wait having
      * been made at all. The frame of another identity carries an empty URL, which is what a just-attached child frame reports: the predicate has to answer on
      * identity before it parses anything, because parsing an empty URL throws inside Puppeteer's own filter.
      */
-    const settle = mockPagePauses(t);
-    const hulu = makeEntryPage();
+    const { clock, settle } = rowClock();
+    const hulu = makeEntryPage({ clock });
 
-    await settle(navigateHulu(hulu.fake.page, HULU_LIVE_URL));
+    await settle(navigateHulu(hulu.fake.page, HULU_LIVE_URL, { clock }));
 
     const routeWait = hulu.fake.frameWaits[0];
 
@@ -2047,27 +2168,27 @@ describe("live guide entry", () => {
     assert.equal(predicate({ url: (): string => "" }), false, "and a frame of another identity is answered without its URL being read");
   });
 
-  test("enters the guide through the home hub on a discovery walk", async (t) => {
+  test("enters the guide through the home hub on a discovery walk", async () => {
 
     // Discovery and the tune share the one route, and a walk loads the home hub where a tune loads the Live TV hub, because a login that left no profile chosen
     // meets the "Who's Watching?" screen at the home hub alone. The walk reaches the guide's Channels tab wait from there.
-    const settle = mockPagePauses(t);
-    const walk = makeEntryPage({ rejectSelectors: ["#CHANNELS"] });
-    const { channels: discovered } = await settle(huluProvider.discoverChannels(walk.fake.page));
+    const { clock, settle } = rowClock();
+    const walk = makeEntryPage({ clock, rejectSelectors: ["#CHANNELS"] });
+    const { channels: discovered } = await settle(huluProvider.discoverChannels(walk.fake.page, { clock }));
 
     assert.deepEqual(discovered, [], "the walk stops where this row withholds the Channels tab");
     assert.deepEqual(loadedUrlsOf(walk.fake), [HULU_HOME_HUB_URL], "having entered through the home hub");
     assert.ok(walk.events.includes("wait:#CHANNELS"), "and reached the Channels tab wait");
   });
 
-  test("passes a profile screen at the home hub on a discovery walk, then goes on into the guide", async (t) => {
+  test("passes a profile screen at the home hub on a discovery walk, then goes on into the guide", async () => {
 
     // The guide read after a login is where the account's first profile gets chosen, so the walk that meets the screen at the home hub chooses it and carries on
     // to the Live link and the guide's Channels tab rather than stopping there.
-    const settle = mockPagePauses(t);
-    const walk = makeEntryPage({ profileScreen: "clears", rejectSelectors: ["#CHANNELS"] });
+    const { clock, settle } = rowClock();
+    const walk = makeEntryPage({ clock, profileScreen: "clears", rejectSelectors: ["#CHANNELS"] });
 
-    await settle(huluProvider.discoverChannels(walk.fake.page));
+    await settle(huluProvider.discoverChannels(walk.fake.page, { clock }));
 
     assert.ok(captured.includes(HULU_CHOSE), "the choice of the first profile is logged");
     assert.equal(walk.events.filter((event) => event === "wait:" + HULU_LIVE_NAV_SELECTOR).length, 2, "the Live link was waited for before and after the pass");
@@ -2085,18 +2206,18 @@ describe("live guide entry", () => {
       "the Live link's wait rejects the whole entry");
   });
 
-  test("fails the navigation in the route's own words when the route never lands, its frame wait given up at the navigation timeout", async (t) => {
+  test("fails the navigation in the route's own words when the route never lands, its frame wait given up at the navigation timeout", async () => {
 
     /* The frame wait runs through the page wait, which gives it up at the navigation timeout. The page wait's give-up names only the frame wait, so the route
      * names what did not happen and states the give-up after its own sentence, carrying it as the cause, as a plain failure the capture-fault classifier reads
      * as the site's rather than as a time limit of PrismCast's own. The hub's document is still loading, as Hulu's documents always are, so the ceiling alone
-     * ends the wait. The clock steps past the navigation timeout, so the settle takes twice its default steps.
+     * ends the wait.
      */
-    mockPagePauses(t);
+    const { clock, settle } = rowClock();
 
-    const hulu = makeEntryPage({ loading: true, routeNeverLands: true });
+    const hulu = makeEntryPage({ clock, loading: true, routeNeverLands: true });
 
-    await assert.rejects(settleOnMockTimers(navigateHulu(hulu.fake.page, HULU_LIVE_URL), { maxSteps: 200, timers: t.mock.timers }), (error: unknown) => {
+    await assert.rejects(settle(navigateHulu(hulu.fake.page, HULU_LIVE_URL, { clock })), (error: unknown) => {
 
       assert.ok(error instanceof Error, "the failure is an Error");
       assert.ok(isPageWaitError(error.cause), "which carries the page wait's give-up as the cause");
@@ -2113,16 +2234,16 @@ describe("live guide entry", () => {
     assert.ok(hulu.events.includes("locate:" + HULU_LIVE_NAV_SELECTOR), "the click was issued before the wait was given up on");
   });
 
-  test("gives the route up at the navigation timeout when the Live link never shows, naming its own lapse over the page wait's give-up", async (t) => {
+  test("gives the route up at the navigation timeout when the Live link never shows, naming its own lapse over the page wait's give-up", async () => {
 
     // Handed no budget, as on a walk, the link wait runs through the page wait with the navigation timeout as its ceiling and its stall window, and the route
     // words its give-up as its own lapse, as it does the frame wait's, so the navigate step retries the hub. The hub's document is still loading, as Hulu's
     // documents always are, so the ceiling alone ends the wait.
-    mockPagePauses(t);
+    const { clock, settle } = rowClock();
 
-    const hulu = makeEntryPage({ holdSelectors: [HULU_LIVE_NAV_SELECTOR], loading: true });
+    const hulu = makeEntryPage({ clock, holdSelectors: [HULU_LIVE_NAV_SELECTOR], loading: true });
 
-    await assert.rejects(settleOnMockTimers(navigateHulu(hulu.fake.page, HULU_LIVE_URL), { maxSteps: 200, timers: t.mock.timers }), (error: unknown) => {
+    await assert.rejects(settle(navigateHulu(hulu.fake.page, HULU_LIVE_URL, { clock })), (error: unknown) => {
 
       assert.ok(!isPageWaitError(error), "the route fails with its own lapse rather than the page wait's give-up");
 
@@ -2155,66 +2276,93 @@ describe("live guide entry", () => {
     });
   });
 
-  test("completes a route inside its budget when the hub settles 2.8 seconds into a 10 second ceiling and the Live link shows after it", async (t) => {
+  test("completes a route inside its budget when the hub settles 2.8 seconds into a 10 second ceiling and the Live link shows after it", async () => {
 
     // A reload's budget is its ceiling, and a hub that spends some of it settling leaves the route's waits the rest, which a link that shows in time fits. The
     // link shows 6.8 seconds in, and the click's own pauses follow it.
-    mockPagePauses(t);
+    const { clock, settle } = rowClock();
 
-    const hulu = makeEntryPage({ linkAfterMs: 4000, settleMs: 2800 });
-    const startedAt = Date.now();
-    const entered = navigateHulu(hulu.fake.page, HULU_LIVE_URL, { ceilingMs: 10000 }).then(() => Date.now() - startedAt);
-    const at = await settleOnMockTimers(entered, { maxSteps: 200, timers: t.mock.timers });
+    const hulu = makeEntryPage({ clock, linkAfterMs: 4000, settleMs: 2800 });
+    const startedAt = clock.now();
+    const entered = navigateHulu(hulu.fake.page, HULU_LIVE_URL, { ceilingMs: 10000, clock }).then(() => clock.now() - startedAt);
+    const at = await settle(entered);
 
     assert.ok((at >= 6800) && (at < 10000), "the route landed after the link showed and inside its ceiling");
     assert.equal(hulu.events.at(-1), "click", "on the Live link's click");
   });
 
-  test("gives the route up at its budget's ceiling when the Live link never shows, the link's window what the hub's load left", async (t) => {
+  test("gives the route up at its budget's ceiling when the Live link never shows, the link's window what the hub's load left", async () => {
 
     // The hub settles 2.8 seconds into a 10 second ceiling, so the link's wait holds the 7.2 seconds left rather than the navigation timeout, and the link
     // wait's give-up names that window: the route ends inside the ceiling it was handed.
-    mockPagePauses(t);
+    const { clock, settle } = rowClock();
 
-    const hulu = makeEntryPage({ holdSelectors: [HULU_LIVE_NAV_SELECTOR], settleMs: 2800 });
-    const startedAt = Date.now();
-    const entered = navigateHulu(hulu.fake.page, HULU_LIVE_URL, { ceilingMs: 10000 }).then(() => 0, (error: unknown) => ({ at: Date.now() - startedAt, error }));
-    const { at, error } = await settleOnMockTimers(entered, { maxSteps: 200, timers: t.mock.timers }) as { at: number; error: Error };
+    const hulu = makeEntryPage({ clock, holdSelectors: [HULU_LIVE_NAV_SELECTOR], settleMs: 2800 });
+    const startedAt = clock.now();
+    const entered = navigateHulu(hulu.fake.page, HULU_LIVE_URL, { ceilingMs: 10000, clock }).then(() => 0, (error: unknown) => ({ at: clock.now() - startedAt, error }));
+    const { at, error } = await settle(entered) as { at: number; error: Error };
 
     assert.equal(at, 10000, "the route gave up at its ceiling");
     assert.equal(error.message, "Hulu's Live TV hub did not route to the live guide: The wait for Hulu's Live link reached its 7.2 second limit; the page showed no " +
       "activity.", "naming the window the hub's load left");
   });
 
-  test("restarts a wait the profile screen's pass superseded with only what the pass left of the budget", async (t) => {
+  for(const { direction, stepMs } of WALL_STEPS) {
 
-    // The screen shows over the hub, so the pass supersedes the link's first wait, answers the screen in half a second, and the link is waited on again with what
+    test("gives the route up at its budget's ceiling when the time of day steps " + direction + " an hour", async () => {
+
+      // The time of day steps an hour a second into the hub's 2.8 second settle, and what the route has spent of its 10 second ceiling is elapsed time, so the
+      // step moves no window: the Live link's wait holds what the hub's load left, and the route holds a millisecond short of its ceiling and gives up at it.
+      const { clock } = rowClock();
+      const hulu = makeEntryPage({ clock, holdSelectors: [HULU_LIVE_NAV_SELECTOR], settleMs: 2800 });
+      const startedAt = clock.monotonic();
+
+      let result: unknown = null;
+      const ended = (): unknown => result;
+
+      clock.schedule(() => { clock.stepWall(stepMs); }, 1000);
+      void navigateHulu(hulu.fake.page, HULU_LIVE_URL, { ceilingMs: 10000, clock }).then(() => { result = "routed"; }, (error: unknown) => { result = error; });
+
+      await advanceTo(clock, startedAt + 9999);
+
+      assert.equal(ended(), null, "the route holds a millisecond short of its ceiling");
+
+      await advanceTo(clock, startedAt + 10000);
+
+      assert.equal((ended() as Error).message, "Hulu's Live TV hub did not route to the live guide: The wait for Hulu's Live link reached its 7.2 second " +
+        "limit; the page showed no activity.", "and gives up at it, the link's window what the hub's load left");
+    });
+  }
+
+  test("restarts a wait the profile screen's pass superseded with only what the pass left of the budget", async () => {
+
+    // The screen shows over the hub, so the pass supersedes the link's first wait, answers the screen at its press's settle, and the link is waited on again with what
     // is left of a 10 second ceiling, read as the wait restarts, so the route still gives up at its ceiling.
-    mockPagePauses(t);
+    const { clock, settle } = rowClock();
 
-    const hulu = makeEntryPage({ holdSelectors: [HULU_LIVE_NAV_SELECTOR], profileScreen: "clears" });
-    const startedAt = Date.now();
-    const entered = navigateHulu(hulu.fake.page, HULU_LIVE_URL, { ceilingMs: 10000 }).then(() => 0, (error: unknown) => ({ at: Date.now() - startedAt, error }));
-    const { at, error } = await settleOnMockTimers(entered, { maxSteps: 200, timers: t.mock.timers }) as { at: number; error: Error };
+    const hulu = makeEntryPage({ clock, holdSelectors: [HULU_LIVE_NAV_SELECTOR], profileScreen: "clears" });
+    const startedAt = clock.now();
+    const entered = navigateHulu(hulu.fake.page, HULU_LIVE_URL, { ceilingMs: 10000, clock }).then(() => 0, (error: unknown) => ({ at: clock.now() - startedAt, error }));
+    const { at, error } = await settle(entered) as { at: number; error: Error };
 
     assert.equal(at, 10000, "the route gave up at its ceiling, the pass inside it");
-    assert.equal(error.message, "Hulu's Live TV hub did not route to the live guide: The wait for Hulu's Live link reached its 9.5 second limit; the page showed no " +
-      "activity.", "the restarted wait holding the 9.5 seconds the pass left");
+    assert.equal(error.message, "Hulu's Live TV hub did not route to the live guide: The wait for Hulu's Live link reached its 9.8 second limit; the page showed no " +
+      "activity.", "the restarted wait holding the 9.8 seconds the pass left");
   });
 
-  test("gives the route up at once when the profile screen's pass spent the whole budget, naming the budget it ran out of", async (t) => {
+  test("gives the route up at once when the profile screen's pass spent the whole budget, naming the budget it ran out of", async () => {
 
     /* The pass runs outside the budget, its waits holding their own ceilings, so a screen that draws its first profile only a second into a 300 millisecond
      * ceiling is still answered, the profile pressed as it draws and the screen cleared by the press 1.2 seconds in, after the click's settle. The restarted
-     * wait then gives up at once as a wait whose ceiling ran out rather than starting a wait it has no time for. The settle steps a millisecond at a time, so
-     * the route's end reads within a few steps of the instant the pass's own sleeps put it at.
+     * wait then gives up at once as a wait whose ceiling ran out rather than starting a wait it has no time for. The settle steps from deadline to deadline, so
+     * the route's end reads at the instant the pass's own sleeps put it at.
      */
-    mockPagePauses(t);
+    const { clock, settle } = rowClock();
 
-    const hulu = makeEntryPage({ holdSelectors: [HULU_LIVE_NAV_SELECTOR], profileDrawnAfterMs: 1000, profileScreen: "clears" });
-    const startedAt = Date.now();
-    const entered = navigateHulu(hulu.fake.page, HULU_LIVE_URL, { ceilingMs: 300 }).then(() => 0, (error: unknown) => ({ at: Date.now() - startedAt, error }));
-    const { at, error } = await settleOnMockTimers(entered, { maxSteps: 2000, stepMs: 1, timers: t.mock.timers }) as { at: number; error: Error };
+    const hulu = makeEntryPage({ clock, holdSelectors: [HULU_LIVE_NAV_SELECTOR], profileDrawnAfterMs: 1000, profileScreen: "clears" });
+    const startedAt = clock.now();
+    const entered = navigateHulu(hulu.fake.page, HULU_LIVE_URL, { ceilingMs: 300, clock }).then(() => 0, (error: unknown) => ({ at: clock.now() - startedAt, error }));
+    const { at, error } = await settle(entered) as { at: number; error: Error };
 
     assert.ok((at >= 1200) && (at < 1250), "the route gave up as the pass ended, once the profile drawn a second in was chosen, " + String(at) + "ms");
     assert.equal(error.message, "Hulu's Live TV hub did not route to the live guide: The wait for Hulu's Live link reached its 300ms limit; the page showed no " +
@@ -2225,51 +2373,51 @@ describe("live guide entry", () => {
     assert.ok(!captured.some((message) => message.startsWith("Hulu's profile selection screen")), "and gave neither of its warnings");
   });
 
-  test("leaves a navigate attempt bounded at the route's ceiling on its bound, the route failing after it on the pass's own error", async (t) => {
+  test("leaves a navigate attempt bounded at the route's ceiling on its bound, the route failing after it on the pass's own error", async () => {
 
     /* The navigate step runs the route as a retry attempt bounded at what is left of its deadline, the ceiling it hands the route, and a failure once the
      * deadline is spent passes through unwarned. The pass runs outside the route's budget, its waits holding their own ceilings, so the attempt leaves on its
      * bound, and the route, which the attempt's wait leaves running, fails a whole clear after the press on the pass's error and warning.
      */
-    mockPagePauses(t);
+    const { clock, settle } = rowClock();
 
-    const hulu = makeEntryPage({ holdSelectors: [HULU_LIVE_NAV_SELECTOR], profileScreen: "stays" });
+    const hulu = makeEntryPage({ clock, holdSelectors: [HULU_LIVE_NAV_SELECTOR], profileScreen: "stays" });
     const stepLapse = new TimeLimitError("The page did not finish loading within 300ms.");
-    const startedAt = Date.now();
-    const entering = navigateHulu(hulu.fake.page, HULU_LIVE_URL, { ceilingMs: 300 });
-    const routeEnded = entering.then(() => null, (error: unknown) => ({ at: Date.now() - startedAt, error }));
-    const attemptEnded = retryOperation({ description: "Hulu's route", maxAttempts: 1, operation: async (): Promise<void> => entering,
-      shouldPassThrough: (): boolean => true, timeoutMs: 300, timeoutReason: stepLapse }).then(() => null, (error: unknown) => ({ at: Date.now() - startedAt, error }));
-    const attempt = await settleOnMockTimers(attemptEnded, { timers: t.mock.timers });
+    const startedAt = clock.now();
+    const entering = navigateHulu(hulu.fake.page, HULU_LIVE_URL, { ceilingMs: 300, clock });
+    const routeEnded = entering.then(() => null, (error: unknown) => ({ at: clock.now() - startedAt, error }));
+    const attemptEnded = retryOperation({ clock, description: "Hulu's route", maxAttempts: 1, operation: async (): Promise<void> => entering,
+      shouldPassThrough: (): boolean => true, timeoutMs: 300, timeoutReason: stepLapse }).then(() => null, (error: unknown) => ({ at: clock.now() - startedAt, error }));
+    const attempt = await settle(attemptEnded);
 
     assert.equal(attempt?.error, stepLapse, "the attempt leaves on its bound's own lapse");
     assert.equal(attempt.at, 300, "at the route's ceiling");
     assert.ok(!captured.includes(HULU_STAYED_OPEN), "before the pass has warned");
 
-    const route = await settleOnMockTimers(routeEnded, { timers: t.mock.timers });
+    const route = await settle(routeEnded);
 
     assert.ok((route?.error instanceof ProfilePickerError) && (route.error.message === HULU_STAYED_OPEN), "the route fails after it on the pass's own error");
-    assert.equal(route.at, 5400, "a whole clear after the press");
+    assert.equal(route.at, 5200, "a whole clear after the press, which its settle put a fifth of a second in");
     assert.equal(captured.filter((message) => message === HULU_STAYED_OPEN).length, 1, "and the pass warns once");
   });
 
   test("ends the route at once with the tune's stream, with the stream's reason", async (t) => {
 
     // The route's waits run on the stream's page, so they end with the tune's stream as every such wait does, rather than holding a hub nobody is waiting on.
-    mockPagePauses(t);
+    const { clock, settle } = rowClock();
 
     const stream = new AbortController();
-    const hulu = makeEntryPage({ holdSelectors: [HULU_LIVE_NAV_SELECTOR] });
+    const hulu = makeEntryPage({ clock, holdSelectors: [HULU_LIVE_NAV_SELECTOR] });
 
     registerAbortController("hulu-route-stream", stream);
     t.after(() => { unregisterAbortController("hulu-route-stream"); });
 
-    const entered = runWithStreamContext({ streamId: "hulu-route-stream" }, async () => navigateHulu(hulu.fake.page, HULU_LIVE_URL));
+    const entered = runWithStreamContext({ streamId: "hulu-route-stream" }, async () => navigateHulu(hulu.fake.page, HULU_LIVE_URL, { clock }));
 
     await flushMicrotasks();
     stream.abort();
 
-    await assert.rejects(settleOnMockTimers(entered, { maxSteps: 5, timers: t.mock.timers }), (error: unknown) => error === stream.signal.reason,
+    await assert.rejects(settle(entered, 0), (error: unknown) => error === stream.signal.reason,
       "the route left on the stream's reason at once");
   });
 });
@@ -2362,16 +2510,18 @@ interface WalkPage extends FakePage {
  *   selector whose waits reject on the page's first walk, which is the walk's fast exit; the page reads a row holds open to settle itself, the grid read or the
  *   row read; a "Who's Watching?" screen laid over the hub from the start or over the guide at the Channels tab's wait, which a press on its first profile
  *   clears or leaves standing; a document still loading; guide rows that never render, whose waits stay open, or that render that long after their wait starts
- *   on the runner's mock timers; a tab panel that stands empty until the rows render, which it holds otherwise; and a tab that reads selected that long after
+ *   on the row's clock; a tab panel that stands empty until the rows render, which it holds otherwise; and a tab that reads selected that long after
  *   the wait for its selection starts, at once otherwise.
  * @returns The page double.
  */
-function makeWalkPage(rows: readonly RenderedRow[], options: { detailsRead?: (call: PendingPageCall<unknown>) => void; gridTotal?: number; hold?: "grid" | "rows";
+function makeWalkPage(rows: readonly RenderedRow[], options: { clock?: Clock; detailsRead?: (call: PendingPageCall<unknown>) => void; gridTotal?: number;
+  hold?: "grid" | "rows";
   installFails?: boolean; loading?: boolean; panelEmpty?: boolean; profileScreen?: { at: "hub" | "tab"; clears: boolean };
   readOf?: (step: number) => Nullable<readonly RenderedRow[]>;
   rejectFirstWalkAt?: string; rowsAfterMs?: number; rowsNeverRender?: boolean; selectedAfterMs?: number;
   statedTotal?: (read: number) => Nullable<number>; } = {}): WalkPage {
 
+  const { clock = systemClock } = options;
   const held = Promise.withResolvers<PendingPageCall<unknown>>();
   const installsAtLoads: number[] = [];
 
@@ -2386,6 +2536,7 @@ function makeWalkPage(rows: readonly RenderedRow[], options: { detailsRead?: (ca
 
   const fake = makeFakePage({
 
+    clock,
     documentReadyState: (options.loading === true) ? "interactive" : "complete",
     onEvaluate: (call) => {
 
@@ -2447,7 +2598,7 @@ function makeWalkPage(rows: readonly RenderedRow[], options: { detailsRead?: (ca
           call.resolve(undefined);
         } else {
 
-          setTimeout(() => { call.resolve(undefined); }, options.selectedAfterMs);
+          clock.schedule(() => { call.resolve(undefined); }, options.selectedAfterMs);
         }
       } else if(source.includes("aria-controls")) {
 
@@ -2529,7 +2680,7 @@ function makeWalkPage(rows: readonly RenderedRow[], options: { detailsRead?: (ca
 
       if((options.rowsAfterMs !== undefined) && (call.args[0] === GUIDE_ROW_SELECTOR)) {
 
-        setTimeout(() => {
+        clock.schedule(() => {
 
           rowsRendered = true;
           call.resolve({});
@@ -2554,13 +2705,13 @@ function makeWalkPage(rows: readonly RenderedRow[], options: { detailsRead?: (ca
 }
 
 /**
- * Steps the row's mock timers until the walk reaches the read its page double holds open, so the row can act while the walk is held at that read. The walk's
- * pauses run on the mocked clock, so the clock has to move for the walk to get there.
+ * Steps the row's clock until the walk reaches the read its page double holds open, so the row can act while the walk is held at that read. The walk's
+ * pauses run on that clock, so the clock has to move for the walk to get there.
  * @param walkPage - The walk's page double, holding the grid read or the row read.
- * @param settle - The row's settle on its mock timers.
+ * @param settle - The row's settle on its clock.
  * @returns The read, still pending.
  */
-async function heldRead(walkPage: WalkPage, settle: PauseSettle): Promise<PendingPageCall<unknown>> {
+async function heldRead(walkPage: WalkPage, settle: RowClock["settle"]): Promise<PendingPageCall<unknown>> {
 
   return settle(walkPage.held);
 }
@@ -2615,12 +2766,12 @@ describe("Hulu's walk against the rows its guide counts", () => {
   // The rows one scan step renders: the step's ten and the three past them the virtualizer keeps in view, so a read overlaps the next one's.
   const windowOf = (guide: readonly RenderedRow[]) => (step: number): readonly RenderedRow[] => guide.slice(step * 10, (step * 10) + 13);
 
-  test("a total growing from 9 to 130 scans all of them and claims the whole lineup", async (t) => {
+  test("a total growing from 9 to 130 scans all of them and claims the whole lineup", async () => {
 
-    const settle = mockPagePauses(t);
+    const { clock, settle } = rowClock();
     const guide = guideOf(130);
-    const fake = makeWalkPage(guide, { gridTotal: 9, readOf: windowOf(guide), statedTotal: (read) => ((read === 0) ? 9 : 130) });
-    const { channels, complete } = await settle(huluProvider.discoverChannels(fake.page));
+    const fake = makeWalkPage(guide, { clock, gridTotal: 9, readOf: windowOf(guide), statedTotal: (read) => ((read === 0) ? 9 : 130) });
+    const { channels, complete } = await settle(huluProvider.discoverChannels(fake.page, { clock }));
 
     assert.equal(channels.length, 130, "the walk read every row the guide came to state");
     assert.equal(complete, true, "and claims the whole lineup");
@@ -2631,44 +2782,45 @@ describe("Hulu's walk against the rows its guide counts", () => {
     assert.equal(scrolls.at(-1)?.lastRow, 129, "and its last step waits for the last row the guide stated, past the nine the grid measured");
   });
 
-  test("a step missing rows leaves the draft unmarked, and overlapping windows count each row once", async (t) => {
+  test("a step missing rows leaves the draft unmarked, and overlapping windows count each row once", async () => {
 
-    const settle = mockPagePauses(t);
+    const { clock, settle } = rowClock();
     const guide = guideOf(20);
 
     // The windows hold 13 and 8 rows, 21 reads over 18 rows, so a count of reads would pass the 20 the guide states.
-    const fake = makeWalkPage(guide, { readOf: (step) => ((step === 1) ? guide.slice(10, 18) : guide.slice(0, 13)) });
-    const { channels, complete } = await settle(huluProvider.discoverChannels(fake.page));
+    const fake = makeWalkPage(guide, { clock, readOf: (step) => ((step === 1) ? guide.slice(10, 18) : guide.slice(0, 13)) });
+    const { channels, complete } = await settle(huluProvider.discoverChannels(fake.page, { clock }));
 
     assert.equal(channels.length, 18, "the walk answers what it read");
     assert.equal(complete, false, "short of the rows its guide counts");
     assert.equal(huluProvider.getCachedChannels(), null, "so no reader is served it as the whole lineup");
   });
 
-  test("a read that finds no rows at a step leaves the draft unmarked", async (t) => {
+  test("a read that finds no rows at a step leaves the draft unmarked", async () => {
 
-    const settle = mockPagePauses(t);
+    const { clock, settle } = rowClock();
     const guide = guideOf(20);
-    const { complete } = await settle(huluProvider.discoverChannels(makeWalkPage(guide, { readOf: (step) => ((step === 1) ? null : guide.slice(0, 10)) }).page));
+    const fake = makeWalkPage(guide, { clock, readOf: (step) => ((step === 1) ? null : guide.slice(0, 10)) });
+    const { complete } = await settle(huluProvider.discoverChannels(fake.page, { clock }));
 
     assert.equal(complete, false, "the rows of the step that read nothing are missing");
   });
 
-  test("a row with no number counts toward no total", async (t) => {
+  test("a row with no number counts toward no total", async () => {
 
-    const settle = mockPagePauses(t);
+    const { clock, settle } = rowClock();
     const guide = guideOf(10).map((row) => ((row.rowNumber === 4) ? { ...row, rowNumber: -1 } : row));
-    const { channels, complete } = await settle(huluProvider.discoverChannels(makeWalkPage(guide).page));
+    const { channels, complete } = await settle(huluProvider.discoverChannels(makeWalkPage(guide, { clock }).page, { clock }));
 
     assert.equal(channels.length, 10, "the row's channel is still read");
     assert.equal(complete, false, "and nine numbered rows fall short of the ten the guide states");
   });
 
-  test("two rows sharing a name still count as two rows, so a walk that read every row claims the whole lineup", async (t) => {
+  test("two rows sharing a name still count as two rows, so a walk that read every row claims the whole lineup", async () => {
 
-    const settle = mockPagePauses(t);
+    const { clock, settle } = rowClock();
     const guide = guideOf(10).map((row) => ((row.rowNumber === 5) ? { ...row, displayName: "Channel 004", name: "channel 004" } : row));
-    const { channels, complete } = await settle(huluProvider.discoverChannels(makeWalkPage(guide).page));
+    const { channels, complete } = await settle(huluProvider.discoverChannels(makeWalkPage(guide, { clock }).page, { clock }));
 
     assert.equal(channels.length, 9, "the walk answers one channel for the shared name");
     assert.equal(complete, true, "and every row the guide states was read");
@@ -2676,13 +2828,13 @@ describe("Hulu's walk against the rows its guide counts", () => {
 
   test("a stated total that falls from 20 to 10 with 15 rows read leaves the draft unmarked and warns with the counts", async (t) => {
 
-    const settle = mockPagePauses(t);
+    const { clock, settle } = rowClock();
     const warn = t.mock.method(LOG, "warn", () => { /* The line is read from the mock's calls. */ });
     const guide = guideOf(20);
     // The page answers the walk's details read, so the walk's one warning is the count's.
-    const fake = makeWalkPage(guide, { detailsRead: (call) => { call.resolve(FIRST_GUIDE_DETAILS); },
+    const fake = makeWalkPage(guide, { clock, detailsRead: (call) => { call.resolve(FIRST_GUIDE_DETAILS); },
       readOf: (step) => ((step === 1) ? guide.slice(10, 15) : guide.slice(0, 10)), statedTotal: (read) => ((read === 0) ? 20 : 10) });
-    const { complete } = await settle(huluProvider.discoverChannels(fake.page));
+    const { complete } = await settle(huluProvider.discoverChannels(fake.page, { clock }));
 
     assert.equal(complete, false, "the largest total the guide stated stands");
     assert.deepEqual(warn.mock.calls.map((call) => call.arguments.slice(1)), [[ 15, 20 ]], "the warning names the rows read and that total");
@@ -2690,11 +2842,11 @@ describe("Hulu's walk against the rows its guide counts", () => {
 
   test("a guide that states no total leaves the draft unmarked, whatever the walk read", async (t) => {
 
-    const settle = mockPagePauses(t);
+    const { clock, settle } = rowClock();
     const warn = t.mock.method(LOG, "warn", () => { /* The line is read from the mock's calls. */ });
     // The page answers the walk's details read, so the walk's one warning is the count's.
     const { channels, complete } = await settle(huluProvider.discoverChannels(makeWalkPage(guideOf(5),
-      { detailsRead: (call) => { call.resolve(FIRST_GUIDE_DETAILS); }, statedTotal: () => null }).page));
+      { clock, detailsRead: (call) => { call.resolve(FIRST_GUIDE_DETAILS); }, statedTotal: () => null }).page, { clock }));
 
     assert.equal(channels.length, 5, "the walk answers what it read");
     assert.equal(complete, false, "and no total read means no claim");
@@ -2704,16 +2856,16 @@ describe("Hulu's walk against the rows its guide counts", () => {
 
 describe("Hulu channel discovery", () => {
 
-  test("a walk that reads the guide replaces the held lineup whole, which serves readers until the read lands", async (t) => {
+  test("a walk that reads the guide replaces the held lineup whole, which serves readers until the read lands", async () => {
 
-    const settle = mockPagePauses(t);
+    const { clock, settle } = rowClock();
 
-    await settle(huluProvider.discoverChannels(makeWalkPage(FIRST_GUIDE).page));
+    await settle(huluProvider.discoverChannels(makeWalkPage(FIRST_GUIDE, { clock }).page, { clock }));
 
     assert.deepEqual(lineupNames(huluProvider.getCachedChannels()), [ "Alpha Network", "Bravo Network" ], "precondition: the first walk left its lineup cached");
 
-    const fake = makeWalkPage(SECOND_GUIDE, { hold: "rows" });
-    const walk = huluProvider.discoverChannels(fake.page);
+    const fake = makeWalkPage(SECOND_GUIDE, { clock, hold: "rows" });
+    const walk = huluProvider.discoverChannels(fake.page, { clock });
     const read = await heldRead(fake, settle);
 
     assert.deepEqual(lineupNames(huluProvider.getCachedChannels()), [ "Alpha Network", "Bravo Network" ], "the held lineup answers while the walk reads the guide");
@@ -2725,28 +2877,29 @@ describe("Hulu channel discovery", () => {
       "the read replaced the held lineup, dropping the channel it lacks");
   });
 
-  test("a walk whose guide entry fails keeps the held lineup", async (t) => {
+  test("a walk whose guide entry fails keeps the held lineup", async () => {
 
-    const settle = mockPagePauses(t);
+    const { clock, settle } = rowClock();
 
-    await settle(huluProvider.discoverChannels(makeWalkPage(FIRST_GUIDE).page));
+    await settle(huluProvider.discoverChannels(makeWalkPage(FIRST_GUIDE, { clock }).page, { clock }));
 
-    const { channels: failed } = await settle(huluProvider.discoverChannels(makeWalkPage(SECOND_GUIDE, { rejectFirstWalkAt: HULU_LIVE_NAV_SELECTOR }).page));
+    const refused = makeWalkPage(SECOND_GUIDE, { clock, rejectFirstWalkAt: HULU_LIVE_NAV_SELECTOR });
+    const { channels: failed } = await settle(huluProvider.discoverChannels(refused.page, { clock }));
 
     assert.deepEqual(failed, [], "the failed walk answers an empty list");
     assert.deepEqual(lineupNames(huluProvider.getCachedChannels()), [ "Alpha Network", "Bravo Network" ], "and the held lineup stands");
   });
 
-  test("a walk its caller stops keeps the held lineup, even with the complete read it made", async (t) => {
+  test("a walk its caller stops keeps the held lineup, even with the complete read it made", async () => {
 
     // The page closes while the scan's last read is out, so the walk finishes that read, fills its draft and marks it complete before it returns: the only rule
     // standing between the draft and the live cache is the closed page.
-    const settle = mockPagePauses(t);
+    const { clock, settle } = rowClock();
 
-    await settle(huluProvider.discoverChannels(makeWalkPage(FIRST_GUIDE).page));
+    await settle(huluProvider.discoverChannels(makeWalkPage(FIRST_GUIDE, { clock }).page, { clock }));
 
-    const fake = makeWalkPage(SECOND_GUIDE, { hold: "rows" });
-    const walk = huluProvider.discoverChannels(fake.page);
+    const fake = makeWalkPage(SECOND_GUIDE, { clock, hold: "rows" });
+    const walk = huluProvider.discoverChannels(fake.page, { clock });
     const read = await heldRead(fake, settle);
 
     fake.setClosed(true);
@@ -2756,14 +2909,14 @@ describe("Hulu channel discovery", () => {
     assert.deepEqual(lineupNames(huluProvider.getCachedChannels()), [ "Alpha Network", "Bravo Network" ], "and the held lineup stands");
   });
 
-  test("a walk whose deadline closes its page keeps the held lineup, even when the guide answers after the close", async (t) => {
+  test("a walk whose deadline closes its page keeps the held lineup, even when the guide answers after the close", async () => {
 
-    const settle = mockPagePauses(t);
+    const { clock, settle } = rowClock();
 
-    await settle(huluProvider.discoverChannels(makeWalkPage(FIRST_GUIDE).page));
+    await settle(huluProvider.discoverChannels(makeWalkPage(FIRST_GUIDE, { clock }).page, { clock }));
 
-    const fake = makeWalkPage(SECOND_GUIDE, { hold: "grid" });
-    const walk = huluProvider.discoverChannels(fake.page);
+    const fake = makeWalkPage(SECOND_GUIDE, { clock, hold: "grid" });
+    const walk = huluProvider.discoverChannels(fake.page, { clock });
     const read = await heldRead(fake, settle);
 
     fake.setClosed(true);
@@ -2773,19 +2926,19 @@ describe("Hulu channel discovery", () => {
     assert.deepEqual(lineupNames(huluProvider.getCachedChannels()), [ "Alpha Network", "Bravo Network" ], "and the held lineup stands");
   });
 
-  test("a walk that throws keeps the entries a tune filled, even with a details response its page drew", async (t) => {
+  test("a walk that throws keeps the entries a tune filled, even with a details response its page drew", async () => {
 
     // The tune's entries leave the live cache unmarked, which any read would replace, and a details response the walk's page draws lands before its grid read
     // rejects.
-    const settle = mockPagePauses(t);
+    const { clock, settle } = rowClock();
     const tunePage = makeWalkPage([]);
 
     assert.equal(await huluProvider.strategy.resolveDirectUrl?.("Tuned Network", tunePage.page), null, "a cold tune resolves no direct URL");
 
     tunePage.emit("response", detailsResponse([{ id: "uuid-tuned", name: "Tuned Network" }]));
 
-    const fake = makeWalkPage(SECOND_GUIDE, { hold: "grid" });
-    const walk = huluProvider.discoverChannels(fake.page);
+    const fake = makeWalkPage(SECOND_GUIDE, { clock, hold: "grid" });
+    const walk = huluProvider.discoverChannels(fake.page, { clock });
     const read = await heldRead(fake, settle);
 
     fake.emit("response", detailsResponse([{ id: "uuid-walked", name: "Walked Network" }]));
@@ -2799,19 +2952,19 @@ describe("Hulu channel discovery", () => {
     assert.equal(await liveHoldsIdentifier("Walked Network"), false, "and none of the walk's read reached the live cache");
   });
 
-  test("a walk that finds no guide grid keeps the entries a tune filled, even with a details response its page drew", async (t) => {
+  test("a walk that finds no guide grid keeps the entries a tune filled, even with a details response its page drew", async () => {
 
     // The tune's entries leave the live cache unmarked, which any committed read would replace, and a details response the walk's page draws lands before its
     // grid read finds no grid. The walk returns nothing, so its draft never commits, whatever its listeners filed in it.
-    const settle = mockPagePauses(t);
+    const { clock, settle } = rowClock();
     const tunePage = makeWalkPage([]);
 
     assert.equal(await huluProvider.strategy.resolveDirectUrl?.("Tuned Network", tunePage.page), null, "a cold tune resolves no direct URL");
 
     tunePage.emit("response", detailsResponse([{ id: "uuid-tuned", name: "Tuned Network" }]));
 
-    const fake = makeWalkPage(SECOND_GUIDE, { hold: "grid" });
-    const walk = huluProvider.discoverChannels(fake.page);
+    const fake = makeWalkPage(SECOND_GUIDE, { clock, hold: "grid" });
+    const walk = huluProvider.discoverChannels(fake.page, { clock });
     const read = await heldRead(fake, settle);
 
     fake.emit("response", detailsResponse([{ id: "uuid-walked", name: "Walked Network" }]));
@@ -2825,13 +2978,13 @@ describe("Hulu channel discovery", () => {
     assert.equal(await liveHoldsIdentifier("Walked Network"), false, "and none of the walk's read reached the live cache");
   });
 
-  test("a walk files a local affiliate under its network's name and tags it, and the commit carries the alias and the tag to the live cache", async (t) => {
+  test("a walk files a local affiliate under its network's name and tags it, and the commit carries the alias and the tag to the live cache", async () => {
 
     // The walk's affiliate inference writes an alias and a tag on the affiliate's entry in its draft, which reach the live cache only through the commit.
     // The details read gives the affiliate the identifier the direct-URL resolver answers from, so finding it by the network's name reads the alias.
-    const settle = mockPagePauses(t);
-    const fake = makeWalkPage(AFFILIATE_GUIDE, { detailsRead: (call) => { call.resolve(detailsAnswer([{ id: "uuid-wxxd", name: "WXXD" }])); }, hold: "rows" });
-    const walk = huluProvider.discoverChannels(fake.page);
+    const { clock, settle } = rowClock();
+    const fake = makeWalkPage(AFFILIATE_GUIDE, { clock, detailsRead: (call) => { call.resolve(detailsAnswer([{ id: "uuid-wxxd", name: "WXXD" }])); }, hold: "rows" });
+    const walk = huluProvider.discoverChannels(fake.page, { clock });
     const read = await heldRead(fake, settle);
 
     read.resolve(AFFILIATE_GUIDE);
@@ -2842,16 +2995,17 @@ describe("Hulu channel discovery", () => {
       "and its cached lineup tags the affiliate with its network");
   });
 
-  test("a retry on the same page reads into a draft of its own, which commits", async (t) => {
+  test("a retry on the same page reads into a draft of its own, which commits", async () => {
 
     // The incomplete-walk retry reruns discovery on the page the first walk used. The first walk ends before its scan, so the details read is the retry's, and
     // its answer has to reach the retry's own draft, which the identifier it carries shows.
-    const settle = mockPagePauses(t);
-    const fake = makeWalkPage(FIRST_GUIDE, { detailsRead: (call) => { call.resolve(FIRST_GUIDE_DETAILS); }, hold: "rows", rejectFirstWalkAt: HULU_LIVE_NAV_SELECTOR });
+    const { clock, settle } = rowClock();
+    const fake = makeWalkPage(FIRST_GUIDE, { clock, detailsRead: (call) => { call.resolve(FIRST_GUIDE_DETAILS); }, hold: "rows",
+      rejectFirstWalkAt: HULU_LIVE_NAV_SELECTOR });
 
-    assert.deepEqual((await settle(huluProvider.discoverChannels(fake.page))).channels, [], "the first walk on the page found nothing");
+    assert.deepEqual((await settle(huluProvider.discoverChannels(fake.page, { clock }))).channels, [], "the first walk on the page found nothing");
 
-    const walk = huluProvider.discoverChannels(fake.page);
+    const walk = huluProvider.discoverChannels(fake.page, { clock });
     const read = await heldRead(fake, settle);
 
     read.resolve(FIRST_GUIDE);
@@ -2862,13 +3016,13 @@ describe("Hulu channel discovery", () => {
     assert.equal(fake.listeners.length, 0, "and neither walk left a listener on the page");
   });
 
-  test("a walk's listener leaves a details response its page draws unread, since the walk's details read files every identifier", async (t) => {
+  test("a walk's listener leaves a details response its page draws unread, since the walk's details read files every identifier", async () => {
 
     // Reading a response's body pulls it across from the browser, and a guide read's own details read already carries every channel's identifier, so a
     // details response the guide read's page draws, its own read's included, is never read in Node.
-    const settle = mockPagePauses(t);
-    const fake = makeWalkPage(FIRST_GUIDE, { hold: "rows" });
-    const walk = huluProvider.discoverChannels(fake.page);
+    const { clock, settle } = rowClock();
+    const fake = makeWalkPage(FIRST_GUIDE, { clock, hold: "rows" });
+    const walk = huluProvider.discoverChannels(fake.page, { clock });
     const read = await heldRead(fake, settle);
 
     let bodyReads = 0;
@@ -2912,23 +3066,23 @@ describe("Hulu channel discovery", () => {
     // The walk opens the channel list through the tune's own tab click and row wait, so a panel the first click left empty gets the same second click a second
     // after the tab's click, which the tab's selection holds back a fifth of a second, announced the same way, and the walk reads the guide once its rows
     // render.
-    const settle = mockPagePauses(t);
+    const { clock, settle } = rowClock();
     const announced: number[] = [];
     const stop = subscribeToLogs((entry) => {
 
       if(entry.message.includes("panel showed no guide rows")) {
 
-        announced.push(Date.now());
+        announced.push(clock.now());
       }
     });
 
     t.after(stop);
 
-    const fake = makeWalkPage(FIRST_GUIDE, { panelEmpty: true, rowsAfterMs: 1500, selectedAfterMs: 200 });
+    const fake = makeWalkPage(FIRST_GUIDE, { clock, panelEmpty: true, rowsAfterMs: 1500, selectedAfterMs: 200 });
     const tabLocates = (): number => fake.evaluations.filter((call) => ((call.args[0] as { name?: string }).name === "locateSelectorCoordinate") &&
       (call.args[1] === "#CHANNELS")).length;
 
-    assert.deepEqual(lineupNames((await settle(huluProvider.discoverChannels(fake.page))).channels), [ "Alpha Network", "Bravo Network" ],
+    assert.deepEqual(lineupNames((await settle(huluProvider.discoverChannels(fake.page, { clock }))).channels), [ "Alpha Network", "Bravo Network" ],
       "the walk reads the guide once the rows render");
     assert.deepEqual(fake.selectorWaits.map((call) => call.args[0]), [ HULU_LIVE_NAV_SELECTOR, "#CHANNELS", GUIDE_ROW_SELECTOR ],
       "the Live link's wait, the tab's wait, then one rows wait");
@@ -2941,34 +3095,34 @@ describe("Hulu channel discovery", () => {
     assert.ok(((announced[0] ?? 0) - tabClickedAt >= 1000) && ((announced[0] ?? 0) - tabClickedAt < 1250), "a second after the tab's click");
   });
 
-  test("a walk passes a profile screen over the guide and reads the lineup", async (t) => {
+  test("a walk passes a profile screen over the guide and reads the lineup", async () => {
 
-    const settle = mockPagePauses(t);
-    const fake = makeWalkPage(FIRST_GUIDE, { profileScreen: { at: "tab", clears: true } });
+    const { clock, settle } = rowClock();
+    const fake = makeWalkPage(FIRST_GUIDE, { clock, profileScreen: { at: "tab", clears: true } });
 
-    assert.deepEqual(lineupNames((await settle(huluProvider.discoverChannels(fake.page))).channels), [ "Alpha Network", "Bravo Network" ],
+    assert.deepEqual(lineupNames((await settle(huluProvider.discoverChannels(fake.page, { clock }))).channels), [ "Alpha Network", "Bravo Network" ],
       "the walk reads the guide past the screen");
     assert.ok(captured.includes(HULU_CHOSE), "the choice of the first profile is logged");
     assert.equal(fake.selectorWaits.filter((call) => call.args[0] === "#CHANNELS").length, 2, "the tab was waited for again once the screen was passed");
   });
 
-  test("a walk whose hub shows a profile screen the pass cannot answer ends on the pass's error rather than finding nothing", async (t) => {
+  test("a walk whose hub shows a profile screen the pass cannot answer ends on the pass's error rather than finding nothing", async () => {
 
     // Finding nothing would earn the walk its incomplete-walk retry, which would enter through the same screen, so the pass's own error ends the walk at the hub.
-    const settle = mockPagePauses(t);
-    const fake = makeWalkPage(FIRST_GUIDE, { profileScreen: { at: "hub", clears: false } });
+    const { clock, settle } = rowClock();
+    const fake = makeWalkPage(FIRST_GUIDE, { clock, profileScreen: { at: "hub", clears: false } });
 
-    await assert.rejects(settle(huluProvider.discoverChannels(fake.page)), { constructor: ProfilePickerError, message: HULU_STAYED_OPEN },
+    await assert.rejects(settle(huluProvider.discoverChannels(fake.page, { clock })), { constructor: ProfilePickerError, message: HULU_STAYED_OPEN },
       "the pass's own error leaves the walk");
     assert.ok(!fake.selectorWaits.some((call) => call.args[0] === "#CHANNELS"), "before the walk reached the Channels tab");
   });
 
-  test("a walk whose guide shows a profile screen the pass cannot answer ends on the pass's error rather than finding nothing", async (t) => {
+  test("a walk whose guide shows a profile screen the pass cannot answer ends on the pass's error rather than finding nothing", async () => {
 
-    const settle = mockPagePauses(t);
-    const fake = makeWalkPage(FIRST_GUIDE, { profileScreen: { at: "tab", clears: false } });
+    const { clock, settle } = rowClock();
+    const fake = makeWalkPage(FIRST_GUIDE, { clock, profileScreen: { at: "tab", clears: false } });
 
-    await assert.rejects(settle(huluProvider.discoverChannels(fake.page)), { constructor: ProfilePickerError, message: HULU_STAYED_OPEN },
+    await assert.rejects(settle(huluProvider.discoverChannels(fake.page, { clock })), { constructor: ProfilePickerError, message: HULU_STAYED_OPEN },
       "the pass's own error leaves the walk");
     assert.ok(!fake.selectorWaits.some((call) => call.args[0] === GUIDE_ROW_SELECTOR), "before the walk waited for any row");
   });
@@ -3009,28 +3163,28 @@ function identifierMisses(): number {
 
 describe("Hulu's guide read of every channel's identifier", () => {
 
-  test("a walk installs the fetch interceptor before it enters the guide, in the guide read's mode", async (t) => {
+  test("a walk installs the fetch interceptor before it enters the guide, in the guide read's mode", async () => {
 
     // The interceptor has to stand in the hub's document before the route to the guide, so the guide's own requests reach it, and a guide read tunes nothing,
     // so its interceptor is handed the mode that leaves the page's playlist requests alone.
-    const settle = mockPagePauses(t);
-    const fake = makeWalkPage(FIRST_GUIDE);
+    const { clock, settle } = rowClock();
+    const fake = makeWalkPage(FIRST_GUIDE, { clock });
 
-    await settle(huluProvider.discoverChannels(fake.page));
+    await settle(huluProvider.discoverChannels(fake.page, { clock }));
 
     assert.equal(fake.newDocumentScripts.length, 1, "the walk installs one interceptor");
     assert.deepEqual(fake.installsAtLoads, [1], "before the hub's load, the walk's one document load");
     assert.equal(fake.newDocumentScripts[0]?.args.at(-1), "guideRead", "in the guide read's mode");
   });
 
-  test("a walk files every channel's identifier the page answers after its scan, so a channel no tune opened tunes directly", async (t) => {
+  test("a walk files every channel's identifier the page answers after its scan, so a channel no tune opened tunes directly", async () => {
 
-    const settle = mockPagePauses(t);
-    const fake = makeWalkPage(FIRST_GUIDE, { detailsRead: (call) => { call.resolve(FIRST_GUIDE_DETAILS); } });
+    const { clock, settle } = rowClock();
+    const fake = makeWalkPage(FIRST_GUIDE, { clock, detailsRead: (call) => { call.resolve(FIRST_GUIDE_DETAILS); } });
 
     assert.equal(await liveHoldsIdentifier("Bravo Network"), false, "precondition: no tune has filed the channel's identifier");
 
-    const { channels, complete } = await settle(huluProvider.discoverChannels(fake.page));
+    const { channels, complete } = await settle(huluProvider.discoverChannels(fake.page, { clock }));
     const reads = fake.evaluations.flatMap((call, index) => (isDetailsRead(call) ? [index] : []));
     const lastRowRead = fake.evaluations.findLastIndex((call) => String(call.args[0]).includes("sr-only"));
 
@@ -3045,7 +3199,7 @@ describe("Hulu's guide read of every channel's identifier", () => {
   test("a walk whose details read learns nothing warns, since nothing else in the log tells a guide read that learned no identifier", async (t) => {
 
     // A guide read that learns no identifier still reports its lineup, so the miss is a warning, which a log with no debug category on still carries.
-    const settle = mockPagePauses(t);
+    const { clock, settle } = rowClock();
     const levels: string[] = [];
     const stop = subscribeToLogs((entry) => {
 
@@ -3057,7 +3211,7 @@ describe("Hulu's guide read of every channel's identifier", () => {
 
     t.after(stop);
 
-    await settle(huluProvider.discoverChannels(makeWalkPage(FIRST_GUIDE).page));
+    await settle(huluProvider.discoverChannels(makeWalkPage(FIRST_GUIDE, { clock }).page, { clock }));
 
     assert.deepEqual(levels, ["warn"], "one warning for the read that answered nothing");
   });
@@ -3072,53 +3226,53 @@ describe("Hulu's guide read of every channel's identifier", () => {
     { answer: { outcome: "status", status: 403 }, reason: "because Hulu answered its details read with HTTP status 403." }
   ]) {
 
-    test("a details read the page answers with " + answer.outcome + " warns with that reason", async (t) => {
+    test("a details read the page answers with " + answer.outcome + " warns with that reason", async () => {
 
       // The warning is the one line a log with no debug category on carries about the read, so it names which part of the read came up empty.
-      const settle = mockPagePauses(t);
+      const { clock, settle } = rowClock();
 
-      await settle(huluProvider.discoverChannels(makeWalkPage(FIRST_GUIDE, { detailsRead: (call) => { call.resolve(answer); } }).page));
+      await settle(huluProvider.discoverChannels(makeWalkPage(FIRST_GUIDE, { clock, detailsRead: (call) => { call.resolve(answer); } }).page, { clock }));
 
       assert.equal(identifierMisses(), 1, "one line for the read that learned nothing");
       assert.ok(captured.some((message) => message.includes(reason)), "naming its reason");
     });
   }
 
-  test("a walk's details read gives a local affiliate its identifier, so the network's name tunes directly", async (t) => {
+  test("a walk's details read gives a local affiliate its identifier, so the network's name tunes directly", async () => {
 
     // The details name a local affiliate by its call sign, and the walk's inference files the network's name as an alias of that row. The lineup keeps the
     // alias beside the rows the scan read, so a tune by the network's name finds the identifier the read filed.
-    const settle = mockPagePauses(t);
-    const fake = makeWalkPage(AFFILIATE_GUIDE, { detailsRead: (call) => { call.resolve(detailsAnswer([{ id: "uuid-wxxd", name: "WXXD" }])); } });
-    const { channels } = await settle(huluProvider.discoverChannels(fake.page));
+    const { clock, settle } = rowClock();
+    const fake = makeWalkPage(AFFILIATE_GUIDE, { clock, detailsRead: (call) => { call.resolve(detailsAnswer([{ id: "uuid-wxxd", name: "WXXD" }])); } });
+    const { channels } = await settle(huluProvider.discoverChannels(fake.page, { clock }));
 
     assert.deepEqual(lineupNames(channels), [ "AAA Network", "Alpha Network", "WXXD" ], "the walk answers its scan");
     assert.equal(await liveHoldsIdentifier("WXXD"), true, "the affiliate's row carries the identifier the read filed");
     assert.equal(await liveHoldsIdentifier("ABC"), true, "and the network's name resolves through its alias");
   });
 
-  test("a walk whose interceptor install fails still reads the lineup, and learns no identifier", async (t) => {
+  test("a walk whose interceptor install fails still reads the lineup, and learns no identifier", async () => {
 
     // The interceptor only adds the identifiers, so a page that refuses it costs the guide read those and nothing else: the scan's lineup stands.
-    const settle = mockPagePauses(t);
-    const { channels, complete } = await settle(huluProvider.discoverChannels(makeWalkPage(FIRST_GUIDE, { installFails: true }).page));
+    const { clock, settle } = rowClock();
+    const { channels, complete } = await settle(huluProvider.discoverChannels(makeWalkPage(FIRST_GUIDE, { clock, installFails: true }).page, { clock }));
 
     assert.deepEqual(lineupNames(channels), [ "Alpha Network", "Bravo Network" ], "the walk answers its scan");
     assert.equal(complete, true, "and claims the whole lineup");
     assert.equal(await liveHoldsIdentifier("Bravo Network"), false, "with no identifier filed");
   });
 
-  test("a walk's lineup holds only the rows its scan read, whatever channels the details name", async (t) => {
+  test("a walk's lineup holds only the rows its scan read, whatever channels the details name", async () => {
 
     // The details the page answers can name a channel the guide does not list, and a channel under a spelling its row does not carry. The commit replaces the
     // lineup whole, so neither may enter it: the lineup the walk commits is the scan's own rows, and a channel the guide dropped is not carried on by its name.
-    const settle = mockPagePauses(t);
-    const fake = makeWalkPage(FIRST_GUIDE, { detailsRead: (call) => {
+    const { clock, settle } = rowClock();
+    const fake = makeWalkPage(FIRST_GUIDE, { clock, detailsRead: (call) => {
 
       call.resolve(detailsAnswer([ { id: "uuid-alpha", name: "Alpha Network" }, { id: "uuid-bravo", name: "Bravo Net" }, { id: "uuid-delta", name: "Delta Network" } ]));
     } });
 
-    const { channels } = await settle(huluProvider.discoverChannels(fake.page));
+    const { channels } = await settle(huluProvider.discoverChannels(fake.page, { clock }));
 
     assert.deepEqual(lineupNames(channels), [ "Alpha Network", "Bravo Network" ], "the walk answers its scan");
     assert.deepEqual(lineupNames(huluProvider.getCachedChannels()), [ "Alpha Network", "Bravo Network" ], "and the lineup it commits is those rows alone");
@@ -3160,10 +3314,10 @@ describe("Hulu's guide read of every channel's identifier", () => {
     assert.equal(fake.newDocumentScripts[0]?.args.at(-2), false, "the install's diagnostics argument is off");
   });
 
-  test("a details read that answers nothing leaves the walk's channels and its mark as its scan made them", async (t) => {
+  test("a details read that answers nothing leaves the walk's channels and its mark as its scan made them", async () => {
 
-    const settle = mockPagePauses(t);
-    const { channels, complete } = await settle(huluProvider.discoverChannels(makeWalkPage(FIRST_GUIDE).page));
+    const { clock, settle } = rowClock();
+    const { channels, complete } = await settle(huluProvider.discoverChannels(makeWalkPage(FIRST_GUIDE, { clock }).page, { clock }));
 
     assert.deepEqual(lineupNames(channels), [ "Alpha Network", "Bravo Network" ], "the walk answers its scan");
     assert.equal(complete, true, "and claims the whole lineup");
@@ -3171,11 +3325,11 @@ describe("Hulu's guide read of every channel's identifier", () => {
     assert.equal(await liveHoldsIdentifier("Bravo Network"), false, "which filed no identifier");
   });
 
-  test("a details read that fails leaves the walk's channels and its mark as its scan made them", async (t) => {
+  test("a details read that fails leaves the walk's channels and its mark as its scan made them", async () => {
 
-    const settle = mockPagePauses(t);
-    const fake = makeWalkPage(FIRST_GUIDE, { detailsRead: (call) => { call.reject(new Error("Execution context was destroyed.")); } });
-    const { channels, complete } = await settle(huluProvider.discoverChannels(fake.page));
+    const { clock, settle } = rowClock();
+    const fake = makeWalkPage(FIRST_GUIDE, { clock, detailsRead: (call) => { call.reject(new Error("Execution context was destroyed.")); } });
+    const { channels, complete } = await settle(huluProvider.discoverChannels(fake.page, { clock }));
 
     assert.deepEqual(lineupNames(channels), [ "Alpha Network", "Bravo Network" ], "the walk answers its scan rather than the read's failure");
     assert.equal(complete, true, "and claims the whole lineup");
@@ -3183,15 +3337,15 @@ describe("Hulu's guide read of every channel's identifier", () => {
     assert.ok(captured.some((message) => message.includes("Execution context was destroyed")), "with the read's own failure");
   });
 
-  test("a details read still out at its bound leaves the walk's channels and its mark as its scan made them, the walk ending at the bound", async (t) => {
+  test("a details read still out at its bound leaves the walk's channels and its mark as its scan made them, the walk ending at the bound", async () => {
 
     // The page never answers the read, so its own bound ends it, at most a found row's wait for its channel: the walk pays the bound once and answers what its
     // scan read.
-    const settle = mockPagePauses(t);
-    const fake = makeWalkPage(FIRST_GUIDE, { detailsRead: (): void => { /* The page never answers the read. */ } });
-    const { channels, complete } = await settle(huluProvider.discoverChannels(fake.page));
+    const { clock, settle } = rowClock();
+    const fake = makeWalkPage(FIRST_GUIDE, { clock, detailsRead: (): void => { /* The page never answers the read. */ } });
+    const { channels, complete } = await settle(huluProvider.discoverChannels(fake.page, { clock }));
     const read = fake.evaluations.find(isDetailsRead) ?? assert.fail("the walk read every channel's details");
-    const span = Date.now() - read.at;
+    const span = clock.now() - read.at;
 
     assert.deepEqual(lineupNames(channels), [ "Alpha Network", "Bravo Network" ], "the walk answers its scan");
     assert.equal(complete, true, "and claims the whole lineup");
@@ -3199,7 +3353,7 @@ describe("Hulu's guide read of every channel's identifier", () => {
     assert.ok((span >= DETAILS_READ_BOUND_MS) && (span < (DETAILS_READ_BOUND_MS + 100)), "the walk gave the read up at its bound, " + String(span) + "ms");
   });
 
-  test("a walk after a tune keeps the direct tune for a channel the tune learned", async (t) => {
+  test("a walk after a tune keeps the direct tune for a channel the tune learned", async () => {
 
     // The tune filed the channel's identifier in the live cache, which the walk's commit replaces whole. The walk's interceptor widens the guide's listing with
     // every identifier the live cache holds, so the page's answer to the details read names the channel again, and the commit carries its identifier.
@@ -3207,10 +3361,10 @@ describe("Hulu's guide read of every channel's identifier", () => {
 
     assert.equal(await liveHoldsIdentifier("Bravo Network"), true, "precondition: the tune filed the channel's identifier");
 
-    const settle = mockPagePauses(t);
-    const fake = makeWalkPage(FIRST_GUIDE, { detailsRead: (call) => { call.resolve(FIRST_GUIDE_DETAILS); } });
+    const { clock, settle } = rowClock();
+    const fake = makeWalkPage(FIRST_GUIDE, { clock, detailsRead: (call) => { call.resolve(FIRST_GUIDE_DETAILS); } });
 
-    await settle(huluProvider.discoverChannels(fake.page));
+    await settle(huluProvider.discoverChannels(fake.page, { clock }));
 
     assert.ok(fake.newDocumentScripts[0]?.args.some((arg) => Array.isArray(arg) && arg.includes("uuid-bravo")),
       "the walk's interceptor widens the guide's listing with the identifier the tune filed");
@@ -3220,19 +3374,17 @@ describe("Hulu's guide read of every channel's identifier", () => {
 
 describe("Hulu's guide waits", () => {
 
-  test("a walk whose guide is still loading holds its one rows wait to the walk's budget", async (t) => {
+  test("a walk whose guide is still loading holds its one rows wait to the walk's budget", async () => {
 
     /* The rows wait is one wait on its path's windows, on a walk as on a tune, so a guide still loading holds it to the walk's budget, its panel holding rows
-     * that never show and so drawing no second click. The Channels tab's wait runs through the shared guide wait as well. The clock steps in tenths of a second
-     * past the walk's budget, so the settle takes more steps than its default.
+     * that never show and so drawing no second click. The Channels tab's wait runs through the shared guide wait as well.
      */
-    mockPagePauses(t);
-
-    const walkPage = makeWalkPage([], { loading: true, rowsNeverRender: true });
-    const { channels } = await settleOnMockTimers(huluProvider.discoverChannels(walkPage.page), { maxSteps: 800, timers: t.mock.timers });
+    const { clock, settle } = rowClock();
+    const walkPage = makeWalkPage([], { clock, loading: true, rowsNeverRender: true });
+    const { channels } = await settle(huluProvider.discoverChannels(walkPage.page, { clock }));
     const rowWaits = walkPage.selectorWaits.filter((call) => call.args[0] === GUIDE_ROW_SELECTOR);
     const tabWait = walkPage.selectorWaits.find((call) => call.args[0] === "#CHANNELS");
-    const full = Date.now() - (rowWaits[0]?.at ?? 0);
+    const full = clock.now() - (rowWaits[0]?.at ?? 0);
 
     assert.deepEqual(channels, [], "the walk answers nothing");
     assert.equal(rowWaits.length, 2, "the rows were waited for in one wait, as the slices a wait past the protocol's limit runs in");
@@ -3242,13 +3394,13 @@ describe("Hulu's guide waits", () => {
     assert.equal((tabWait?.args[1] as { timeout?: number }).timeout, 0, "and the tab's wait ran through the shared guide wait, its own timer off");
   });
 
-  test("a walk's rows wait reads no resolution, since a walk tunes nothing", async (t) => {
+  test("a walk's rows wait reads no resolution, since a walk tunes nothing", async () => {
 
-    const settle = mockPagePauses(t);
-    const walkPage = makeWalkPage(FIRST_GUIDE);
+    const { clock, settle } = rowClock();
+    const walkPage = makeWalkPage(FIRST_GUIDE, { clock });
     const resolutionReads = (): number => walkPage.evaluations.filter((call) => String(call.args[0]).includes("__prismcastIsDirectTuneResolved")).length;
 
-    assert.deepEqual(lineupNames((await settle(huluProvider.discoverChannels(walkPage.page))).channels), [ "Alpha Network", "Bravo Network" ],
+    assert.deepEqual(lineupNames((await settle(huluProvider.discoverChannels(walkPage.page, { clock }))).channels), [ "Alpha Network", "Bravo Network" ],
       "the walk reads the guide");
     assert.equal(resolutionReads(), 0, "without asking the interceptor whether a tune resolved");
   });

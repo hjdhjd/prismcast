@@ -1640,8 +1640,8 @@ function refuseTune(name: string, phrase: string): TuneFailureError {
  * @param providerLinkWall - Whether the classification reads the page for a TV provider link, true for a stream's establishment tune of a source on a channel
  *   website whose sign-in subject is a site and false for every other tune.
  * @param deps - The injected tune collaborators that resolve the sign-in subject, the provider and the domain configuration and classify the blocked page.
- * @param refusalAfter - The instant on the tune's clock after which an authorize answer can carry the plan's refusal: the instant the tune's channel selection
- *   reached the channel; absent for a tune that ran no selection, whose watch has read every answer since before its navigation; and null where no refusal is
+ * @param refusalAfter - The tune clock's monotonic reading after which an authorize answer can carry the plan's refusal: its reading as the tune's channel
+ *   selection reached the channel; absent for a tune that ran no selection, whose watch has read every answer since before its navigation; and null where no refusal is
  *   read, as for the failure of a selection itself, which comes before any selection ended.
  * @returns The actionable error for a stream limit screen, a playback wall, the plan's refusal of a channel, a sign-in wall or a consent overlay, or null for an
  *   unrecognized page and for a link wall on a site whose own answer confirmed its link.
@@ -2014,9 +2014,9 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
     // since the URL already targets the correct channel.
     let directTune = false;
 
-    // The instant after which an authorize answer can carry the plan's refusal of the tuned channel: the moment a selection reached the channel, since an answer
-    // before then authorizes whatever channel the page played first, and none for a tune that runs no selection, whose watch has read since before its
-    // navigation.
+    // The instant after which an authorize answer can carry the plan's refusal of the tuned channel, the tune clock's monotonic reading the link watch orders its
+    // answers by: the moment a selection reached the channel, since an answer before then authorizes whatever channel the page played first, and none for a tune
+    // that runs no selection, whose watch has read since before its navigation.
     let refusalAfter: number | undefined;
 
     if(!skipChannelSelection) {
@@ -2097,7 +2097,7 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
         }
       }
 
-      refusalAfter = runsSelection ? deps.clock.now() : undefined;
+      refusalAfter = runsSelection ? deps.clock.monotonic() : undefined;
       directTune = channelResult.directTune ?? false;
 
       LOG.debug("timing:tune", "Channel selection complete. (+%sms)", elapsed());

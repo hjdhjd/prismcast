@@ -14,7 +14,7 @@ export type { BuiltinDomainConfig, ChannelSelectionConfig, ChannelSelectionStrat
   ProfileResolutionResult, ProfilesValidationResult, ResolvedSiteProfile, ServicePack, SiteProfile, UserProfilesFile, UserProfilesLoadResult } from "./profiles.ts";
 export { PROFILE_CATEGORIES } from "./profiles.ts";
 export type { CategoryResolution, CategoryResolutionConfig, CategoryResolutionFailure, CategoryResolutionSuccess, ChannelSelectionProfile, ChannelSelectorResult,
-  ChannelStrategyEntry, ChannelStrategyHandler, ClickTarget, DocumentLoadBudget, GuideLineup, PlaybackWall, ProviderModule, StrategyNavigator,
+  ChannelStrategyEntry, ChannelStrategyHandler, ClickTarget, DocumentLoadBudget, GuideLineup, GuideRunOptions, PlaybackWall, ProviderModule, StrategyNavigator,
   TuneResult } from "./selection.ts";
 export type { DiscoveredChannel } from "./selection.shared.ts";
 export type { AskPage, AuthWallIndicators, AutomaticLoginRoute, ServiceAsk, SessionRenewalConfig, SignIn, SignInReading, SignInSteps, SignInSubject,

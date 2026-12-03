@@ -356,6 +356,42 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (a refresh whose 
     assert.deepEqual(reattempts, [], "and arms no re-attempt");
   });
 
+  // The wait's deadline is a monotonic reading of the clock, so what a later pass's wait is handed is what the deadline leaves whatever the time of day does.
+  for(const [ direction, stepMs ] of [ [ "forward", 3600000 ], [ "back", -3600000 ] ] as const) {
+
+    test("a pass after a notice waits what the held-page bound leaves when the time of day steps " + direction + " an hour during the first wait", async (t) => {
+
+      const clock = new TestClock();
+      const waits: number[] = [];
+
+      t.mock.method(LOG, "warn", () => { /* The busy failure's warning is read by the rows above. */ });
+
+      // The first wait runs 30 seconds and the time of day steps during it, then the notice comes with the page still open; the second wait lapses at once.
+      const answer = await refreshWith(async () => { throw new Error("The walk ran beside the open page."); }, HELD, {
+
+        awaitBackgroundPageNotice: async (_slug, { timeoutMs }): Promise<boolean> => {
+
+          waits.push(timeoutMs);
+
+          if(waits.length > 1) {
+
+            return false;
+          }
+
+          clock.stepWall(stepMs);
+          clock.advance(30000);
+
+          return true;
+        },
+        isBackgroundPageHeld: (): boolean => true,
+        precachingDeps: { ...defaultPrecachingDeps, clock }
+      });
+
+      assert.deepEqual(waits, [ 80000, 50000 ], "the second wait is handed what the bound leaves after the first wait's 30 seconds");
+      assert.deepEqual(answer, { body: HELD, header: "incomplete", status: 200 }, "and its lapse answers the held lineup, marked incomplete");
+    });
+  }
+
   /**
    * Serves one refresh request during a graceful shutdown.
    * @param held - The lineup the stub provider's cache holds, or null.

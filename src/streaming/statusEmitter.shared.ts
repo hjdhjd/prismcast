@@ -19,10 +19,14 @@ import type { VIDEO_BITRATE_MODES } from "../types/config.shared.ts";
 export type StreamHealthStatus = "buffering" | "error" | "healthy" | "recovering" | "stalled";
 
 /**
- * One source a stream's tune tried, as the status display names it: the source's label, the phrase its failure follows the label with, and the epoch millisecond
- * instants its attempt began and settled.
+ * One source a stream's tune tried, as the status display names it: the source's label, the phrase its failure follows the label with, how long its attempt took
+ * and the epoch millisecond instant it settled at.
  */
 export interface SourceAttemptStatus {
+
+  // How long the attempt took, in milliseconds, from its start to its settle, measured on the monotonic clock, so a step of the time of day while it ran leaves
+  // the figure alone.
+  readonly durationMs: number;
 
   // The mark of a source the stream played and then moved off mid-stream, which the stream-info cell names as the source it switched from. Absent from every
   // other row.
@@ -42,11 +46,8 @@ export interface SourceAttemptStatus {
   // The phrase that follows the label for an attempt that failed, as in "is at its stream limit", and null for the attempt that played.
   readonly phrase: Nullable<string>;
 
-  // The instant the attempt settled.
+  // The time of day the attempt settled at, in epoch milliseconds.
   readonly settledAt: number;
-
-  // The instant the attempt began.
-  readonly startedAt: number;
 }
 
 /**
@@ -84,7 +85,6 @@ export interface StreamStatus {
   id: number;
   lastIssueTime: Nullable<number>;
   lastIssueType: Nullable<string>;
-  lastRecoveryTime: Nullable<number>;
   logoUrl: string;
   memoryBytes: number;
   nativeBandwidth: number;

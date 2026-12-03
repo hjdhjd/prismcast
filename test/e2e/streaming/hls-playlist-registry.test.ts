@@ -42,12 +42,33 @@ import { storeInitSegment, storeSegment, updateAudioPlaylist, updatePlaylist, up
 import { CONFIG } from "../../../src/config/index.ts";
 import type { MonitorHandle } from "../../../src/streaming/recovery.ts";
 import type { PrerollVariantKey } from "../../../src/streaming/preroll.ts";
+import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { buildPlaylist } from "../../../src/streaming/playlistBuilder.ts";
 import { createRecoveryMetrics } from "../../../src/streaming/recovery.ts";
+import { getStreamClock } from "../../../src/streaming/streamClock.ts";
 import { makeCaptureSessionDouble } from "../../../src/testing.helpers.ts";
 import { makeRegistryEntry } from "../../../src/streaming/registry.helpers.ts";
 import { snapshotStreamSettings } from "../../../src/config/streamSettings.ts";
+import { useStreamsOnClock } from "../../../src/streaming/streamClock.helpers.ts";
+
+// The step of the time of day the wall-step rows take, an hour each way.
+const WALL_STEP_MS = 3600000;
+
+// How long a stream may spend setting up, a copy of hls.ts's SETUP_CEILING_MS, which the module does not export, and the idle sweep's cadence, a copy of the
+// interval app.ts's startIdleCleanup runs it on.
+const SETUP_CEILING_MS = 300000;
+const SWEEP_INTERVAL_MS = 10000;
+
+/**
+ * Returns the last sweep a window leaves short of its span, a whole number of sweep intervals from the window's start, so the sweep after it is at the span.
+ * @param spanMs - The window's span.
+ * @returns How long after the window's start that sweep runs.
+ */
+function lastSweepShortOf(spanMs: number): number {
+
+  return (Math.ceil(spanMs / SWEEP_INTERVAL_MS) - 1) * SWEEP_INTERVAL_MS;
+}
 
 describe("HLS playlist served from registry-backed state", () => {
 
@@ -241,7 +262,7 @@ describe("HLS playlist served from registry-backed state", () => {
 
     entry.hls.playlist = "#EXTM3U\n";
     entry.hls.prerollBaseUrl = baseUrl;
-    entry.hls.prerollStartTime = Date.now();
+    entry.hls.prerollStartTime = getStreamClock().monotonic();
     entry.hls.prerollVariant = prerollVariant;
     entry.hls.prerollLooping = true;
     entry.hls.resumePosition = resumePosition;
@@ -482,7 +503,8 @@ describe("cleanupIdleStreams idle reclamation", () => {
      */
     await using ctx = await createIntegrationContext();
 
-    const now = Date.now();
+    // The stream clock's monotonic reading, the timeline the access stamps are written on and the sweep reads.
+    const now = getStreamClock().monotonic();
 
     // Comfortably past the idle threshold so a small clock drift between seeding and the cleanup call cannot flip the branch.
     const staleTs = now - (CONFIG.hls.idleTimeout + 60000);
@@ -537,8 +559,8 @@ describe("cleanupIdleStreams idle reclamation", () => {
 
     await using ctx = await createIntegrationContext();
 
-    const staleTs = Date.now() - (CONFIG.hls.idleTimeout + 60000);
-    const settingUp = makeRegistryEntry({ channelName: "setup-waiting", info: { lastPlaylistRequest: staleTs, storeKey: "setup-waiting" }, startTime: staleTs });
+    const staleTs = getStreamClock().monotonic() - (CONFIG.hls.idleTimeout + 60000);
+    const settingUp = makeRegistryEntry({ channelName: "setup-waiting", info: { lastPlaylistRequest: staleTs, storeKey: "setup-waiting" }, startMonotonic: staleTs });
 
     registerAll(ctx, [settingUp]);
     cleanupIdleStreams();
@@ -551,8 +573,8 @@ describe("cleanupIdleStreams idle reclamation", () => {
     await using ctx = await createIntegrationContext();
 
     // An hour is far past any setup the sweep waits out, so a setup that hung this long still ends.
-    const hourAgo = Date.now() - 3600000;
-    const hung = makeRegistryEntry({ channelName: "setup-hung", info: { lastPlaylistRequest: hourAgo, storeKey: "setup-hung" }, startTime: hourAgo });
+    const hourAgo = getStreamClock().monotonic() - 3600000;
+    const hung = makeRegistryEntry({ channelName: "setup-hung", info: { lastPlaylistRequest: hourAgo, storeKey: "setup-hung" }, startMonotonic: hourAgo });
 
     registerAll(ctx, [hung]);
     cleanupIdleStreams();
@@ -560,28 +582,32 @@ describe("cleanupIdleStreams idle reclamation", () => {
     assert.equal(getStream(hung.id), undefined, "a setup that never ends is reaped as an idle stream is");
   });
 
-  test("keeps a stream a second inside SETUP_CEILING_MS and reaps one whose setup has run exactly that long", async (t) => {
+  test("keeps a stream a second inside SETUP_CEILING_MS and reaps one whose setup has run exactly that long", async () => {
 
-    // The clock is frozen, so each stream's setup has run exactly as long as the row seeds and the sweep reads the ceiling's own instant.
-    const frozenMs = Date.UTC(2026, 0, 1);
-
-    t.mock.timers.enable({ apis: ["Date"], now: frozenMs });
-
+    // The stream clock stands still, so each stream's setup has run exactly as long as the row seeds and the sweep reads the ceiling's own instant.
     await using ctx = await createIntegrationContext();
 
-    // The setup ceiling, measured from a stream's registration, at the value the row holds.
-    const ceilingMs = 300000;
-    const staleTs = frozenMs - (CONFIG.hls.idleTimeout + 60000);
-    const inside = makeRegistryEntry({ channelName: "ceiling-inside", info: { lastPlaylistRequest: staleTs, storeKey: "ceiling-inside" },
-      startTime: frozenMs - ceilingMs + 1000 });
-    const reached = makeRegistryEntry({ channelName: "ceiling-reached", info: { lastPlaylistRequest: staleTs, storeKey: "ceiling-reached" },
-      startTime: frozenMs - ceilingMs });
+    const clock = new TestClock();
+    const restore = useStreamsOnClock(clock);
 
-    registerAll(ctx, [ inside, reached ]);
-    cleanupIdleStreams();
+    try {
 
-    assert.notEqual(getStream(inside.id), undefined, "a setup a second inside the ceiling is still the client's to wait on");
-    assert.equal(getStream(reached.id), undefined, "and one that has run the whole ceiling is reaped");
+      const now = clock.monotonic();
+      const staleTs = now - (CONFIG.hls.idleTimeout + 60000);
+      const inside = makeRegistryEntry({ channelName: "ceiling-inside", info: { lastPlaylistRequest: staleTs, storeKey: "ceiling-inside" },
+        startMonotonic: now - SETUP_CEILING_MS + 1000 });
+      const reached = makeRegistryEntry({ channelName: "ceiling-reached", info: { lastPlaylistRequest: staleTs, storeKey: "ceiling-reached" },
+        startMonotonic: now - SETUP_CEILING_MS });
+
+      registerAll(ctx, [ inside, reached ]);
+      cleanupIdleStreams();
+
+      assert.notEqual(getStream(inside.id), undefined, "a setup a second inside the ceiling is still the client's to wait on");
+      assert.equal(getStream(reached.id), undefined, "and one that has run the whole ceiling is reaped");
+    } finally {
+
+      restore();
+    }
   });
 
   test("keeps an established stream whose last access is fresh, however long its setup ran", async () => {
@@ -589,9 +615,9 @@ describe("cleanupIdleStreams idle reclamation", () => {
     await using ctx = await createIntegrationContext();
 
     // Registered a minute past the idle timeout, and stamped at its completion a moment ago, as completeStreamSetup leaves a slow setup's entry.
-    const now = Date.now();
+    const now = getStreamClock().monotonic();
     const completed = makeRegistryEntry({ channelName: "setup-completed", info: { lastPlaylistRequest: now, storeKey: "setup-completed" }, page: ESTABLISHED_PAGE,
-      startTime: now - (CONFIG.hls.idleTimeout + 60000) });
+      startMonotonic: now - (CONFIG.hls.idleTimeout + 60000) });
 
     registerAll(ctx, [completed]);
     cleanupIdleStreams();
@@ -604,9 +630,9 @@ describe("cleanupIdleStreams idle reclamation", () => {
     await using ctx = await createIntegrationContext();
 
     // Registered a minute past the idle timeout, with its last access still at its registration, as a setup that ran that long leaves its entry.
-    const registeredAt = Date.now() - (CONFIG.hls.idleTimeout + 60000);
+    const registeredAt = getStreamClock().monotonic() - (CONFIG.hls.idleTimeout + 60000);
     const pending = makeRegistryEntry({ channelName: "setup-filled", info: { lastPlaylistRequest: registeredAt, storeKey: "setup-filled" },
-      startTime: registeredAt });
+      startMonotonic: registeredAt });
 
     registerAll(ctx, [pending]);
 
@@ -615,7 +641,7 @@ describe("cleanupIdleStreams idle reclamation", () => {
     const monitor: MonitorHandle = { deliveryWindowOpen: (): boolean => false, dispose: (): void => undefined, getMetrics: createRecoveryMetrics,
       holdReadyTab: (): Disposable => ({ [Symbol.dispose]: (): void => undefined }), [Symbol.dispose]: (): void => undefined };
     const captureSession = makeCaptureSessionDouble({ segmenter: null });
-    const completedAt = Date.now();
+    const completedAt = getStreamClock().monotonic();
 
     fillPendingEntry({ now: completedAt, setup: { captureSession, monitor, page: ESTABLISHED_PAGE, probeIdentity: { key: "setup-filled", stamp: "" },
       url: pending.url }, stream: pending });
@@ -637,12 +663,12 @@ describe("cleanupIdleStreams idle reclamation", () => {
     await initializePersistence(ctx);
 
     const { urlFor } = await bootApp(ctx);
-    const staleTs = Date.now() - (CONFIG.hls.idleTimeout + 60000);
+    const staleTs = getStreamClock().monotonic() - (CONFIG.hls.idleTimeout + 60000);
 
     assert.equal(getStreamCount(), 0, "precondition: no stream is running");
 
     const settingUp = Array.from({ length: CONFIG.streaming.maxConcurrentStreams }, (_unused, index) => makeRegistryEntry({ channelName: "reclaim-" + String(index),
-      info: { lastPlaylistRequest: staleTs, storeKey: "reclaim-" + String(index) }, startTime: staleTs }));
+      info: { lastPlaylistRequest: staleTs, storeKey: "reclaim-" + String(index) }, startMonotonic: staleTs }));
 
     registerAll(ctx, settingUp);
 
@@ -665,7 +691,7 @@ describe("cleanupIdleStreams idle reclamation", () => {
 
     const { urlFor } = await bootApp(ctx);
     const limit = CONFIG.streaming.maxConcurrentStreams;
-    const staleTs = Date.now() - (CONFIG.hls.idleTimeout + 60000);
+    const staleTs = getStreamClock().monotonic() - (CONFIG.hls.idleTimeout + 60000);
 
     assert.equal(getStreamCount(), 0, "precondition: no stream is running");
 
@@ -683,6 +709,138 @@ describe("cleanupIdleStreams idle reclamation", () => {
     assert.ok(watched.every((entry) => getStream(entry.id) !== undefined), "and no stream a client is watching was reclaimed for it");
     assert.equal(getStreamCount(), limit, "and the refused request registered no stream of its own");
   });
+
+  /**
+   * Requests a registered stream's init segment through the segment handler, as a client's request does, which stamps the stream's access on the stream clock.
+   * @param channelName - The channel key the stream is registered under.
+   */
+  const requestInit = (channelName: string): void => {
+
+    const res = { send: (): Response => res, setHeader: (): Response => res } as unknown as Response;
+
+    handleHLSSegment({ params: { name: channelName, segment: "init.mp4" } } as unknown as Request, res);
+  };
+
+  /* The sweep and the reclaim read each stream's last access and its setup's start against the stream clock's monotonic reading, so a step of the time of day
+   * neither reaps a watched stream or a stream its client waits on nor keeps an abandoned one. A window the sweep reads has its two points on the sweep's cadence,
+   * the last sweep short of the window and the first at it, and the reclaim's, read on demand at a request, has them a millisecond apart.
+   */
+  for(const [ direction, stepMs ] of [ [ "forward", WALL_STEP_MS ], [ "back", -WALL_STEP_MS ] ] as const) {
+
+    test("reaps an established stream at the idle timeout from its client's last request and not before when the time of day steps " + direction + " an hour",
+      async () => {
+
+        await using ctx = await createIntegrationContext();
+
+        const clock = new TestClock();
+        const restore = useStreamsOnClock(clock);
+
+        try {
+
+          const entry = makeRegistryEntry({ channelName: "idle-requested", info: { lastPlaylistRequest: 0, storeKey: "idle-requested" }, page: ESTABLISHED_PAGE });
+
+          registerAll(ctx, [entry]);
+          storeInitSegment(entry.id, Buffer.from("init"));
+          requestInit("idle-requested");
+          clock.stepWall(stepMs);
+          clock.advance(lastSweepShortOf(CONFIG.hls.idleTimeout));
+          cleanupIdleStreams();
+
+          assert.notEqual(getStream(entry.id), undefined, "the last sweep short of the idle timeout keeps the stream");
+
+          clock.advance(CONFIG.hls.idleTimeout - lastSweepShortOf(CONFIG.hls.idleTimeout));
+          cleanupIdleStreams();
+
+          assert.equal(getStream(entry.id), undefined, "and the sweep at it reaps the stream");
+        } finally {
+
+          restore();
+        }
+      });
+
+    test("reaps a stream still in setup at SETUP_CEILING_MS from its registration and not before when the time of day steps " + direction + " an hour",
+      async () => {
+
+        await using ctx = await createIntegrationContext();
+
+        const clock = new TestClock();
+        const restore = useStreamsOnClock(clock);
+
+        try {
+
+          // The entry registers on the stream clock with no page, its access long ago, so only its setup's age decides the sweep.
+          const entry = makeRegistryEntry({ channelName: "setup-ceiling", info: { lastPlaylistRequest: 0, storeKey: "setup-ceiling" } });
+
+          registerAll(ctx, [entry]);
+          clock.stepWall(stepMs);
+          clock.advance(lastSweepShortOf(SETUP_CEILING_MS));
+          cleanupIdleStreams();
+
+          assert.notEqual(getStream(entry.id), undefined, "the last sweep short of the setup ceiling keeps the stream its client waits on");
+
+          clock.advance(SETUP_CEILING_MS - lastSweepShortOf(SETUP_CEILING_MS));
+          cleanupIdleStreams();
+
+          assert.equal(getStream(entry.id), undefined, "and the sweep at it reaps the stream");
+        } finally {
+
+          restore();
+        }
+      });
+
+    test("a tune at the stream limit reclaims the idle stream at the idle timeout from its client's last request and not before when the time of day steps " +
+      direction + " an hour", async () => {
+
+      await using ctx = await createIntegrationContext();
+
+      await initializePersistence(ctx);
+
+      const { urlFor } = await bootApp(ctx);
+      const clock = new TestClock();
+      const restore = useStreamsOnClock(clock);
+      const realFetch = globalThis.fetch;
+
+      // The tune the reclaim admits fails its setup with no browser installed, and reaches no host but the booted app on its way.
+      globalThis.fetch = async (input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<globalThis.Response> => {
+
+        if(!String((input instanceof globalThis.Request) ? input.url : input).startsWith("http://127.0.0.1")) {
+
+          throw new Error("The row reaches no host but the booted app.");
+        }
+
+        return realFetch(input, init);
+      };
+
+      try {
+
+        const idle = makeRegistryEntry({ channelName: "reclaim-idle", info: { lastPlaylistRequest: 0, storeKey: "reclaim-idle" }, page: ESTABLISHED_PAGE });
+        const watched = Array.from({ length: CONFIG.streaming.maxConcurrentStreams - 1 }, (_unused, index) => "reclaim-watched-" + String(index))
+          .map((key) => makeRegistryEntry({ channelName: key, info: { lastPlaylistRequest: 0, storeKey: key }, mpegTsClientCount: 1, page: ESTABLISHED_PAGE }));
+
+        registerAll(ctx, [ idle, ...watched ]);
+        storeInitSegment(idle.id, Buffer.from("init"));
+        requestInit("reclaim-idle");
+        clock.stepWall(stepMs);
+        clock.advance(CONFIG.hls.idleTimeout - 1);
+
+        const short = await fetch(urlFor("/play?url=" + encodeURIComponent("https://example.test/watch")), { redirect: "manual" });
+
+        await short.text();
+
+        assert.equal(short.status, 503, "a millisecond short of the idle timeout the new stream is refused at the limit");
+        assert.notEqual(getStream(idle.id), undefined, "and the stream whose client last asked is kept");
+
+        clock.advance(1);
+        await (await fetch(urlFor("/play?url=" + encodeURIComponent("https://example.test/watch")), { redirect: "manual" })).text();
+
+        assert.equal(getStream(idle.id), undefined, "and at it the new stream reclaims the idle stream");
+      } finally {
+
+        globalThis.fetch = realFetch;
+        restore();
+      }
+    });
+  }
 });
 
 describe("handlePlayStream request guards", () => {

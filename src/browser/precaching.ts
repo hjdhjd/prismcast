@@ -325,7 +325,7 @@ let flaggedRowPass: Nullable<AbortController> = null;
  */
 let siteLinkCheck: Nullable<AbortController> = null;
 
-/* The instant, on the check's clock, each site's latest finished reading by the background check of linked channel websites ended, by domain, so a site whose
+/* The check clock's monotonic reading as each site's latest finished reading by the background check of linked channel websites ended, by domain, so a site whose
  * reading decided nothing is due again a day after that reading rather than at the next quiet tick. A reading that a stream, a person's check of the site or the
  * shutdown's stop ended keeps none. The instants live in memory alone and are written nowhere, and the stop drops them, so a restart reads every due site afresh.
  */
@@ -1503,13 +1503,14 @@ async function readRowPage(check: RowLoginCheck, channel: ResolvedChannel): Prom
 
   while(isBackgroundPageHeld(id)) {
 
-    bound ??= deps.clock.now() + heldPageWaitMs();
+    bound ??= deps.clock.monotonic() + heldPageWaitMs();
 
     const deadline = checkWaitDeadline(id, bound);
 
     // A wait that rejects other than by the check's own abort says nothing of the record's page, so it reads as a lapse.
     // eslint-disable-next-line no-await-in-loop
-    const noticed = await awaitBackgroundPageNotice(id, { clock: deps.clock, signal, timeoutMs: Math.max(0, deadline - deps.clock.now()) }).catch((): boolean => false);
+    const noticed = await awaitBackgroundPageNotice(id, { clock: deps.clock, signal, timeoutMs: Math.max(0, deadline - deps.clock.monotonic()) })
+      .catch((): boolean => false);
 
     // A lapse and an abort can land together, so the check's own signal decides first: a newer check of the record or the shutdown's stop ended the wait.
     if(signal.aborted) {
@@ -1906,18 +1907,20 @@ function siteLinkCheckStandsDown(deps: PrecachingDeps, held: boolean): boolean {
  * least SITE_LINK_CHECK_INTERVAL_MS old and no TV Everywhere login's end, as getSitesVerifiedBy reads the store, the check has finished no reading of it within
  * that interval, and a channel lists a source on it under a tag the running list enables whose resolved channel is a channel website. The store and the check's
  * instants are read first and the listing only when a site qualifies there, since reading the listing walks every channel's sources and the quiet observer calls
- * the check at every quiet tick. Every age is read on the dependencies' clock, the clock production stamps the store's timestamps on as well.
+ * the check at every quiet tick. Each age is read on the dependencies' clock and never against another: the verified state's against its time of day, on which
+ * production stamps the store's timestamps as well, and the check's own readings' against its monotonic reading, on which the check stamps them.
  * @param deps - The injected dependencies.
  * @returns The due sites, empty when none is due.
  */
 function dueLinkedSites(deps: PrecachingDeps): LinkedSite[] {
 
   const now = deps.clock.now();
+  const nowMonotonic = deps.clock.monotonic();
   const due = new Set(getSitesVerifiedBy(now - SITE_LINK_CHECK_INTERVAL_MS).filter((domain) => {
 
     const readAt = siteLinkReadAt.get(domain);
 
-    return (readAt === undefined) || ((now - readAt) >= SITE_LINK_CHECK_INTERVAL_MS);
+    return (readAt === undefined) || ((nowMonotonic - readAt) >= SITE_LINK_CHECK_INTERVAL_MS);
   }));
 
   if(due.size === 0) {
@@ -2053,7 +2056,7 @@ async function readSiteLink({ channel, domain }: LinkedSite, check: AbortControl
     return;
   }
 
-  siteLinkReadAt.set(domain, deps.clock.now());
+  siteLinkReadAt.set(domain, deps.clock.monotonic());
 
   const link = answer?.link ?? null;
   const name = getServiceDisplayName(channel.url);
@@ -2411,7 +2414,7 @@ export interface GuideWalk extends GuideLineup {
  * the race has settled, so the null it answers that stop with never decides the race.
  * @param provider - The provider whose walk to run.
  * @param page - The guide page the walk runs against, closed if the deadline lapses or the login watch stops the walk.
- * @param clock - The clock the deadline and the login watch arm on.
+ * @param clock - The clock the deadline and the login watch arm on, and the walk's own waits run on.
  * @returns The discovered channels (possibly empty), whether they are the whole lineup, and the login page's classification when the login watch stopped the walk.
  * @throws DiscoveryWalkTimeoutError when the walk outlives its budget, and whatever the walk itself rejected with otherwise.
  */
@@ -2430,7 +2433,7 @@ async function walkWithDeadline(provider: ProviderModule, page: Page, clock: Clo
 
   try {
 
-    const walking: Promise<GuideWalk> = provider.discoverChannels(page);
+    const walking: Promise<GuideWalk> = provider.discoverChannels(page, { clock });
 
     // A provider whose sign-in record declares no marker selector shows the watch no login page it could recognize, so its walk runs unwatched.
     if(!indicators?.selectors?.length) {
@@ -2652,7 +2655,7 @@ export interface BackgroundPageOptions<T> {
 
 /* The holders the shared page helper holds pages for, a sign-in record under its id, a provider's or a row's, and a site no record holds under its domain, each
  * with how many of its pages are open, because a page of one holder can be opening while another of its pages is open, and the latest end any of those pages
- * declared, an instant on the helper's clock, or null when none declared one. A page counts from the helper's first statement until it has closed, its browser
+ * declared, a monotonic reading of the helper's clock, or null when none declared one. A page counts from the helper's first statement until it has closed, its browser
  * acquisition and its opening included, so a reader that checks this and opens its own page in the same turn is never beside a page another reader began
  * opening, and a holder with no page open is absent, so a declared end leaves with the holder's last release and a page opened after it carries its own or none.
  * Work that must not open a page of a service beside one already open reads this through isBackgroundPageHeld, and a login check waiting on a page of its own
@@ -2696,7 +2699,7 @@ function noticeBackgroundPage(id: string): void {
  * Counts a page of a holder as open from the shared page helper's first statement: the holder's count one higher, and its end the later of the end its open
  * pages declared and the one this page declares, so a page declaring none leaves the end as it stands.
  * @param holder - The holder: the id of a sign-in record, or a site's domain.
- * @param end - The end the page declares, an instant on the helper's clock, or null when it declares none.
+ * @param end - The end the page declares, a monotonic reading of the helper's clock, or null when it declares none.
  */
 function holdBackgroundPage(holder: string, end: Nullable<number>): void {
 
@@ -2751,7 +2754,7 @@ export function heldPageWaitMs(): number {
  * its own bound, so only a page declaring a longer hold, as an automatic login's attempt declares its cap, holds the check longer. A channel browser read never
  * reads this, and waits its own bound.
  * @param id - The id of the check's sign-in record.
- * @param bound - The check's own bound, heldPageWaitMs from its first held finding, an instant on the dependencies' clock.
+ * @param bound - The check's own bound, heldPageWaitMs from its first held finding, a monotonic reading of the dependencies' clock.
  * @returns The instant the check's wait runs out.
  */
 function checkWaitDeadline(id: string, bound: number): number {
@@ -2836,9 +2839,9 @@ export async function withBackgroundPage<T>({ holdMs, holder, mayClick, overlay,
   deps: BackgroundPageDeps = defaultPrecachingDeps): Promise<T> {
 
   // The page is the holder's from here until it has closed, its acquisition and opening included, and the finally gives the record back on every path out,
-  // so a holder's count never outlives its pages. A declared hold counts from here on the clock every check's wait reads, so the end it sets comes before the
-  // end of the work it covers by however long the page took to prepare, which the heldPageWaitMs a check waits past that end covers.
-  holdBackgroundPage(holder, (holdMs === undefined) ? null : (deps.clock.now() + holdMs));
+  // so a holder's count never outlives its pages. A declared hold counts from here on the monotonic reading every check's wait reads, so the end it sets comes
+  // before the end of the work it covers by however long the page took to prepare, which the heldPageWaitMs a check waits past that end covers.
+  holdBackgroundPage(holder, (holdMs === undefined) ? null : (deps.clock.monotonic() + holdMs));
 
   // The page from its creation on, which the finally closes. An exit before the creation has no page to close.
   let page: Nullable<Page> = null;
@@ -3498,7 +3501,7 @@ function nextRequestedRead(): Nullable<readonly [ string, RequestedRead ]> {
  * The caller reads the held state in the same turn as this call, and the waiter joins the provider's set in this call's synchronous part, so no notice between
  * the check and the call is missed.
  * @param provider - The provider whose other page the check waits on.
- * @param deadline - The instant on the dependencies' clock the wait runs out.
+ * @param deadline - The dependencies' clock's monotonic reading at which the wait runs out.
  * @param deps - The injected dependencies.
  * @returns The notice when the provider gave it, a lapse when the deadline came first, and stopped when the shutdown's stop ended the wait.
  */
@@ -3510,7 +3513,7 @@ async function awaitHeldPageUnderController(provider: ProviderModule, deadline: 
 
   try {
 
-    if(await awaitBackgroundPageNotice(provider.signIn.id, { clock: deps.clock, signal: controller.signal, timeoutMs: Math.max(0, deadline - deps.clock.now()) })) {
+    if(await awaitBackgroundPageNotice(provider.signIn.id, { clock: deps.clock, signal: controller.signal, timeoutMs: Math.max(0, deadline - deps.clock.monotonic()) })) {
 
       return "notice";
     }
@@ -3692,7 +3695,7 @@ async function runRequestedReads(deps: PrecachingDeps): Promise<void> {
       // held state and the wait are read in the same turn, and every notice runs the turn again from its first gate.
       if(isBackgroundPageHeld(id)) {
 
-        const bound = heldBounds.get(id) ?? (deps.clock.now() + heldPageWaitMs());
+        const bound = heldBounds.get(id) ?? (deps.clock.monotonic() + heldPageWaitMs());
 
         heldBounds.set(id, bound);
 

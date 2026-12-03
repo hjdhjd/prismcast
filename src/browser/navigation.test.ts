@@ -10,7 +10,8 @@
  * attempt and the end of its step, so a load that stopped throwing on a give-up would hand channel selection a page that never loaded, and a settle that
  * started throwing on a busy network would fail a page that rendered its player.
  *
- * The rows that move time put the page wait's timers, its clock reads and the double's settle on the runner's mock timers, unless they hand the load a clock.
+ * The rows that move time hand the load a test clock of the library's and the page double the same clock, so the page wait's windows, which it measures as
+ * differences of the clock's monotonic readings, and the double's settle run on one timeline the row advances.
  */
 import { DOCUMENT_LOAD_CEILING_MS, NAVIGATION_RELEASE_MARGIN_MS, documentReloadCeilingMs, loadDocument, reloadDocument } from "./navigation.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
@@ -23,7 +24,6 @@ import type { Nullable } from "../types/index.ts";
 import { PAGE_WAIT_LIMIT_MS } from "../types/index.ts";
 import type { PageWaitError } from "./pageWait.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
-import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { setImmediate as immediate } from "node:timers/promises";
 import { isPageWaitError } from "./pageWait.ts";
@@ -40,22 +40,13 @@ const TIMEOUT_ERROR = Object.assign(new Error("Navigation timeout of 30000 ms ex
 const PAGE_URL = "https://plain.test/watch";
 
 /**
- * Puts the page wait's timers, its clock reads and the double's settle on the row's mock timers, from zero.
- * @param t - The row's test context, whose mock timers are restored when the row ends.
- */
-function mockTime(t: TestContext): void {
-
-  t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
-}
-
-/**
- * Moves the mocked clock and lets every continuation the move released run.
- * @param t - The row's test context.
+ * Moves the row's clock and lets every continuation the move released run.
+ * @param clock - The row's clock.
  * @param ms - How far to move it.
  */
-async function tick(t: TestContext, ms: number): Promise<void> {
+async function tick(clock: TestClock, ms: number): Promise<void> {
 
-  t.mock.timers.tick(ms);
+  clock.advance(ms);
 
   await settle();
 }
@@ -170,81 +161,77 @@ describe("loadDocument - the load event", () => {
     assert.deepEqual(warnings, [], "and nothing is warned about");
   });
 
-  test("a load still loading past the navigation timeout waits while it progresses, to its ceiling", async (t) => {
+  test("a load still loading past the navigation timeout waits while it progresses, to its ceiling", async () => {
 
-    mockTime(t);
-
-    const fake = makeFakePage();
-    const outcome = track(loadDocument(fake.page, PAGE_URL, LOAD_WAIT));
+    const clock = new TestClock();
+    const fake = makeFakePage({ clock });
+    const outcome = track(loadDocument(fake.page, PAGE_URL, { ...LOAD_WAIT, clock }));
 
     emitNavigation(fake);
-    await tick(t, CONFIG.streaming.navigationTimeout + 1500);
+    await tick(clock, CONFIG.streaming.navigationTimeout + 1500);
 
     assert.equal(outcome(), "pending", "a page loading its document past the navigation timeout is still waited on");
 
-    await tick(t, DOCUMENT_LOAD_CEILING_MS - CONFIG.streaming.navigationTimeout - 1501);
+    await tick(clock, DOCUMENT_LOAD_CEILING_MS - CONFIG.streaming.navigationTimeout - 1501);
 
     assert.equal(outcome(), "pending", "up to its ceiling");
 
-    await tick(t, 1);
+    await tick(clock, 1);
 
     assert.equal((outcome() as PageWaitError).kind, "ceiling", "where the ceiling a load with no budget inherits gives up on it");
     assert.equal(fake.navigations.length, 1, "on the one navigation it issued");
   });
 
-  test("a load whose navigation never shows gives up as stalled at the video timeout", async (t) => {
+  test("a load whose navigation never shows gives up as stalled at the video timeout", async () => {
 
-    mockTime(t);
+    const clock = new TestClock();
+    const fake = makeFakePage({ clock });
+    const outcome = track(loadDocument(fake.page, PAGE_URL, { ...LOAD_WAIT, clock }));
 
-    const fake = makeFakePage();
-    const outcome = track(loadDocument(fake.page, PAGE_URL, LOAD_WAIT));
-
-    await tick(t, CONFIG.streaming.videoTimeout - 1);
+    await tick(clock, CONFIG.streaming.videoTimeout - 1);
 
     assert.equal(outcome(), "pending", "the stall window binds until the navigation's request shows");
 
-    await tick(t, 1);
+    await tick(clock, 1);
 
     assert.equal((outcome() as PageWaitError).kind, "stalled", "and a load whose request never shows stalls once it runs out");
   });
 
-  test("a load gives up at the ceiling its caller hands it, held at or under the page wait limit", async (t) => {
+  test("a load gives up at the ceiling its caller hands it, held at or under the page wait limit", async () => {
 
-    mockTime(t);
-
-    const handed = makeFakePage();
-    const handedOutcome = track(loadDocument(handed.page, PAGE_URL, { ...LOAD_WAIT, ceilingMs: 12000 }));
+    const clock = new TestClock();
+    const handed = makeFakePage({ clock });
+    const handedOutcome = track(loadDocument(handed.page, PAGE_URL, { ...LOAD_WAIT, ceilingMs: 12000, clock }));
 
     emitNavigation(handed);
-    await tick(t, 12000);
+    await tick(clock, 12000);
 
     assert.equal((handedOutcome() as PageWaitError).kind, "ceiling", "a handed ceiling is where the load gives up");
 
-    const capped = makeFakePage();
-    const cappedOutcome = track(loadDocument(capped.page, PAGE_URL, { ...LOAD_WAIT, ceilingMs: PAGE_WAIT_LIMIT_MS * 2 }));
+    const capped = makeFakePage({ clock });
+    const cappedOutcome = track(loadDocument(capped.page, PAGE_URL, { ...LOAD_WAIT, ceilingMs: PAGE_WAIT_LIMIT_MS * 2, clock }));
 
     emitNavigation(capped);
-    await tick(t, PAGE_WAIT_LIMIT_MS - 1);
+    await tick(clock, PAGE_WAIT_LIMIT_MS - 1);
 
     assert.equal(cappedOutcome(), "pending", "precondition: the capped load is still waited on");
 
-    await tick(t, 1);
+    await tick(clock, 1);
 
     assert.equal((cappedOutcome() as PageWaitError).kind, "ceiling", "a ceiling past the limit gives up at the limit, short of the protocol timeout");
     assert.equal(capped.navigations.length, 1, "on one navigation, raced whole");
   });
 
-  test("hands a goto that never settles Puppeteer's own timer past the ceiling, the page wait still giving the load up at the ceiling", async (t) => {
+  test("hands a goto that never settles Puppeteer's own timer past the ceiling, the page wait still giving the load up at the ceiling", async () => {
 
     // Puppeteer releases a navigation's lifecycle watcher only once the navigation settles, and this double's goto never does, as on a page that never fires
     // load. The goto's own timer lets Puppeteer settle it, and running past the ceiling it never decides the give-up, held ceiling or handed one.
-    mockTime(t);
-
-    const handed = makeFakePage();
-    const handedOutcome = track(loadDocument(handed.page, PAGE_URL, { ...LOAD_WAIT, ceilingMs: 12000 }));
+    const clock = new TestClock();
+    const handed = makeFakePage({ clock });
+    const handedOutcome = track(loadDocument(handed.page, PAGE_URL, { ...LOAD_WAIT, ceilingMs: 12000, clock }));
 
     emitNavigation(handed);
-    await tick(t, 12000);
+    await tick(clock, 12000);
 
     const handedTimeout = (nthOf(handed.navigations, 0, "handed goto").args[1] as { timeout: number }).timeout;
     const handedGiveUp = handedOutcome();
@@ -254,29 +241,28 @@ describe("loadDocument - the load event", () => {
     assert.ok(isPageWaitError(handedGiveUp) && (handedGiveUp.kind === "ceiling") && (handedGiveUp.elapsedMs === 12000),
       "and the load gives up at its ceiling with the page wait's own give-up");
 
-    const capped = makeFakePage();
+    const capped = makeFakePage({ clock });
 
-    void track(loadDocument(capped.page, PAGE_URL, { ...LOAD_WAIT, ceilingMs: PAGE_WAIT_LIMIT_MS * 2 }));
+    void track(loadDocument(capped.page, PAGE_URL, { ...LOAD_WAIT, ceilingMs: PAGE_WAIT_LIMIT_MS * 2, clock }));
     await settle();
 
     assert.equal((nthOf(capped.navigations, 0, "capped goto").args[1] as { timeout: number }).timeout, PAGE_WAIT_LIMIT_MS + NAVIGATION_RELEASE_MARGIN_MS,
       "a ceiling held at the page wait limit sets the goto's timer past the limit it is held to");
 
-    await tick(t, PAGE_WAIT_LIMIT_MS);
+    await tick(clock, PAGE_WAIT_LIMIT_MS);
   });
 
-  test("a goto that fails after its wait gave up raises nothing", async (t) => {
-
-    mockTime(t);
+  test("a goto that fails after its wait gave up raises nothing", async () => {
 
     const restore = assertNoUnhandledRejections();
 
     try {
 
-      const abandoned = makeFakePage();
-      const outcome = track(loadDocument(abandoned.page, PAGE_URL, LOAD_WAIT));
+      const clock = new TestClock();
+      const abandoned = makeFakePage({ clock });
+      const outcome = track(loadDocument(abandoned.page, PAGE_URL, { ...LOAD_WAIT, clock }));
 
-      await tick(t, CONFIG.streaming.videoTimeout);
+      await tick(clock, CONFIG.streaming.videoTimeout);
 
       assert.equal((outcome() as PageWaitError).kind, "stalled", "precondition: the load gave up with its goto still out");
 
@@ -411,14 +397,13 @@ describe("loadDocument - the main frame's DOMContentLoaded", () => {
     }
   });
 
-  test("takes its listeners off the page when its wait gives up", async (t) => {
+  test("takes its listeners off the page when its wait gives up", async () => {
 
-    mockTime(t);
+    const clock = new TestClock();
+    const fake = makeFakePage({ clock });
+    const outcome = track(loadDocument(fake.page, PAGE_URL, { ...PARSED_WAIT, clock }));
 
-    const fake = makeFakePage();
-    const outcome = track(loadDocument(fake.page, PAGE_URL, PARSED_WAIT));
-
-    await tick(t, CONFIG.streaming.videoTimeout);
+    await tick(clock, CONFIG.streaming.videoTimeout);
 
     assert.equal((outcome() as PageWaitError).kind, "stalled", "precondition: a navigation that never showed stalled");
     assert.equal(fake.listeners.length, 0, "and the readiness's listeners left with the wait's");
@@ -445,22 +430,21 @@ describe("loadDocument - the network settle", () => {
     assert.deepEqual(warnings, [], "and a settled network says nothing");
   });
 
-  test("goes on past a network that never quiets, warning once when the settle lapses, inside the load's ceiling", async (t) => {
+  test("goes on past a network that never quiets, warning once when the settle lapses, inside the load's ceiling", async () => {
 
     // The double's settle lapses at its own timeout, as Puppeteer's does. The page parses 2 seconds in and keeps its connections busy from there.
-    mockTime(t);
+    const clock = new TestClock();
+    const fake = makeFakePage({ clock });
+    const outcome = track(loadDocument(fake.page, PAGE_URL, { ...SETTLE_WAIT, clock }));
 
-    const fake = makeFakePage();
-    const outcome = track(loadDocument(fake.page, PAGE_URL, SETTLE_WAIT));
-
-    await tick(t, 2000);
+    await tick(clock, 2000);
     parseMainDocument(fake);
     await settle();
-    await tick(t, CONFIG.streaming.navigationTimeout - 1);
+    await tick(clock, CONFIG.streaming.navigationTimeout - 1);
 
     assert.equal(outcome(), "pending", "the settle holds the load until its bound");
 
-    await tick(t, 1);
+    await tick(clock, 1);
 
     assert.equal(outcome(), "resolved", "and the load returns when the bound lapses, 12 seconds in, inside its 30 second ceiling");
     assert.deepEqual(warnings, ["The network on the page at " + PAGE_URL + " did not settle within " + formatProseDuration(CONFIG.streaming.navigationTimeout) +
@@ -469,23 +453,22 @@ describe("loadDocument - the network settle", () => {
 
   test("bounds the settle at what is left of the ceiling and at the stall window when either is shorter", async (t) => {
 
-    mockTime(t);
+    const clock = new TestClock();
+    const remainder = makeFakePage({ clock });
+    const remainderOutcome = track(loadDocument(remainder.page, PAGE_URL, { ...SETTLE_WAIT, ceilingMs: 12000, clock }));
 
-    const remainder = makeFakePage();
-    const remainderOutcome = track(loadDocument(remainder.page, PAGE_URL, { ...SETTLE_WAIT, ceilingMs: 12000 }));
-
-    await tick(t, 9000);
+    await tick(clock, 9000);
     parseMainDocument(remainder);
     await settle();
 
     assert.equal((nthOf(remainder.networkIdleWaits, 0, "remainder settle").args[0] as { timeout: number }).timeout, 2500,
       "a settle started 9 seconds into a 12 second ceiling is bounded at the 3 seconds left, less one quiet window");
 
-    await tick(t, 2499);
+    await tick(clock, 2499);
 
     assert.equal(remainderOutcome(), "pending", "the settle holds the load to its bound");
 
-    await tick(t, 1);
+    await tick(clock, 1);
 
     assert.equal(remainderOutcome(), "resolved", "and the load returns there, its settle lapsed one quiet window inside its ceiling");
 
@@ -494,8 +477,8 @@ describe("loadDocument - the network settle", () => {
     CONFIG.streaming.videoTimeout = CONFIG.streaming.navigationTimeout - 2000;
     t.after(() => { CONFIG.streaming.videoTimeout = videoTimeout; });
 
-    const stall = makeFakePage({ onWaitForNetworkIdle: (call) => { call.resolve(undefined); } });
-    const stallOutcome = track(loadDocument(stall.page, PAGE_URL, SETTLE_WAIT));
+    const stall = makeFakePage({ clock, onWaitForNetworkIdle: (call) => { call.resolve(undefined); } });
+    const stallOutcome = track(loadDocument(stall.page, PAGE_URL, { ...SETTLE_WAIT, clock }));
 
     parseMainDocument(stall);
     await settle();
@@ -503,6 +486,43 @@ describe("loadDocument - the network settle", () => {
     assert.equal((nthOf(stall.networkIdleWaits, 0, "stall settle").args[0] as { timeout: number }).timeout, CONFIG.streaming.videoTimeout,
       "a stall window shorter than the navigation timeout bounds the settle");
     assert.equal(stallOutcome(), "resolved", "and the load returns once that settle answers");
+  });
+
+  /* What is left of the ceiling is a difference of the clock's monotonic readings, so a step of the time of day between the load's start and its document's
+   * parse moves no part of the settle's bound: a document parsing 9 seconds into a 12 second ceiling settles under the 3 seconds left, less one quiet window, and
+   * the load returns at that bound and not a millisecond before.
+   */
+  const settlesAcrossWallStep = async (stepMs: number): Promise<void> => {
+
+    const clock = new TestClock();
+    const fake = makeFakePage({ clock });
+    const outcome = track(loadDocument(fake.page, PAGE_URL, { ...SETTLE_WAIT, ceilingMs: 12000, clock }));
+
+    await tick(clock, 9000);
+    clock.stepWall(stepMs);
+    parseMainDocument(fake);
+    await settle();
+
+    assert.deepEqual(fake.networkIdleWaits.map((call) => (call.args[0] as { timeout: number }).timeout), [2500],
+      "the settle is bounded at the 3 seconds left of the ceiling, less one quiet window");
+
+    await tick(clock, 2499);
+
+    assert.equal(outcome(), "pending", "the settle holds the load a millisecond short of its bound");
+
+    await tick(clock, 1);
+
+    assert.equal(outcome(), "resolved", "and the load returns at its bound");
+  };
+
+  test("bounds the settle at what is left of the ceiling when the time of day steps forward an hour", async () => {
+
+    await settlesAcrossWallStep(3600000);
+  });
+
+  test("bounds the settle at what is left of the ceiling when the time of day steps back an hour", async () => {
+
+    await settlesAcrossWallStep(-3600000);
   });
 
   test("skips the settle when no more than one quiet window is left of the ceiling", async () => {
@@ -557,21 +577,20 @@ describe("reloadDocument", () => {
     assert.equal(idle.networkIdleWaits.length, 1, "after one settle");
   });
 
-  test("a reload that keeps loading gives up at the navigation timeout, the ceiling the first tune's forecast reads", async (t) => {
+  test("a reload that keeps loading gives up at the navigation timeout, the ceiling the first tune's forecast reads", async () => {
 
-    mockTime(t);
-
-    const fake = makeFakePage();
-    const outcome = track(reloadDocument(fake.page, LOAD_WAIT));
+    const clock = new TestClock();
+    const fake = makeFakePage({ clock });
+    const outcome = track(reloadDocument(fake.page, { ...LOAD_WAIT, clock }));
 
     assert.equal(documentReloadCeilingMs(), CONFIG.streaming.navigationTimeout, "the reload's ceiling is the navigation timeout");
 
     emitNavigation(fake);
-    await tick(t, documentReloadCeilingMs() - 1);
+    await tick(clock, documentReloadCeilingMs() - 1);
 
     assert.equal(outcome(), "pending", "the loading reload is waited on up to that ceiling");
 
-    await tick(t, 1);
+    await tick(clock, 1);
 
     assert.equal((outcome() as PageWaitError).kind, "ceiling", "where it gives up, leaving the caller to decide what a page that did not reload means");
     assert.deepEqual(warnings, [], "and it warns nothing itself");

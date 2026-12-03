@@ -295,7 +295,7 @@ describe("the carry's schedule", () => {
     t.mock.method(LOG, "debug", () => { /* Silenced. */ });
 
     const world = makeWorld();
-    const tuning = { key: "candidate", label: "Candidate", outcome: null, settledAt: null, startedAt: 0, url: "https://candidate.test/live" } as SourceAttempt;
+    const tuning = { key: "candidate", label: "Candidate", outcome: null, settledAt: null, startMonotonic: 0, url: "https://candidate.test/live" } as SourceAttempt;
 
     world.state.streams = [{ page: {}, sourceAttempts: [tuning], url: "https://played.test/live" } as unknown as StreamRegistryEntry];
     requestCookieCarry();

@@ -10,11 +10,12 @@
  * the system clock at its own cadence, so a row that tells a draft-reading poll from a live-reading one delivers the lineup after the poll's first read. The tune rows
  * drive each outcome the direct tune reports through the strategy's own resolve and execute hooks. Every channel name and identifier here is invented.
  *
- * The provider takes no clock, so a row whose walk reaches the poll's sleep puts its pauses on the runner's mock timers through mockPagePauses and awaits the
- * walk through the settle it returns, which steps the mocked clock until the walk answers. Each row enables the mock itself, never the file for every row, so a
- * tune row's bound stays on the real timer it arms in production. The discovery rows whose walk reaches that sleep enable it through mockPagePauses; the rows
- * that move a tune's or a guide load's own bounds, the silent interceptor's tune timeout, the fallback and discovery guide loads that never finish, and the
- * guide waits, enable it directly; every other row runs on the real timers.
+ * The provider runs on the clock its entry is handed, the system clock unless a row hands one. A row whose walk reaches the poll's sleep and hands no clock
+ * puts its pauses on the runner's mock timers through mockPagePauses and awaits the walk through the settle it returns, which steps the mocked clock until the
+ * walk answers. Each row enables the mock itself, never the file for every row, so a tune row's bound stays on the real timer it arms in production. The
+ * discovery rows whose walk reaches that sleep enable it through mockPagePauses; the rows that move a tune's or a guide load's own bounds, the silent
+ * interceptor's tune timeout, the fallback guide load that never finishes and the guide waits, enable it directly; the discovery guide load that never
+ * finishes runs on a test clock the row hands the walk; every other row runs on the real timers.
  */
 import type { ChannelSelectionProfile, DiscoveredChannel, Nullable } from "../../types/index.ts";
 import type { FakePage, PauseSettle } from "../../testing.helpers.ts";
@@ -22,7 +23,9 @@ import { LOG, extractDomain, formatProseDuration, registerAbortController, runWi
 import { afterEach, describe, test } from "node:test";
 import { loadedUrlsOf, makeFakePage, mockPagePauses, nthOf, settleOnMockTimers } from "../../testing.helpers.ts";
 import { CONFIG } from "../../config/index.ts";
+import type { Clock } from "homebridge-plugin-utils";
 import { NAVIGATION_RELEASE_MARGIN_MS } from "../../browser/navigation.ts";
+import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { directvProvider } from "./tuning.ts";
 import { getProviderForDomain } from "../../browser/channelSelection.ts";
@@ -64,13 +67,15 @@ function consoleMessage(text: string): unknown {
 
 /**
  * Builds a page double that answers every new-document install the interceptor makes and holds every guide load open for the row to settle.
- * @param options - Whether the first install rejects, which is the discovery walk's fast exit, and whether every guide load rejects.
+ * @param options - The clock the double's stamps read, the system clock unless the row hands one, whether the first install rejects, which is the discovery
+ *   walk's fast exit, and whether every guide load rejects.
  * @returns The page double.
  */
-function makeDirectvPage(options: { gotoRejects?: boolean; installRejects?: boolean } = {}): FakePage {
+function makeDirectvPage(options: { clock?: Clock; gotoRejects?: boolean; installRejects?: boolean } = {}): FakePage {
 
   return makeFakePage({
 
+    clock: options.clock,
     onEvaluateOnNewDocument: (call, index) => {
 
       if(options.installRejects && (index === 0)) {
@@ -410,23 +415,23 @@ describe("DirecTV direct tune outcomes", () => {
 
 describe("DirecTV discovery's guide load", () => {
 
-  test("a guide load that never finishes holds past the navigation timeout and gives up at the stall window, failing the walk", async (t) => {
+  test("a guide load that never finishes holds past the navigation timeout and gives up at the stall window, failing the walk", async () => {
 
     // A walk's guide load runs under the shared load's default ceiling, so a guide that never loads and shows no progress outlasts the navigation timeout and
-    // gives up only once it has shown none for the stall window. The walk does not catch its load, so the give-up fails the walk.
-    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
-
-    const fake = makeDirectvPage();
-    const walk = directvProvider.discoverChannels(fake.page);
+    // gives up only once it has shown none for the stall window. The walk does not catch its load, so the give-up fails the walk. The walk runs on the clock
+    // its entry is handed, the row's own.
+    const clock = new TestClock();
+    const fake = makeDirectvPage({ clock });
+    const walk = directvProvider.discoverChannels(fake.page, { clock });
 
     void walk.catch(() => { /* Read below. */ });
     await immediate();
-    t.mock.timers.tick(CONFIG.streaming.navigationTimeout);
+    clock.advance(CONFIG.streaming.navigationTimeout);
     await immediate();
 
     assert.deepEqual(loadedUrlsOf(fake), [DIRECTV_GUIDE_URL], "the walk loaded the guide once");
 
-    t.mock.timers.tick(CONFIG.streaming.videoTimeout - CONFIG.streaming.navigationTimeout);
+    clock.advance(CONFIG.streaming.videoTimeout - CONFIG.streaming.navigationTimeout);
 
     await assert.rejects(walk, { message: "The page made no progress for " + formatProseDuration(CONFIG.streaming.videoTimeout) + " while waiting for the page at " +
       DIRECTV_GUIDE_URL + " to load; the page showed no activity.", name: "PageWaitError" }, "the walk fails with the load's give-up at the stall window");

@@ -32,13 +32,14 @@ function healthyEncoder(): ResolvedEncoder {
 }
 
 /**
- * Answers a healthy capture's track arrivals on a clock: its sound arriving at every read, with no picture frame read.
- * @param clock - The clock the sound's arrivals read.
+ * Answers a healthy capture's track arrivals on a clock: its sound arriving at every read, stamped with the clock's monotonic reading as the muxer stamps it, with
+ * no picture frame read.
+ * @param clock - The clock whose monotonic reading the sound's arrivals take.
  * @returns The arrivals reader.
  */
 function healthyArrivals(clock: Clock): () => { audio: number; video: null } {
 
-  return (): { audio: number; video: null } => ({ audio: clock.now(), video: null });
+  return (): { audio: number; video: null } => ({ audio: clock.monotonic(), video: null });
 }
 
 /**

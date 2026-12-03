@@ -17,8 +17,8 @@ import type { ResumeData, ResumePosition } from "./hlsResume.ts";
 import { StreamSetupError, classifyTuneFailure } from "./setup.ts";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import { buildResumeContinuity, createCaptureSegmenter, createPendingEntry, describeSetupFailure, formatCapturePipelineLabel, formatNativeQuality,
-  handleHLSPlaylist, handleHLSSegment, handlePlayStream, handleSetupFailure, hasStreamCapacity, readFallbackOff, readTuneRequest, sendSetupFailure,
-  sendValidationError, validateChannel } from "./hls.ts";
+  handleHLSPlaylist, handleHLSSegment, handlePlayStream, handleSetupFailure, hasStreamCapacity, readFallbackOff, readTuneRequest, registerPendingStream,
+  sendSetupFailure, sendValidationError, validateChannel } from "./hls.ts";
 import { buildServiceGroups, getResolvedChannel, setChannelSources, setServiceOrder } from "../config/services.ts";
 import { capturingLog, makeBox, makeCaptureStreamDouble } from "../testing.helpers.ts";
 import { createHLSState, getNextStreamId, getStream, makePendingCaptureIdentity, registerStream, unregisterStream } from "./registry.ts";
@@ -49,6 +49,7 @@ import { makeReqRes } from "../routes/express.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import os from "node:os";
 import path from "node:path";
+import { useStreamsOnClock } from "./streamClock.helpers.ts";
 
 // Every row starts with an empty demotion memory and leaves one, because a source a row's tune fails is tried last by every later tune in the process.
 beforeEach(() => {
@@ -547,21 +548,51 @@ describe("createPendingEntry: the stream's starts", () => {
 
   test("reads the entry's wall-clock start and its monotonic start each from the clock it is handed", () => {
 
-    // A clock whose wall time stepped back an hour after it started, so its readings stand an hour apart and a start read from the wrong one shows.
+    // A clock whose wall time stepped back an hour after it started. The double holds its wall and monotonic readings decades apart and the step moves the wall
+    // one alone, so they differ and a start read from the wrong one shows.
     const clock = new TestClock(1700000000000);
 
-    clock.advance(-3600000);
+    clock.stepWall(-3600000);
 
     const entry = createPendingEntry({ channelName: "pending-starts-test", clock, hls: createHLSState(), numericStreamId: getNextStreamId(),
       streamIdStr: "pending-starts", url: "https://adhoc.example/live" });
 
     try {
 
-      assert.equal(clock.monotonic() - clock.now(), 3600000, "precondition: the clock's readings stand an hour apart");
+      assert.notEqual(clock.monotonic(), clock.now(), "precondition: the clock's readings differ");
       assert.equal(entry.startTime, clock.now(), "the wall-clock start is the clock's now()");
       assert.equal(entry.startMonotonic, clock.monotonic(), "and the monotonic start its monotonic()");
+      assert.equal(entry.info.lastPlaylistRequest, entry.startMonotonic, "and the access stamp the monotonic start, the reading the idle sweep counts from");
     } finally {
 
+      unregisterStream(entry.id);
+      deleteChannelStreamId(entry.info.storeKey);
+    }
+  });
+
+  test("registerPendingStream stamps the entry's two starts and its access stamp from the stream clock", () => {
+
+    // The stream clock stepped back an hour after it started, so its readings differ, and a start or a stamp read from the system clock would differ from both.
+    const clock = new TestClock(1700000000000);
+    const restore = useStreamsOnClock(clock);
+
+    clock.stepWall(-3600000);
+
+    const validation = validateChannel("abc");
+
+    assert.ok(validation.valid, "precondition: the channel validates");
+
+    const entry = registerPendingStream({ channelName: "abc", clientAddress: null, req: makeReqRes({ headers: { host: "registration.test" } }).req,
+      sources: validation.sources });
+
+    try {
+
+      assert.equal(entry.startTime, clock.now(), "the wall-clock start is the stream clock's now()");
+      assert.equal(entry.startMonotonic, clock.monotonic(), "the monotonic start its monotonic()");
+      assert.equal(entry.info.lastPlaylistRequest, clock.monotonic(), "and the access stamp the same monotonic reading");
+    } finally {
+
+      restore();
       unregisterStream(entry.id);
       deleteChannelStreamId(entry.info.storeKey);
     }

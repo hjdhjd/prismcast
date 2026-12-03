@@ -79,14 +79,14 @@ describe("startTimer", () => {
 
   test("measures on the clock's monotonic reading, so a wall-clock step back moves no elapsed value", () => {
 
-    // TestClock moves its monotonic reading on a forward step alone, so the step back moves now() and leaves the monotonic reading where the forward step put it. A
-    // closure measuring on now() would read 100 - 5000 = -4900.
+    // TestClock's stepWall moves the wall reading alone, as setting the platform's clock leaves its monotonic clock, so the step back leaves the monotonic reading
+    // where the advance put it. A closure measuring on now() would read 100 - 5000 = -4900.
     const clock = new TestClock();
 
     const elapsed = startTimer(clock);
 
     clock.advance(100);
-    clock.advance(-5000);
+    clock.stepWall(-5000);
 
     assert.equal(elapsed(), 100, "the step back on the wall reading moves nothing the closure reports");
   });

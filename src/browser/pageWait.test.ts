@@ -250,6 +250,89 @@ describe("waitForPage", () => {
     assertTornDown(fake, clock, "the ceiling");
   });
 
+  /* The stall window is a difference of the clock's monotonic readings, so a step of the time of day after the page's last activity moves neither of its
+   * points: the wait holds a millisecond short of the window and gives up as stalled at it, measuring the time it ran and the activity's age on that timeline.
+   */
+  const stallsAcrossWallStep = async (stepMs: number): Promise<void> => {
+
+    const clock = new TestClock();
+    const fake = makeFakePage();
+    const wait = start(fake, clock);
+
+    await advance(clock, 1000);
+    fake.emit("request", makePageRequest({ url: "https://cdn.test/app.js" }));
+    clock.stepWall(stepMs);
+    await advance(clock, STALL_MS - 1);
+
+    assert.equal(wait.outcome().kind, "pending", "the window has not run out a millisecond short of it");
+
+    await advance(clock, 1);
+
+    const error = rejectionOf(wait.outcome());
+
+    assert.ok(isPageWaitError(error) && (error.kind === "stalled"), "the wait gives up as stalled at the window");
+    assert.equal(error.elapsedMs, 1000 + STALL_MS, "after the time the wait ran");
+    assert.deepEqual(error.lastActivity, { ageMs: STALL_MS, url: "https://cdn.test/app.js" }, "carrying the last activity's age");
+  };
+
+  test("gives up as stalled at its stall window when the time of day steps forward an hour", async () => {
+
+    await stallsAcrossWallStep(3600000);
+  });
+
+  test("gives up as stalled at its stall window when the time of day steps back an hour", async () => {
+
+    await stallsAcrossWallStep(-3600000);
+  });
+
+  /* What is left of the ceiling is a difference of the clock's monotonic readings too, so a step of the time of day while a sliced readiness runs moves no
+   * slice: each runs at most the protocol limit, the last runs to the ceiling, and the ceiling ends the wait at its own length and not a millisecond before.
+   */
+  const slicesAcrossWallStep = async (stepMs: number): Promise<void> => {
+
+    const clock = new TestClock();
+    const fake = makeFakePage();
+    const slices: PageWaitSlice[] = [];
+    const wait = track(waitForPage({ ceilingMs: 120000, clock, describe: DESCRIBE, page: fake.page, ready: async (slice: PageWaitSlice): Promise<never> => {
+
+      slices.push(slice);
+
+      const ended = Promise.withResolvers<never>();
+
+      slice.signal.addEventListener("abort", () => { ended.reject(slice.signal.reason); }, { once: true });
+
+      return ended.promise;
+    }, stallMs: STALL_MS, startsNavigation: true }));
+
+    fake.emit("request", navigationOf(fake));
+    clock.stepWall(stepMs);
+    await advance(clock, PAGE_WAIT_LIMIT_MS);
+    await advance(clock, PAGE_WAIT_LIMIT_MS);
+
+    assert.deepEqual(slices.map((slice) => slice.timeoutMs), [ PAGE_WAIT_LIMIT_MS, PAGE_WAIT_LIMIT_MS, 20000 ], "the last slice runs to the ceiling");
+
+    await advance(clock, 19999);
+
+    assert.equal(wait().kind, "pending", "the loading page holds the wait a millisecond short of its ceiling");
+
+    await advance(clock, 1);
+
+    const error = rejectionOf(wait()) as PageWaitError;
+
+    assert.equal(error.kind, "ceiling", "and the ceiling ends it");
+    assert.equal(error.elapsedMs, 120000, "after the time the wait ran");
+  };
+
+  test("runs its last slice to the ceiling and gives up there when the time of day steps forward an hour", async () => {
+
+    await slicesAcrossWallStep(3600000);
+  });
+
+  test("runs its last slice to the ceiling and gives up there when the time of day steps back an hour", async () => {
+
+    await slicesAcrossWallStep(-3600000);
+  });
+
   test("names no address for a last activity at the address the load requested, which the load's description already names", async () => {
 
     const clock = new TestClock();

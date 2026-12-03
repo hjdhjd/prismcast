@@ -2210,6 +2210,69 @@ describe("requestLoginCheck - a site's login check", () => {
       assert.deepEqual(pageEvents, [ "open", "goto:" + SITE_URL ], "and a quiet tick a day after the reading reads it again");
     });
 
+    /* The check's own readings of a site are aged on the clock's monotonic reading, so a step of the time of day moves no site's re-read, while the verified
+     * state the store saved is aged on the time of day, a site verified days before standing due whichever way the time of day steps.
+     */
+    for(const [ direction, stepMs ] of [ [ "forward", 3600000 ], [ "back", -3600000 ] ] as const) {
+
+      test("a site the check read is not read again a millisecond short of a day after that reading and is at a day, when the time of day steps " + direction +
+        " an hour", async () => {
+
+        const deps = makeCheckDeps(async (): Promise<Page> => makeLinkPage([previewAnswer()]).page);
+
+        verifiedADayAgo(SITE);
+        clock.advance(DAY_MS);
+        checkLinkedSites(deps);
+
+        // The reading's instant is noted as its page closes, in the same turn, so the clock's reading at the step that closed it is the reading's own.
+        for(let second = 0; !pageEvents.includes("close"); second++) {
+
+          assert.ok(second <= (SPAN_SECONDS + 2), "the reading ran past its span");
+          // eslint-disable-next-line no-await-in-loop -- Each second settles before the next is read.
+          await runFor(1);
+        }
+
+        const readAt = clock.monotonic();
+
+        pageEvents = [];
+        clock.stepWall(stepMs);
+        clock.advance((readAt + DAY_MS) - 1 - clock.monotonic());
+        checkLinkedSites(deps);
+
+        await settle(10);
+
+        assert.deepEqual(pageEvents, [], "a millisecond short of a day after the reading the site is not read");
+
+        clock.advance(1);
+        checkLinkedSites(deps);
+
+        await runFor(1);
+
+        assert.deepEqual(pageEvents.slice(0, 2), [ "open", "goto:" + SITE_URL ], "and a day after it the site is read again");
+      });
+    }
+
+    test("a site verified a millisecond short of a day before the time of day is not read and one verified a day before it is, after the time of day steps",
+      async () => {
+
+        const deps = makeCheckDeps(async (): Promise<Page> => makeLinkPage([linkedAnswer()]).page);
+
+        markSignInVerified(SITE_SUBJECT);
+        clock.stepWall(DAY_MS - 1);
+        checkLinkedSites(deps);
+
+        await settle(10);
+
+        assert.deepEqual(pageEvents, [], "the verified state a millisecond short of a day old by the time of day leaves the site unread");
+
+        clock.stepWall(1);
+        checkLinkedSites(deps);
+
+        await runFor(1);
+
+        assert.deepEqual(pageEvents.slice(0, 2), [ "open", "goto:" + SITE_URL ], "and a day old by the time of day the site is read");
+      });
+
     test("no site is read that was verified within a day, needs login, holds a TV Everywhere login's end, holds no state with or without a linking provider, " +
       "is a sign-in record, or is no channel website", async () => {
 
@@ -3114,6 +3177,48 @@ describe("requestLoginCheck - a site's login check", () => {
       assert.deepEqual(pageEvents, [], "with no page opened");
     });
 
+    /* The check's bound is a monotonic reading of the clock, and the wait a turn after a notice runs to what the bound leaves, so a step of the time of day
+     * before that notice moves the check's lapse neither way. A waiter that joined the record's set ahead of the check opens a later page at the first page's
+     * notice, so the check finds the record held again and waits once more.
+     */
+    for(const [ direction, stepMs ] of [ [ "forward", 3600000 ], [ "back", -3600000 ] ] as const) {
+
+      test("a check waiting through a later page of the record lapses at heldPageWaitMs from its first held finding and not before it when the time of day " +
+        "steps " + direction + " an hour", async () => {
+
+        let releaseLater = (): void => undefined;
+        const releaseFirst = holdRecordPage();
+
+        void awaitBackgroundPageNotice(ROW.id, { clock, signal: rowEnd.signal, timeoutMs: 2 * heldPageWaitMs() }).then((noticed) => {
+
+          if(noticed) {
+
+            releaseLater = holdRecordPage();
+          }
+        }, () => { /* The row's end ended the wait before the notice. */ });
+
+        requestLoginCheck(BY_SERVICE, readingOf(SIGNED_IN));
+
+        await runFor(40);
+
+        clock.stepWall(stepMs);
+        releaseFirst();
+
+        await runFor(heldPageWaitMs() / 1000 - 41);
+
+        assert.deepEqual(statesOf(personChecks), ["checking"], "a second short of its bound the check still waits on the later page");
+
+        await runFor(1);
+
+        assert.deepEqual(statesOf(personChecks), [ "checking", "unconfirmed" ], "and its bound's lapse answers unconfirmed");
+        assert.deepEqual(pageEvents, [], "with no page opened");
+
+        releaseLater();
+
+        await runFor(1);
+      });
+    }
+
     test("the end an attempt declared leaves with its release, so a later page of the record declaring none lapses the check at its own bound", async () => {
 
       /* A waiter that joined the record's set ahead of the check's opens a page declaring no hold at the attempt's notice, so the check finds the record held
@@ -3981,6 +4086,51 @@ describe("requestLoginCheck - a site's login check", () => {
         assert.deepEqual(states, [ "checking", "unconfirmed" ], "and the bound's lapse answers unconfirmed");
         assert.deepEqual(pageEvents, [], "with no page opened");
       });
+
+    /* The check's bound is a monotonic reading of the clock, and the wait a turn after a notice runs to what the bound leaves, so a step of the time of day
+     * before that notice moves the check's lapse neither way. A waiter that joined the record's set ahead of the check opens a later page at the first page's
+     * notice, so the check finds the record held again and waits once more.
+     */
+    for(const [ direction, stepMs ] of [ [ "forward", 3600000 ], [ "back", -3600000 ] ] as const) {
+
+      test("a check waiting through a later page of its record lapses at heldPageWaitMs from its first held finding and not before it when the time of day " +
+        "steps " + direction + " an hour", async () => {
+
+        const waiterEnd = new AbortController();
+
+        let releaseLater = (): void => undefined;
+        const releaseFirst = holdPage(PROVIDER.signIn.id, PROVIDER.guideUrl);
+
+        void awaitBackgroundPageNotice(PROVIDER.signIn.id, { clock, signal: waiterEnd.signal, timeoutMs: 2 * heldPageWaitMs() }).then((noticed) => {
+
+          if(noticed) {
+
+            releaseLater = holdPage(PROVIDER.signIn.id, PROVIDER.guideUrl);
+          }
+        }, () => { /* The row's end ended the wait before the notice. */ });
+
+        requestLoginCheck(BY_SERVICE, makeProviderDeps());
+
+        await runFor(40);
+
+        clock.stepWall(stepMs);
+        releaseFirst();
+
+        await runFor(heldPageWaitMs() / 1000 - 41);
+
+        assert.deepEqual(states, ["checking"], "a second short of its bound the check still waits on the later page");
+
+        await runFor(1);
+
+        assert.deepEqual(states, [ "checking", "unconfirmed" ], "and its bound's lapse answers unconfirmed");
+        assert.deepEqual(pageEvents, [], "with no page opened");
+
+        waiterEnd.abort();
+        releaseLater();
+
+        await runFor(1);
+      });
+    }
   });
 });
 

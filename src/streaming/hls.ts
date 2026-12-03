@@ -6,7 +6,7 @@ import type { CreatePageWithCaptureResult, StreamSetupResult, TabReplacementHand
 import type { DeliveredSizeEvent, RecoveryMetrics, TabReplacementResult } from "./recovery.ts";
 import type { FMP4SegmenterOptions, SegmenterContinuity } from "./fmp4Segmenter.ts";
 import type { FixableEnding, MonitorCallbacks, StreamEndKind } from "./monitor.ts";
-import type { HLSState, SetupFailureStatus, SourceAttempt, StreamRegistryEntry } from "./registry.ts";
+import type { HLSState, SetupFailureStatus, SourceAttempt, SourceAttemptOutcome, StreamRegistryEntry } from "./registry.ts";
 import { LOG, extractDomain, formatCaptureRate, formatError, formatResolution, formatResolutionLabel, formatVariantQuality, getAbortController, getAbortSignal,
   ownEntry, readTextField, registerAbortController, runWithStreamContext, sendTextError, startTimer, streamPath, withEvaluateBound } from "../utils/index.ts";
 import type { Nullable, PixelSize, ResolvedChannel, ResolvedSiteProfile, SignInSubject } from "../types/index.ts";
@@ -33,6 +33,7 @@ import { getChannelStreamId, isTerminationInitiated, setChannelStreamId, termina
 import { getProviderBySlug, getProviderForDomain } from "../browser/channelSelection.ts";
 import { getResolvedChannel, getServiceMeta, getServiceTagForChannel, getSourceDomain, isChannelAvailableByService, isChannelWebsite, readTuneWalk,
   resolveServiceTag, resolveSignInSubject, resolveSourceIcon, sourceNeedsLogin } from "../config/services.ts";
+import { getStreamClock, getStreamTimers } from "./streamClock.ts";
 import { markSourceFailed, markSourcePlayed, raiseDeliveredSize, recordDeliveredFrameRate, recordDeliveredSize, recordSourceDelivery } from "../config/health.ts";
 import { CAPTURE_SURFACE_REASON_LABELS } from "../config/captureSurface.shared.ts";
 import { CONFIG } from "../config/index.ts";
@@ -643,8 +644,8 @@ export async function handleHLSPlaylist(req: Request, res: Response): Promise<vo
  */
 export function handleHLSSegment(req: Request, res: Response): void {
 
-  // The serve instant, read once at this request boundary and used for whichever access stamp the branch below writes.
-  const now = systemClock.now();
+  // The serve instant's monotonic reading on the stream clock, read once at this request boundary and used for whichever access stamp the branch below writes.
+  const now = getStreamClock().monotonic();
   const channelName = (req.params as { name?: string }).name;
   const segmentName = (req.params as { segment?: string }).segment;
 
@@ -709,8 +710,8 @@ export function handleHLSSegment(req: Request, res: Response): void {
  */
 export function handleHLSVariantPlaylist(req: Request, res: Response): void {
 
-  // The serve instant, read once at this request boundary.
-  const now = systemClock.now();
+  // The serve instant's monotonic reading on the stream clock, read once at this request boundary.
+  const now = getStreamClock().monotonic();
   const channelName = (req.params as { name?: string }).name;
 
   // Extract the playlist filename from the URL path. The route is registered as two explicit paths (/video.m3u8 and /audio.m3u8) rather than a parameterized route,
@@ -886,7 +887,7 @@ async function sendPlaylistResponse(streamId: number, clientAddress: string, res
     // The request's arrival stamps the stream's access before it waits, so a client that keeps requesting a stream still setting up reads as a client to the
     // tune's walk, which tries another source only for a stream someone is waiting on. The first served playlist clears a pretune's flag below, and this stamp
     // does not, because a request still waiting has not joined the stream yet.
-    updateLastAccess(streamId, systemClock.now());
+    updateLastAccess(streamId, getStreamClock().monotonic());
 
     const ready = await waitForPlaylist(streamId, PLAYLIST_WAIT_MS);
 
@@ -912,15 +913,16 @@ async function sendPlaylistResponse(streamId: number, clientAddress: string, res
     return;
   }
 
-  // The serve instant, so the stream's access stamp and the client's last-seen both carry the moment the response is served.
-  const now = systemClock.now();
+  // The serve instant's monotonic reading on the stream clock, so the stream's access stamp, the client's last-seen and the placeholder's reveal all read the
+  // moment the response is served.
+  const now = getStreamClock().monotonic();
 
   updateLastAccess(streamId, now);
   registerClient(streamId, clientAddress, "hls", now);
 
-  // When still serving preroll, regenerate the progressive playlist on each poll so the sliding window advances based on elapsed wall-clock time. This simulates a
-  // live stream - the client sees new segments appear on each poll and keeps playing without stalling. Once real content arrives, hasRealPlaylist becomes true and
-  // the segmenter's playlist takes over.
+  // When still serving preroll, regenerate the progressive playlist on each poll so the sliding window advances with the time elapsed since its seed. This
+  // simulates a live stream - the client sees new segments appear on each poll and keeps playing without stalling. Once real content arrives, hasRealPlaylist
+  // becomes true and the segmenter's playlist takes over.
   const stream = getStream(streamId);
 
   if(stream && !stream.hls.hasRealPlaylist) {
@@ -1701,7 +1703,8 @@ export function registerPendingStream(options: RegisterPendingStreamOptions): St
 
   // Register the pending entry, which decides the stream's surface and codec, then arm the preroll from them. The registration and the arming run in one
   // synchronous frame, so no request can read the entry between them.
-  const entry = createPendingEntry({ channelName, clientAddress, fallbackOff, hls: createHLSState(), numericStreamId, preTuned: false, sources, streamIdStr });
+  const entry = createPendingEntry({ channelName, clientAddress, clock: getStreamClock(), fallbackOff, hls: createHLSState(), numericStreamId, preTuned: false, sources,
+    streamIdStr });
 
   armPreroll({ entry, req, seed: "deferred" });
 
@@ -1750,8 +1753,9 @@ interface ArmPrerollOptions {
  * session's sequences.
  *
  * The loop runs from here until live content's first segment is ready, so the placeholder covers a tune and the wait after it however long they take. A deferred seed is
- * a one-shot on the system clock whose handle the single disarm point disposes, so cancelPrerollTimer() stops it once real content arrives or preroll state is otherwise
- * invalidated.
+ * a one-shot on the stream clock's timer registry whose handle the single disarm point disposes, so cancelPrerollTimer() stops it once real content arrives or preroll
+ * state is otherwise invalidated. The seed's start is the stream clock's monotonic reading, which every poll's reveal and the switch to live read against, while the
+ * resume position is read against the resume file's time of day.
  * @param options - The entry, the request, and when to seed.
  */
 function armPreroll({ entry, req, seed }: ArmPrerollOptions): void {
@@ -1776,7 +1780,7 @@ function armPreroll({ entry, req, seed }: ArmPrerollOptions): void {
   // initial window, and its limit is read then, because a deferred seed can fire after the switch to live was decided.
   const seedPlaylist = (): void => {
 
-    const seededAt = systemClock.now();
+    const seededAt = getStreamClock().monotonic();
 
     hls.prerollStartTime = seededAt;
     hls.playlist = generatePrerollPlaylist({ baseUrl, limit: prerollRevealLimit(hls), now: seededAt, prerollStartTime: seededAt, resumePosition: hls.resumePosition,
@@ -1791,7 +1795,7 @@ function armPreroll({ entry, req, seed }: ArmPrerollOptions): void {
     return;
   }
 
-  hls.prerollTimer = systemClock.schedule(seedPlaylist, PREROLL_DELAY_MS);
+  hls.prerollTimer = getStreamTimers().schedule(seedPlaylist, PREROLL_DELAY_MS);
 }
 
 // Pending Entry Helpers.
@@ -1848,8 +1852,8 @@ export function createPendingEntry({ clock = systemClock, ...options }: CreatePe
   const { channelName, hls, numericStreamId, streamIdStr } = options;
   const first = options.sources?.[0];
 
-  // The registration instant, read once so the one instant stamps both the access time and the entry's wall-clock start, and beside it the clock's monotonic
-  // reading, the start every running time counts from.
+  // The registration's two readings, back to back from the one clock: the time of day the entry's start reports, and the monotonic reading every running time,
+  // the setup ceiling, the placeholder's settle and the access stamp count from.
   const now = clock.now();
   const startMonotonic = clock.monotonic();
   const settings = snapshotStreamSettings(CONFIG);
@@ -1884,7 +1888,7 @@ export function createPendingEntry({ clock = systemClock, ...options }: CreatePe
     identity: makePendingCaptureIdentity(),
     info: {
 
-      lastPlaylistRequest: now,
+      lastPlaylistRequest: startMonotonic,
       storeKey: channelName
     },
     monitor: null,
@@ -2253,7 +2257,7 @@ type CaptureSwitch = Pick<FMP4SegmenterOptions, "continuity" | "pendingDiscontin
  */
 function decideCaptureSwitch(entry: StreamRegistryEntry, resumeData: Nullable<ResumeData>): CaptureSwitch {
 
-  const prerollSegmentCount = commitPrerollBoundary(entry.hls, systemClock.now());
+  const prerollSegmentCount = commitPrerollBoundary(entry.hls, getStreamClock().monotonic());
 
   return {
 
@@ -2369,7 +2373,7 @@ type CompleteStreamSetupOptions = InitializeStreamOptions & {
  */
 export interface FillPendingEntryOptions {
 
-  // The instant setup completed, which starts the stream's idle clock.
+  // The monotonic reading at the instant setup completed, which starts the stream's idle window.
   now: number;
 
   // What setup produced for the entry: the capture session, the health monitor, the page, the probe-cache identity and the URL.
@@ -2380,9 +2384,9 @@ export interface FillPendingEntryOptions {
 }
 
 /**
- * Fills a pending registry entry with what its setup produced and starts its idle clock at the completion instant. The page and the stamp are written in one
+ * Fills a pending registry entry with what its setup produced and starts its idle window at the completion instant. The page and the stamp are written in one
  * synchronous step, so no idle sweep reads the entry as established while its last access still holds an instant from before the setup completed.
- * @param options - The entry, what its setup produced, and the completion instant.
+ * @param options - The entry, what its setup produced, and the completion instant's monotonic reading.
  */
 export function fillPendingEntry({ now, setup, stream }: FillPendingEntryOptions): void {
 
@@ -2394,7 +2398,7 @@ export function fillPendingEntry({ now, setup, stream }: FillPendingEntryOptions
   stream.probeIdentity = setup.probeIdentity;
   stream.url = setup.url;
 
-  // The idle clock starts at completion. The entry's last access may still hold its registration instant, and nothing refreshes it until a playlist is served,
+  // The idle window starts at completion. The entry's last access may still hold its registration instant, and nothing refreshes it until a playlist is served,
   // which a native stream's first proxy poll can hold off for seconds, so a setup that ran past the idle timeout would otherwise be reaped as it became
   // established.
   updateLastAccess(stream.id, now);
@@ -2438,9 +2442,6 @@ interface TuneAttempt {
   // The key of the source the attempt tries, or undefined for an ad-hoc stream.
   readonly sourceKey: string | undefined;
 
-  // The instant the attempt began.
-  readonly startedAt: number;
-
   // The factory the attempt's setup builds its tab replacement handler with.
   readonly tabReplacementFactory: TabReplacementHandlerFactory;
 
@@ -2474,12 +2475,12 @@ interface AttemptLaunch {
  * here, once per attempt, so a reorder or a removed source while the attempt runs moves none of them, and a later attempt reads its own source afresh.
  * @param options - The stream's setup options, its pending entry among them.
  * @param source - The source the attempt tries, or null for an ad-hoc stream's one attempt.
- * @param startedAt - The instant the attempt begins.
+ * @param startMonotonic - The walk clock's monotonic reading as the attempt begins, which the attempt's duration is measured from.
  * @param deps - The setup collaborators, whose tab replacement collaborators the attempt's factory builds its handler with.
  * @param launch - How the walk begins the attempt.
  * @returns The attempt.
  */
-function beginTuneAttempt(options: CompleteStreamSetupOptions, source: Nullable<TuneSource>, startedAt: number, deps: InitializeStreamDeps,
+function beginTuneAttempt(options: CompleteStreamSetupOptions, source: Nullable<TuneSource>, startMonotonic: number, deps: InitializeStreamDeps,
   launch: AttemptLaunch): TuneAttempt {
 
   const { channelName, channelSelector, entry, profileOverride } = options;
@@ -2550,9 +2551,9 @@ function beginTuneAttempt(options: CompleteStreamSetupOptions, source: Nullable<
    * the cookie carry's hold read, names a running attempt's page through its record, so each sees the source the attempt is on, and the stream's status lists the
    * attempt by the label once it settles. An ad-hoc stream has no source to record, and the reader names its page through the entry's URL.
    */
-  const record: Nullable<SourceAttempt> = source ? { failover: launch.kind === "failover",
+  const record: Nullable<SourceAttempt> = source ? { durationMs: null, failover: launch.kind === "failover",
     icon: resolveSourceIcon(source.key, getServiceMeta().get(getServiceTagForChannel(source.key))), key: source.key, label: labelTuneSource(source.channel, source.key),
-    outcome: null, settledAt: null, startedAt, url } : null;
+    outcome: null, settledAt: null, startMonotonic, url } : null;
 
   if(record) {
 
@@ -2565,7 +2566,7 @@ function beginTuneAttempt(options: CompleteStreamSetupOptions, source: Nullable<
   }
 
   return { channel, controller, holdsOneStream, note, onDeliveredSize, onStreamLimit, probeIdentity, record,
-    signal: AbortSignal.any([ launch.signal, controller.signal ]), sourceKey: source?.key, startedAt, tabReplacementFactory, tuned, url };
+    signal: AbortSignal.any([ launch.signal, controller.signal ]), sourceKey: source?.key, tabReplacementFactory, tuned, url };
 }
 
 /**
@@ -2593,10 +2594,10 @@ type WalkStop = "ended" | "loginMode" | "noClient" | "shutdown";
  * fired its stop signal, has nothing to tune for. Login mode and a shutdown each stop the walk at once, because a fresh tab would disturb the login or outlive the
  * process. And a stream with no client stops, by the client terms the idle sweep reads, with a starter that still blocks on the setup counted as a client: the
  * starter's own request is read live, so one that left during the attempt is heard here, while a hang-up never cuts the attempt that is running.
- * @param options - The stream's pending entry, its stop signal, the starter's predicate when a starter blocks on the setup, and the instant the read is made at.
+ * @param options - The stream's pending entry, its stop signal, the starter's predicate when a starter blocks on the setup, and the reading the read is made at.
  * @param options.clientWaiting - Whether the request that started the stream still waits on its setup, when one does.
  * @param options.entry - The stream's pending entry.
- * @param options.now - The instant the client terms are read at.
+ * @param options.now - The clock's monotonic reading the client terms are read at, on the timeline the stream's access stamps are written on.
  * @param options.signal - The stream's stop signal.
  * @returns What stops the walk, or null when it goes on to its next attempt.
  */
@@ -2655,23 +2656,42 @@ function releaseLetGoSetup({ displayName, running }: { readonly displayName: str
 }
 
 /**
+ * Settles one attempt's record, the one rule every settle writes by: how the attempt settled, the time of day it settled at, which the stream's status shows its
+ * row at, and how long it took, the settle's monotonic reading less the record's monotonic start, so a step of the time of day while the attempt ran moves the
+ * time its row shows and never its duration. Each caller hands both readings of one instant, read back to back from the walk's clock.
+ * @param record - The attempt's record.
+ * @param options - How the attempt settled and the two readings of its settle.
+ * @param options.now - The time of day the attempt settles at.
+ * @param options.nowMonotonic - The walk clock's monotonic reading at the same instant.
+ * @param options.outcome - How the attempt settled.
+ */
+function settleAttemptRecord(record: SourceAttempt, { now, nowMonotonic, outcome }: { readonly now: number; readonly nowMonotonic: number;
+  readonly outcome: SourceAttemptOutcome; }): void {
+
+  record.durationMs = nowMonotonic - record.startMonotonic;
+  record.outcome = outcome;
+  record.settledAt = now;
+}
+
+/**
  * Ends a walk its time limit cut: each cut attempt, a slow attempt and its head start alike, settles as a tune that did not start playing, and each keeps a settle
  * handler, because the walk stops waiting on it while it unwinds on its own. A late failure is the limit's consequence and is noted at debug, and a late return's
  * setup is released as a terminated stream's is, since no step after setup ever runs for it. The cut is the walk's rather than any source's, so each cut attempt
  * of a channel's tune records an excused result and none counts against its source. The limit's one line names a stream the limit ended, however many attempts
  * it cut. A stream another caller ended first has the end line its ending wrote, so it takes no limit line and records nothing, and its starter hears the limit's
  * failure all the same.
- * @param options - The cut attempts with their pending setups and sources, the stream's name for the line, the instant the limit was read at, the stream's
- *   owner, and whether the limit ended the stream.
+ * @param options - The cut attempts with their pending setups and sources, the stream's name for the line, the two readings of the instant the limit was read
+ *   at, the stream's owner, and whether the limit ended the stream.
  * @param options.cut - Each attempt the limit cut, with its setup, settled or not, and its source.
  * @param options.displayName - The stream's name for the line.
- * @param options.now - The instant the cut attempts settle at.
+ * @param options.now - The time of day the cut attempts settle at.
+ * @param options.nowMonotonic - The walk clock's monotonic reading at the same instant, which each cut attempt's duration is measured to.
  * @param options.owner - The stream's owner.
  * @param options.reached - Whether the limit found the stream registered and ended it.
  * @returns The walk's own failure, which ends the stream as a failed walk ends, or answers the starter of a stream already gone.
  */
-function abandonAtTimeLimit({ cut, displayName, now, owner, reached }: { readonly cut: readonly Pick<LaunchedAttempt, "attempt" | "running" | "source">[];
-  readonly displayName: string; readonly now: number; readonly owner: SourceOwner; readonly reached: boolean; }): StreamSetupError {
+function abandonAtTimeLimit({ cut, displayName, now, nowMonotonic, owner, reached }: { readonly cut: readonly Pick<LaunchedAttempt, "attempt" | "running" | "source">[];
+  readonly displayName: string; readonly now: number; readonly nowMonotonic: number; readonly owner: SourceOwner; readonly reached: boolean; }): StreamSetupError {
 
   const failure = new StreamSetupError("Stream setup time limit reached.", 500, "Failed to start stream.");
 
@@ -2679,8 +2699,7 @@ function abandonAtTimeLimit({ cut, displayName, now, owner, reached }: { readonl
 
     if(attempt.record) {
 
-      attempt.record.outcome = TIME_LIMIT_READING;
-      attempt.record.settledAt = now;
+      settleAttemptRecord(attempt.record, { now, nowMonotonic, outcome: TIME_LIMIT_READING });
     }
 
     if(source) {
@@ -2832,11 +2851,12 @@ interface WalkLimit {
 
 /**
  * How one attempt of a walk ended: the walk's limit fired with its setup still running, the attempt's own signal was aborted and it settled nothing, its setup
- * failed and was settled with the walk's reading, or its setup returned.
+ * failed and was settled with the walk's reading, or its setup returned. A failed attempt carries both readings of its settle, back to back from the walk's clock:
+ * the time of day its record settles at, and the monotonic reading the walk's next boundary and a one-stream service's reclaim read the stream's clients against.
  */
 type AttemptEnd =
   { readonly failure: unknown; readonly kind: "aborted" } |
-  { readonly failure: unknown; readonly kind: "failed"; readonly reading: TuneFailureReading; readonly settledAt: number } |
+  { readonly failure: unknown; readonly kind: "failed"; readonly reading: TuneFailureReading; readonly settledAt: number; readonly settledMonotonic: number } |
   { readonly kind: "limit"; readonly running: Promise<StreamSetupResult> } |
   { readonly kind: "played"; readonly setup: StreamSetupResult };
 
@@ -3004,21 +3024,21 @@ function recordEstablishedDelivery({ attempt: { channel, tuned }, identity, opti
  * @param options - The settle's options.
  * @param options.attempt - The attempt that did not play.
  * @param options.failure - Its failure.
- * @param options.now - The instant it settles at.
+ * @param options.now - The time of day it settles at.
+ * @param options.nowMonotonic - The walk clock's monotonic reading at the same instant, which its duration is measured to.
  * @param options.owner - The stream's owner.
  * @param options.source - The source the failure is recorded against: the source the attempt tried, or null for a failure that counts against no source, an
  *   ad-hoc stream's one attempt and a failover candidate whose capture ended before the stream could take it.
  * @returns The walk's reading of the failure.
  */
-function settleFailedAttempt({ attempt, failure, now, owner, source }: { readonly attempt: TuneAttempt; readonly failure: unknown; readonly now: number;
-  readonly owner: SourceOwner; readonly source: Nullable<TuneSource>; }): TuneFailureReading {
+function settleFailedAttempt({ attempt, failure, now, nowMonotonic, owner, source }: { readonly attempt: TuneAttempt; readonly failure: unknown;
+  readonly now: number; readonly nowMonotonic: number; readonly owner: SourceOwner; readonly source: Nullable<TuneSource>; }): TuneFailureReading {
 
   const reading = classifyTuneFailure(failure);
 
   if(attempt.record) {
 
-    attempt.record.outcome = reading;
-    attempt.record.settledAt = now;
+    settleAttemptRecord(attempt.record, { now, nowMonotonic, outcome: reading });
   }
 
   if(source) {
@@ -3065,7 +3085,7 @@ function launchTuneAttempt({ launch, limit, metrics, onCaptureAcquired, owner, s
   const { deps, onSourceFailed, onSourceRecovered, onSourceStruggling, options } = owner;
   const { channelName, channelSelector, clickSelector, clickToPlay, entry, profileOverride } = options;
   const { bitrateMode, codecString, id: numericStreamId, settings, startMonotonic, startTime, streamIdStr, surface } = entry;
-  const attempt = beginTuneAttempt(options, source, deps.clock.now(), deps, launch);
+  const attempt = beginTuneAttempt(options, source, deps.clock.monotonic(), deps, launch);
   const { channel } = attempt;
 
   // A failed tune of a source on a channel website whose sign-in subject is a site reads its page for the site's TV provider link, each read off the attempt's
@@ -3146,8 +3166,10 @@ function readAttemptEnd({ answer: { failure, setup }, launched: { attempt, runni
   }
 
   const settledAt = owner.deps.clock.now();
+  const settledMonotonic = owner.deps.clock.monotonic();
 
-  return { failure, kind: "failed", reading: settleFailedAttempt({ attempt, failure, now: settledAt, owner, source }), settledAt };
+  return { failure, kind: "failed", reading: settleFailedAttempt({ attempt, failure, now: settledAt, nowMonotonic: settledMonotonic, owner, source }), settledAt,
+    settledMonotonic };
 }
 
 /**
@@ -3395,7 +3417,7 @@ async function walkTuneSources(options: CompleteStreamSetupOptions, signal: Abor
       const beside = tries.find((entry): entry is TuneSource => (entry !== null) && !tried.has(entry) && (extractDomain(entry.channel.url) !== runningDomain) &&
         (readProviderStreamLimit(extractDomain(entry.channel.url)) !== 1));
 
-      if(beside && (deps.countCaptureWaiters() === 0) && !readWalkBoundary({ clientWaiting, entry, now: deps.clock.now(), signal })) {
+      if(beside && (deps.countCaptureWaiters() === 0) && !readWalkBoundary({ clientWaiting, entry, now: deps.clock.monotonic(), signal })) {
 
         attending.push(launchTuneAttempt({ launch: { kind: "headStart", signal }, limit, owner, source: beside }));
       }
@@ -3419,7 +3441,8 @@ async function walkTuneSources(options: CompleteStreamSetupOptions, signal: Abor
     // never falls through to a reading of a failure from an attempt the walk stopped waiting on.
     if(end.kind === "limit") {
 
-      throw abandonAtTimeLimit({ cut: [ launched, ...attending.splice(0) ], displayName, now: deps.clock.now(), owner, reached: limit.reached });
+      throw abandonAtTimeLimit({ cut: [ launched, ...attending.splice(0) ], displayName, now: deps.clock.now(), nowMonotonic: deps.clock.monotonic(), owner,
+        reached: limit.reached });
     }
 
     // The first attempt to play wins, and the exit lets go of an attempt still tuning beside it.
@@ -3443,7 +3466,7 @@ async function walkTuneSources(options: CompleteStreamSetupOptions, signal: Abor
       break;
     }
 
-    const { reading, settledAt } = end;
+    const { reading, settledMonotonic } = end;
 
     if(source) {
 
@@ -3459,7 +3482,7 @@ async function walkTuneSources(options: CompleteStreamSetupOptions, signal: Abor
      */
     const limitDomain = (reading.reason === "limit") ? extractDomain(attempt.url) : null;
     const idle = (source && (limitDomain !== null) && (reclaimedDomain === null) && attempt.holdsOneStream) ?
-      findIdleServiceStream({ domain: limitDomain, now: settledAt }) : undefined;
+      findIdleServiceStream({ domain: limitDomain, now: settledMonotonic }) : undefined;
 
     // A limit an idle stream there explains teaches nothing yet, the retry being its reading, and every other limit is learned at once.
     if((limitDomain !== null) && !idle) {
@@ -3520,7 +3543,7 @@ async function walkTuneSources(options: CompleteStreamSetupOptions, signal: Abor
     if(heldReclaim) {
 
       const ended = !getStream(heldReclaim.streamId);
-      const stream = findIdleServiceStream({ domain: heldReclaim.domain, now: settledAt });
+      const stream = findIdleServiceStream({ domain: heldReclaim.domain, now: settledMonotonic });
 
       if(ended || stream) {
 
@@ -3540,7 +3563,7 @@ async function walkTuneSources(options: CompleteStreamSetupOptions, signal: Abor
       break;
     }
 
-    const stop = readWalkBoundary({ clientWaiting, entry, now: settledAt, signal });
+    const stop = readWalkBoundary({ clientWaiting, entry, now: settledMonotonic, signal });
 
     if(stop) {
 
@@ -3598,7 +3621,7 @@ type FailoverStop = WalkStop | "fallbackOff" | "impaired";
  * Reads whether a stream may move to another source, the terms read at each failover decision and again in the switch's frame: fallback is on, the browser can
  * start a capture, and the boundaries a walk meets pass, the stream's clients read through its stamps alone, since no request blocks on a running stream.
  * @param owner - The stream's owner.
- * @param now - The instant the client terms are read at.
+ * @param now - The clock's monotonic reading the client terms are read at, on the timeline the stream's access stamps are written on.
  * @returns What stops the failover, or null when the stream may move.
  */
 function readFailoverStop({ deps, options: { entry }, signal }: SourceOwner, now: number): Nullable<FailoverStop> {
@@ -3714,7 +3737,7 @@ function answerSourceStruggling(owner: SourceOwner): void {
   const { entry } = owner.options;
   const { failover } = entry;
 
-  if(!getStream(entry.id) || (failover?.phase.kind !== "idle") || readFailoverStop(owner, owner.deps.clock.now()) || !nextFailoverCandidate(failover)) {
+  if(!getStream(entry.id) || (failover?.phase.kind !== "idle") || readFailoverStop(owner, owner.deps.clock.monotonic()) || !nextFailoverCandidate(failover)) {
 
     return;
   }
@@ -3780,7 +3803,7 @@ function answerSourceFailure(owner: SourceOwner, ending: StreamEndKind): void {
 
       case "idle": {
 
-        if(!readFailoverStop(owner, owner.deps.clock.now()) && nextFailoverCandidate(failover)) {
+        if(!readFailoverStop(owner, owner.deps.clock.monotonic()) && nextFailoverCandidate(failover)) {
 
           startFailoverWalk(owner, failover, ending);
 
@@ -3802,20 +3825,22 @@ function answerSourceFailure(owner: SourceOwner, ending: StreamEndKind): void {
  * @param options - The settle's options.
  * @param options.attempt - The candidate's attempt.
  * @param options.failover - The stream's failover state.
- * @param options.now - The instant the candidate settles at.
+ * @param options.now - The time of day the candidate settles at.
+ * @param options.nowMonotonic - The walk clock's monotonic reading at the same instant, which the candidate's duration is measured to.
  * @param options.owner - The stream's owner.
  * @param options.setup - What the candidate's setup produced.
  * @param options.source - The candidate's source.
  * @returns The walk's reading of the failure.
  */
-function settleEndedCandidate({ attempt, failover, now, owner, setup, source }: { readonly attempt: TuneAttempt; readonly failover: StreamFailover;
-  readonly now: number; readonly owner: SourceOwner; readonly setup: StreamSetupResult; readonly source: TuneSource; }): TuneFailureReading {
+function settleEndedCandidate({ attempt, failover, now, nowMonotonic, owner, setup, source }: { readonly attempt: TuneAttempt; readonly failover: StreamFailover;
+  readonly now: number; readonly nowMonotonic: number; readonly owner: SourceOwner; readonly setup: StreamSetupResult;
+  readonly source: TuneSource; }): TuneFailureReading {
 
   releaseOrphanedSetup(setup);
 
   failover.order = failover.order.filter((entry) => entry !== source);
 
-  return settleFailedAttempt({ attempt, failure: new StreamSetupError("Stream error.", 500, "Failed to start stream."), now, owner, source: null });
+  return settleFailedAttempt({ attempt, failure: new StreamSetupError("Stream error.", 500, "Failed to start stream."), now, nowMonotonic, owner, source: null });
 }
 
 /**
@@ -3926,12 +3951,15 @@ function raceCandidate({ attempt, candidate, failover, owner, phase, setup, stre
 function takeHeldTab({ ending, failover, held, owner, stream }: { readonly ending: Nullable<FixableEnding>; readonly failover: StreamFailover;
   readonly held: HoldingPhase; readonly owner: SourceOwner; readonly stream: StreamRegistryEntry; }): void {
 
+  // The take's two readings, back to back from the walk's clock: the time of day a held tab whose capture ended settles at, and the monotonic reading the stream's
+  // clients are read against and that tab's duration is measured to.
   const now = owner.deps.clock.now();
+  const nowMonotonic = owner.deps.clock.monotonic();
 
   // The playing monitor's hold is done with the held tab whichever way the take goes.
   held.hold[Symbol.dispose]();
 
-  if(readFailoverStop(owner, now)) {
+  if(readFailoverStop(owner, nowMonotonic)) {
 
     endFailoverPhase(failover);
 
@@ -3947,7 +3975,7 @@ function takeHeldTab({ ending, failover, held, owner, stream }: { readonly endin
 
   if(held.setup.captureSession.ended) {
 
-    settleEndedCandidate({ attempt: held.attempt, failover, now, owner, setup: held.setup, source: held.source });
+    settleEndedCandidate({ attempt: held.attempt, failover, now, nowMonotonic, owner, setup: held.setup, source: held.source });
     startFailoverWalk(owner, failover, ending);
 
     return;
@@ -4017,13 +4045,13 @@ async function runFailoverWalk(owner: SourceOwner, failover: StreamFailover, pha
     if(end.kind === "limit") {
 
       failover.order = failover.order.filter((source) => source !== candidate);
-      abandonAtTimeLimit({ cut: [launched], displayName, now: deps.clock.now(), owner, reached: false });
+      abandonAtTimeLimit({ cut: [launched], displayName, now: deps.clock.now(), nowMonotonic: deps.clock.monotonic(), owner, reached: false });
 
       break;
     }
 
     let reading: TuneFailureReading;
-    let settledAt: number;
+    let settledMonotonic: number;
 
     if(end.kind === "played") {
 
@@ -4040,7 +4068,7 @@ async function runFailoverWalk(owner: SourceOwner, failover: StreamFailover, pha
 
       // A candidate the stream may not move to is released unswitched, its source untried, and ends the walk: a stream holding an ending ends under it, and one
       // holding none plays on.
-      if(readFailoverStop(owner, deps.clock.now())) {
+      if(readFailoverStop(owner, deps.clock.monotonic())) {
 
         dropAttemptRecord(entry, attempt);
         releaseOrphanedSetup(setup);
@@ -4055,13 +4083,17 @@ async function runFailoverWalk(owner: SourceOwner, failover: StreamFailover, pha
         return;
       }
 
-      // A candidate whose capture ended before the race is released and settles as a tune that did not start playing, and the walk goes on to the next.
-      settledAt = deps.clock.now();
-      reading = settleEndedCandidate({ attempt, failover, now: settledAt, owner, setup, source: candidate });
+      // A candidate whose capture ended before the race is released and settles as a tune that did not start playing, and the walk goes on to the next. Its record
+      // settles at the time of day and measures its duration to the monotonic reading taken beside it, which the stream's clients are read against, as a failed
+      // attempt's end carries both.
+      const settledAt = deps.clock.now();
+
+      settledMonotonic = deps.clock.monotonic();
+      reading = settleEndedCandidate({ attempt, failover, now: settledAt, nowMonotonic: settledMonotonic, owner, setup, source: candidate });
     } else {
 
       failover.order = failover.order.filter((source) => source !== candidate);
-      ({ reading, settledAt } = end);
+      ({ reading, settledMonotonic } = end);
     }
 
     const domain = extractDomain(attempt.url);
@@ -4081,7 +4113,7 @@ async function runFailoverWalk(owner: SourceOwner, failover: StreamFailover, pha
       break;
     }
 
-    const stop = readFailoverStop(owner, settledAt);
+    const stop = readFailoverStop(owner, settledMonotonic);
 
     if(stop === "ended") {
 
@@ -4164,7 +4196,11 @@ function switchStreamSource({ attempt, candidate, ending, failover, owner, setup
 
   const { deps, displayName } = owner;
   const { playing } = failover;
+
+  // The switch's two readings, back to back from the walk's clock: the time of day both records settle at, and the monotonic reading their durations and the
+  // switched status's running time are measured to.
   const now = deps.clock.now();
+  const nowMonotonic = deps.clock.monotonic();
   const oldDomain = extractDomain(stream.url);
 
   // A limit screen takes the phrase a tune names a limit by, from the tune's phrase table, and every other ending the phrase the monitor names it by.
@@ -4197,14 +4233,12 @@ function switchStreamSource({ attempt, candidate, ending, failover, owner, setup
 
   if(playing.attempt.record) {
 
-    playing.attempt.record.outcome = { kind: "failedMidStream", phrase };
-    playing.attempt.record.settledAt = now;
+    settleAttemptRecord(playing.attempt.record, { now, nowMonotonic, outcome: { kind: "failedMidStream", phrase } });
   }
 
   if(attempt.record) {
 
-    attempt.record.outcome = { kind: "played" };
-    attempt.record.settledAt = now;
+    settleAttemptRecord(attempt.record, { now, nowMonotonic, outcome: { kind: "played" } });
   }
 
   noteStreamEnded(oldDomain);
@@ -4222,7 +4256,7 @@ function switchStreamSource({ attempt, candidate, ending, failover, owner, setup
   LOG.warn("Switching to %s for %s mid-stream: %s %s.", labelTuneSource(candidate.channel, candidate.key), displayName,
     labelTuneSource(playing.source.channel, playing.source.key), phrase);
 
-  emitSwitchedStatus({ nowMonotonic: deps.clock.monotonic(), setup, stream });
+  emitSwitchedStatus({ nowMonotonic, setup, stream });
   void emitCurrentSystemStatus();
 }
 
@@ -4260,14 +4294,15 @@ export async function completeStreamSetup(options: CompleteStreamSetupOptions, d
   const { attempt, order, setup, source, tried } = await walkTuneSources(options, signal, deps);
   const { channel, url } = attempt;
 
-  // The tune-complete instant, read once here so the resume data's TTL check and the tune-time line below measure against the same moment, and the instant the
-  // attempt that played settles at.
+  // The tune-complete instant's two readings, back to back from the walk's clock. The time of day is the instant the attempt that played settles at and the one
+  // the resume data's TTL is measured against, since the resume file carries a time of day. The monotonic reading ends the attempt's duration, starts the
+  // stream's idle window and ends the tune-time line's figure, each read against a monotonic start.
   const now = deps.clock.now();
+  const nowMonotonic = deps.clock.monotonic();
 
   if(attempt.record) {
 
-    attempt.record.outcome = { kind: "played" };
-    attempt.record.settledAt = now;
+    settleAttemptRecord(attempt.record, { now, nowMonotonic, outcome: { kind: "played" } });
   }
 
   // Fill in the pending registry entry with the real browser state. The entry was registered in Phase 1 (registerPendingStream or initializeStream).
@@ -4281,7 +4316,7 @@ export async function completeStreamSetup(options: CompleteStreamSetupOptions, d
     return null;
   }
 
-  fillPendingEntry({ now, setup, stream });
+  fillPendingEntry({ now: nowMonotonic, setup, stream });
 
   // The stream holds a slot on its service from here, so the demotion memory reads that service's streams again: a count past a learned limit drops it, a held-none
   // mark clears, and a service this stream brings to its limit reads so for every channel's next tune.
@@ -4340,7 +4375,7 @@ export async function completeStreamSetup(options: CompleteStreamSetupOptions, d
         bitrateMode: resolvedEncoder?.bitrateMode ?? bitrateMode, codec, hardwareAccelerated: captureHwAccel, surface });
       const displayName = channel?.name ?? url;
 
-      const tuneTime = ((now - options.entry.startTime) / 1000).toFixed(1);
+      const tuneTime = ((nowMonotonic - options.entry.startMonotonic) / 1000).toFixed(1);
 
       LOG.info("Streaming %s: %s, %s, %s. Tuned in %ss%s.", displayName, setup.serviceName, setup.profileName, pipelineLabel,
         tuneTime, setup.directTune ? " (direct)" : "");
@@ -4475,9 +4510,10 @@ const NO_CLIENT_TARGET_DURATIONS = 3;
  * Answers whether a stream has no client by the terms every reader of a stream's clients shares: it is not pretuned, which has no client by design until one
  * joins it, no MPEG-TS client is connected to it, and no playlist or segment request has stamped its access within its window. The idle sweep reads it for the
  * streams it ends and a tune's walk before trying another source, each over the idle timeout, and a tune at a one-stream service's limit over a window of the
- * stream's own target durations, so every reader applies one rule.
+ * stream's own target durations, so every reader applies one rule. The access stamp is a monotonic reading, so a step of the time of day neither reaps a watched
+ * stream nor keeps an abandoned one.
  * @param stream - The stream.
- * @param now - The instant its window is measured against.
+ * @param now - The monotonic reading its window is measured against, on the timeline its access stamps are written on.
  * @param windowMs - How long the stream may go without a request before its client reads as gone. Defaults to the idle timeout.
  * @returns True when the stream has no client.
  */
@@ -4491,13 +4527,13 @@ function hasNoClient(stream: StreamRegistryEntry, now: number, windowMs = CONFIG
  * manages their lifecycle via a safety timeout. A stream still in setup, its entry holding no page yet, is excluded until it has been setting up for
  * SETUP_CEILING_MS: its client is waiting on the setup rather than gone, so a stop during setup is always a real stop, and past the ceiling the sweep reaps it as
  * it reaps any idle stream. The result is sorted by last access time (oldest first) so callers can efficiently pick the longest-idle stream for reclamation.
- * @param now - The instant each stream's idle window is measured against.
+ * @param now - The monotonic reading each stream's idle window and setup ceiling are measured against.
  * @returns Idle streams sorted by last access time ascending (oldest first).
  */
 function getIdleStreams(now: number): StreamRegistryEntry[] {
 
   return getAllStreams()
-    .filter((stream) => hasNoClient(stream, now) && (isEstablishedStream(stream) || ((now - stream.startTime) >= SETUP_CEILING_MS)))
+    .filter((stream) => hasNoClient(stream, now) && (isEstablishedStream(stream) || ((now - stream.startMonotonic) >= SETUP_CEILING_MS)))
     .sort((a, b) => a.info.lastPlaylistRequest - b.info.lastPlaylistRequest);
 }
 
@@ -4505,9 +4541,9 @@ function getIdleStreams(now: number): StreamRegistryEntry[] {
  * Finds a stream a tune at a one-stream service's limit may end to free that service: an established stream on the service's domain whose client has left, by the
  * client terms over NO_CLIENT_TARGET_DURATIONS of the stream's own target durations, a capture stream's segment duration and a native one's manifest target. A
  * pretuned stream and one with an MPEG-TS client keep their client by those terms, and a stream still setting up, the tune's own among them, holds no page yet.
- * @param options - The service's domain and the instant the client terms are read at.
+ * @param options - The service's domain and the reading the client terms are read at.
  * @param options.domain - The domain of the URL the tune at the limit tried.
- * @param options.now - The instant each stream's window is measured against.
+ * @param options.now - The monotonic reading each stream's window is measured against.
  * @returns The stream to end, or undefined when none qualifies.
  */
 function findIdleServiceStream({ domain, now }: { readonly domain: string; readonly now: number }): StreamRegistryEntry | undefined {
@@ -4568,7 +4604,7 @@ export const serviceStreamReader: ServiceStreamReader = { declaredLimit: readPro
  */
 export function cleanupIdleStreams(): void {
 
-  const idle = getIdleStreams(systemClock.now());
+  const idle = getIdleStreams(getStreamClock().monotonic());
 
   for(const stream of idle) {
 
@@ -4591,7 +4627,7 @@ export function cleanupIdleStreams(): void {
  */
 function reclaimIdleStream(): boolean {
 
-  const idle = getIdleStreams(systemClock.now());
+  const idle = getIdleStreams(getStreamClock().monotonic());
 
   if(idle.length === 0) {
 

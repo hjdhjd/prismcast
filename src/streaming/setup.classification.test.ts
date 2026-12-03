@@ -21,6 +21,10 @@
  * A browser whose capture system failed a launch gate reaches the same mapping by its type rather than by its wording, so its row's message carries no signature
  * the pattern list recognises and the 503 can come only from the type.
  *
+ * A channel the probe cache holds as DRM tunes with no manifest interceptor for the cache's day of the collaborators' clock, which its rows read by the CDP
+ * sessions the stub page is asked for: only the interceptor's install asks for one, and the stub opens none, so an install goes on without its observer in
+ * every row.
+ *
  * Everything runs through the CreatePageWithCaptureDeps collaborators the sibling setup-tier suites use, so no Chrome and no CDP are involved: the launch gate
  * fails by rejecting the browser acquisition, the page-setup steps by rejecting the tab open or the CSP bypass, the acquisition phase by rejecting the capture
  * acquisition, and the establishment phase by rejecting the navigation that follows a successful acquisition. The one Puppeteer value in play is its own protocol
@@ -31,8 +35,10 @@ import type { CaptureProbeOutcome, CreatePageWithCaptureDeps, StreamSetupOptions
 import { DirectUrlEstablishmentError, StreamSetupError, createPageWithCapture, setupStream } from "./setup.ts";
 import { EvaluateTimeoutError, LOG, TimeLimitError, formatError, getAbortController } from "../utils/index.ts";
 import type { Nullable, PixelSize, ResolvedSiteProfile } from "../types/index.ts";
+import { TestClock, advanceUntil, settleUntil } from "homebridge-plugin-utils/testing";
 import { after, before, beforeEach, describe, test } from "node:test";
-import { assertNoUnhandledRejections, driveProtocolTimeout, makeCaptureStreamDouble, settleOnMockTimers } from "../testing.helpers.ts";
+import { assertNoUnhandledRejections, driveProtocolTimeout, makeCaptureStreamDouble } from "../testing.helpers.ts";
+import { clearProbeCache, probeManifest } from "../native/probe.ts";
 import { loadHealthState, markSignInNeedsLogin } from "../config/health.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { CAPTURE_SOURCE_UNAVAILABLE_MESSAGE } from "../types/index.ts";
@@ -41,7 +47,7 @@ import { CaptureLaunchError } from "../browser/index.ts";
 import type { CaptureStream } from "../browser/tabCapture.ts";
 import type { ProbeCacheIdentity } from "../native/probe.ts";
 import { StreamLimitError } from "../browser/streamLimit.ts";
-import { TestClock } from "homebridge-plugin-utils/testing";
+import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { setImmediate as immediate } from "node:timers/promises";
 import { initializeDataDir } from "../config/paths.ts";
@@ -54,6 +60,7 @@ import path from "node:path";
 import { persistProviderLineup } from "../config/providerLineups.ts";
 import { registerStreamController } from "./registry.helpers.ts";
 import { settleProviderLineupWrites } from "../config/providerLineups.helpers.ts";
+import { systemClock } from "homebridge-plugin-utils";
 
 // A URL whose domain the profile layer already maps, so profile resolution settles locally instead of following redirects to discover a destination domain.
 const STREAM_URL = "https://play.hbomax.com/channels";
@@ -110,6 +117,9 @@ let verdictCalls = 0;
 // How many navigations the case's stub pages were asked for.
 let navigations = 0;
 
+// How many CDP sessions the case's stub pages were asked for, which only the manifest interceptor's install asks a tune's page for on these paths.
+let cdpSessionAsks = 0;
+
 /**
  * Builds a stub page whose navigation is counted and raises the case's establishment failure, or holds until the page is closed when the case asks it to, and
  * which answers the handful of other members the failing path touches. The first pages a case marks closed report themselves closed from the start.
@@ -131,6 +141,14 @@ function makeStubPage(): Page {
 
       closed = true;
       navigation?.reject(new Error(TARGET_CLOSED));
+    },
+
+    // The stub opens no CDP session, which the interceptor's install reads as an observer it could not attach, so a tune that installs one goes on without it.
+    createCDPSession: async (): Promise<never> => {
+
+      cdpSessionAsks++;
+
+      throw new Error("The stub page opens no CDP session.");
     },
     evaluate: async (): Promise<unknown> => undefined,
     evaluateOnNewDocument: async (): Promise<void> => { /* The injected video-selector helper needs no real document on a stub. */ },
@@ -199,6 +217,7 @@ const deps: CreatePageWithCaptureDeps = {
 
     return verdictAnswer;
   },
+  clock: systemClock,
   emulateCaptureSurface: async (): Promise<PixelSize> => ({ height: 1080, width: 1920 }),
   getCurrentBrowser: async (): Promise<Browser> => {
 
@@ -229,9 +248,10 @@ const deps: CreatePageWithCaptureDeps = {
  * Runs a tune that is expected to fail, and hands back the setup error it produced. The tune runs under its stream's own registered controller, which a row
  * aborts to stop the stream and which is released when the tune ends.
  * @param overrides - The stream options a row changes, such as the profile its page loads under. The tune runs a static capture unless a row says otherwise.
+ * @param tuneDeps - The collaborators the tune runs through, the suite's own unless a row hands them a clock of its own.
  * @returns The StreamSetupError the tune raised.
  */
-async function runFailingTune(overrides: Partial<StreamSetupOptions> = {}): Promise<StreamSetupError> {
+async function runFailingTune(overrides: Partial<StreamSetupOptions> = {}, tuneDeps: CreatePageWithCaptureDeps = deps): Promise<StreamSetupError> {
 
   using stream = registerStreamController(STREAM_ID);
 
@@ -240,7 +260,7 @@ async function runFailingTune(overrides: Partial<StreamSetupOptions> = {}): Prom
     await setupStream({ bitrateMode: "variable", codecString: "avc1.64002A", numericStreamId: 9401, probeIdentity: PROBE_IDENTITY,
       settings: makeStreamSettings(), signal: stream.controller.signal, startMonotonic: STREAM_START_MONOTONIC, startTime: STREAM_START_TIME, staticCapture: true,
       streamId: STREAM_ID, surface: SURFACE, url: STREAM_URL, ...overrides },
-    (): void => { /* No circuit break on these paths. */ }, deps);
+    (): void => { /* No circuit break on these paths. */ }, tuneDeps);
   } catch(error) {
 
     assert.ok(error instanceof StreamSetupError, "the tune failed as a setup error");
@@ -289,6 +309,7 @@ beforeEach(async () => {
   acquisitionFailure = null;
   acquisitionQueue = [];
   bypassFailure = null;
+  cdpSessionAsks = 0;
   closedPages = 0;
   handedOff = [];
   navigationFailure = null;
@@ -372,17 +393,26 @@ describe("setupStream - capture-infrastructure classification across each establ
 
     /* The plain load's page shows no progress, so its page wait gives up as stalled inside the one attempt this suite allows. The step leaves with the navigate
      * lapse stating the give-up it carries as its cause, and the lapse is a TimeLimitError, which the classification reads as capture infrastructure by its type.
-     * The navigation timeout is raised past the stall window, so the stall rather than the ladder's deadline ends the attempt.
+     * The navigation timeout is raised past the stall window, so the stall rather than the ladder's deadline ends the attempt. The step and its load run on the
+     * clock the tune's collaborators carry, a test clock the row walks from deadline to deadline once the load has begun.
      */
     const navigationTimeout = CONFIG.streaming.navigationTimeout;
 
     CONFIG.streaming.navigationTimeout = 12000;
     t.after(() => { CONFIG.streaming.navigationTimeout = navigationTimeout; });
-    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: STREAM_START_TIME });
 
     onHeldNavigation = (): void => { /* The load holds until its page is closed, showing no progress. */ };
 
-    const error = await settleOnMockTimers(runFailingTune({ profileOverride: "standard", staticCapture: false }), { stepMs: 500, timers: t.mock.timers });
+    const clock = new TestClock(STREAM_START_TIME);
+    const tune = runFailingTune({ profileOverride: "standard", staticCapture: false }, { ...deps, clock });
+    let settled = false;
+
+    void tune.then(() => { settled = true; }, () => { settled = true; });
+
+    await settleUntil(() => navigations === 1, { description: "the tune's load to begin" });
+    await advanceUntil(clock, () => settled, { description: "the tune to fail" });
+
+    const error = await tune;
     const lapse = error.cause as Error;
 
     assert.equal(error.statusCode, 503, "the give-up backs the client off");
@@ -612,5 +642,69 @@ describe("createPageWithCapture - the one hand-off to the capture verdict", () =
       DirectUrlEstablishmentError, "precondition: the failure left typed");
 
     assert.deepEqual(handedOff, [], "and nothing was handed to the capture verdict");
+  });
+});
+
+describe("setupStream - a channel the probe cache holds as DRM skips the manifest interceptor for the cache's day", () => {
+
+  /* setupStream reads the probe cache on its collaborators' clock before it opens a tab, and a channel the cache holds as DRM tunes with no manifest interceptor,
+   * which would watch for a playlist native streaming cannot use. Each row classifies the channel as DRM through a probe on the row's clock, the clock the tune's
+   * collaborators carry, steps the time of day, and runs a tune that fails at its navigation at the cache's last millisecond and another one millisecond past it:
+   * the first installs no interceptor and asks its page for no CDP session, and the second, past the entry's day, installs one, which asks.
+   */
+
+  // Mirrors PROBE_CACHE_TTL in probe.ts, a day, which is private to the module.
+  const PROBE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+
+  // An hour, the step of the time of day each row takes.
+  const WALL_STEP_MS = 3600000;
+
+  // The identity the rows' channel streams under, and the playlist its seeding probe classifies as DRM.
+  const DRM_IDENTITY: ProbeCacheIdentity = { key: "drm-skip-case", stamp: "drm-skip-stamp" };
+  const DRM_PLAYLIST_URL = "https://cdn.test/drm-skip.m3u8";
+
+  /**
+   * Seeds the cache on a fresh clock, steps its time of day, and counts the CDP sessions the tunes at the cache's last millisecond and one past it ask for.
+   * @param t - The row's context, whose mock answers the seeding probe's fetch.
+   * @param stepMs - The step of the time of day, forward when positive.
+   */
+  async function readSkipDay(t: TestContext, stepMs: number): Promise<void> {
+
+    const playlist = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://x\"\n#EXTINF:6,\nseg0.ts\n";
+
+    t.mock.method(globalThis, "fetch", async (): Promise<Response> => new Response(playlist, { status: 200 }));
+
+    const clock = new TestClock(STREAM_START_TIME);
+
+    clearProbeCache(DRM_IDENTITY.key);
+
+    const seeded = await probeManifest(DRM_PLAYLIST_URL, DRM_IDENTITY, { clock });
+
+    assert.equal(seeded?.encryption, "drm", "precondition: the seeding probe classified the channel as DRM");
+
+    clock.stepWall(stepMs);
+    clock.advance(PROBE_CACHE_TTL_MS);
+    navigationFailure = new Error("The site returned an unexpected page.");
+
+    await runFailingTune({ probeIdentity: DRM_IDENTITY }, { ...deps, clock });
+
+    assert.equal(navigations, 1, "precondition: the tune reached its navigation, past the interceptor's install");
+    assert.equal(cdpSessionAsks, 0, "a tune at the cache's last millisecond installs no interceptor");
+
+    clock.advance(1);
+
+    await runFailingTune({ probeIdentity: DRM_IDENTITY }, { ...deps, clock });
+
+    assert.equal(cdpSessionAsks, 1, "a tune one millisecond past the cache's day installs one");
+  }
+
+  test("a DRM channel skips the interceptor for the cache's day and installs it one millisecond past when the time of day steps forward an hour", async (t) => {
+
+    await readSkipDay(t, WALL_STEP_MS);
+  });
+
+  test("a DRM channel skips the interceptor for the cache's day and installs it one millisecond past when the time of day steps back an hour", async (t) => {
+
+    await readSkipDay(t, -WALL_STEP_MS);
   });
 });

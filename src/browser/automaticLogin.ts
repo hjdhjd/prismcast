@@ -97,8 +97,9 @@ import { startOverlayHandling } from "./consent.ts";
  * password submit, a login form or another input is acted on from a read taken once the page has settled, or a page wait after it first showed, so a box that
  * draws after its field is ticked, and a declared keep-signed-in box no read found is logged at the password submit.
  *
- * Every timer this module arms runs on the clock its dependencies carry, and every callback it arms runs outside any stream context: a mark is usually raised
- * by a stream's tune, so an arm often happens inside that tune's context, and an attempt is the process's work rather than that stream's.
+ * Every timer this module arms runs on the clock its dependencies carry, and every instant it reads to measure a wait is that clock's monotonic reading, so a
+ * step of the time of day moves no page wait. Every callback it arms runs outside any stream context: a mark is usually raised by a stream's tune, so an arm
+ * often happens inside that tune's context, and an attempt is the process's work rather than that stream's.
  */
 
 // How far out a needs-login mark arms an attempt, in milliseconds, so the page that raised the mark has closed before the attempt opens one of its own. A
@@ -329,8 +330,8 @@ interface AttemptProgress {
   // The host and path of every page on which this attempt clicked the popup's close control its sign-in record declares.
   readonly closedOn: Set<string>;
 
-  // The clock's reading when the attempt's page first received the answer its sign-in record declares as settled after this attempt's password submit, since
-  // only a page past its password submit can be the signed-in page, or null until it has, which the wait after a submitted login reads.
+  // The clock's monotonic reading when the attempt's page first received the answer its sign-in record declares as settled after this attempt's password submit,
+  // since only a page past its password submit can be the signed-in page, or null until it has, which the wait after a submitted login reads.
   declaredAnswerAt: Nullable<number>;
 
   // The host and path of every email-only page whose submit this attempt clicked.
@@ -361,7 +362,7 @@ interface AttemptProgress {
  */
 interface PageLoading {
 
-  // The clock's reading while a counted request is in flight, the instant the last one left once none is, or null while the page has requested none.
+  // The clock's monotonic reading while a counted request is in flight, the instant the last one left once none is, or null while the page has requested none.
   readonly lastLoadingAt: () => Nullable<number>;
 
   // Removes the tracker's listeners from the page.
@@ -921,7 +922,7 @@ async function attemptLogin({ loginPage, page, progress, signIn, signal }: Attem
   // The tracker of the page's loading, installed once the record lands, so the start page's load is the first thing it counts. Until then the page reads as
   // loading nothing.
   let loading: Nullable<PageLoading> = null;
-  const stillLoading = (): boolean => (loading !== null) && isStillLoading(loading, deps.clock.now());
+  const stillLoading = (): boolean => (loading !== null) && isStillLoading(loading, deps.clock.monotonic());
 
   // The deadline's evidence names the address the page showed when the attempt's time ran out, read before the close because a closed page answers none.
   let deadlineOn = "";
@@ -973,7 +974,7 @@ async function attemptLogin({ loginPage, page, progress, signIn, signal }: Attem
 
     if(progress.passwordSubmitted && (signIn.settled !== undefined) && isDeclaredAnswer(response, signIn.settled)) {
 
-      progress.declaredAnswerAt ??= deps.clock.now();
+      progress.declaredAnswerAt ??= deps.clock.monotonic();
     }
   };
 
@@ -1108,7 +1109,7 @@ function isDeclaredAnswer(response: HTTPResponse, { host, path }: NonNullable<Si
  * that started it detaches, since Puppeteer drops a detached frame's session with no failed event for the requests it had in flight; each leave notes the
  * instant. A redirect finishes its request as it raises the next, so a redirect chain reads as one stretch of loading.
  * @param page - The attempt's page.
- * @param clock - The clock the instants are read from.
+ * @param clock - The clock whose monotonic readings the instants are.
  * @returns The tracker, whose stop removes every listener it installed.
  */
 function trackPageLoading(page: Page, clock: Clock): PageLoading {
@@ -1121,7 +1122,7 @@ function trackPageLoading(page: Page, clock: Clock): PageLoading {
 
     if(inFlight.delete(request)) {
 
-      leftAt = clock.now();
+      leftAt = clock.monotonic();
     }
   };
 
@@ -1148,7 +1149,7 @@ function trackPageLoading(page: Page, clock: Clock): PageLoading {
 
   return {
 
-    lastLoadingAt: (): Nullable<number> => (inFlight.size > 0) ? clock.now() : leftAt,
+    lastLoadingAt: (): Nullable<number> => (inFlight.size > 0) ? clock.monotonic() : leftAt,
     stop: (): void => {
 
       page.off("framedetached", onFrameDetached);
@@ -1162,7 +1163,7 @@ function trackPageLoading(page: Page, clock: Clock): PageLoading {
 /**
  * The one rule for an attempt's page still loading: a counted request is in flight, or the last one left less than the page wait before the instant read.
  * @param loading - The page's tracker.
- * @param now - The instant read.
+ * @param now - The instant read, the clock's monotonic reading.
  * @returns True while the page is still loading.
  */
 function isStillLoading(loading: PageLoading, now: number): boolean {
@@ -1271,7 +1272,7 @@ async function judgePage(walk: AttemptWalk, first: PageRead, stepShownAt?: numbe
       return true;
     }
 
-    const now = deps.clock.now();
+    const now = deps.clock.monotonic();
 
     drawingSince ??= now;
 
@@ -1394,7 +1395,7 @@ function recognizes(reading: LoginPageReading): boolean {
  */
 async function readStepAgain(walk: AttemptWalk, stop: LoginAttemptStop, seen: string, stepShownAt?: number): Promise<WalkStep> {
 
-  const shownAt = stepShownAt ?? walk.deps.clock.now();
+  const shownAt = stepShownAt ?? walk.deps.clock.monotonic();
   const stopped = endAttempt(walk, stop, seen);
 
   if(pageWaitLapsed(walk, shownAt)) {
@@ -1451,7 +1452,7 @@ async function awaitDeclaredAnswer(walk: AttemptWalk): Promise<AttemptOutcome> {
     return { kind: "submitted" };
   }
 
-  const startedAt = deps.clock.now();
+  const startedAt = deps.clock.monotonic();
 
   LOG.debug("browser:automaticLogin", "The automatic login of %s keeps its page open until its declared answer arrives.", signIn.name);
 
@@ -1741,7 +1742,7 @@ function popupShows(walk: AttemptWalk, reading: LoginPageReading): boolean {
 async function clickAndAwaitChange(walk: AttemptWalk, target: ClickTarget, start: PageRead): Promise<WalkStep> {
 
   const { deps, progress, signIn } = walk;
-  const startedAt = deps.clock.now();
+  const startedAt = deps.clock.monotonic();
 
   let read = start;
 
@@ -1955,7 +1956,7 @@ function emptiedField(clicked: LoginPageReading, next: LoginPageReading): boolea
  */
 function pageWaitLapsed(walk: AttemptWalk, since: number): boolean {
 
-  const now = walk.deps.clock.now();
+  const now = walk.deps.clock.monotonic();
 
   return ((now - since) >= PAGE_WAIT_MS) && !isStillLoading(walk.loading, now);
 }
@@ -1971,7 +1972,7 @@ function pageWaitLapsed(walk: AttemptWalk, since: number): boolean {
  */
 async function pollPage(walk: AttemptWalk, until: (read: PageRead) => boolean): Promise<PagePoll> {
 
-  const startedAt = walk.deps.clock.now();
+  const startedAt = walk.deps.clock.monotonic();
 
   let read: Nullable<PageRead> = null;
 
@@ -2033,7 +2034,7 @@ async function readPage(walk: AttemptWalk): Promise<PageRead> {
   // A page has settled when no counted request is in flight and none left within the read cadence, so a page whose pieces are still arriving reads unsettled
   // and a page that loads nothing reads settled at once.
   const lastLoadingAt = loading.lastLoadingAt();
-  const settled = (lastLoadingAt === null) || ((deps.clock.now() - lastLoadingAt) >= READ_CADENCE_MS);
+  const settled = (lastLoadingAt === null) || ((deps.clock.monotonic() - lastLoadingAt) >= READ_CADENCE_MS);
 
   try {
 

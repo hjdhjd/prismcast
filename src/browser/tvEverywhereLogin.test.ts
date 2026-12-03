@@ -1158,6 +1158,27 @@ describe("TV Everywhere login - the walk of the retries", () => {
     assert.deepEqual(retryReasons(debug), ["its end was stamped ahead of the clock"], "one retry line, naming why");
   });
 
+  // An end is a time of day in health.json, which outlives the process, so its retry's wait is read against the time of day and a step of it moves the retry.
+  test("a stopped site's retry falls due by the time of day its end was written at, so the time of day stepping forward its wait lifts the end at once",
+    async (t) => {
+
+      const { debug } = mockLog(t);
+
+      loggedIn("hulu");
+      markSignInNeedsLogin(SITE, { providerLink: true });
+
+      await fireToStop();
+      retryTvEverywhereLogins(deps);
+
+      assert.equal(getLinkEntry(SITE)?.end, "unrecognized", "the end stands while its wait has not run out by the time of day");
+
+      clock.stepWall(HOUR_MS);
+      retryTvEverywhereLogins(deps);
+
+      assert.deepEqual(getLinkEntry(SITE), { retries: 1 }, "the step lifts the end, its retry counted");
+      assert.deepEqual(retryReasons(debug), ["the 1h wait after its end ran out"], "one retry line, naming the wait");
+    });
+
   test("a running slot's unfinished start stands, and so does an end beside an armed slot", async () => {
 
     loggedIn("hulu");
@@ -1393,6 +1414,80 @@ describe("TV Everywhere login - the standing link", () => {
     assert.equal(getLinkEntry(SITE), null, "nothing was written");
     assert.equal(stops, 0, "no stop was told");
   });
+
+  /* A run's waits and its cap are differences of the clock's monotonic readings, so a step of the time of day once the page's work has begun moves neither,
+   * while the stop it writes is stamped with the time of day the stop was written at, which the retries count from.
+   */
+  for(const [ direction, stepMs ] of [ [ "forward", 3600000 ], [ "back", -3600000 ] ] as const) {
+
+    test("a page with no link control stops at the page wait and not before it, stamped with the time of day, when the time of day steps " + direction +
+      " an hour", async (t) => {
+
+      const { warn } = mockLog(t);
+
+      loggedIn("hulu");
+      view = NOTHING;
+
+      await markAndFire();
+      clock.stepWall(stepMs);
+      await runFor(PAGE_WAIT_MS - 1000);
+
+      assert.equal(getLinkEntry(SITE), null, "no stop a second short of the page wait");
+
+      await runFor(2000);
+
+      const endedAt = getLinkEntry(SITE)?.endedAt ?? Number.NaN;
+
+      assert.equal(getLinkEntry(SITE)?.end, "unrecognized", "the stop at the page wait");
+      assert.deepEqual(stopEvidence(warn), ["no TV provider link control on www." + SITE_DOMAIN + "/live"], "one stop line");
+      assert.ok((endedAt > (clock.now() - 2000)) && (endedAt <= clock.now()), "the stop stamped with the time of day it was written at");
+    });
+
+    test("the cap stops the TV Everywhere login at its turn past the cap and not at the turn short of it when the time of day steps " + direction + " an hour",
+      async (t) => {
+
+        const { warn } = mockLog(t);
+        const held = Promise.withResolvers<undefined>();
+        const recordStart = deps.recordTvEverywhereLoginStart;
+
+        let asked = false;
+
+        // The start's write is held while the clock runs to just short of the cap, so no wait of the walk's own is out while it runs, and the try that follows
+        // reads the cap at its turns: the first short of it, the next past it.
+        deps = { ...deps, recordTvEverywhereLoginStart: async (subject, at): Promise<boolean> => {
+
+          asked = true;
+          await held.promise;
+
+          return recordStart(subject, at);
+        } };
+        uninstallTrigger();
+        uninstallTrigger = installTvEverywhereLoginTrigger(deps);
+        loggedIn("hulu");
+        afterClick = (): void => { /* The picker shows nothing. */ };
+
+        await markAndFire();
+
+        // The cap counts from the page's work, which begins as the fire settles.
+        const capAt = clock.monotonic() + ATTEMPT_CAP_MS;
+
+        await runUntil(() => asked, "its start's write");
+        clock.stepWall(stepMs);
+        clock.advance(capAt - (LOGIN_WATCH_INTERVAL_MS - 1) - clock.monotonic());
+        held.resolve(undefined);
+        await runUntil(() => clicked().includes("control"), "its control's click");
+
+        assert.equal(getLinkEntry(SITE)?.end, "unfinished", "the start stands at the turn short of the cap");
+        assert.deepEqual(stopEvidence(warn), [], "with no stop");
+
+        await step(LOGIN_WATCH_INTERVAL_MS);
+        await runToEnd();
+
+        assert.equal(getLinkEntry(SITE)?.end, "noAnswer", "the stop was written over the start");
+        assert.deepEqual(stopEvidence(warn), ["no answer before its time ran out"], "one stop line, with the cap's evidence");
+        assert.ok(clock.monotonic() <= (capAt + LOGIN_WATCH_INTERVAL_MS + STEP_MS), "at the turn past the cap");
+      });
+  }
 });
 
 describe("TV Everywhere login - a try", () => {

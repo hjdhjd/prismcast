@@ -36,6 +36,7 @@ import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import os from "node:os";
 import path from "node:path";
 import { registerStreamController } from "./registry.helpers.ts";
+import { systemClock } from "homebridge-plugin-utils";
 import { tileClickStrategy } from "../browser/tuning/tileClick.ts";
 
 // The capture surface every establishment is handed.
@@ -92,6 +93,7 @@ function makeDeps(url: string, evaluate?: StubEvaluate): CreatePageWithCaptureDe
 
     acquireCaptureStream: async (): Promise<CaptureStream> => makeCaptureStreamDouble(),
     awaitCaptureVerdict: async (): Promise<null> => null,
+    clock: systemClock,
     emulateCaptureSurface: async (): Promise<PixelSize> => SURFACE,
     getCurrentBrowser: async (): Promise<Browser> => ({ newPage: async (): Promise<Page> => makeStubPage(url, evaluate) } as unknown as Browser),
     installActivationHeal: async (): Promise<void> => { /* The activation heal is not what this path measures. */ },

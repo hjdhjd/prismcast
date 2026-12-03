@@ -172,7 +172,7 @@ function makeProxyDouble(options: { errored: boolean; lastSegmentTime?: number }
   const proxy = {
 
     getConsecutiveErrors: (): number => 0,
-    getLastSegmentTime: (): number => options.lastSegmentTime ?? 0,
+    getLastSegmentTime: (): Nullable<number> => options.lastSegmentTime ?? null,
     getSegmentIndex: (): number => 0,
     getStats: (): { fetchErrors: number; segmentsFetched: number; tokenRefreshes: number } => ({ fetchErrors: 0, segmentsFetched: 0, tokenRefreshes: 0 }),
     getTargetDuration: (): number => 2,
@@ -2011,7 +2011,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
       // A native stream serves no capture from the page, and a closed page would stop this monitor with the stream still running and nothing left watching its relay.
       const clock = new TestClock();
 
-      entry = { ...makeEntry(9375), identity: makeNativeIdentity({ nativeProxy: makeProxyDouble({ errored: false, lastSegmentTime: clock.now() }).proxy }) };
+      entry = { ...makeEntry(9375), identity: makeNativeIdentity({ nativeProxy: makeProxyDouble({ errored: false, lastSegmentTime: clock.monotonic() }).proxy }) };
       registerStream(entry);
       captureLogs(t);
 
@@ -2818,7 +2818,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
       initDebugFilter("streaming:capture");
       t.after(() => { initDebugFilter(""); });
 
-      registerCapturing(9349, { lastSampleArrivals: (): { audio: null; video: number } => ({ audio: null, video: clock.now() - 12000 }),
+      registerCapturing(9349, { lastSampleArrivals: (): { audio: null; video: number } => ({ audio: null, video: clock.monotonic() - 12000 }),
         segmentIndex: stalledIndex });
 
       const sequence = captureSequence(t);
@@ -2934,10 +2934,10 @@ describe("monitorPlaybackHealth: the sources a stream's tune tried", () => {
 
   // The record of a tune that fell back from a limit screen to a source that played, and the rows its status lists.
   const LIMIT_READING = { excused: true, kind: "next", marks: false, phrase: "is at its stream limit", reason: "limit" } as const;
-  const FELL_BACK = (): SourceAttempt[] => [ makeSourceAttempt({ key: "hulu", label: "Hulu", outcome: LIMIT_READING, settledAt: 2000, startedAt: 1000 }),
-    makeSourceAttempt({ key: "sling", label: "Sling TV", outcome: { kind: "played" }, settledAt: 9000, startedAt: 2000 }) ];
-  const FELL_BACK_ROWS = [ { icon: { domain: "hulu.test" }, label: "Hulu", phrase: "is at its stream limit", settledAt: 2000, startedAt: 1000 },
-    { icon: { domain: "sling.test" }, label: "Sling TV", phrase: null, settledAt: 9000, startedAt: 2000 } ];
+  const FELL_BACK = (): SourceAttempt[] => [ makeSourceAttempt({ durationMs: 1000, key: "hulu", label: "Hulu", outcome: LIMIT_READING, settledAt: 2000 }),
+    makeSourceAttempt({ durationMs: 7000, key: "sling", label: "Sling TV", outcome: { kind: "played" }, settledAt: 9000 }) ];
+  const FELL_BACK_ROWS = [ { durationMs: 1000, icon: { domain: "hulu.test" }, label: "Hulu", phrase: "is at its stream limit", settledAt: 2000 },
+    { durationMs: 7000, icon: { domain: "sling.test" }, label: "Sling TV", phrase: null, settledAt: 9000 } ];
 
   /**
    * Starts the row's monitor over its registered entry and collects every status it reports across a few ticks, the row's step running after the first.
@@ -2988,7 +2988,7 @@ describe("monitorPlaybackHealth: the sources a stream's tune tried", () => {
 
     const clock = new TestClock();
 
-    entry = { ...makeEntry(9395), identity: makeNativeIdentity({ nativeProxy: makeProxyDouble({ errored: false, lastSegmentTime: clock.now() }).proxy }),
+    entry = { ...makeEntry(9395), identity: makeNativeIdentity({ nativeProxy: makeProxyDouble({ errored: false, lastSegmentTime: clock.monotonic() }).proxy }),
       sourceAttempts: FELL_BACK() };
     registerStream(entry);
 
@@ -3001,19 +3001,20 @@ describe("monitorPlaybackHealth: the sources a stream's tune tried", () => {
   test("a status lists a record settled after its monitor started, and a record still running lists no row", async () => {
 
     const clock = new TestClock();
-    const running = makeSourceAttempt({ key: "sling", label: "Sling TV", startedAt: 2000 });
+    const running = makeSourceAttempt({ key: "sling", label: "Sling TV" });
 
     entry = { ...makeEntry(9399), sourceAttempts: [running] };
     registerStream(entry);
 
     const statuses = await collectSourceStatuses(clock, 9399, () => {
 
+      running.durationMs = 7000;
       running.outcome = { kind: "played" };
       running.settledAt = 9000;
     });
 
     assert.deepEqual(statuses[0]?.sourceAttempts, [], "the status ahead of the settle lists no row for the running record");
-    assert.deepEqual(statuses.at(-1)?.sourceAttempts, [{ icon: { domain: "sling.test" }, label: "Sling TV", phrase: null, settledAt: 9000, startedAt: 2000 }],
+    assert.deepEqual(statuses.at(-1)?.sourceAttempts, [{ durationMs: 7000, icon: { domain: "sling.test" }, label: "Sling TV", phrase: null, settledAt: 9000 }],
       "and a status after it lists the record as it settled");
   });
 });
@@ -3166,7 +3167,7 @@ describe("executeNativeL3Fallback: the relay is released on exactly the exits th
      */
     const clock = new TestClock();
 
-    const relay = makeProxyDouble({ errored: false, lastSegmentTime: 1 });
+    const relay = makeProxyDouble({ errored: false, lastSegmentTime: clock.monotonic() });
 
     entry = { ...makeEntry(9312), identity: makeNativeIdentity({ nativeProxy: relay.proxy }) };
     registerStream(entry);
@@ -3887,7 +3888,7 @@ describe("monitorPlaybackHealth: a replacement's time runs from the start of the
     // whose last segment landed at fifteen and which has stopped itself, and the reload's grace holds the fallback until it closes at twenty-two. The fallback's
     // capture keeps delivering, so its window holds a staleness timeout past its first segment.
     const clock = new TestClock();
-    const start = clock.now();
+    const start = clock.monotonic();
     const lines = captureRecoveredLines(t);
 
     entry = makeEntry(9737);
@@ -4008,7 +4009,7 @@ describe("monitorPlaybackHealth: a replacement's time runs from the start of the
 
   test("times a capture fallback from its own attempt when the relay has delivered no segment", async (t) => {
 
-    // A relay that stopped itself before its first segment reads a last segment time of zero, which is no instant of this stream's.
+    // A relay that stopped itself before its first segment reads no last segment time, so it holds no instant of this stream's.
     const clock = new TestClock();
     const lines = captureRecoveredLines(t);
 

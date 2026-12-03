@@ -49,7 +49,8 @@ export interface ServiceStreamReader {
 // The binding inputs a failure is recorded and read under: the source's URL, channel selector and profile, which tuningOf composes into one comparable value.
 type SourceBinding = Pick<ResolvedChannel, "channelSelector" | "profile" | "url">;
 
-// One source's recent failure: the binding it failed on, the expiry that forgets it, the phrase its failure reads and the instant it was recorded at.
+// One source's recent failure: the binding it failed on, the expiry that forgets it, the phrase its failure reads and the demotion clock's monotonic reading when it
+// was recorded, the timeline its expiry runs on too.
 interface SourceFailure {
 
   readonly binding: string;
@@ -76,7 +77,8 @@ const demotionEmitter = new EventEmitter();
 
 demotionEmitter.setMaxListeners(100);
 
-// The clock every record stamps, every read measures and every expiry arms on. resetSourceDemotion sets it, so a suite puts the memory on its own clock.
+// The clock every expiry arms on, whose monotonic reading every record stamps and every read measures, so a failure's lapse and its expiry share one timeline.
+// resetSourceDemotion sets it, so a suite puts the memory on its own clock.
 let demotionClock: Clock = systemClock;
 
 // The reader of the streams PrismCast holds on each service, which the composition root registers. Until then only a held-none mark reads a service at its limit.
@@ -123,7 +125,7 @@ export function recordSourceFailure({ channel, phrase, sourceKey }: { readonly c
     publishDemotion({ sourceKey });
   }, RECENT_FAILURE_MS);
 
-  failures.set(sourceKey, { binding: tuningOf(channel), expiry, phrase, recordedAt: demotionClock.now() });
+  failures.set(sourceKey, { binding: tuningOf(channel), expiry, phrase, recordedAt: demotionClock.monotonic() });
   publishDemotion({ sourceKey });
 }
 
@@ -139,7 +141,7 @@ export function readSourceFailure(sourceKey: string, channel: SourceBinding): Nu
 
   const failure = failures.get(sourceKey);
 
-  if(!failure || ((demotionClock.now() - failure.recordedAt) >= RECENT_FAILURE_MS) || (failure.binding !== tuningOf(channel))) {
+  if(!failure || ((demotionClock.monotonic() - failure.recordedAt) >= RECENT_FAILURE_MS) || (failure.binding !== tuningOf(channel))) {
 
     return null;
   }
