@@ -18,6 +18,7 @@ import { readOwedUpgrade, readUpdateOnOffer, refreshOverviewFacts } from "./over
 import { ACTIONS } from "../clientActions.shared.ts";
 import { LOGIN_ALERT_MENU } from "./loginAlert.shared.ts";
 import type { LoginAlertView } from "./loginAlert.shared.ts";
+import { MINIMUM_BROWSERS } from "./minimumBrowsers.ts";
 import type { MainTabId } from "./tabGroups.shared.ts";
 import type { Markup } from "../../utils/index.ts";
 import type { OverviewFacts } from "./overviewFacts.shared.ts";
@@ -319,7 +320,8 @@ export function setupRootEndpoint(app: Express): void {
      * shows it: the tab selection removes it once it has recorded the main tab, and a healthy load never paints it, because the entry holds the first paint until
      * it has run.
      */
-    const loadNotice = html("<p class=\"", LOAD_NOTICE_CLASS, "\" hidden>The PrismCast webUI didn't finish loading. Reload the page to try again.</p>");
+    const loadNotice = html("<p class=\"", LOAD_NOTICE_CLASS, "\" hidden>The PrismCast webUI didn't finish loading. Reload the page to try again. If that doesn't ",
+      "help, check your browser...the webUI needs ", MINIMUM_BROWSERS, ".</p>");
 
     // The settings data block ends the body. The toast container is a manual popover, which the page shows in the top layer above the dialog it serves.
     const bodyContent = joinMarkup([ header, loadNotice, tabPanels, restartModal, loginModal, questionModal, generateUpgradePromptModal(),

@@ -10,6 +10,7 @@ import { after, before, describe, test } from "node:test";
 import { generateChannelsTabContent, generateConfigContent, generateLogsContent } from "./content.ts";
 import { mkdtempSync, rmSync } from "node:fs";
 import { ACTIONS } from "../clientActions.shared.ts";
+import { MINIMUM_BROWSERS } from "./minimumBrowsers.ts";
 import assert from "node:assert/strict";
 import { generateHelpContent } from "./help/index.ts";
 import { initializeDataDir } from "../../config/paths.ts";
@@ -182,6 +183,11 @@ describe("the page's words for the service list and channel sources", () => {
 
       assert.equal(channelWords.includes(gone), false, "no word says " + gone);
     }
+  });
+
+  test("the help names the oldest browsers the webUI supports", () => {
+
+    assert.ok(words(renderHelp()).includes(MINIMUM_BROWSERS), "Help names " + MINIMUM_BROWSERS);
   });
 
   test("the API reference holds a row for every source route, and none for a route that is gone", () => {

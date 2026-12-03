@@ -37,6 +37,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { setStaticRoot, staticUrl } from "../../src/routes/static.ts";
 import { ACTIONS } from "../../src/routes/clientActions.shared.ts";
 import { FOCUSABLE } from "../../src/webui/kit/focus.ts";
+import { MINIMUM_CHROME_VERSION } from "../../src/routes/root/minimumBrowsers.ts";
 import type { Nullable } from "../../src/types/common.shared.ts";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
@@ -62,11 +63,6 @@ export async function reachableControls(page: Page, root: string): Promise<JSHan
   return page.evaluateHandle((rootSelector, focusable) => Array.from(document.querySelector(rootSelector)?.querySelectorAll<HTMLElement>(focusable) ?? [])
     .filter((control) => control.checkVisibility() && !control.matches(":disabled") && (control.tabIndex >= 0)), root, FOCUSABLE);
 }
-
-/**
- * The oldest Chrome the web interface supports, which a clean load holds the installed browser to.
- */
-export const CHROME_FLOOR = 157;
 
 /**
  * The width a phone's screen gives the page, the one the look is measured at, and a phone's height.
@@ -500,9 +496,9 @@ export async function openRow(chrome: Chrome, { unseenWizard = false }: { readon
 }
 
 /**
- * Asserts a row's page loaded clean in a supported Chrome: no console error, no page error and no failed request of the app's own origin, in Chrome
- * CHROME_FLOOR or later, and Chrome's own read of the manifest the page links, the installable app's, at its address and with no error. Chrome fetches a
- * manifest only when asked for it, so the ask is what puts that fetch under the page's policy.
+ * Asserts a row's page loaded clean in a supported Chrome: no console error, no page error and no failed request of the app's own origin, in the oldest Chrome
+ * the webUI supports or a later one, and Chrome's own read of the manifest the page links, the installable app's, at its address and with no error. Chrome
+ * fetches a manifest only when asked for it, so the ask is what puts that fetch under the page's policy.
  * @param chrome - The file's Chrome.
  * @param row - The row whose page has loaded.
  */
@@ -510,7 +506,7 @@ export async function assertCleanLoad(chrome: Chrome, row: BrowserRow): Promise<
 
   const major = await chromeMajorVersion(chrome);
 
-  assert.ok(major >= CHROME_FLOOR, "the installed Chrome is " + String(CHROME_FLOOR) + " or later; it reports " + String(major));
+  assert.ok(major >= MINIMUM_CHROME_VERSION, "the installed Chrome is " + String(MINIMUM_CHROME_VERSION) + " or later; it reports " + String(major));
 
   const linked = await row.page.evaluate(() => document.querySelector<HTMLLinkElement>("link[rel=\"manifest\"]")?.href ?? "");
 

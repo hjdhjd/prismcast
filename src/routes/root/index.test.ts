@@ -7,6 +7,7 @@
  */
 import { LOAD_NOTICE_CLASS, LOAD_PENDING_ATTRIBUTE } from "./loadNotice.shared.ts";
 import { MAIN_TABS, MAIN_TAB_GROUP } from "./tabGroups.shared.ts";
+import { MINIMUM_BROWSERS, MINIMUM_CHROME_VERSION, MINIMUM_SAFARI_VERSION } from "./minimumBrowsers.ts";
 import { after, before, describe, test } from "node:test";
 import { clearSignInNeedsLogin, markSignInNeedsLogin } from "../../config/health.ts";
 import { ACTIONS } from "../clientActions.shared.ts";
@@ -19,6 +20,7 @@ import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { closeServer } from "../../testing.helpers.ts";
 import express from "express";
+import { readFile } from "node:fs/promises";
 import { readPageModules } from "../../webui/browserModules.helpers.ts";
 import { renderLoginAlert } from "./loginAlert.ts";
 import { setupRootEndpoint } from "./index.ts";
@@ -353,15 +355,28 @@ describe("setupRootEndpoint", () => {
 
   test("holds the load notice once, hidden, right after the bar, with one rule that shows it while the root carries no main tab and no pending load", async () => {
 
-    // The notice is the page's only word when its module files fail to load, so no script shows it: the stylesheet does, from the root element's attributes alone.
+    /* The notice is the page's only word when its module files fail to load, so no script shows it: the stylesheet does, from the root element's attributes alone.
+     * Its words end on the oldest browsers the webUI supports, read from the phrase Help's What you need reads too.
+     */
     const body = await (await fetch(urlFor("/"))).text();
-    const notice = "<p class=\"" + LOAD_NOTICE_CLASS + "\" hidden>The PrismCast webUI didn't finish loading. Reload the page to try again.</p>";
+    const notice = "<p class=\"" + LOAD_NOTICE_CLASS + "\" hidden>The PrismCast webUI didn't finish loading. Reload the page to try again. If that doesn't " +
+      "help, check your browser...the webUI needs " + MINIMUM_BROWSERS + ".</p>";
     const [ open = -1, tabs = -1, close = -1 ] = [ "<header class=\"header\">", "<div class=\"tab-bar\"", "</header>" ].map((marker) => body.indexOf(marker));
 
     assert.equal(body.split(notice).length - 1, 1, "the page holds the notice once");
     assert.equal(body.split("class=\"" + LOAD_NOTICE_CLASS + "\"").length - 1, 1, "and no other element of its class");
     assert.ok(body.includes("</header>\n" + notice + "\n<div id=\"panel-"), "it follows the bar's close, ahead of the first panel");
     assert.ok((open !== -1) && (open < tabs) && (tabs < close), "the tab bar stands inside the bar");
+  });
+
+  test("the README's browser row names the oldest Safari and the oldest Chrome the webUI supports, as the notice names them", async () => {
+
+    // The README states the versions in its own words, so the row reads the declared version and number in the README's browser row rather than the phrase.
+    const readme = await readFile(new URL("../../../README.md", import.meta.url), "utf8");
+    const row = readme.split("\n").find((line) => line.startsWith("| A browser for the webUI |")) ?? "";
+
+    assert.ok(row.includes("Safari " + MINIMUM_SAFARI_VERSION + " or later"), "the row names Safari " + MINIMUM_SAFARI_VERSION);
+    assert.ok(row.includes("Chrome " + String(MINIMUM_CHROME_VERSION) + " or later"), "and Chrome " + String(MINIMUM_CHROME_VERSION));
   });
 
   test("names the load guard's tag ahead of the entry's in the head, carrying the attribute names the notice's rule reads", async () => {

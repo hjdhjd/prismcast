@@ -22,6 +22,7 @@ import { ACTIONS } from "../../src/routes/clientActions.shared.ts";
 import type { BrowserRow } from "./browser.helpers.ts";
 import { CHANNEL_MENU_IDS } from "../../src/routes/config/channels/menus.shared.ts";
 import type { KeyInput } from "puppeteer-core";
+import { MINIMUM_CHROME_VERSION } from "../../src/routes/root/minimumBrowsers.ts";
 import { SAVE_BAR_RING_ROOM } from "../../src/routes/styles/configuration.ts";
 import { STREAM_HEALTH_COLORS } from "../../src/routes/theme.shared.ts";
 import assert from "node:assert/strict";
@@ -316,13 +317,14 @@ async function tabThroughBar(row: BrowserRow, group: DrivenGroup): Promise<{ ent
 
 describe("the landing page in Chrome", () => {
 
-  test("the page loads with no console error, no page error and no failed request of its own origin, in Chrome 157 or later", async () => {
+  test("the page loads with no console error, no page error and no failed request of its own origin, in Chrome " + String(MINIMUM_CHROME_VERSION) + " or later",
+    async () => {
 
-    await using row = await openRow(chrome());
+      await using row = await openRow(chrome());
 
-    await row.load("/");
-    await assertCleanLoad(chrome(), row);
-  });
+      await row.load("/");
+      await assertCleanLoad(chrome(), row);
+    });
 
   test("every main tab opens by click, by the Left and Right arrows with the focus on the tab reached, and by address", async () => {
 

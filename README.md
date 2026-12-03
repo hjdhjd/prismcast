@@ -85,6 +85,7 @@ Older Node.js releases, older Chrome releases and Chromium aren't supported.
 | Memory | 2 GB or more is recommended. |
 | A display | Chrome runs in a real window, so it needs a display to open on. A Mac works with no monitor attached, and the Docker image brings its own display. A Linux machine with no monitor needs a virtual display. A Windows machine with no monitor will likely need a stand-in too...a virtual display driver (software that acts as a monitor) or an HDMI dummy plug (a small plug that acts as one). The size of that display doesn't matter. |
 | A player | Channels DVR, Plex, or anything else that plays HLS or MPEG-TS streams (the two video formats PrismCast serves). |
+| A browser for the webUI | Safari 27.2 or later, or Chrome 157 or later, on whatever you open PrismCast's pages with...a computer, a tablet or a phone. Older browsers aren't supported. |
 | Your TV services | Most channels only play once you've logged in to a service you subscribe to. |
 
 Each channel playing at once uses more of everything...memory, CPU and GPU.

@@ -10,6 +10,7 @@ import { assertCleanLoad, openRow, useChrome } from "./browser.helpers.ts";
 import { describe, test } from "node:test";
 import { getCurrentPattern, initDebugFilter } from "../../src/utils/index.ts";
 import type { BrowserRow } from "./browser.helpers.ts";
+import { MINIMUM_CHROME_VERSION } from "../../src/routes/root/minimumBrowsers.ts";
 import assert from "node:assert/strict";
 
 const chrome = useChrome();
@@ -99,14 +100,15 @@ async function readPage(row: BrowserRow): Promise<{ checked: string[]; field: st
 
 describe("the debug page in Chrome", () => {
 
-  test("the page loads with no console error, no page error and no failed request of its own origin, in Chrome 157 or later", async () => {
+  test("the page loads with no console error, no page error and no failed request of its own origin, in Chrome " + String(MINIMUM_CHROME_VERSION) + " or later",
+    async () => {
 
-    await using row = await openRow(chrome());
-    using _seeded = seedFilter("");
+      await using row = await openRow(chrome());
+      using _seeded = seedFilter("");
 
-    await row.load("/debug");
-    await assertCleanLoad(chrome(), row);
-  });
+      await row.load("/debug");
+      await assertCleanLoad(chrome(), row);
+    });
 
   test("a pattern holding * and an exclusion shows unchanged in the field at load, with the excluded category's group toggle indeterminate", async () => {
 

@@ -7,6 +7,7 @@ import { bullets, steps, table } from "./piece.ts";
 import { escapeHtml, html } from "../../../utils/index.ts";
 import { ACTIONS } from "../../clientActions.shared.ts";
 import type { HelpPiecesOf } from "./outline.shared.ts";
+import { MINIMUM_BROWSERS } from "../minimumBrowsers.ts";
 
 /**
  * Writes the Get Started section's pieces.
@@ -148,6 +149,8 @@ export function getStartedPieces({ baseUrl }: HelpContext): Readonly<Record<Help
             "too...a virtual display driver (software that acts as a monitor) or an HDMI dummy plug (a small plug that acts as one). The size of that display ",
             "doesn't matter.") ],
           [ html("A player"), html("Channels DVR, Plex, or anything else that plays HLS or MPEG-TS streams (the two video formats PrismCast serves).") ],
+          [ html("A browser for the webUI"), html(MINIMUM_BROWSERS, ", on whatever you open PrismCast's pages with...a computer, a tablet or a phone. Older ",
+            "browsers aren't supported.") ],
           [ html("Your TV services"), html("Most channels only play once you've logged in to a service you subscribe to.") ]
         ]),
         "<p>Each channel playing at once uses more of everything...memory, CPU and GPU.</p>"),
