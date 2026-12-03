@@ -268,18 +268,30 @@ export function generateProfileDropdown(id: string, selectedProfile: string, pro
  */
 function generateProfileReference(profiles: ProfileInfo[]): Markup {
 
+  return joinMarkup([
+    html("<div id=\"profile-reference\" class=\"profile-reference\">"),
+    html("<div class=\"profile-reference-header\">"),
+    html("<h3>Profile Reference</h3>"),
+    html("<button type=\"button\" class=\"profile-reference-close\" aria-label=\"Close\" data-click-action=\"", ACTIONS.toggleProfileReference, "\">\u2715</button>"),
+    html("</div>"),
+    html("<p class=\"reference-intro\">Profiles configure how PrismCast interacts with different video players. Autodetect uses predefined ",
+      "profiles for known sites. If the video doesn't play or doesn't fill the picture, use this reference to experiment with different profiles.</p>"),
+    generateProfileGroups(profiles),
+    html("</div>")
+  ], "\n");
+}
+
+/**
+ * Generates the profiles grouped by category, each group's profiles with their descriptions, and the guide to finding a Channel Selector beside the group whose
+ * profiles need one: the list the channel form's profile reference holds and Help's Profile reference piece renders from the same source.
+ * @param profiles - List of available profiles with descriptions and summaries.
+ * @returns HTML for the groups.
+ */
+export function generateProfileGroups(profiles: ProfileInfo[]): Markup {
+
   const lines: Markup[] = [];
 
   const groups = categorizeProfiles(profiles);
-
-  lines.push(html("<div id=\"profile-reference\" class=\"profile-reference\">"));
-  lines.push(html("<div class=\"profile-reference-header\">"));
-  lines.push(html("<h3>Profile Reference</h3>"));
-  lines.push(html("<button type=\"button\" class=\"profile-reference-close\" aria-label=\"Close\" data-click-action=\"",
-    ACTIONS.toggleProfileReference, "\">\u2715</button>"));
-  lines.push(html("</div>"));
-  lines.push(html("<p class=\"reference-intro\">Profiles configure how PrismCast interacts with different video players. Autodetect uses predefined ",
-    "profiles for known sites. If the video doesn't play or doesn't fill the picture, use this reference to experiment with different profiles.</p>"));
 
   // One block per category, in the table's display order, each rendering the table's own title and description. An empty category renders nothing.
   for(const category of PROFILE_CATEGORIES) {
@@ -341,8 +353,6 @@ function generateProfileReference(profiles: ProfileInfo[]): Markup {
 
     lines.push(html("</div>"));
   }
-
-  lines.push(html("</div>"));
 
   return joinMarkup(lines, "\n");
 }

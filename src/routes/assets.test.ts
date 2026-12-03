@@ -16,6 +16,7 @@ import { closeServer } from "../testing.helpers.ts";
 import express from "express";
 import { fileURLToPath } from "node:url";
 import { generatePageWrapper } from "./ui.ts";
+import { html } from "../utils/index.ts";
 import { readFile } from "node:fs/promises";
 import { setupAssetEndpoints } from "./assets.ts";
 
@@ -214,7 +215,7 @@ describe("setupAssetEndpoints - the app icons and the web manifest", () => {
   test("every icon and manifest URL the page wrapper links answers", async () => {
 
     // The stylesheet link is the stylesheet route's to answer, so the icon and manifest links alone are read here.
-    const hrefs = Array.from(generatePageWrapper("T", "/styles/0123456789abcdef/page.css", "").matchAll(/<link rel="(?!stylesheet")[^"]+"[^>]*href="([^"]+)"/g),
+    const hrefs = Array.from(generatePageWrapper("T", "/styles/0123456789abcdef/page.css", html()).matchAll(/<link rel="(?!stylesheet")[^"]+"[^>]*href="([^"]+)"/g),
       ([ , href = "" ]) => href);
     const answers = await Promise.all(hrefs.map(async (href) => ({ href, status: (await fetchAsset(urlFor(href))).status })));
 

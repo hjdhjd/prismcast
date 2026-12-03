@@ -8,7 +8,8 @@ import assert from "node:assert/strict";
 import { selectedTabSelector } from "./frame.ts";
 
 // A subtab group under a config tab, shaped as the landing page's groups are.
-const SUBTAB_GROUP: TabGroup = { attribute: "data-active-config-subtab", ids: [ "settings", "advanced", "backup" ], parent: "config", storageKey: "test-subtab" };
+const SUBTAB_GROUP: TabGroup = { attribute: "data-active-config-subtab", ids: [ "settings", "advanced", "backup" ], panelPrefix: "subtab-", parent: "config",
+  storageKey: "test-subtab" };
 
 describe("selectedTabSelector", () => {
 

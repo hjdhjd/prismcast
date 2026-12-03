@@ -3,33 +3,36 @@
  * tabs.ts: The landing page's main tab bar: the switch its buttons, its arrow keys and the address run, the address it writes, the tab it announces, the
  * followed links within the page it takes from the browser, and the row step that locates the Services tab row an address names.
  */
+import { MAIN_TAB_GROUP, TAB_GROUPS } from "../../routes/root/tabGroups.shared.ts";
 import type { SubtabSwitch, TabBar } from "../kit/subtabs.ts";
-import { addressOf, parseAddress } from "./address.ts";
+import { addressOf, parseAddress, readPageAddress } from "./address.ts";
+import { openAddress, writeAddress } from "../kit/history.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
-import type { Address } from "./address.ts";
-import { MAIN_TAB_GROUP } from "../../routes/root/tabGroups.shared.ts";
+import type { AddressView } from "./address.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { TAB_ACTIVATED } from "../kit/tabActivated.ts";
 import { attributeOf } from "../kit/dom.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 import { safeStorageSet } from "../kit/storage.ts";
 import { stepTabBar } from "../kit/subtabs.ts";
-import { writeAddress } from "../kit/history.ts";
 
 /* The main tab's selection is the root element's attribute, which the entry's tab selection records before the first paint and each switch here records after,
  * so the stylesheet shows the selected panel from the first frame and nothing resolves the selection again. A switch marks the buttons for assistive technology
  * and the keyboard, keeps the choice, writes the address and announces the tab on the document as tabactivated, which the features that start or stop with their
  * tab listen for: the log viewer connects its stream while Logs shows, and the modal stack finds which dialog the page shows.
  *
- * Every write of the address goes through the kit's one writer, as a history entry, since a navigation of the address loads the whole document again in Safari
- * on iPadOS and iOS. A press adds an entry, and the load's switch, at an address naming no tab, writes the tab in place of the entry the page opened at, so one
- * Back leaves a page just opened. A followed link within the page is taken from the browser for the same reason: a plain press on a link to a tab or to an
- * element of the page writes the link's address as an entry and shows what it names, and an element is scrolled into view and takes the focus, so the next Tab
- * goes on inside it as it does after the browser's own navigation to it. A history write fires no event, so the address listener runs on popstate and hears
- * only what the page did not write: Back and Forward, since every traversal between entries of the document fires popstate, an entry with an equal address
- * included, and a hash typed in the address bar. It shows what the address names, writing nothing: the tab and its subtab, through the switch the subtab bar's
- * feature registers, because each subtab bar's feature stands above the tabs, or the tab whose panel holds the element the address names, leaving the scroll to
- * the browser's own restoration.
+ * Each address the page writes names the whole view it shows: the main tab and, where a subtab bar stands under it, the subtab that bar shows
+ * ("#channels/channels"), so Back to an entry or a bookmark of it shows what showed when it was written. Every write goes through the kit's one writer, as a
+ * history entry, since a navigation of the address loads the whole document again in Safari on iPadOS and iOS. A press opens its view as an entry, shown from
+ * its top, and the load, at an address naming less than the whole view it shows, the tab alone or no tab at all, writes the whole view in place of the entry
+ * the page opened at, so one Back leaves a page just opened. A followed link within the page is taken from the browser for the same reason: a plain press on
+ * a link to a tab opens the whole view it shows, and one to an element of the page writes the link's address as an entry, shows the view holding the element
+ * and scrolls it into view, the element taking the focus, so the next Tab goes on inside it as it does after the browser's own navigation to it. A history
+ * write fires no event, so the address listener runs on popstate and hears only what the page did not write: Back and Forward, since every traversal between
+ * entries of the document fires popstate, an entry with an equal address included, and a hash typed in the address bar. It shows what the address names,
+ * through the switch each subtab bar's feature registers, because each subtab bar's feature stands above the tabs, leaving the scroll to the browser's own
+ * restoration, and writes the whole view in place only where the address names less of it. The load's selection, the address listener and the link handler
+ * read an address through the one reading in address.ts, so each shows what the others would.
  *
  * The row step locates the Services tab row a row address names, the login alert's link to a service's automatic login switch, once the tab and its subtab are
  * open, through the locator the Services tab registers, then writes the address back less its row in place of the row address's own history entry, so the row
@@ -52,16 +55,10 @@ export interface TabActivated {
  */
 export interface MainTabSwitchOptions {
 
-  // How the switch writes the address: as a new history entry, as it does when absent; in place of the current entry, as the load's switch does at an address
-  // naming no tab; or not at all, for a switch the address itself caused.
-  readonly write?: "none" | "push" | "replace";
+  // How the switch writes the address: opening the tab's whole view as a press does, as it does when absent, or not at all, for a switch the address itself
+  // caused, whose address the caller settles.
+  readonly write?: "none" | "push";
 }
-
-/**
- * What an address shows: a main tab, with the subtab and the Services tab row the address names beside it, or an element of the page, which its tab's panel
- * holds.
- */
-type AddressView = { readonly address: Address; readonly kind: "tab"; readonly tab: string } | { readonly element: HTMLElement; readonly kind: "element" };
 
 // The main tab bar, which its switch marks and its arrow keys step.
 const MAIN_TAB_BAR: TabBar = {
@@ -108,10 +105,22 @@ export function activatedTab(event: Event): string {
 }
 
 /**
+ * Composes the address of the whole view a main tab shows: the tab, and the subtab its subtab bar shows where a subtab group stands under it.
+ * @param tab - The main tab's id.
+ * @returns The address's hash, its "#" included.
+ */
+function viewAddressOf(tab: string): string {
+
+  const group = TAB_GROUPS.find((each) => each.parent === tab);
+
+  return addressOf(tab, group ? document.documentElement.getAttribute(group.attribute) : null);
+}
+
+/**
  * Switches the main tab bar to a tab: records it on the root element, marks each button's aria-selected and tabindex, keeps the choice, writes the address as
  * the options ask, and announces the tab.
  * @param tab - The tab's id.
- * @param options - How the switch writes the address, as a new history entry with none.
+ * @param options - How the switch writes the address, opening the tab's whole view as a press does with none.
  */
 export function switchMainTab(tab: string, { write = "push" }: MainTabSwitchOptions = {}): void {
 
@@ -127,13 +136,10 @@ export function switchMainTab(tab: string, { write = "push" }: MainTabSwitchOpti
 
   safeStorageSet(MAIN_TAB_GROUP.storageKey, tab);
 
-  if(write !== "none") {
+  // A switch to another tab shows the subtab that tab's bar already shows, so the address names that subtab beside the tab.
+  if(write === "push") {
 
-    // A subtab belongs to the tab the address names, so it carries only while the switch stays on that tab, and a switch to another tab writes the tab alone,
-    // the other tab's subtab bar keeping the subtab it already shows.
-    const address = parseAddress(window.location.hash);
-
-    writeAddress(addressOf(tab, (tab === address.tab) ? address.subtab : null), { replace: write === "replace" });
+    openAddress(viewAddressOf(tab));
   }
 
   document.dispatchEvent(new CustomEvent<TabActivated>(TAB_ACTIVATED, { detail: { category: tab } }));
@@ -163,58 +169,71 @@ export function showAddressedRow(): void {
 }
 
 /**
- * Reads what an address shows, the one reading the address listener and the link handler share: a tab of the main tab bar first, then the element of the page
- * whose id the address names, found by its id rather than by a selector, which an address such as "#channels/services" is not.
- * @param hash - The address's hash, its "#" included, or empty.
- * @returns What the address shows, or null for an address naming neither.
+ * Reads whether an address names a view: a tab of some group, or an element of the page.
+ * @param view - What the address shows.
+ * @returns Whether it names one.
  */
-function readAddressView(hash: string): Nullable<AddressView> {
+function namesView(view: AddressView): boolean {
 
-  const address = parseAddress(hash);
-
-  if((address.tab !== null) && MAIN_TAB_GROUP.ids.includes(address.tab)) {
-
-    return { address, kind: "tab", tab: address.tab };
-  }
-
-  const element = document.getElementById(hash.slice(1));
-
-  return element ? { element, kind: "element" } : null;
+  return (view.element !== null) || (view.tabs.size > 0);
 }
 
 /**
- * Shows what an address names, writing nothing: the tab, its subtab and the row step for a tab, or the tab whose panel holds an element.
+ * Composes the address of the whole view an address shows once it shows, with the Services tab row the address names past it, which the row step takes.
+ * @param view - What the address shows.
+ * @returns The address's hash, its "#" included.
+ */
+function wholeAddressOf(view: AddressView): string {
+
+  const whole = viewAddressOf(attributeOf(document.documentElement, MAIN_TAB_GROUP.attribute));
+
+  return (view.row === null) ? whole : (whole + "/" + view.row);
+}
+
+/**
+ * Shows what an address names, writing nothing: the tab of each group it names, the main tab through its own switch and each subtab through the switch its
+ * bar's feature registers.
  * @param view - What the address shows.
  */
 function showAddressView(view: AddressView): void {
 
-  if(view.kind === "element") {
+  for(const group of TAB_GROUPS) {
 
-    // A main tab's panel carries its tab's id after the panel's prefix (src/routes/ui.ts).
-    const panel = view.element.closest(".tab-panel");
+    const id = view.tabs.get(group.attribute);
 
-    if(panel) {
+    if(id === undefined) {
 
-      switchMainTab(panel.id.replace(/^panel-/, ""), { write: "none" });
+      continue;
     }
 
-    return;
+    if(group.parent === undefined) {
+
+      switchMainTab(id, { write: "none" });
+    } else {
+
+      subtabSwitches.get(group.parent)?.(id, false);
+    }
   }
+}
 
-  switchMainTab(view.tab, { write: "none" });
+/**
+ * Writes the whole view an address shows in place of the address, where the address names less of it: a tab alone whose subtab bar shows a subtab, a part
+ * naming a tab its group does not hold, or no tab at all. The address of an element names the view holding it, so it stands as it is.
+ * @param view - What the page's address shows, read before the view showed.
+ */
+function settleAddress(view: AddressView): void {
 
-  if(view.address.subtab !== null) {
+  if(view.element === null) {
 
-    subtabSwitches.get(view.tab)?.(view.address.subtab, false);
+    writeAddress(wholeAddressOf(view), { replace: true });
   }
-
-  showAddressedRow();
 }
 
 /**
  * Takes a followed link within the page from the browser: a press of the primary button with no modifier key held, its default not prevented, on a link that
- * downloads nothing and opens in the page, whose address is the page's own but for a hash naming a tab or an element of the page. The link's address is
- * written as a new history entry and what it names is shown, and an element is scrolled into view and takes the focus. Every other press is the browser's.
+ * downloads nothing and opens in the page, whose address is the page's own but for a hash naming a tab or an element of the page. What the link names is
+ * shown. A link to a tab opens the whole view it shows as a press does, and the row step takes a row it names; a link to an element writes its address as a
+ * new history entry, and the element is scrolled into view and takes the focus. Every other press is the browser's.
  * @param event - The press.
  */
 function followLink(event: MouseEvent): void {
@@ -233,28 +252,33 @@ function followLink(event: MouseEvent): void {
 
   const url = new URL(link.href);
   const view = ((url.origin === window.location.origin) && (url.pathname === window.location.pathname) && (url.search === window.location.search) &&
-    (url.hash !== "")) ? readAddressView(url.hash) : null;
+    (url.hash !== "")) ? readPageAddress(url.hash) : null;
 
-  if(!view) {
+  if(!view || !namesView(view)) {
 
     return;
   }
 
   event.preventDefault();
-  writeAddress(url.hash);
   showAddressView(view);
 
-  if(view.kind === "element") {
+  if(view.element === null) {
 
-    view.element.scrollIntoView();
-    view.element.focus({ preventScroll: true });
+    openAddress(wholeAddressOf(view));
+    showAddressedRow();
+
+    return;
   }
+
+  writeAddress(url.hash);
+  view.element.scrollIntoView();
+  view.element.focus({ preventScroll: true });
 }
 
 /**
  * Starts the main tab bar: the actions its buttons and its arrow keys run, the address listener a traversal runs and the handler that takes a followed link
- * within the page, then the switch to the tab the entry's tab selection chose before the page drew, which marks its button, writes the address in place of the
- * page's own entry when the address names no tab, and announces the tab, as a press would.
+ * within the page, then the switch to the tab the entry's tab selection chose before the page drew, which marks its button and announces the tab, as a press
+ * would, and the whole view's address written in place of the page's own entry where the address names less of it.
  * @param signal - The page's signal, which owns the address listener and the link handler.
  */
 export function startTabs(signal: AbortSignal): void {
@@ -271,15 +295,22 @@ export function startTabs(signal: AbortSignal): void {
 
   window.addEventListener("popstate", () => {
 
-    const view = readAddressView(window.location.hash);
+    const view = readPageAddress(window.location.hash);
 
-    if(view) {
+    if(!namesView(view)) {
 
-      showAddressView(view);
+      return;
     }
+
+    showAddressView(view);
+    settleAddress(view);
+    showAddressedRow();
   }, { signal });
 
   document.addEventListener("click", followLink, { signal });
 
-  switchMainTab(attributeOf(document.documentElement, MAIN_TAB_GROUP.attribute), { write: (parseAddress(window.location.hash).tab === null) ? "replace" : "none" });
+  const view = readPageAddress(window.location.hash);
+
+  switchMainTab(attributeOf(document.documentElement, MAIN_TAB_GROUP.attribute), { write: "none" });
+  settleAddress(view);
 }

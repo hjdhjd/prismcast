@@ -259,13 +259,13 @@ describe("setupRootEndpoint", () => {
     }
   });
 
-  test("includes all six tab buttons for the landing page", async () => {
+  test("includes every main tab button for the landing page", async () => {
 
     // Every tab in the landing page's tabbed interface is wrapped by generateTabButton with role=tab. We confirm each tab name below appears as either a
     // data attribute or an id reference in the tab bar markup.
     const body = await (await fetch(urlFor("/"))).text();
 
-    for(const tab of [ "overview", "channels", "logs", "config", "api", "help" ]) {
+    for(const tab of [ "overview", "channels", "logs", "config", "help" ]) {
 
       const re = new RegExp("(data-(?:category|tab)=\"" + tab + "\")|(id=\"tab-" + tab + "\")|(tab-btn[^>]*\\b" + tab + "\\b)");
 

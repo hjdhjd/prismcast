@@ -13,6 +13,7 @@ import type { Markup } from "../../utils/index.ts";
 import type { OverviewFacts } from "./overviewFacts.shared.ts";
 import type { OverviewView } from "./overview.shared.ts";
 import type { SystemStatus } from "../../streaming/statusEmitter.shared.ts";
+import { helpAddress } from "./tabGroups.shared.ts";
 
 /* The Overview reads top to bottom as questions in order: is anything wrong, what is playing, and where to go next. The status line and Get started lead,
  * then Needs attention, whose card holds the login alert's lines, which the login alert renders and the status display writes in place, above the rows the facts
@@ -77,7 +78,8 @@ function renderConnect({ baseUrl, facts }: { baseUrl: string; facts: OverviewFac
   // address does for a host it lacks.
   const host = URL.parse(baseUrl)?.hostname ?? CONFIG.server.host;
   const playlist = { name: "playlist", value: baseUrl + "/playlist" } as const;
-  const channelsDvr = renderPlayer({ address: playlist, how: html("Add as an M3U playlist, HLS format."), name: "Channels DVR" });
+  const channelsDvr = renderPlayer({ address: playlist, how: html("Add as an M3U playlist, HLS format. <a href=\"", escapeHtml(helpAddress("add-to-channels-dvr")),
+    "\">Show me how</a>"), name: "Channels DVR" });
 
   // The Plex entry's place is the entry's own box, so the hairline between adjacent entries divides them whether HDHomeRun is on or off.
   return html("<div class=\"card\"><div class=\"overview-connect\">", channelsDvr, "</div><div id=\"", OVERVIEW_PLACES.plex, "\" class=\"overview-connect\">",

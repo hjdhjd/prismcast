@@ -400,7 +400,7 @@ describe("channels/subtab: subtab initialization", () => {
       "switchChannelsSubtab must persist under the channels-specific storage key");
   });
 
-  test("a press on a subtab's button switches the bar and writes the subtab's address, the Channels subtab's as its tab alone", async () => {
+  test("a press on a subtab's button switches the bar and writes the subtab's address, which names the Channels tab and the subtab", async () => {
 
     await using ctx = await setupChannelsRuntime();
 
@@ -413,7 +413,7 @@ describe("channels/subtab: subtab initialization", () => {
     };
 
     assert.deepEqual(press("services"), [ "services", "#channels/services", "true" ], "a subtab's address names its tab and the subtab");
-    assert.deepEqual(press("channels"), [ "channels", "#channels", "true" ], "and the Channels subtab's names its tab alone");
+    assert.deepEqual(press("channels"), [ "channels", "#channels/channels", "true" ], "the Channels subtab's among them");
   });
 });
 

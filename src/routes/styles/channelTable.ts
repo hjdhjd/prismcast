@@ -46,7 +46,7 @@ export function generateChannelTableStyles(): string {
 
     // The Channels tab's subtab panels, the selected subtab's panel following the group's root attribute.
     ".channels-subtab-panel { display: none; }",
-    selectedTabSelector(CHANNELS_SUBTAB_GROUP, (id) => "#channels-subtab-" + id) + " { display: block; }",
+    selectedTabSelector(CHANNELS_SUBTAB_GROUP, (id) => "#" + CHANNELS_SUBTAB_GROUP.panelPrefix + id) + " { display: block; }",
 
     // The channel summary stands beneath the tab's title, in the secondary text at the body step, and the title gives up the room it leaves beneath itself for it.
     ".channel-summary { margin: 0 4px 20px; color: var(--text-secondary); font-size: var(--type-body); }",

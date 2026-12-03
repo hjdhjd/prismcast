@@ -64,11 +64,12 @@ export function generateBaseLayer(): string {
 
     /* The one focus ring, which every control draws when the keyboard reaches it, outside its edge. A control whose container clips its overflow draws it inside
      * its edge, where the clip cannot cut it: a menu's item, which a tall menu scrolls and clips, a control in the channel table's header, a sortable header's
-     * label among them, which the header or the table's scrolling box clips over a thin padding, an Advanced section's header, which its section clips, and the
-     * editor's tabs, a grip and an anchor box, each set close among its neighbors.
+     * label among them, which the header or the table's scrolling box clips over a thin padding, an Advanced section's header, which its section clips, a row of
+     * Help's home, which its card clips, and the editor's tabs, a grip and an anchor box, each set close among its neighbors.
      */
     ":focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }",
-    ":is(.dropdown-item, .section-header, .channel-editor-tab, .service-grip, .anchor-box):focus-visible, .channel-table th :focus-visible { outline-offset: -2px; }",
+    ":is(.dropdown-item, .section-header, .channel-editor-tab, .service-grip, .anchor-box, .help-path a, .help-home-link):focus-visible, " +
+      ".channel-table th :focus-visible { outline-offset: -2px; }",
 
     // The one turn every spinner runs: a wizard's spinner and a toast's for work in progress.
     "@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }"

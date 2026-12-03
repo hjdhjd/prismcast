@@ -297,14 +297,14 @@ interface EveryFrameLoad {
 const EVERY_FRAME_LOADS: readonly EveryFrameLoad[] = [
 
   { address: "/", channelsSubtab: "channels", hash: "#overview", mainTab: "overview", prompt: null, variant: "seeded", wizard: false },
-  { address: "/#channels", channelsSubtab: "channels", hash: "#channels", mainTab: "channels", prompt: null, variant: "seeded", wizard: false },
+  { address: "/#channels", channelsSubtab: "channels", hash: "#channels/channels", mainTab: "channels", prompt: null, variant: "seeded", wizard: false },
   { address: "/#channels/services", channelsSubtab: "services", hash: "#channels/services", mainTab: "channels", prompt: null, variant: "seeded", wizard: false },
-  { address: "/#config", channelsSubtab: "channels", hash: "#config", mainTab: "config", prompt: null, variant: "seeded", wizard: false },
+  { address: "/#config", channelsSubtab: "channels", hash: "#config/advanced", mainTab: "config", prompt: null, variant: "seeded", wizard: false },
   { address: "/#logs", channelsSubtab: "channels", hash: "#logs", mainTab: "logs", prompt: null, variant: "seeded", wizard: false },
   { address: "/", channelsSubtab: "channels", hash: "#overview", mainTab: "overview", prompt: null, variant: "first visit", wizard: false },
-  { address: "/#channels", channelsSubtab: "channels", hash: "#channels", mainTab: "channels", prompt: null, variant: "first visit", wizard: true },
+  { address: "/#channels", channelsSubtab: "channels", hash: "#channels/channels", mainTab: "channels", prompt: null, variant: "first visit", wizard: true },
   { address: "/", channelsSubtab: "channels", hash: "#overview", mainTab: "overview", prompt: true, variant: "Services prompt", wizard: false },
-  { address: "/#channels", channelsSubtab: "channels", hash: "#channels", mainTab: "channels", prompt: true, variant: "Services prompt", wizard: false }
+  { address: "/#channels", channelsSubtab: "channels", hash: "#channels/channels", mainTab: "channels", prompt: true, variant: "Services prompt", wizard: false }
 ];
 
 /**

@@ -25,7 +25,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 
 // The top-level tabs in source order. Drives the parameterized per-tab assertions of test 3.
-const TAB_CATEGORIES = [ "overview", "channels", "logs", "config", "api", "help" ] as const;
+const TAB_CATEGORIES = [ "overview", "channels", "logs", "config", "help" ] as const;
 
 describe("GET / - server-side hash/tab navigation contract", () => {
 

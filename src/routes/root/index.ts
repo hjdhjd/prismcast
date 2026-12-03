@@ -11,7 +11,7 @@ import { MAIN_TABS, MAIN_TAB_GROUP } from "./tabGroups.shared.ts";
 import { OVERVIEW_PLACES, PAGE_STATES, renderBarChips, renderHealthLine } from "./overview.shared.ts";
 import { collectLoginAlerts, renderLoginAlert } from "./loginAlert.ts";
 import { entryTags, moduleTag } from "../static.ts";
-import { generateApiReferenceContent, generateChannelsTabContent, generateConfigContent, generateHelpContent, generateLogsContent } from "./content.ts";
+import { generateChannelsTabContent, generateConfigContent, generateLogsContent } from "./content.ts";
 import { generateDataBlock, generateWizardModal } from "../components.ts";
 import { generatePageWrapper, generateTabButton, generateTabPanel } from "../ui.ts";
 import { readOwedUpgrade, readUpdateOnOffer, refreshOverviewFacts } from "./overviewFacts.ts";
@@ -29,6 +29,7 @@ import type { SettingsData } from "./settingsData.shared.ts";
 import type { THEME_CHOICE } from "../theme.shared.ts";
 import { VIDEO_QUALITY_PRESETS } from "../../config/presets.ts";
 import { formatNewStreamsWarning } from "./loginVocabulary.shared.ts";
+import { generateHelpContent } from "./help/index.ts";
 import { generateOverviewContent } from "./overview.ts";
 import { generateStatusDot } from "../components.shared.ts";
 import { generateUpgradePromptModal } from "../config/channels/servicesPanel.ts";
@@ -43,9 +44,7 @@ import { stylesheetAddress } from "../stylesheet.ts";
  * 2. Channels - Channel management (enable/disable, edit, sources) plus the Services and Custom Profiles subtabs
  * 3. Logs - Real-time log viewer for troubleshooting
  * 4. Settings - Server settings and advanced tuning options, with a Backup subtab
- * 5. API Reference - Documentation for all HTTP endpoints
- * 6. Help - updating instructions, backup and migration guidance, display and resolution requirements, platform notes, troubleshooting, and known
- *    limitations
+ * 5. Help - the one home of the documentation, in short pieces with search, the API Reference its last section
  */
 
 // The theme control's choices in the order it steps through them, each with the icon it shows while the page is on that choice and the label that names it. A
@@ -175,7 +174,7 @@ function generateSettingsData(): Markup {
 }
 
 /**
- * Configures the root endpoint that serves as a landing page with a tabbed interface containing usage documentation, channel management, API reference, and a log viewer.
+ * Configures the root endpoint that serves as a landing page with a tabbed interface containing a dashboard, channel management, a log viewer, settings and Help.
  * @param app - The Express application.
  */
 export function setupRootEndpoint(app: Express): void {
@@ -233,12 +232,11 @@ export function setupRootEndpoint(app: Express): void {
     const facts = refreshOverviewFacts();
 
     // Generate content for each tab.
-    const tabContent: Record<MainTabId, string> = {
+    const tabContent: Record<MainTabId, Markup> = {
 
-      api: generateApiReferenceContent(),
       channels: generateChannelsTabContent(),
       config: generateConfigContent(),
-      help: generateHelpContent(),
+      help: generateHelpContent({ baseUrl }),
       logs: generateLogsContent(),
       overview: generateOverviewContent({ baseUrl, facts, loginAlert, system: readSystemStatus() })
     };
@@ -248,7 +246,7 @@ export function setupRootEndpoint(app: Express): void {
     const tabBar = joinMarkup([ html("<div class=\"tab-bar\" role=\"tablist\" data-keydown-action=\"", ACTIONS.moveMainTab, "\">"),
       ...MAIN_TABS.map((tab) => generateTabButton(tab.id, escapeHtml(tab.label))), "</div>" ], "\n");
     const footer = generateFooterHtml(facts.version);
-    const tabPanels = MAIN_TABS.map((tab) => generateTabPanel(tab, tabContent[tab.id] + "\n" + footer)).join("\n");
+    const tabPanels = joinMarkup(MAIN_TABS.map((tab) => generateTabPanel(tab, joinMarkup([ tabContent[tab.id], footer ], "\n"))), "\n");
 
     /* The one bar: the brand, then the tab bar, then the status group. On a phone the stylesheet stands the tab bar at the window's foot, a place the drawing
      * lets what shows differ from the keyboard's order, so the tab bar keeps its place here in the markup.
@@ -323,14 +321,14 @@ export function setupRootEndpoint(app: Express): void {
     const loadNotice = html("<p class=\"", LOAD_NOTICE_CLASS, "\" hidden>The PrismCast webUI didn't finish loading. Reload the page to try again.</p>");
 
     // The settings data block ends the body. The toast container is a manual popover, which the page shows in the top layer above the dialog it serves.
-    const bodyContent = [ header, loadNotice, tabPanels, restartModal, loginModal, questionModal, generateUpgradePromptModal(),
-      generateChangelogModal(), "<div id=\"toast-container\" class=\"toast-container\" popover=\"manual\"></div>", generateSettingsData() ].join("\n");
+    const bodyContent = joinMarkup([ header, loadNotice, tabPanels, restartModal, loginModal, questionModal, generateUpgradePromptModal(),
+      generateChangelogModal(), "<div id=\"toast-container\" class=\"toast-container\" popover=\"manual\"></div>", generateSettingsData() ], "\n");
 
     /* The head names the load guard ahead of the entry. The guard reloads the page once when the entry fails to run, and its tag names the attributes it reads and
      * writes on the root element, the main tab selection and its pending attribute, each from the one declaration the stylesheet's rule reads too.
      */
-    const headTags = [ await moduleTag("webui/loadGuard.js", { "data-pending-attribute": LOAD_PENDING_ATTRIBUTE, "data-ready-attribute": MAIN_TAB_GROUP.attribute }),
-      await entryTags("webui/landing.js") ].join("\n");
+    const headTags = joinMarkup([ await moduleTag("webui/loadGuard.js", { "data-pending-attribute": LOAD_PENDING_ATTRIBUTE,
+      "data-ready-attribute": MAIN_TAB_GROUP.attribute }), await entryTags("webui/landing.js") ], "\n");
 
     // Build and send the complete page. The page revalidates on every load, so a browser never holds a copy naming page module addresses the server has stopped
     // serving.

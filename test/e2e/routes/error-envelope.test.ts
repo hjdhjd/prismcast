@@ -30,9 +30,9 @@
  * test list as the SSOT for "which endpoints we exercise," runtime stack-walk as the SSOT for "what endpoints exist now." If they ever disagree, the drift
  * assertion fails and the maintainer adds the missing entry. Stack-walk reads the same
  * `app.router.stack` shape Express's own internals depend on. Express 5 exposes `app.router` as a public accessor (it was the `app._router` private field in
- * older Express), and the shape is stable, so the coupling is justified on its own terms. This suite is the sole stack-walk consumer in the codebase: the unit
- * suites at src/routes/config/services.test.ts and similar introspect route registrations through the makeExpressStub recorder, a different surface, not through
- * the real router stack. Option A is the eventual right answer (a production
+ * older Express), and the shape is stable, so the coupling is justified on its own terms. The walk is the integration helpers' registeredRoutes, which the API
+ * Reference's suite reads as well; the unit suites at src/routes/config/services.test.ts and similar introspect route registrations through the makeExpressStub
+ * recorder, a different surface, not through the real router stack. Option A is the eventual right answer (a production
  * registry would be referenced from both the route setup and this test), but extracting it is a production refactor; the test
  * runs without it and remains correct.
  *
@@ -47,10 +47,9 @@
  * sendErrorResponse rich-payload unit tests at src/routes/config/http/envelope.test.ts; integration coverage would require a production refactor to inject
  * the failure deterministically).
  */
-import { bootApp, createIntegrationContext, initializePersistence, postJson } from "../../helpers/integration.helpers.ts";
+import { bootApp, createIntegrationContext, initializePersistence, postJson, registeredRoutes } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
 import type { AddressInfo } from "node:net";
-import type { Express } from "express";
 import type { IncomingMessage } from "node:http";
 import assert from "node:assert/strict";
 import { closeServer } from "../../../src/testing.helpers.ts";
@@ -346,48 +345,11 @@ const EXCLUDED_ENDPOINTS: readonly ExclusionSpec[] = [
   { method: "GET", reason: "Chrome DevTools Protocol version (CDP-shaped JSON or 404). Not a PrismCast-envelope endpoint.", registeredPath: "/cdp/json/version" }
 ];
 
-/**
- * Walks the booted app's router stack and returns every route registered under setupRoutes(). The shape `app.router.stack[i].route.methods` is the standard
- * Express surface; `app.router` is the public accessor in Express 5 (it was the `app._router` private field in older Express). This suite is the only
- * stack-walk consumer in the codebase - the unit suites (services.test.ts, settings.test.ts) introspect route registrations through the makeExpressStub
- * recorder, a different mechanism, not through the real router stack.
- *
- * No path-prefix filter and no method filter: the sweep covers the entire endpoint surface (GET + mutating) so envelope-shape drift in any future top-level
- * route file (alongside auth.ts, streams.ts, upgrade.ts, etc.) is caught the same way as drift inside /config/*. GET endpoints with validation envelopes
- * (playlist.ts, config/profiles/export, services/:slug/channels) are first-class participants in the drift sweep alongside mutating endpoints.
- * @param app - The booted Express application.
- * @returns Array of `${METHOD} ${path}` strings for every route on the app.
+/* The drift check reads the booted app's router stack through registeredRoutes with no path-prefix filter: the sweep covers the entire endpoint surface (GET and
+ * mutating) so envelope-shape drift in any future top-level route file (alongside auth.ts, streams.ts, upgrade.ts, etc.) is caught the same way as drift inside
+ * /config/*. GET endpoints with validation envelopes (playlist.ts, config/profiles/export, services/:slug/channels) are first-class participants in the drift
+ * sweep alongside mutating endpoints.
  */
-function enumerateRoutes(app: Express): string[] {
-
-  const stack = (app as unknown as {
-
-    router?: { stack?: { route?: { methods: Record<string, boolean>; path: string } }[] };
-  }).router?.stack ?? [];
-
-  const result: string[] = [];
-
-  for(const layer of stack) {
-
-    const route = layer.route;
-
-    if(!route) {
-
-      continue;
-    }
-
-    for(const method of Object.keys(route.methods)) {
-
-      if((method === "get") || (method === "post") || (method === "put") || (method === "patch") || (method === "delete")) {
-
-        result.push(method.toUpperCase() + " " + route.path);
-      }
-    }
-  }
-
-  return result;
-}
-
 describe("HTTP error envelope - drift check across every registered endpoint", () => {
 
   test("every registered endpoint is either in ENDPOINT_SPECS or in EXCLUDED_ENDPOINTS", async () => {
@@ -405,24 +367,24 @@ describe("HTTP error envelope - drift check across every registered endpoint", (
 
     const { app } = await bootApp(ctx);
 
-    const registeredRoutes = new Set(enumerateRoutes(app));
+    const registered = new Set(registeredRoutes(app));
     const specRoutes = new Set(ENDPOINT_SPECS.map((spec) => spec.method + " " + spec.registeredPath));
     const excludedRoutes = new Set(EXCLUDED_ENDPOINTS.map((spec) => spec.method.toUpperCase() + " " + spec.registeredPath));
 
     // Every registered route must be covered by exactly one of the two lists.
-    const uncovered = [...registeredRoutes].filter((route) => !specRoutes.has(route) && !excludedRoutes.has(route)).toSorted();
+    const uncovered = [...registered].filter((route) => !specRoutes.has(route) && !excludedRoutes.has(route)).toSorted();
 
     assert.deepEqual(uncovered, [],
       "every registered route must be either in ENDPOINT_SPECS or in EXCLUDED_ENDPOINTS - " +
       "uncovered routes mean a new endpoint shipped without an envelope-shape decision");
 
     // Every spec entry must correspond to a registered route - a stale entry surfaces as a registration mismatch.
-    const stale = [...specRoutes].filter((route) => !registeredRoutes.has(route)).toSorted();
+    const stale = [...specRoutes].filter((route) => !registered.has(route)).toSorted();
 
     assert.deepEqual(stale, [],
       "every entry in ENDPOINT_SPECS must correspond to a registered route - stale entries indicate the test fixture references a removed endpoint");
 
-    const staleExclusions = [...excludedRoutes].filter((route) => !registeredRoutes.has(route)).toSorted();
+    const staleExclusions = [...excludedRoutes].filter((route) => !registered.has(route)).toSorted();
 
     assert.deepEqual(staleExclusions, [],
       "every entry in EXCLUDED_ENDPOINTS must correspond to a registered route - stale exclusions indicate a removed endpoint that is still being excluded");
@@ -760,7 +722,7 @@ describe("HTTP error envelope - a request with no body at a route that reads one
 
     const { app } = await bootApp(ctx);
 
-    const registered = new Set(enumerateRoutes(app).filter((route) => [ "PATCH ", "POST ", "PUT " ].some((method) => route.startsWith(method))));
+    const registered = new Set(registeredRoutes(app).filter((route) => [ "PATCH ", "POST ", "PUT " ].some((method) => route.startsWith(method))));
     const reading = new Set(BODY_ROUTES.map((route) => route.method + " " + route.registeredPath));
     const notReading = new Set(READS_NO_BODY.map((route) => route.method + " " + route.registeredPath));
 

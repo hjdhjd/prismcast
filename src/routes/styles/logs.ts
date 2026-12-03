@@ -20,7 +20,7 @@ export function generateLogsStyles(): string {
      * for that leaves the viewer at its least height, and the page scrolls.
      */
     ON_LOGS + " body { display: flex; flex-direction: column; min-height: 100dvh; }",
-    ON_LOGS + " #panel-logs { display: flex; flex: auto; flex-direction: column; width: 100%; }",
+    ON_LOGS + " #" + MAIN_TAB_GROUP.panelPrefix + "logs { display: flex; flex: auto; flex-direction: column; width: 100%; }",
 
     // The controls on one line that wraps: the level's label beside its segmented control, Reload History, and the stream's state at the line's end.
     ".log-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 4px 16px; }",

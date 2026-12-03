@@ -15,6 +15,7 @@ import { startChannelEditor } from "./channels/editor.ts";
 import { startChannelsSubtab } from "./channels/subtab.ts";
 import { startColumns } from "./channels/columns.ts";
 import { startConfigSubtab } from "./settings/subtab.ts";
+import { startHelp } from "./help/help.ts";
 import { startIcons } from "./channels/icons.ts";
 import { startImmediateSaves } from "./services/saves.ts";
 import { startKit } from "./kit/start.ts";
@@ -54,7 +55,8 @@ import { startUpgradeButton } from "./system/upgrade.ts";
  * change and its row locator, then the channel actions, the columns, the add form and the selector suggestions it and the editor offer, and the upgrade prompt,
  * which opens as its start-up ends. The Settings tab's features and the page's own flows follow
  * in the same way: the Advanced subtab's sections kept open, the subtab bar, the toast queued before a reload, the login client, the settings fields and the
- * quality presets, whose listeners stand in that order, the save, the backup, the restart dialog, the version display and the upgrade. The status display starts
+ * quality presets, whose listeners stand in that order, the save, the backup, Help with its list and search, the restart dialog, the version display and the
+ * upgrade. The status display starts
  * after them, above the restart dialog and the Browse window it reaches. The row step runs last, once every feature has started and the Services tab's rows stand.
  *
  * The kit's runner runs each start-up so that one that throws leaves every start-up after it running. The entry evaluates in one turn, with no top-level await,
@@ -108,6 +110,7 @@ const startUps: readonly StartUp[] = [
   startQualityPresets,
   startSettingsForm,
   startBackup,
+  startHelp,
   startRestartDialog,
   startChangelog,
   startUpgradeButton,

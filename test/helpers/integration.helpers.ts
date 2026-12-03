@@ -354,6 +354,22 @@ export async function bootApp(ctx: IntegrationContext): Promise<BootedApp> {
 }
 
 /**
+ * Reads every route a booted app registers, as "<METHOD> <path>" with the path Express records ("/config/channels/:key"), for each of GET, POST, PUT, PATCH and
+ * DELETE a route answers. The walk reads app.router.stack, the router's public accessor in Express 5, whose route layers carry each route's methods and path,
+ * so a suite that holds a list of routes against the app reads what the app itself registers.
+ * @param app - The booted Express application.
+ * @returns The routes, in the order the app registered them.
+ */
+export function registeredRoutes(app: Express): string[] {
+
+  const stack = (app as unknown as { router?: { stack?: { route?: { methods: Record<string, boolean>; path: string } }[] } }).router?.stack ?? [];
+  const methods = [ "delete", "get", "patch", "post", "put" ];
+
+  return stack.flatMap(({ route }) => route ? Object.keys(route.methods).filter((method) => methods.includes(method)).map((method) => method.toUpperCase() + " " +
+    route.path) : []);
+}
+
+/**
  * The status and the parsed body of a JSON request sent to a booted app.
  */
 export interface JsonResponse {

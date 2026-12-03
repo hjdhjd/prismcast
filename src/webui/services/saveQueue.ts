@@ -12,6 +12,7 @@ import { failureOutcomes, postJson, readAnswer, showPersistenceWarning } from ".
 import { html, markupOf } from "../../utils/markup.shared.ts";
 import { safeStorageGet, safeStorageRemove, safeStorageSet } from "../kit/storage.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import { CHANNELS_SUBTAB_GROUP } from "../../routes/root/tabGroups.shared.ts";
 import type { ChannelTablePatch } from "../../routes/config/channels/table.shared.ts";
 import type { ChannelTagSet } from "../../routes/config/channels/servicesPanel.shared.ts";
 import type { Markup } from "../../utils/markup.shared.ts";
@@ -1136,7 +1137,7 @@ function saveUnsentOrder(): void {
  */
 export function startServicesTab(signal: AbortSignal): void {
 
-  const section = pageElement("#channels-subtab-services .section", HTMLElement);
+  const section = pageElement("#" + CHANNELS_SUBTAB_GROUP.panelPrefix + "services .section", HTMLElement);
 
   savedServiceOrder = readPanelOrder(section);
   acceptedServicesPanel = markupOf(section);

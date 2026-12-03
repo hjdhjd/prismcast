@@ -3,33 +3,19 @@
  * cliHelp.ts: Command-line help and environment variable listing for PrismCast.
  */
 import { BOOTSTRAP_ENV_VARS, DATA_DIR_VARIABLE } from "./config/paths.ts";
-import { CONFIG_METADATA, DEFAULTS, getNestedValue } from "./config/userConfig.ts";
+import { CONFIG_METADATA, DEFAULTS, getNestedValue, getSettingsSections } from "./config/userConfig.ts";
 import type { BootstrapEnvVar } from "./config/paths.ts";
+import { SETTINGS_TABS } from "./config/uiTabs.shared.ts";
 import type { SettingMetadata } from "./config/userConfig.ts";
 
 /* The usage text and the environment listing render here, apart from the entry point, because importing the entry point starts the server, and a module that
  * only renders text can be read by a test. Nothing they print is stated here a second time: every setting's description and default come from CONFIG_METADATA
- * and DEFAULTS, and every variable read before config.json from the bootstrap descriptors config/paths.ts exports, so a changed default or a new category
- * reaches the help with no edit to this file.
+ * and DEFAULTS, the listing's sections from the settings sections table the Settings tab renders, and every variable read before config.json from the
+ * bootstrap descriptors config/paths.ts exports, so a changed default or a new section reaches the help with no edit to this file.
  */
 
 // The column the usage text aligns each description at.
 const DESCRIPTION_COLUMN = 34;
-
-// The heading each CONFIG_METADATA category prints under. A category this table does not name prints under its own key, so the listing never drops one.
-const CATEGORY_HEADINGS: Readonly<Record<string, string>> = {
-
-  browser: "Browser",
-  channelsDvr: "Channels DVR",
-  hdhr: "HDHomeRun",
-  hls: "HLS",
-  logging: "Logging",
-  paths: "Paths",
-  playback: "Playback",
-  recovery: "Recovery",
-  server: "Server",
-  streaming: "Streaming"
-};
 
 // The settings whose DEFAULTS value is null because the value in effect is resolved at runtime, with how the help renders that value.
 const RUNTIME_DEFAULTS: Readonly<Record<string, string>> = {
@@ -98,8 +84,8 @@ function defaultOf(settingPath: string): string {
 }
 
 /**
- * Returns what the help prints for each variable a category's settings carry, in the order the category declares them.
- * @param settings - The category's settings.
+ * Returns what the help prints for each variable a list of settings carries, in the list's order.
+ * @param settings - The settings, a section's for the listing and every setting for the usage text.
  * @returns The help for each setting that carries an environment variable.
  */
 function settingsHelp(settings: readonly SettingMetadata[]): VariableHelp[] {
@@ -158,13 +144,14 @@ export function renderUsage(): string {
 }
 
 /**
- * Renders the environment variable listing the --list-env flag prints: every CONFIG_METADATA category that holds a setting with an environment variable, the
- * server's first because it is the one most often configured and the rest in the order the metadata declares them, followed by the bootstrap variables.
+ * Renders the environment variable listing the --list-env flag prints: every settings section that holds a setting with an environment variable, under the
+ * section's name and in the order the Settings tab shows them, so a variable reads under the name of the place its setting is changed, followed by the
+ * bootstrap variables.
  * @returns The listing, one line per row.
  */
 export function renderEnvironmentVariables(): string {
 
-  const lines = [ "PrismCast Environment Variables", "", "All settings can also be configured via the web UI at /config or config.json.",
+  const lines = [ "PrismCast Environment Variables", "", "All settings can also be configured on the web interface's Settings tab or in config.json.",
     "Priority: CLI flags > environment variables > config.json > defaults." ];
 
   // Renders one section: its heading, then each variable's name, summary and default, with a blank line between variables.
@@ -188,9 +175,9 @@ export function renderEnvironmentVariables(): string {
     }
   };
 
-  for(const category of [ "server", ...Object.keys(CONFIG_METADATA).filter((key) => key !== "server") ]) {
+  for(const section of SETTINGS_TABS.flatMap((tab) => getSettingsSections(tab.id))) {
 
-    renderSection(CATEGORY_HEADINGS[category] ?? category, settingsHelp(CONFIG_METADATA[category] ?? []));
+    renderSection(section.displayName, settingsHelp(section.settings));
   }
 
   renderSection("Special", bootstrapHelp(BOOTSTRAP_ENV_VARS));

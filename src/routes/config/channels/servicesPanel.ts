@@ -28,6 +28,7 @@ import type { Markup } from "../../../utils/index.ts";
 import type { SourceEntry } from "../../../config/services.ts";
 import { getSignIn } from "../../../providers/index.ts";
 import { getSignInState } from "../../../config/health.ts";
+import { helpAddress } from "../../root/tabGroups.shared.ts";
 import { renderServiceLoginButton } from "../../root/loginAlert.ts";
 
 // The examples the side column shows.
@@ -163,9 +164,9 @@ function automaticLoginSummary(tag: string, name: string): string {
 /**
  * Renders a service's automatic login switch on a line of its own, then the line holding the short line, the full note the How it works button opens in the
  * short line's place, and that button at the line's end, so it follows whichever of them shows, then the risk line under a switch whose sign-in record asks
- * Chrome for its saved login, outside the short line and the note. The switch names the short line and the risk line as its description, so a screen reader
- * reads the words beside it with it, and never the full note, which it would read whole at each focus. The button carries no id, so a placed panel gives the
- * focus back to it by its data-service-control value, as it does the row's other controls.
+ * Chrome for its saved login, outside the short line and the note, ending with a link to Help's piece on what automatic login exposes. The switch names the
+ * short line and the risk line as its description, so a screen reader reads the words beside it with it, and never the full note, which it would read whole at
+ * each focus. The button carries no id, so a placed panel gives the focus back to it by its data-service-control value, as it does the row's other controls.
  * @param options - The switch's options.
  * @param options.idPrefix - What the row's box's id starts with, which the short line's, the full note's and the risk line's ids start with as well.
  * @param options.isOn - Whether the service's automatic login is on.
@@ -190,7 +191,8 @@ function renderAutomaticLoginSwitch({ idPrefix, isOn, name, tag }: { idPrefix: s
     "<p class=\"service-login-line\"><span class=\"service-note service-login-summary\" id=\"", escapeHtml(noteId), "\">",
     escapeHtml(automaticLoginSummary(tag, name)), "</span><span class=\"service-note service-login-details\" id=\"", escapeHtml(detailsId), "\">",
     escapeHtml(automaticLoginNote(tag, name)), "</span> <button", buttonAttributes, ">", HOW_IT_WORKS_LABEL, "</button></p>",
-    asksChrome ? html("<span class=\"service-note service-login-risk\" id=\"", escapeHtml(riskId), "\">", escapeHtml(SAVED_LOGIN_RISK_NOTE), "</span>") : "",
+    asksChrome ? html("<span class=\"service-note service-login-risk\" id=\"", escapeHtml(riskId), "\">", escapeHtml(SAVED_LOGIN_RISK_NOTE), " <a href=\"",
+      escapeHtml(helpAddress("automatic-login-exposure")), "\">What automatic login exposes</a></span>") : "",
     "</div>");
 }
 

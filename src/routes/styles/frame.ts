@@ -20,7 +20,7 @@ export function selectedTabSelector(group: TabGroup, selectorFor: (id: string) =
 }
 
 // The tabs whose panels hold a table, which earns the whole window, where every other tab keeps a reading width.
-const TABLE_TABS: readonly MainTabId[] = [ "api", "channels", "logs" ];
+const TABLE_TABS: readonly MainTabId[] = [ "channels", "logs" ];
 
 /**
  * Generates the landing page's frame rules, which its sheet composes into the base layer after the base every page shares.
@@ -32,8 +32,8 @@ export function generateFrameStyles(): string {
 
     // Each tab's panel is the page under the bar, shown while the root element selects its tab: centered in the window at a reading width, its gutters inside it.
     ".tab-panel { display: none; box-sizing: border-box; max-width: 1140px; margin: 0 auto; padding: 36px 28px 56px; }",
-    selectedTabSelector(MAIN_TAB_GROUP, (id) => "#panel-" + id) + " { display: block; }",
-    TABLE_TABS.map((id) => "#panel-" + id).join(", ") + " { max-width: 1800px; }",
+    selectedTabSelector(MAIN_TAB_GROUP, (id) => "#" + MAIN_TAB_GROUP.panelPrefix + id) + " { display: block; }",
+    TABLE_TABS.map((id) => "#" + MAIN_TAB_GROUP.panelPrefix + id).join(", ") + " { max-width: 1800px; }",
 
     // A panel opens with its tab's title, which the base layer draws at the page step.
     ".tab-title { margin: 0 4px 20px; }",

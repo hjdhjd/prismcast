@@ -23,7 +23,6 @@ import { disablePredefinedChannels, enablePredefinedChannels, getChannelListing,
   mutateChannels, promoteSource } from "../../../src/config/userChannels.ts";
 import { flushHealthStateNow, loadHealthState, markSignInNeedsLogin, markSignInVerified, markSourceFailed, markSourcePlayed, recordDeliveredSize,
   recordSourceDelivery } from "../../../src/config/health.ts";
-import { generateApiReferenceContent, generateHelpContent } from "../../../src/routes/root/content.ts";
 import { getResolvedChannel, getServiceGroup, getServiceMeta, getServiceTagForChannel, getSourceDomain, getSourceLabel, getTuneWalk, getUnlistedSources,
   resolveSourceIcon, setServiceOrder } from "../../../src/config/services.ts";
 import { ACTIONS } from "../../../src/routes/clientActions.shared.ts";
@@ -35,6 +34,7 @@ import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { escapeHtml } from "../../../src/utils/index.ts";
 import { generateChannelEditor } from "../../../src/routes/config/channels/editor.ts";
+import { generateHelpContent } from "../../../src/routes/root/help/index.ts";
 import { getProfiles } from "../../../src/config/profiles.ts";
 import { mutateProfiles } from "../../../src/config/userProfiles.ts";
 import { serviceDisplaySpan } from "../../../src/routes/components.ts";
@@ -2071,28 +2071,24 @@ describe("generateChannelsPanel - the toolbar's chevrons", () => {
 
 describe("the landing page's other wide tables - each in the shared scroll box", () => {
 
-  test("every API Reference table and the Help table open directly inside the shared scroll box and close right before it", async () => {
+  test("every table in Help, the API Reference's among them, opens directly inside the shared scroll box and closes right before it", async () => {
 
-    /* The box scrolls its table sideways at phone width, as the channel table's wrapper scrolls the channel table, so no wide table widens the page. Each
-     * generator joins its lines with "\n", so each box's tags sit on lines of their own around its table.
+    /* The box scrolls its table sideways at phone width, as the channel table's wrapper scrolls the channel table, so no wide table widens the page. The API
+     * Reference joins its lines with "\n" and a piece's table builder joins nothing, so a box's tags sit right around its table, a line break between or not.
      */
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
 
-    const surfaces = [ [ "the API Reference", generateApiReferenceContent() ], [ "the Help tab", generateHelpContent() ] ] as const;
+    const html = generateHelpContent({ baseUrl: "http://localhost:5589" });
+    const tables = Array.from(html.matchAll(/<table\b/g), (match) => match.index);
 
-    for(const [ surface, html ] of surfaces) {
+    assert.ok(tables.length > 0, "precondition: Help renders a table");
 
-      const tables = Array.from(html.matchAll(/<table\b/g), (match) => match.index);
+    for(const at of tables) {
 
-      assert.ok(tables.length > 0, "precondition: " + surface + " renders a table");
-
-      for(const at of tables) {
-
-        assert.ok(html.slice(0, at).endsWith("<div class=\"table-scroll\">\n"), surface + "'s table opens directly inside the scroll box");
-        assert.ok(html.startsWith("</table>\n</div>", html.indexOf("</table>", at)), surface + "'s table closes right before its scroll box closes");
-      }
+      assert.match(html.slice(0, at), /<div class="table-scroll">\n?$/, "each table opens directly inside the scroll box");
+      assert.match(html.slice(html.indexOf("</table>", at)), /^<\/table>\n?<\/div>/, "and closes right before its scroll box closes");
     }
   });
 });

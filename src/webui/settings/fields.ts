@@ -390,7 +390,7 @@ export function dismissFormUndos(): void {
  */
 export function resetTabToDefaults(tabId: string): void {
 
-  const panel = document.getElementById("subtab-" + tabId);
+  const panel = document.getElementById(CONFIG_SUBTAB_GROUP.panelPrefix + tabId);
 
   if(!panel) {
 

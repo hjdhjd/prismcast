@@ -4,6 +4,7 @@
  * lines it holds, the stream rows, Shortcuts, the System card with its check for updates, and Connect a player.
  */
 import { HEALTH_ATTRIBUTE, STREAM_HEALTH_COLORS } from "../theme.shared.ts";
+import { MAIN_TAB_GROUP } from "../root/tabGroups.shared.ts";
 import { MEDIA } from "./widths.ts";
 import { SCREEN_READER_ONLY } from "./base.ts";
 
@@ -26,7 +27,7 @@ export function generateOverviewStyles(): string {
   return [
 
     // The tab opens on its status line, so the panel's title, which names the tab, stays for a screen reader and is not drawn.
-    "#panel-overview > .tab-title { " + SCREEN_READER_ONLY + " }",
+    "#" + MAIN_TAB_GROUP.panelPrefix + "overview > .tab-title { " + SCREEN_READER_ONLY + " }",
 
     /* The status line leads the tab: its round glyph, a check in the healthy color while nothing needs attention and the warning's mark while something does,
      * beside the line's title at the page step and beneath it the streams, Chrome and the running time in the secondary text. It takes the focus a Hide hands

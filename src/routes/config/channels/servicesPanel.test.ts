@@ -53,8 +53,9 @@ const FOX_ONE_NOTE = "When Fox One asks you to sign in with your TV provider, wh
   "through a service you are logged in to. It uses no password, and the only thing it types is your TV provider's name. If Fox One shows a terms prompt, " +
   "PrismCast agrees to it the way you would, and with YouTube TV it chooses your Google account when Google shows only one and continues past Google's request " +
   "to share it with Fox One.";
+// The risk line's words, which end with its link to Help's piece on what automatic login exposes.
 const RISK_LINE = "While this is on, any page of a site whose login Chrome saved can ask Chrome for that login without a prompt. It may not start working until " +
-  "Chrome's next quiet restart.";
+  "Chrome's next quiet restart. What automatic login exposes";
 
 // The short line the owner ruled under the switch of a service that logs back in with the password Chrome saved: the route's sentence.
 const routeLine = (name: string): string => "When " + name + " logs you out, PrismCast logs back in with the password Chrome saved.";

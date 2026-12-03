@@ -13,6 +13,7 @@ import type * as QuestionModule from "../../src/webui/kit/question.ts";
 import type * as RenderModule from "../../src/webui/kit/render.ts";
 import type * as ToastModule from "../../src/webui/kit/toast.ts";
 import type { AnnotatedChannel, LineupState } from "../../src/routes/services.shared.ts";
+import { HELP_PIECE_GROUP, MAIN_TABS } from "../../src/routes/root/tabGroups.shared.ts";
 import type { JSHandle, Protocol } from "puppeteer-core";
 import { PHONE, openChannelEditor, openRow, pageModule, resolveInPage, settleFrames, showEveryColumn, useChrome } from "./browser.helpers.ts";
 import { describe, test } from "node:test";
@@ -23,7 +24,6 @@ import type { BrowserRow } from "./browser.helpers.ts";
 import { CHANNEL_MENU_IDS } from "../../src/routes/config/channels/menus.shared.ts";
 import { CONFIG } from "../../src/config/index.ts";
 import type { Changelog } from "../../src/routes/root/version.shared.ts";
-import { MAIN_TABS } from "../../src/routes/root/tabGroups.shared.ts";
 import { PREDEFINED_TAGS } from "../../src/channels/index.ts";
 import { PROFILE_EXPORT_BUTTON_ID } from "../../src/routes/config/services.shared.ts";
 import { QUESTION_IDS } from "../../src/routes/root/question.shared.ts";
@@ -1404,46 +1404,57 @@ describe("the page at a phone's width in Chrome", () => {
     }, LONG_CHANNEL));
     found.push(...(await loginDotsApart(row)).map((finding) => "Overview: " + finding));
 
-    // Help and the API Reference, a reference table's scroll box and a code block each read as scrolling sideways where what it holds runs past it.
+    /* Each of Help's pieces that holds a table or a code block, the API Reference's sections among them, is opened in turn by its address. A reference table's
+     * scroll box and a code block each read as scrolling sideways where what it holds runs past it, and a table cell's code wraps only where text may break, at
+     * a space, a slash or a hyphen, and never inside a run of letters and digits.
+     */
     const sideways: string[] = [];
+    const pieces = await row.page.$$eval(".help-piece", (views) => views.filter((view) => view.querySelector("table, pre"))
+      .map((view) => view.querySelector(".help-title")?.id ?? ""));
 
-    for(const tab of [ "help", "api" ]) {
+    await row.page.click(".tab-btn[data-category=\"help\"]");
 
-      /* eslint-disable no-await-in-loop -- Each tab is read in turn. */
-      await row.page.click(".tab-btn[data-category=\"" + tab + "\"]");
-      await row.page.evaluate(() => { window.scrollTo(0, 0); });
+    for(const piece of pieces) {
 
-      const findings = await measure(row, measured, { clearOfTabBar: false, selectors: ["#panel-" + tab + " > .section"] });
-      /* eslint-enable no-await-in-loop */
+      /* eslint-disable no-await-in-loop -- Each piece is read in turn. */
+      await row.page.evaluate((hash) => {
+
+        location.hash = hash;
+        window.scrollTo(0, 0);
+      }, "#help/" + piece);
+
+      const view = "#" + HELP_PIECE_GROUP.panelPrefix + piece;
+      const findings = await measure(row, measured, { clearOfTabBar: false, selectors: [view] });
 
       sideways.push(...findings.filter((finding) => [ "div.table-scroll ", "pre " ].some((box) => finding.startsWith(box)) && finding.endsWith(" scrolls sideways.")));
-      found.push(...findings.filter((finding) => !sideways.includes(finding)).map((finding) => tab + ": " + finding));
+      found.push(...findings.filter((finding) => !sideways.includes(finding)).map((finding) => "help " + piece + ": " + finding));
+      found.push(...await row.page.$$eval(view + " td code", (codes) => codes.filter((code) => {
+
+        const text = code.firstChild;
+        const words = code.textContent;
+        const range = document.createRange();
+
+        if(!text) {
+
+          return false;
+        }
+
+        const tops = Array.from({ length: words.length }, (_unused, index) => {
+
+          range.setStart(text, index);
+          range.setEnd(text, index + 1);
+
+          return range.getBoundingClientRect().top;
+        });
+
+        return tops.some((top, index) => (index > 0) && (Math.abs(top - (tops[index - 1] ?? top)) > 1) && /[a-z0-9]/i.test(words.charAt(index - 1)) &&
+          /[a-z0-9]/i.test(words.charAt(index)));
+      }).map((code) => "help " + piece + ": " + code.textContent + " breaks inside a run of letters.")));
+      /* eslint-enable no-await-in-loop */
     }
 
+    assert.ok(pieces.includes("api-services"), "precondition: the walk reads the API Reference's sections");
     assert.ok(sideways.some((finding) => finding.startsWith("div.table-scroll ")), "precondition: a reference table runs past its scroll box");
-    // A table cell's code wraps only where text may break, at a space, a slash or a hyphen, and never inside a run of letters and digits.
-    found.push(...await row.page.$$eval("#panel-help td code, #panel-api td code", (codes) => codes.filter((code) => {
-
-      const text = code.firstChild;
-      const words = code.textContent;
-      const range = document.createRange();
-
-      if(!text) {
-
-        return false;
-      }
-
-      const tops = Array.from({ length: words.length }, (_unused, index) => {
-
-        range.setStart(text, index);
-        range.setEnd(text, index + 1);
-
-        return range.getBoundingClientRect().top;
-      });
-
-      return tops.some((top, index) => (index > 0) && (Math.abs(top - (tops[index - 1] ?? top)) > 1) && /[a-z0-9]/i.test(words.charAt(index - 1)) &&
-        /[a-z0-9]/i.test(words.charAt(index)));
-    }).map((code) => "reference: " + code.textContent + " breaks inside a run of letters.")));
 
     // The debug page, its acts, its field and its cards, with each box its column's gap clear of its label.
     await row.load("/debug");

@@ -36,11 +36,11 @@ const COMPILE_OPTIONS: ts.CompilerOptions = {
 };
 
 /* The page's layers, lowest first, each the folders under src/webui/ it holds: the kit, then the tabs and the log viewer, the Services tab, the features of the
- * channels and configuration tabs and the header's flows, then the status display. A shared file stands below them all, and a module at the top of src/webui/,
- * an entry or what only an entry imports, stands above them all. A feature reaches a module above its own through a handler it registers or one an entry hands
- * it, never an import.
+ * channels, configuration and Help tabs and the header's flows, then the status display. A shared file stands below them all, and a module at the top of
+ * src/webui/, an entry or what only an entry imports, stands above them all. A feature reaches a module above its own through a handler it registers or one an
+ * entry hands it, never an import.
  */
-const LAYERS: readonly (readonly string[])[] = [ ["kit"], [ "logs", "tabs" ], ["services"], [ "channels", "profiles", "settings", "system" ], ["status"] ];
+const LAYERS: readonly (readonly string[])[] = [ ["kit"], [ "logs", "tabs" ], ["services"], [ "channels", "help", "profiles", "settings", "system" ], ["status"] ];
 
 /**
  * Reads the layer a module stands in.

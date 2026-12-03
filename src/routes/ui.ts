@@ -2,17 +2,17 @@
  *
  * ui.ts: The page wrapper every server-rendered page of PrismCast shares, and the landing page's main tab buttons and panels.
  */
-import { ICON_TAB_API, ICON_TAB_CHANNELS, ICON_TAB_CONFIG, ICON_TAB_HELP, ICON_TAB_LOGS, ICON_TAB_OVERVIEW } from "./icons.ts";
+import { ICON_TAB_CHANNELS, ICON_TAB_CONFIG, ICON_TAB_HELP, ICON_TAB_LOGS, ICON_TAB_OVERVIEW } from "./icons.ts";
 import type { MainTabId, TabEntry } from "./root/tabGroups.shared.ts";
-import { escapeHtml, html } from "../utils/index.ts";
+import { escapeHtml, html, joinMarkup } from "../utils/index.ts";
 import { ACTIONS } from "./clientActions.shared.ts";
 import { APPLE_TOUCH_SIZES } from "./assets.ts";
+import { MAIN_TAB_GROUP } from "./root/tabGroups.shared.ts";
 import type { Markup } from "../utils/index.ts";
 
 // Each main tab's icon by the tab's id, which its button holds ahead of its label and the phone's tab bar alone shows. The table names every main tab.
 const TAB_ICONS: ReadonlyMap<string, Markup> = new Map(Object.entries({
 
-  api: ICON_TAB_API,
   channels: ICON_TAB_CHANNELS,
   config: ICON_TAB_CONFIG,
   help: ICON_TAB_HELP,
@@ -37,58 +37,61 @@ export function generateTabButton(category: string, label: Markup, hasError = fa
   const icon = TAB_ICONS.get(category);
 
   return html("<button type=\"button\" class=\"tab-btn", errorClass, "\" data-category=\"", escapedCategory,
-    "\" role=\"tab\" aria-selected=\"false\" aria-controls=\"panel-", escapedCategory, "\" tabindex=\"-1\" data-click-action=\"", ACTIONS.switchMainTab, "\">",
+    "\" role=\"tab\" aria-selected=\"false\" aria-controls=\"", escapeHtml(MAIN_TAB_GROUP.panelPrefix + category), "\" tabindex=\"-1\" data-click-action=\"",
+    ACTIONS.switchMainTab, "\">",
     (icon === undefined) ? "" : html("<span class=\"tab-icon\" aria-hidden=\"true\">", icon, "</span>"), label, "</button>");
 }
 
 /**
- * Generates a tab panel container HTML element, which opens with its tab's title, the tab's own label. The stylesheet shows the panel while the root element
- * selects its tab. The label is inserted as raw markup without escaping, so it must be a server-controlled constant.
+ * Generates a tab panel container HTML element, which opens with its tab's title, the tab's own label, escaped. The stylesheet shows the panel while the root
+ * element selects its tab.
  * @param tab - The tab: its id, which names the panel, and its label, which titles it.
  * @param content - The HTML content of the panel.
- * @returns HTML string for the tab panel.
+ * @returns HTML for the tab panel.
  */
-export function generateTabPanel({ id, label }: TabEntry, content: string): string {
+export function generateTabPanel({ id, label }: TabEntry, content: Markup): Markup {
 
-  return "<div id=\"panel-" + id + "\" class=\"tab-panel\" role=\"tabpanel\"><h1 class=\"tab-title\">" + label + "</h1>" + content + "</div>";
+  return html("<div id=\"", escapeHtml(MAIN_TAB_GROUP.panelPrefix + id), "\" class=\"tab-panel\" role=\"tabpanel\"><h1 class=\"tab-title\">", escapeHtml(label),
+    "</h1>", content, "</div>");
 }
 
 /**
  * Generates the common page wrapper HTML structure with head and body, the head linking the page's stylesheet. The title and the stylesheet's address are
- * inserted as raw markup without escaping, so each must be a server-controlled constant.
+ * escaped.
  * @param title - The page title.
  * @param stylesheet - The address of the page's stylesheet, which carries the theme's declarations ahead of the page's rules.
  * @param bodyContent - HTML content for the body.
  * @param headTags - Optional markup for the head, the tags that run the page's entry: its preload links and its module tag, which apply the browser's theme
  *   choice and the page's other load-time state before the first paint.
- * @returns Complete HTML document string.
+ * @returns Complete HTML document.
  */
-export function generatePageWrapper(title: string, stylesheet: string, bodyContent: string, headTags = ""): string {
+export function generatePageWrapper(title: string, stylesheet: string, bodyContent: Markup, headTags: Markup = html()): Markup {
 
-  return [
+  return joinMarkup([
     "<!DOCTYPE html>",
     "<html lang=\"en\">",
     "<head>",
     "<meta charset=\"UTF-8\">",
     "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">",
     "<meta name=\"color-scheme\" content=\"light dark\">",
-    "<title>" + title + "</title>",
+    html("<title>", escapeHtml(title), "</title>"),
 
     // The brand's icons: the multi-size favicon and the scalable one, an Apple touch icon at each size a device asks for, and the web manifest that lists the
     // installable app's icons.
     "<link rel=\"icon\" href=\"/favicon.ico\" sizes=\"16x16 32x32 48x48 64x64 128x128 256x256\">",
     "<link rel=\"icon\" href=\"/favicon.svg\" type=\"image/svg+xml\" sizes=\"any\">",
-    ...APPLE_TOUCH_SIZES.map((size) => "<link rel=\"apple-touch-icon\" sizes=\"" + size + "\" href=\"/apple-touch-icon-" + size + ".png\">"),
+    ...APPLE_TOUCH_SIZES.map((size) => html("<link rel=\"apple-touch-icon\" sizes=\"", escapeHtml(size), "\" href=\"/apple-touch-icon-", escapeHtml(size),
+      ".png\">")),
     "<link rel=\"manifest\" href=\"/manifest.webmanifest\">",
 
     // The page's entry and its stylesheet each hold the first paint, the entry until it has run, so the first frame already draws the stored theme and the page's
     // other load-time state in the page's own look.
     ...(headTags ? [headTags] : []),
-    "<link rel=\"stylesheet\" href=\"" + stylesheet + "\">",
+    html("<link rel=\"stylesheet\" href=\"", escapeHtml(stylesheet), "\">"),
     "</head>",
     "<body>",
     bodyContent,
     "</body>",
     "</html>"
-  ].join("\n");
+  ], "\n");
 }

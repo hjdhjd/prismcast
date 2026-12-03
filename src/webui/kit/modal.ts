@@ -74,8 +74,8 @@ function rendered(dialog: HTMLDialogElement): boolean {
 
   const tab = document.documentElement.getAttribute(MAIN_TAB_GROUP.attribute);
   const subtab = document.documentElement.getAttribute(CHANNELS_SUBTAB_GROUP.attribute);
-  const inactive = [ ".tab-panel" + ((tab === null) ? "" : ":not(#panel-" + tab + ")"),
-    ".channels-subtab-panel" + ((subtab === null) ? "" : ":not(#channels-subtab-" + subtab + ")") ];
+  const inactive = [ ".tab-panel" + ((tab === null) ? "" : ":not(#" + MAIN_TAB_GROUP.panelPrefix + tab + ")"),
+    ".channels-subtab-panel" + ((subtab === null) ? "" : ":not(#" + CHANNELS_SUBTAB_GROUP.panelPrefix + subtab + ")") ];
 
   return dialog.isConnected && !dialog.closest(inactive.join(", "));
 }

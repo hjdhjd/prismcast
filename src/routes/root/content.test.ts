@@ -1,17 +1,18 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * content.test.ts: Unit tests for the tab content HTML generators on the landing page. The module exports one generator per tab (Help, API Reference,
- * Channels, Logs, Settings) plus several internal helpers. Each tab is a pure HTML-string generator with no DOM, so we lock in structural
- * properties (presence of the major sections, absence of template-literal artifacts) rather than running any real DOM logic. Settings' footer reads
+ * content.test.ts: Unit tests for the tab content HTML generators on the landing page. The module exports one generator per tab (Channels, Logs, Settings)
+ * plus several internal helpers, and the API Reference, which Help's API section shows, is read through Help's renderer. Each tab is a pure HTML-string
+ * generator with no DOM, so we lock in structural properties (presence of the major sections, absence of template-literal artifacts) rather than running any
+ * real DOM logic. Settings' footer reads
  * configuration state during generation (it needs the data directory initialized via getConfigFilePath), so we initialize a per-suite temp data directory
  * in before(); the Logs tab does not read configuration state.
  */
 import { after, before, describe, test } from "node:test";
-import { generateApiReferenceContent, generateChannelsTabContent, generateConfigContent, generateHelpContent, generateLogsContent } from "./content.ts";
+import { generateChannelsTabContent, generateConfigContent, generateLogsContent } from "./content.ts";
 import { mkdtempSync, rmSync } from "node:fs";
 import { ACTIONS } from "../clientActions.shared.ts";
-import { CONFIG } from "../../config/index.ts";
 import assert from "node:assert/strict";
+import { generateHelpContent } from "./help/index.ts";
 import { initializeDataDir } from "../../config/paths.ts";
 import { tmpdir } from "node:os";
 
@@ -64,88 +65,16 @@ function renderConfigContentWithService(service: string | undefined): string {
   }
 }
 
-describe("generateHelpContent", () => {
+// Help as it renders, which holds the API Reference as the pieces of its API section.
+const renderHelp = (): string => generateHelpContent({ baseUrl: "http://localhost:5589" });
 
-  test("returns a non-empty HTML string with the documented top-level sections", () => {
-
-    const html = generateHelpContent();
-
-    assert.equal(typeof html, "string");
-    assert.ok(html.length > 1000, "Help content should be substantial; got " + String(html.length));
-    assert.match(html, /Updating PrismCast/);
-    assert.match(html, /Backup and Migration/);
-    assert.match(html, /Display and Resolution/);
-    assert.match(html, /Platform Notes/);
-    assert.match(html, /Troubleshooting/);
-    assert.match(html, /Known Limitations/);
-  });
-
-  test("names the automatic login records in Backup and Migration's health.json sentence, and that a new machine starts without them", () => {
-
-    const html = generateHelpContent();
-    const section = html.slice(html.indexOf("<h3>Backup and Migration</h3>"), html.indexOf("<h3>Display and Resolution</h3>"));
-    const sentence = section.slice(section.indexOf("The <code>health.json</code> file"), section.indexOf("</p>", section.indexOf("The <code>health.json</code> file")));
-
-    assert.ok(sentence.includes("the records of automatic login attempts"), "the sentence names the records");
-    assert.ok(sentence.includes("new machine starts without the automatic login records"), "and that a new machine starts without them");
-  });
-
-  test("includes a troubleshooting table with at least one row per documented problem", () => {
-
-    // The troubleshooting matrix has 8+ rows. A floor of 5 keeps the assertion stable across edits while still catching a structural regression that drops the
-    // table.
-    const html = generateHelpContent();
-    const tableMatch = html.match(/<table>[\s\S]*?<\/table>/g);
-
-    assert.ok(tableMatch && (tableMatch.length >= 1), "should contain at least one HTML table");
-
-    const rowCount = (html.match(/<tr>/g) ?? []).length;
-
-    assert.ok(rowCount >= 5, "should have multiple troubleshooting rows; got " + String(rowCount));
-  });
-
-  test("the port-conflict row names the configured server port", () => {
-
-    // The row moves the server port off its default, so a troubleshooting row that printed a fixed port would name a port the server does not use.
-    const original = CONFIG.server.port;
-
-    CONFIG.server.port = 5689;
-
-    try {
-
-      assert.ok(generateHelpContent().includes("<td>Another service using port 5689.</td>"), "the port-conflict cause names the configured server port");
-    } finally {
-
-      CONFIG.server.port = original;
-    }
-  });
-
-  test("includes Homebrew, npm, and Docker upgrade command examples", () => {
-
-    // The Updating PrismCast section documents an upgrade command for each install method. The literal command examples are part of the user-visible content.
-    const html = generateHelpContent();
-
-    assert.match(html, /brew upgrade prismcast/);
-    assert.match(html, /npm install -g prismcast/);
-    assert.match(html, /docker pull/);
-  });
-
-  test("does not produce template-literal artifacts", () => {
-
-    const html = generateHelpContent();
-
-    assert.doesNotMatch(html, /\$\{undefined\}/);
-    assert.doesNotMatch(html, /\[object Object\]/);
-  });
-});
-
-describe("generateApiReferenceContent", () => {
+describe("the API Reference in Help", () => {
 
   test("returns HTML with every API category group", () => {
 
     // The API index groups its endpoints into named categories: Streaming, Playlist, Channels, Services, Profiles, Login, Management, Settings and
     // Diagnostics. We verify every category group's heading anchor is present so each category surfaces for users.
-    const html = generateApiReferenceContent();
+    const html = renderHelp();
     const anchors = [ "api-streaming", "api-playlist", "api-channels", "api-services", "api-profiles", "api-auth", "api-management", "api-settings",
       "api-diagnostics" ];
 
@@ -158,7 +87,7 @@ describe("generateApiReferenceContent", () => {
   test("documents core HLS streaming endpoints", () => {
 
     // The Streaming section lists key HTTP routes. We confirm the documented endpoint URLs survive in the rendered HTML.
-    const html = generateApiReferenceContent();
+    const html = renderHelp();
 
     assert.match(html, /GET \/hls\/:name\/stream\.m3u8/);
     assert.match(html, /GET \/play/);
@@ -168,7 +97,7 @@ describe("generateApiReferenceContent", () => {
   test("includes the example health response JSON block", () => {
 
     // The Example: Health Check Response section embeds a literal JSON sample inside <pre>. The fields documented include browser, chrome, clients, etc.
-    const html = generateApiReferenceContent();
+    const html = renderHelp();
 
     assert.match(html, /Example: Health Check Response/);
     assert.match(html, /<pre>\{/);
@@ -179,7 +108,7 @@ describe("generateApiReferenceContent", () => {
   test("documents what a settings save answers under changes and pending, and the login alert's dismissal", () => {
 
     // A row's sentences are written across source lines the generator joins with newlines, so the reading collapses each run of whitespace before it looks.
-    const html = generateApiReferenceContent().replace(/\s+/g, " ");
+    const html = renderHelp().replace(/\s+/g, " ");
 
     assert.ok(html.includes("<code>changes</code> lists the settings this save's reconcile applied live and applied to new streams, a retried value included, " +
       "and the settings this save held for a restart or that were refused;"), "the POST /config row says what changes lists");
@@ -194,9 +123,9 @@ describe("generateApiReferenceContent", () => {
   test("documents the check after POST /auth/done as a fresh read of the service's guide or its page", () => {
 
     // A row's sentences are written across source lines the generator joins with newlines, so the reading collapses each run of whitespace before it looks.
-    const html = generateApiReferenceContent().replace(/\s+/g, " ");
+    const html = renderHelp().replace(/\s+/g, " ");
 
-    assert.ok(html.includes("<td class=\"endpoint\"><code>POST /auth/done</code></td> <td>End login mode and close the login browser tab. PrismCast then " +
+    assert.ok(html.includes("<td class=\"endpoint\"><code>POST /auth/done</code></td> <td>End login mode and close Chrome's login tab. PrismCast then " +
       "checks the service's login with a fresh read of its guide or its page and shows the result on the page.</td>"),
     "the row names the read of the guide and of the page");
     assert.ok(!html.includes("with a fresh guide read"), "and names no guide read alone");
@@ -205,7 +134,7 @@ describe("generateApiReferenceContent", () => {
   test("documents every case in which a lineup refresh answers the cached lineup marked incomplete", () => {
 
     // A row's sentences are written across source lines the generator joins with newlines, so the reading collapses each run of whitespace before it looks.
-    const html = generateApiReferenceContent().replace(/\s+/g, " ");
+    const html = renderHelp().replace(/\s+/g, " ");
 
     assert.ok(html.includes("When a refresh's walk finds nothing, reads short of the whole lineup or fails, the background read it shares fails, the other page of the " +
       "service stays open past that wait, or PrismCast is shutting down, the refresh answers the cached lineup when there is one, with the response header " +
@@ -215,7 +144,7 @@ describe("generateApiReferenceContent", () => {
   test("documents the answer for a service that needs a login and the header that marks it", () => {
 
     // A row's sentences are written across source lines the generator joins with newlines, so the reading collapses each run of whitespace before it looks.
-    const html = generateApiReferenceContent().replace(/\s+/g, " ");
+    const html = renderHelp().replace(/\s+/g, " ");
 
     assert.ok(html.includes("While a service is marked as needing a login, nothing is cached and no read of it is running, a read without " +
       "<code>refresh=true</code> answers an empty list at once without walking the guide, and a read that reaches the service's login page answers the same " +
@@ -227,7 +156,7 @@ describe("generateApiReferenceContent", () => {
 
   test("does not produce template-literal artifacts", () => {
 
-    const html = generateApiReferenceContent();
+    const html = renderHelp();
 
     assert.doesNotMatch(html, /\$\{undefined\}/);
     assert.doesNotMatch(html, /\[object Object\]/);
@@ -236,7 +165,7 @@ describe("generateApiReferenceContent", () => {
   test("returns identical output across calls (deterministic)", () => {
 
     // The provider slug list is sorted; output should be byte-identical.
-    assert.equal(generateApiReferenceContent(), generateApiReferenceContent());
+    assert.equal(renderHelp(), renderHelp());
   });
 });
 
@@ -247,7 +176,7 @@ describe("the page's words for the service list and channel sources", () => {
 
   test("the help names no filter or dropdown", () => {
 
-    const channelWords = words(generateHelpContent());
+    const channelWords = words(renderHelp());
 
     // The filter's words are cut at their opening letter, which reads the upper and the lower case alike and keeps the repository's sweep of those words clean.
     for(const gone of [ "ervice filter", "ervice Filter", "service dropdown", "Service Variants" ]) {
@@ -258,7 +187,7 @@ describe("the page's words for the service list and channel sources", () => {
 
   test("the API reference holds a row for every source route, and none for a route that is gone", () => {
 
-    const api = generateApiReferenceContent();
+    const api = renderHelp();
 
     for(const route of [ "POST /config/service-order", "POST /config/automatic-ranking", "POST /config/service-anchors", "POST /config/automatic-login",
       "GET /config/services-panel", "PUT /config/channels/:key/sources", "GET /config/channels/:key/login-panel", "POST /config/channels/reset-sources",

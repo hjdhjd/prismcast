@@ -8,6 +8,7 @@ import { attributeOf, pageElement, placeMarkup } from "../kit/dom.ts";
 import { failureOutcomes, postJson, readAnswer } from "../kit/answers.ts";
 import { offerUndo, restoreOutcomes, undoMayFocus } from "../kit/undo.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import { CHANNELS_SUBTAB_GROUP } from "../../routes/root/tabGroups.shared.ts";
 import type { ChannelTablePatch } from "../../routes/config/channels/table.shared.ts";
 import type { Markup } from "../../utils/markup.shared.ts";
 import type { ProfileWrite } from "../../routes/config/services.shared.ts";
@@ -40,7 +41,7 @@ export function applyProfilePanel(answer: ProfileLanding): void {
 
   if(answer.panelHtml) {
 
-    const panel = pageElement("#channels-subtab-custom-profiles .section", HTMLElement);
+    const panel = pageElement("#" + CHANNELS_SUBTAB_GROUP.panelPrefix + "custom-profiles .section", HTMLElement);
 
     placeMarkup(panel, answer.panelHtml);
     pageElement("#" + PROFILE_EXPORT_BUTTON_ID, HTMLButtonElement).hidden = panel.querySelector("#" + PROFILE_EXPORT_DIALOG_ID) === null;

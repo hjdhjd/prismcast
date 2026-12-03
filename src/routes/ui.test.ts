@@ -19,6 +19,7 @@ import { closeServer } from "../testing.helpers.ts";
 import express from "express";
 import { generateThemeStyles } from "./theme.ts";
 import { html } from "../utils/index.ts";
+import { readAddress } from "../webui/tabs/address.ts";
 import { readPageModules } from "../webui/browserModules.helpers.ts";
 import { safeStorageGet } from "../webui/kit/storage.ts";
 import { selectTabs } from "../webui/tabs/selection.ts";
@@ -29,8 +30,9 @@ import { themeChoice } from "../webui/kit/theme.ts";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
 
 // A main group and a subtab group under its config tab, shaped as the landing page's groups are.
-const MAIN_GROUP: TabGroup = { attribute: "data-active-tab", ids: [ "overview", "channels", "config" ], storageKey: "test-tab" };
-const SUBTAB_GROUP: TabGroup = { attribute: "data-active-config-subtab", ids: [ "settings", "advanced", "backup" ], parent: "config", storageKey: "test-subtab" };
+const MAIN_GROUP: TabGroup = { attribute: "data-active-tab", ids: [ "overview", "channels", "config" ], panelPrefix: "panel-", storageKey: "test-tab" };
+const SUBTAB_GROUP: TabGroup = { attribute: "data-active-config-subtab", ids: [ "settings", "advanced", "backup" ], panelPrefix: "subtab-", parent: "config",
+  storageKey: "test-subtab" };
 
 /**
  * Runs a read of the page's local storage against a stand-in holding the given choices, and puts the process's own storage back after it.
@@ -71,14 +73,16 @@ function withStorage<T>(saved: Nullable<Readonly<Record<string, string>>>, read:
 }
 
 /**
- * Runs the page's tab selection against an address and saved choices, each read through the page's guarded storage read, and returns the root attributes it
- * records.
+ * Runs the page's tab selection against an address, read as the page reads it over a document holding no element the address names, and saved choices, each
+ * read through the page's guarded storage read, and returns the root attributes it records.
  * @param options - The address hash, and the saved choices by storage key, or null for storage that throws on every read.
  * @returns Each group's root attribute and the tab it selects.
  */
 function runSelection(options: { hash: string; saved: Nullable<Record<string, string>> }): Record<string, string> {
 
-  return withStorage(options.saved, () => Object.fromEntries(selectTabs([ MAIN_GROUP, SUBTAB_GROUP ], options.hash, safeStorageGet)));
+  const groups = [ MAIN_GROUP, SUBTAB_GROUP ];
+
+  return withStorage(options.saved, () => Object.fromEntries(selectTabs(groups, readAddress(groups, options.hash, () => null), safeStorageGet)));
 }
 
 /**
@@ -163,11 +167,11 @@ describe("generateTabPanel", () => {
 
   test("wraps the content in a tab-panel div with the correct id and no selection of its own, opening with the tab's own label as its title", () => {
 
-    const html = generateTabPanel({ id: "config", label: "Configuration" }, "<p>body</p>");
+    const page = generateTabPanel({ id: "config", label: "Configuration" }, html("<p>body</p>"));
 
-    assert.ok(html.startsWith("<div id=\"panel-config\" class=\"tab-panel\" role=\"tabpanel\"><h1 class=\"tab-title\">Configuration</h1><p>body</p>"),
+    assert.ok(page.startsWith("<div id=\"panel-config\" class=\"tab-panel\" role=\"tabpanel\"><h1 class=\"tab-title\">Configuration</h1><p>body</p>"),
       "the panel opens with its title, then its content");
-    assert.match(html, /<\/div>$/);
+    assert.match(page, /<\/div>$/);
   });
 });
 
@@ -178,30 +182,30 @@ describe("generatePageWrapper", () => {
 
   test("returns a complete HTML document with DOCTYPE, html, head, body", () => {
 
-    const html = generatePageWrapper("Title", SHEET, "<p>body</p>");
+    const page = generatePageWrapper("Title", SHEET, html("<p>body</p>"));
 
-    assert.match(html, /^<!DOCTYPE html>/);
-    assert.match(html, /<html lang="en">/);
-    assert.match(html, /<head>/);
-    assert.match(html, /<\/head>/);
-    assert.match(html, /<body>/);
-    assert.match(html, /<\/body>/);
-    assert.match(html, /<\/html>$/);
+    assert.match(page, /^<!DOCTYPE html>/);
+    assert.match(page, /<html lang="en">/);
+    assert.match(page, /<head>/);
+    assert.match(page, /<\/head>/);
+    assert.match(page, /<body>/);
+    assert.match(page, /<\/body>/);
+    assert.match(page, /<\/html>$/);
   });
 
   test("places the title in the <title> tag", () => {
 
-    const html = generatePageWrapper("My Page", SHEET, "");
+    const page = generatePageWrapper("My Page", SHEET, html());
 
-    assert.match(html, /<title>My Page<\/title>/);
+    assert.match(page, /<title>My Page<\/title>/);
   });
 
   test("links the brand's favicons, an Apple touch icon at each size, and the web manifest", () => {
 
     // The links are the brand's own head tags at the URLs the asset routes serve, so the page links nothing those routes do not answer, then the page's
     // stylesheet at the address the page is given.
-    const html = generatePageWrapper("T", SHEET, "");
-    const links = Array.from(html.matchAll(/<link [^>]*>/g), ([link]) => link);
+    const page = generatePageWrapper("T", SHEET, html());
+    const links = Array.from(page.matchAll(/<link [^>]*>/g), ([link]) => link);
 
     assert.deepEqual(links, [
       "<link rel=\"icon\" href=\"/favicon.ico\" sizes=\"16x16 32x32 48x48 64x64 128x128 256x256\">",
@@ -217,32 +221,32 @@ describe("generatePageWrapper", () => {
 
   test("includes the viewport meta tag for mobile rendering", () => {
 
-    const html = generatePageWrapper("T", SHEET, "");
+    const page = generatePageWrapper("T", SHEET, html());
 
-    assert.match(html, /<meta name="viewport" content="width=device-width, initial-scale=1\.0">/);
+    assert.match(page, /<meta name="viewport" content="width=device-width, initial-scale=1\.0">/);
   });
 
   test("includes the color-scheme meta tag for native dark mode hints", () => {
 
-    const html = generatePageWrapper("T", SHEET, "");
+    const page = generatePageWrapper("T", SHEET, html());
 
-    assert.match(html, /<meta name="color-scheme" content="light dark">/);
+    assert.match(page, /<meta name="color-scheme" content="light dark">/);
   });
 
   test("inserts body content inside <body>", () => {
 
-    const html = generatePageWrapper("T", SHEET, "<main>hello</main>");
+    const page = generatePageWrapper("T", SHEET, html("<main>hello</main>"));
 
-    assert.match(html, /<body>\n<main>hello<\/main>/);
+    assert.match(page, /<body>\n<main>hello<\/main>/);
   });
 
   test("places the head tags it is given and the stylesheet link in the head, and none in the body", () => {
 
     // The head tags are the page's entry and its preload links, which start the modules' fetch while the rest of the head parses.
     const tags = "<link rel=\"modulepreload\" href=\"/static/t/webui/a.js\">\n<script blocking=\"render\" src=\"/static/t/webui/a.js\" type=\"module\"></script>";
-    const html = generatePageWrapper("T", SHEET, "<p>x</p>", tags);
-    const head = html.slice(html.indexOf("<head>"), html.indexOf("</head>"));
-    const body = html.slice(html.indexOf("<body>"), html.indexOf("</body>"));
+    const page = generatePageWrapper("T", SHEET, html("<p>x</p>"), html(tags));
+    const head = page.slice(page.indexOf("<head>"), page.indexOf("</head>"));
+    const body = page.slice(page.indexOf("<body>"), page.indexOf("</body>"));
 
     assert.ok(head.includes(tags), "the head carries the tags as given");
     assert.ok(head.includes("<link rel=\"stylesheet\" href=\"" + SHEET + "\">"), "and the stylesheet link");
@@ -252,9 +256,9 @@ describe("generatePageWrapper", () => {
   test("renders without scripts when none are provided (boundary)", () => {
 
     // The default empty string writes no script tag anywhere in the document beyond what the body content holds.
-    const html = generatePageWrapper("T", SHEET, "<p>x</p>");
+    const page = generatePageWrapper("T", SHEET, html("<p>x</p>"));
 
-    assert.doesNotMatch(html, /<script/);
+    assert.doesNotMatch(page, /<script/);
   });
 });
 

@@ -109,6 +109,7 @@ export const ACTIONS = {
   selectServicePill: "select-service-pill",
   showAddChannelForm: "show-add-channel-form",
   showEditForm: "show-edit-form",
+  showHelpSection: "show-help-section",
   skipSetup: "skip-setup",
   startInlineEdit: "start-inline-edit",
   startServiceExport: "start-service-export",

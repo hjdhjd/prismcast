@@ -1,8 +1,8 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * tabs.test.ts: DOM-runtime coverage for the landing page's main tab bar (src/webui/tabs/tabs.ts), run through the page's real entry: a press of a tab's button
- * records the tab and keeps the choice, the address a switch writes carries a subtab only while the switch stays on the tab the address names, and the arrow
- * keys wrap at the bar's ends.
+ * records the tab and keeps the choice, the address a switch writes names the tab's whole view, the subtab its bar shows beside it, and the arrow keys wrap at
+ * the bar's ends.
  */
 import { describe, test } from "node:test";
 import type { DisposableLandingPage } from "../../helpers/dom.helpers.ts";
@@ -41,17 +41,17 @@ describe("the main tab bar", () => {
     assert.equal(ctx.evaluate("localStorage.getItem(" + JSON.stringify(MAIN_TAB_GROUP.storageKey) + ")"), "channels", "and storage keeps the choice");
   });
 
-  test("a switch to another tab drops the subtab from the address, and a switch that stays on its tab keeps it", async () => {
+  test("a switch to a tab writes its whole view, the subtab its bar shows beside the tab", async () => {
 
     await using ctx = await openLandingPage({ hash: "#config/backup" });
 
     await pressTab(ctx, "config");
 
-    assert.equal(ctx.window.location.hash, "#config/backup", "a switch to the tab the address names keeps its subtab");
+    assert.equal(ctx.window.location.hash, "#config/backup", "a switch to the tab the address names keeps the subtab its bar shows");
 
     await pressTab(ctx, "channels");
 
-    assert.equal(ctx.window.location.hash, "#channels", "a switch to another tab writes that tab alone");
+    assert.equal(ctx.window.location.hash, "#channels/channels", "a switch to another tab names the subtab that tab's bar shows");
   });
 
   test("the Right arrow on the last tab's button selects the first tab, and the Left arrow on the first tab's button selects the last", async () => {

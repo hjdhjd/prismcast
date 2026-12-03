@@ -1,18 +1,27 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * cliHelp.test.ts: Unit tests for the command-line usage text and the environment variable listing. The renderers return text, so each row reads the lines they
- * render against the owners every value comes from: CONFIG_METADATA for the categories, variables and descriptions, DEFAULTS for each default, and the bootstrap
- * descriptors config/paths.ts exports for the variables read before config.json. A row that compared the text against a copy written here would hold the help
- * to a second source of the very values the module exists to state once.
+ * render against the owners every value comes from: the settings sections the Settings tab renders for the listing's headings, CONFIG_METADATA for the
+ * variables and descriptions, DEFAULTS for each default, and the bootstrap descriptors config/paths.ts exports for the variables read before config.json. A row
+ * that compared the text against a copy written here would hold the help to a second source of the very values the module exists to state once.
  */
 import { BOOTSTRAP_ENV_VARS, DATA_DIR_VARIABLE } from "./config/paths.ts";
-import { CONFIG_METADATA, DEFAULTS, getNestedValue } from "./config/userConfig.ts";
+import { CONFIG_METADATA, DEFAULTS, getNestedValue, getSettingsSections } from "./config/userConfig.ts";
 import { describe, test } from "node:test";
 import { renderEnvironmentVariables, renderUsage } from "./cliHelp.ts";
+import { SETTINGS_TABS } from "./config/uiTabs.shared.ts";
 import assert from "node:assert/strict";
 
 // Every CONFIG_METADATA setting that carries an environment variable, the population the listing prints.
 const VARIABLE_SETTINGS = Object.values(CONFIG_METADATA).flat().flatMap((setting) => (setting.envVar === null) ? [] : [{ envVar: setting.envVar, setting }]);
+
+// Every settings section that holds a setting with an environment variable, in the order the Settings tab shows them, with those variables in the section's
+// order: the sections the listing prints.
+const VARIABLE_SECTIONS = SETTINGS_TABS.flatMap((tab) => getSettingsSections(tab.id)).map((section) => ({ heading: section.displayName + ":",
+  names: section.settings.flatMap((setting) => (setting.envVar === null) ? [] : [setting.envVar]) })).filter((section) => section.names.length > 0);
+
+// A heading line opens at the margin and ends in a colon, where every variable, summary and default line the listing prints is indented.
+const HEADING = /^\S.*:$/;
 
 /**
  * Reads the block the listing prints for a variable: the summary line and the default line that follow its name.
@@ -34,33 +43,27 @@ function readEntry(lines: readonly string[], name: string): { defaultLabel: stri
 
 describe("renderEnvironmentVariables", () => {
 
-  test("prints a section for every category that holds a variable, the Channels DVR section among them, with every variable under its own category", () => {
+  test("prints every variable under the name of the Settings section its setting stands in, in the order the section shows them", () => {
 
     const lines = renderEnvironmentVariables().split("\n");
 
-    for(const [ category, settings ] of Object.entries(CONFIG_METADATA)) {
+    for(const { heading, names } of VARIABLE_SECTIONS) {
 
-      const names = settings.map((setting) => setting.envVar).filter((envVar) => envVar !== null);
+      const start = lines.indexOf(heading);
 
-      if(names.length === 0) {
+      assert.ok(start > 0, heading + " is printed");
 
-        continue;
-      }
+      // A section's block runs from its heading to the next heading, and its variables are its least indented lines, each summary and default standing deeper.
+      const end = lines.findIndex((line, index) => (index > start) && HEADING.test(line));
+      const listed = lines.slice(start + 1, (end === -1) ? lines.length : end).filter((line) => /^ {2}\S/.test(line)).map((line) => line.trim());
 
-      // A section is the heading line that precedes its first variable by exactly one line.
-      const first = lines.indexOf("  " + (names[0] ?? ""));
-
-      assert.ok(first > 0, "the " + category + " category's first variable is listed");
-      assert.match(lines[first - 1] ?? "", /^\S.*:$/, "the " + category + " category's variables follow a heading of their own");
-
-      for(const name of names) {
-
-        assert.ok(lines.includes("  " + name), name + " is listed");
-      }
+      assert.deepEqual(listed, names, heading + " lists its section's variables");
     }
 
-    assert.ok(lines.includes("Channels DVR:"), "the Channels DVR category prints under its heading");
-    assert.ok(lines.includes("  CHANNELS_DVR_PORT"), "the Channels DVR port's variable is listed");
+    for(const { envVar } of VARIABLE_SETTINGS) {
+
+      assert.ok(lines.includes("  " + envVar), envVar + " is listed");
+    }
   });
 
   test("every default the listing prints is the DEFAULTS value, and each summary opens its setting's description", () => {
@@ -87,13 +90,13 @@ describe("renderEnvironmentVariables", () => {
     }
   });
 
-  test("prints the server's section first and the bootstrap variables last, each from its descriptor", () => {
+  test("prints the sections in the order the Settings tab shows them and the bootstrap variables last, each from its descriptor", () => {
 
     const lines = renderEnvironmentVariables().split("\n");
-    const headings = lines.filter((line) => /^\S.*:$/.test(line));
+    const headings = lines.filter((line) => HEADING.test(line));
 
-    assert.equal(headings[0], "Server:", "the server's section prints first");
-    assert.equal(headings.at(-1), "Special:", "the bootstrap variables print last");
+    assert.deepEqual(headings, [ ...VARIABLE_SECTIONS.map((section) => section.heading), "Special:" ], "the sections print in the Settings tab's order, and the " +
+      "bootstrap variables print last");
 
     for(const variable of BOOTSTRAP_ENV_VARS) {
 

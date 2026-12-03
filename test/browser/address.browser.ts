@@ -2,13 +2,14 @@
  *
  * address.browser.ts: The landing page's address in the installed Google Chrome. Safari on iPadOS and iOS loads the whole document again for every navigation
  * of the address and for no history write, so the rows hold that the page writes its address through the history alone: a tab press, a subtab press and a
- * followed link within the page each add the address they open as a history entry with no navigation, a second press on the tab shown adds none, Back and
- * Forward move between those entries with no new document, a fresh load writes its tab in place of its own entry, a followed link to a section of the API
- * Reference moves the page and the keyboard to the section, and a press with a modifier key held is left to the browser. A navigation of the address fires
- * popstate and hashchange, and a history write fires neither, so each row hears every popstate and hashchange through a script the page runs ahead of every
- * document's own, and counts the documents the page loads.
+ * followed link within the page each add the address of the whole view they open as a history entry with no navigation, a second press on the tab shown adds
+ * none, Back and Forward move between those entries with no new document, each showing the view its entry names, a fresh load writes its tab in place of its
+ * own entry, a load at a section of the API Reference opens Help at the section's piece, a followed link to a section moves the page and the keyboard to it,
+ * and a
+ * press with a modifier key held is left to the browser. A navigation of the address fires popstate and hashchange, and a history write fires neither, so each
+ * row hears every popstate and hashchange through a script the page runs ahead of every document's own, and counts the documents the page loads.
  */
-import { CHANNELS_SUBTAB_GROUP, MAIN_TAB_GROUP } from "../../src/routes/root/tabGroups.shared.ts";
+import { CHANNELS_SUBTAB_GROUP, HELP_PIECE_GROUP, MAIN_TAB_GROUP } from "../../src/routes/root/tabGroups.shared.ts";
 import { describe, test } from "node:test";
 import { openRow, settleFrames, useChrome } from "./browser.helpers.ts";
 import type { BrowserRow } from "./browser.helpers.ts";
@@ -113,8 +114,18 @@ async function pressChannelsSubtab(row: BrowserRow, subtab: string): Promise<voi
   await row.page.click(".channels-subtab-btn[data-channels-subtab=\"" + subtab + "\"]");
 }
 
-// The API Reference index's link to its Services section, and that section's heading.
-const SERVICES_INDEX_LINK = "#panel-api .api-index a[href=\"#api-services\"]";
+/**
+ * Reads the view Help shows, as its root attribute records it.
+ * @param row - The row.
+ * @returns The view's id, or null before the page's selection.
+ */
+async function readHelpPiece(row: BrowserRow): Promise<Nullable<string>> {
+
+  return row.page.evaluate((attribute) => document.documentElement.getAttribute(attribute), HELP_PIECE_GROUP.attribute);
+}
+
+// The API Reference index's link to its Services section, and that section's heading, which heads its piece of Help's API section.
+const SERVICES_INDEX_LINK = "#help-piece-api .api-index a[href=\"#api-services\"]";
 const SERVICES_HEADING = "api-services";
 
 describe("the landing page's address in Chrome", () => {
@@ -132,13 +143,13 @@ describe("the landing page's address in Chrome", () => {
 
     await pressTab(row, "channels");
 
-    assert.deepEqual(await read(), { hash: "#channels", heard: [], length: loaded.length + 1, loads: 1, subtab: "channels", tab: "channels" },
-      "the press on Channels adds #channels to the history and is heard as no navigation");
+    assert.deepEqual(await read(), { hash: "#channels/channels", heard: [], length: loaded.length + 1, loads: 1, subtab: "channels", tab: "channels" },
+      "the press on Channels adds #channels/channels, the tab and the subtab its bar shows, to the history and is heard as no navigation");
 
     // A second press on the tab already shown adds no entry, so the next Back leaves the tab rather than seeming to do nothing.
     await pressTab(row, "channels");
 
-    assert.deepEqual(await read(), { hash: "#channels", heard: [], length: loaded.length + 1, loads: 1, subtab: "channels", tab: "channels" },
+    assert.deepEqual(await read(), { hash: "#channels/channels", heard: [], length: loaded.length + 1, loads: 1, subtab: "channels", tab: "channels" },
       "a second press on Channels, the tab already shown, leaves the history's length as it was");
 
     await pressChannelsSubtab(row, "services");
@@ -183,7 +194,28 @@ describe("the landing page's address in Chrome", () => {
 
     const forward = await read();
 
-    assert.deepEqual({ hash: forward.hash, loads: forward.loads, tab: forward.tab }, { hash: "#help", loads: 1, tab: "help" }, "Forward shows Help again");
+    assert.deepEqual({ hash: forward.hash, loads: forward.loads, tab: forward.tab }, { hash: "#help/home", loads: 1, tab: "help" },
+      "Forward shows Help again");
+  });
+
+  test("Back after a press on Channels and then on its Services subtab shows the Channels subtab, the view the first press opened", async () => {
+
+    await using row = await openRow(chrome());
+
+    const { read } = await hearAddress(row);
+
+    await row.load("/");
+    await pressTab(row, "channels");
+    await pressChannelsSubtab(row, "services");
+
+    assert.equal((await read()).subtab, "services", "precondition: the presses end on the Services subtab");
+
+    await row.page.goBack();
+
+    const back = await read();
+
+    assert.deepEqual({ hash: back.hash, loads: back.loads, subtab: back.subtab, tab: back.tab }, { hash: "#channels/channels", loads: 1, subtab: "channels",
+      tab: "channels" }, "Back shows Channels with its Channels subtab");
   });
 
   test("a followed link to another tab opens it as a history entry with no navigation, and Back returns to the tab it was followed from", async () => {
@@ -191,26 +223,27 @@ describe("the landing page's address in Chrome", () => {
     await using row = await openRow(chrome());
 
     const { read } = await hearAddress(row);
-    const link = "#panel-help a[href=\"#channels\"]";
+    const link = "#panel-overview .overview-system a[href=\"#channels\"]";
 
     await row.load("/");
-    await pressTab(row, "help");
 
-    const help = await read();
+    const overview = await read();
 
     await row.page.click(link);
 
-    assert.deepEqual(await read(), { hash: "#channels", heard: [], length: help.length + 1, loads: 1, subtab: "channels", tab: "channels" },
-      "the link opens Channels as one history entry and is heard as no navigation");
+    assert.deepEqual(await read(), { hash: "#channels/channels", heard: [], length: overview.length + 1, loads: 1, subtab: "channels", tab: "channels" },
+      "the link opens Channels' whole view as one history entry and is heard as no navigation");
 
     await row.page.goBack();
 
     const back = await read();
 
-    assert.deepEqual({ hash: back.hash, loads: back.loads, tab: back.tab }, { hash: "#help", loads: 1, tab: "help" }, "Back shows Help, where the link was followed");
+    assert.deepEqual({ hash: back.hash, loads: back.loads, tab: back.tab }, { hash: "#overview", loads: 1, tab: "overview" },
+      "Back shows the Overview, where the link was followed");
 
-    // A press with the platform's modifier held is the browser's, which opens the link in a page of its own and leaves this one as it stood.
-    const opened = row.page.browserContext().waitForTarget((target) => target.url().endsWith("#channels"));
+    // A press with the platform's modifier held is the browser's, which opens the link in a page of its own and leaves this one as it stood. That page's own
+    // load writes its whole view in place of the link's address, so the target is found by the tab its address names, whichever it reads when found.
+    const opened = row.page.browserContext().waitForTarget((target) => URL.parse(target.url())?.hash.startsWith("#channels") ?? false);
     const modifier = (process.platform === "darwin") ? "Meta" : "Control";
 
     await row.page.keyboard.down(modifier);
@@ -221,14 +254,13 @@ describe("the landing page's address in Chrome", () => {
     assert.deepEqual(await read(), { ...back, heard: [] }, "the press with the modifier held leaves the page as it stood");
   });
 
-  test("a followed link in the API Reference's index moves the page to its section as a history entry with no navigation", async () => {
+  test("a followed link in the API Reference's index opens its section's piece as a history entry with no navigation", async () => {
 
     await using row = await openRow(chrome());
 
     const { read } = await hearAddress(row);
 
-    await row.load("/");
-    await pressTab(row, "api");
+    await row.load("/#help/api");
 
     const api = await read();
 
@@ -242,8 +274,9 @@ describe("the landing page's address in Chrome", () => {
       return (box !== undefined) && (box.top >= 0) && (box.bottom <= window.innerHeight);
     }, {}, SERVICES_HEADING);
 
-    assert.deepEqual(await read(), { hash: "#api-services", heard: [], length: api.length + 1, loads: 1, subtab: "channels", tab: "api" },
-      "the link writes #api-services as one history entry, is heard as no navigation and leaves the API Reference shown");
+    assert.deepEqual({ ...await read(), piece: await readHelpPiece(row) }, { hash: "#api-services", heard: [], length: api.length + 1, loads: 1,
+      piece: "api-services", subtab: "channels", tab: "help" }, "the link writes #api-services as one history entry, is heard as no navigation and shows " +
+      "Help at the section's piece");
 
     // The first control a Tab can reach after the section's heading, in the document's order, kept on the window for the reading after the Tab.
     const expected = await row.page.evaluate((id) => {
@@ -268,25 +301,44 @@ describe("the landing page's address in Chrome", () => {
     assert.deepEqual(focused, { expected: true, inIndex: false }, "the next Tab lands on the first control after the section's heading, " + expected);
   });
 
-  test("Back to a section of the API Reference shows the API Reference again", async () => {
+  test("a load at the address of a section of the API Reference opens Help at that section's piece", async () => {
 
     await using row = await openRow(chrome());
 
     const { read } = await hearAddress(row);
 
-    await row.load("/");
-    await pressTab(row, "api");
-    await row.page.click(SERVICES_INDEX_LINK);
-    await pressTab(row, "help");
+    await row.load("/#" + SERVICES_HEADING);
 
-    assert.equal((await read()).tab, "help", "precondition: the press on Help shows Help");
+    const { hash, tab } = await read();
+    const inView = await row.page.evaluate((id) => {
+
+      const box = document.getElementById(id)?.getBoundingClientRect();
+
+      return (box !== undefined) && (box.height > 0) && (box.top >= 0) && (box.bottom <= window.innerHeight);
+    }, SERVICES_HEADING);
+
+    assert.deepEqual({ hash, inView, piece: await readHelpPiece(row), tab }, { hash: "#" + SERVICES_HEADING, inView: true, piece: SERVICES_HEADING, tab: "help" },
+      "the load shows Help at the section's piece, its address as it stands, with the section's heading in view");
+  });
+
+  test("Back to a section of the API Reference shows Help at that section's piece again", async () => {
+
+    await using row = await openRow(chrome());
+
+    const { read } = await hearAddress(row);
+
+    await row.load("/#help/api");
+    await row.page.click(SERVICES_INDEX_LINK);
+    await pressTab(row, "overview");
+
+    assert.equal((await read()).tab, "overview", "precondition: the press on the Overview shows the Overview");
 
     await row.page.goBack();
 
     const back = await read();
 
-    assert.deepEqual({ hash: back.hash, loads: back.loads, tab: back.tab }, { hash: "#api-services", loads: 1, tab: "api" },
-      "Back to the section's entry shows the API Reference");
+    assert.deepEqual({ hash: back.hash, loads: back.loads, piece: await readHelpPiece(row), tab: back.tab }, { hash: "#api-services", loads: 1,
+      piece: "api-services", tab: "help" }, "Back to the section's entry shows Help at the section's piece");
   });
 
   test("a fresh load at an address naming no tab writes its tab in place of its own entry, so one Back leaves the page", async () => {
@@ -319,7 +371,7 @@ describe("the landing page's address in Chrome", () => {
     await using row = await openRow(chrome());
 
     const { read } = await hearAddress(row);
-    const link = "#panel-help a[href=\"#channels\"]";
+    const link = "#help-piece-home a[href=\"#help/what-you-need\"]";
 
     await row.load("/");
     await row.page.evaluate((selector) => {
@@ -355,7 +407,7 @@ describe("the landing page's address in Chrome", () => {
       /* eslint-enable no-await-in-loop */
     }
 
-    const left = { hash: "#help", prevented: [false], tab: "help" };
+    const left = { hash: "#help/home", prevented: [false], tab: "help" };
 
     assert.deepEqual(pressed, { altKey: left, ctrlKey: left, metaKey: left, shiftKey: left }, "each click carrying a modifier key is heard once, is not " +
       "prevented by the page and leaves Help shown");

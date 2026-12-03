@@ -57,7 +57,7 @@ export function generateConfigurationStyles(): string {
 
     // The tab's subtab panels, the selected subtab's panel following the group's root attribute.
     ".subtab-panel { display: none; }",
-    selectedTabSelector(CONFIG_SUBTAB_GROUP, (id) => "#subtab-" + id) + " { display: block; }",
+    selectedTabSelector(CONFIG_SUBTAB_GROUP, (id) => "#" + CONFIG_SUBTAB_GROUP.panelPrefix + id) + " { display: block; }",
 
     /* The subtab row holds the subtab bar and, at the row's end, the one Reset to Defaults, which wraps beneath the bar where the row has no room for it beside
      * it, starting at the row's start at a phone's width. The environment notice stands under the row, set further apart from the panel's lede beneath it.

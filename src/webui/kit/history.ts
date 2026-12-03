@@ -1,7 +1,7 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * history.ts: The page's one writer of its address, which the main tab switch, each subtab switch, the row step and a followed link within the page write
- * through.
+ * through, and the opening of a view a press asks for.
  */
 
 /* The page writes its address through the history and never by navigation. Safari on iPadOS and iOS answers a navigation of the address, an assignment to the
@@ -38,4 +38,15 @@ export function writeAddress(hash: string, { replace = false }: AddressWriteOpti
   }
 
   history.pushState(history.state, "", hash);
+}
+
+/**
+ * Opens the view a press asks for: writes its address as a history entry and shows the view from its top, as a navigation to a page of its own would, a press
+ * on the view already showing among them. Back and Forward open no view here, so the browser's own scroll restoration keeps the scroll each entry left.
+ * @param hash - The view's address, its "#" included.
+ */
+export function openAddress(hash: string): void {
+
+  writeAddress(hash);
+  window.scrollTo(0, 0);
 }

@@ -56,7 +56,6 @@ The name PrismCast reflects what the project does: like a prism transforming lig
 - **Predictive pretuning** - Reads the Channels DVR programming schedule and pre-tunes upcoming channels before recordings start, reducing tune latency to near zero.
 - **Circuit breaker protection** - Streams that fail repeatedly are automatically terminated, preventing resource exhaustion.
 - **Health monitoring** - Builtin `/health` endpoint for integration with monitoring systems.
-- **Graceful degradation** - If your display can't support your chosen quality preset, PrismCast automatically uses the best available resolution.
 - **Channel guide precaching** - PrismCast reads the channel guides of the services you use after Chrome starts and about every six hours while nothing is streaming, and at once when you pick a service, so even a first tune can skip the guide search.
 - **Who's watching screens** - When a site asks who's watching, PrismCast picks the account's first profile and carries on. Make the profile you want PrismCast to use the first unlocked one in your account.
 
@@ -70,10 +69,27 @@ The name PrismCast reflects what the project does: like a prism transforming lig
 
 ## Requirements
 
-- **macOS, Linux, or Windows** - PrismCast is developed on macOS and also runs on Linux (natively or via Docker) and Windows.
-- **Node.js 22** or later (not required for Docker deployment)
-- **Google Chrome** (PrismCast will try to find it automatically, or you can specify the path; included in the Docker image)
-- **Channels DVR**, **Plex**, or any client that can consume HLS or MPEG-TS streams
+You can run PrismCast one of two ways:
+
+- **The Docker image**, which comes with its own Chrome, Node.js and virtual display. It lives on GitHub's container registry...`ghcr.io/hjdhjd/prismcast`. The
+  image is for computers with Intel processors.
+- **A computer running macOS, Linux or Windows**, with a Node.js release that's still in long-term support (22.20 or later) and the current release of Google
+  Chrome.
+
+Older Node.js releases, older Chrome releases and Chromium aren't supported.
+
+| You also need | Details |
+|---------------|---------|
+| A computer that stays on | It needs to be on whenever you watch or record. |
+| Hardware acceleration (recommended) | A graphics chip Chrome can use to encode video...it keeps the load on your computer down. Macs have it built in, and the Docker image can use an Intel GPU. PrismCast works without it, it's just harder on your CPU. |
+| Memory | 2 GB or more is recommended. |
+| A display | Chrome runs in a real window, so it needs a display to open on. A Mac works with no monitor attached, and the Docker image brings its own display. A Linux machine with no monitor needs a virtual display. A Windows machine with no monitor will likely need a stand-in too...a virtual display driver (software that acts as a monitor) or an HDMI dummy plug (a small plug that acts as one). The size of that display doesn't matter. |
+| A player | Channels DVR, Plex, or anything else that plays HLS or MPEG-TS streams (the two video formats PrismCast serves). |
+| Your TV services | Most channels only play once you've logged in to a service you subscribe to. |
+
+Each channel playing at once uses more of everything...memory, CPU and GPU.
+
+**Good to know.** The size of your display doesn't limit picture quality...a capture matches what the channel delivers, up to your **Quality Preset**.
 
 ## Installation
 
@@ -87,13 +103,6 @@ The recommended way to install PrismCast on macOS:
 brew install hjdhjd/prismcast/prismcast
 ```
 
-To update to the latest version, use the builtin upgrade command or Homebrew directly:
-
-```sh
-prismcast upgrade
-# or: brew upgrade prismcast
-```
-
 ### npm (All Platforms)
 
 PrismCast can also be installed globally as a Node.js package:
@@ -102,18 +111,13 @@ PrismCast can also be installed globally as a Node.js package:
 npm install -g prismcast
 ```
 
-To upgrade to the latest version, use the builtin upgrade command or npm directly:
-
-```sh
-prismcast upgrade
-# or: npm install -g prismcast
-```
-
 Once installed, you can start PrismCast with:
 
 ```sh
 prismcast
 ```
+
+To update PrismCast later, see [Help](#help)'s **Update PrismCast**.
 
 ### CLI Options
 
@@ -122,7 +126,6 @@ prismcast [options]
 
 Options:
   -c, --console                   Log to console instead of file (for Docker or debugging)
-  -d, --debug                     Enable debug logging (verbose output for troubleshooting)
   -h, --help                      Show this help message
   -p, --port <port>               Set server port (default: 5589)
   -v, --version                   Show version number
@@ -137,8 +140,6 @@ Subcommands:
 ```
 
 ### Running as a Service
-
-After upgrading PrismCast, restart the service to pick up the new version. If PrismCast is running as a service, `prismcast upgrade` will restart it automatically.
 
 For the best experience, install PrismCast as a service that starts automatically at login:
 
@@ -161,97 +162,91 @@ prismcast service restart   # Restart the service
 prismcast service uninstall # Remove the service
 ```
 
+## Choose Your Services and Log In
+
+**Start PrismCast** and open `http://localhost:5589` in your browser. Tell PrismCast which TV services you have, then log in to each one.
+
+1. Open the **Channels** tab. On a new install, **Service Setup** opens on its own...any time after that, it's under **Manage Channels → Service Setup**.
+2. Check the services you have, then drag them into the order you want PrismCast to try them in. Click **Next**...Service Setup shows the first service on
+   your list.
+3. Click **Log in**. PrismCast opens that service in its Chrome window, on the machine PrismCast runs on, and gives you 15 minutes to log in.
+4. Log in there, then come back and click **Done**. Service Setup moves on to your next service while PrismCast checks the login in the background...the
+   result pops up on the page. Not ready to log in to one? Click **Skip** and come back to it later. (**Skip Setup** is a different button - it ends Service
+   Setup altogether.)
+5. After your last service, click **Finish**.
+
+PrismCast tunes each channel from the first service on your list that carries it, and works its way down the list if that one fails. A channel that's only on
+services you left unchecked stays out of your playlist and your Plex lineup (the channel lists Channels DVR and Plex read).
+
+Chrome remembers your logins across restarts. Services do log you out from time to time...[Help](#help)'s **A service keeps asking me to log in** covers
+that. If PrismCast runs on another machine or in Docker, you'll need screen sharing to reach its Chrome window...Help's **Displays, headless servers and
+remote access** shows how, and [TV Provider Login](#tv-provider-login) covers Docker.
+
+**Good to know.** While a login is open, PrismCast won't start any new streams - recordings included - until you click **Done** or **Skip**. Pick a moment
+when nothing is about to record.
+
 ## Quick Start with Channels DVR
 
-1. **Start PrismCast** and open `http://localhost:5589` in your browser
-2. **Log in to your TV provider** - In Service Setup, which opens on your first visit and later from **Manage Channels → Service Setup** on the Channels tab, pick your services and click "Log in" for each. You can also click the login icon on any channel that needs a TV provider login. Finish logging in in the Chrome window that opens, then click "Done". PrismCast starts no new streams, recordings included, until you do.
-3. **Add to Channels DVR**:
-   - Go to Settings → Custom Channels → Add Source
-   - Select **M3U Playlist**
-   - Enter: `http://<your-prismcast-host>:5589/playlist`
-   - Set Stream Format to **HLS**
+Channels DVR gets PrismCast's channels from a playlist address.
 
-That's it! Your channels will appear in the Channels DVR guide. Channels with a channel number configured in PrismCast will include it in the playlist for guide mapping.
+1. In Channels DVR, go to **Settings → Custom Channels**.
+2. Click **Add Source** and select **M3U Playlist** (a playlist is the list of PrismCast's channels that Channels DVR reads).
+3. Paste the playlist URL: `http://localhost:5589/playlist`
+4. Set **Stream Format** to **HLS** (the format PrismCast streams in).
 
-To tune each channel only from the first source in your order, with no fallback to another source, add `?fallback=off` to the playlist URL: `http://<your-prismcast-host>:5589/playlist?fallback=off`. A channel whose first source cannot play then fails at once with the reason.
+That's it...Channels DVR imports your channels on its own, and they show up in its guide. If a channel has a **Channel Number** and a **Station ID**, the
+playlist carries them and Channels DVR uses them to match guide data.
 
-If you split your playlists by service with `?service=`, add `fallback=off` to each URL, as in `playlist?service=yttv&fallback=off`.
-Each channel then tunes only on that playlist's service.
+If Channels DVR runs on a different machine, use the PrismCast machine's name or IP address in place of `localhost`. After you change your services or
+channels, reload the playlist in Channels DVR to pick up the change.
+
+**Good to know.** Choose your services first. Until you've saved your list of services, the playlist carries every channel that's turned on...including
+channels on services you don't have. And until that list is saved, a channel that fails doesn't fall back to another service.
 
 ## Quick Start with Plex
 
-PrismCast includes builtin HDHomeRun emulation, allowing Plex to discover it as a network tuner.
+Plex sees PrismCast as an HDHomeRun tuner on your network (an HDHomeRun is a network TV tuner that Plex already supports).
 
-1. **Start PrismCast** — HDHomeRun emulation starts automatically on port 5004
-2. **Add to Plex**:
-   - Go to Settings → Live TV & DVR → Set Up Plex DVR
-   - Enter your PrismCast server address with the HDHR port: `<your-prismcast-host>:5004`
-   - Plex will detect PrismCast as an HDHomeRun tuner and import available channels
-3. **Log in to your TV provider** - If channels require TV provider login, go to the PrismCast web interface at `http://localhost:5589` and log in from the alert at the top of the page or from the Channels tab
+1. In Plex, go to **Settings → Live TV & DVR** and click **Set Up Plex DVR**.
+2. Plex looks for tuners on your network and lists PrismCast. Select it.
+3. If Plex doesn't list it, enter the address of the machine PrismCast runs on, followed by `:5004`, like this: `<your-prismcast-host>:5004`.
+4. Let Plex finish its setup. It imports PrismCast's channels.
 
-## Configuration
+Plex shows each channel under its **Channel Number**. A channel without one gets a number from 1000 up. Running PrismCast in Docker? Expect to enter the
+address yourself...Plex's search doesn't reach into the container.
 
-PrismCast includes a web-based configuration interface at `http://localhost:5589`. From there you can:
+The port, the name Plex shows, and the switch for being found on the network are all under **Settings → General**, in **Channels DVR and Plex**.
 
-- **Manage channels** - View all available channels, add your own custom channels, or override the defaults
-- **Filter services** - Choose which streaming services are active in your environment and filter channels accordingly
-- **Turn on automatic login** - Choose on the Services tab which services PrismCast logs back in on its own, and whether it signs you in to channel websites
-  through your TV provider
-- **Adjust quality settings** - Choose from presets like 720p, 1080p, or 4K
-- **Configure HLS parameters** - Segment duration, buffer size, idle timeout
-- **Configure HDHomeRun** - Enable or disable Plex integration, set the HDHR port and device name
-- **Tune recovery behavior** - Adjust how aggressively PrismCast recovers from playback issues
-- **Backup and restore** - Download your configuration for safekeeping
+Plex lists your channels but can't play them? Plex plays each channel from PrismCast's web port, 5589...it needs to reach that port as well as 5004.
 
-The video bitrate setting caps what the encoder may spend. In variable mode, which is the default and the only mode Chrome offers on macOS, the encoder uses as much of that budget as the picture needs. A calm news studio encodes at a few megabits a second and a busy sports picture fills the budget. With the bitrate set to 15 Mbps, news channels averaged around 4 Mbps with peaks above 11 Mbps during fast motion, and a 60 fps sports channel ran at 12 to 15 Mbps. A stream running well under your setting is expected. Constant mode holds the encoder at the configured rate throughout and is available only with a hardware encoder on Linux or Windows.
+**Good to know.** The numbers PrismCast assigns can change when you add or remove channels...if you want a channel to keep its place in Plex's guide, give it
+a **Channel Number** of its own.
 
-Configuration is stored in `~/.prismcast/config.json` and your TV provider sessions are preserved in `~/.prismcast/chromedata/`. These paths can be customized via CLI flags (`--data-dir`, `--chrome-data-dir`, `--log-file`) or environment variables — run `prismcast --list-env` to see all available options.
+## Saved Logins and Automatic Login
 
-### Saved Logins and Automatic Login
+Your saved logins live in PrismCast's Chrome profile folder - `chromedata`, inside PrismCast's data folder unless you moved it - under Chrome's basic
+protection. Any backup or copy of that folder carries them...a Docker volume included.
 
-The logins Chrome saves for your TV providers live in PrismCast's Chrome profile folder (`~/.prismcast/chromedata/` by default), under
-Chrome's basic protection. A backup or copy of that folder, a Docker volume included, carries them.
+PrismCast can log a service back in on its own when the service logs you out, with the password Chrome saved. It's off for every service until you turn it
+on.
 
-PrismCast can log a service back in on its own, with the password Chrome saved for it. Automatic login is off for every service until you turn on the service's
-Automatic login switch on the Services tab of the Channels tab, and it is offered for HBO Max, Cox, DirecTV, Disney+, Hulu, Paramount+, Sling TV and Xfinity. The
-note beside each switch sums up what PrismCast does for that service. When the login of a service whose automatic login is on lapses, PrismCast makes one attempt in
-the background, tries again later when the service's login page was too slow to load, and otherwise makes no other until a login is confirmed. An attempt it cannot
-finish leaves the login alert asking you to log in. When a service's login form has a box for agreeing to its terms, automatic login ticks that box the way you do
-when you sign in, and leaves every other box on the form alone. When HBO Max asks you to agree to its terms before you sign in, automatic login agrees the way you
-do. On Xfinity, automatic login also ticks Keep me signed in.
+1. Log in to the service once in PrismCast's Chrome window, and save the password when Chrome offers.
+2. Open **Channels → Services**.
+3. Turn on the **Automatic login** switch on the service's row. **How it works**, at the end of the short line under the switch, says what PrismCast does for
+   that service.
 
-While automatic login is on for Disney+, Hulu, DirecTV or Xfinity, any script on a page of a site whose login Chrome saved, third-party scripts included, can
-ask Chrome for that login without a prompt. That exposure comes with their automatic login, because Chrome does not fill their login pages on its own. Turning
-automatic login on for one of them takes effect at once when the running Chrome started with any of them on, and otherwise at Chrome's next quiet restart,
-which PrismCast runs once nothing has streamed for five minutes. Turning it off stops its attempts at once, while scripts keep their prompt-free answers until
-the quiet restart after it is off for all of them.
+**Good to know.** For Disney+, Hulu, DirecTV Stream and Xfinity Stream, this switch lets any page of a site whose login Chrome saved ask Chrome for that login
+without a prompt - third-party scripts included. Help's **What automatic login exposes** has the whole account. Read it before you turn the switch on.
 
-Automatic login needs Google Chrome 126 or later. It uses a login Chrome saved in PrismCast's own window, so log in there once and accept Chrome's offer to
-save the password. An attempt starts after PrismCast finds a service logged out, so the tune on that service that found it logged out still fails, and
-turning automatic login on for a service the login alert already names takes effect the next time PrismCast finds that service logged out.
+A channel website - CNN.com or Food Network, say - asks you to log in with your TV provider, and each site keeps its own link to it. Automatic TV Everywhere
+login has PrismCast make that link for you, through a service you're logged in to. It's off until you turn it on...Help's **Automatic TV Everywhere login**
+shows how. PrismCast sends no password to the site, but it does act for you there - it agrees to a terms prompt the way you would, and with YouTube TV it
+continues past Google's request to share your account with the site.
 
-Automatic login never answers a step only a person can: it stops, and the login alert asks you to log in, when the login page asks for an emailed code,
-shows a human check or asks for anything else a saved login cannot fill, or when Chrome has no saved login to fill its login fields or the page still asks
-for the password after the saved one goes in. Sling TV's login page may show a human check, which stops automatic login. To clear a stop, click the login
-alert's Log in button, finish logging in, accepting Chrome's offer to save or update the password, and click Done. Once PrismCast's check confirms the
-login, automatic login runs again the next time the login lapses.
+## Help
 
-PrismCast can also sign you in to a channel website you watch through your TV provider, such as CNN.com or Food Network, whenever the site asks you to sign in with
-your TV provider, whether for the first time or after its link lapses. This is off until you turn on the Automatic TV Everywhere login switch on Channel Website's
-row of the Services tab, and one switch covers every channel website. About once a day, while nothing is playing, PrismCast checks the channel websites it has signed
-you in to and signs you in again where a site has dropped its link. Some sites cannot be checked this way, and on those PrismCast notices only when a tune finds the
-site asking, so that tune falls back to another of the channel's sources, or fails when it has none to try, and PrismCast then tries to sign you in for the next tune.
-To sign you in, PrismCast works in the background: it clicks the site's TV provider button and chooses one of your services from the site's list, trying the services
-you are logged in to in the order of Your Services. It sends no password, and the only thing it ever types is your TV provider's name into a site's provider search
-box. When a site shows a terms prompt over its TV provider button or over your service in its list, PrismCast agrees to it the way you do when you link the site
-yourself. When a site asks whether one of your services is your TV provider, PrismCast answers yes for the service it is trying and no for any other. PrismCast
-declines a cookie banner it recognizes, as it does when it tunes, waits briefly for anything else in the way to clear, and stops if it does not. If the site sends
-PrismCast to a service's own login page, PrismCast checks that service's login and tries your next service, and it stops wherever the site's own page asks for a
-password or email. On Google's pages, when you link through YouTube TV, PrismCast chooses your Google account when Google shows only one, and continues past Google's
-request to share it with the site, the way you do when you link the site yourself. PrismCast remembers which service linked each site whose link it can confirm, and
-tries it first the next time. An attempt it cannot finish leaves the login alert asking you to log in, where the site's row keeps its Dismiss button, and PrismCast
-tries that site again on its own while nothing is playing: an hour later, then six hours later, then once a day, and right away after you update PrismCast, until the
-site is linked or you log in to it yourself. PrismCast signs you in to Fox One the same way once its own Automatic TV Everywhere login switch is on.
+Everything past the first run is in **Help**, on PrismCast's own page: its guides, troubleshooting, reference and the HTTP API. Open
+`http://localhost:5589` and click **Help**.
 
 ## Platform Support
 
@@ -337,14 +332,8 @@ Your TV provider sessions are stored in the persistent volume and survive contai
 
 ### Display Resolution
 
-The virtual display resolution must match or exceed your configured quality preset. The default is 1920x1080, which supports all presets up to 1080p High; the 4K preset needs 3840x2160. Adjust `SCREEN_WIDTH` and `SCREEN_HEIGHT` if you need a different resolution.
-
-| Preset | Minimum Resolution |
-|--------|-------------------|
-| 480p | 854x480 |
-| 720p / 720p High | 1280x720 |
-| 1080p / 1080p High | 1920x1080 |
-| 4K | 3840x2160 |
+The image brings its own display. The size of your display doesn't limit picture quality...a capture matches what the channel delivers, up to your **Quality
+Preset**.
 
 ### GPU Acceleration
 
@@ -425,20 +414,7 @@ This volume persists across container restarts and image updates. Back up this v
 
 ### Updating
 
-To update to the latest PrismCast image using Docker Compose:
-
-```bash
-docker compose -f prismcast.yaml pull
-docker compose -f prismcast.yaml up -d
-```
-
-If you use `docker run`, pull the latest image and recreate the container:
-
-```bash
-docker pull ghcr.io/hjdhjd/prismcast:latest
-```
-
-Then re-run your original `docker run` command. The persistent volume preserves your configuration, channels, and login sessions across updates.
+[Help](#help)'s **Update PrismCast** has the commands for Docker Compose and for `docker run`.
 
 ### Building from Source
 

@@ -13,6 +13,7 @@ import { ACTIONS } from "../clientActions.shared.ts";
 import type { Markup } from "../../utils/markup.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { generateStatusDot } from "../components.shared.ts";
+import { helpAddress } from "./tabGroups.shared.ts";
 import { plural } from "../../utils/words.shared.ts";
 import { readGetStartedSteps } from "./overviewFacts.shared.ts";
 
@@ -148,7 +149,8 @@ export function renderPlexPlayer({ host, port }: { host: string; port: Nullable<
       "<a href=\"#config/settings\">Settings</a>."), name: "Plex" });
   }
 
-  return renderPlayer({ address: { name: "plex", value: host + ":" + String(port) }, how: html("Add as an HDHomeRun tuner."), name: "Plex" });
+  return renderPlayer({ address: { name: "plex", value: host + ":" + String(port) }, how: html("Add as an HDHomeRun tuner. <a href=\"",
+    escapeHtml(helpAddress("add-to-plex")), "\">Show me how</a>"), name: "Plex" });
 }
 
 /**
@@ -533,16 +535,16 @@ function loginStepWords({ services, sitesNeedingLogin, unlistedServicesNeedingLo
  * @param options.act - The step's act, empty for a step with none.
  * @param options.done - Whether the step holds.
  * @param options.number - The step's number.
- * @param options.sub - The words beneath the title.
+ * @param options.sub - The words beneath the title, as markup.
  * @param options.title - The step's title.
  * @returns The step's row.
  */
-function renderStep({ act, done, number, sub, title }: { act: Markup; done: boolean; number: number; sub: string; title: string }): Markup {
+function renderStep({ act, done, number, sub, title }: { act: Markup; done: boolean; number: number; sub: Markup; title: string }): Markup {
 
   const mark = html("<span class=\"overview-step-mark\" role=\"img\" aria-label=\"", done ? "Done" : html("Step ", number), "\">", done ? "&#10003;" : number,
     "</span>");
 
-  return renderRow({ acts: act, className: done ? "overview-step overview-step-done" : "overview-step", mark, sub: escapeHtml(sub), title });
+  return renderRow({ acts: act, className: done ? "overview-step overview-step-done" : "overview-step", mark, sub, title });
 }
 
 /**
@@ -569,14 +571,14 @@ export function renderGetStarted(facts: OverviewFacts): Markup {
     "<button type=\"button\" class=\"btn-link\" data-click-action=\"", ACTIONS.hideGetStarted, "\">Hide</button></span></div><div class=\"card\">",
     renderStep({ act: steps.services ? html("<a class=\"btn btn-secondary btn-sm\" href=\"#channels/services\">Change</a>") :
       html("<a class=\"btn btn-primary btn-sm\" href=\"#channels/services\">Choose services</a>"), done: steps.services, number: 1,
-    sub: servicesStepWords(facts.services, steps), title: "Choose your streaming services" }),
+    sub: escapeHtml(servicesStepWords(facts.services, steps)), title: "Choose your streaming services" }),
     renderStep({ act: (needing && steps.services) ? html("<button type=\"button\" class=\"btn btn-primary btn-sm\" data-click-action=\"", ACTIONS.startServiceLogin,
       "\" data-service=\"", escapeHtml(needing.tag), "\">", escapeHtml("Log in to " + needing.name), "</button>") : html(), done: steps.login, number: 2,
-    sub: loginStepWords(facts, steps), title: "Log in to your services" }),
+    sub: escapeHtml(loginStepWords(facts, steps)), title: "Log in to your services" }),
     renderStep({ act: steps.player ? html() : html("<button type=\"button\" class=\"btn btn-tinted btn-sm\" data-click-action=\"", ACTIONS.copyOverviewAddress,
-      "\" data-address=\"playlist\">Copy playlist URL</button>"), done: steps.player, number: 3, sub: "Copy the address from Connect a player.",
-    title: "Add PrismCast to Channels DVR or Plex" }),
-    renderStep({ act: html(), done: steps.watch, number: 4, sub: "Tune any PrismCast channel in your player. It appears under Streams while it plays.",
+      "\" data-address=\"playlist\">Copy playlist URL</button>"), done: steps.player, number: 3, sub: html("Copy the address from Connect a player. <a href=\"",
+      escapeHtml(helpAddress("add-to-channels-dvr")), "\">Show me how</a>"), title: "Add PrismCast to Channels DVR or Plex" }),
+    renderStep({ act: html(), done: steps.watch, number: 4, sub: html("Tune any PrismCast channel in your player. It appears under Streams while it plays."),
       title: "Watch a channel" }),
     "</div></section>");
 }
