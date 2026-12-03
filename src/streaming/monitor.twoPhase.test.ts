@@ -3882,16 +3882,22 @@ describe("monitorPlaybackHealth: a replacement's time runs from the start of the
     assert.deepEqual(lines, ["Recovered in 8.5s via tab replacement."], "and the recovery line reads the outage");
   });
 
-  test("times a capture fallback from the relay's last segment, past the failure and the recovery its capture ticks left pending", async (t) => {
+  /**
+   * Runs a capture fallback from a relay's last segment. The playhead holds from six seconds, so the capture ticks run a source reload whose recovery stands pending
+   * from six. The stream then turns native on a relay whose last segment landed at fifteen and which has stopped itself, and the reload's grace holds the fallback
+   * until it closes at twenty-two. The fallback's capture keeps delivering, so its window holds a staleness timeout past its first segment.
+   * @param t - The row's test context, whose mocks capture the recovery lines.
+   * @param id - The numeric stream id.
+   * @returns The clock, the monitor, the recovery lines, and how long after the monitor's start the recovery the capture ticks left pending began.
+   */
+  async function runRelayFallback(t: TestContext, id: number): Promise<{ clock: TestClock; lines: string[]; monitor: MonitorHandle;
+    pendingFromMs: Nullable<number>; }> {
 
-    // The playhead holds from six seconds, so the capture ticks run a source reload whose recovery stands pending from six. The stream then turns native on a relay
-    // whose last segment landed at fifteen and which has stopped itself, and the reload's grace holds the fallback until it closes at twenty-two. The fallback's
-    // capture keeps delivering, so its window holds a staleness timeout past its first segment.
     const clock = new TestClock();
     const start = clock.monotonic();
     const lines = captureRecoveredLines(t);
 
-    entry = makeEntry(9737);
+    entry = makeEntry(id);
     registerStream(entry);
 
     let reads = 0;
@@ -3910,18 +3916,66 @@ describe("monitorPlaybackHealth: a replacement's time runs from the start of the
       call.resolve(true);
     } });
 
-    const monitor = startSwappable({ clock, id: 9737, page: fake.page });
+    const monitor = startSwappable({ clock, id, page: fake.page });
 
     await advance(clock, 16000);
 
-    assert.equal(monitor.getMetrics().currentRecoveryStartTime, start + 6000, "precondition: the capture ticks left a recovery pending from six seconds");
+    const pendingStart = monitor.getMetrics().currentRecoveryStartTime;
 
     entry.identity = makeNativeIdentity({ nativeProxy: makeProxyDouble({ errored: true, lastSegmentTime: start + 15000 }).proxy });
 
     await advance(clock, 16000 + SEGMENT_STALENESS_TIMEOUT_MS);
 
+    return { clock, lines, monitor, pendingFromMs: (pendingStart === null) ? null : (pendingStart - start) };
+  }
+
+  test("times a capture fallback from the relay's last segment, past the failure and the recovery its capture ticks left pending", async (t) => {
+
+    const { lines, monitor, pendingFromMs } = await runRelayFallback(t, 9737);
+
+    assert.equal(pendingFromMs, 6000, "precondition: the capture ticks left a recovery pending from six seconds");
     assert.deepEqual(lines, ["Recovered in 9.0s via tab replacement."], "the line runs from the relay's last segment");
     assert.equal(monitor.getMetrics().totalRecoveryTimeMs, 9000, "and the total reads the same time");
+  });
+
+  test("carries no recovery figure on the relay's statuses, and the fallback's figure on the first capture status after its window holds", async (t) => {
+
+    using collector = collectStreamStatuses(9743);
+
+    const { lines } = await runRelayFallback(t, 9743);
+    const relayStatuses = collector.statuses.filter((status) => status.streamingMode === "native");
+    const figured = collector.statuses.find((status) => status.lastRecoveryDurationMs !== null);
+
+    assert.deepEqual(lines, ["Recovered in 9.0s via tab replacement."], "precondition: the fallback's line");
+    assert.ok(relayStatuses.length > 0, "precondition: the relay's ticks sent statuses before the fallback");
+    assert.ok(relayStatuses.every((status) => status.lastRecoveryDurationMs === null), "the relay's statuses carry no figure");
+    assert.deepEqual([ figured?.streamingMode, figured?.lastIssueType, figured?.lastRecoveryDurationMs ], [ "capture", "native fallback to capture", 9000 ],
+      "and the first status carrying one is a capture status naming the fallback, carrying the line's figure");
+  });
+
+  test("carries no recovery figure on a native stream's statuses beside the relay's own issue, though its capture recovery's figure stood", async (t) => {
+
+    // Once the fallback's figure stands, the stream turns native again on a relay whose segment index rises at every read, so the relay names no issue.
+    using collector = collectStreamStatuses(9744);
+
+    const { clock } = await runRelayFallback(t, 9744);
+
+    let relaySegments = 0;
+
+    assert.equal(collector.statuses.at(-1)?.lastRecoveryDurationMs, 9000, "precondition: the capture status carries the fallback's figure");
+
+    const figuredStatuses = collector.statuses.length;
+    const relay = { ...makeProxyDouble({ errored: false }).proxy, getLastSegmentTime: (): number => clock.monotonic(), getSegmentIndex: (): number => ++relaySegments };
+
+    entry.identity = makeNativeIdentity({ nativeProxy: relay });
+
+    await advance(clock, MONITOR_INTERVAL * 3);
+
+    const relayStatuses = collector.statuses.slice(figuredStatuses);
+
+    assert.ok((relayStatuses.length > 0) && relayStatuses.every((status) => status.streamingMode === "native"), "precondition: the relay's ticks sent statuses");
+    assert.deepEqual(relayStatuses.map((status) => [ status.lastIssueType, status.lastIssueTime, status.lastRecoveryDurationMs ]),
+      relayStatuses.map(() => [ null, null, null ]), "each native status names the relay's own issue, none, beside no figure");
   });
 
   test("times a resolution replacement from its own attempt, past a reading of no progress just before it", async (t) => {

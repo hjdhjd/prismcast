@@ -11,8 +11,10 @@
  * row that tells a draft-reading poll from a live-reading one delivers its response after the poll's first read, while the poll sleeps. Every call sign and
  * channel number here is invented for these rows.
  *
- * The provider takes no clock, so a row whose walk reaches the poll's sleep puts its pauses on the runner's mock timers through mockPagePauses and awaits the
- * walk through the settle it returns, which steps the mocked clock until the walk answers.
+ * The provider runs on the clock its entry is handed, the system clock unless a row hands one, so a row whose walk reaches the poll's sleep and hands none puts
+ * its pauses on the runner's mock timers through mockPagePauses and awaits the walk through the settle it returns, which steps the mocked clock until the walk
+ * answers. The walk whose guide is still loading once its network went idle runs on a test clock the row hands its entry, because the page wait measures its
+ * stall on the monotonic reading, which the mocked timers never move.
  *
  * A tune opens the channelmap replay on its page, a CDP session that pauses channelmap requests, so the tune rows hand the page double a session double through
  * its cdpSession option and pause requests on that session as the browser would. The session records every command the replay sends, which is what the replay
@@ -23,6 +25,7 @@ import { DOCUMENT_LOAD_CEILING_MS, NAVIGATION_RELEASE_MARGIN_MS } from "../brows
 import { EvaluateTimeoutError, LOG, registerAbortController, runWithStreamContext, unregisterAbortController } from "../utils/index.ts";
 import { FakeCdpSession, assertNoUnhandledRejections, makeFakePage, makePageRequest, mockPagePauses, nthOf } from "../testing.helpers.ts";
 import type { FakePage, FakePageOptions, PauseSettle } from "../testing.helpers.ts";
+import { TestClock, advanceThroughSchedule } from "homebridge-plugin-utils/testing";
 import { describe, test } from "node:test";
 import { CONFIG } from "../config/index.ts";
 import type { ComcastPolymerProviderConfig } from "./comcastPolymer.ts";
@@ -535,24 +538,22 @@ describe("Comcast Polymer guide waits", () => {
     await immediate();
   }
 
-  test("a guide still loading once its network went idle holds the walk's read past the video timeout until its lineup lands", async (t) => {
+  test("a guide still loading once its network went idle holds the walk's read past the video timeout until its lineup lands", async () => {
 
     // The guide fires its load long after the network goes idle, and its channelmap lands after the load: the read holds through that whole stretch.
-    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
-
+    const clock = new TestClock();
     const provider = makeProvider();
-    const fake = makeGuidePage({ onEvaluate: (call) => { call.resolve("interactive"); }, onGoto: (call) => { call.resolve(null); } });
-    const walk = track(provider.discoverChannels(fake.page).then(({ channels }) => channels));
+    const fake = makeGuidePage({ clock, onEvaluate: (call) => { call.resolve("interactive"); }, onGoto: (call) => { call.resolve(null); } });
+    const walk = track(provider.discoverChannels(fake.page, { clock }).then(({ channels }) => channels));
 
-    await tick(t, 0);
-    await tick(t, CONFIG.streaming.videoTimeout + 1000);
+    await advanceThroughSchedule(clock, [ 0, CONFIG.streaming.videoTimeout + 1000 ]);
 
     assert.equal(walk(), "pending", "the guide still loading its document holds the read past the video timeout");
 
     fake.emit("load");
-    await tick(t, 3500);
+    await advanceThroughSchedule(clock, [3500]);
     fake.emit("response", channelmapResponse(FIRST_LINEUP));
-    await tick(t, 400);
+    await advanceThroughSchedule(clock, [400]);
 
     assert.deepEqual(namesOf(walk() as DiscoveredChannel[]), [ "Alpha Network", "Bravo Network" ], "and the read answers the lineup once it lands");
   });

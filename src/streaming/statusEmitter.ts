@@ -106,6 +106,7 @@ export function createInitialStreamStatus(options: {
     id: options.numericStreamId,
     lastIssueTime: null,
     lastIssueType: null,
+    lastRecoveryDurationMs: null,
     logoUrl: options.logoUrl ?? "",
     memoryBytes: 0,
     nativeBandwidth: 0,

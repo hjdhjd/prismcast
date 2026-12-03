@@ -362,8 +362,11 @@ function getHealthBadge(health: string, level: number): Markup {
   return html(generateStatusDot(health), " <span class=\"stream-health-label\">", escapeHtml(label), "</span>");
 }
 
-// Format the per-stream "last issue" line for the detail panel. Returns "None" for streams that have not yet hit a health event; otherwise an "{Issue} at {time}
-// ({status})" form where status is "(recovered)" if currently healthy or "(recovering)" otherwise.
+/* Format the per-stream "last issue" line for the detail panel. Returns "None" for streams that have not yet hit a health event; otherwise an "{Issue} at {time}
+ * ({status})" form whose status is "(recovered in {figure})" while the stream is healthy and its status carries how long the last recovery took, the figure in
+ * the "tuned in" form of the sources tried, "(recovered)" while it is healthy and carries no figure, and "(recovering)" while it is not healthy, whatever its
+ * figure.
+ */
 function formatLastIssue(s: StreamView): Markup {
 
   if(!s.lastIssueType || !s.lastIssueTime) {
@@ -373,9 +376,19 @@ function formatLastIssue(s: StreamView): Markup {
 
   const issueLabel = escapeHtml(capitalize(s.lastIssueType));
   const timeStr = formatTime(new Date(s.lastIssueTime).toISOString());
-  const status = (s.health === "healthy") ? " (recovered)" : " (recovering)";
+  const issue = html(issueLabel, " at ", escapeHtml(timeStr));
 
-  return html(issueLabel, " at ", escapeHtml(timeStr), status);
+  if(s.health !== "healthy") {
+
+    return html(issue, " (recovering)");
+  }
+
+  if(s.lastRecoveryDurationMs !== null) {
+
+    return html(issue, " (recovered in ", escapeHtml(formatDuration(s.lastRecoveryDurationMs, "ms", PAGE_DURATIONS)), ")");
+  }
+
+  return html(issue, " (recovered)");
 }
 
 // Format the per-stream "auto-recovery" line for the detail panel. "N/A" when no attempts have happened; otherwise a count and an optional page-reload tail.

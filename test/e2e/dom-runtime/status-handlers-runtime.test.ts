@@ -194,6 +194,7 @@ function makeStatus(overrides?: Omit<StreamFixture, "heardAt">): StreamView {
     duration: 0,
     health: "healthy",
     id: "stream-1",
+    lastRecoveryDurationMs: null,
     memoryBytes: 0,
     pageReloadsInWindow: 0,
     recoveryAttempts: 0,
@@ -639,7 +640,7 @@ describe("status/handlers: formatLastIssue (pure)", () => {
     const stream = makeStream({
 
       health: "healthy",
-      lastIssueTime: new Date(2024, 0, 14, 6, 54, 0).toISOString(),
+      lastIssueTime: new Date(2024, 0, 14, 6, 54, 0).getTime(),
       lastIssueType: "stall"
     });
 
@@ -654,11 +655,28 @@ describe("status/handlers: formatLastIssue (pure)", () => {
     const stream = makeStream({
 
       health: "stalled",
-      lastIssueTime: new Date(2024, 0, 14, 6, 54, 0).toISOString(),
+      lastIssueTime: new Date(2024, 0, 14, 6, 54, 0).getTime(),
       lastIssueType: "buffering"
     });
 
     assert.match(handlers.formatLastIssue(stream), / \(recovering\)$/);
+  });
+
+  test("a healthy stream names how long its last recovery took, one with no figure reads as recovered, and one still recovering reads as recovering", () => {
+
+    /* A figure of a minute reads "1m 0s", the "tuned in" form of the sources tried, which keeps the zero seconds. The healthy stream with no figure still reads
+     * '(recovered)', and a stalled stream's figure, which belongs to a recovery the stream has since left, reads nothing beside '(recovering)'.
+     */
+    const issueAt = new Date(2024, 0, 14, 21, 14, 0).getTime();
+    const issue = { lastIssueTime: issueAt, lastIssueType: "buffering" };
+    const time = handlers.formatTime(new Date(issueAt).toISOString());
+
+    assert.equal(handlers.formatLastIssue(makeStream({ ...issue, health: "healthy", lastRecoveryDurationMs: 60000 })), "Buffering at " + time + " (recovered in 1m 0s)",
+      "a healthy stream names its figure");
+    assert.equal(handlers.formatLastIssue(makeStream({ ...issue, health: "healthy" })), "Buffering at " + time + " (recovered)",
+      "a healthy stream with no figure reads as recovered");
+    assert.equal(handlers.formatLastIssue(makeStream({ ...issue, health: "stalled", lastRecoveryDurationMs: 60000 })), "Buffering at " + time + " (recovering)",
+      "and a stalled stream reads as recovering whatever its figure");
   });
 });
 
@@ -1617,7 +1635,7 @@ describe("status/handlers: renderStreamsTable (DOM mutator)", () => {
               clientCount: 2,
               clients: [{ count: 2, type: "hls" }],
               id: "x",
-              lastIssueTime: new Date(2024, 0, 14, 6, 54, 0).toISOString(),
+              lastIssueTime: new Date(2024, 0, 14, 6, 54, 0).getTime(),
               lastIssueType: "stall",
               memoryBytes: 1572864,
               pageReloadsInWindow: 1,
@@ -3623,7 +3641,7 @@ describe("status/handlers: status-field render-boundary escaping", () => {
 
   test("formatLastIssue entity-encodes the lastIssueType", () => {
 
-    const out = handlers.formatLastIssue(makeStream({ lastIssueTime: new Date().toISOString(), lastIssueType: "<i>nav</i>" }));
+    const out = handlers.formatLastIssue(makeStream({ lastIssueTime: Date.now(), lastIssueType: "<i>nav</i>" }));
 
     assert.match(out, /&lt;i&gt;nav&lt;\/i&gt;/, "the issue label must be entity-encoded");
     assert.doesNotMatch(out, /<i>/, "no raw tag may survive in the issue label");

@@ -1,8 +1,9 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * proxy.map.test.ts: Unit tests for the native proxy's fMP4/CMAF relay - #EXT-X-MAP parsing, initialization-segment fetching and identity, container-true segment
- * naming, and MAP emission in the playlists the proxy publishes, beside an MPEG-TS relay's cut from the stream's placeholder. The factory's deterministic getter
- * surface and the extracted pure helpers live in proxy.test.ts; this file drives the polling loop itself.
+ * naming, and MAP emission in the playlists the proxy publishes, beside an MPEG-TS relay's cut from the stream's placeholder and the last-segment stamp a stored
+ * segment leaves on the proxy's clock. The factory's deterministic getter surface and the extracted pure helpers live in proxy.test.ts; this file drives the
+ * polling loop itself.
  *
  * The loop is drivable here because two ports make it deterministic: NativeProxyOptions.clock virtualizes the polling cadence, and globalThis.fetch is replaced
  * with a URL-routing stub that records every request. Pacing is the one subtlety - a clock whose sleep resolves immediately turns the poll loop into an unbroken
@@ -1192,6 +1193,57 @@ describe("TS relay: the cut from the stream's placeholder", () => {
     assert.equal(entry.hls.playlist, relayPlaylist(1, 2), "and the relay lists its segments from there at its own version with no discontinuity");
 
     unregisterStream(entry.id);
+  });
+});
+
+describe("the relay's last-segment stamp", () => {
+
+  // The step of the time of day the row takes before the relay stores its segment.
+  const HOUR_MS = 3600000;
+
+  test("answers the proxy clock's monotonic reading at each segment it stores, whatever the clock's time of day", async () => {
+
+    /* The monitor times a relay's stall and its fallback's recovery from this stamp against its own monotonic readings, so the stamp is a monotonic reading
+     * too, and a step of the clock's time of day leaves it as it is. The relay stores the manifest's first segment in its first cycle and then parks its next
+     * poll on the clock, which stands still, so the stamp is the clock's reading. Releasing that poll moves the clock to the poll's deadline, where the manifest
+     * lists a later segment, and storing it stamps the relay again at the later reading, which is what keeps a relay still storing segments from reading as
+     * stalled.
+     */
+    let polls = 0;
+
+    const manifestRoute: RouteHandler = (): Response => {
+
+      polls++;
+
+      return new Response(tsManifest(100, (polls === 1) ? ["s100.ts"] : [ "s100.ts", "s101.ts" ]), { status: 200 });
+    };
+
+    installFetchRouter({ [VARIANT_URL]: manifestRoute, "https://cdn.test/s1": fragmentRoute });
+
+    const harness = makeHarness();
+
+    harness.clock.stepWall(-HOUR_MS);
+    harness.proxy.start();
+
+    try {
+
+      await waitUntil(() => harness.proxy.getLastSegmentTime() !== null, { description: "the relay to store its first segment" });
+
+      const firstStamp = harness.clock.monotonic();
+
+      assert.equal(harness.proxy.getLastSegmentTime(), firstStamp, "the stamp is the proxy clock's monotonic reading");
+
+      await waitUntil(() => harness.clock.pending > 0, { description: "the relay to park its next poll" });
+      harness.clock.advanceToNext();
+      await waitUntil(() => harness.proxy.getLastSegmentTime() !== firstStamp, { description: "the relay to stamp its later segment" });
+
+      assert.notEqual(harness.clock.monotonic(), firstStamp, "precondition: the released poll moved the clock");
+      assert.equal(harness.proxy.getLastSegmentTime(), harness.clock.monotonic(), "and a later segment stamps the relay again, at the reading it is stored at");
+    } finally {
+
+      harness.proxy.stop();
+      unregisterStream(harness.streamId);
+    }
   });
 });
 

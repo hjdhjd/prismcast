@@ -27,7 +27,9 @@
  * the test built.
  */
 import type { Browser, Page } from "puppeteer-core";
+import { ESTABLISHED_PAGE, lastSweepShortOf, makeRegistryEntry } from "../../../src/streaming/registry.helpers.ts";
 import type { Request, Response } from "express";
+import { TestClock, waitUntil } from "homebridge-plugin-utils/testing";
 import { bootApp, createIntegrationContext, initializePersistence } from "../../helpers/integration.helpers.ts";
 import { cleanupIdleStreams, fillPendingEntry, handleHLSSegment } from "../../../src/streaming/hls.ts";
 import { deleteResumeData, getResumePosition, loadResumeState, saveResumeState } from "../../../src/streaming/hlsResume.ts";
@@ -42,33 +44,19 @@ import { storeInitSegment, storeSegment, updateAudioPlaylist, updatePlaylist, up
 import { CONFIG } from "../../../src/config/index.ts";
 import type { MonitorHandle } from "../../../src/streaming/recovery.ts";
 import type { PrerollVariantKey } from "../../../src/streaming/preroll.ts";
-import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { buildPlaylist } from "../../../src/streaming/playlistBuilder.ts";
 import { createRecoveryMetrics } from "../../../src/streaming/recovery.ts";
 import { getStreamClock } from "../../../src/streaming/streamClock.ts";
 import { makeCaptureSessionDouble } from "../../../src/testing.helpers.ts";
-import { makeRegistryEntry } from "../../../src/streaming/registry.helpers.ts";
 import { snapshotStreamSettings } from "../../../src/config/streamSettings.ts";
 import { useStreamsOnClock } from "../../../src/streaming/streamClock.helpers.ts";
 
 // The step of the time of day the wall-step rows take, an hour each way.
 const WALL_STEP_MS = 3600000;
 
-// How long a stream may spend setting up, a copy of hls.ts's SETUP_CEILING_MS, which the module does not export, and the idle sweep's cadence, a copy of the
-// interval app.ts's startIdleCleanup runs it on.
+// How long a stream may spend setting up, a copy of hls.ts's SETUP_CEILING_MS, which the module does not export.
 const SETUP_CEILING_MS = 300000;
-const SWEEP_INTERVAL_MS = 10000;
-
-/**
- * Returns the last sweep a window leaves short of its span, a whole number of sweep intervals from the window's start, so the sweep after it is at the span.
- * @param spanMs - The window's span.
- * @returns How long after the window's start that sweep runs.
- */
-function lastSweepShortOf(spanMs: number): number {
-
-  return (Math.ceil(spanMs / SWEEP_INTERVAL_MS) - 1) * SWEEP_INTERVAL_MS;
-}
 
 describe("HLS playlist served from registry-backed state", () => {
 
@@ -287,6 +275,46 @@ describe("HLS playlist served from registry-backed state", () => {
     assert.equal(lines[firstEntryIndex + 1], baseUrl + "/preroll/" + prerollVariantId(prerollVariant) + "/segment0.m4s",
       "and it is the first preroll segment, at the carried variant's codec, surface, cadence and level");
   });
+
+  test("a playlist request waiting on a stream's first playlist stamps the stream's access with the stream clock's monotonic reading", async () => {
+
+    // The stream has no playlist yet and its access stamp is the entry's default, so the request waits on the first playlist and its arrival alone stamps the
+    // access. The stream clock stands still through the wait, so the arrival's stamp is its reading.
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const { urlFor } = await bootApp(ctx);
+    const clock = new TestClock();
+    const restore = useStreamsOnClock(clock);
+
+    try {
+
+      const entry = makeRegistryEntry({ channelName: "wait-stamp" });
+
+      registerStream(entry);
+      setChannelStreamId("wait-stamp", entry.id);
+      ctx.registerCleanup(() => { terminateStream(entry.id, "wait-stamp", "test cleanup"); });
+
+      const waiting = fetch(urlFor("/hls/wait-stamp/stream.m3u8"));
+
+      void waiting.catch(() => { /* Read below. */ });
+      await waitUntil(() => entry.info.lastPlaylistRequest !== 0, { description: "the request to reach its wait on the stream's first playlist" });
+
+      assert.equal(entry.info.lastPlaylistRequest, clock.monotonic(), "the waiting request stamps the stream's access with the stream clock's monotonic reading");
+
+      updatePlaylist(entry.id, buildPlaylist({ mediaSequence: 0, targetDuration: 4, version: 7 }, [{ duration: 4, url: "segment0.m4s" }]));
+
+      const response = await waiting;
+
+      await response.text();
+
+      assert.equal(response.status, 200, "and the playlist's arrival serves the request");
+    } finally {
+
+      restore();
+    }
+  });
 });
 
 describe("HLS segment serving from registry-backed state", () => {
@@ -447,6 +475,37 @@ describe("HLS variant playlist serving for separate-audio streams", () => {
     assert.match(audioBody, /^#VARIANT-AUDIO$/m, "audio.m3u8 must serve the stored audio variant body");
   });
 
+  test("a served variant playlist stamps the stream's access with the stream clock's monotonic reading", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const { urlFor } = await bootApp(ctx);
+    const clock = new TestClock();
+    const restore = useStreamsOnClock(clock);
+
+    try {
+
+      const entry = makeRegistryEntry({ channelName: "var-stamp" });
+
+      registerStream(entry);
+      setChannelStreamId("var-stamp", entry.id);
+      ctx.registerCleanup(() => { terminateStream(entry.id, "var-stamp", "test cleanup"); });
+      updateVideoPlaylist(entry.id, "#EXTM3U\n#EXT-X-VERSION:7\n#VARIANT-VIDEO\n");
+
+      const response = await fetch(urlFor("/hls/var-stamp/video.m3u8"));
+
+      await response.text();
+
+      assert.equal(response.status, 200, "precondition: the video variant playlist serves");
+      assert.equal(entry.info.lastPlaylistRequest, clock.monotonic(), "and its serve stamps the stream's access with the stream clock's monotonic reading");
+    } finally {
+
+      restore();
+    }
+  });
+
   test("a stream without a stored variant playlist, or an unmapped channel, yields 404", async () => {
 
     /* When a stream has no separate-audio renditions, no variant playlist is stored and the route must answer 404 rather than serving an empty body. The same 404
@@ -484,9 +543,6 @@ describe("HLS variant playlist serving for separate-audio streams", () => {
 });
 
 describe("cleanupIdleStreams idle reclamation", () => {
-
-  // The page an established stream's entry holds, which marks its setup complete. It reports itself closed, so the teardown has no close to send to it.
-  const ESTABLISHED_PAGE = { isClosed: (): boolean => true } as unknown as Page;
 
   test("terminates only idle capture streams, excluding fresh, preTuned, and MPEG-TS-attached streams", async () => {
 
@@ -798,45 +854,51 @@ describe("cleanupIdleStreams idle reclamation", () => {
       const { urlFor } = await bootApp(ctx);
       const clock = new TestClock();
       const restore = useStreamsOnClock(clock);
-      const realFetch = globalThis.fetch;
-
-      // The tune the reclaim admits fails its setup with no browser installed, and reaches no host but the booted app on its way.
-      globalThis.fetch = async (input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<globalThis.Response> => {
-
-        if(!String((input instanceof globalThis.Request) ? input.url : input).startsWith("http://127.0.0.1")) {
-
-          throw new Error("The row reaches no host but the booted app.");
-        }
-
-        return realFetch(input, init);
-      };
 
       try {
 
-        const idle = makeRegistryEntry({ channelName: "reclaim-idle", info: { lastPlaylistRequest: 0, storeKey: "reclaim-idle" }, page: ESTABLISHED_PAGE });
-        const watched = Array.from({ length: CONFIG.streaming.maxConcurrentStreams - 1 }, (_unused, index) => "reclaim-watched-" + String(index))
-          .map((key) => makeRegistryEntry({ channelName: key, info: { lastPlaylistRequest: 0, storeKey: key }, mpegTsClientCount: 1, page: ESTABLISHED_PAGE }));
+        const realFetch = globalThis.fetch;
 
-        registerAll(ctx, [ idle, ...watched ]);
-        storeInitSegment(idle.id, Buffer.from("init"));
-        requestInit("reclaim-idle");
-        clock.stepWall(stepMs);
-        clock.advance(CONFIG.hls.idleTimeout - 1);
+        // The tune the reclaim admits fails its setup with no browser installed, and reaches no host but the booted app on its way.
+        globalThis.fetch = async (input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<globalThis.Response> => {
 
-        const short = await fetch(urlFor("/play?url=" + encodeURIComponent("https://example.test/watch")), { redirect: "manual" });
+          if(!String((input instanceof globalThis.Request) ? input.url : input).startsWith("http://127.0.0.1")) {
 
-        await short.text();
+            throw new Error("The row reaches no host but the booted app.");
+          }
 
-        assert.equal(short.status, 503, "a millisecond short of the idle timeout the new stream is refused at the limit");
-        assert.notEqual(getStream(idle.id), undefined, "and the stream whose client last asked is kept");
+          return realFetch(input, init);
+        };
 
-        clock.advance(1);
-        await (await fetch(urlFor("/play?url=" + encodeURIComponent("https://example.test/watch")), { redirect: "manual" })).text();
+        try {
 
-        assert.equal(getStream(idle.id), undefined, "and at it the new stream reclaims the idle stream");
+          const idle = makeRegistryEntry({ channelName: "reclaim-idle", info: { lastPlaylistRequest: 0, storeKey: "reclaim-idle" }, page: ESTABLISHED_PAGE });
+          const watched = Array.from({ length: CONFIG.streaming.maxConcurrentStreams - 1 }, (_unused, index) => "reclaim-watched-" + String(index))
+            .map((key) => makeRegistryEntry({ channelName: key, info: { lastPlaylistRequest: 0, storeKey: key }, mpegTsClientCount: 1, page: ESTABLISHED_PAGE }));
+
+          registerAll(ctx, [ idle, ...watched ]);
+          storeInitSegment(idle.id, Buffer.from("init"));
+          requestInit("reclaim-idle");
+          clock.stepWall(stepMs);
+          clock.advance(CONFIG.hls.idleTimeout - 1);
+
+          const short = await fetch(urlFor("/play?url=" + encodeURIComponent("https://example.test/watch")), { redirect: "manual" });
+
+          await short.text();
+
+          assert.equal(short.status, 503, "a millisecond short of the idle timeout the new stream is refused at the limit");
+          assert.notEqual(getStream(idle.id), undefined, "and the stream whose client last asked is kept");
+
+          clock.advance(1);
+          await (await fetch(urlFor("/play?url=" + encodeURIComponent("https://example.test/watch")), { redirect: "manual" })).text();
+
+          assert.equal(getStream(idle.id), undefined, "and at it the new stream reclaims the idle stream");
+        } finally {
+
+          globalThis.fetch = realFetch;
+        }
       } finally {
 
-        globalThis.fetch = realFetch;
         restore();
       }
     });

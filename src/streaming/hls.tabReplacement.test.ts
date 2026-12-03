@@ -887,9 +887,10 @@ describe("createTabReplacementHandler: a native fallback whose relay stored no s
     // the stream clock, which stands still through the swap.
     const clock = new TestClock();
     const restore = useStreamsOnClock(clock);
-    const now = clock.monotonic();
 
     try {
+
+      const now = clock.monotonic();
 
       entry.identity = makePendingCaptureIdentity();
       entry.hls.prerollBaseUrl = "http://host.test";

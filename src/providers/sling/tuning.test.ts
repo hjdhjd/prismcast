@@ -16,8 +16,9 @@
  *
  * A walk and a tune that meet the profile screen pause - each press's settle, the pass's polls - on the clock their entry is handed, the system clock unless a
  * row hands one, so a row that meets the screen and hands none puts its pauses on the runner's mock timers through mockPagePauses and awaits the provider
- * through the settle it returns, which steps the mocked clock until the provider answers. The walk whose guide load never finishes runs on a test clock the
- * row hands its entry.
+ * through the settle it returns, which steps the mocked clock until the provider answers. The walk whose guide load never finishes and the walk whose guide is
+ * still loading each run on a test clock the row hands its entry, because the page wait measures their windows on the monotonic reading, which the runner's
+ * mock timers never move.
  */
 import type { ChannelSelectionProfile, DiscoveredChannel, GuideLineup, Nullable } from "../../types/index.ts";
 import { DISCOVERY_WALK_TIMEOUT, normalizeChannelName } from "../../browser/tuning/shared.ts";
@@ -28,7 +29,7 @@ import { LOG, TimeLimitError, formatProseDuration, initDebugFilter, registerAbor
 import { TestClock, waitUntil } from "homebridge-plugin-utils/testing";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { setTimeout as delay, setImmediate as immediate } from "node:timers/promises";
-import { isDocumentReadinessRead, loadedUrlsOf, makeFakePage, makePageRequest, mockPagePauses, nthOf, settleOnMockTimers, stubRect,
+import { isDocumentReadinessRead, loadedUrlsOf, makeFakePage, makePageRequest, mockPagePauses, nthOf, rowClock, settleOnMockTimers, stubRect,
   withDocument } from "../../testing.helpers.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
@@ -1370,17 +1371,16 @@ describe("Sling channel lookup", () => {
 
 describe("Sling's guide rows wait", () => {
 
-  test("a walk whose guide is still loading holds its rows wait past the video timeout, to the walk's budget", async (t) => {
+  test("a walk whose guide is still loading holds its rows wait past the video timeout, to the walk's budget", async () => {
 
     // A document still loading is progress, so the shared guide wait holds the walk's wait until the walk's own budget ends it, and the walk answers nothing.
-    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
-
-    const fake = makeFakePage({ documentReadyState: "interactive", onGoto: (call) => { call.resolve(null); } });
-
-    const { channels } = await settleOnMockTimers(slingProvider.discoverChannels(fake.page), { maxSteps: 200, stepMs: 500, timers: t.mock.timers });
+    const { clock, settle } = rowClock();
+    const fake = makeFakePage({ clock, documentReadyState: "interactive", onGoto: (call) => { call.resolve(null); } });
+    const startedAt = clock.monotonic();
+    const { channels } = await settle(slingProvider.discoverChannels(fake.page, { clock }));
 
     assert.deepEqual(channels, [], "the walk answers nothing");
-    assert.equal(Date.now(), DISCOVERY_WALK_TIMEOUT, "once the walk's budget ended its rows wait, past the video timeout");
+    assert.equal(clock.monotonic() - startedAt, DISCOVERY_WALK_TIMEOUT, "once the walk's budget ended its rows wait, past the video timeout");
   });
 
   test("a tune's rows wait holds the video timeout, the window every first-row wait holds, before the guide answers as unrendered", async (t) => {

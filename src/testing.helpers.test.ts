@@ -65,6 +65,7 @@ const EXPECTED_FUNCTION_EXPORTS = [
   "readTopLayer",
   "registeredScript",
   "requireElement",
+  "rowClock",
   "seedVideoSelector",
   "selectedVideoId",
   "settleOnMockTimers",

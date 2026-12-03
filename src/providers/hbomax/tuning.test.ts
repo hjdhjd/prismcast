@@ -12,16 +12,17 @@
  * page of its own, because discovery reads the rail on every call whatever the cache holds, and the stopped-walk rows close the second page while its rail read
  * is out.
  *
- * A tune and a discovery walk pause on the system clock - the rail read's settle between its tile reads, a press's settle on the profile screen - and the
- * provider takes no clock, so a row that reaches a pause puts its pauses on the runner's mock timers through mockPagePauses and awaits the provider through the
- * settle it returns, which steps the mocked clock until the provider answers.
+ * A tune and a discovery walk pause on the clock their entry is handed, the system clock unless a row hands one - the rail read's settle between its tile
+ * reads, a press's settle on the profile screen - so a row that reaches a pause and hands none puts its pauses on the runner's mock timers through
+ * mockPagePauses and awaits the provider through the settle it returns, which steps the mocked clock until the provider answers. The walk whose guide is still
+ * loading runs on a test clock the row hands its entry, because the page wait measures its stall on the monotonic reading, which the mocked timers never move.
  */
 import type { ChannelSelectionProfile, Nullable } from "../../types/index.ts";
 import { DOCUMENT_LOAD_CEILING_MS, NAVIGATION_RELEASE_MARGIN_MS } from "../../browser/navigation.ts";
 import type { FakePage, FakePageOptions, PauseSettle, PendingPageCall } from "../../testing.helpers.ts";
 import { LOG, formatProseDuration, initDebugFilter, runWithStreamContext, subscribeToLogs } from "../../utils/index.ts";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
-import { loadedUrlsOf, makeFakePage, mockPagePauses, settleOnMockTimers } from "../../testing.helpers.ts";
+import { loadedUrlsOf, makeFakePage, mockPagePauses, rowClock, settleOnMockTimers } from "../../testing.helpers.ts";
 import { CONFIG } from "../../config/index.ts";
 import { DISCOVERY_WALK_TIMEOUT } from "../../browser/tuning/shared.ts";
 import type { Page } from "puppeteer-core";
@@ -672,16 +673,15 @@ describe("HBO Max's guide waits", () => {
     assert.equal(hboProvider.getCachedChannels()?.length, 2, "the tune's unsettled read replaces no complete lineup");
   });
 
-  test("a walk whose guide is still loading holds its rail wait past the video timeout, to the walk's budget", async (t) => {
+  test("a walk whose guide is still loading holds its rail wait past the video timeout, to the walk's budget", async () => {
 
     // A document still loading is progress, so the shared guide wait holds the walk's wait until the walk's own budget ends it, and the walk answers nothing.
-    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
-
-    const fake = makeFakePage({ documentReadyState: "interactive" });
-
-    const { channels } = await settleOnMockTimers(hboProvider.discoverChannels(fake.page), { maxSteps: 200, stepMs: 500, timers: t.mock.timers });
+    const { clock, settle } = rowClock();
+    const fake = makeFakePage({ clock, documentReadyState: "interactive" });
+    const startedAt = clock.monotonic();
+    const { channels } = await settle(hboProvider.discoverChannels(fake.page, { clock }));
 
     assert.deepEqual(channels, [], "the walk answers nothing");
-    assert.equal(Date.now(), DISCOVERY_WALK_TIMEOUT, "once the walk's budget ended its wait, past the video timeout");
+    assert.equal(clock.monotonic() - startedAt, DISCOVERY_WALK_TIMEOUT, "once the walk's budget ended its wait, past the video timeout");
   });
 });

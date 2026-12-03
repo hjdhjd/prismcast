@@ -78,8 +78,8 @@ describe("flushLogBuffer - a failed flush pauses the file", () => {
 describe("writeLogEntry - the first write after the retry window re-opens the file", () => {
 
   /* When flushLogBuffer fails (e.g., directory removed mid-flight), its catch pauses the file the logger is open on. Subsequent writes are silently dropped
-   * during the retry window (ERROR_RETRY_DELAY_MS = 60s). Once Date.now() advances past the threshold, the next writeLogEntry call re-opens the file and
-   * clears the pause. We exercise that branch by stubbing Date.now to advance past the threshold deterministically without waiting 60s.
+   * during the retry window, ERROR_RETRY_DELAY_MS. Once the logger clock has run the retry delay past the pause, the next writeLogEntry call re-opens the file
+   * and clears the pause. The row runs the logger on a test clock and advances it past the window, so the branch runs without waiting the delay out.
    */
 
   afterEach(async () => {
@@ -87,7 +87,7 @@ describe("writeLogEntry - the first write after the retry window re-opens the fi
     await shutdownFileLogger();
   });
 
-  test("re-opens the file when Date.now() has advanced past ERROR_RETRY_DELAY_MS since the pause", async () => {
+  test("re-opens the file once the logger clock has run ERROR_RETRY_DELAY_MS past the pause", async () => {
 
     await withTempDir(async (dir) => {
 
@@ -117,8 +117,8 @@ describe("writeLogEntry - the first write after the retry window re-opens the fi
         await mkdir(dir, { recursive: true });
         await writeFile(logPath, "", "utf-8");
 
-        // Move the logger's clock past the 60-second retry window. The pause stamp and the flush interval both run on it, so one advance carries the window the
-        // re-open reads and the periodic flushes that would have fired inside it.
+        // Move the logger's clock past the retry window. The pause stamp and the flush interval both run on it, so one advance carries the window the re-open
+        // reads and the periodic flushes that would have fired inside it.
         clock.advance(70000);
 
         // The next writeLogEntry should observe the retry delay elapsed, clear the pause on the file it holds open, and append the entry to the buffer

@@ -128,6 +128,17 @@ interface NativeHealthState {
 }
 
 /**
+ * The issue a capture stream's Last issue line names: the issue the monitor last met, the time of day it began in epoch milliseconds, and how long the recovery
+ * that answered it took in milliseconds, null until the monitor confirms one. The issue need not be one a recovery began for, since a tab timing out begins none.
+ */
+interface LastIssueRecord {
+
+  readonly issueTime: number;
+  readonly issueType: string;
+  readonly recoveryDurationMs: Nullable<number>;
+}
+
+/**
  * Recovery lifecycle state. Tracks escalation level, failure counters, and recovery flags that control which recovery method to use and when.
  */
 interface RecoveryState {
@@ -687,9 +698,11 @@ export function monitorPlaybackHealth(
   // Recovery metrics tracked throughout the stream's lifetime, the stream's own when it moved here from another source.
   const metrics = streamInfo.metrics ?? createRecoveryMetrics();
 
-  // Last issue tracking for UI display. Stores what triggered recovery and when, so users can see stream history.
-  let lastIssueType: Nullable<string> = null;
-  let lastIssueTime: Nullable<number> = null;
+  /* The Last issue line's record, which every capture status reads: what triggered recovery, when, and how long the recovery took. A write replaces it whole, so
+   * the figure a confirmed recovery writes stands until the next issue begins a record of its own with no figure, and no figure outlives the issue it answered.
+   * A monitor starts with none, a failover's candidate among them.
+   */
+  let lastIssue: Nullable<LastIssueRecord> = null;
 
   // Recovery grace periods in milliseconds, indexed by recovery level (L0 = no recovery, L1 = play/unmute, L2 = source reload, L3 = page reload). After a recovery
   // action we wait this long before checking for new issues to give the action time to take effect. L1 is a quick action. L2 and L3 need more time for
@@ -1005,7 +1018,9 @@ export function monitorPlaybackHealth(
 
   /**
    * Emits a status update with native-specific health classification. Populates meaningful fields (health, issue tracking, memory, clients) and zeroes video-specific
-   * fields that are not applicable to native streams.
+   * fields that are not applicable to native streams. The issue fields carry the relay's own record, and the recovery figure is null, because the relay's path
+   * measures no recovery: its manifest retries run inside the proxy, its page reload confirms none, and its capture fallback is measured as the tab replacement it
+   * runs, on the capture status the stream sends once it is a capture stream.
    *
    * @param entry - The stream registry entry.
    * @param identity - The stream's native identity, narrowed by the caller so the manifest quality members are read without a second mode test.
@@ -1049,6 +1064,7 @@ export function monitorPlaybackHealth(
       id: streamInfo.numericStreamId,
       lastIssueTime: nativeHealthState.issueTime,
       lastIssueType: nativeHealthState.issueType,
+      lastRecoveryDurationMs: null,
       logoUrl: channelKey ? (resolveChannelLogo(channelKey) ?? "") : "",
       memoryBytes,
       nativeBandwidth: identity.nativeBandwidth,
@@ -1367,8 +1383,9 @@ export function monitorPlaybackHealth(
       hardwareAccelerated: entry ? isHardwareAccelerated(entry) : false,
       health: computeHealthStatus(),
       id: streamInfo.numericStreamId,
-      lastIssueTime,
-      lastIssueType,
+      lastIssueTime: lastIssue?.issueTime ?? null,
+      lastIssueType: lastIssue?.issueType ?? null,
+      lastRecoveryDurationMs: lastIssue?.recoveryDurationMs ?? null,
       logoUrl: channelKey ? (resolveChannelLogo(channelKey) ?? "") : "",
       memoryBytes,
       nativeBandwidth: nativeIdentity?.nativeBandwidth ?? 0,
@@ -1542,6 +1559,34 @@ export function monitorPlaybackHealth(
   function beginDisruption(): void {
 
     Object.assign(recoveryState, { inProgress: true, lastDisruptionAt: deps.clock.monotonic() });
+  }
+
+  /**
+   * Begins the issue the Last issue line names, the one writer of a new record: its time of day is read at the write, and its recovery figure starts null, so no
+   * figure a recovery confirmed for an earlier issue stands beside this one. A rung that escalates a pending recovery begins its issue anew while the recovery
+   * runs on, so the figure later confirmed counts from the failure's start, which can precede the time of day the line names.
+   * @param issueType - The issue, as the line names it.
+   */
+  function beginIssue(issueType: string): void {
+
+    lastIssue = { issueTime: deps.clock.now(), issueType, recoveryDurationMs: null };
+  }
+
+  /**
+   * Confirms a recovery, the one step every site that confirms one runs: it records the success, which measures the recovery once, logs the recovery line from
+   * that measurement and writes the figure onto the standing Last issue record, so the line and the status read one figure. A success no start stood behind
+   * measures nothing, which the line reads as 0.0s and the status as no figure. A record stands at every confirmation, since every recovery the monitor confirms
+   * began with an issue of its own, and the assignment writes nothing where none stands.
+   * @param method - The recovery method that succeeded.
+   * @param recoveredAt - The monitor clock's monotonic reading the recovery is timed to.
+   */
+  function confirmRecovery(method: string, recoveredAt: number): void {
+
+    const figure = recordRecoverySuccess(metrics, method, recoveredAt);
+
+    LOG.info("Recovered in %s via %s.", formatRecoveryDuration(figure ?? 0), method);
+
+    lastIssue &&= { ...lastIssue, recoveryDurationMs: figure };
   }
 
   /**
@@ -1857,11 +1902,7 @@ export function monitorPlaybackHealth(
       return;
     }
 
-    const deliveredAt = window.firstDeliveryAt;
-
-    LOG.info("Recovered in %s via %s.", formatRecoveryDuration(metrics.currentRecoveryStartTime ?? deliveredAt, deliveredAt), RECOVERY_METHODS.tabReplacement);
-
-    recordRecoverySuccess(metrics, RECOVERY_METHODS.tabReplacement, deliveredAt);
+    confirmRecovery(RECOVERY_METHODS.tabReplacement, window.firstDeliveryAt);
   }
 
   /**
@@ -2131,8 +2172,7 @@ export function monitorPlaybackHealth(
     beginDisruption();
     recoveryState.totalAttempts++;
     recoveryState.lastRecoveryTime = deps.clock.monotonic();
-    lastIssueType = issueType;
-    lastIssueTime = deps.clock.now();
+    beginIssue(issueType);
 
     const tabRecoveryElapsed = startTimer(deps.clock);
 
@@ -2593,8 +2633,7 @@ export function monitorPlaybackHealth(
     recoveryState.escalationLevel = 3;
     recoveryState.lastRecoveryTime = now;
     recoveryState.totalAttempts++;
-    lastIssueType = ending.issueType;
-    lastIssueTime = deps.clock.now();
+    beginIssue(ending.issueType);
     beginDisruption();
 
     recordRecoveryAttempt(metrics, RECOVERY_METHODS.pageNavigation, deps.clock.monotonic());
@@ -2620,12 +2659,7 @@ export function monitorPlaybackHealth(
 
       currentContext = recoveryResult.newContext;
 
-      const settledAt = deps.clock.monotonic();
-      const duration = formatRecoveryDuration(metrics.currentRecoveryStartTime ?? settledAt, settledAt);
-
-      LOG.info("Recovered in %s via %s.", duration, RECOVERY_METHODS.pageNavigation);
-
-      recordRecoverySuccess(metrics, RECOVERY_METHODS.pageNavigation, settledAt);
+      confirmRecovery(RECOVERY_METHODS.pageNavigation, deps.clock.monotonic());
 
       lastPageNavigationTime = deps.clock.monotonic();
       resetRecoveryCounters();
@@ -3335,11 +3369,8 @@ export function monitorPlaybackHealth(
     // Get recovery method name for logging and metrics.
     const recoveryMethod = getRecoveryMethod(recoveryState.escalationLevel);
 
-    // Store issue type and time for UI display.
-    const issueType = formatIssueType(state, !isProgressing, isBuffering);
-
-    lastIssueType = issueType;
-    lastIssueTime = deps.clock.now();
+    // Begin the issue the Last issue line names.
+    beginIssue(formatIssueType(state, !isProgressing, isBuffering));
 
     // If a previous recovery was pending (L1 or L2 that didn't result in healthy playback), log that it was unsuccessful before starting the new attempt.
     if(metrics.currentRecoveryMethod !== null) {
@@ -3406,12 +3437,7 @@ export function monitorPlaybackHealth(
 
           currentContext = recoveryResult.newContext;
 
-          const settledAt = deps.clock.monotonic();
-          const duration = formatRecoveryDuration(metrics.currentRecoveryStartTime ?? settledAt, settledAt);
-
-          LOG.info("Recovered in %s via %s.", duration, RECOVERY_METHODS.pageNavigation);
-
-          recordRecoverySuccess(metrics, RECOVERY_METHODS.pageNavigation, settledAt);
+          confirmRecovery(RECOVERY_METHODS.pageNavigation, deps.clock.monotonic());
 
           lastPageNavigationTime = deps.clock.monotonic();
           resetRecoveryCounters();
@@ -4093,12 +4119,7 @@ export function monitorPlaybackHealth(
           if(!withinRecoveryGrace && (metrics.currentRecoveryStartTime !== null) && (metrics.currentRecoveryMethod !== null) &&
             (metrics.currentRecoveryMethod !== RECOVERY_METHODS.tabReplacement) && (metrics.currentRecoveryProgressTime !== null)) {
 
-            const recoveredAt = metrics.currentRecoveryProgressTime;
-            const duration = formatRecoveryDuration(metrics.currentRecoveryStartTime, recoveredAt);
-
-            LOG.info("Recovered in %s via %s.", duration, metrics.currentRecoveryMethod);
-
-            recordRecoverySuccess(metrics, metrics.currentRecoveryMethod, recoveredAt);
+            confirmRecovery(metrics.currentRecoveryMethod, metrics.currentRecoveryProgressTime);
           }
 
           // The gate reads the breaker's count beside the escalation level, because a tab replacement's success zeroes the level and leaves the count, so a
@@ -4169,9 +4190,8 @@ export function monitorPlaybackHealth(
 
           LOG.warn("Monitor check timed out (%s consecutive). Tab may be unresponsive.", consecutiveTimeouts);
 
-          // Update issue state so SSE clients can show the degraded state.
-          lastIssueType = "tab timing out";
-          lastIssueTime = deps.clock.now();
+          // Begin the issue so SSE clients can show the degraded state.
+          beginIssue("tab timing out");
 
           // A timeout ended this tick, and it can come after the video's state was read, from a later call such as the volume write under the evaluate wrapper's
           // default bound, so the tick counts as no progress whatever it read and ends the run of progressing ticks a pending recovery's confirmation judges, as

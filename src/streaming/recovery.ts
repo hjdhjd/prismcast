@@ -246,15 +246,11 @@ function getResolutionSteps(resolution: ResolutionRecoveryMetrics): number {
 }
 
 /**
- * Formats recovery duration from start time to the supplied instant, a difference of the monitor's monotonic readings, so a step of the time of day during the
- * recovery moves no figure.
- * @param startTime - The monitor clock's monotonic reading when the recovery's failure began.
- * @param now - The monitor clock's monotonic reading to measure against.
+ * Formats how long a recovery took in tenths of a second, the one form the "Recovered in" line and the stream end line's average share.
+ * @param durationMs - The recovery's duration in milliseconds, the figure recordRecoverySuccess answers, or an average of those figures.
  * @returns Formatted duration string like "2.1s".
  */
-export function formatRecoveryDuration(startTime: number, now: number): string {
-
-  const durationMs = now - startTime;
+export function formatRecoveryDuration(durationMs: number): string {
 
   return (durationMs / 1000).toFixed(1) + "s";
 }
@@ -340,13 +336,17 @@ export function recordRecoveryAttempt(metrics: RecoveryMetrics, method: string, 
 }
 
 /**
- * Records a successful recovery in the metrics and clears the pending recovery state. Uses the SUCCESS_FIELDS mapping to find the correct counter field,
- * eliminating the need for if/else chains. This makes adding new recovery methods trivial - just add an entry to SUCCESS_FIELDS.
+ * Records a successful recovery in the metrics, measures it once and clears the pending recovery state. Uses the SUCCESS_FIELDS mapping to find the correct
+ * counter field, eliminating the need for if/else chains. This makes adding new recovery methods trivial - just add an entry to SUCCESS_FIELDS. The measurement
+ * is the success instant less the pending recovery's start, a difference of the caller's monotonic readings, and it is the one figure the recovery's "Recovered
+ * in" line, the stream's status and the stream end line's average each read, so no two of them can disagree.
  * @param metrics - The metrics object to update.
  * @param method - The recovery method that succeeded.
- * @param now - The monitor clock's monotonic reading at the recovery's success, which the stream end line's average measures to.
+ * @param now - The monitor clock's monotonic reading at the recovery's success.
+ * @returns How long the recovery took in milliseconds, or null when no recovery start stood, which measures nothing and adds nothing to the total. A null says
+ *          no measurement was taken, where a zero would read as a figure nobody measured.
  */
-export function recordRecoverySuccess(metrics: RecoveryMetrics, method: string, now: number): void {
+export function recordRecoverySuccess(metrics: RecoveryMetrics, method: string, now: number): Nullable<number> {
 
   // Cast to the specific field type to handle potential unknown methods at runtime. The mapping ensures valid methods resolve to counter field names.
   const field = SUCCESS_FIELDS[method as RecoveryMethodValue] as keyof RecoveryMetrics | undefined;
@@ -356,12 +356,13 @@ export function recordRecoverySuccess(metrics: RecoveryMetrics, method: string, 
     (metrics[field] as number)++;
   }
 
-  if(metrics.currentRecoveryStartTime !== null) {
+  const durationMs = (metrics.currentRecoveryStartTime === null) ? null : (now - metrics.currentRecoveryStartTime);
 
-    metrics.totalRecoveryTimeMs += now - metrics.currentRecoveryStartTime;
-  }
+  metrics.totalRecoveryTimeMs += durationMs ?? 0;
 
   clearPendingRecovery(metrics);
+
+  return durationMs;
 }
 
 /**
@@ -494,7 +495,7 @@ function formatStallRecoveries(metrics: RecoveryMetrics): Nullable<string> {
 
   // Calculate average recovery time.
   const avgTimeMs = totalSuccesses > 0 ? metrics.totalRecoveryTimeMs / totalSuccesses : 0;
-  const avgTimeStr = (avgTimeMs / 1000).toFixed(1) + "s";
+  const avgTimeStr = formatRecoveryDuration(avgTimeMs);
 
   // Format: "Recoveries: 8 (5x source reload, 3x page navigation), avg 4.2s."
   if(parts.length > 0) {

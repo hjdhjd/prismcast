@@ -10,8 +10,9 @@
  * Architectural notes the implementation surfaced (worth recording so the next reader does not re-derive them):
  *
  *   1. recovery.ts is a pure decision core and holds no clock. Every function that needs an instant takes it as a trailing `now` argument - recordRecoveryAttempt,
- *      recordRecoverySuccess, formatRecoveryDuration, and checkCircuitBreaker alike - so the caller that owns a clock reads it and the core stays deterministic
- *      over its inputs. The rows below supply synthetic timestamps directly, which is why no timer mocking is involved anywhere in this suite.
+ *      recordRecoverySuccess and checkCircuitBreaker alike - and formatRecoveryDuration takes the duration recordRecoverySuccess measures rather than an
+ *      instant, so the caller that owns a clock reads it and the core stays deterministic over its inputs. The rows below supply synthetic timestamps directly,
+ *      which is why no timer mocking is involved anywhere in this suite.
  *
  *   2. The "60-second sustained-healthy reset" lives in monitor.ts, not recovery.ts. The monitor observes sustained playback and then calls
  *      resetCircuitBreaker(state) as its policy decision. From recovery.ts's perspective, "reset" is just the explicit function call - the time observation

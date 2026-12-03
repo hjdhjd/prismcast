@@ -37,13 +37,13 @@ import { cleanupIdleStreams, completeStreamSetup, ensureChannelStream, handleHLS
   serviceStreamReader, validateChannel } from "./hls.ts";
 import { clearLoginState, setLoginDeps, startLoginMode } from "../browser/login.ts";
 import { deleteChannelStreamId, getChannelStreamId, terminateStream } from "./lifecycle.ts";
+import { emitStreamHealthChanged, getStreamStatus, projectSourceAttempts } from "./statusEmitter.ts";
 import { findPlayedAttempt, getAllStreams, getStream, getStreamCount, getStreamSegmenter, isCaptureIdentity, isHardwareAccelerated, listStreamPages,
   makePendingCaptureIdentity, onStreamRegistered, registerStream, unregisterStream } from "./registry.ts";
 import { flushHealthStateNow, getHealthSnapshot, getLearnedSize, getSignInState, listDeliveredSizeSources, loadHealthState, markSignInNeedsLogin,
   markSourceFailed, readSourceDelivery, subscribeToHealth } from "../config/health.ts";
 import { getDemotionReasons, getFirstSource, getRecentFailurePhrase, getResolvedChannel, getSourceDomain, isUntrackedSource, readTuneWalk,
   setChannelSources, setServiceOrder } from "../config/services.ts";
-import { getStreamStatus, projectSourceAttempts } from "./statusEmitter.ts";
 import { initializeUserChannels, mutateChannels } from "../config/userChannels.ts";
 import { makeExpressStub, makeReqRes } from "../routes/express.helpers.ts";
 import { makeNativeIdentity, makeRegistryEntry } from "./registry.helpers.ts";
@@ -2308,6 +2308,27 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
 
       assert.equal(findPlayedAttempt(entry)?.key, "abc-hulu", "precondition: the stream moved to Hulu");
       assert.equal(getStreamStatus(entry.id)?.duration, 5, "the switch's status counts the 5 seconds the stream has run on the walk's clock");
+    });
+
+    test("the switched stream's status keeps the issue and recovery figure the stream's status carried at the switch", async (t) => {
+
+      // The status the outgoing source's monitor last sent names an issue and how long its recovery took, and the switch moves neither.
+      t.mock.method(LOG, "warn", () => undefined);
+
+      const entry = await tuneStream(makeSwitchDeps([]));
+      const stored = getStreamStatus(entry.id);
+      const issue = { lastIssueTime: clock.now(), lastIssueType: "segment staleness", lastRecoveryDurationMs: 24000 };
+
+      assert.ok(stored, "precondition: the stream has a status");
+
+      emitStreamHealthChanged({ ...stored, ...issue });
+      await giveUp("tabStayedStuck");
+
+      const switched = getStreamStatus(entry.id);
+
+      assert.equal(findPlayedAttempt(entry)?.key, "abc-hulu", "precondition: the stream moved to Hulu");
+      assert.deepEqual({ lastIssueTime: switched?.lastIssueTime, lastIssueType: switched?.lastIssueType, lastRecoveryDurationMs: switched?.lastRecoveryDurationMs },
+        issue, "the switch's status keeps the issue and its figure");
     });
 
     test("a switch records no delivery for the source it moves to, and the source it left keeps the one its establishment recorded", async (t) => {

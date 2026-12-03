@@ -43,6 +43,7 @@ function makeStreamStatus(overrides: Partial<StreamStatus> = {}): StreamStatus {
     id,
     lastIssueTime: null,
     lastIssueType: null,
+    lastRecoveryDurationMs: null,
     logoUrl: "",
     memoryBytes: 0,
     nativeBandwidth: 0,

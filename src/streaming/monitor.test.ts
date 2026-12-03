@@ -44,6 +44,7 @@ import type { FMP4SegmenterResult } from "./fmp4Segmenter.ts";
 import type { NativeProxy } from "../native/proxy.ts";
 import { StreamLimitError } from "../browser/streamLimit.ts";
 import type { StreamSettings } from "../config/streamSettings.ts";
+import type { StreamStatus } from "./statusEmitter.shared.ts";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { format } from "node:util";
@@ -87,6 +88,10 @@ const NOT_VALIDATED = { found: false };
 
 // The resolution ladder's counts on a monitor whose ladder issued no step, the record a resolution row spreads the counts it expects over.
 const NO_RESOLUTION_COUNTS = { accepted: 0, pageReloads: 0, restoredByPageReload: 0, restoredByTabReplacement: 0, tabReplacements: 0 };
+
+// The step of the time of day the wall-step rows take, and the steps they run across, an hour each way with the word each row's name carries.
+const HOUR_MS = 3600000;
+const STEPS = [ [ "forward", HOUR_MS ], [ "back", -HOUR_MS ] ] as const;
 
 /* A readable video state that costs the tick exactly one evaluate. The intrinsic dimensions are zero so resolution monitoring returns before it measures, and
  * readyState sits below the ready threshold so the fullscreen reinforcement block - the tick's other evaluate - is skipped. That keeps evaluate counts in the
@@ -290,6 +295,32 @@ function captureRenderedLogs(t: TestContext): string[] {
 function countMessages(messages: string[], prefix: string): number {
 
   return messages.filter((message) => message.startsWith(prefix)).length;
+}
+
+// A state of the Last issue line a status carried: the issue it names and how long the recovery that answered it took.
+type IssueState = readonly [Nullable<string>, Nullable<number>];
+
+/**
+ * Reads the states of the Last issue line a stream's statuses carried, in order, a run of statuses that carry one state read once, so a row reads where the
+ * recovery figure is set and where it returns to null.
+ * @param statuses - The statuses the stream emitted.
+ * @returns Each state the line took, as its issue and its recovery figure.
+ */
+function issueStates(statuses: readonly StreamStatus[]): IssueState[] {
+
+  const states: IssueState[] = [];
+
+  for(const { lastIssueType, lastRecoveryDurationMs } of statuses) {
+
+    const last = states.at(-1);
+
+    if((last?.[0] !== lastIssueType) || (last[1] !== lastRecoveryDurationMs)) {
+
+      states.push([ lastIssueType, lastRecoveryDurationMs ]);
+    }
+  }
+
+  return states;
 }
 
 describe("monitorPlaybackHealth", () => {
@@ -2467,6 +2498,28 @@ describe("monitorPlaybackHealth: the window pass after a page load", () => {
     handle.dispose();
   });
 
+  test("carries the figure a page navigation that recovers playback measures, and no earlier recovery's figure from the navigation's issue on", async (t) => {
+
+    /* The source reload at twelve is confirmed at twenty-four, so its figure stands when the errored reading at forty-eight begins the navigation's issue, and the
+     * navigation loads at once, so the first status after its issue is the one its confirmation writes, timed from the errored reading. The first tick is the
+     * errored one, so no status precedes the first issue.
+     */
+    const clock = new TestClock();
+    const messages = captureRenderedLogs(t);
+    const { fake } = makeObservedPage({ clock, navigations: "loaded", reading: (index) => (((index === 0) || (index === 3)) ?
+      { ...playing({ size: SIZE_720, time: index + 1 }), error: true } : playing({ size: SIZE_720, time: index + 1 })), recoveryReads: "answered" });
+
+    using collector = collectStreamStatuses(9435);
+    using handle = startMonitor(fake.page, "window-nav-recovered-2", 9435, clock, { settings: makeStreamSettings({ monitorInterval: 12000 }) });
+
+    await advanceSettled({ clock, totalMs: 120000 });
+
+    assert.deepEqual(messages.filter((line) => line.startsWith("Recovered in ")), [ "Recovered in 12.0s via source reload.",
+      "Recovered in 0.0s via page navigation." ], "precondition: the source reload's line and the navigation's");
+    assert.deepEqual(issueStates(collector.statuses), [ [ "error", null ], [ "error", 12000 ], [ "error", 0 ] ],
+      "the navigation's status carries its own figure, never the source reload's");
+  });
+
   test("runs one pass when the page listing ahead of the navigation is given up at its bound", async () => {
 
     // The listing-stall row's timeline: no video at twelve, twenty-four and thirty-six escalates to a page navigation whose first listing never answers.
@@ -2564,6 +2617,37 @@ describe("monitorPlaybackHealth: a play or source-reload recovery is confirmed o
     assert.deepEqual(recoveredLines(lines), ["Recovered in 4.0s via source reload."], "the first tick past the grace confirms it, timed to eight seconds");
     assert.equal(handle.getMetrics().sourceReloadSuccesses, 1, "counting one success");
     assert.equal(handle.getMetrics().totalRecoveryTimeMs, 4000, "of the time playback was out");
+
+    handle.dispose();
+  });
+
+  test("carries no recovery figure on any status before a source reload's confirmation, the monitor's first among them, and the line's after it", async (t) => {
+
+    using collector = collectStreamStatuses(9454);
+    const { clock, handle, lines } = startErroredOnce(t, 9454, (index) => playing({ size: SIZE_720, time: index + 1 }));
+
+    await advanceSettled({ clock, totalMs: 20000 });
+
+    assert.deepEqual(recoveredLines(lines), ["Recovered in 4.0s via source reload."], "precondition: the source reload's line");
+    assert.deepEqual(issueStates(collector.statuses), [ [ null, null ], [ "error", null ], [ "error", 4000 ] ],
+      "every status carries no figure until the confirmation, and the first after it carries the line's");
+
+    handle.dispose();
+  });
+
+  test("carries no recovery figure from a timed-out read after a confirmed source reload, which measures no recovery when playback answers again", async (t) => {
+
+    // The source reload is confirmed at sixteen seconds with its figure; the read at twenty never answers and its bound begins the timed-out issue, and every
+    // read after it plays.
+    using collector = collectStreamStatuses(9455);
+    const { clock, handle, lines } = startErroredOnce(t, 9455, (index) => ((index === 8) ? HANG : playing({ size: SIZE_720, time: index + 1 })));
+
+    await advanceSettled({ clock, totalMs: 60000 });
+
+    assert.ok(lines.some((line) => line.startsWith("Monitor check timed out (1 consecutive).")), "precondition: the read at twenty seconds timed out");
+    assert.deepEqual(recoveredLines(lines), ["Recovered in 4.0s via source reload."], "precondition: only the source reload is confirmed");
+    assert.deepEqual(issueStates(collector.statuses), [ [ null, null ], [ "error", null ], [ "error", 4000 ], [ "tab timing out", null ] ],
+      "the timed-out issue starts with no figure, and playback answering again measures none");
 
     handle.dispose();
   });
@@ -3575,6 +3659,18 @@ describe("monitorPlaybackHealth: a recovery's time runs from the start of its fa
     assert.equal(formatRecoveryMetricsSummary(handle.getMetrics()), "Recoveries: 1 (1x tab replacement), avg 24.0s.", "and the end line's average reads the same time");
   });
 
+  test("carries no recovery figure from a hung tab's replacement until its window holds, and then the figure its line reads", async (t) => {
+
+    using collector = collectStreamStatuses(9722);
+    const { clock, lines } = startHungTab(t, 9722, async (_attempt, swap) => swap());
+
+    await advanceSettled({ clock, totalMs: 50000 });
+
+    assert.deepEqual(recoveredLines(lines), ["Recovered in 24.0s via tab replacement."], "precondition: the replacement's line");
+    assert.deepEqual(issueStates(collector.statuses), [ [ null, null ], [ "tab timing out", null ], [ "tab unresponsive", null ], [ "tab unresponsive", 24000 ] ],
+      "the replacement's issue carries no figure until its window holds, and then the line's");
+  });
+
   test("keeps a hung tab's start through a replacement that failed, for the attempt that follows it", async (t) => {
 
     // The replacement at twenty-six fails its attempts and arms its grace, so the next one swaps at thirty-eight, its capture's first segment read at forty. The
@@ -3587,22 +3683,75 @@ describe("monitorPlaybackHealth: a recovery's time runs from the start of its fa
     assert.equal(handle.getMetrics().totalRecoveryTimeMs, 36000, "and the total reads the same time");
   });
 
-  test("times a video that cannot be found from the first tick that found none", async (t) => {
+  test("carries no recovery figure through a replacement that failed, until the retry's window holds", async (t) => {
 
-    // No video at four, six and eight seconds, and the navigation at eight finds it at once.
+    // The failed round's exhaustion clears the pending recovery and begins no issue, so nothing is confirmed until the retry's window holds.
+    using collector = collectStreamStatuses(9723);
+    const { clock, lines } = startHungTab(t, 9723, async (attempt, swap) => ((attempt <= 2) ? null : swap()));
+
+    await advanceSettled({ clock, totalMs: 60000 });
+
+    assert.deepEqual(recoveredLines(lines), ["Recovered in 36.0s via tab replacement."], "precondition: the retry's line");
+    assert.deepEqual(issueStates(collector.statuses), [ [ null, null ], [ "tab timing out", null ], [ "tab unresponsive", null ], [ "tab timing out", null ],
+      [ "tab unresponsive", null ], [ "tab unresponsive", 36000 ] ], "every issue carries no figure through the failed round, until the retry's window holds");
+  });
+
+  /**
+   * Starts a monitor on a page that finds no video at four, six and eight seconds, whose navigation at eight finds it at once.
+   * @param t - The row's test context, whose mocks capture the rendered lines and whose teardown stops the monitor.
+   * @param id - The numeric stream id.
+   * @returns The clock, the handle and the rendered lines.
+   */
+  function startUnfoundVideo(t: TestContext, id: number): { clock: TestClock; handle: MonitorHandle; lines: string[] } {
+
     const clock = new TestClock();
     const lines = captureRenderedLogs(t);
     const { fake } = makeObservedPage({ clock, navigations: "loaded", reading: (index) => (((index >= 1) && (index <= 3)) ? null :
       playing({ size: SIZE_720, time: index + 1 })), recoveryReads: "answered" });
-    const handle = startMonitor(fake.page, "failure-start-9713", 9713, clock, { settings: makeStreamSettings({ monitorInterval: INTERVAL_MS }) });
+    const handle = startMonitor(fake.page, "failure-start-" + String(id), id, clock, { settings: makeStreamSettings({ monitorInterval: INTERVAL_MS }) });
+
+    t.after(() => { handle.dispose(); });
+
+    return { clock, handle, lines };
+  }
+
+  test("times a video that cannot be found from the first tick that found none", async (t) => {
+
+    const { clock, handle, lines } = startUnfoundVideo(t, 9713);
 
     await advanceSettled({ clock, totalMs: 20000 });
 
     assert.deepEqual(recoveredLines(lines), ["Recovered in 4.0s via page navigation."], "the line runs from four seconds");
     assert.equal(handle.getMetrics().totalRecoveryTimeMs, 4000, "and the total reads the same time");
-
-    handle.dispose();
   });
+
+  test("carries the figure its line reads on the status after a navigation that finds a video that could not be found", async (t) => {
+
+    using collector = collectStreamStatuses(9724);
+    const { clock, lines } = startUnfoundVideo(t, 9724);
+
+    await advanceSettled({ clock, totalMs: 20000 });
+
+    assert.deepEqual(recoveredLines(lines), ["Recovered in 4.0s via page navigation."], "precondition: the navigation's line");
+    assert.deepEqual(issueStates(collector.statuses), [ [ null, null ], [ "video not found", 4000 ] ], "the status after the navigation carries the line's figure");
+  });
+
+  for(const [ index, [ direction, stepMs ] ] of STEPS.entries()) {
+
+    test("a video that cannot be found keeps its recovery figure when the time of day steps " + direction + " an hour", async (t) => {
+
+      // The step lands at five seconds, between the first tick that found no video and the navigation at eight.
+      using collector = collectStreamStatuses(9725 + index);
+      const { clock, lines } = startUnfoundVideo(t, 9725 + index);
+
+      await advanceSettled({ clock, totalMs: 5000 });
+      clock.stepWall(stepMs);
+      await advanceSettled({ clock, totalMs: 15000 });
+
+      assert.deepEqual(recoveredLines(lines), ["Recovered in 4.0s via page navigation."], "the line reads the four seconds playback was out");
+      assert.equal(collector.statuses.at(-1)?.lastRecoveryDurationMs, 4000, "and the status carries the same figure");
+    });
+  }
 
   test("times a video that never becomes ready from the first tick that found none ready", async (t) => {
 
@@ -3676,38 +3825,68 @@ describe("monitorPlaybackHealth: a recovery's time runs from the start of its fa
     handle.dispose();
   });
 
-  test("starts a fresh page's failure fresh after a swap that answered a hung tab", async (t) => {
+  /**
+   * Starts a monitor on a tab that answers its first read and hangs on every read after it, on a registered capture stream whose swap at twenty-six answers the
+   * hung tab from four seconds. The fresh page plays through its capture's window, which holds at forty-eight, and then holds its playhead still into a failure
+   * of its own, which outlasts the source reload's grace, so the page navigation after it answers the failure.
+   * @param t - The row's test context, whose mocks capture the rendered lines and whose teardown stops the monitor and unregisters the stream.
+   * @param id - The numeric stream id.
+   * @returns The clock, the handle and the rendered lines.
+   */
+  function startFreshPageFailure(t: TestContext, id: number): { clock: TestClock; handle: MonitorHandle; lines: string[] } {
 
-    /* The swap at twenty-six answers the hung tab from four seconds. The fresh page plays through its capture's window, which holds at forty-eight, and then holds
-     * its playhead still into a failure of its own, which outlasts the source reload's grace, so the page navigation after it answers the failure.
-     */
     const clock = new TestClock();
     const lines = captureRenderedLogs(t);
     const replacement = makeObservedPage({ clock, reading: (index) => playing({ size: SIZE_720, time: ((index >= 11) && (index <= 18)) ? 11 : index + 1 }),
       recoveryReads: "answered" });
-    const stream = registerReplaceableStream(9718, clock, { context: replacement.fake.page, page: replacement.fake.page });
+    const stream = registerReplaceableStream(id, clock, { context: replacement.fake.page, page: replacement.fake.page });
     const { fake } = makeObservedPage({ clock, reading: (index) => ((index === 0) ? playing({ size: SIZE_720, time: 1 }) : HANG), recoveryReads: "answered" });
-    const handle = startMonitor(fake.page, "failure-start-9718", 9718, clock, { onTabReplacement: stream.onTabReplacement,
+    const handle = startMonitor(fake.page, "failure-start-" + String(id), id, clock, { onTabReplacement: stream.onTabReplacement,
       settings: makeStreamSettings({ monitorInterval: INTERVAL_MS }) });
 
-    t.after(() => { unregisterStream(9718); });
+    t.after(() => {
+
+      handle.dispose();
+      unregisterStream(id);
+    });
+
+    return { clock, handle, lines };
+  }
+
+  test("starts a fresh page's failure fresh after a swap that answered a hung tab", async (t) => {
+
+    const { clock, handle, lines } = startFreshPageFailure(t, 9718);
 
     await advanceSettled({ clock, totalMs: 110000 });
 
     assert.deepEqual(recoveredLines(lines), [ "Recovered in 24.0s via tab replacement.", "Recovered in 18.0s via page navigation." ],
       "the fresh page's line runs from its own first still reading");
     assert.equal(handle.getMetrics().totalRecoveryTimeMs, 42000, "and the total sums the lines");
-
-    handle.dispose();
   });
 
-  test("times a stalled capture pipeline from the segment index's last advance, past the source reload it followed", async (t) => {
+  test("carries a swap's figure until the fresh page's own issue begins, and then that issue's figure once its recovery is confirmed", async (t) => {
 
-    /* An errored reading at four seconds runs a source reload, which playback confirms, while the segment index never moves. The staleness check, timed from the
-     * last advance the monitor holds, which is the first tick that read the capture's segmenter at two seconds, reaches its timeout at twenty-four, and the
-     * replacement swaps there. Its time runs from that last advance to the replacement's capture cutting its first segment at twenty-six, so the swap's instant
-     * and the line's time together hold the start at two seconds, past the reload. That capture cuts one on every read after the swap.
-     */
+    using collector = collectStreamStatuses(9727);
+    const { clock, lines } = startFreshPageFailure(t, 9727);
+
+    await advanceSettled({ clock, totalMs: 110000 });
+
+    assert.deepEqual(recoveredLines(lines), [ "Recovered in 24.0s via tab replacement.", "Recovered in 18.0s via page navigation." ], "precondition: each line");
+    assert.deepEqual(issueStates(collector.statuses), [ [ null, null ], [ "tab timing out", null ], [ "tab unresponsive", null ], [ "tab unresponsive", 24000 ],
+      [ "stalled", null ], [ "stalled", 18000 ] ], "the swap's figure stands until the fresh page's issue begins with none, and then that issue's own");
+  });
+
+  /**
+   * Starts a monitor whose errored reading at four seconds runs a source reload, which playback confirms, while the segment index never moves. The staleness
+   * check, timed from the last advance the monitor holds, which is the first tick that read the capture's segmenter at two seconds, reaches its timeout at
+   * twenty-four, and the replacement swaps there. Its time runs from that last advance to the replacement's capture cutting its first segment at twenty-six, so
+   * the swap's instant and the line's time together hold the start at two seconds, past the reload. That capture cuts one on every read after the swap.
+   * @param t - The row's test context, whose mocks capture the rendered lines and whose teardown stops the monitor and unregisters the stream.
+   * @param id - The numeric stream id.
+   * @returns The clock, the rendered lines and the instant the replacement swapped at, null before it swaps.
+   */
+  function startStalledPipeline(t: TestContext, id: number): { clock: TestClock; lines: string[]; swappedAt: () => Nullable<number> } {
+
     const clock = new TestClock();
     const lines = captureRenderedLogs(t);
     const replacement = makeSteadyPage(clock);
@@ -3717,12 +3896,11 @@ describe("monitorPlaybackHealth: a recovery's time runs from the start of its fa
 
     const captureSession = makeCaptureSessionDouble({ clock, segmentIndex: (): number => (((swappedAt !== null) && (clock.now() > swappedAt)) ? ++delivered : 0) });
 
-    registerStream(makeRegistryEntry({ id: 9719, identity: { ...makePendingCaptureIdentity(), captureSession } }));
-    t.after(() => { unregisterStream(9719); });
+    registerStream(makeRegistryEntry({ id, identity: { ...makePendingCaptureIdentity(), captureSession } }));
 
     const { fake } = makeObservedPage({ clock, reading: (index) => ((index === 1) ? { ...playing({ size: SIZE_720, time: 2 }), error: true } :
       playing({ size: SIZE_720, time: index + 1 })), recoveryReads: "answered" });
-    const handle = startMonitor(fake.page, "failure-start-9719", 9719, clock, {
+    const handle = startMonitor(fake.page, "failure-start-" + String(id), id, clock, {
 
       onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
@@ -3733,14 +3911,38 @@ describe("monitorPlaybackHealth: a recovery's time runs from the start of its fa
       settings: makeStreamSettings({ monitorInterval: INTERVAL_MS })
     });
 
+    t.after(() => {
+
+      handle.dispose();
+      unregisterStream(id);
+    });
+
+    return { clock, lines, swappedAt: (): Nullable<number> => swappedAt };
+  }
+
+  test("times a stalled capture pipeline from the segment index's last advance, past the source reload it followed", async (t) => {
+
+    const { clock, lines, swappedAt } = startStalledPipeline(t, 9719);
+
     await advanceSettled({ clock, totalMs: 60000 });
 
     assert.ok(lines.includes("No new segments produced for 20s - capture pipeline may have stalled."), "precondition: the stalled pipeline reached the replacement");
-    assert.equal(swappedAt, 24000, "the staleness check timed the stall from the first tick that read the segmenter, past the source reload");
+    assert.equal(swappedAt(), 24000, "the staleness check timed the stall from the first tick that read the segmenter, past the source reload");
     assert.deepEqual(recoveredLines(lines), [ "Recovered in 4.0s via source reload.", "Recovered in 24.0s via tab replacement." ],
       "the replacement's line runs from the first tick that read the segmenter");
+  });
 
-    handle.dispose();
+  test("carries no figure from a tab replacement a stalled capture begins beside a confirmed recovery's figure, until its own window holds", async (t) => {
+
+    // The source reload's figure stands when the staleness check begins the replacement's issue, which starts the figure over.
+    using collector = collectStreamStatuses(9728);
+    const { clock, lines } = startStalledPipeline(t, 9728);
+
+    await advanceSettled({ clock, totalMs: 60000 });
+
+    assert.deepEqual(recoveredLines(lines), [ "Recovered in 4.0s via source reload.", "Recovered in 24.0s via tab replacement." ], "precondition: each line");
+    assert.deepEqual(issueStates(collector.statuses), [ [ null, null ], [ "error", null ], [ "error", 4000 ], [ "segment staleness", null ],
+      [ "segment staleness", 24000 ] ], "the replacement's issue carries no figure until its window holds, and then its own");
   });
 
   test("times a check that failed late from the read's issue, whenever its failure ended the tick", async (t) => {
@@ -5449,8 +5651,7 @@ describe("monitorPlaybackHealth: the stream page's metrics", () => {
 
 describe("monitorPlaybackHealth: the running time a status counts through a step of the wall clock", () => {
 
-  // An hour, the size of the wall clock's step, and the 65 seconds the stream has run on the monotonic clock.
-  const HOUR_MS = 3600000;
+  // The 65 seconds the stream has run on the monotonic clock.
   const RUN_MS = 65000;
 
   /* Each form places the stream's wall start against the clock's now() at the first tick, which comes one monitor interval after the monitor starts: a forward
@@ -5544,9 +5745,8 @@ describe("monitorPlaybackHealth: the running time a status counts through a step
 
 describe("monitorPlaybackHealth: the client count a status carries through a step of the wall clock", () => {
 
-  // How long an HLS client counts past its last request, a copy of clients.ts's HLS_CLIENT_TTL, which the module does not export, and the wall clock's step.
+  // How long an HLS client counts past its last request, a copy of clients.ts's HLS_CLIENT_TTL, which the module does not export.
   const HLS_CLIENT_TTL = 30000;
-  const HOUR_MS = 3600000;
 
   // The last tick at or inside an HLS client's time to live from the monitor's start, at which the strict comparison still counts the client.
   const LAST_TICK_INSIDE = Math.floor(HLS_CLIENT_TTL / MONITOR_INTERVAL);
@@ -5556,7 +5756,7 @@ describe("monitorPlaybackHealth: the client count a status carries through a ste
    * monitor's tick, so its two points are ticks: the last one at or inside the time to live, and the first one past it. The client registers as the monitor
    * starts, at the reading its first tick counts from.
    */
-  for(const [ index, [ direction, stepMs ] ] of ([ [ "forward", HOUR_MS ], [ "back", -HOUR_MS ] ] as const).entries()) {
+  for(const [ index, [ direction, stepMs ] ] of STEPS.entries()) {
 
     test("a status counts an HLS client through its time to live and drops it at the first tick past it when the time of day steps " + direction + " an hour",
       async () => {
@@ -5601,8 +5801,6 @@ describe("monitorPlaybackHealth: the playback windows through a step of the time
    * ticks: not taken at the last tick short of the window's span, and taken at the first tick at or past it. A row ticks every two seconds unless it says
    * otherwise, the read of index zero landing at two seconds.
    */
-  const HOUR_MS = 3600000;
-  const STEPS = [ [ "forward", HOUR_MS ], [ "back", -HOUR_MS ] ] as const;
 
   // The grace a page navigation arms, which spaces a deferred proactive reload's tries. Held here as a literal on purpose: the monitor's own table is closure
   // scoped, so asserting the contracted value from outside is what makes a change to it visible.

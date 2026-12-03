@@ -642,43 +642,49 @@ describe("the variant scheduler and the chooser", () => {
     const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
     const clock = new TestClock(BASE_TIME_MS);
     const restore = useStreamsOnClock(clock);
-    const disposeHealth = await useLearnedSizeStore();
-    const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
-    const handler = createPrerollSettingsHandler(encoder);
-    const next = candidateWith({ captureAtPreset: false, captureCodecs: ["h264"], qualityPreset: "4k" });
-    const fitted = keyAt("h264", { height: 956, width: 1700 });
-    const preset = keyAt("h264", { height: 2160, width: 3840 });
-    const entry = registerCapture({ health: "healthy", startMonotonic: clock.monotonic() - PREROLL_SETTLE_MS });
 
     try {
 
-      recordDeliveredSize("cbs", getSourceDomain("cbs"), { height: 956, width: 1700 });
+      const disposeHealth = await useLearnedSizeStore();
+      const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
+      const handler = createPrerollSettingsHandler(encoder);
+      const next = candidateWith({ captureAtPreset: false, captureCodecs: ["h264"], qualityPreset: "4k" });
+      const fitted = keyAt("h264", { height: 956, width: 1700 });
+      const preset = keyAt("h264", { height: 2160, width: 3840 });
+      const entry = registerCapture({ health: "healthy", startMonotonic: clock.monotonic() - PREROLL_SETTLE_MS });
 
-      assert.equal(isPrerollReady(preset), false, "precondition: the candidate preset's baseline variant is not ready");
-      assert.equal(isPrerollReady(fitted), false, "precondition: and neither is the learned source's fitted variant");
+      try {
 
-      await handler([{ current: "4k", path: "streaming.qualityPreset", previous: CONFIG.streaming.qualityPreset }], next);
-      await flushMicrotasks();
+        recordDeliveredSize("cbs", getSourceDomain("cbs"), { height: 956, width: 1700 });
 
-      assert.deepEqual(startedKeys(encoder), [preset], "the candidate preset's variant takes the one slot, and the fitted variant waits behind it");
+        assert.equal(isPrerollReady(preset), false, "precondition: the candidate preset's baseline variant is not ready");
+        assert.equal(isPrerollReady(fitted), false, "precondition: and neither is the learned source's fitted variant");
 
-      encoder.runs[0]?.release(new Error("The row fails this encode."));
-      await flushMicrotasks();
+        await handler([{ current: "4k", path: "streaming.qualityPreset", previous: CONFIG.streaming.qualityPreset }], next);
+        await flushMicrotasks();
 
-      assert.deepEqual(startedKeys(encoder), [ preset, fitted ], "the freed slot goes to the fitted variant");
+        assert.deepEqual(startedKeys(encoder), [preset], "the candidate preset's variant takes the one slot, and the fitted variant waits behind it");
 
-      encoder.releaseAll();
-      await flushMicrotasks();
+        encoder.runs[0]?.release(new Error("The row fails this encode."));
+        await flushMicrotasks();
 
-      assert.equal(isPrerollReady(fitted), true, "the fitted variant completed");
-      assert.equal(isPrerollReady(preset), false, "and the failed 4K encode stored nothing");
-      assert.deepEqual(warn.mock.calls.map((call) => call.arguments[1]), [prerollVariantId(preset)], "the one warning is the failed 4K encode's");
+        assert.deepEqual(startedKeys(encoder), [ preset, fitted ], "the freed slot goes to the fitted variant");
+
+        encoder.releaseAll();
+        await flushMicrotasks();
+
+        assert.equal(isPrerollReady(fitted), true, "the fitted variant completed");
+        assert.equal(isPrerollReady(preset), false, "and the failed 4K encode stored nothing");
+        assert.deepEqual(warn.mock.calls.map((call) => call.arguments[1]), [prerollVariantId(preset)], "the one warning is the failed 4K encode's");
+      } finally {
+
+        encoder.releaseAll();
+        removeStream(entry);
+        await disposeHealth();
+      }
     } finally {
 
-      encoder.releaseAll();
-      removeStream(entry);
       restore();
-      await disposeHealth();
     }
   });
 
@@ -1035,36 +1041,42 @@ describe("the settle gate", () => {
 
     const clock = new TestClock(BASE_TIME_MS);
     const restore = useStreamsOnClock(clock);
-    const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
-    const entry = registerCapture({ startMonotonic: clock.monotonic() });
 
     try {
 
-      const asked = ensurePrerollVariant(gateKey(201), encoder);
+      const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
+      const entry = registerCapture({ startMonotonic: clock.monotonic() });
 
-      await flushMicrotasks();
+      try {
 
-      assert.equal(encoder.runs.length, 0, "the ask waits behind a capture stream that has just registered");
+        const asked = ensurePrerollVariant(gateKey(201), encoder);
 
-      clock.advance(PREROLL_SETTLE_MS / 2);
-      setHealth({ entry, health: "healthy" });
-      clock.advance((PREROLL_SETTLE_MS / 2) - 1);
-      await flushMicrotasks();
+        await flushMicrotasks();
 
-      assert.equal(encoder.runs.length, 0, "and still waits a millisecond short of the settle period, with its status healthy");
+        assert.equal(encoder.runs.length, 0, "the ask waits behind a capture stream that has just registered");
 
-      clock.advance(1);
-      await flushMicrotasks();
+        clock.advance(PREROLL_SETTLE_MS / 2);
+        setHealth({ entry, health: "healthy" });
+        clock.advance((PREROLL_SETTLE_MS / 2) - 1);
+        await flushMicrotasks();
 
-      assert.deepEqual(startedKeys(encoder), [gateKey(201)], "the settle timer starts it the instant the stream settles");
+        assert.equal(encoder.runs.length, 0, "and still waits a millisecond short of the settle period, with its status healthy");
 
-      encoder.releaseAll();
+        clock.advance(1);
+        await flushMicrotasks();
 
-      assert.equal(await asked, true, "and the ask resolves ready");
+        assert.deepEqual(startedKeys(encoder), [gateKey(201)], "the settle timer starts it the instant the stream settles");
+
+        encoder.releaseAll();
+
+        assert.equal(await asked, true, "and the ask resolves ready");
+      } finally {
+
+        encoder.releaseAll();
+        removeStream(entry);
+      }
     } finally {
 
-      encoder.releaseAll();
-      removeStream(entry);
       restore();
     }
   });
@@ -1080,32 +1092,38 @@ describe("the settle gate", () => {
 
       const clock = new TestClock(BASE_TIME_MS);
       const restore = useStreamsOnClock(clock);
-      const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
-      const entry = registerCapture({ health: "healthy", startMonotonic: clock.monotonic() });
 
       try {
 
-        clock.stepWall(stepMs);
+        const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
+        const entry = registerCapture({ health: "healthy", startMonotonic: clock.monotonic() });
 
-        const asked = ensurePrerollVariant(gateKey(height), encoder);
+        try {
 
-        clock.advance(PREROLL_SETTLE_MS - 1);
-        await flushMicrotasks();
+          clock.stepWall(stepMs);
 
-        assert.equal(encoder.runs.length, 0, "the ask waits a millisecond short of the settle period");
+          const asked = ensurePrerollVariant(gateKey(height), encoder);
 
-        clock.advance(1);
-        await flushMicrotasks();
+          clock.advance(PREROLL_SETTLE_MS - 1);
+          await flushMicrotasks();
 
-        assert.deepEqual(startedKeys(encoder), [gateKey(height)], "and starts the instant the stream settles");
+          assert.equal(encoder.runs.length, 0, "the ask waits a millisecond short of the settle period");
 
-        encoder.releaseAll();
+          clock.advance(1);
+          await flushMicrotasks();
 
-        assert.equal(await asked, true, "and the ask resolves ready");
+          assert.deepEqual(startedKeys(encoder), [gateKey(height)], "and starts the instant the stream settles");
+
+          encoder.releaseAll();
+
+          assert.equal(await asked, true, "and the ask resolves ready");
+        } finally {
+
+          encoder.releaseAll();
+          removeStream(entry);
+        }
       } finally {
 
-        encoder.releaseAll();
-        removeStream(entry);
         restore();
       }
     });
@@ -1115,39 +1133,45 @@ describe("the settle gate", () => {
 
     const clock = new TestClock(BASE_TIME_MS);
     const restore = useStreamsOnClock(clock);
-    const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
-    const entry = registerCapture({ startMonotonic: clock.monotonic() - PREROLL_SETTLE_MS });
 
     try {
 
-      const asked = ensurePrerollVariant(gateKey(202), encoder);
+      const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
+      const entry = registerCapture({ startMonotonic: clock.monotonic() - PREROLL_SETTLE_MS });
 
-      await flushMicrotasks();
+      try {
 
-      assert.equal(encoder.runs.length, 0, "a stream with no status has not settled, whatever its age");
+        const asked = ensurePrerollVariant(gateKey(202), encoder);
 
-      setHealth({ entry, health: "healthy" });
-      await flushMicrotasks();
+        await flushMicrotasks();
 
-      assert.equal(encoder.runs.length, 0, "a status arriving is no event the scheduler hears, so the ask waits for the timer");
+        assert.equal(encoder.runs.length, 0, "a stream with no status has not settled, whatever its age");
 
-      clock.advance(PREROLL_SETTLE_MS - 1);
-      await flushMicrotasks();
+        setHealth({ entry, health: "healthy" });
+        await flushMicrotasks();
 
-      assert.equal(encoder.runs.length, 0, "and the timer does not look again before one settle period has passed");
+        assert.equal(encoder.runs.length, 0, "a status arriving is no event the scheduler hears, so the ask waits for the timer");
 
-      clock.advance(1);
-      await flushMicrotasks();
+        clock.advance(PREROLL_SETTLE_MS - 1);
+        await flushMicrotasks();
 
-      assert.deepEqual(startedKeys(encoder), [gateKey(202)], "the timer one settle period after the deferral finds the stream settled and starts the ask");
+        assert.equal(encoder.runs.length, 0, "and the timer does not look again before one settle period has passed");
 
-      encoder.releaseAll();
+        clock.advance(1);
+        await flushMicrotasks();
 
-      assert.equal(await asked, true, "and the ask resolves ready");
+        assert.deepEqual(startedKeys(encoder), [gateKey(202)], "the timer one settle period after the deferral finds the stream settled and starts the ask");
+
+        encoder.releaseAll();
+
+        assert.equal(await asked, true, "and the ask resolves ready");
+      } finally {
+
+        encoder.releaseAll();
+        removeStream(entry);
+      }
     } finally {
 
-      encoder.releaseAll();
-      removeStream(entry);
       restore();
     }
   });
@@ -1156,40 +1180,46 @@ describe("the settle gate", () => {
 
     const clock = new TestClock(BASE_TIME_MS);
     const restore = useStreamsOnClock(clock);
-    const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
-    const entry = registerCapture({ health: "recovering", startMonotonic: clock.monotonic() - PREROLL_SETTLE_MS });
 
     try {
 
-      const asked = ensurePrerollVariant(gateKey(203), encoder);
+      const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
+      const entry = registerCapture({ health: "recovering", startMonotonic: clock.monotonic() - PREROLL_SETTLE_MS });
 
-      await flushMicrotasks();
+      try {
 
-      assert.equal(encoder.runs.length, 0, "a recovering stream has not settled");
+        const asked = ensurePrerollVariant(gateKey(203), encoder);
 
-      clock.advance(PREROLL_SETTLE_MS);
-      await flushMicrotasks();
+        await flushMicrotasks();
 
-      assert.equal(encoder.runs.length, 0, "the timer finds it still recovering, so the ask still waits");
+        assert.equal(encoder.runs.length, 0, "a recovering stream has not settled");
 
-      setHealth({ entry, health: "healthy" });
-      clock.advance(PREROLL_SETTLE_MS - 1);
-      await flushMicrotasks();
+        clock.advance(PREROLL_SETTLE_MS);
+        await flushMicrotasks();
 
-      assert.equal(encoder.runs.length, 0, "the re-armed timer does not look again before one settle period has passed");
+        assert.equal(encoder.runs.length, 0, "the timer finds it still recovering, so the ask still waits");
 
-      clock.advance(1);
-      await flushMicrotasks();
+        setHealth({ entry, health: "healthy" });
+        clock.advance(PREROLL_SETTLE_MS - 1);
+        await flushMicrotasks();
 
-      assert.deepEqual(startedKeys(encoder), [gateKey(203)], "the re-armed timer finds it healthy and starts the ask");
+        assert.equal(encoder.runs.length, 0, "the re-armed timer does not look again before one settle period has passed");
 
-      encoder.releaseAll();
+        clock.advance(1);
+        await flushMicrotasks();
 
-      assert.equal(await asked, true, "and the ask resolves ready");
+        assert.deepEqual(startedKeys(encoder), [gateKey(203)], "the re-armed timer finds it healthy and starts the ask");
+
+        encoder.releaseAll();
+
+        assert.equal(await asked, true, "and the ask resolves ready");
+      } finally {
+
+        encoder.releaseAll();
+        removeStream(entry);
+      }
     } finally {
 
-      encoder.releaseAll();
-      removeStream(entry);
       restore();
     }
   });
@@ -1198,26 +1228,32 @@ describe("the settle gate", () => {
 
     const clock = new TestClock(BASE_TIME_MS);
     const restore = useStreamsOnClock(clock);
-    const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
-    const entry = makeRegistryEntry({ identity: makeNativeIdentity() });
-
-    registerStream(entry);
 
     try {
 
-      const asks = [ ensurePrerollVariant(gateKey(204), encoder), ensurePrerollVariant(gateKey(205), encoder) ];
+      const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
+      const entry = makeRegistryEntry({ identity: makeNativeIdentity() });
 
-      await flushMicrotasks();
+      registerStream(entry);
 
-      assert.equal(encoder.inFlight, PREROLL_ENCODE_CONCURRENCY, "every ask started at once, the native stream young and with no status");
+      try {
 
-      encoder.releaseAll();
+        const asks = [ ensurePrerollVariant(gateKey(204), encoder), ensurePrerollVariant(gateKey(205), encoder) ];
 
-      assert.deepEqual(await Promise.all(asks), [ true, true ], "and every ask resolves ready");
+        await flushMicrotasks();
+
+        assert.equal(encoder.inFlight, PREROLL_ENCODE_CONCURRENCY, "every ask started at once, the native stream young and with no status");
+
+        encoder.releaseAll();
+
+        assert.deepEqual(await Promise.all(asks), [ true, true ], "and every ask resolves ready");
+      } finally {
+
+        encoder.releaseAll();
+        removeStream(entry);
+      }
     } finally {
 
-      encoder.releaseAll();
-      removeStream(entry);
       restore();
     }
   });
@@ -1226,45 +1262,51 @@ describe("the settle gate", () => {
 
     const clock = new TestClock(BASE_TIME_MS);
     const restore = useStreamsOnClock(clock);
-    const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
-    const first = registerCapture({ health: "healthy", startMonotonic: clock.monotonic() });
-    const stagger = PREROLL_SETTLE_MS / 4;
-
-    clock.advance(stagger);
-
-    const second = registerCapture({ health: "healthy", startMonotonic: clock.monotonic() });
 
     try {
 
-      const asked = ensurePrerollVariant(gateKey(206), encoder);
+      const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
+      const first = registerCapture({ health: "healthy", startMonotonic: clock.monotonic() });
+      const stagger = PREROLL_SETTLE_MS / 4;
 
-      await flushMicrotasks();
+      clock.advance(stagger);
 
-      assert.equal(encoder.runs.length, 0, "the ask waits behind the young streams");
+      const second = registerCapture({ health: "healthy", startMonotonic: clock.monotonic() });
 
-      clock.advance(PREROLL_SETTLE_MS - stagger);
-      await flushMicrotasks();
+      try {
 
-      assert.equal(encoder.runs.length, 0, "the first stream's settle instant finds the second still young, so the ask waits");
+        const asked = ensurePrerollVariant(gateKey(206), encoder);
 
-      clock.advance(stagger - 1);
-      await flushMicrotasks();
+        await flushMicrotasks();
 
-      assert.equal(encoder.runs.length, 0, "and still waits a millisecond short of the second stream's settle instant");
+        assert.equal(encoder.runs.length, 0, "the ask waits behind the young streams");
 
-      clock.advance(1);
-      await flushMicrotasks();
+        clock.advance(PREROLL_SETTLE_MS - stagger);
+        await flushMicrotasks();
 
-      assert.deepEqual(startedKeys(encoder), [gateKey(206)], "the timer re-armed for the second stream's settle instant starts the ask");
+        assert.equal(encoder.runs.length, 0, "the first stream's settle instant finds the second still young, so the ask waits");
 
-      encoder.releaseAll();
+        clock.advance(stagger - 1);
+        await flushMicrotasks();
 
-      assert.equal(await asked, true, "and the ask resolves ready");
+        assert.equal(encoder.runs.length, 0, "and still waits a millisecond short of the second stream's settle instant");
+
+        clock.advance(1);
+        await flushMicrotasks();
+
+        assert.deepEqual(startedKeys(encoder), [gateKey(206)], "the timer re-armed for the second stream's settle instant starts the ask");
+
+        encoder.releaseAll();
+
+        assert.equal(await asked, true, "and the ask resolves ready");
+      } finally {
+
+        encoder.releaseAll();
+        removeStream(first);
+        removeStream(second);
+      }
     } finally {
 
-      encoder.releaseAll();
-      removeStream(first);
-      removeStream(second);
       restore();
     }
   });
@@ -1273,44 +1315,50 @@ describe("the settle gate", () => {
 
     const clock = new TestClock(BASE_TIME_MS);
     const restore = useStreamsOnClock(clock);
-    const beside = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
-    const alone = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
-    const entry = registerCapture({ health: "healthy", startMonotonic: clock.monotonic() - PREROLL_SETTLE_MS });
 
     try {
 
-      const besideAsks = [ ensurePrerollVariant(gateKey(207), beside), ensurePrerollVariant(gateKey(208), beside) ];
+      const beside = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
+      const alone = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
+      const entry = registerCapture({ health: "healthy", startMonotonic: clock.monotonic() - PREROLL_SETTLE_MS });
 
-      await flushMicrotasks();
+      try {
 
-      assert.equal(beside.inFlight, 1, "one encode runs beside the settled stream");
+        const besideAsks = [ ensurePrerollVariant(gateKey(207), beside), ensurePrerollVariant(gateKey(208), beside) ];
 
-      beside.runs[0]?.release();
-      await flushMicrotasks();
+        await flushMicrotasks();
 
-      assert.equal(beside.runs.length, 2, "the freed slot starts the queued ask");
+        assert.equal(beside.inFlight, 1, "one encode runs beside the settled stream");
 
-      beside.releaseAll();
+        beside.runs[0]?.release();
+        await flushMicrotasks();
 
-      assert.deepEqual(await Promise.all(besideAsks), [ true, true ], "every ask resolves ready");
-      assert.equal(beside.peakInFlight, 1, "and never two at once beside the stream");
+        assert.equal(beside.runs.length, 2, "the freed slot starts the queued ask");
 
-      removeStream(entry);
+        beside.releaseAll();
 
-      const aloneAsks = [ ensurePrerollVariant(gateKey(209), alone), ensurePrerollVariant(gateKey(210), alone) ];
+        assert.deepEqual(await Promise.all(besideAsks), [ true, true ], "every ask resolves ready");
+        assert.equal(beside.peakInFlight, 1, "and never two at once beside the stream");
 
-      await flushMicrotasks();
+        removeStream(entry);
 
-      assert.equal(alone.inFlight, PREROLL_ENCODE_CONCURRENCY, "with no stream registered, the asks start at once");
+        const aloneAsks = [ ensurePrerollVariant(gateKey(209), alone), ensurePrerollVariant(gateKey(210), alone) ];
 
-      alone.releaseAll();
+        await flushMicrotasks();
 
-      assert.deepEqual(await Promise.all(aloneAsks), [ true, true ], "and every ask resolves ready");
+        assert.equal(alone.inFlight, PREROLL_ENCODE_CONCURRENCY, "with no stream registered, the asks start at once");
+
+        alone.releaseAll();
+
+        assert.deepEqual(await Promise.all(aloneAsks), [ true, true ], "and every ask resolves ready");
+      } finally {
+
+        beside.releaseAll();
+        alone.releaseAll();
+        removeStream(entry);
+      }
     } finally {
 
-      beside.releaseAll();
-      alone.releaseAll();
-      removeStream(entry);
       restore();
     }
   });
@@ -1319,47 +1367,52 @@ describe("the settle gate", () => {
 
     const clock = new TestClock(BASE_TIME_MS);
     const restore = useStreamsOnClock(clock);
-    const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
-    let entry: StreamRegistryEntry | undefined;
 
     try {
 
-      const running = ensurePrerollVariant(gateKey(214), encoder);
+      const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
+      let entry: StreamRegistryEntry | undefined;
 
-      await flushMicrotasks();
+      try {
 
-      assert.deepEqual(startedKeys(encoder), [gateKey(214)], "precondition: with no stream registered the encode starts at once");
+        const running = ensurePrerollVariant(gateKey(214), encoder);
 
-      entry = registerCapture({ startMonotonic: clock.monotonic() });
+        await flushMicrotasks();
 
-      const held = ensurePrerollVariant(gateKey(215), encoder);
+        assert.deepEqual(startedKeys(encoder), [gateKey(214)], "precondition: with no stream registered the encode starts at once");
 
-      await flushMicrotasks();
+        entry = registerCapture({ startMonotonic: clock.monotonic() });
 
-      assert.equal(encoder.runs.length, 1, "the ask made beside the young stream is held");
+        const held = ensurePrerollVariant(gateKey(215), encoder);
 
-      encoder.runs[0]?.release();
+        await flushMicrotasks();
 
-      assert.equal(await running, true, "the running encode completes");
-      assert.equal(isPrerollReady(gateKey(214)), true, "and its variant is stored and ready");
+        assert.equal(encoder.runs.length, 1, "the ask made beside the young stream is held");
 
-      await flushMicrotasks();
+        encoder.runs[0]?.release();
 
-      assert.equal(encoder.runs.length, 1, "while the queued ask stays held behind the young stream");
+        assert.equal(await running, true, "the running encode completes");
+        assert.equal(isPrerollReady(gateKey(214)), true, "and its variant is stored and ready");
 
-      removeStream(entry);
-      drainPrerollEncodes();
-      encoder.releaseAll();
+        await flushMicrotasks();
 
-      assert.equal(await held, true, "and the held ask resolves ready once the stream has gone");
-    } finally {
-
-      encoder.releaseAll();
-
-      if(entry) {
+        assert.equal(encoder.runs.length, 1, "while the queued ask stays held behind the young stream");
 
         removeStream(entry);
+        drainPrerollEncodes();
+        encoder.releaseAll();
+
+        assert.equal(await held, true, "and the held ask resolves ready once the stream has gone");
+      } finally {
+
+        encoder.releaseAll();
+
+        if(entry) {
+
+          removeStream(entry);
+        }
       }
+    } finally {
 
       restore();
     }
@@ -1369,34 +1422,40 @@ describe("the settle gate", () => {
 
     const clock = new TestClock(BASE_TIME_MS);
     const restore = useStreamsOnClock(clock);
-    const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
-    const entry = registerCapture({ startMonotonic: clock.monotonic() });
 
     try {
 
-      const asked = ensurePrerollVariant(gateKey(211), encoder);
+      const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
+      const entry = registerCapture({ startMonotonic: clock.monotonic() });
 
-      await flushMicrotasks();
+      try {
 
-      assert.equal(encoder.runs.length, 0, "precondition: the ask waits behind the young stream");
+        const asked = ensurePrerollVariant(gateKey(211), encoder);
 
-      removeStream(entry);
-      await flushMicrotasks();
+        await flushMicrotasks();
 
-      assert.equal(encoder.runs.length, 0, "the stream's removal alone reaches no drain, so the ask still waits");
+        assert.equal(encoder.runs.length, 0, "precondition: the ask waits behind the young stream");
 
-      drainPrerollEncodes();
-      await flushMicrotasks();
+        removeStream(entry);
+        await flushMicrotasks();
 
-      assert.deepEqual(startedKeys(encoder), [gateKey(211)], "the drain finds no capture stream and starts the ask");
+        assert.equal(encoder.runs.length, 0, "the stream's removal alone reaches no drain, so the ask still waits");
 
-      encoder.releaseAll();
+        drainPrerollEncodes();
+        await flushMicrotasks();
 
-      assert.equal(await asked, true, "and the ask resolves ready");
+        assert.deepEqual(startedKeys(encoder), [gateKey(211)], "the drain finds no capture stream and starts the ask");
+
+        encoder.releaseAll();
+
+        assert.equal(await asked, true, "and the ask resolves ready");
+      } finally {
+
+        encoder.releaseAll();
+        removeStream(entry);
+      }
     } finally {
 
-      encoder.releaseAll();
-      removeStream(entry);
       restore();
     }
   });
@@ -1407,29 +1466,35 @@ describe("the settle gate", () => {
 
     const clock = new TestClock(BASE_TIME_MS);
     const restore = useStreamsOnClock(clock);
-    const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
-    const entry = registerCapture({ health: "healthy", startMonotonic: clock.monotonic() });
 
     try {
 
-      const asked = ensurePrerollVariant(gateKey(213), encoder);
+      const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
+      const entry = registerCapture({ health: "healthy", startMonotonic: clock.monotonic() });
 
-      await flushMicrotasks();
+      try {
 
-      assert.equal(encoder.runs.length, 0, "precondition: the ask waits behind the young stream");
+        const asked = ensurePrerollVariant(gateKey(213), encoder);
 
-      terminateStream(entry.id, entry.info.storeKey, "settle gate test");
-      await flushMicrotasks();
+        await flushMicrotasks();
 
-      assert.deepEqual(startedKeys(encoder), [gateKey(213)], "the termination left no capture stream and started the ask at once");
+        assert.equal(encoder.runs.length, 0, "precondition: the ask waits behind the young stream");
 
-      encoder.releaseAll();
+        terminateStream(entry.id, entry.info.storeKey, "settle gate test");
+        await flushMicrotasks();
 
-      assert.equal(await asked, true, "and the ask resolves ready");
+        assert.deepEqual(startedKeys(encoder), [gateKey(213)], "the termination left no capture stream and started the ask at once");
+
+        encoder.releaseAll();
+
+        assert.equal(await asked, true, "and the ask resolves ready");
+      } finally {
+
+        encoder.releaseAll();
+        removeStream(entry);
+      }
     } finally {
 
-      encoder.releaseAll();
-      removeStream(entry);
       restore();
     }
   });

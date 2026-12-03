@@ -13,15 +13,16 @@
  * The provider runs on the clock its entry is handed, the system clock unless a row hands one. A row whose walk reaches the poll's sleep and hands no clock
  * puts its pauses on the runner's mock timers through mockPagePauses and awaits the walk through the settle it returns, which steps the mocked clock until the
  * walk answers. Each row enables the mock itself, never the file for every row, so a tune row's bound stays on the real timer it arms in production. The
- * discovery rows whose walk reaches that sleep enable it through mockPagePauses; the rows that move a tune's or a guide load's own bounds, the silent
- * interceptor's tune timeout, the fallback guide load that never finishes and the guide waits, enable it directly; the discovery guide load that never
- * finishes runs on a test clock the row hands the walk; every other row runs on the real timers.
+ * discovery rows whose walk reaches that sleep enable it through mockPagePauses; the rows that move a tune's or a guide load's own bounds, the fallback guide
+ * load that never finishes and the tune whose stream ends during its signal wait, enable it directly; the silent interceptor's tune timeout, the walk's lineup
+ * wait and the discovery guide load that never finishes run on a test clock the row hands the tune or the walk, because the page wait measures their windows on
+ * the monotonic reading, which the runner's mock timers never move; every other row runs on the real timers.
  */
 import type { ChannelSelectionProfile, DiscoveredChannel, Nullable } from "../../types/index.ts";
 import type { FakePage, PauseSettle } from "../../testing.helpers.ts";
 import { LOG, extractDomain, formatProseDuration, registerAbortController, runWithStreamContext, unregisterAbortController } from "../../utils/index.ts";
 import { afterEach, describe, test } from "node:test";
-import { loadedUrlsOf, makeFakePage, mockPagePauses, nthOf, settleOnMockTimers } from "../../testing.helpers.ts";
+import { loadedUrlsOf, makeFakePage, mockPagePauses, nthOf, rowClock } from "../../testing.helpers.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import { NAVIGATION_RELEASE_MARGIN_MS } from "../../browser/navigation.ts";
@@ -320,10 +321,12 @@ describe("DirecTV direct tune outcomes", () => {
   /**
    * Resolves a direct URL for a channel on a fresh page that already holds the lineup, then starts the strategy's execute on that page, which waits for the
    * interceptor's tune signal.
-   * @param options - Whether the page's guide loads reject, for the logo click fallback's fast exit.
+   * @param options - The clock the tune and the page double's stamps run on, the system clock unless the row hands one, and whether the page's guide loads
+   *   reject, for the logo click fallback's fast exit.
    * @returns The page double and the strategy's pending result.
    */
-  async function startTune(options: { gotoRejects?: boolean } = {}): Promise<{ fake: FakePage; result: ReturnType<typeof directvProvider.strategy.execute> }> {
+  async function startTune(options: { clock?: Clock; gotoRejects?: boolean } = {}): Promise<{ fake: FakePage;
+    result: ReturnType<typeof directvProvider.strategy.execute>; }> {
 
     const fake = makeDirectvPage(options);
 
@@ -331,7 +334,7 @@ describe("DirecTV direct tune outcomes", () => {
 
     fake.emit("console", lineupMessage(FIRST_LINEUP));
 
-    return { fake, result: directvProvider.strategy.execute(fake.page, directvProfile("Alpha Network")) };
+    return { fake, result: directvProvider.strategy.execute(fake.page, directvProfile("Alpha Network"), { clock: options.clock }) };
   }
 
   test("a tune the interceptor reports done succeeds as a direct tune and keeps the channel's entry", async () => {
@@ -364,19 +367,17 @@ describe("DirecTV direct tune outcomes", () => {
      * the interceptor's 10 second budget and 2 seconds over.
      */
     const tuneTimeoutMs = 12000;
-
-    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
-
+    const clock = new TestClock();
     const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
-    const { fake, result } = await startTune({ gotoRejects: true });
+    const { fake, result } = await startTune({ clock, gotoRejects: true });
 
     await immediate();
-    t.mock.timers.tick(tuneTimeoutMs - 1);
+    clock.advance(tuneTimeoutMs - 1);
     await immediate();
 
     assert.equal(fake.navigations.length, 0, "no fallback load starts while the tune timeout runs");
 
-    t.mock.timers.tick(1);
+    clock.advance(1);
 
     assert.deepEqual(await result, { guideUnavailable: true, reason: "DirecTV guide failed to load for the logo click fallback.", success: false },
       "the fallback ran once the wait gave up, and its failed guide load answered the tune");
@@ -477,17 +478,19 @@ describe("DirecTV's guide waits", () => {
     assert.equal(fake.selectorWaits.length, 0, "and its logo wait ended with the stream before it began");
   });
 
-  test("a walk's lineup wait holds the discovery budget as its ceiling and its stall window, the interceptor's own budget bounding the read", async (t) => {
+  test("a walk's lineup wait holds the discovery budget as its ceiling and its stall window, the interceptor's own budget bounding the read", async () => {
 
-    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
-
-    const fake = makeDirectvPage();
-    const walk = directvProvider.discoverChannels(fake.page);
+    const { clock, settle } = rowClock();
+    const fake = makeDirectvPage({ clock });
+    const startedAt = clock.monotonic();
+    const walk = directvProvider.discoverChannels(fake.page, { clock });
 
     await guideLoad(fake);
 
-    assert.deepEqual((await settleOnMockTimers(walk, { maxSteps: 200, stepMs: 500, timers: t.mock.timers })).channels, [], "the walk answers nothing");
-    assert.equal(Date.now(), DISCOVERY_TIMEOUT, "once its lineup wait ended at the discovery budget");
+    const { channels } = await settle(walk);
+
+    assert.deepEqual(channels, [], "the walk answers nothing");
+    assert.equal(clock.monotonic() - startedAt, DISCOVERY_TIMEOUT, "once its lineup wait ended at the discovery budget");
   });
 });
 

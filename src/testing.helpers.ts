@@ -11,6 +11,8 @@
  *                             states otherwise, recording what was wired to it and each disposal)
  *   - cdp.helpers.ts          FakeCdpSession, FakeConnection, makeFakeCdpPage, CapturedCdpCommand, CdpAnswer, CdpSessionListenerOp (puppeteer CDP stubs),
  *                             driveProtocolTimeout (Puppeteer's own protocol timeout, driven with no Chrome)
+ *   - clock.helpers.ts        RowClock, rowClock (a row's test clock, seeded at an ordinary time of day, and the settle that steps it from deadline to deadline
+ *                             until a provider call answers)
  *   - configLeaves.helpers.ts listConfigLeafPaths (the configuration's leaf paths, for the reactivity drift tests)
  *   - document.helpers.ts     withDocument (a happy-dom document and window installed as the process globals for a body's duration, through the settling of
  *                             the promise an async body returns), seedVideoSelector, selectedVideoId (the id of the video the page-side selection answers),
@@ -56,6 +58,7 @@ export type { DocumentLifecycleEvent, FakePage, FakePageOptions, PageRequestOpti
 export type { FakeExecFile, FakeExecFileResult } from "./testing/exec.helpers.ts";
 export type { FrameChain, FrameChainLevel, FrameEvaluate } from "./testing/frameChain.helpers.ts";
 export type { PauseSettle, SettleOnMockTimersOptions } from "./testing/mockTimers.helpers.ts";
+export type { RowClock } from "./testing/clock.helpers.ts";
 export type { StreamStatusCollector } from "./testing/status.helpers.ts";
 export type { StylesheetBlock } from "./testing/stylesheet.helpers.ts";
 export type { TopLayerAnnouncement, TopLayerReading } from "./testing/topLayer.helpers.ts";
@@ -85,3 +88,4 @@ export { pendingBodyFetch } from "./testing/fetch.helpers.ts";
 export { mockPagePauses, settleOnMockTimers } from "./testing/mockTimers.helpers.ts";
 export { makeAfterSetupDeps, makePlayedSetupResult } from "./testing/tune.helpers.ts";
 export { readStylesheetBlocks } from "./testing/stylesheet.helpers.ts";
+export { rowClock } from "./testing/clock.helpers.ts";

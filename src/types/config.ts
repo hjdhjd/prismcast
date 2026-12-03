@@ -158,8 +158,8 @@ export interface HLSConfig {
   maxSegments: number;
 
   // Target duration for each HLS segment in seconds. Shorter segments reduce latency but increase overhead. 2 seconds provides good latency for live TV. The
-  // segmenter cuts a segment at the first fragment boundary once this much elapsed time has passed since the segment began, and the playlist advertises it as the
-  // target duration.
+  // segmenter cuts a segment at the first fragment boundary once the segment's elapsed time comes within half a keyframe interval of this duration, and the
+  // playlist advertises it as the target duration.
   segmentDuration: number;
 }
 

@@ -322,32 +322,45 @@ describe("recordRecoverySuccess", () => {
     assert.equal(metrics.currentRecoveryMethod, null, "in-progress state still cleared");
     assert.equal(metrics.totalRecoveryTimeMs, 500, "duration still accumulated since start time was set");
   });
+
+  test("answers the figure it measures, the one the total grows by, and null for a success no start stood behind", () => {
+
+    // The figure is what the recovery line and the stream's status read, so the answer and the total's growth are one measurement.
+    const metrics = createRecoveryMetrics();
+
+    recordRecoveryAttempt(metrics, RECOVERY_METHODS.sourceReload, BASE_TIME_MS);
+
+    assert.equal(recordRecoverySuccess(metrics, RECOVERY_METHODS.sourceReload, BASE_TIME_MS + 2500), 2500, "a success answers how long its recovery took");
+    assert.equal(metrics.totalRecoveryTimeMs, 2500, "and the total grows by that same figure");
+    assert.equal(recordRecoverySuccess(metrics, RECOVERY_METHODS.playUnmute, BASE_TIME_MS + 9000), null, "a success with no start measures nothing");
+    assert.equal(metrics.totalRecoveryTimeMs, 2500, "and the total stays");
+  });
 });
 
 describe("formatRecoveryDuration", () => {
 
-  test("formats elapsed milliseconds since startTime as seconds with one decimal", () => {
+  test("formats a duration in milliseconds as seconds with one decimal", () => {
 
-    // 10500ms elapsed -> "10.5s".
-    assert.equal(formatRecoveryDuration(BASE_TIME_MS, 1700000010500), "10.5s");
+    // 10500ms -> "10.5s".
+    assert.equal(formatRecoveryDuration(10500), "10.5s");
   });
 
   test("rounds to the nearest tenth at the boundary", () => {
 
     // 1499ms -> "1.5s" via toFixed(1).
-    assert.equal(formatRecoveryDuration(1700000009001, 1700000010500), "1.5s");
+    assert.equal(formatRecoveryDuration(1499), "1.5s");
   });
 
-  test("returns 0.0s for a startTime equal to now (zero elapsed)", () => {
+  test("returns 0.0s for a duration of zero", () => {
 
     // Boundary: zero elapsed.
-    assert.equal(formatRecoveryDuration(1700000010500, 1700000010500), "0.0s");
+    assert.equal(formatRecoveryDuration(0), "0.0s");
   });
 
-  test("handles a future startTime (negative elapsed) without throwing", () => {
+  test("handles a negative duration without throwing", () => {
 
     // Boundary: clock skew or out-of-order calls. The function does not guard against negative input; we lock the resulting "-N.Ns" rather than crashing.
-    assert.equal(formatRecoveryDuration(1700000011500, 1700000010500), "-1.0s");
+    assert.equal(formatRecoveryDuration(-1000), "-1.0s");
   });
 });
 

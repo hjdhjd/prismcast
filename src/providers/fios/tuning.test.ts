@@ -21,7 +21,7 @@ import type { FakePage, PendingPageCall } from "../../testing.helpers.ts";
 import type { FiosEntitlement, FiosLineupRead, FiosLineupRow } from "./tuning.ts";
 import { afterEach, describe, test } from "node:test";
 import { fiosProvider, readFiosLineup } from "./tuning.ts";
-import { firstOf, makeFakePage, registeredScript, settleOnMockTimers, withDocument } from "../../testing.helpers.ts";
+import { firstOf, makeFakePage, registeredScript, rowClock, withDocument } from "../../testing.helpers.ts";
 import { CONFIG } from "../../config/index.ts";
 import assert from "node:assert/strict";
 import { getProfileForUrl } from "../../config/profiles.ts";
@@ -1277,29 +1277,28 @@ describe("Fios TV tune flow", () => {
 
 describe("Fios TV's guide waits", () => {
 
-  test("a walk whose guide is still loading holds its row wait past the video timeout, to the walk's budget", async (t) => {
+  test("a walk whose guide is still loading holds its row wait past the video timeout, to the walk's budget", async () => {
 
     // A document still loading is progress, so the shared guide wait holds the walk's wait until the walk's own budget ends it, and the walk answers nothing.
-    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
-
-    const fake = makeFakePage({ documentReadyState: "interactive" });
-
-    const { channels } = await settleOnMockTimers(fiosProvider.discoverChannels(fake.page), { maxSteps: 200, stepMs: 500, timers: t.mock.timers });
+    const { clock, settle } = rowClock();
+    const fake = makeFakePage({ clock, documentReadyState: "interactive" });
+    const startedAt = clock.monotonic();
+    const { channels } = await settle(fiosProvider.discoverChannels(fake.page, { clock }));
 
     assert.deepEqual(channels, [], "the walk answers nothing");
-    assert.equal(Date.now(), DISCOVERY_WALK_TIMEOUT, "once the walk's budget ended its wait, past the video timeout");
+    assert.equal(clock.monotonic() - startedAt, DISCOVERY_WALK_TIMEOUT, "once the walk's budget ended its wait, past the video timeout");
   });
 
-  test("a walk whose store never holds the lineup holds its lineup read past the video timeout, to the walk's budget", async (t) => {
+  test("a walk whose store never holds the lineup holds its lineup read past the video timeout, to the walk's budget", async () => {
 
     // The rows render but the store answers no lineup while the document still loads, so the shared guide wait holds the read to the walk's budget.
-    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
-
-    const fake = makeFakePage({ documentReadyState: "interactive", onEvaluate: (call) => { call.resolve(null); }, onWaitForSelector: (call) => { call.resolve({}); } });
-
-    const { channels } = await settleOnMockTimers(fiosProvider.discoverChannels(fake.page), { maxSteps: 200, stepMs: 500, timers: t.mock.timers });
+    const { clock, settle } = rowClock();
+    const fake = makeFakePage({ clock, documentReadyState: "interactive", onEvaluate: (call) => { call.resolve(null); },
+      onWaitForSelector: (call) => { call.resolve({}); } });
+    const startedAt = clock.monotonic();
+    const { channels } = await settle(fiosProvider.discoverChannels(fake.page, { clock }));
 
     assert.deepEqual(channels, [], "the walk answers nothing");
-    assert.equal(Date.now(), DISCOVERY_WALK_TIMEOUT, "once the walk's budget ended its lineup read, past the video timeout");
+    assert.equal(clock.monotonic() - startedAt, DISCOVERY_WALK_TIMEOUT, "once the walk's budget ended its lineup read, past the video timeout");
   });
 });

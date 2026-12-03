@@ -576,25 +576,30 @@ describe("createPendingEntry: the stream's starts", () => {
     const clock = new TestClock(1700000000000);
     const restore = useStreamsOnClock(clock);
 
-    clock.stepWall(-3600000);
-
-    const validation = validateChannel("abc");
-
-    assert.ok(validation.valid, "precondition: the channel validates");
-
-    const entry = registerPendingStream({ channelName: "abc", clientAddress: null, req: makeReqRes({ headers: { host: "registration.test" } }).req,
-      sources: validation.sources });
-
     try {
 
-      assert.equal(entry.startTime, clock.now(), "the wall-clock start is the stream clock's now()");
-      assert.equal(entry.startMonotonic, clock.monotonic(), "the monotonic start its monotonic()");
-      assert.equal(entry.info.lastPlaylistRequest, clock.monotonic(), "and the access stamp the same monotonic reading");
+      clock.stepWall(-3600000);
+
+      const validation = validateChannel("abc");
+
+      assert.ok(validation.valid, "precondition: the channel validates");
+
+      const entry = registerPendingStream({ channelName: "abc", clientAddress: null, req: makeReqRes({ headers: { host: "registration.test" } }).req,
+        sources: validation.sources });
+
+      try {
+
+        assert.equal(entry.startTime, clock.now(), "the wall-clock start is the stream clock's now()");
+        assert.equal(entry.startMonotonic, clock.monotonic(), "the monotonic start its monotonic()");
+        assert.equal(entry.info.lastPlaylistRequest, clock.monotonic(), "and the access stamp the same monotonic reading");
+      } finally {
+
+        unregisterStream(entry.id);
+        deleteChannelStreamId(entry.info.storeKey);
+      }
     } finally {
 
       restore();
-      unregisterStream(entry.id);
-      deleteChannelStreamId(entry.info.storeKey);
     }
   });
 });

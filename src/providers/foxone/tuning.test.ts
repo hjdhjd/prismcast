@@ -10,13 +10,15 @@
  * when the cache is cold, which a row asserts by counting the reads a warm resolution makes, and it answers the first category member in DOM order. The verifier
  * rows read the category branch, which reads the cached lineup. Every station code and call sign here is invented for these rows.
  *
- * The guide's waits and the tune's wait for the player to decode hold their windows on the shared page wait, which the rows drive on mocked timers.
+ * The guide's waits and the tune's wait for the player to decode hold their windows on the shared page wait, which the rows drive on mocked timers, apart from
+ * the walk whose guide is still loading, which runs on a test clock the row hands its entry, because the page wait measures its stall on the monotonic
+ * reading, which the mocked timers never move.
  */
 import type { ChannelSelectionProfile, DiscoveredChannel, Nullable } from "../../types/index.ts";
 import type { FakePage, FakePageOptions, PendingPageCall } from "../../testing.helpers.ts";
 import { LOG, registerAbortController, runWithStreamContext, unregisterAbortController } from "../../utils/index.ts";
 import { afterEach, describe, test } from "node:test";
-import { makeFakePage, mockPagePauses, settleOnMockTimers } from "../../testing.helpers.ts";
+import { makeFakePage, mockPagePauses, rowClock, settleOnMockTimers } from "../../testing.helpers.ts";
 import { CONFIG } from "../../config/index.ts";
 import { DISCOVERY_WALK_TIMEOUT } from "../../browser/tuning/shared.ts";
 import assert from "node:assert/strict";
@@ -350,17 +352,16 @@ describe("Fox manifest verification", () => {
 
 describe("Fox's guide waits", () => {
 
-  test("a walk whose guide is still loading holds its grid wait past the video timeout, to the walk's budget", async (t) => {
+  test("a walk whose guide is still loading holds its grid wait past the video timeout, to the walk's budget", async () => {
 
     // A document still loading is progress, so the shared guide wait holds the walk's wait until the walk's own budget ends it, and the walk answers nothing.
-    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
-
-    const fake = makeFakePage({ documentReadyState: "interactive" });
-
-    const { channels } = await settleOnMockTimers(foxProvider.discoverChannels(fake.page), { maxSteps: 200, stepMs: 500, timers: t.mock.timers });
+    const { clock, settle } = rowClock();
+    const fake = makeFakePage({ clock, documentReadyState: "interactive" });
+    const startedAt = clock.monotonic();
+    const { channels } = await settle(foxProvider.discoverChannels(fake.page, { clock }));
 
     assert.deepEqual(channels, [], "the walk answers nothing");
-    assert.equal(Date.now(), DISCOVERY_WALK_TIMEOUT, "once the walk's budget ended its wait, past the video timeout");
+    assert.equal(clock.monotonic() - startedAt, DISCOVERY_WALK_TIMEOUT, "once the walk's budget ended its wait, past the video timeout");
   });
 
   test("a cold tune's walk holds its grid wait to the tune's window, giving a guide still loading up at the video timeout", async (t) => {

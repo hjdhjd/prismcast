@@ -3,7 +3,9 @@
  * tuning.test.ts: Unit tests for the Spectrum TV provider's watch-address construction, its durable lineup export, and its discovery read, which reads the guide
  * on every call. The guide is non-virtualized, so each evaluate round-trip reads every row rendered so far - which is what makes the provider drivable from the
  * general page double answering each read with a canned guide read, with no browser behind it, as YouTube TV's suite drives its provider. A read holds for the settle's
- * quiet window, so the rows run on mocked timers. A row that stops a walk holds the double's guide wait or its first read open and closes the page before answering it.
+ * quiet window, so the rows run on mocked timers, apart from the walk whose guide is still loading, which runs on a test clock the row hands its entry, because
+ * the page wait measures its stall on the monotonic reading, which the mocked timers never move. A row that stops a walk holds the double's guide wait or its
+ * first read open and closes the page before answering it.
  *
  * What these rows exist to assert is a single-source-of-truth property rather than a behavior: the watch address has exactly one construction site, and all three of
  * its consumers - the strategy's direct navigation, the cached-URL resolver, and the durable-lineup export - produce the identical string for the same channel. A
@@ -17,7 +19,7 @@ import type { ChannelSelectionProfile, Nullable } from "../../types/index.ts";
 import type { FakePage, FakePageOptions, PendingPageCall } from "../../testing.helpers.ts";
 import { LOG, formatProseDuration, runWithStreamContext } from "../../utils/index.ts";
 import { afterEach, describe, test } from "node:test";
-import { loadedUrlsOf, makeFakePage, mockPagePauses, settleOnMockTimers } from "../../testing.helpers.ts";
+import { loadedUrlsOf, makeFakePage, mockPagePauses, rowClock, settleOnMockTimers } from "../../testing.helpers.ts";
 import { CONFIG } from "../../config/index.ts";
 import { DISCOVERY_WALK_TIMEOUT } from "../../browser/tuning/shared.ts";
 import { NAVIGATION_RELEASE_MARGIN_MS } from "../../browser/navigation.ts";
@@ -497,16 +499,15 @@ describe("channel cache keys", () => {
 
 describe("Spectrum's guide waits", () => {
 
-  test("a walk whose guide is still loading holds its row wait past the video timeout, to the walk's budget", async (t) => {
+  test("a walk whose guide is still loading holds its row wait past the video timeout, to the walk's budget", async () => {
 
     // A document still loading is progress, so the shared guide wait holds the walk's wait until the walk's own budget ends it, and the walk answers nothing.
-    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
-
-    const fake = makeFakePage({ documentReadyState: "interactive" });
-
-    const { channels } = await settleOnMockTimers(spectrumProvider.discoverChannels(fake.page), { maxSteps: 200, stepMs: 500, timers: t.mock.timers });
+    const { clock, settle } = rowClock();
+    const fake = makeFakePage({ clock, documentReadyState: "interactive" });
+    const startedAt = clock.monotonic();
+    const { channels } = await settle(spectrumProvider.discoverChannels(fake.page, { clock }));
 
     assert.deepEqual(channels, [], "the walk answers nothing");
-    assert.equal(Date.now(), DISCOVERY_WALK_TIMEOUT, "once the walk's budget ended its wait, past the video timeout");
+    assert.equal(clock.monotonic() - startedAt, DISCOVERY_WALK_TIMEOUT, "once the walk's budget ended its wait, past the video timeout");
   });
 });

@@ -12,7 +12,8 @@
  * against a stale "test-stream-NN" placeholder that no real stream ever carries.
  *
  * Beside the entry, a stream's termination controller is registered here for the suites that drive setupStream, which takes the stream's signal from its
- * registration rather than registering one of its own.
+ * registration rather than registering one of its own, and the suites that read the idle sweep take the page an established entry holds, the sweep's cadence
+ * and the last sweep a window leaves short of its span from here.
  */
 import type { NativeProxy, NativeProxyStats } from "../native/proxy.ts";
 import type { NativeStreamIdentity, SourceAttempt, StreamRegistryEntry } from "./registry.ts";
@@ -23,6 +24,7 @@ import type { Clock } from "homebridge-plugin-utils";
 import { DEFAULTS } from "../config/userConfig.ts";
 import type { ManifestInterceptionResult } from "../browser/manifestInterceptor.ts";
 import type { Nullable } from "../types/index.ts";
+import type { Page } from "puppeteer-core";
 import { declareKeysOf } from "../testing.helpers.ts";
 import { generateStreamId } from "./setup.ts";
 import { getCaptureCodecString } from "./codec.ts";
@@ -114,8 +116,8 @@ export function makeNativeIdentity(overrides: Partial<NativeStreamIdentity> = {}
  * explicitly via overrides.streamIdStr.
  *
  * The two starts are read back to back from one clock, as a registration reads them: the stream clock, which a suite sets through useStreamsOnClock(), unless the
- * caller hands another. A suite whose clock stamps the entry needs to override neither start, and the access stamp's default of 0 reads as long ago on either
- * clock.
+ * caller hands another. A suite whose clock stamps the entry needs to override neither start, and the access stamp's default of 0 reads as long ago on the test
+ * clock, and on the system clock once the host has been up longer than the window a reader measures it against.
  *
  * @param overrides - Partial fields to override the defaults. Spread into the returned entry.
  * @param options - How the entry's starts are read.
@@ -197,4 +199,20 @@ export function registerStreamController(streamIdStr: string): RegisteredStreamC
   registerAbortController(streamIdStr, controller);
 
   return { controller, [Symbol.dispose]: (): void => { unregisterAbortController(streamIdStr); } };
+}
+
+// The page an established stream's entry holds, which marks its setup complete. It reports itself closed, so the teardown has no close to send to it.
+export const ESTABLISHED_PAGE = { isClosed: (): boolean => true } as unknown as Page;
+
+// The idle sweep's cadence, a copy of the interval app.ts's startIdleCleanup runs it on.
+export const SWEEP_INTERVAL_MS = 10000;
+
+/**
+ * Returns the last sweep a window leaves short of its span, a whole number of sweep intervals from the window's start, so the sweep after it is at the span.
+ * @param spanMs - The window's span.
+ * @returns How long after the window's start that sweep runs.
+ */
+export function lastSweepShortOf(spanMs: number): number {
+
+  return (Math.ceil(spanMs / SWEEP_INTERVAL_MS) - 1) * SWEEP_INTERVAL_MS;
 }

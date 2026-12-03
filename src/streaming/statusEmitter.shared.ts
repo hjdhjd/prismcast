@@ -83,8 +83,17 @@ export interface StreamStatus {
   hardwareAccelerated: boolean;
   health: StreamHealthStatus;
   id: number;
+
+  // The time of day the issue the stream's Last issue line names began, in epoch milliseconds. Null until the stream meets one.
   lastIssueTime: Nullable<number>;
+
+  // The issue the stream's Last issue line names. Null until the stream meets one.
   lastIssueType: Nullable<string>;
+
+  /* How long the stream's last recovery took in milliseconds, the figure its "Recovered in" line logs and the page shows in whole seconds, timed from the failure's
+   * start to the recovery the monitor confirmed. Null from the moment an issue begins until a recovery is confirmed, and null on a native stream's status.
+   */
+  lastRecoveryDurationMs: Nullable<number>;
   logoUrl: string;
   memoryBytes: number;
   nativeBandwidth: number;

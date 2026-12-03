@@ -15,25 +15,26 @@
  * fuzzy key. Both cases are one cache entry reachable by two names, so entry identity is what recognizes the row, and both are asserted below.
  *
  * A tune and a discovery walk run every wait, poll, pause and load between their steps - a click's settle, the profile screen's clear poll - on the clock their
- * entry is handed, so a row hands the provider a test clock of its own, which the page doubles read too, and awaits the provider through the settle rowClock
- * answers, which steps that clock from deadline to deadline until the provider answers. The page functions a row runs against a synthetic document arm timers
- * of their own, as a page does in Chrome, so a row that drives one of those bounds puts it on the runner's mock timers.
+ * entry is handed, so a row hands the provider a test clock of its own, which the page doubles read too, and awaits the provider through the settle the shared
+ * testing helpers' rowClock answers, which steps that clock from deadline to deadline until the provider answers. The page functions a row runs against a
+ * synthetic document arm timers of their own, as a page does in Chrome, so a row that drives one of those bounds puts it on the runner's mock timers.
  */
 import type { ChannelSelectionProfile, DocumentLoadBudget, Nullable } from "../../types/index.ts";
 import { DISCOVERY_WALK_TIMEOUT, normalizeChannelName } from "../../browser/tuning/shared.ts";
-import type { FakePage, PendingPageCall } from "../../testing.helpers.ts";
+import type { FakePage, PendingPageCall, RowClock } from "../../testing.helpers.ts";
 import { LOG, TimeLimitError, initDebugFilter, registerAbortController, retryOperation, runWithStreamContext, subscribeToLogs,
   unregisterAbortController } from "../../utils/index.ts";
-import { TestClock, advanceUntil, settle as settleQueue } from "homebridge-plugin-utils/testing";
+import { advanceUntil, settle as settleQueue } from "homebridge-plugin-utils/testing";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { findCurrentEabFromPrograms, huluProvider, readStatedRowTotal } from "./tuning.ts";
-import { flushMicrotasks, isDocumentReadinessRead, loadedUrlsOf, makeDocumentResponse, makeFakePage, withDocument } from "../../testing.helpers.ts";
+import { flushMicrotasks, isDocumentReadinessRead, loadedUrlsOf, makeDocumentResponse, makeFakePage, rowClock, withDocument } from "../../testing.helpers.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { HuluListingProgram } from "./tuning.ts";
 import { PAGE_WAIT_LIMIT_MS } from "../../types/index.ts";
 import type { Page } from "puppeteer-core";
 import { ProfilePickerError } from "../../browser/profilePicker.ts";
+import type { TestClock } from "homebridge-plugin-utils/testing";
 import type { Window } from "happy-dom";
 import assert from "node:assert/strict";
 import { isCaptureInfrastructureError } from "../../streaming/recovery.ts";
@@ -195,47 +196,6 @@ const PUNCTUATED_LINEUP: RenderedRow[] = [
   { displayName: "C-SPAN 3", name: "c-span 3", rowNumber: 5 },
   { displayName: "Zulu", name: "zulu", rowNumber: 6 }
 ];
-
-// The wall reading a row's clock starts at, an ordinary time of day.
-const ROW_CLOCK_START_MS = Date.UTC(2026, 0, 1);
-
-// How many of the clock's deadlines a settle steps through before it fails: past what the longest row here meets, a walk held to its budget.
-const ROW_CLOCK_STEPS = 2000;
-
-/**
- * A row's clock and the settle it awaits the provider through.
- */
-interface RowClock {
-
-  // The clock the row hands the provider's entry and its page doubles, on which every wait, poll, pause and load the provider starts runs.
-  readonly clock: TestClock;
-
-  // Steps the clock from deadline to deadline until the promise settles, at most the steps given, and answers it, a rejection passing through unchanged. A
-  // settle handed no steps reads the promise settled with no time passing.
-  readonly settle: <T>(promise: Promise<T>, steps?: number) => Promise<T>;
-}
-
-/**
- * Builds a row's clock, seeded at an ordinary time of day, and the settle the row awaits each provider call through.
- * @returns The clock and its settle.
- */
-function rowClock(): RowClock {
-
-  const clock = new TestClock(ROW_CLOCK_START_MS);
-
-  const settle = async <T>(promise: Promise<T>, steps = ROW_CLOCK_STEPS): Promise<T> => {
-
-    let settled = false;
-
-    void promise.then(() => { settled = true; }, () => { settled = true; });
-
-    await advanceUntil(clock, () => settled, { description: "the provider to answer", steps });
-
-    return promise;
-  };
-
-  return { clock, settle };
-}
 
 // The step of the time of day the wall-step rows take, forward and back.
 const HOUR_MS = 3600000;
