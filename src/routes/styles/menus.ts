@@ -22,20 +22,26 @@ export const MENU_EDGE_ROOM = 10;
  */
 export function generateMenuStyles(): string {
 
+  // A menu's height in the room on the side of its button it opens toward, less its gap and the edge room.
+  const roomHeight = "max-height: calc(100% - " + String(MENU_GAP + MENU_EDGE_ROOM) + "px);";
+
   return [
 
     ".dropdown { display: inline-block; }",
 
     /* The shared menu primitive every toolbar, header and row menu on the page uses, a panel among them: an auto popover, which the browser keeps hidden until its
      * button invokes it, placed by CSS anchor positioning against its button and following the button as the page scrolls. The rule's own placement, under its
-     * button with its left edge at the button's, keeps a bottom margin of the window's height, which no window has room for, so the menu stands there only when
-     * no listed placement holds it, still under its button. Each listed placement sets that margin back, so every browser chooses among the listed placements
-     * alone, whether or not it weighs a rule's own placement with them, trying them in the order of the height each leaves the menu, the most first, and taking
-     * the first that holds it. Beside its button the menu opens under it or above it at the drawn distance, its left edge at the button's or flipped leftward to
-     * its right edge at the button's, since a flip turns the margin with the menu, so a menu whose button stands in the window's lower half opens above it.
-     * Chrome reads no more than five entries of a fallback list, so each list is short and split by what a width needs. Past a phone's width the room on a
-     * button's wider side holds the menu's least width, and the list is the placements beside the button. At a phone's width a button mid-window can leave
-     * neither side that room, and the full-width placements take the place of the leftward ones.
+     * button with its left edge at the button's, keeps a bottom margin of the window's height, which no window has room for, so the menu takes it only when no
+     * listed placement holds it, and where the menu then stands is the browser's choice, the window's top in Chrome on a page that does not scroll. Each listed
+     * placement sets that margin back, so every browser chooses among the listed placements alone, whether or not it weighs a rule's own placement with them, trying
+     * them in the order of the height each leaves the menu, the most first, and taking the first that holds it. Beside its button the menu opens under it or above
+     * it at the drawn distance, its left edge at the button's or flipped leftward to its right edge at the button's, since a flip turns the margin with the menu, so
+     * a menu whose button stands in the window's lower half opens above it. Chrome reads no more than five entries of a fallback list, so each list is short and
+     * split by what a width needs. Past a phone's width the room on a button's wider side holds the menu's least width, and the list is the placements beside the
+     * button. At a phone's width a button mid-window can leave neither side that room, and the full-width placements take the place of the leftward ones. There each
+     * placement above a button is a rule of its own that states its own height. The bar caps a tab panel's menus to keep the tab bar's room at the window's foot,
+     * and a flip turns a placement's margins but leaves its sizes alone, so a flipped placement would hold a menu above its button to that cap too, while a
+     * placement's own height outranks the cap, which then holds under a button alone.
      *
      * The containing block is the room on the chosen side, so the menu is no taller than that room less its gap and the edge room, scrolling inside itself when
      * it is taller, and a scroll that reaches its end stays in it. Its width is held to that room less the edge room too, so it narrows to the room on its side
@@ -46,13 +52,15 @@ export function generateMenuStyles(): string {
      */
     ".dropdown-menu { inset: auto; margin: " + String(MENU_GAP) + "px 0 100vh; position-area: bottom span-right; position-try-order: most-height; " +
       "position-try-fallbacks: --menu-beside, --menu-beside flip-block, --menu-beside flip-inline, --menu-beside flip-block flip-inline; box-sizing: border-box; " +
-      "min-width: 216px; max-width: calc(100% - " + String(MENU_EDGE_ROOM) + "px); max-height: calc(100% - " + String(MENU_GAP + MENU_EDGE_ROOM) + "px); " +
+      "min-width: 216px; max-width: calc(100% - " + String(MENU_EDGE_ROOM) + "px); " + roomHeight + " " +
       "overflow-y: auto; overscroll-behavior: contain; padding: 6px; border: none; border-radius: var(--radius-xl); background: var(--surface-overlay); " +
       "box-shadow: 0 0 0 1px var(--border-hairline), 0 2px 6px var(--shadow-float-near), 0 12px 40px var(--shadow-float-far); color: inherit; " +
       "font-size: var(--type-control); }",
     "@position-try --menu-beside { margin-bottom: 0; }",
     "@position-try --menu-wide { position-area: bottom span-all; margin: " + String(MENU_GAP) + "px " + String(MENU_EDGE_ROOM) + "px 0; }",
-    MEDIA.phone + " { .dropdown-menu { position-try-fallbacks: --menu-beside, --menu-beside flip-block, --menu-wide, --menu-wide flip-block; } }",
+    "@position-try --menu-above { position-area: top span-right; margin: 0 0 " + String(MENU_GAP) + "px; " + roomHeight + " }",
+    "@position-try --menu-wide-above { position-area: top span-all; margin: 0 " + String(MENU_EDGE_ROOM) + "px " + String(MENU_GAP) + "px; " + roomHeight + " }",
+    MEDIA.phone + " { .dropdown-menu { position-try-fallbacks: --menu-beside, --menu-above, --menu-wide, --menu-wide-above; } }",
 
     // A menu's item is a button drawn as the full-width row it holds, in the menu's font rather than a button's own, its corners rounded inside the menu's and
     // washed by the quiet fill under the pointer. An item's icon takes one quiet color, whatever its kind, but for an item that removes what it names.

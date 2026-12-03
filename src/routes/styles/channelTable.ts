@@ -61,16 +61,17 @@ export function generateChannelTableStyles(): string {
     ".channel-table-wrapper .channel-table { width: 100%; margin: 0; border-collapse: separate; border-spacing: 0; font-size: var(--type-control); }",
     ".channel-table-wrapper .channel-table th, .channel-table-wrapper .channel-table td { padding: 9px 14px; border: none; text-align: left; white-space: nowrap; " +
       "vertical-align: middle; }",
-    ".channel-table-wrapper .channel-table th { padding-block: 11px; background: none; color: var(--text-muted); font-size: var(--type-hint); font-weight: 600; }",
+    ".channel-table-wrapper .channel-table th { padding-block: 11px; color: var(--text-muted); font-size: var(--type-hint); font-weight: 600; }",
     ".channel-table-wrapper .channel-table td { border-top: 1px solid var(--border-hairline); }",
 
     // Each optional column's least width and its alignment, from the columns' one list.
     ...OPTIONAL_COLUMNS.map((col) => ".channel-table-wrapper .channel-table ." + col.cssClass + " { min-width: " + col.width + "; text-align: " + col.align + "; }"),
 
     /* A row takes no fill of its own, no rule striping the table, but a channel of the user's own its tint, and each takes its hover under the pointer. The fixed
-     * actions cell must stay opaque over the cells that scroll beneath it, so it lays the same fill over the card's surface, and stands set apart by the hairline,
-     * against the card's end on a wide window. The actions column holds its content's width whatever columns show, its width no more than the least its cells take,
-     * so the table's spare width goes to the other columns and the column stays the width the card's scroll keeps clear.
+     * actions column must stay opaque over the headings and cells that scroll beneath it, so its heading and each of its cells take the card's surface, a cell
+     * laying its row's fill over it, and the column stands set apart by the hairline, against the card's end on a wide window. The actions column holds its
+     * content's width whatever columns show, its width no more than the least its cells take, so the table's spare width goes to the other columns and the column
+     * stays the width the card's scroll keeps clear.
      */
     ".channel-table-wrapper tbody tr:hover { background-color: var(--table-row-hover); }",
     ".channel-table-wrapper tr.user-channel { background-color: var(--user-channel-tint); }",

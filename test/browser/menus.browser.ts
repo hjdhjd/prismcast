@@ -1,11 +1,12 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * menus.browser.ts: The page's menus in the installed Google Chrome. The rows hold what the DOM tier's stand-in leaves to the browser: a press outside that closes
- * a menu and still lands, the anchor placement that keeps a menu beside its button through a scroll and flips it for want of room, a row menu moved to another
- * row by one press and closed by a second, by a pointer and by a key, a menu kept beside a row a patch rebuilt, the first focus a key's open places, and a menu
- * kept inside the window, on the side of its button with more room, in a short window, in a wide one and at a phone's width, the bar's streams list among them
- * with long names, and the shared rule's own placement refused by a margin no window holds. Each row presses through Chrome's own keyboard and pointer and
- * reads the page as it stands.
+ * a menu and still lands, the anchor placement that keeps a menu beside its button through a scroll and flips it for want of room, a row menu moved to another row
+ * by one press and closed by a second, by a pointer and by a key, a menu kept beside a row a patch rebuilt, the first focus a key's open places, and a menu kept
+ * inside the window, on the side of its button with more room, in a short window, in a wide one and at a phone's width, the bar's streams list among them with
+ * long names, a menu on a phone held sideways that stops short of the tab bar under its button and takes the room above its button when it opens there, and the
+ * shared rule's own placement holding no menu the page holds when each tries it first, as Safari tries it. Every row reads the page as it stands, and opens its
+ * menus by presses through Chrome's own keyboard and pointer but the streams list's row and the row of each menu's own placement, which press in the page.
  */
 import type * as HandlersModule from "../../src/webui/status/handlers.ts";
 import type * as RenderModule from "../../src/webui/kit/render.ts";
@@ -17,10 +18,12 @@ import { ACTIONS } from "../../src/routes/clientActions.shared.ts";
 import type { BrowserRow } from "./browser.helpers.ts";
 import { CHANNEL_MENU_IDS } from "../../src/routes/config/channels/menus.shared.ts";
 import type { JSHandle } from "puppeteer-core";
+import { LOGIN_ALERT_MENU } from "../../src/routes/root/loginAlert.shared.ts";
 import { MAIN_TAB_GROUP } from "../../src/routes/root/tabGroups.shared.ts";
 import { STREAM_MENU } from "../../src/routes/root/streamMenu.shared.ts";
 import assert from "node:assert/strict";
 import { buildChannelTablePatch } from "../../src/routes/config/channels/table.ts";
+import { renderLoginAlert } from "../../src/routes/root/loginAlert.ts";
 
 const chrome = useChrome();
 
@@ -33,6 +36,9 @@ const TAG_FILTER = ".btn-tag-filter";
 
 // A tablet's window held upright, just past a phone's width.
 const TABLET = { height: 920, width: 768 };
+
+// A small phone held sideways, a window short enough that the tab bar at its foot takes much of it.
+const PHONE_SIDEWAYS = { height: 375, width: 667 };
 
 /**
  * A menu's place against a control, read in the page: whether the menu is open, its box's offsets from the control's, each rounded to the pixel, and whether one
@@ -536,8 +542,8 @@ describe("the page's menus in Chrome", () => {
 
   test("at a phone's width, the Tags filter's menu and a row's Last tune panel open whole when their button stands mid-window, high in it or low in it", async () => {
 
-    /* A phone's window leaves too little room for each menu between a button in its middle and the window's left or right edge, so each spans the window inside
-     * the edge room, opening under a button high in the window and above a button low in it, where the room holds the whole menu.
+    /* A phone's window leaves too little room for each menu between a button in its middle and the window's left or right edge, so each opens centered on its
+     * button at its own width inside the edge room, under a button high in the window and above a button low in it, where the room holds the whole menu.
      */
     await using row = await openRow(chrome());
 
@@ -616,41 +622,139 @@ describe("the page's menus in Chrome", () => {
       JSON.stringify(box));
   });
 
-  test("with its fallbacks taken away, an open menu stands in the shared rule's own placement, whose bottom margin is at least the window's height, in a tall " +
-    "window and in a short one", async () => {
+  test("with each menu's own placement tried first, as Safari tries it, no menu the page holds stands in it, its button high in a tall window and in a short " +
+    "one", async () => {
 
-    /* Safari takes a rule's own placement whenever it holds the menu and turns to the fallbacks only when it does not, so the shared rule's own placement holds
-     * no menu in any window, and every browser chooses among the listed placements alone. No row runs Safari, so this row holds the margin that refuses the
-     * own placement. A planted style takes the fallbacks away, so the menu stands in its own placement and computes the rule's own margin.
+    /* Safari takes a rule's own placement whenever it holds the menu and turns to the fallbacks only when it does not, so the shared rule's own placement must
+     * hold no menu in any window, and every browser then chooses among the listed placements alone. No row runs Safari, so this row stands in for it in Chrome:
+     * a planted style has every menu try its own placement first, across the window's width so its width never refuses it, and lists after it one placement
+     * that always holds the menu and stands apart from it. A menu standing its gap under its button took its own placement, which any rule of the page that
+     * gives a menu back its bottom margin lets it take. The bar's controls are planted, pressed and read in one turn of the page, since the status display's
+     * next tick redraws the bar, and the menus read are every menu the page holds.
      */
     await using row = await openRow(chrome());
 
-    await row.load("/#channels");
+    await loadChannels(row);
     await row.page.evaluate(() => {
 
-      document.head.insertAdjacentHTML("beforeend", "<style>.dropdown-menu { position-try-fallbacks: none; }</style>");
+      document.head.insertAdjacentHTML("beforeend", "<style>.dropdown-menu { position-area: bottom span-all; position-try-order: normal; " +
+        "position-try-fallbacks: --own-placement-apart; } @position-try --own-placement-apart { position-area: span-all; margin: 0; }</style>");
     });
 
-    const readings: { bottom: number; height: number; open: boolean }[] = [];
+    const keys = await shownKeys(row);
+    const middle = keys[Math.floor(keys.length / 2)] ?? "";
+    const loginMenu = renderLoginAlert([{ domain: "example.test", name: "Example Streaming Service" }]).menu;
+    const tableMenus: [string, string][] = [ ...[ "quick-actions-menu", "import-export-menu", "manage-channels-menu", "column-picker-menu",
+      CHANNEL_MENU_IDS.tagFilter ].map((menu): [string, string] => [ menu, "[popovertarget=\"" + menu + "\"]" ]), [ MORE_MENU, rowControl(middle, "more") ],
+    [ TAG_MENU, rowControl(middle, "tags") ], [ CHANNEL_MENU_IDS.sourcePanel, "#display-row-" + middle + " [data-click-action=\"" +
+      ACTIONS.toggleChannelHealthPanel + "\"]" ], [ CHANNEL_MENU_IDS.playlistHint, "#playlist-hint-btn" ] ];
+    const barMenus: [string, string][] = [ [ "health-popover-menu", "#health-popover-toggle" ], [ LOGIN_ALERT_MENU, "#login-alert-badge" ],
+      [ STREAM_MENU, "#stream-count" ] ];
+    const readings: Record<string, boolean>[] = [];
 
     for(const height of [ 900, 500 ]) {
 
-      /* eslint-disable no-await-in-loop -- Each window opens the menu on the page the one before it left. */
+      const own: Record<string, boolean> = {};
+
+      /* eslint-disable no-await-in-loop -- Each menu opens on the page the one before it left. */
       await row.page.setViewport({ height, width: 1280 });
-      await row.page.click("#manage-channels-btn");
-      await settleFrames(row);
-      readings.push(await row.page.evaluate(() => {
 
-        const menu = document.getElementById("manage-channels-menu");
+      for(const [ menu, control ] of tableMenus) {
 
-        return { bottom: Number.parseFloat((menu === null) ? "0" : getComputedStyle(menu).marginBottom), height: window.innerHeight,
-          open: menu?.matches(":popover-open") ?? false };
-      }));
+        // The playlist address's button shows while the Tags filter narrows the table, which it does for this menu alone, since a narrowing can hide every row.
+        if(menu === CHANNEL_MENU_IDS.playlistHint) {
+
+          await row.page.evaluate(() => { document.getElementById("tag-filter-toggle")?.click(); });
+          await row.page.waitForFunction(() => document.getElementById("playlist-hint-btn")?.checkVisibility() ?? false);
+        }
+
+        await standControl(row, control, { height: 0.2, inline: "nearest" });
+        await row.page.$eval(control, (button) => { (button as HTMLElement).click(); });
+        await settleFrames(row);
+        own[menu] = await row.page.evaluate((menuId, selector, gap) => {
+
+          const menuBox = document.getElementById(menuId)?.getBoundingClientRect();
+          const controlBox = document.querySelector(selector)?.getBoundingClientRect();
+
+          document.getElementById(menuId)?.hidePopover();
+
+          return (menuBox !== undefined) && (controlBox !== undefined) && (Math.round(menuBox.top) === Math.round(controlBox.bottom + gap));
+        }, menu, control, MENU_GAP);
+        await settleFrames(row);
+
+        if(menu === CHANNEL_MENU_IDS.playlistHint) {
+
+          await row.page.evaluate(() => { document.getElementById("tag-filter-toggle")?.click(); });
+        }
+      }
+
+      for(const [ menu, control ] of barMenus) {
+
+        own[menu] = await row.page.evaluate((menuId, selector, gap, login) => {
+
+          const button = document.querySelector(selector);
+          const menuElement = document.getElementById(menuId);
+
+          if(menuElement && (menuId === "login-alert-menu")) {
+
+            button?.replaceChildren("Services need login");
+            menuElement.innerHTML = login;
+          }
+
+          button?.setAttribute("popovertarget", menuId);
+          (button as HTMLElement | null)?.click();
+
+          const menuBox = menuElement?.getBoundingClientRect();
+          const controlBox = button?.getBoundingClientRect();
+
+          menuElement?.hidePopover();
+
+          return (menuBox !== undefined) && (controlBox !== undefined) && (Math.round(menuBox.top) === Math.round(controlBox.bottom + gap));
+        }, menu, control, MENU_GAP, loginMenu);
+      }
+      /* eslint-enable no-await-in-loop */
+
+      readings.push(own);
+    }
+
+    const held = await row.page.$$eval(".dropdown-menu", (menus) => menus.map((menu) => menu.id).toSorted());
+
+    assert.deepEqual(readings.map((own) => Object.keys(own).toSorted()), [ held, held ], "precondition: the row reads every menu the page holds in each window");
+    assert.deepEqual(readings.map((own) => Object.keys(own).filter((menu) => own[menu])), [ [], [] ], "no menu stands in its own placement, " +
+      JSON.stringify(readings));
+  });
+
+  test("on a phone held sideways, the Tags filter's menu opens under its button high in the window short of the tab bar, and above it low in the window at the " +
+    "height of the room above it", async () => {
+
+    /* A phone held sideways leaves a short window with the tab bar at its foot. A menu under its button stops short of the tab bar, scrolling inside itself,
+     * and a menu above its button has no tab bar on its side, so it stands at the height of the room above its button less its gap and the edge room. The Tags
+     * filter's menu, a row for each tag, is taller than the room above its button or below it, so it fills the room it opens into.
+     */
+    await using row = await openRow(chrome());
+
+    await row.page.setViewport(PHONE_SIDEWAYS);
+    await loadChannels(row);
+
+    const readings: Record<string, unknown>[] = [];
+
+    for(const height of [ 0.3, 0.6 ]) {
+
+      /* eslint-disable no-await-in-loop -- The menu opens on the page the one before it left. */
+      await standControl(row, TAG_FILTER, { height, inline: "nearest" });
+      await row.page.click(TAG_FILTER);
+
+      const opened = await placement(row, CHANNEL_MENU_IDS.tagFilter, TAG_FILTER);
+      const box = await windowBox(row, CHANNEL_MENU_IDS.tagFilter);
+      const tabBar = await row.page.evaluate(() => Math.round(window.innerHeight - (document.querySelector(".tab-bar")?.getBoundingClientRect().top ?? 0)));
+
+      readings.push((opened.under === MENU_GAP) ? { clearOfTabBar: box.bottom >= tabBar, open: opened.open, scrolls: box.scrolls, side: "under" } :
+        { open: opened.open, over: opened.over, roomAbove: box.top, scrolls: box.scrolls, side: "above" });
       await row.page.keyboard.press("Escape");
       /* eslint-enable no-await-in-loop */
     }
 
-    assert.deepEqual(readings.map(({ bottom, height, open }) => ({ open, refused: bottom >= height })), [ { open: true, refused: true }, { open: true, refused: true } ],
-      "the menu's own placement keeps a bottom margin of at least the window's height in each window, " + JSON.stringify(readings));
+    assert.deepEqual(readings, [ { clearOfTabBar: true, open: true, scrolls: true, side: "under" }, { open: true, over: MENU_GAP, roomAbove: MENU_EDGE_ROOM,
+      scrolls: true, side: "above" } ], "the menu stops short of the tab bar under its button and fills the room above it, " + JSON.stringify(readings));
   });
 });

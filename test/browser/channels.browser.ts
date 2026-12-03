@@ -2,9 +2,9 @@
  *
  * channels.browser.ts: The Channels tab's table and its editor in the installed Google Chrome, where the page's own stylesheet decides what shows. The rows hold
  * what the page does that turns on a row or a control the sheet hides: the focus a carry hands to the nearest shown row, by a kit call, a Disable, a tag save and
- * an editor save under the Tags filter, the tag menu closing beside a row the filter hides, the Actions column's width and a cell Tab reaches standing clear of
- * it, the add form's Show Advanced Options labels, the editor's Reset and Revert on their own tabs and a control Tab reaches standing above its foot, and the
- * table at a phone's width.
+ * an editor save under the Tags filter, the tag menu closing beside a row the filter hides, the Actions column's width and its heading's fill over a heading
+ * beneath it, a cell Tab reaches standing clear of the column, the add form's Show Advanced Options labels, the editor's Reset and Revert on their own tabs and a
+ * control Tab reaches standing above its foot, and the table at a phone's width.
  *
  * The page is served over the page-test catalog (test/helpers/catalog.helpers.ts), so the table holds the ae, abc, cnn and nbc rows in that order, and every
  * PrismCast value import is dynamic, after the swap. A row reaches a kit function the page calls from inside its own flows through pageModule, which imports the
@@ -529,6 +529,48 @@ describe("the channel table's Actions column in Chrome", () => {
     }, tagsButton("abc"), "#display-row-abc > td.col-actions");
 
     assert.ok((reached.covered < 0.5) && reached.seen, "the Tags button the Tab reached stands clear of the Actions column, " + JSON.stringify(reached));
+  });
+
+  test("at an upright tablet's width, with the table scrolled sideways beneath the fixed Actions column, the column's heading carries its cells' fill", async () => {
+
+    /* Past a phone's width the Actions column stands fixed at the card's end, so the table's other headings pass beneath its heading as the card scrolls the
+     * table sideways, as the other cells pass beneath its cells. Each cell of the column lays the card's surface over what passes beneath it, and so must the
+     * heading, or the heading beneath shows through its words. The heading must carry the card's own surface, which is what hides the headings passing beneath
+     * it, so its fill is read against the card's as well as a cell's, since a column with no fill at all leaves the heading's fill equal to a cell's. Every
+     * column Table options has on shows, so the card scrolls, and the card is scrolled until the Tags heading stands beneath the Actions heading, as a scroll by
+     * the pointer leaves it.
+     */
+    await using row = await openRow(chrome());
+
+    await row.page.setViewport({ height: 1180, width: 820 });
+    await row.load("/#channels");
+    await showEveryColumn(row);
+    await settleFrames(row);
+
+    const reading = await row.page.evaluate(() => {
+
+      const card = document.querySelector(".channel-table-wrapper");
+      const heading = document.querySelector(".channel-table th.col-actions");
+      const tags = document.querySelector(".channel-table th.col-tags");
+      const cell = document.querySelector("#display-row-abc > td.col-actions");
+
+      if(!card || !heading || !tags || !cell) {
+
+        return null;
+      }
+
+      card.scrollLeft += tags.getBoundingClientRect().left - heading.getBoundingClientRect().left;
+
+      const over = heading.getBoundingClientRect();
+      const under = tags.getBoundingClientRect();
+
+      return { beneath: (Math.min(over.right, under.right) - Math.max(over.left, under.left)) > 0.5, card: getComputedStyle(card).backgroundColor,
+        cell: getComputedStyle(cell).backgroundColor, fixed: getComputedStyle(heading).position === "sticky", heading: getComputedStyle(heading).backgroundColor };
+    });
+
+    assert.ok(reading?.fixed && reading.beneath, "precondition: the Tags heading stands beneath the fixed Actions heading, " + JSON.stringify(reading));
+    assert.equal(reading.heading, reading.cell, "the Actions heading carries the fill its cells carry");
+    assert.equal(reading.heading, reading.card, "the Actions heading carries the card's own surface, which hides the headings passing beneath it");
   });
 });
 

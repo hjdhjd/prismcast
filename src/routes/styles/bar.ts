@@ -161,7 +161,8 @@ export function generateBarStyles(): string {
      * where the bar runs short of room, its label wrapping onto a second line beneath the icons, which keep one line. Each panel keeps the tab bar's room at its
      * foot, and the page keeps it clear when it scrolls a control into view. The header's menus open from the status group's end, so each opens at the window's
      * edge wherever its button stands on the group's lines, and the health panel spans the window inside the bar's gutters. A menu a tab's panel holds stops short
-     * of the tab bar, scrolling inside itself when it is taller.
+     * of the tab bar when it opens under its button, scrolling inside itself when it is taller, and takes the room above its button when it opens above it, where
+     * the shared menu's placement above a button states its own height.
      */
     MEDIA.phone + " { :root { scroll-padding-block: 192px calc(80px + " + TAB_BAR_FOOT + "); } " +
       ".header { column-gap: 10px; padding: 0 16px; background: var(--surface-sunken); backdrop-filter: none; } " +
