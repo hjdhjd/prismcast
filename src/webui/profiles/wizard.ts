@@ -590,8 +590,12 @@ function fieldsStepHtml(state: ProfileWizardState): Markup {
 function reviewStepHtml(state: ProfileWizardState): Markup {
 
   const { fields, strategies } = registries();
-  const domainList = joinMarkup(state.domains.filter((domain) => domain.domain).map((domain) => escapeHtml(domain.domain)), ", ");
-  const serviceList = joinMarkup(state.domains.filter((domain) => domain.service).map((domain) => escapeHtml(domain.service)), ", ");
+
+  // The review lists the domains and services of the mappings a save writes, so a trimmed service, a blank row the save passes over and a row a later row naming
+  // the same domain replaces each read as the save writes them.
+  const mappings = domainsToSave(state);
+  const domainList = joinMarkup(Object.keys(mappings).map((domain) => escapeHtml(domain)), ", ");
+  const serviceList = joinMarkup(Object.values(mappings).flatMap((entry) => (typeof entry["service"] === "string") ? [escapeHtml(entry["service"])] : []), ", ");
   const markup: Markup[] = [html("<label class=\"wizard-label\">Review</label>")];
 
   markup.push(html("<table class=\"wizard-review-table\">"));
@@ -761,7 +765,7 @@ function validateProfileStep(step: number): string {
 
     case 4: {
 
-      return state.domains.some((domain) => domain.domain.trim()) ? "" : "At least one domain is required.";
+      return state.domains.map(savedDomainOf).some(Boolean) ? "" : "At least one domain is required.";
     }
 
     default: {
@@ -956,8 +960,8 @@ function profileToSave(state: ProfileWizardState): Record<string, unknown> {
   return profile;
 }
 
-// Reads the domain a row saves under: its text trimmed, the empty string for a row a save passes over. A save and Save & Test's test each read a row's domain
-// here, so the test opens the first domain the save writes.
+// Reads the domain a row saves under: its text trimmed, the empty string for a row a save passes over. A save, Save & Test's test and the domain step's check
+// each read a row's domain here, so the test opens the first domain the save writes and the check asks for a domain until a save would write one.
 function savedDomainOf(row: WizardDomain): string {
 
   return row.domain.trim();
@@ -965,7 +969,8 @@ function savedDomainOf(row: WizardDomain): string {
 
 /**
  * Builds the domain mappings a save writes: each domain the wizard names, its whole stored mapping kept with the profile's name and the rendered fields set again,
- * a cleared one deleted. A domain renamed in its row carries its mapping to the new name.
+ * a cleared one deleted. A domain renamed in its row carries its mapping to the new name, and a row naming a domain an earlier row names replaces that row's
+ * mapping. A save posts these mappings and the review step lists their domains and services, so the review reads what the save writes.
  * @param state - The wizard's state.
  * @returns The mappings, by domain.
  */

@@ -8,7 +8,7 @@ import { CHANNELS_SUBTAB_GROUP, panelIdOf } from "../../routes/root/tabGroups.sh
 import { LOGIN_NOTE_OPEN_CLASS, SERVICE_CONTROL, leaveNoticeLabel, serviceControlSelector } from "../../routes/config/channels/servicesPanel.shared.ts";
 import { SESSION_STORAGE, safeStorageSetJson, safeStorageTakeJson } from "../kit/storage.ts";
 import type { ServiceList, ServiceListChange } from "../kit/serviceList.ts";
-import type { ServiceOrderSave, ServicesPanelRead } from "../../routes/config/channels/endpoints/service.shared.ts";
+import type { ServiceOrderBody, ServiceOrderSave, ServicesPanelRead } from "../../routes/config/channels/endpoints/service.shared.ts";
 import { ancestorOf, attributeOf, elementIn, pageElement, placeMarkup } from "../kit/dom.ts";
 import { failureOutcomes, postJson, sendBodiless, showPersistenceWarning } from "../kit/answers.ts";
 import { findCounterpart, isDisabled } from "../kit/focus.ts";
@@ -18,6 +18,7 @@ import type { ChannelTagSet } from "../../routes/config/channels/servicesPanel.s
 import type { Markup } from "../../utils/markup.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { PLAYLIST_HINT } from "../../routes/config/channels/http/playlistHint.shared.ts";
+import type { RestoreBody } from "../../routes/config/http/signedRecord.shared.ts";
 import type { RestoreLanding } from "../kit/undo.ts";
 import { SERVICE_DISPLAY } from "../../routes/components.shared.ts";
 import type { SuccessEnvelope } from "../../routes/config/http/envelope.shared.ts";
@@ -706,7 +707,7 @@ export async function queueServicesSave<Fields extends object>(save: ServicesSav
  */
 export function queueServicesRestore<Fields extends object>(route: string, previous: string, landing: RestoreLanding<Fields>): void {
 
-  void queueServicesSave<Fields>({ ...restoreOutcomes(landing), post: async (options) => postJson<Fields>(route, { previous }, options) });
+  void queueServicesSave<Fields>({ ...restoreOutcomes(landing), post: async (options) => postJson<Fields>(route, { previous } satisfies RestoreBody, options) });
 }
 
 // Send the next waiting save once the one out has settled.
@@ -954,7 +955,7 @@ function saveServiceOrder(services: readonly string[], changes: Iterable<OrderCh
  */
 export async function postServiceOrder(services: readonly string[], options: SendOptions): Promise<Answer<ServiceOrderSave>> {
 
-  return postJson<ServiceOrderSave>("/config/service-order", { services }, options);
+  return postJson<ServiceOrderSave>("/config/service-order", { services } satisfies ServiceOrderBody, options);
 }
 
 // Apply a landed list save, its toast waiting while a list waits behind it or one is settling, which then carries its changes.

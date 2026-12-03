@@ -29,16 +29,17 @@ export const VALID_SORT_FIELDS = new Set<ChannelSortField>(
 export const UNKNOWN_SORT_FIELD_MESSAGE = "The sort field must be one of the channel table's sortable columns.";
 
 /**
- * Reads whether a requested sort field is one of the channel table's sortable fields, narrowing it to a ChannelSortField so a caller uses it without a cast.
- * @param value - The requested sort field.
- * @returns True when VALID_SORT_FIELDS holds the value.
+ * Reads whether a requested sort field is one of the channel table's sortable fields, narrowing it to a ChannelSortField so a caller uses it without a cast. The
+ * value is read as the request carries it, a body's untrusted field or a query's text, so a value that is no string is refused as the set refuses an unknown name.
+ * @param value - The requested sort field, of any type.
+ * @returns True when the value is a string VALID_SORT_FIELDS holds.
  */
-export function isChannelSortField(value: string): value is ChannelSortField {
+export function isChannelSortField(value: unknown): value is ChannelSortField {
 
   // A Set<ChannelSortField> takes only a ChannelSortField, so the check reads the set through a ReadonlySet<string> view, which the assignment widens to without a cast.
   const fields: ReadonlySet<string> = VALID_SORT_FIELDS;
 
-  return fields.has(value);
+  return (typeof value === "string") && fields.has(value);
 }
 
 /**

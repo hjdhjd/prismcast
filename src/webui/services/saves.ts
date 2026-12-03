@@ -3,7 +3,8 @@
  * saves.ts: The Services tab's controls that save as they change: the automatic-ranking switch, each service's anchor and each service's automatic login switch,
  * with the note a login switch opens. Each shows its own new state, so a save that lands says nothing more.
  */
-import type { AutomaticLoginSave, AutomaticRankingSave, ServiceAnchorSave } from "../../routes/config/channels/endpoints/service.shared.ts";
+import type { AutomaticLoginBody, AutomaticLoginSave, AutomaticRankingBody, AutomaticRankingSave, ServiceAnchorBody, ServiceAnchorSave }
+  from "../../routes/config/channels/endpoints/service.shared.ts";
 import { LOGIN_NOTE_OPEN_CLASS, SERVICE_CONTROL, serviceControlSelector } from "../../routes/config/channels/servicesPanel.shared.ts";
 import { ancestorOf, attributeOf, elementIn, parseMarkup } from "../kit/dom.ts";
 import { createImmediateSave, readAcceptedServicesPanel, serviceRowOf, serviceTagOf, servicesSection } from "./saveQueue.ts";
@@ -18,7 +19,7 @@ const LOGIN_SWITCH = serviceControlSelector(SERVICE_CONTROL.marks.login);
 // refused asked for, and a failed request to the panel the queue reads afresh, which holds the choice the server holds.
 const rankingSave = createImmediateSave<AutomaticRankingSave>({
 
-  body: (_key, enabled) => ({ enabled }),
+  body: (_key, enabled) => ({ enabled } satisfies AutomaticRankingBody),
   failure: () => "Failed to save automatic ranking",
   url: "/config/automatic-ranking"
 });
@@ -27,7 +28,7 @@ const rankingSave = createImmediateSave<AutomaticRankingSave>({
 // failed request to the panel the queue reads afresh, which reads each as the server holds it.
 const anchorSave = createImmediateSave<ServiceAnchorSave>({
 
-  body: (service, anchored) => ({ anchored, service }),
+  body: (service, anchored) => ({ anchored, service } satisfies ServiceAnchorBody),
   failure: () => "Failed to save the service anchor",
   url: "/config/service-anchors"
 });
@@ -41,7 +42,7 @@ const anchorSave = createImmediateSave<ServiceAnchorSave>({
  */
 const loginSave = createImmediateSave<AutomaticLoginSave>({
 
-  body: (service, enabled) => ({ enabled, service }),
+  body: (service, enabled) => ({ enabled, service } satisfies AutomaticLoginBody),
   failure: (service) => "Failed to save the " + loginLabel(service) + " switch",
   restore: restoreLoginSwitches,
   url: "/config/automatic-login"

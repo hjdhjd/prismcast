@@ -4,7 +4,9 @@
  * and the Quick Actions over every visible channel.
  */
 import { ACTIONS, ACTION_ATTRIBUTES } from "../../routes/clientActions.shared.ts";
+import type { AutoNumberBody, BulkTagBody, HdhrBulkBody } from "../../routes/config/channels/endpoints/bulk.shared.ts";
 import { CHANNEL_ACT_ATTRIBUTE, CHANNEL_MENU_IDS, PREDEFINED_SCOPES } from "../../routes/config/channels/menus.shared.ts";
+import type { PredefinedBulkBody, PredefinedToggleBody } from "../../routes/config/channels/endpoints/predefined.shared.ts";
 import { applyTagResponse, channelRestoredWords, landChannelsUndo, tagFilterNote } from "./tags.ts";
 import { landedMessage, postJson, requestAnswer, sendBodiless, showPersistenceWarning } from "../kit/answers.ts";
 import { pressedAction, undoMayFocus } from "../kit/undo.ts";
@@ -71,7 +73,8 @@ export async function deleteChannel(key: string): Promise<void> {
  */
 export async function togglePredefinedChannel(key: string, enable: boolean): Promise<void> {
 
-  const answer = await requestAnswer(async () => postJson("/config/channels/toggle-predefined", { enabled: enable, key }), { failure: "Failed to toggle channel" });
+  const answer = await requestAnswer(async () => postJson("/config/channels/toggle-predefined", { enabled: enable, key } satisfies PredefinedToggleBody),
+    { failure: "Failed to toggle channel" });
 
   if(!answer) {
 
@@ -92,8 +95,8 @@ export async function togglePredefinedChannel(key: string, enable: boolean): Pro
  */
 export async function bulkTogglePredefined(enable: boolean, scope: string): Promise<void> {
 
-  const answer = await requestAnswer<UndoableAnswer>(async () => postJson("/config/channels/bulk-toggle-predefined", { enabled: enable, scope }),
-    { failure: "Failed to toggle channels" });
+  const answer = await requestAnswer<UndoableAnswer>(async () => postJson("/config/channels/bulk-toggle-predefined",
+    { enabled: enable, scope } satisfies PredefinedBulkBody), { failure: "Failed to toggle channels" });
 
   if(!answer) {
 
@@ -122,7 +125,7 @@ export async function autoNumberChannels(): Promise<void> {
   const start = (!clear && (Number.isNaN(parsed) || (parsed < 1))) ? 1 : parsed;
   const { direction: sortDirection, field: sortField } = channelTable.sortOrder();
 
-  const answer = await requestAnswer<UndoableAnswer>(async () => postJson("/config/channels/auto-number", { sortDirection, sortField, start }),
+  const answer = await requestAnswer<UndoableAnswer>(async () => postJson("/config/channels/auto-number", { sortDirection, sortField, start } satisfies AutoNumberBody),
     { failure: "Failed to auto-number channels" });
 
   if(!answer) {
@@ -141,7 +144,8 @@ export async function autoNumberChannels(): Promise<void> {
  */
 export async function bulkToggleHdhr(enable: boolean): Promise<void> {
 
-  const answer = await requestAnswer<UndoableAnswer>(async () => postJson("/config/channels/hdhr-bulk", { enable }), { failure: "Failed to update HDHR settings" });
+  const answer = await requestAnswer<UndoableAnswer>(async () => postJson("/config/channels/hdhr-bulk", { enable } satisfies HdhrBulkBody),
+    { failure: "Failed to update HDHR settings" });
 
   if(!answer) {
 
@@ -161,7 +165,7 @@ export async function bulkToggleHdhr(enable: boolean): Promise<void> {
  */
 export async function bulkToggleTag(tag: string, add: boolean): Promise<void> {
 
-  const answer = await requestAnswer<UndoableAnswer>(async () => postJson("/config/channels/bulk-tags", { action: add ? "add" : "remove", tag }),
+  const answer = await requestAnswer<UndoableAnswer>(async () => postJson("/config/channels/bulk-tags", { action: add ? "add" : "remove", tag } satisfies BulkTagBody),
     { failure: "Failed to update tags" });
 
   if(!answer) {

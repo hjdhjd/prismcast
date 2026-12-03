@@ -1,9 +1,23 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * crud.shared.ts: A channel's own routes and their answers as they cross the wire, and the names a channel's edit form gives a source's controls and a refused
- * save gives their errors, which the routes and the editor's render write and the page requests, reads and answers by.
+ * crud.shared.ts: A channel's own routes and their answers as they cross the wire, the body the inline edit route reads untrusted and the page's inline edits of a
+ * row post, and the names a channel's edit form gives a source's controls and a refused save gives their errors, which the routes and the editor's render write
+ * and the page requests, reads and answers by.
  */
 import type { Markup } from "../../../../utils/markup.shared.ts";
+import type { Nullable } from "../../../../types/common.shared.ts";
+
+/**
+ * What an inline edit of a channel's row posts: the one field the edit changes, a value to set or null to clear it. The channel number and station ID cells post
+ * their own, the HDHomeRun box the row's inclusion and the inline tag menu the row's tags.
+ */
+export interface InlineEditBody {
+
+  readonly channelNumber?: Nullable<number>;
+  readonly hdhrEnabled?: Nullable<boolean>;
+  readonly stationId?: Nullable<string>;
+  readonly tags?: Nullable<readonly string[]>;
+}
 
 /**
  * What a channel's edit form route answers with: the form the server built for the channel.

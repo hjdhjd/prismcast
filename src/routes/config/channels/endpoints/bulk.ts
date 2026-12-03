@@ -6,6 +6,7 @@
  * snapshot semantics so a bulk action targets exactly what the user sees in the table. Each answer that wrote carries the record of its write in previous, which
  * the page posts back to the channel restore route for an Undo.
  */
+import type { AutoNumberBody, BulkTagBody, HdhrBulkBody } from "./bulk.shared.ts";
 import type { Express, Request, Response } from "express";
 import { LOG, readTextField } from "../../../../utils/index.ts";
 import { UNKNOWN_SORT_FIELD_MESSAGE, isChannelSortField, sortChannels } from "../../../../config/channelSort.ts";
@@ -13,6 +14,7 @@ import { applyChannelDelta, getEffectiveHdhrEnabled, getVisibleChannels, isInVoc
   transformChannelTags } from "../../../../config/userChannels.ts";
 import { readRequestBody, sendSuccess, sendValidationError } from "../../http/envelope.ts";
 import { DEFAULTS } from "../../../../config/userConfig.ts";
+import type { UntrustedBody } from "../../../../types/common.shared.ts";
 import { channelsPrevious } from "../../http/signedRecord.ts";
 import { route } from "../http/handler.ts";
 
@@ -26,7 +28,7 @@ export function registerBulkRoutes(app: Express): void {
   // start is 0. Overwrites existing channel numbers for affected channels.
   app.post("/config/channels/auto-number", route("auto-number channels", async (req: Request, res: Response) => {
 
-    const body = readRequestBody<{ sortDirection?: string; sortField?: string; start?: number }>(req, res);
+    const body = readRequestBody<UntrustedBody<AutoNumberBody>>(req, res);
 
     if(!body) {
 
@@ -103,7 +105,7 @@ export function registerBulkRoutes(app: Express): void {
   // toggle requires its own, because a missing one read as false would drop every visible channel from the lineup.
   app.post("/config/channels/hdhr-bulk", route("toggle HDHR settings", async (req: Request, res: Response) => {
 
-    const body = readRequestBody<{ enable?: boolean }>(req, res);
+    const body = readRequestBody<UntrustedBody<HdhrBulkBody>>(req, res);
 
     if(!body) {
 
@@ -167,7 +169,7 @@ export function registerBulkRoutes(app: Express): void {
   // filter dropdown and tag manager modal stay in sync.
   app.post("/config/channels/bulk-tags", route("update tags", async (req: Request, res: Response) => {
 
-    const body = readRequestBody<{ action?: string; tag?: string }>(req, res);
+    const body = readRequestBody<UntrustedBody<BulkTagBody>>(req, res);
 
     if(!body) {
 

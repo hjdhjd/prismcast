@@ -7,6 +7,7 @@ import { ACTION_ATTRIBUTES } from "../../routes/clientActions.shared.ts";
 import type { ActionName } from "../../routes/clientActions.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import type { RequestSteps } from "./answers.ts";
+import type { RestoreBody } from "../../routes/config/http/signedRecord.shared.ts";
 import type { SuccessEnvelope } from "../../routes/config/http/envelope.shared.ts";
 import { TOAST_ACTION_CLASS } from "../../routes/components.shared.ts";
 import type { ToastType } from "../../routes/components.shared.ts";
@@ -180,7 +181,7 @@ export function restoreOutcomes<Fields extends object>(landing: RestoreLanding<F
  */
 export async function postRestore<Fields extends object>(route: string, previous: string, landing: RestoreLanding<Fields>): Promise<void> {
 
-  const answer = await requestAnswer<Fields>(async () => postJson(route, { previous }), { failure: landing.failure });
+  const answer = await requestAnswer<Fields>(async () => postJson(route, { previous } satisfies RestoreBody), { failure: landing.failure });
 
   if(answer) {
 

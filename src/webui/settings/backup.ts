@@ -4,11 +4,11 @@
  * chose.
  */
 import { ACTIONS, ACTION_ATTRIBUTES } from "../../routes/clientActions.shared.ts";
+import type { M3uImport, M3uImportBody } from "../../routes/config/channels/endpoints/importExport.shared.ts";
 import { failureOutcomes, landedMessage, postJson, readBareAnswer, requestAnswer } from "../kit/answers.ts";
 import type { BareAnswer } from "../kit/answers.ts";
 import { CHANNELS_EXPORT_FILE_NAME } from "../../routes/config/channels/endpoints/importExport.shared.ts";
 import type { ConfigurationOutcome } from "../system/outcome.ts";
-import type { M3uImport } from "../../routes/config/channels/endpoints/importExport.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { PLAYLIST_HINT } from "../../routes/config/channels/http/playlistHint.shared.ts";
 import { SETTINGS_EXPORT_FILE_NAME } from "../../routes/config/settings.shared.ts";
@@ -249,7 +249,8 @@ export async function importM3U(picker: HTMLInputElement): Promise<void> {
     failure,
     importText: async (content) => {
 
-      const answer = await requestAnswer<M3uImport & UndoableAnswer>(async () => postJson("/config/channels/import-m3u", { conflictMode, content }), { failure });
+      const answer = await requestAnswer<M3uImport & UndoableAnswer>(async () => postJson("/config/channels/import-m3u",
+        { conflictMode, content } satisfies M3uImportBody), { failure });
 
       if(!answer) {
 

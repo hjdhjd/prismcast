@@ -3,11 +3,11 @@
  * inlineEdit.ts: The channel table's edits in a row's own cells: the channel number and station ID cell editor and the HDHomeRun box, with the one save of a row's
  * cells they and the inline tag menu make and the record of the saves each row has in flight.
  */
+import type { ChannelSave, InlineEditBody } from "../../routes/config/channels/endpoints/crud.shared.ts";
 import { attributeOf, placeMarkup } from "../kit/dom.ts";
 import { requestAnswer, sendJson } from "../kit/answers.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { Answer } from "../kit/answers.ts";
-import type { ChannelSave } from "../../routes/config/channels/endpoints/crud.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { channelRoute } from "../../routes/config/channels/endpoints/crud.shared.ts";
 import { channelTable } from "../kit/channelTable.ts";
@@ -59,7 +59,7 @@ export function rowSavesOf(key: string): Nullable<ReadonlySet<Promise<void>>> {
 }
 
 // Send a partial update of a channel's record from its row, the request every save of a row's own cells makes through saveRowCells.
-async function patchChannel(key: string, body: Readonly<Record<string, unknown>>): Promise<Answer<ChannelSave>> {
+async function patchChannel(key: string, body: InlineEditBody): Promise<Answer<ChannelSave>> {
 
   return sendJson<ChannelSave>("PATCH", channelRoute(key), body);
 }
@@ -74,7 +74,7 @@ async function patchChannel(key: string, body: Readonly<Record<string, unknown>>
  * @param options.failure - The words a failed save's toast opens with.
  * @returns Whether the save landed.
  */
-export async function saveRowCells(key: string, { body, failure }: { readonly body: Readonly<Record<string, unknown>>; readonly failure: string }): Promise<boolean> {
+export async function saveRowCells(key: string, { body, failure }: { readonly body: InlineEditBody; readonly failure: string }): Promise<boolean> {
 
   const answer = await requestAnswer(async () => patchChannel(key, body), { failure });
 

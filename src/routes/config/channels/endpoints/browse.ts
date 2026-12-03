@@ -8,6 +8,7 @@
  */
 import type { Express, Request, Response } from "express";
 import { LOG, generateChannelKey, isPlainObject, ownEntry, readTextField, sanitizeString } from "../../../../utils/index.ts";
+import type { ModifyBody, ModifyEntry } from "./browse.shared.ts";
 import { UNSAVED_CHANGE_WARNING, readRequestBody, sendSuccess, sendValidationError } from "../../http/envelope.ts";
 import { enablePredefinedChannels, isHeldChannel, isPredefinedChannel, mutateChannels, removeUserChannel, validateChannelKey,
   validateChannelUrl } from "../../../../config/userChannels.ts";
@@ -15,23 +16,11 @@ import { findServiceEntries, findServiceEntry, getResolvedChannel, hasAlternativ
 import { MODIFY_ACTIONS } from "./browse.shared.ts";
 import { PREDEFINED_CHANNELS } from "../../../../channels/index.ts";
 import type { ResolvedChannel } from "../../../../types/index.ts";
+import type { UntrustedBody } from "../../../../types/common.shared.ts";
 import type { UserChannel } from "../../../../config/userChannels.ts";
 import { buildServiceOrderWarning } from "../http/serviceWarning.ts";
 import { plural } from "../../../../utils/words.shared.ts";
 import { route } from "../http/handler.ts";
-
-// One entry of a browse batch as the client's JSON carries it. Each field reads as unknown: the route reads each text field through readTextField and compares the
-// action as sent.
-interface ModifyEntry {
-
-  action?: unknown;
-  canonicalKey?: unknown;
-  channelSelector?: unknown;
-  name?: unknown;
-  serviceSlug?: unknown;
-  stationId?: unknown;
-  url?: unknown;
-}
 
 /**
  * Answers the sentence a browse entry skips with when its URL cannot tune a channel, or undefined when it can. Every entry that stores its URL as a channel's
@@ -68,7 +57,7 @@ function describeUnusableUrl(name: string, url: string): string | undefined {
  * @param canonicalKey - The canonical channel key when this is a service variant, otherwise undefined.
  * @returns The constructed UserChannel with only the relevant fields populated.
  */
-function buildUserChannel(entry: ModifyEntry, name: string, url: string, selector: string, canonicalKey?: string): UserChannel {
+function buildUserChannel(entry: UntrustedBody<ModifyEntry>, name: string, url: string, selector: string, canonicalKey?: string): UserChannel {
 
   if(canonicalKey) {
 
@@ -114,7 +103,7 @@ export function registerBrowseRoutes(app: Express): void {
   // the service off for the channel. Channel writes and source choices are batched into single saves to avoid redundant file I/O.
   app.post("/config/channels/modify", route("apply the changes", async (req: Request, res: Response) => {
 
-    const body = readRequestBody<{ channels?: unknown }>(req, res);
+    const body = readRequestBody<UntrustedBody<ModifyBody>>(req, res);
 
     if(!body) {
 
@@ -131,7 +120,7 @@ export function registerBrowseRoutes(app: Express): void {
     }
 
     // The loop reads each entry's fields, so an entry that is not an object refuses the whole batch before the write, as a body that is not an object does.
-    if(!entries.every((entry): entry is ModifyEntry => isPlainObject(entry))) {
+    if(!entries.every((entry): entry is UntrustedBody<ModifyEntry> => isPlainObject(entry))) {
 
       sendValidationError(res, "Each channel entry must be a JSON object.");
 

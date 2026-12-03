@@ -1295,7 +1295,7 @@ export function setupSettingsRoutes(app: Express): void {
   // POST /config/import - Import configuration from JSON.
   app.post("/config/import", async (req: Request, res: Response): Promise<void> => {
 
-    const importedConfig = readRequestBody<UserConfig>(req, res);
+    const importedConfig = readRequestBody<Record<string, unknown>>(req, res);
 
     if(!importedConfig) {
 
@@ -1320,7 +1320,7 @@ export function setupSettingsRoutes(app: Express): void {
 
       for(const [ category, settings ] of Object.entries(CONFIG_METADATA)) {
 
-        const categoryConfig = (importedConfig as Record<string, unknown>)[category];
+        const categoryConfig = importedConfig[category];
 
         if(categoryConfig === undefined) {
 
@@ -1355,7 +1355,7 @@ export function setupSettingsRoutes(app: Express): void {
 
           if(sanitized !== value) {
 
-            setNestedValue(importedConfig as Record<string, unknown>, setting.path, sanitized);
+            setNestedValue(importedConfig, setting.path, sanitized);
           }
 
           // Validate the value. Every refusal the validator composes opens with the setting's label, so it is pushed as composed and names the field once.
@@ -1375,6 +1375,11 @@ export function setupSettingsRoutes(app: Express): void {
         return;
       }
 
+      /* The file is past every refusal, so from here it is read as a settings document: the upgrade chain and the merge below each read one as the store types
+       * it, and the save validates the merged result before anything reaches disk.
+       */
+      const settingsDocument: UserConfig = importedConfig;
+
       /* Only a file past the refusals above reaches the upgrade, so a store file with an older version is refused rather than chained. The upgrade state is this
        * install's own, so a document's copy never lands, and a list member that is not an array is no list, so it never lays over the install's. An older document's list
        * arrives in the default order with the prompt owed, so no running process holds the state that orders at boot, and a later list write cannot lose its order to a
@@ -1382,32 +1387,32 @@ export function setupSettingsRoutes(app: Express): void {
        * stand and neither owes anything. A value that reads as no version goes too, so the file keeps its own, because a file stamped with one finds no migration at its
        * next boot.
        */
-      if(isPlainObject(importedConfig.channels)) {
+      if(isPlainObject(settingsDocument.channels)) {
 
-        Reflect.deleteProperty(importedConfig.channels, "servicesUpgrade");
+        Reflect.deleteProperty(settingsDocument.channels, "servicesUpgrade");
 
-        if(!Array.isArray(importedConfig.channels["serviceOrder"])) {
+        if(!Array.isArray(settingsDocument.channels["serviceOrder"])) {
 
-          Reflect.deleteProperty(importedConfig.channels, "serviceOrder");
+          Reflect.deleteProperty(settingsDocument.channels, "serviceOrder");
         }
       }
 
-      migrateConfigDocument(importedConfig);
+      migrateConfigDocument(settingsDocument);
 
-      if(!isSchemaVersion(importedConfig.schemaVersion)) {
+      if(!isSchemaVersion(settingsDocument.schemaVersion)) {
 
-        Reflect.deleteProperty(importedConfig, "schemaVersion");
+        Reflect.deleteProperty(settingsDocument, "schemaVersion");
       }
 
-      if(importedConfig.channels?.servicesUpgrade === "order") {
+      if(settingsDocument.channels?.servicesUpgrade === "order") {
 
-        if(Array.isArray(importedConfig.channels.serviceOrder)) {
+        if(Array.isArray(settingsDocument.channels.serviceOrder)) {
 
-          importedConfig.channels.serviceOrder = defaultServiceOrder(importedConfig.channels.serviceOrder);
-          importedConfig.channels.servicesUpgrade = "prompt";
+          settingsDocument.channels.serviceOrder = defaultServiceOrder(settingsDocument.channels.serviceOrder);
+          settingsDocument.channels.servicesUpgrade = "prompt";
         } else {
 
-          Reflect.deleteProperty(importedConfig.channels, "servicesUpgrade");
+          Reflect.deleteProperty(settingsDocument.channels, "servicesUpgrade");
         }
       }
 
@@ -1441,7 +1446,7 @@ export function setupSettingsRoutes(app: Express): void {
         }
 
         // Apply imported settings on top of the preserved system state.
-        mergeConfigValues(existing, importedConfig);
+        mergeConfigValues(existing, settingsDocument);
       });
 
       sendSuccess(res, { data: buildSaveResponseData(outcome) satisfies SettingsSave, message: describeConfigurationOutcome(outcome) });

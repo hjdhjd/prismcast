@@ -51,9 +51,9 @@ export const SERVICE_ICON_TILE_CLASS = "provider-icon-tile";
 
 /* The channel display and the writers it draws through, its image and its name span, which the page's service icons draw through as well. Each renderer escapes
  * the name once, through the shared escaper, and reuses it for the text and the title and alt attributes, so a caller passes the raw name and this is the one
- * escape of a channel's or a service's name wherever it is drawn: the server's channel rows, the status display and the Browse wizard among them. A URL written
- * into an attribute that loads it is vetted for its scheme first and escaped after, escapeHtml(safeUrl(url)). A channel's classes are markup each caller builds
- * once from its class words, so they join as they stand and a draw escapes nothing more for them.
+ * escape of a channel's or a service's name wherever these writers draw it: the server's channel rows, the status display and the Browse wizard among them. A
+ * URL written into an attribute that loads it is vetted for its scheme first and escaped after, escapeHtml(safeUrl(url)). A channel's classes are markup each
+ * caller builds once from its class words, so they join as they stand and a draw escapes nothing more for them.
  *
  * Every image these writers draw carries the fallback's marker, which the page's image fallback reads, so the markup holds no handler of its own and an image
  * the server draws into a row runs through the same fallback as one the page draws.

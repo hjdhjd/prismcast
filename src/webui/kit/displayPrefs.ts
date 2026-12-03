@@ -3,6 +3,7 @@
  * displayPrefs.ts: The one save of the channel table's display preferences to the server.
  */
 import { failureOutcomes, postJson, requestOutcome, showPersistenceWarning } from "./answers.ts";
+import type { DisplayPrefsBody } from "../../routes/config/channels/endpoints/prefs.shared.ts";
 
 /**
  * The outcome of a save of the display preferences: saved, refused by the server, or failed, the last when the request never answered or its answer is not JSON.
@@ -17,7 +18,7 @@ export type DisplayPrefsOutcome = "failed" | "refused" | "saved";
  * @param body - The preferences to save.
  * @returns The save's outcome.
  */
-export async function persistDisplayPrefs(body: Readonly<Record<string, unknown>>): Promise<DisplayPrefsOutcome> {
+export async function persistDisplayPrefs(body: DisplayPrefsBody): Promise<DisplayPrefsOutcome> {
 
   const outcomes = failureOutcomes("Failed to save the display preferences");
 

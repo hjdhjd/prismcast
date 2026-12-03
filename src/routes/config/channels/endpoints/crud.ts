@@ -19,7 +19,7 @@ import { CUSTOM_SOURCE_TOKEN, NEW_CUSTOM_SOURCE, PREDEFINED_SUFFIX, getCanonical
   wouldBeCustomSource } from "../../../../config/services.ts";
 import type { ChannelBindingValues, ChannelFormValues } from "../../../../config/channelForm.ts";
 import type { ChannelDelta, ChannelSourceChoice, ResolvedChannel, StoredChannel } from "../../../../types/index.ts";
-import type { ChannelEditForm, ChannelSave } from "./crud.shared.ts";
+import type { ChannelEditForm, ChannelSave, InlineEditBody } from "./crud.shared.ts";
 import type { ChannelsFileData, SourceOrderWrite, UserChannel } from "../../../../config/userChannels.ts";
 import type { Express, Request, Response } from "express";
 import { LOG, isPlainObject, ownEntry, readTextField, sanitizeString } from "../../../../utils/index.ts";
@@ -36,6 +36,7 @@ import { PLAYLIST_HINT } from "../http/playlistHint.shared.ts";
 import { PREDEFINED_CHANNELS } from "../../../../channels/index.ts";
 import type { SourceEntry } from "../../../../config/services.ts";
 import type { UndoableAnswer } from "../../http/envelope.shared.ts";
+import type { UntrustedBody } from "../../../../types/common.shared.ts";
 import { buildServiceOrderWarning } from "../http/serviceWarning.ts";
 import { channelsPrevious } from "../../http/signedRecord.ts";
 import { generateChannelEditor } from "../editor.ts";
@@ -45,21 +46,16 @@ import { route } from "../http/handler.ts";
 import { sourceErrorKey } from "./crud.shared.ts";
 import { updateChannelLogo } from "../../../../streaming/showInfo.ts";
 
-/* Single source of truth for fields that PATCH /config/channels/:key accepts. The tuple is the one place an inline-editable field is declared; the InlineEditBody
- * shape and the INLINE_EDIT_LABELS record each derive from it. Adding a new inline-editable field is a single-line change to the tuple plus a label entry and the
- * field's case in readInlineEdit, which the compiler requires because that switch answers every field. The `satisfies` constraint validates every entry is a
- * real ChannelDelta key (PATCH writes through the delta model), so renaming or removing a field surfaces here at compile time rather than silently orphaning
- * the allowlist.
+/* Single source of truth for fields that PATCH /config/channels/:key accepts, the allowlist the route reads the body by. The INLINE_EDIT_LABELS record derives
+ * from it, and adding a new inline-editable field is a single-line change to the tuple plus a label entry and the field's case in readInlineEdit, which the
+ * compiler requires because that switch answers every field. The body the page posts is InlineEditBody in crud.shared.ts, which a shared file declares without
+ * the server's ChannelDelta, so the tuple holds the page's shape to the delta model: the `satisfies` constraint validates every entry is a key of ChannelDelta
+ * (PATCH writes through the delta model) and of InlineEditBody, so a field renamed or removed in one of them surfaces here at compile time rather than silently
+ * orphaning the allowlist. The route reads the body as the untrusted view of InlineEditBody, each field unknown until readInlineEdit checks its type.
  */
-const INLINE_EDIT_FIELDS = [ "channelNumber", "hdhrEnabled", "stationId", "tags" ] as const satisfies readonly (keyof ChannelDelta)[];
+const INLINE_EDIT_FIELDS = [ "channelNumber", "hdhrEnabled", "stationId", "tags" ] as const satisfies readonly (keyof ChannelDelta & keyof InlineEditBody)[];
 
 type InlineEditField = (typeof INLINE_EDIT_FIELDS)[number];
-
-/* Inline-edit body shape accepted by PATCH /config/channels/:key. Derived from INLINE_EDIT_FIELDS so adding a field to the tuple automatically extends the
- * accepted body without a separate manual update. Each field is optional and reads as unknown, because the body is the client's JSON: the handler requires
- * exactly one to be present per request and checks its type before storing it as the field's ChannelDelta type.
- */
-type InlineEditBody = Partial<Record<InlineEditField, unknown>>;
 
 // The value each inline-editable field stores: its ChannelDelta type, a value to set or null to clear the field.
 type InlineEditValues = { readonly [F in InlineEditField]: Exclude<ChannelDelta[F], undefined> };
@@ -1148,7 +1144,7 @@ export function registerCrudRoutes(app: Express): void {
   // editors update one cell at a time. Each field is typed: a typed value to set, null to clear.
   app.patch("/config/channels/:key", route("save channel", async (req: Request, res: Response) => {
 
-    const body = readRequestBody<InlineEditBody>(req, res);
+    const body = readRequestBody<UntrustedBody<InlineEditBody>>(req, res);
 
     if(!body) {
 

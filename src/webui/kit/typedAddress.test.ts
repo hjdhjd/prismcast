@@ -10,8 +10,8 @@ import { withScheme } from "./typedAddress.ts";
 describe("withScheme", () => {
 
   /* A typed address keeps a scheme it names, whatever the scheme and its case, so the server refuses one other than the web's with its own sentence, and gains
-   * https otherwise, so a bare host, a scheme behind a leading space and a scheme deep in the query all read as https addresses. An empty address stays empty,
-   * so a blank field parses as nothing.
+   * https otherwise, so a bare host, a scheme behind a leading space and a scheme deep in the query all read as https addresses. A scheme is named only where ://
+   * follows it, so a host with a port and a mailto: address read as https addresses too. An empty address stays empty, so a blank field parses as nothing.
    */
   test("keeps an address naming a scheme in any case, leaves an empty address empty and gives any other https", () => {
 
@@ -25,7 +25,10 @@ describe("withScheme", () => {
       [ "ftp://x", "ftp://x" ],
       [ "file:///etc/hosts", "file:///etc/hosts" ],
       [ " https://x.com", "https:// https://x.com" ],
-      [ "x.com/?u=a://b", "https://x.com/?u=a://b" ]
+      [ "x.com/?u=a://b", "https://x.com/?u=a://b" ],
+      [ "example.com:8080/path", "https://example.com:8080/path" ],
+      [ "localhost:8080/x", "https://localhost:8080/x" ],
+      [ "mailto:a@example.com", "https://mailto:a@example.com" ]
     ];
 
     for(const [ address, read ] of cases) {

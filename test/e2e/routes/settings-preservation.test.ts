@@ -374,7 +374,7 @@ describe("POST /config - text settings are sanitized before they are persisted",
 
     const response = await fetch(urlFor("/config"), {
 
-      body: JSON.stringify({ paths: { logFile: "  /var/log/prism​cast.log\n" } }),
+      body: JSON.stringify({ paths: { logFile: "  /var/log/prism\u200Bcast.log\n" } }),
       headers: { "content-type": "application/json" },
       method: "POST"
     });

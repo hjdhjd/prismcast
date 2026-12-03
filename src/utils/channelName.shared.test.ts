@@ -34,7 +34,7 @@ describe("normalizeChannelName", () => {
 
   test("returns an empty string for whitespace-only input", () => {
 
-    assert.equal(normalizeChannelName("   \t   "), "");
+    assert.equal(normalizeChannelName("   \t \u00A0 "), "");
   });
 
   test("reads the curly apostrophes as the straight one, so a name typed either way matches", () => {

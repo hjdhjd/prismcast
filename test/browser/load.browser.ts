@@ -6,8 +6,9 @@
  * load notice a page whose module files never load shows at its first paint; the load guard's one reload; a page the browser restores keeping its listeners;
  * the landing page reaching its load at every one of many visits in one tab; and a page restored on Logs opening each of its streams again.
  *
- * A frame is read by a recorder the page takes ahead of every document's own scripts, which reads the page's state at each animation frame. A render-blocking
- * entry holds the frames until it has run, so the recorder's first frame is the first one Chrome paints, which each row asserts against the paint timing.
+ * A frame is read by a recorder the page takes ahead of every document's own scripts, which reads the page's state at each animation frame with the time its
+ * callback ran. A frame's callback runs ahead of the rendering update that paints it, so a row reads a load from its first painted frame: the frame whose callback
+ * ran at or before the first paint's paintTime, the end of that rendering update, with the next frame's callback after it.
  */
 import { CHANNELS_SUBTAB_GROUP, CONFIG_SUBTAB_GROUP, MAIN_TAB_GROUP } from "../../src/routes/root/tabGroups.shared.ts";
 import { EXCLUDED, GROUP } from "../helpers/debug.helpers.ts";
@@ -92,6 +93,12 @@ interface FrameState {
   readonly logosUndrawn: number;
   readonly servicesUndrawn: number;
 
+  // The logo row's name cell as it shows: whether its image shows, null where the cell holds none, and how far its name's text stands from the cell's left edge,
+  // in whole pixels, null where the cell or its name is absent. A logo whose image shows at the painted frame and hides a frame later moves the name, so that
+  // frame differs from the settled one.
+  readonly logoShown: boolean | null;
+  readonly nameInset: number | null;
+
   // Whether the load notice shows.
   readonly notice: boolean;
 
@@ -110,13 +117,18 @@ interface FrameState {
 }
 
 /**
- * A load as the recorder holds it: each frame's state with the frame's time, and the first paint's time.
+ * A load as the recorder holds it: each frame's state with the time its callback ran, and the first paint's startTime, the moment its frame was presented, and
+ * its paintTime, the end of the rendering update that painted it.
  */
 interface Recording {
 
   readonly firstPaint: number;
-  readonly frames: readonly (FrameState & { readonly at: number })[];
+  readonly frames: readonly (FrameState & { readonly ranAt: number })[];
+  readonly paintTime: number;
 }
+
+// A paint entry as Chrome reports it, its paintTime named beside the startTime every performance entry carries.
+type PaintEntry = PerformanceEntry & { readonly paintTime: number };
 
 /**
  * Installs the recorder in every document the row's page loads: it seeds the browser storage, then reads the page's state at each animation frame, and settles
@@ -153,8 +165,41 @@ async function recordLoads(row: BrowserRow): Promise<void> {
       return (dialog instanceof HTMLDialogElement) ? dialog.open : null;
     };
 
-    const record = (at: number): void => {
+    // The logo row's name cell as it shows. The name's edge is read over its text through a range, since its holder differs between a cell drawn with an image
+    // and one holding the bare name.
+    const logoCell = (): { logoShown: boolean | null; nameInset: number | null } => {
 
+      const cell = one(logoCells);
+
+      if(!cell) {
+
+        return { logoShown: null, nameInset: null };
+      }
+
+      const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+      let name: Node | null = walker.nextNode();
+
+      while(name && !name.textContent?.trim()) {
+
+        name = walker.nextNode();
+      }
+
+      let nameInset: number | null = null;
+
+      if(name) {
+
+        const range = document.createRange();
+
+        range.selectNodeContents(name);
+        nameInset = Math.round(range.getBoundingClientRect().left - cell.getBoundingClientRect().left);
+      }
+
+      return { logoShown: cell.querySelector("img")?.checkVisibility() ?? null, nameInset };
+    };
+
+    const record = (): void => {
+
+      const ranAt = performance.now();
       const root = document.documentElement;
       const boxes = Array.from(document.querySelectorAll<HTMLInputElement>(".scope-toggle, #hdhr-bulk-toggle, .tag-bulk-toggle")).filter((box) => {
 
@@ -173,6 +218,7 @@ async function recordLoads(row: BrowserRow): Promise<void> {
       const table = one(".channel-table");
       const toggle = one("#show-disabled-toggle");
       const hint = one("#add-predefined-hint");
+      const { logoShown, nameInset } = logoCell();
 
       recording.frames.push({
 
@@ -181,16 +227,18 @@ async function recordLoads(row: BrowserRow): Promise<void> {
         ariaChannels: selected(".channels-subtab-btn", "data-channels-subtab"),
         ariaConfig: selected(".subtab-btn", "data-subtab"),
         ariaMain: selected(".tab-btn", "data-category"),
-        at,
         boxesUndrawn: boxes.length,
         channelsSubtab: root.getAttribute(attributes.channels),
         configSubtab: root.getAttribute(attributes.config),
         hash: location.hash,
         hint: (hint instanceof HTMLElement) ? getComputedStyle(hint).display : null,
+        logoShown,
         logosUndrawn: Array.from(document.querySelectorAll(logoCells)).filter((cell) => !cell.querySelector("img")).length,
         mainTab: root.getAttribute(attributes.main),
+        nameInset,
         notice: Array.from(document.querySelectorAll("." + notice)).some((element) => element.checkVisibility()),
         prompt: open("#services-prompt"),
+        ranAt,
         servicesUndrawn: document.querySelectorAll(".provider-display:not([data-processed])").length,
         showDisabled: (table && (toggle instanceof HTMLInputElement)) ? [ !table.classList.contains("hide-disabled"), toggle.checked ] : null,
         tabStop: one(".tab-btn[tabindex=\"0\"]")?.getAttribute("data-category") ?? null,
@@ -220,7 +268,7 @@ async function recordLoads(row: BrowserRow): Promise<void> {
 }
 
 /**
- * Waits for the recording of the document the row's page shows to settle and reads it, with the first paint's time.
+ * Waits for the recording of the document the row's page shows to settle and reads it, with the first paint's times.
  * @param row - The row.
  * @returns The recording.
  */
@@ -229,46 +277,61 @@ async function readRecording(row: BrowserRow): Promise<Recording> {
   const handle = await row.page.waitForFunction(() => {
 
     const recording = (window as unknown as { harnessRecording: { frames: unknown[]; settled: boolean } }).harnessRecording;
-    const paint = performance.getEntriesByName("first-paint")[0];
+    const paint = performance.getEntriesByName("first-paint")[0] as PaintEntry | undefined;
 
-    return (recording.settled && paint) ? { firstPaint: paint.startTime, frames: recording.frames } : null;
+    return (recording.settled && paint) ? { firstPaint: paint.startTime, frames: recording.frames, paintTime: paint.paintTime } : null;
   });
 
   return await handle.jsonValue() as unknown as Recording;
 }
 
 /**
- * Asserts a recording holds a frame at or before the first paint, so its frames are the load's painted frames from the first, and returns its last frame, the
- * state after the load, which every frame must already hold.
- * @param recording - The recording.
- * @param what - The load, for the assertion messages.
- * @returns The last frame.
+ * Finds a load's first painted frame: the frame whose callback ran at or before the first paint's paintTime, with the next frame's callback after it.
+ * @param frames - The frames, each with the time its callback ran.
+ * @param paintTime - The first paint's paintTime.
+ * @returns The frame's index, or -1 when no frame meets the rule.
  */
-function settledState(recording: Recording, what: string): FrameState {
+function firstPaintedFrame(frames: readonly { readonly ranAt: number }[], paintTime: number): number {
 
-  const [first] = recording.frames;
-  const last = recording.frames.at(-1);
-
-  assert.ok(first && last, "the recorder read frames of " + what);
-  assert.ok(first.at <= recording.firstPaint, "the recorder's first frame of " + what + " is the first painted one: frame " + String(first.at) + ", paint " +
-    String(recording.firstPaint));
-
-  const { at: _at, ...state } = last;
-
-  return state;
+  return frames.findIndex(({ ranAt }, index) => (ranAt <= paintTime) && ((frames[index + 1]?.ranAt ?? Infinity) > paintTime));
 }
 
 /**
- * Lists the frames of a recording whose state differs from the state after the load.
+ * Reads a recording from its first painted frame, asserting the recording holds one, and answers each frame from it with the state after the load, the last
+ * frame's, which every one of them must already hold.
  * @param recording - The recording.
- * @param state - The state after the load.
- * @returns Each differing frame's index and its differences.
+ * @param what - The load, for the assertion messages.
+ * @returns The painted frames, the first painted one first, and the state after the load.
  */
-function framesDiffering(recording: Recording, state: FrameState): { differs: Record<string, unknown>; frame: number }[] {
+function paintedFrames(recording: Recording, what: string): { frames: Recording["frames"]; state: FrameState } {
+
+  const painted = firstPaintedFrame(recording.frames, recording.paintTime);
+
+  assert.ok(painted >= 0, "the recorder read the first painted frame of " + what + ": frames ran at " +
+    JSON.stringify(recording.frames.map(({ ranAt }) => ranAt)) + ", the first paint's rendering ended at " + String(recording.paintTime) + " and was presented at " +
+    String(recording.firstPaint));
+
+  const frames = recording.frames.slice(painted);
+  const last = frames.at(-1);
+
+  assert.ok(last, "the recorder read frames of " + what);
+
+  const { ranAt: _ranAt, ...state } = last;
+
+  return { frames, state };
+}
+
+/**
+ * Lists the painted frames whose state differs from the state after the load, each by its place from the first painted frame.
+ * @param frames - The painted frames, the first painted one first.
+ * @param state - The state after the load.
+ * @returns Each differing frame's place and its differences.
+ */
+function framesDiffering(frames: Recording["frames"], state: FrameState): { differs: Record<string, unknown>; frame: number }[] {
 
   const differing: { differs: Record<string, unknown>; frame: number }[] = [];
 
-  for(const [ index, { at: _at, ...frame } ] of recording.frames.entries()) {
+  for(const [ index, { ranAt: _ranAt, ...frame } ] of frames.entries()) {
 
     const differs = Object.fromEntries(Object.entries(frame).filter(([ key, value ]) => JSON.stringify(value) !== JSON.stringify(state[key as keyof FrameState]))
       .map(([ key, value ]) => [ key, { frame: value, settled: state[key as keyof FrameState] } ]));
@@ -458,9 +521,9 @@ describe("how the pages load in Chrome", () => {
       await recordLoads(row);
       await row.load(load.address);
 
-      const recording = await readRecording(row);
-      const state = settledState(recording, "the load at " + load.address);
+      const { frames, state } = paintedFrames(await readRecording(row), "the load at " + load.address);
 
+      // The logo's address fails, so the settled cell shows no image and its name at the cell's left edge, the panel hidden or shown.
       assert.deepEqual(state, {
 
         advanced: 2,
@@ -472,8 +535,10 @@ describe("how the pages load in Chrome", () => {
         configSubtab: "advanced",
         hash: load.hash,
         hint: "none",
+        logoShown: false,
         logosUndrawn: 0,
         mainTab: load.mainTab,
+        nameInset: 0,
         notice: false,
         prompt: load.prompt,
         servicesUndrawn: 0,
@@ -483,7 +548,7 @@ describe("how the pages load in Chrome", () => {
         toast: true,
         wizard: load.wizard
       }, "the load leaves each effect applied, the add form's address hint hidden among them");
-      assert.deepEqual(framesDiffering(recording, state), [], "every painted frame already holds the state the load leaves");
+      assert.deepEqual(framesDiffering(frames, state), [], "every painted frame already holds the state the load leaves");
     });
   }
 
@@ -499,17 +564,18 @@ describe("how the pages load in Chrome", () => {
 
       await row.page.evaluateOnNewDocument((id: string, settleFrames: number) => {
 
-        const recording = { frames: [] as { at: number; dash: boolean | null }[], settled: false };
+        const recording = { frames: [] as { dash: boolean | null; ranAt: number }[], settled: false };
         let afterLoad = -1;
 
         Object.defineProperty(window, "harnessRecording", { value: recording });
         window.addEventListener("load", () => { afterLoad = 0; });
 
-        const record = (at: number): void => {
+        const record = (): void => {
 
+          const ranAt = performance.now();
           const box = document.getElementById(id);
 
-          recording.frames.push({ at, dash: (box instanceof HTMLInputElement) ? box.indeterminate : null });
+          recording.frames.push({ dash: (box instanceof HTMLInputElement) ? box.indeterminate : null, ranAt });
           afterLoad = (afterLoad >= 0) ? (afterLoad + 1) : afterLoad;
           recording.settled = afterLoad >= settleFrames;
 
@@ -530,15 +596,17 @@ describe("how the pages load in Chrome", () => {
 
     const handle = await row.page.waitForFunction(() => {
 
-      const recording = (window as unknown as { harnessRecording: { frames: { at: number; dash: boolean | null }[]; settled: boolean } }).harnessRecording;
-      const paint = performance.getEntriesByName("first-paint")[0];
+      const recording = (window as unknown as { harnessRecording: { frames: { dash: boolean | null; ranAt: number }[]; settled: boolean } }).harnessRecording;
+      const paint = performance.getEntriesByName("first-paint")[0] as PaintEntry | undefined;
 
-      return (recording.settled && paint) ? { firstPaint: paint.startTime, frames: recording.frames } : null;
+      return (recording.settled && paint) ? { frames: recording.frames, paintTime: paint.paintTime } : null;
     });
-    const { firstPaint, frames } = await handle.jsonValue() as unknown as { firstPaint: number; frames: { at: number; dash: boolean | null }[] };
+    const { frames, paintTime } = await handle.jsonValue() as unknown as { frames: { dash: boolean | null; ranAt: number }[]; paintTime: number };
+    const painted = firstPaintedFrame(frames, paintTime);
 
-    assert.ok((frames[0]?.at ?? Infinity) <= firstPaint, "the recorder's first frame is the first painted one");
-    assert.deepEqual(frames.filter(({ dash }) => dash !== true), [], "the partly enabled group shows its dash in every frame");
+    assert.ok(painted >= 0, "the recorder read the first painted frame: frames ran at " + JSON.stringify(frames.map(({ ranAt }) => ranAt)) + ", the first " +
+      "paint's rendering ended at " + String(paintTime));
+    assert.deepEqual(frames.slice(painted).filter(({ dash }) => dash !== true), [], "the partly enabled group shows its dash in every painted frame");
   });
 
   test("a first visit opens the setup wizard by itself", async () => {

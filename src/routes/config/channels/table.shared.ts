@@ -40,9 +40,10 @@ export function editFormId(key: string): string {
 }
 
 /**
- * The classes a channel row's name cell draws the channel's logo and its name with, by which the stylesheet sizes the logo.
+ * The classes of a channel row's name cell: the cell's own, by which the page's channel table finds a row's cell and the stylesheet lays it out, and the ones the
+ * cell draws the channel's logo and its name with, by which the stylesheet sizes the logo.
  */
-export const CHANNEL_NAME_CLASSES = { logo: "channel-table-logo", text: "channel-table-text" } as const;
+export const CHANNEL_NAME_CLASSES = { cell: "channel-name-cell", logo: "channel-table-logo", text: "channel-table-text" } as const;
 
 // The name cell's classes as the channel display takes them, built once because every row with a logo draws through them.
 const NAME_LOGO_CLASS = html(CHANNEL_NAME_CLASSES.logo);

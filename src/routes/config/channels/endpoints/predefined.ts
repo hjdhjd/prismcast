@@ -8,6 +8,7 @@
  */
 import type { Express, Request, Response } from "express";
 import { LOG, assertNever, capitalize, readTextField } from "../../../../utils/index.ts";
+import type { PredefinedBulkBody, PredefinedToggleBody } from "./predefined.shared.ts";
 import { UNSAVED_CHANGE_WARNING, readRequestBody, sendSuccess, sendValidationError } from "../../http/envelope.ts";
 import { disablePredefinedChannels, enablePredefinedChannels, getEastWithPacificPredefinedKeys, getPacificPredefinedKeys, getPredefinedChannels,
   isPredefinedChannel, restoreDisabledPredefined } from "../../../../config/userChannels.ts";
@@ -17,6 +18,7 @@ import type { ListChange } from "../../../../config/userChannels.ts";
 import { PREDEFINED_SCOPES } from "../menus.shared.ts";
 import type { PredefinedScope } from "../menus.shared.ts";
 import type { UndoableAnswer } from "../../http/envelope.shared.ts";
+import type { UntrustedBody } from "../../../../types/common.shared.ts";
 import { restoredMessage } from "./restore.ts";
 import { route } from "../http/handler.ts";
 
@@ -46,7 +48,7 @@ export function registerPredefinedRoutes(app: Express): void {
   // POST /config/channels/toggle-predefined - Toggle a single predefined channel's enabled/disabled state.
   app.post("/config/channels/toggle-predefined", route("toggle channel", async (req: Request, res: Response) => {
 
-    const body = readRequestBody<{ enabled?: boolean; key?: string }>(req, res);
+    const body = readRequestBody<UntrustedBody<PredefinedToggleBody>>(req, res);
 
     if(!body) {
 
@@ -84,12 +86,13 @@ export function registerPredefinedRoutes(app: Express): void {
     sendSuccess(res, { affectedKeys: [key], persistenceWarning: persisted ? undefined : UNSAVED_CHANGE_WARNING });
   }));
 
-  /* POST /config/channels/bulk-toggle-predefined - Toggle predefined channels by scope (all, pacific, east). The answer carries the signed record of the keys the
-   * toggle added to the disabled list and removed from it, which the page posts back for an Undo, and none when the list already stood as the toggle asked.
+  /* POST /config/channels/bulk-toggle-predefined - Toggle predefined channels by a scope PREDEFINED_SCOPES names. The answer carries the signed record of the
+   * keys the toggle added to the disabled list and removed from it, which the page posts back for an Undo, and none when the list already stood as the toggle
+   * asked.
    */
   app.post("/config/channels/bulk-toggle-predefined", route("toggle channels", async (req: Request, res: Response) => {
 
-    const body = readRequestBody<{ enabled?: boolean; scope?: unknown }>(req, res);
+    const body = readRequestBody<UntrustedBody<PredefinedBulkBody>>(req, res);
 
     if(!body) {
 

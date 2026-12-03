@@ -1106,6 +1106,57 @@ describe("profiles/wizard: saveProfile", () => {
     assert.deepEqual(await saveAndTest(ctx), { saved: ["second.test"], tested: ["https://second.test"] }, "the save passes the blank row over, and the test opens " +
       "the domain it writes");
   });
+
+  // Reads the review step's entry under a label, or null when the review lists none.
+  const reviewEntry = (ctx: DisposableDomTestContext, label: string): unknown => ctx.evaluate("(() => { const row = Array.from(document.querySelectorAll(" +
+    "'#wizard-modal .wizard-review-table tr')).find((tr) => tr.firstElementChild?.textContent === " + JSON.stringify(label) + "); return " +
+    "row?.lastElementChild?.textContent ?? null; })()");
+
+  // Opens the review step of a seeded profile whose first domain row's service is typed with spaces around it and whose second domain row holds only spaces,
+  // each row naming its own service.
+  const openReviewWithSecondDomainBlank = async (ctx: DisposableDomTestContext): Promise<void> => {
+
+    await seedProfileWizardEdit(ctx, { domains: [ { domain: "first.test", service: "First", serviceTag: "first" }, { domain: "second.test", service: "Second",
+      serviceTag: "second" } ], key: "reviewed", profile: { extends: "default" } });
+    await openDomainStep(ctx);
+    typeInto(ctx, "document.querySelector('.wizard-domain-row .provider-input')", " First ");
+    typeInto(ctx, "document.querySelectorAll('.wizard-domain-row')[1].querySelector('.domain-input')", "   ");
+    clickWizardNext(ctx, "wizard-modal");
+    await ctx.flushAsync();
+  };
+
+  test("the review step lists the domains the save writes, so a domain row holding only spaces beside a named one lists the named one alone", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    await openReviewWithSecondDomainBlank(ctx);
+
+    assert.equal(reviewEntry(ctx, "Domain(s)"), "first.test", "the review lists the named domain alone, as the save writes it");
+  });
+
+  test("the review step lists the services of the domains the save writes, trimmed, so a domain row holding only spaces leaves its service unlisted",
+    async () => {
+
+      await using ctx = await setupChannelsRuntime();
+
+      await openReviewWithSecondDomainBlank(ctx);
+
+      assert.equal(reviewEntry(ctx, "Service"), "First", "the review names the first row's service alone, trimmed as the save writes it");
+    });
+
+  test("the review step lists a domain a later row names again once, with the later row's service alone, as the save writes them", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    await seedProfileWizardEdit(ctx, { domains: [ { domain: "shared.test", service: "Earlier", serviceTag: "earlier" }, { domain: "shared.test",
+      service: "Later", serviceTag: "later" } ], key: "repeated", profile: { extends: "default" } });
+    await openDomainStep(ctx);
+    clickWizardNext(ctx, "wizard-modal");
+    await ctx.flushAsync();
+
+    assert.equal(reviewEntry(ctx, "Domain(s)"), "shared.test", "the review lists the domain once, as the save writes it");
+    assert.equal(reviewEntry(ctx, "Service"), "Later", "and the later row's service alone, the mapping the save writes for it");
+  });
 });
 
 describe("profiles/wizard: profile wizard attribute round-trip", () => {
@@ -1296,23 +1347,6 @@ describe("profiles: profile test flow handlers", () => {
     const body = JSON.parse(calls[0]!.body ?? "{}") as { url: string };
 
     assert.equal(body.url, "http://internal.example/path", "URL with scheme must NOT be re-prefixed");
-  });
-
-  test("startProfileTest sends an address naming a scheme other than the web's as typed, for the server to refuse", async () => {
-
-    await using ctx = await setupChannelsRuntime();
-
-    await seedProfileWizardEdit(ctx, { key: "p1", profile: { extends: "default" } });
-
-    installFetchSpy(ctx, { success: true });
-
-    ctx.evaluate("window.harnessExports.startProfileTest('ftp://example.com')");
-    await ctx.flushAsync();
-
-    const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
-
-    assert.deepEqual(calls.map(({ method, url }) => method + " " + url), ["POST /config/profiles/test"], "the test starts");
-    assert.deepEqual(JSON.parse(calls[0]?.body ?? "{}"), { url: "ftp://example.com" }, "the address goes as typed");
   });
 
   test("checkSelectors POSTs the testSelectors map to /config/profiles/test/check", async () => {

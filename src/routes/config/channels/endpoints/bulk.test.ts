@@ -128,6 +128,19 @@ describe("POST /config/channels/auto-number", () => {
     assert.equal(body["error"], UNKNOWN_SORT_FIELD_MESSAGE);
   });
 
+  test("rejects a sortField that is no string with the unknown sort field sentence", async () => {
+
+    const { json, req, res, status } = makeReqRes({ body: { sortField: 5 } });
+
+    await autoNumber(req, res, () => undefined);
+
+    assert.equal(status.mock.calls[0]?.arguments[0], 400);
+
+    const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
+
+    assert.equal(body["error"], UNKNOWN_SORT_FIELD_MESSAGE);
+  });
+
   test("accepts a sortField the channel table sorts by", async () => {
 
     const { json, req, res } = makeReqRes({ body: { sortField: "service", start: 1 } });

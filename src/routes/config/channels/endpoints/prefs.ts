@@ -10,6 +10,8 @@ import { UNKNOWN_SORT_FIELD_MESSAGE, isChannelSortField } from "../../../../conf
 import { UNSAVED_CHANGE_WARNING, readRequestBody, sendSuccess, sendValidationError } from "../../http/envelope.ts";
 import { VALID_OPTIONAL_COLUMNS, buildChannelTablePatch } from "../table.ts";
 import { closeServicesPrompt, markSetupCompleted, mutateChannelDisplayPrefs } from "../../../../config/userChannels.ts";
+import type { DisplayPrefsBody } from "./prefs.shared.ts";
+import type { UntrustedBody } from "../../../../types/common.shared.ts";
 import { route } from "../http/handler.ts";
 
 // The sentence the display-prefs endpoint refuses a visible column outside VALID_OPTIONAL_COLUMNS with.
@@ -26,7 +28,7 @@ export function registerPrefsRoutes(app: Express): void {
   // the running configuration before the route answers, and the file too unless it refuses the write, which the answer's unsaved-change warning reports.
   app.post("/config/channels/display-prefs", route("update display preferences", async (req: Request, res: Response) => {
 
-    const body = readRequestBody<{ sortDirection?: string; sortField?: string; visibleColumns?: string[] }>(req, res);
+    const body = readRequestBody<UntrustedBody<DisplayPrefsBody>>(req, res);
 
     if(!body) {
 
@@ -42,9 +44,13 @@ export function registerPrefsRoutes(app: Express): void {
         return;
       }
 
+      // The columns are read against the set through a ReadonlySet<unknown> view, which the assignment widens to without a cast, so a column of any type is
+      // checked and one that is no string is refused as an unknown column is.
+      const optionalColumns: ReadonlySet<unknown> = VALID_OPTIONAL_COLUMNS;
+
       for(const col of body.visibleColumns) {
 
-        if(!VALID_OPTIONAL_COLUMNS.has(col)) {
+        if(!optionalColumns.has(col)) {
 
           sendValidationError(res, UNKNOWN_COLUMN_MESSAGE);
 

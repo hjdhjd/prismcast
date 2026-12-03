@@ -258,7 +258,7 @@ export function generateChannelTableStyles(): string {
     ".btn-playlist-hint { color: var(--interactive-primary); }",
 
     // The name, in the heading color beside its logo, and the key in the mono stack in the secondary text, a channel's and a custom profile's, whose table this is too.
-    ".channel-name-cell { display: inline-flex; align-items: center; gap: 10px; color: var(--text-heading); font-weight: 600; }",
+    "." + CHANNEL_NAME_CLASSES.cell + " { display: inline-flex; align-items: center; gap: 10px; color: var(--text-heading); font-weight: 600; }",
     "." + CHANNEL_NAME_CLASSES.logo + " { height: 18px; width: auto; max-width: 60px; flex-shrink: 0; }",
     ".ch-key, .profile-key strong { color: var(--text-secondary); font-family: var(--font-mono); font-size: var(--type-hint); font-weight: 400; }",
 

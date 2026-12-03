@@ -5,8 +5,8 @@
 import { ACTIONS, ACTION_ATTRIBUTES, PREVENT_DEFAULT_ATTRIBUTES, actionAttribute } from "../../clientActions.shared.ts";
 import { BROWSE_DIALOG_IDS, CHANNEL_ACT_ATTRIBUTE, CHANNEL_EDITOR_IDS, CHANNEL_MENU_IDS, PREDEFINED_SCOPES, QUICK_ACTION_IDS, SETUP_COMPLETED_FLAG, SETUP_DIALOG_IDS,
   SHOW_DISABLED, TAG_FILTER_TOGGLE, TAG_MANAGER_IDS } from "./menus.shared.ts";
-import { BROWSE_GUIDE_URLS_DATA, BROWSE_SERVICES_DATA, CHANNEL_SELECTOR_DATA, SCOPE_COUNT_UNIT, SETUP_SERVICES_DATA, bulkCountText, channelNameHtml, channelRowId,
-  userCountText } from "./table.shared.ts";
+import { BROWSE_GUIDE_URLS_DATA, BROWSE_SERVICES_DATA, CHANNEL_NAME_CLASSES, CHANNEL_SELECTOR_DATA, SCOPE_COUNT_UNIT, SETUP_SERVICES_DATA, bulkCountText,
+  channelNameHtml, channelRowId, userCountText } from "./table.shared.ts";
 import type { BrowseGuideUrls, BrowseService, ChannelSelectorData, ChannelTableCounts, ChannelTablePatch, SelectorSuggestion, SetupService } from "./table.shared.ts";
 import { CHANNEL_KEY_PATTERN, getActiveTagVocabulary, getChannelEffectiveTags, getChannelListing,
   getChannelsParseErrorMessage, getEffectiveHdhrEnabled, getPredefinedScopeCounts, getTagRegistry, getUserChannelsFilePath, hasChannelsParseError,
@@ -1187,7 +1187,7 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry,
   // The row's cells stand in the order of the header's columns, the name first and the key beside it, because the page reads a cell's sort value by its header's
   // place. The name cell holds the channel's logo beside its name where the channel has one, drawn as the row renders, so the logo shows with the page.
   displayLines.push(html("<tr id=\"", escapeHtml(channelRowId(key)), "\"", rowClassAttr, rowTitleAttr, channelTagsAttr, ">"));
-  displayLines.push(html("<td data-sort-value=\"", escapeHtml(getChannelSortKey(channel, key, "name")), "\"><span class=\"channel-name-cell\">",
+  displayLines.push(html("<td data-sort-value=\"", escapeHtml(getChannelSortKey(channel, key, "name")), "\"><span class=\"", CHANNEL_NAME_CLASSES.cell, "\">",
     channelNameHtml({ logoUrl: resolveChannelLogo(key) ?? "", name: channel.name ?? key }), "</span></td>"));
   displayLines.push(html("<td class=\"ch-key\" data-sort-value=\"", escapeHtml(getChannelSortKey(channel, key, "key")), "\">", escapedKey, "</td>"));
 

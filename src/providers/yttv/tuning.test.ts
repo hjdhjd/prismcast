@@ -372,7 +372,7 @@ describe("channel discovery", () => {
 
     const settle = mockPagePauses(t);
 
-    const guide = makeGuidePage([ { name: "KQED", watchPath: "watch/kqed" }, { name: "NJ PBS", watchPath: "watch/njpbs" } ]);
+    const guide = makeGuidePage([ { name: "KQED", watchPath: "watch/kqed" }, { name: "NJ\u00A0PBS", watchPath: "watch/njpbs" } ]);
 
     const { channels: discovered } = await settle(yttvProvider.discoverChannels(guide.page));
 

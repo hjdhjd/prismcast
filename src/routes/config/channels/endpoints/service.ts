@@ -9,14 +9,15 @@
  * save whose request failed, once the saves the server had begun have settled.
  */
 import { ANCHORS_MESSAGE, RANKING_CHOICE_MESSAGE, UNHELD_CHANNEL_MESSAGE, isAnchorRecord, isRankingChoice, refuseSourceNames } from "./crud.ts";
-import type { AutomaticLoginSave, AutomaticRankingSave, LoginPanel, ServiceAnchorSave, ServiceOrderSave, ServicesPanelRead, SourceOrdersReset, SourceOrdersRestore }
-  from "./service.shared.ts";
+import type { AutomaticLoginBody, AutomaticLoginSave, AutomaticRankingBody, AutomaticRankingSave, LoginPanel, ServiceAnchorBody, ServiceAnchorSave, ServiceOrderBody,
+  ServiceOrderSave, ServicesPanelRead, SourceOrdersReset, SourceOrdersRestore } from "./service.shared.ts";
 import type { ChannelAvailability, TuneWalk } from "../../../../config/services.ts";
 import { ConfigurationRejectedError, settleProcessWrites } from "../../../../config/index.ts";
 import type { Express, Request, Response } from "express";
 import { LOG, ownEntry, readTextField } from "../../../../utils/index.ts";
 import { NotFoundRefusalError, UNSAVED_CHANGE_WARNING, readRequestBody, sendErrorResponse, sendNotFoundError, sendSuccess,
   sendValidationError } from "../../http/envelope.ts";
+import type { Nullable, UntrustedBody } from "../../../../types/common.shared.ts";
 import { agreeing, plural } from "../../../../utils/words.shared.ts";
 import { applySourceOrder, getChannelListing, getUserChannels, isHeldChannel, mutateChannels, mutateChannelsRecorded,
   restoreChannelsWrite } from "../../../../config/userChannels.ts";
@@ -54,6 +55,25 @@ export const ANCHOR_NEEDS_LIST_MESSAGE = "Save your order to anchor a service.";
 
 // The sentence the automatic login endpoint refuses a service with when the Services tab offers it no automatic login switch.
 export const AUTOMATIC_LOGIN_UNOFFERED_MESSAGE = "PrismCast offers no automatic login for that service.";
+
+/**
+ * What a save of a channel's sources posts, as the API Reference names it: each field the save changes, a field it leaves out keeping what is stored. No page
+ * module posts it, so the shape stands here beside the route that reads it untrusted.
+ */
+interface SourcesBody {
+
+  // Each source mapped to true to anchor it, or to false to let automatic ranking move it.
+  readonly anchors?: Readonly<Record<string, boolean>>;
+
+  // The channel's own automatic-ranking choice, or null to follow the Services tab.
+  readonly automaticRanking?: Nullable<boolean>;
+
+  // The sources switched off.
+  readonly off?: readonly string[];
+
+  // The channel's sources in the order it tries them.
+  readonly order?: readonly string[];
+}
 
 /**
  * Reads each channel's availability before a write that can move it, for availabilityMoved to read against the one after it.
@@ -132,7 +152,7 @@ export function registerServiceRoutes(app: Express): void {
   // keeps what is stored. A channel with one source takes a switch here as any other does.
   app.put("/config/channels/:key/sources", route("save channel sources", async (req: Request, res: Response) => {
 
-    const body = readRequestBody<{ anchors?: unknown; automaticRanking?: unknown; off?: unknown; order?: unknown }>(req, res);
+    const body = readRequestBody<UntrustedBody<SourcesBody>>(req, res);
 
     if(!body) {
 
@@ -267,7 +287,7 @@ export function registerServiceRoutes(app: Express): void {
   // POST /config/service-order - Save the ranked service list. An empty array is the list a user has not chosen (all services visible).
   app.post("/config/service-order", route("save your services", async (req: Request, res: Response) => {
 
-    const body = readRequestBody<{ services?: string[] }>(req, res);
+    const body = readRequestBody<UntrustedBody<ServiceOrderBody>>(req, res);
 
     if(!body) {
 
@@ -283,7 +303,9 @@ export function registerServiceRoutes(app: Express): void {
       return;
     }
 
-    const writable = readWritableTags();
+    // The list's tags are read against the writable set through a ReadonlySet<unknown> view, which the assignment widens to without a cast, so a tag of any type
+    // is checked and one that is no string is refused as an unknown service is.
+    const writable: ReadonlySet<unknown> = readWritableTags();
 
     for(const tag of given) {
 
@@ -318,7 +340,7 @@ export function registerServiceRoutes(app: Express): void {
   // POST /config/automatic-ranking - Turn automatic ranking on or off for every channel that follows the Services tab's switch. A channel's own choice stands.
   app.post("/config/automatic-ranking", route("save automatic ranking", async (req: Request, res: Response) => {
 
-    const body = readRequestBody<{ enabled?: unknown }>(req, res);
+    const body = readRequestBody<UntrustedBody<AutomaticRankingBody>>(req, res);
 
     if(!body) {
 
@@ -356,7 +378,7 @@ export function registerServiceRoutes(app: Express): void {
   // own anchor stands.
   app.post("/config/service-anchors", route("save the service anchor", async (req: Request, res: Response) => {
 
-    const body = readRequestBody<{ anchored?: unknown; service?: unknown }>(req, res);
+    const body = readRequestBody<UntrustedBody<ServiceAnchorBody>>(req, res);
 
     if(!body) {
 
@@ -402,7 +424,7 @@ export function registerServiceRoutes(app: Express): void {
   // list is saved, and a service off the list keeps its saved switch, which acts again once the service is enabled.
   app.post("/config/automatic-login", route("save the automatic login switch", async (req: Request, res: Response) => {
 
-    const body = readRequestBody<{ enabled?: unknown; service?: unknown }>(req, res);
+    const body = readRequestBody<UntrustedBody<AutomaticLoginBody>>(req, res);
 
     if(!body) {
 

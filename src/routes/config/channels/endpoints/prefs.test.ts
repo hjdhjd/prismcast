@@ -130,6 +130,19 @@ describe("POST /config/channels/display-prefs", () => {
     assert.equal(body["error"], UNKNOWN_SORT_FIELD_MESSAGE);
   });
 
+  test("rejects when sortField is no string, with the unknown sort field sentence", async () => {
+
+    const { json, req, res, status } = makeReqRes({ body: { sortField: 5 } });
+
+    await prefs(req, res, () => undefined);
+
+    assert.equal(status.mock.calls[0]?.arguments[0], 400);
+
+    const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
+
+    assert.equal(body["error"], UNKNOWN_SORT_FIELD_MESSAGE);
+  });
+
   test("rejects when sortDirection is neither 'asc' nor 'desc'", async () => {
 
     const { json, req, res, status } = makeReqRes({ body: { sortDirection: "sideways" } });

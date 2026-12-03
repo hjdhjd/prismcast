@@ -110,6 +110,21 @@ describe("parseM3U", () => {
       "the line is the channel's address as written");
   });
 
+  test("passes over a line whose web scheme carries one slash, so the #EXTINF before it reads as missing its URL", () => {
+
+    // A line names a scheme only where :// follows it, so a line with one slash after its colon is no stream address and the import passes it over.
+    const content = [
+      "#EXTM3U",
+      "#EXTINF:-1 tvg-name=\"Synthetic\",Synthetic",
+      "http:/a.test/x"
+    ].join("\n");
+
+    const result = parseM3U(content);
+
+    assert.deepEqual(result.channels, [], "the line imports no channel");
+    assert.deepEqual(result.errors, ["Line 2: An #EXTINF line must be followed by its URL."], "and the #EXTINF reads as missing its URL");
+  });
+
   test("falls back to the comma suffix when tvg-name is absent", () => {
 
     // The implementation prefers tvg-name; in its absence it uses the part after the last comma in the EXTINF line.

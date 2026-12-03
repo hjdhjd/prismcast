@@ -210,7 +210,8 @@ describe("the landing page whole, once its entry has run", () => {
       await postJson(ctx, "/config/channels/display-prefs", before);
     });
 
-    ctx.evaluate("window.harnessImages = Array.from(document.querySelectorAll('.channel-name-cell img'));");
+    // Each image's row is read before the moves, so an image a move draws again reads false at the assertion, its row found by the id it was served in.
+    ctx.evaluate("window.harnessImages = Array.from(document.querySelectorAll('.channel-name-cell img')).map((image) => ({ image, rowId: image.closest('tr').id }));");
 
     assert.equal(ctx.evaluate("window.harnessImages.length"), 2, "precondition: each channel with a logo shows its image");
 
@@ -219,8 +220,8 @@ describe("the landing page whole, once its entry has run", () => {
       "box.dispatchEvent(new Event('change', { bubbles: true })); })();");
     await ctx.flushAsync();
 
-    assert.deepEqual(ctx.evaluateJson("window.harnessImages.map((image) => image === document.querySelector('#' + image.closest('tr').id + " +
-      "' .channel-name-cell img'))"), [ true, true ], "each row keeps the image it was served with");
+    assert.deepEqual(ctx.evaluateJson("window.harnessImages.map(({ image, rowId }) => image === document.querySelector('#' + rowId + ' .channel-name-cell img'))"),
+      [ true, true ], "each row keeps the image it was served with");
   });
 
   test("the status stream listens once for each of its event types, and a stream's arrival and removal over it move the page's count", async () => {

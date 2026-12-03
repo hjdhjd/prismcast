@@ -9,6 +9,7 @@ import { BROWSE_GUIDE_URLS_DATA, BROWSE_SERVICES_DATA } from "../../routes/confi
 import type { BrowseGuideUrls, BrowseService } from "../../routes/config/channels/table.shared.ts";
 import { INDETERMINATE_ATTRIBUTE, channelDisplayHtml, generateBadge } from "../../routes/components.shared.ts";
 import { LOGIN_NEEDED, LOGIN_STATUS_HEADER, serviceChannelsPath } from "../../routes/services.shared.ts";
+import type { ModifyAction, ModifyBody, ModifyEntry } from "../../routes/config/channels/endpoints/browse.shared.ts";
 import { attributeOf, pageElement, placeMarkup } from "../kit/dom.ts";
 import { dismissToast, showToast } from "../kit/toast.ts";
 import { escapeHtml, html, joinMarkup } from "../../utils/markup.shared.ts";
@@ -19,7 +20,6 @@ import { BROWSE_DIALOG_IDS } from "../../routes/config/channels/menus.shared.ts"
 import type { BareAnswer } from "../kit/answers.ts";
 import type { BrowseLoginCardUpdate } from "../../routes/root/loginAlert.shared.ts";
 import type { Markup } from "../../utils/markup.shared.ts";
-import type { ModifyAction } from "../../routes/config/channels/endpoints/browse.shared.ts";
 import { NO_SOURCES_LABEL } from "../../routes/config/channels/editor.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import type { WizardController } from "../kit/wizard.ts";
@@ -70,20 +70,6 @@ interface BrowseState {
  * A box's channel state, the reading of the channel against the lineup it was drawn in.
  */
 type BrowseChannelState = "current" | "disabled" | "new" | "switch";
-
-/**
- * One change Apply sends: what to do with the channel on the browsed service, and the channel as the service names it.
- */
-interface BrowseEntry {
-
-  readonly action: ModifyAction;
-  readonly canonicalKey: string;
-  readonly channelSelector: string;
-  readonly name: string;
-  readonly serviceSlug: Nullable<string> | undefined;
-  readonly stationId?: string;
-  readonly url: string;
-}
 
 // The badge a free channel's row carries, the server's own badge, so it is the one every other surface draws.
 const FREE_TIER_BADGE = generateBadge("Free", { variant: "flag" });
@@ -717,7 +703,7 @@ export function openBrowseModal(opener?: HTMLElement): void {
  * @param box - The box.
  * @returns The change, or null when the box asks for none.
  */
-function changeOf(box: HTMLInputElement): Nullable<BrowseEntry["action"]> {
+function changeOf(box: HTMLInputElement): Nullable<ModifyAction> {
 
   switch(originalOf(box)) {
 
@@ -772,7 +758,7 @@ export async function submitBrowseChannels(): Promise<void> {
   const controller = wizard();
   const slug = controller.state.slug;
   const guideUrl = ((typeof slug === "string") ? ownEntry(browseGuideUrls, slug) : undefined) ?? "";
-  const entries: BrowseEntry[] = [];
+  const entries: ModifyEntry[] = [];
 
   for(const box of browseChannels()) {
 
@@ -815,7 +801,8 @@ export async function submitBrowseChannels(): Promise<void> {
     updateBrowseCount();
   };
 
-  const answer = await requestAnswer(async () => postJson("/config/channels/modify", { channels: entries }), { failure: "Failed to apply the changes" });
+  const answer = await requestAnswer(async () => postJson("/config/channels/modify", { channels: entries } satisfies ModifyBody),
+    { failure: "Failed to apply the changes" });
 
   if(!answer) {
 

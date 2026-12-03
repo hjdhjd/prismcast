@@ -6,7 +6,7 @@
 import { ACTIONS, ACTION_ATTRIBUTES } from "../../routes/clientActions.shared.ts";
 import type { BulkCount, ChannelTablePatch } from "../../routes/config/channels/table.shared.ts";
 import { CHANNEL_EDITOR_IDS, TAG_FILTER_TOGGLE } from "../../routes/config/channels/menus.shared.ts";
-import { CHANNEL_ROW_ID_PREFIX, SCOPE_COUNT_UNIT, bulkCountText, channelNameHtml, channelRowId, editFormId,
+import { CHANNEL_NAME_CLASSES, CHANNEL_ROW_ID_PREFIX, SCOPE_COUNT_UNIT, bulkCountText, channelNameHtml, channelRowId, editFormId,
   userCountText } from "../../routes/config/channels/table.shared.ts";
 import type { Nullable, SortDirection } from "../../types/common.shared.ts";
 import { ancestorOf, attributeOf, elementById, elementIn, pageElement, placeMarkup } from "./dom.ts";
@@ -607,7 +607,7 @@ export const channelTable: ChannelTable = {
     /* Apply channel logos from a logo map, each to the row the page shows for its channel. A row whose entry is held keeps the URL on its record as well, because
      * the held render may predate the logo, and the release applies it again. A row's name cell is drawn again only when the address differs from the one its
      * image shows, a bare cell showing the empty address, so a logo already drawn, loaded or failed, draws nothing, a refused or absent address agrees with a bare
-     * cell, and a refused address for a cell drawn with another leaves the name alone, as a reload draws it. The name is the cell's own text, which its image adds
+     * cell, and a refused address for a cell drawn with another draws the name alone, as a reload draws it. The name is the cell's own text, which its image adds
      * nothing to.
      */
     for(const [ key, logoUrl ] of Object.entries(patch.logos ?? {})) {
@@ -619,7 +619,7 @@ export const channelTable: ChannelTable = {
         held.logo = logoUrl;
       }
 
-      const nameCell = displayRowOf(key)?.querySelector(".channel-name-cell");
+      const nameCell = displayRowOf(key)?.querySelector("." + CHANNEL_NAME_CLASSES.cell);
 
       if(nameCell && ((nameCell.querySelector("img")?.getAttribute("src") ?? "") !== safeUrl(logoUrl))) {
 

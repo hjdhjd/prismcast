@@ -1,13 +1,28 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * importExport.shared.ts: The M3U import's answer as it crosses the wire, which the M3U import route sends and the page's M3U import reads, and the name of the
- * channels export's file, which the channels export route names in its answer and the page's download saves the file under.
+ * importExport.shared.ts: The M3U import's body and answer as they cross the wire, which the M3U import route reads untrusted and answers and the page's M3U
+ * import posts and reads, and the name of the channels export's file, which the channels export route names in its answer and the page's download saves the file
+ * under.
  */
 
 /**
  * The name of the channels export's file, which the export route's answer names as its attachment and the page's Download Channels saves the file under.
  */
 export const CHANNELS_EXPORT_FILE_NAME = "prismcast-channels.json";
+
+/**
+ * What an M3U import does with a channel the store already holds: replace it with the playlist's, or skip it and keep the stored one.
+ */
+export type ConflictMode = "replace" | "skip";
+
+/**
+ * What an M3U import posts: what it does with a channel the store already holds, and the playlist's text.
+ */
+export interface M3uImportBody {
+
+  readonly conflictMode: ConflictMode;
+  readonly content: string;
+}
 
 /**
  * The fields an M3U import answers with beside the envelope's: what it did with each channel the playlist held, and why it passed over the ones it could not read.

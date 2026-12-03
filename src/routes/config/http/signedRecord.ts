@@ -3,11 +3,12 @@
  * signedRecord.ts: The record an Undo puts back, as it crosses the wire: the text an answer carries in previous, signed under a key this process holds alone, and
  * the restore body that hands it back.
  */
+import type { Nullable, UntrustedBody } from "../../../types/common.shared.ts";
 import type { Request, Response } from "express";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { readRequestBody, sendValidationError } from "./envelope.ts";
 import type { ChannelsWriteRecord } from "../../../config/userChannels.ts";
-import type { Nullable } from "../../../types/index.ts";
+import type { RestoreBody } from "./signedRecord.shared.ts";
 import type { UndoableAnswer } from "./envelope.shared.ts";
 import { isUnchangedRecord } from "../../../config/userChannels.ts";
 
@@ -82,7 +83,7 @@ function verifiedJson(kind: SignedRecordKind, text: unknown): Nullable<string> {
  */
 export function readSignedRecord<T>(req: Request, res: Response, kind: SignedRecordKind): Nullable<T> {
 
-  const body = readRequestBody<{ previous?: unknown }>(req, res);
+  const body = readRequestBody<UntrustedBody<RestoreBody>>(req, res);
 
   if(!body) {
 

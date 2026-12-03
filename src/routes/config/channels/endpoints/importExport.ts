@@ -7,6 +7,7 @@
  * validates each entry, and applies a skip/replace conflict policy, its answer carrying the record of its write for an Undo.
  */
 import type { Channel, StoredChannelMap } from "../../../../types/index.ts";
+import type { ConflictMode, M3uImport, M3uImportBody } from "./importExport.shared.ts";
 import type { Express, Request, Response } from "express";
 import { LOG, generateChannelKey, isPlainObject, parseM3U, sanitizeString, stringifySorted } from "../../../../utils/index.ts";
 import { describeVariantRefusal, getDefinedChannelKeys, getUserChannels, mutateChannels, mutateChannelsRecorded, parseChannelSources, resolveStoredChannel,
@@ -14,8 +15,8 @@ import { describeVariantRefusal, getDefinedChannelKeys, getUserChannels, mutateC
 import { hasProfilesParseError, isKnownProfile } from "../../../../config/userProfiles.ts";
 import { readRequestBody, sendSuccess, sendValidationError } from "../../http/envelope.ts";
 import { CHANNELS_EXPORT_FILE_NAME } from "./importExport.shared.ts";
-import type { M3uImport } from "./importExport.shared.ts";
 import type { UndoableAnswer } from "../../http/envelope.shared.ts";
+import type { UntrustedBody } from "../../../../types/common.shared.ts";
 import type { UserChannel } from "../../../../config/userChannels.ts";
 import { buildChannelTablePatch } from "../table.ts";
 import { channelsPrevious } from "../../http/signedRecord.ts";
@@ -23,8 +24,6 @@ import { currentProfileName } from "../../../../config/sites.ts";
 import { getChannelSources } from "../../../../config/services.ts";
 import { plural } from "../../../../utils/words.shared.ts";
 import { route } from "../http/handler.ts";
-
-type ConflictMode = "replace" | "skip";
 
 /**
  * Registers the import/export endpoints on the Express application.
@@ -152,7 +151,7 @@ export function registerImportExportRoutes(app: Express): void {
   // posts back to the channel restore for an Undo that takes each added channel away and returns each channel the import wrote over to how it stood.
   app.post("/config/channels/import-m3u", route("import channels", async (req: Request, res: Response) => {
 
-    const body = readRequestBody<{ conflictMode?: string; content?: string }>(req, res);
+    const body = readRequestBody<UntrustedBody<M3uImportBody>>(req, res);
 
     if(!body) {
 
