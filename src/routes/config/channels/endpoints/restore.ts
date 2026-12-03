@@ -18,6 +18,23 @@ import { sendSuccess } from "../../http/envelope.ts";
 export const NOTHING_RESTORED_MESSAGE = "Nothing was restored, because everything this change touched has changed since.";
 
 /**
+ * Answers the sentence a restore of a channel change answers with: that nothing went back, that the change was undone, or that part of it was, by how many of the
+ * record's entries went back and how many were passed over.
+ * @param restored - How many of the record's entries went back.
+ * @param passedOver - How many were passed over.
+ * @returns The sentence.
+ */
+export function restoredMessage(restored: number, passedOver: number): string {
+
+  if(restored === 0) {
+
+    return NOTHING_RESTORED_MESSAGE;
+  }
+
+  return (passedOver === 0) ? "The change was undone." : "Part of the change was undone, because the rest of what it touched has changed since.";
+}
+
+/**
  * Registers the channel restore route on the Express application.
  * @param app - The Express application.
  */
@@ -49,8 +66,7 @@ export function registerRestoreRoutes(app: Express): void {
 
       affectedKeys: keys,
       data: { passedOver: restore.passedOver, playlistHint, restored: restore.restored } satisfies ChannelsRestored,
-      message: (restore.restored === 0) ? NOTHING_RESTORED_MESSAGE : ((restore.passedOver === 0) ? "The change was undone." :
-        "Part of the change was undone, because the rest of what it touched has changed since."),
+      message: restoredMessage(restore.restored, restore.passedOver),
       tags: restore.registry || restore.fields.includes("tags")
     });
   }));

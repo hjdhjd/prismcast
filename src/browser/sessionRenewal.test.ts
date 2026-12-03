@@ -993,7 +993,7 @@ describe("session renewal - the hold", () => {
 
     assert.equal(warning[1], "Stub Renewal", "naming the provider");
     assert.equal(warning[3], "The stored expiry is not in the form the site writes", "and the last failure's reason");
-    assert.match(String(warning[0]), /resumes it at the next browser launch\.$/, "and saying when the renewal resumes");
+    assert.match(String(warning[0]), /resumes it at the next Chrome launch\.$/, "and saying when the renewal resumes");
   });
 
   test("a launch, a sign-in and a renewal each reset the run of transient failures", async () => {

@@ -4,9 +4,8 @@
  * and the wait for the server to come back.
  */
 import { dismissToast, showToast } from "../kit/toast.ts";
-import { readAnswer, thrownMessage } from "../kit/answers.ts";
+import { failureSentence, readAnswer, refusalSentence, thrownMessage } from "../kit/answers.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
-import type { FailureSentences } from "../kit/answers.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import type { ToastType } from "../kit/toast.ts";
 import { modalDialog } from "../kit/modal.ts";
@@ -160,24 +159,35 @@ export function waitForServerRestart(settle: RestartSettle): void {
   }, RESTART_POLL_MS), toast };
 }
 
-// Starts the restart the dialog held once the last stream has ended. A refused request settles as a failed one does, so the user learns the restart did not happen.
+// Settles the dialog's restart when it did not start: the sentence saying why, then the advice to restart by hand, the first sentence closed where it ends open.
+function settleUnstartedRestart(settle: RestartSettle, sentence: string): void {
+
+  settle(sentence + (sentence.endsWith(".") ? "" : ".") + " Please restart manually.", "error");
+}
+
+// Starts the restart the dialog held once the last stream has ended. A refused request settles as a failed one does, each saying why, so the user learns the
+// restart did not happen.
 async function triggerRestart(settle: RestartSettle): Promise<void> {
+
+  const failure = "Failed to trigger restart";
 
   try {
 
-    const response = await fetch("/config/restart-now", { method: "POST" });
+    const answer = await readAnswer(await fetch("/config/restart-now", { method: "POST" }));
 
-    if(!response.ok) {
+    if(!answer.success) {
 
-      throw new Error("The restart request was refused.");
+      settleUnstartedRestart(settle, refusalSentence(failure, answer));
+
+      return;
     }
 
     waitForServerRestart(settle);
   } catch(error) {
 
-    // eslint-disable-next-line no-console -- The settle step says the restart did not start, so the console alone carries why.
+    // eslint-disable-next-line no-console -- The settle step says why the restart did not start, so the console alone carries the whole error.
     console.error("Restart request failed.", error);
-    settle("Failed to trigger restart. Please restart manually.", "error");
+    settleUnstartedRestart(settle, failureSentence(failure, thrownMessage(error)));
   }
 }
 
@@ -243,24 +253,25 @@ export async function forceRestart(): Promise<void> {
     return;
   }
 
+  const failure = "Failed to restart";
+
   try {
 
-    const response = await fetch("/config/restart-now", { method: "POST" });
+    const answer = await readAnswer(await fetch("/config/restart-now", { method: "POST" }));
 
-    if(!response.ok) {
+    if(!answer.success) {
 
-      const refusal: FailureSentences = await readAnswer(response);
+      settle(refusalSentence(failure, answer), "error");
 
-      // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty sentence is no sentence, so it falls through as an absent one does.
-      throw new Error(refusal.message || "Restart failed");
+      return;
     }
 
     waitForServerRestart(settle);
   } catch(error) {
 
-    // eslint-disable-next-line no-console -- The settle step says the restart failed, so the console alone carries what failed.
+    // eslint-disable-next-line no-console -- The settle step says why the restart failed, so the console alone carries the whole error.
     console.error("Forced restart request failed.", error);
-    settle("Failed to restart: " + thrownMessage(error), "error");
+    settle(failureSentence(failure, thrownMessage(error)), "error");
   }
 }
 

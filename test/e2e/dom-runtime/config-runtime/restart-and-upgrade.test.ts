@@ -576,6 +576,22 @@ describe("system/upgrade: startUpgrade", () => {
       { leaving: false, text: "Server did not restart within 30 seconds. Please check the server manually." } ],
     "the wait's give-up dismisses the Upgrading toast and its own as its sentence shows");
   });
+
+  test("an information read the server fails shows the server's sentence whole and goes no further", async () => {
+
+    /* The route answers a failure as the envelope composes a caught exception, at a server failure's status with its own words for the act. Every other request
+     * rejects, so an upgrade that went on past the read would show its own toast beside this one.
+     */
+    await using ctx = await openLandingPage();
+
+    setStreamCount(ctx, 0);
+    routeFetch(ctx, { "/upgrade/info": { body: { error: "Failed to get upgrade info: The installation could not be read", success: false }, ok: false,
+      status: 500 } });
+    ctx.evaluate("window.harnessExports.startUpgrade()");
+    await ctx.flushAsync();
+
+    assert.deepEqual(settled(ctx).toasts, [{ text: "Failed to get upgrade info: The installation could not be read", type: "error" }]);
+  });
 });
 
 describe("system/outcome: a save or import outcome placed from the server's response", () => {
@@ -641,7 +657,7 @@ describe("system/outcome: a save or import outcome placed from the server's resp
 
   for(const [ title, members, stored ] of [
     [ "a clean import", { message: "Imported here." }, { message: "Imported here.", type: "success" } ],
-    [ "an import whose body omits its message", { message: undefined }, { message: "Configuration imported.", type: "success" } ],
+    [ "an import whose body omits its message", { message: undefined }, { message: "Settings imported.", type: "success" } ],
     [ "an import answering a refusal", { changes: { applied: [], deferred: [], nextStream: [], rejected: [{ path: "hdhr.enabled", reason: "Refused." }] },
       message: "Refused here." }, { message: "Refused here.", type: "info" } ],
     [ "an import leaving a setting pending with nothing refused", { message: "Pending here.", pending: [{ kind: "restart", path: "server.port",
@@ -692,15 +708,18 @@ describe("system/outcome: a save or import outcome placed from the server's resp
 
 describe("system/restart: every restart path settles the way its opener would", () => {
 
+  // A refusal answers the route's own sentence for a server not running as a service, which each refused restart reads after its words.
+  const refused = { body: { error: "Cannot restart: not running as a service.", success: false }, ok: false };
   const failures = [
-    { act: "window.harnessExports.forceRestart()", route: { ok: false }, sentence: "Failed to restart: Restart failed",
+    { act: "window.harnessExports.forceRestart()", route: refused, sentence: "Failed to restart: Cannot restart: not running as a service.",
       title: "a forced restart meeting a refused answer" },
     { act: "window.harnessExports.forceRestart()", route: { throws: true }, sentence: "Failed to restart: The request failed.",
       title: "a forced restart meeting a throw" },
     { act: streamCountScript(0) + " window.harnessExports.updateRestartDialogStatus()", route: { throws: true },
-      sentence: "Failed to trigger restart. Please restart manually.", title: "the auto-restart at zero streams meeting a throw" },
-    { act: streamCountScript(0) + " window.harnessExports.updateRestartDialogStatus()", route: { ok: false },
-      sentence: "Failed to trigger restart. Please restart manually.", title: "the auto-restart at zero streams meeting a refused answer" }
+      sentence: "Failed to trigger restart: The request failed. Please restart manually.", title: "the auto-restart at zero streams meeting a throw" },
+    { act: streamCountScript(0) + " window.harnessExports.updateRestartDialogStatus()", route: refused,
+      sentence: "Failed to trigger restart: Cannot restart: not running as a service. Please restart manually.",
+      title: "the auto-restart at zero streams meeting a refused answer" }
   ] as const;
 
   for(const flow of [ "import", "save" ] as const) {

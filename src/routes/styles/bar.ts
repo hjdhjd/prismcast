@@ -15,6 +15,11 @@ import { selectedTabSelector } from "./frame.ts";
 export const TAB_BAR_FOOT = "max(18px, env(safe-area-inset-bottom))";
 
 /**
+ * The room the page keeps clear at the window's foot on a phone as it scrolls a control into view, so the control stands above the tab bar.
+ */
+export const PHONE_SCROLL_FOOT = "calc(80px + " + TAB_BAR_FOOT + ")";
+
+/**
  * The selector of the chip that opens a dropdown of the status group, by the dropdown's class.
  * @param dropdown - The dropdown's class.
  * @returns The selector.
@@ -164,7 +169,7 @@ export function generateBarStyles(): string {
      * of the tab bar when it opens under its button, scrolling inside itself when it is taller, and takes the room above its button when it opens above it, where
      * the shared menu's placement above a button states its own height.
      */
-    MEDIA.phone + " { :root { scroll-padding-block: 192px calc(80px + " + TAB_BAR_FOOT + "); } " +
+    MEDIA.phone + " { :root { scroll-padding-block: 192px " + PHONE_SCROLL_FOOT + "; } " +
       ".header { column-gap: 10px; padding: 0 16px; background: var(--surface-sunken); backdrop-filter: none; } " +
       ".tab-bar { position: fixed; inset: auto 0 0; z-index: 10; align-items: flex-start; justify-content: space-around; min-height: 0; " +
       "padding: 6px 4px " + TAB_BAR_FOOT + "; border-top: 1px solid var(--border-hairline); background: var(--surface-tab-bar); backdrop-filter: blur(20px); } " +

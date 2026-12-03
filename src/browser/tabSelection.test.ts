@@ -1236,7 +1236,7 @@ describe("openSharedWindowTab", () => {
       const deps: SharedWindowTabDeps = {
 
         ...makeOpenDeps(world),
-        getCaptureExtension: (): CaptureBrowser => { throw new Error("The capture extension is not loaded in this browser."); }
+        getCaptureExtension: (): CaptureBrowser => { throw new Error("The capture extension is not loaded in Chrome."); }
       };
 
       assert.equal(await openSharedWindowTab(world.browser, { deps }), world.createdPages[0], "the plainly created page comes back");

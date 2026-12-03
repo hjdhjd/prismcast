@@ -4,14 +4,16 @@
  * and the page's read of its own markup.
  */
 
-/* This module is the single source of truth for markup: the one place a string becomes markup a page may hold, and the one place a value is escaped into it.
- * Markup is a string the compiler marks as safe to place in a page, and only this module makes one: html() and joinMarkup() join static markup the source
- * spells out, escaped values, numbers and other markup; escapeHtml() and serializeAttrs() escape a value into markup; scriptJson() writes the JSON a script
- * element carries; and markupOf() reads back the markup an element holds, the document's own, for a page module that places it again later. The mark exists
- * only for the compiler, so a Markup is a plain string at run time and flows into every caller that takes a string. The compiler refuses a part typed as the
- * wide string or as any, so a value read from stored data, a request or a parameter joins through escapeHtml, while a part typed as a narrower string, a union
- * of string literals among them, joins as it stands, its type trusted to name every value it holds. The lint configuration refuses a cast or a type predicate to
- * Markup outside this module, the one module that declares a value to be Markup.
+/* This module is the single source of truth for markup: the one place markup is built, and the one place a value is escaped into it. Markup is a string the
+ * compiler marks as safe to place in a page, and only this module makes one: html() and joinMarkup() join static markup the source spells out, escaped values,
+ * numbers and other markup; escapeHtml() and serializeAttrs() escape a value into markup; scriptJson() writes the JSON a script element carries; and markupOf()
+ * reads back the markup an element holds, the document's own, for a page module that places it again later. The mark exists only for the compiler, so a Markup
+ * is a plain string at run time and flows into every caller that takes a string. The compiler refuses a part typed as the wide string or as any, so a value
+ * read from stored data, a request or a parameter joins through escapeHtml, while a part typed as a narrower string, a union of string literals among them,
+ * joins as it stands, its type trusted to name every value it holds. The lint configuration reports a cast or a type predicate to Markup outside this module,
+ * the one module that declares a value to be Markup, as an error in a file the browser runs and at the preset's warning in a server file. A page's reader of a
+ * server answer types the answer's fields as the answer's type declares them, so a field that type declares Markup reaches the page as Markup on the
+ * declaration's word, made by this module on the server.
  *
  * HTML escaping and XML escaping (used by the macOS launchd plist generator and the HDHomeRun device description) cover the same reserved characters; only the
  * apostrophe entity differs - HTML5 spells it &#39; and XML spells it &apos;. Centralizing the HTML and XML surfaces over a shared regex and a Readonly entity

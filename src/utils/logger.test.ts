@@ -560,9 +560,9 @@ describe("displayLine (non-sentence escape hatch)", () => {
   test("does NOT touch a message that already ends with a colon (e.g. block header)", () => {
 
     // The startup block header ends with ":" to introduce the rows below. The sentence normalizer would append "." after the colon; displayLine preserves it.
-    displayLine("Starting PrismCast v1.10.1 with configuration:");
+    displayLine("Starting PrismCast v1.10.1 with settings:");
 
-    assert.equal(captured[0]?.message, "Starting PrismCast v1.10.1 with configuration:");
+    assert.equal(captured[0]?.message, "Starting PrismCast v1.10.1 with settings:");
   });
 
   test("supports util.format interpolation like LOG.info", () => {

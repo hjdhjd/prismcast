@@ -551,7 +551,7 @@ describe("startLoginMode", () => {
     const result = await startLoginMode("https://example.test/x");
 
     assert.equal(result.success, false, "no browser -> failure");
-    assert.equal(result.error, "Browser is not connected.", "diagnostic reason surfaces");
+    assert.equal(result.error, "Chrome is not connected.", "diagnostic reason surfaces");
     assert.equal(isLoginModeActive(), false, "no state was committed");
     assert.deepEqual(relaunches, [], "and a failed start asks for no relaunch");
   });
@@ -563,7 +563,7 @@ describe("startLoginMode", () => {
     const result = await startLoginMode("https://example.test/x");
 
     assert.equal(result.success, false, "disconnected browser -> failure");
-    assert.equal(result.error, "Browser is not connected.", "same diagnostic regardless of null vs disconnected");
+    assert.equal(result.error, "Chrome is not connected.", "same diagnostic regardless of null vs disconnected");
   });
 
   test("returns failure with the formatted error when newPage rejects", async () => {
@@ -1280,7 +1280,7 @@ describe("startLoginMode / the claim a start holds while it opens", () => {
 
     installLoginDeps(makeBrowserStub({ connected: false }));
 
-    assert.deepEqual(await startLoginMode("https://example.test/x"), { error: "Browser is not connected.", success: false }, "the disconnected browser refuses");
+    assert.deepEqual(await startLoginMode("https://example.test/x"), { error: "Chrome is not connected.", success: false }, "the disconnected browser refuses");
 
     installLoginDeps(makeBrowserStub({ pageStub: makePageStub() }));
 

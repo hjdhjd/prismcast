@@ -11,7 +11,8 @@ import { tabStops } from "./focus.ts";
  * another opens, and the stylesheet places it beside its button through CSS anchor positioning. The kit holds what the browser leaves to the page.
  *
  * Each feature registers by its menu's id what runs before the menu shows and before it hides. One capture listener hears every menu's beforetoggle, which does
- * not bubble, so a hook runs before its menu hides on every close, the page's and the browser's alike, which the inline tag menu's save rests on.
+ * not bubble, so a hook runs before its menu hides on every close, the page's and the browser's alike, which the inline tag menu's save rests on. Escape is the
+ * one close that cancels: the kit reads it itself and runs the feature's cancel ahead of the hide, so the inline tag menu drops its edit before its save reads it.
  *
  * A menu every row shares, the inline tag menu, the source panel and the More menu, names no button as served. A row's button names it from the press that opens
  * it: the button's own action draws the menu for its row and writes popovertarget with the show action and the anchor's name on that button alone, so the
@@ -45,6 +46,9 @@ export interface MenuHooks {
 
   // Runs before the menu shows, so what it draws shows with the menu.
   readonly beforeShow?: (menu: HTMLElement) => void;
+
+  // Runs as Escape closes the menu, ahead of beforeHide, so a menu whose close keeps what it holds drops it instead.
+  readonly cancel?: () => void;
 
   // Places the focus once the menu shows, on every open, in place of the first control a key's open gives it.
   readonly focus?: (menu: HTMLElement) => void;
@@ -316,8 +320,9 @@ function onToggle(event: Event): void {
  * Reads the keys of the open menu, in the capture phase so they reach the menu before any control's own listener.
  *
  * Escape, unless an input method is composing or something already handled it, is marked handled, so a dialog's Escape and the browser's own close leave it alone,
- * and hides the menu: the hide hands back a focus the menu held, and a focus on the page's body, where a Safari press leaves it, goes to the menu's opener too. Tab
- * on the menu's last stop or Shift+Tab on its first hides it the same way, so the focus goes back to the opener rather than on past a menu left open behind it.
+ * runs the menu's cancel and hides the menu: the hide hands back a focus the menu held, and a focus on the page's body, where a Safari press leaves it, goes to the
+ * menu's opener too. Tab on the menu's last stop or Shift+Tab on its first hides it the same way, its cancel aside, so the focus goes back to the opener rather
+ * than on past a menu left open behind it.
  *
  * Down, Up, Home, End, Page Down, Page Up and Space are read while the focus is in the menu, on its opener's control or on the page's body, with no Alt, Control
  * or Meta held, unless an input method is composing or something already handled them, and each key it reads is marked handled, so the page never scrolls under an
@@ -353,6 +358,7 @@ function onMenuKeydown(event: KeyboardEvent): void {
 
     const onBody = document.activeElement === document.body;
 
+    menuHooks.get(menu.id)?.cancel?.();
     menu.hidePopover();
 
     const opener = onBody ? openerControl(menu) : null;

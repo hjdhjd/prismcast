@@ -63,12 +63,12 @@ export function deriveHealthStatus(options: { browserConnected: boolean; capture
 
   if(!options.browserConnected) {
 
-    return { httpStatus: 503, message: "Browser is not connected.", status: "unhealthy" };
+    return { httpStatus: 503, message: "Chrome is not connected.", status: "unhealthy" };
   }
 
   if(options.captureImpaired) {
 
-    return { httpStatus: 200, message: "The browser could not start a capture; it is re-checked periodically and will relaunch once it is idle.", status: "degraded" };
+    return { httpStatus: 200, message: "Chrome could not start a capture; it is re-checked periodically and will relaunch once it is idle.", status: "degraded" };
   }
 
   if(options.streamUtilization >= 0.8) {

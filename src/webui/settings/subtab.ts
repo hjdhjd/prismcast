@@ -1,6 +1,6 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * subtab.ts: The Configuration tab's subtab bar: the switch its buttons, its arrow keys and an address naming a Configuration subtab run.
+ * subtab.ts: The Settings tab's subtab bar: the switch its buttons, its arrow keys and an address naming a Settings subtab run.
  */
 import type { SubtabBar, SubtabSwitch } from "../kit/subtabs.ts";
 import { createSubtabSwitch, stepTabBar } from "../kit/subtabs.ts";
@@ -26,7 +26,7 @@ const configSubtabBar: SubtabBar = {
 let configSubtabSwitch: Nullable<SubtabSwitch> = null;
 
 /**
- * Switches the Configuration subtab bar to a subtab. The stylesheet hides the settings form's buttons and the subtab row's Reset to Defaults on the Backup
+ * Switches the Settings subtab bar to a subtab. The stylesheet hides the settings form's buttons and the subtab row's Reset to Defaults on the Backup
  * subtab from the root element's record of it, and the Reset to Defaults resets the subtab that record names.
  * @param subtab - The subtab's id.
  * @param updateUrl - Whether the switch writes the address, as it does unless this is false.
@@ -36,15 +36,15 @@ export function switchConfigSubtab(subtab: string, updateUrl?: boolean): void {
 
   if(!configSubtabSwitch) {
 
-    throw new Error("The Configuration subtab bar has not started.");
+    throw new Error("The Settings subtab bar has not started.");
   }
 
   configSubtabSwitch(subtab, updateUrl);
 }
 
 /**
- * Starts the Configuration subtab bar: its switch, the actions its buttons and its arrow keys run and the switch the tabs run for an address naming a
- * Configuration subtab.
+ * Starts the Settings subtab bar: its switch, the actions its buttons and its arrow keys run and the switch the tabs run for an address naming a
+ * Settings subtab.
  */
 export function startConfigSubtab(): void {
 

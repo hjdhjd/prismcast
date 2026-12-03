@@ -228,7 +228,8 @@ describe("services/saveQueue: the service list's saves through the Services tab"
    * offer, and a request that fails answers the routed stub's own error.
    */
   for(const { answer, outcome, toast } of [
-    { answer: { body: { error: UNKNOWN_SERVICE_MESSAGE, success: false }, ok: false }, outcome: "the server refuses", toast: UNKNOWN_SERVICE_MESSAGE },
+    { answer: { body: { error: UNKNOWN_SERVICE_MESSAGE, success: false }, ok: false }, outcome: "the server refuses",
+      toast: "Failed to save your services: " + UNKNOWN_SERVICE_MESSAGE },
     { answer: { throws: true }, outcome: "whose request fails", toast: "Failed to save your services: The request failed." }
   ]) {
 
@@ -941,7 +942,7 @@ describe("system/login: the login client", () => {
 
     assert.deepEqual(JSON.parse(calls[0]!.body ?? "{}"), { url: "https://www.nbc.com/live" }, "the body names the URL alone");
     assert.equal(dialogOpen(ctx, "login-modal"), true, "login-modal must be visible after a successful login start");
-    assert.deepEqual(settled(ctx).toasts, [{ text: "Browser window opened. Finish logging in.", type: "info" }]);
+    assert.deepEqual(settled(ctx).toasts, [{ text: "Chrome window opened. Finish logging in.", type: "info" }]);
   });
 
   test("startForService POSTs /auth/login with the service and shows the login-modal on success", async () => {
@@ -1431,7 +1432,7 @@ describe("the login alert's link to a switch", () => {
     });
   }
 
-  test("a link followed while the modal stack serves the Channel Login modal locates the row and leaves the focus in the modal", async () => {
+  test("a link followed while the modal stack serves the Service Login modal locates the row and leaves the focus in the modal", async () => {
 
     await using ctx = await bootPage();
 

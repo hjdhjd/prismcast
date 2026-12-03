@@ -307,7 +307,7 @@ export async function applyConfigChanges(partition: ConfigChangePartition, next:
     // A handler that throws refuses every change in its bucket, so a failed handler never reads as a realized change and the caller commits none of them.
     if(result.status === "rejected") {
 
-      const reason = "The configuration handler for \"" + prefix + "\" failed: " + formatError(result.reason) + ".";
+      const reason = "The settings handler for \"" + prefix + "\" failed: " + formatError(result.reason) + ".";
 
       for(const change of changes) {
 

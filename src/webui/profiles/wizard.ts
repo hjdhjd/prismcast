@@ -4,14 +4,14 @@
  * the Services tab's save queue and, on its Save & Test, tested at once.
  */
 import type { DomainMapping, ProfileListing, ProfileWizardData, ProfileWrite, StoredProfile } from "../../routes/config/services.shared.ts";
+import type { WizardController, WizardOpenOptions } from "../kit/wizard.ts";
 import { attributeOf, elementIn, insertMarkup, pageElement, placeMarkup } from "../kit/dom.ts";
 import { escapeHtml, html, joinMarkup } from "../../utils/markup.shared.ts";
-import { extractErrorMessage, postJson, readAnswer } from "../kit/answers.ts";
+import { extractErrorMessage, failureSentence, postJson, readAnswer, requestAnswer, thrownMessage } from "../kit/answers.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { Markup } from "../../utils/markup.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import type { TestSelectors } from "./test.ts";
-import type { WizardController } from "../kit/wizard.ts";
 import { applyProfilePanel } from "./panel.ts";
 import { createWizardController } from "../kit/wizard.ts";
 import { queueServicesSave } from "../services/saveQueue.ts";
@@ -77,6 +77,16 @@ interface ProfileWizardState {
   readonly strategyFields: Record<string, string | true>;
 }
 
+/**
+ * What a save of the wizard's profile posts: its domain mappings by domain, the profile's name and the profile.
+ */
+interface ProfileSaveBody {
+
+  readonly domains: Record<string, Record<string, unknown>>;
+  readonly key: string;
+  readonly profile: Record<string, unknown>;
+}
+
 // The suffix a selector field's label carries, which the review and the validation's sentence leave out.
 const CSS_LABEL_SUFFIX = / \(CSS\)/;
 
@@ -85,6 +95,9 @@ let profileWizard: Nullable<WizardController<ProfileWizardState>> = null;
 
 // The profile wizard's data block, once it has been read.
 let wizardData: Nullable<ProfileWizardData> = null;
+
+// What a save of the open wizard's state would have posted as the wizard opened, which its X and Escape compare a save of the state against before they close it.
+let openedSave = "";
 
 /**
  * Reads the registries the profile wizard draws its steps from: from the page's data block the first time, and from what that read kept every time after.
@@ -614,7 +627,8 @@ function reviewStepHtml(state: ProfileWizardState): Markup {
 }
 
 /**
- * Draws a step of the wizard into its content, with the navigation each step shows, and binds the step's inputs.
+ * Draws a step of the wizard into its content, with the navigation each step shows, Save and Save & Test on the last step the server rendered and Next before it,
+ * and binds the step's inputs.
  * @param step - The step.
  */
 function renderProfileStep(step: number): void {
@@ -622,8 +636,10 @@ function renderProfileStep(step: number): void {
   const controller = wizard();
   const state = openState();
   const content = pageElement("#wizard-content", HTMLElement);
+  const last = controller.getStepCount();
 
-  for(const [ id, shown ] of [ [ "wizard-back", step > 1 ], [ "wizard-next", step < 5 ], [ "wizard-save", step === 5 ], [ "wizard-save-test", step === 5 ] ] as const) {
+  for(const [ id, shown ] of [ [ "wizard-back", step > 1 ], [ "wizard-next", step < last ], [ "wizard-save", step === last ],
+    [ "wizard-save-test", step === last ] ] as const) {
 
     if(shown) {
 
@@ -744,15 +760,23 @@ function validateProfileStep(step: number): string {
   }
 }
 
+// Opens the wizard over a state, reading what a save of it would post as it opens.
+function openOver(state: ProfileWizardState, options: WizardOpenOptions): void {
+
+  const controller = wizard();
+
+  controller.state = state;
+  openedSave = JSON.stringify(saveBodyOf(state));
+  controller.open(options);
+}
+
 /**
  * Opens the wizard for a new profile, its state starting empty with one empty domain.
  * @param opener - The control the wizard's close gives the focus back to.
  */
 export function openWizard(opener?: HTMLElement): void {
 
-  const controller = wizard();
-
-  controller.state = {
+  openOver({
 
     baseProfile: "",
     baseProfileFields: {},
@@ -765,104 +789,89 @@ export function openWizard(opener?: HTMLElement): void {
     profileName: "",
     strategy: "none",
     strategyFields: {}
-  };
-
-  controller.open({ opener, title: "New Service Profile" });
+  }, { opener, title: "New Service Profile" });
 }
 
 /**
  * Opens the wizard over a stored custom profile, read afresh from the profiles route: its rendered fields read into the state, booleans that are on and text that
- * is not empty, and the whole stored profile and each domain's whole mapping kept, so a save writes every field the wizard does not render back unchanged.
+ * is not empty, and the whole stored profile and each domain's whole mapping kept, so a save writes every field the wizard does not render back unchanged. The
+ * stored profile has filled every step, so the wizard opens with each step counted as visited, up to the last the server rendered.
  * @param key - The profile's name.
  * @param opener - The control the wizard's close gives the focus back to.
  */
 export async function editUserProfile(key: string, opener?: HTMLElement): Promise<void> {
 
-  try {
+  const answer = await requestAnswer<ProfileListing>(async () => readAnswer(await fetch("/config/profiles")), { failure: "Failed to load profile data" });
 
-    const answer = await readAnswer<ProfileListing>(await fetch("/config/profiles"));
+  if(!answer) {
 
-    if(!answer.success) {
-
-      showToast("Failed to load profiles.", { type: "error" });
-
-      return;
-    }
-
-    const match = answer.profiles.find((summary) => summary.key === key);
-
-    if(!match) {
-
-      showToast("Profile not found.", { type: "error" });
-
-      return;
-    }
-
-    const { fields, strategies } = registries();
-    const profile = match.profile;
-    const selection = profile.channelSelection ?? {};
-    // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty strategy names none, so the profile reads as naming none as it does with none.
-    const strategyId = selection.strategy || "none";
-    const strategyFields: Record<string, string | true> = {};
-    const flags: Record<string, true> = {};
-    const fieldValues: Record<string, string> = {};
-
-    for(const field of strategies.find((each) => each.id === strategyId)?.fields ?? []) {
-
-      const value = selection[field.id];
-
-      if((field.type === "text") && (typeof value === "string") && value) {
-
-        strategyFields[field.id] = value;
-      } else if((field.type === "boolean") && value) {
-
-        strategyFields[field.id] = true;
-      }
-    }
-
-    // The rendered profile fields read only when set, a boolean that is on and text that is not empty, so a rendered field stored as false or empty reads as unset,
-    // and every field the wizard does not render survives through the stored profile the save starts from.
-    for(const field of fields) {
-
-      const value = profile[field.id];
-
-      if(field.type === "boolean") {
-
-        if(value) {
-
-          flags[field.id] = true;
-        }
-      } else if((typeof value === "string") && value) {
-
-        fieldValues[field.id] = value;
-      }
-    }
-
-    const controller = wizard();
-
-    controller.state = {
-
-      baseProfile: profile.extends ?? "",
-      baseProfileFields: profile,
-      description: profile.description ?? "",
-      domains: (match.domains.length > 0) ? match.domains.map((domain) => ({ config: domain.config, domain: domain.domain, iconUrl: domain.iconUrl,
-        service: domain.service, serviceTag: domain.serviceTag })) : [{ config: {}, domain: "", iconUrl: "", service: "", serviceTag: "" }],
-      editKey: key,
-      editMode: true,
-      fieldValues,
-      flags,
-      profileName: key,
-      strategy: strategyId,
-      strategyFields
-    };
-
-    controller.open({ highestStep: 5, opener, title: "Edit Service Profile" });
-  } catch(error) {
-
-    // eslint-disable-next-line no-console -- The toast says the profile failed to load, so the console alone carries why.
-    console.error("Profile data failed to load.", error);
-    showToast("Failed to load profile data.", { type: "error" });
+    return;
   }
+
+  const match = answer.profiles.find((summary) => summary.key === key);
+
+  if(!match) {
+
+    showToast("Profile not found.", { type: "error" });
+
+    return;
+  }
+
+  const { fields, strategies } = registries();
+  const profile = match.profile;
+  const selection = profile.channelSelection ?? {};
+  // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty strategy names none, so the profile reads as naming none as it does with none.
+  const strategyId = selection.strategy || "none";
+  const strategyFields: Record<string, string | true> = {};
+  const flags: Record<string, true> = {};
+  const fieldValues: Record<string, string> = {};
+
+  for(const field of strategies.find((each) => each.id === strategyId)?.fields ?? []) {
+
+    const value = selection[field.id];
+
+    if((field.type === "text") && (typeof value === "string") && value) {
+
+      strategyFields[field.id] = value;
+    } else if((field.type === "boolean") && value) {
+
+      strategyFields[field.id] = true;
+    }
+  }
+
+  // The rendered profile fields read only when set, a boolean that is on and text that is not empty, so a rendered field stored as false or empty reads as unset,
+  // and every field the wizard does not render survives through the stored profile the save starts from.
+  for(const field of fields) {
+
+    const value = profile[field.id];
+
+    if(field.type === "boolean") {
+
+      if(value) {
+
+        flags[field.id] = true;
+      }
+    } else if((typeof value === "string") && value) {
+
+      fieldValues[field.id] = value;
+    }
+  }
+
+  openOver({
+
+    baseProfile: profile.extends ?? "",
+    baseProfileFields: profile,
+    description: profile.description ?? "",
+    domains: (match.domains.length > 0) ? match.domains.map((domain) => ({ config: domain.config, domain: domain.domain, iconUrl: domain.iconUrl,
+      service: domain.service, serviceTag: domain.serviceTag })) : [{ config: {}, domain: "", iconUrl: "", service: "", serviceTag: "" }],
+    editKey: key,
+    editMode: true,
+    fieldValues,
+    flags,
+    profileName: key,
+    strategy: strategyId,
+    strategyFields
+  }, { highestStep: wizard().getStepCount(), opener, title: "Edit Service Profile" });
 }
 
 /**
@@ -980,6 +989,26 @@ function domainsToSave(state: ProfileWizardState): Record<string, Record<string,
   return domains;
 }
 
+// Builds what a save of a wizard's state posts.
+function saveBodyOf(state: ProfileWizardState): ProfileSaveBody {
+
+  return { domains: domainsToSave(state), key: state.profileName, profile: profileToSave(state) };
+}
+
+// Reads the sentence the wizard's X and Escape ask Discard Changes? with while a save would post something other than what it would have posted as the wizard opened,
+// or null while it would not, so a field typed and cleared again, which a save writes as it was, loses nothing.
+function unsavedProfileSentence(): Nullable<string> {
+
+  const state = openState();
+
+  if(JSON.stringify(saveBodyOf(state)) === openedSave) {
+
+    return null;
+  }
+
+  return (state.editKey === null) ? "Your new profile has not been saved." : "Your changes to " + state.editKey + " have not been saved.";
+}
+
 /**
  * Reads the selectors a test of a wizard's profile checks: the ones its strategy and its fields name.
  * @param state - The wizard's state.
@@ -1026,27 +1055,28 @@ export async function startProfileTest(url: string, state: ProfileWizardState = 
 
 /**
  * Saves the open wizard's profile and its domain mappings through the Services tab's save queue, because the answer places the Services panel. Concurrent edits of
- * one profile resolve last save wins, as the server replaces the whole profile. A save that lands closes the wizard and, for Save & Test, tests the profile at its
- * first domain.
+ * one profile resolve last save wins, as the server replaces the whole profile. A save that lands closes the wizard, says so in a toast, as every dialog's save
+ * does, and, for Save & Test, tests the profile at its first domain.
  * @param andTest - Whether the save tests the profile once it lands.
  */
 export async function saveProfile(andTest: boolean): Promise<void> {
 
   const state = openState();
-  const body = { domains: domainsToSave(state), key: state.profileName, profile: profileToSave(state) };
+  const body = saveBodyOf(state);
 
   await queueServicesSave<ProfileWrite>({
 
     fail: (error) => {
 
-      // eslint-disable-next-line no-console -- The wizard says the request failed, so the console alone carries why.
+      // eslint-disable-next-line no-console -- The wizard says why the request failed, so the console alone carries the whole error.
       console.error("Profile save request failed.", error);
-      wizard().setError("Request failed.");
+      wizard().setError(failureSentence("Request failed", thrownMessage(error)));
     },
     land: (answer) => {
 
       wizard().close();
       applyProfilePanel(answer);
+      showToast("Profile '" + answer.key + "' saved.", { type: "success" });
 
       // Save & Test tests the state this save captured as it began, which the close leaves whole, since the close gives the wizard a new state of its own.
       const [first] = state.domains;
@@ -1078,7 +1108,8 @@ export function startProfileWizard(signal: AbortSignal): void {
     onRender: renderProfileStep,
     onValidate: validateProfileStep,
     signal,
-    titleId: "wizard-title"
+    titleId: "wizard-title",
+    unsavedSentence: unsavedProfileSentence
   });
 
   registerAction(ACTIONS.addWizardDomain, () => {

@@ -22,7 +22,7 @@ import { initializeUserProfiles } from "../../../src/config/userProfiles.ts";
 import { subscribeToLogs } from "../../../src/utils/logEmitter.ts";
 
 // The opening of the sentence the running list's restriction warns with.
-const RESTRICTION_WARNING_OPENING = "Ignoring unrecognized service tags in configuration:";
+const RESTRICTION_WARNING_OPENING = "Ignoring unrecognized service tags in the settings:";
 
 // The channels block of a config file as a row reads it, the old name included so a row can read its absence.
 interface PersistedConfig {

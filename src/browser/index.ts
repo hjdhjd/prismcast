@@ -152,26 +152,26 @@ function onSupervisorStateChange(next: BrowserLifecycle, previous: BrowserLifecy
 
     const cooldownMinutes = Math.max(1, Math.round((next.until - systemClock.now()) / 60000));
 
-    LOG.error("The browser capture system has degraded and the relaunch governor has tripped: %s Relaunches are paused for approximately %d minute(s) while it " +
+    LOG.error("Chrome's capture system has degraded and the relaunch governor has tripped: %s Relaunches are paused for approximately %d minute(s) while it " +
       "cools down; new stream requests will receive a 503 back-off until it recovers.", next.reason, cooldownMinutes);
   } else if((next.kind === "ready") && ((previous.kind === "trialing") || (previous.kind === "degraded"))) {
 
     // Capture readiness was restored by a successful trial after a degraded period. The ordinary first launch (absent -> launching -> ready) is intentionally
     // silent; only a recovery from trialing/degraded is worth an operator notice.
-    LOG.info("The browser capture system has recovered and is serving captures again.");
+    LOG.info("Chrome's capture system has recovered and is serving captures again.");
   } else if((next.kind === "ready") && (next.impairment !== null) && ((previous.kind !== "ready") || (previous.impairment === null))) {
 
     // The published browser has been marked as unable to start captures. The transition carrying a mark happens once per mark, whichever way that mark later ends -
     // a re-check's clear, a relaunch, a readiness loss - so the alarm fires once per mark too, and it says what an operator watching a stalled tune needs: the
     // running captures are unaffected, new requests back off, and the cure arrives on its own, by a re-check that captures or by the relaunch.
-    LOG.error("The browser could not start a capture (%s). Streams already running continue, and new stream requests are refused with a 503 until it " +
+    LOG.error("Chrome could not start a capture (%s). Streams already running continue, and new stream requests are refused with a 503 until it " +
       "recovers. PrismCast re-checks it periodically and relaunches it as soon as nothing is using it.", next.impairment.reason);
   } else if((next.kind === "ready") && (next.impairment === null) && (previous.kind === "ready") && (previous.impairment !== null)) {
 
     // A re-check started a capture on the marked browser and cleared the mark in place. The alarm told the operator tunes were refused, so the clear tells them
     // they are served again, naming the failure the mark recorded.
-    LOG.info("The browser can start captures again: a re-check succeeded after a capture start failed (%s). New stream requests are accepted again, and no " +
-      "browser relaunch is needed.", previous.impairment.reason);
+    LOG.info("Chrome can start captures again: a re-check succeeded after a capture start failed (%s). New stream requests are accepted again, and no " +
+      "Chrome relaunch is needed.", previous.impairment.reason);
   }
 
   // The browser's connectivity is part of the SSE system status, so emit when a ready browser is published. Readiness-loss emits are owned by the adapter's
@@ -737,7 +737,7 @@ async function renewSharedWindow(browser: Browser): Promise<number | undefined> 
 
   keepRestingTab(browser, restingTab, restingTabs.get(browser)?.deps ?? defaultSharedWindowDeps);
 
-  LOG.info("PrismCast opened a new browser window of its own, minimized, having none to open its tabs in.");
+  LOG.info("PrismCast opened a new Chrome window of its own, minimized, having none to open its tabs in.");
 
   return sharedWindowIds.get(browser);
 }
@@ -2494,7 +2494,7 @@ async function detectBrowserCapabilities(browser: Browser): Promise<void> {
 
   } catch(error) {
 
-    LOG.warn("Browser capability detection failed: %s. PrismCast keeps the hardware encoding result saved from an earlier launch of this Chrome version, or " +
+    LOG.warn("Chrome capability detection failed: %s. PrismCast keeps the hardware encoding result saved from an earlier launch of this Chrome version, or " +
       "treats hardware encoding as unknown when none was saved.", formatError(error));
   } finally {
 
@@ -2699,7 +2699,7 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
     // browser operations (page close, window minimize).
     if(clearLoginState() && !gracefulShutdownInProgress) {
 
-      LOG.info("Login mode ended due to browser readiness loss.");
+      LOG.info("Login mode ended due to Chrome readiness loss.");
     }
 
     /* Terminate every active stream through the streaming layer's authoritative terminator, so a readiness loss cleans up exactly the way every other termination
@@ -2735,10 +2735,10 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
     // server shutdown, where the exit sequence set the flag and the disconnect is intentional.
     if(!gracefulShutdownInProgress) {
 
-      LOG.error("Browser disconnected unexpectedly. All active streams will be terminated.");
+      LOG.error("Chrome disconnected unexpectedly. All active streams will be terminated.");
     }
 
-    relinquishBrowserReadiness("browser disconnect");
+    relinquishBrowserReadiness("Chrome disconnect");
   }
 
   // The body behind noteBrowserCaptureImpaired, whose comment states its contract.
@@ -2963,7 +2963,7 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
         throw error;
       }
 
-      LOG.error("Failed to launch browser: %s.", formatError(error));
+      LOG.error("Failed to launch Chrome: %s.", formatError(error));
 
       // The gate (or post-launch init) failed. Clear the adapter-held metadata and tear down the Chrome instance we just spawned before propagating, so a failed
       // launch never leaks a process and the next governed relaunch starts from a clean profile. The disconnect handler is not yet armed on this instance (it is armed
@@ -3139,7 +3139,7 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
     // hold, this resets the relaunch governor to its normal state and returns true, so we log the recovery exactly once.
     if(browserSupervisor.noteSustainedHealth()) {
 
-      LOG.info("Browser capture readiness has been sustained; the relaunch governor has reset to its normal state.");
+      LOG.info("Chrome capture readiness has been sustained; the relaunch governor has reset to its normal state.");
     }
 
     // The first tick past the skips after a hold-off is the moment the restart was last held off, and a browser this tick finds newly published has no restart
@@ -3243,21 +3243,21 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
 
       case "approval": {
 
-        LOG.info("Restarting the browser so the automatic login change takes effect (uptime: %sh %sm).", hours, minutes);
+        LOG.info("Restarting Chrome so the automatic login change takes effect (uptime: %sh %sm).", hours, minutes);
 
         break;
       }
 
       case "impairment": {
 
-        LOG.info("Restarting the browser because it can no longer start captures (uptime: %sh %sm).", hours, minutes);
+        LOG.info("Restarting Chrome because it can no longer start captures (uptime: %sh %sm).", hours, minutes);
 
         break;
       }
 
       case "maintenance": {
 
-        LOG.info("Restarting browser for scheduled maintenance (uptime: %sh %sm).", hours, minutes);
+        LOG.info("Restarting Chrome for scheduled maintenance (uptime: %sh %sm).", hours, minutes);
 
         break;
       }
@@ -3307,10 +3307,10 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
       // may be refusing captures, so it acquires for a page.
       await acquire("page");
 
-      LOG.info("Browser restart complete. Fresh instance is ready.");
+      LOG.info("Chrome restart complete. Fresh instance is ready.");
     } catch(error) {
 
-      LOG.error("Browser restart failed: %s.", formatError(error));
+      LOG.error("Chrome restart failed: %s.", formatError(error));
     }
   }
 

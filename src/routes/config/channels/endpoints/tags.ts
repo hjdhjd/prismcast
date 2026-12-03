@@ -8,7 +8,8 @@
  */
 import type { Express, Request, Response } from "express";
 import { LOG, readTextField } from "../../../../utils/index.ts";
-import { TAG_NAME_MAX_LENGTH, TAG_NAME_PATTERN, getActiveTagVocabulary, getPredefinedChannel, getTagRegistry, isInVocabulary, setTagRegistry, tagsMatch,
+import { TAG_NAME_MAX_LENGTH, TAG_NAME_PATTERN } from "../../../../config/userChannels.shared.ts";
+import { getActiveTagVocabulary, getPredefinedChannel, getTagRegistry, isInVocabulary, setTagRegistry, tagsMatch,
   transformChannelTags } from "../../../../config/userChannels.ts";
 import { readRequestBody, sendConflictError, sendNotFoundError, sendSuccess, sendValidationError } from "../../http/envelope.ts";
 import { PREDEFINED_TAGS } from "../../../../channels/index.ts";

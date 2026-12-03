@@ -111,6 +111,30 @@ describe("settings/backup: importChannels and importM3U", () => {
 
     assert.equal(body.conflictMode, "skip", "unchecked replace-duplicates must yield conflictMode='skip'");
   });
+
+  test("an M3U import's toast offers the Undo its answer carries, whose press posts the record to the channel restore route and says the import was undone",
+    async () => {
+
+      // The routes answer for real, so the record the import answers is the server's own, and a recorder that passes every request on reads where each post went.
+      await using ctx = await openLandingPage();
+
+      holdUndoDismissal(ctx);
+      ctx.evaluate("window.harnessPosts = []; (() => { const app = window.fetch; window.fetch = (url, options) => { if(options?.method === 'POST') { " +
+        "window.harnessPosts.push(url); } return app(url, options); }; })();");
+      ctx.evaluate("window.harnessExports.importM3U({ files: [ new File([" + JSON.stringify("#EXTM3U\n#EXTINF:-1,Undo Import\nhttps://example.com/live") +
+        "], 'playlist.m3u') ], value: 'unset' });");
+      await ctx.flushAsync();
+
+      assert.equal(ctx.evaluate("document.querySelector('#toast-container .toast:last-child .toast-action')?.textContent ?? null"), "Undo",
+        "the import's toast offers Undo");
+
+      ctx.evaluate("document.querySelector('#toast-container .toast:last-child .toast-action').click();");
+      await ctx.flushAsync();
+
+      assert.deepEqual(ctx.evaluateJson("window.harnessPosts"), [ "/config/channels/import-m3u", "/config/channels/restore" ],
+        "the Undo posts the import's record to the channel restore route");
+      assert.equal(settled(ctx).toasts.at(-1)?.text.startsWith("M3U playlist import undone."), true, "and says the import was undone");
+    });
 });
 
 describe("channels/editor: submitChannelForm", () => {
@@ -175,8 +199,8 @@ describe("channels/editor: submitChannelForm", () => {
 
   test("a save the server refuses toasts the refusal as one sentence naming its field once", async () => {
 
-    /* The save goes to the booted server, which refuses the over-long name in its field-errors map, so the toast is the channel validator's own sentence as
-     * extractErrorMessage reads it. The toast's first text node is its message, ahead of its close button.
+    /* The save goes to the booted server, which refuses the over-long name in its field-errors map, so the toast is the save's words and then the channel
+     * validator's own sentence as extractErrorMessage reads it. The toast's first text node is its message, ahead of its close button.
      */
     await using ctx = await openLandingPage();
 
@@ -185,8 +209,8 @@ describe("channels/editor: submitChannelForm", () => {
     ctx.evaluate("window.harnessExports.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-abc') }, 'edit');");
     await ctx.flushAsync();
 
-    assert.equal(ctx.evaluate("document.querySelector('#toast-container .toast.error').firstChild.nodeValue"), "Channel name must be 100 characters or less.",
-      "the toast should read the refusal alone");
+    assert.equal(ctx.evaluate("document.querySelector('#toast-container .toast.error').firstChild.nodeValue"),
+      "Failed to save channel: Channel name must be 100 characters or less.", "the toast should read the save's words and the refusal, its field named once");
   });
 
   test("Escape in the add form closes it as its Cancel does, keeping what it holds", async () => {
@@ -419,7 +443,7 @@ describe("channels/actions: deleteChannel", () => {
 
   for(const { answer, name, toast } of [
     { answer: { body: { error: "This change can no longer be undone.", success: false }, ok: false }, name: "was refused",
-      toast: { text: "This change can no longer be undone.", type: "error" } },
+      toast: { text: "Failed to undo the change: This change can no longer be undone.", type: "error" } },
     { answer: { throws: true }, name: "failed", toast: { text: "Failed to undo the change: The request failed.", type: "error" } },
     { answer: { body: { message: "Nothing was restored, because everything this change touched has changed since.", passedOver: 1, playlistHint: false, restored: 0,
       success: true } }, name: "put nothing back", toast: { text: "Nothing was restored, because everything this change touched has changed since.", type: "warning" } }
@@ -476,6 +500,24 @@ describe("channels/actions: togglePredefinedChannel and bulkTogglePredefined", (
     const body = JSON.parse(calls[0]!.body ?? "{}") as { enabled: boolean; scope: string };
 
     assert.deepEqual(body, { enabled: true, scope: "pacific" });
+  });
+
+  test("a Quick Actions box's Undo posts its record to the predefined restore route and says the scope's channels came back", async () => {
+
+    // The routes answer for real, so the record the toggle answers is the server's own, and a recorder that passes every request on reads where each post went.
+    await using ctx = await openLandingPage();
+
+    holdUndoDismissal(ctx);
+    ctx.evaluate("window.harnessPosts = []; (() => { const app = window.fetch; window.fetch = (url, options) => { if(options?.method === 'POST') { " +
+      "window.harnessPosts.push(url); } return app(url, options); }; })();");
+    ctx.evaluate("window.harnessExports.bulkTogglePredefined(false, 'all')");
+    await ctx.flushAsync();
+    ctx.evaluate("document.querySelector('#toast-container .toast-action').click();");
+    await ctx.flushAsync();
+
+    assert.deepEqual(ctx.evaluateJson("window.harnessPosts"), [ "/config/channels/bulk-toggle-predefined", "/config/channels/restore-predefined" ],
+      "the Undo posts the toggle's record to the predefined restore route");
+    assert.equal(settled(ctx).toasts.at(-1)?.text.startsWith("All predefined channels restored."), true, "and says the scope's channels came back");
   });
 
   test("togglePredefinedChannel shows the unsaved-change warning a success carries as a warning toast after its success toast", async () => {

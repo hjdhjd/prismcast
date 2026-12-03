@@ -3,12 +3,13 @@
  * save.ts: The settings-surface save and the server restart it may schedule, for the PrismCast configuration interface.
  */
 import { LOG, isRunningAsService } from "../../utils/index.ts";
-import { NEXT_STREAM_SCOPE, REACTIVITY_BADGES, formatSettingCount } from "./vocabulary.ts";
+import { NEXT_STREAM_SCOPE, REACTIVITY_BADGES } from "./vocabulary.ts";
 import type { ApplyResult } from "../../config/reactivity.ts";
 import type { Nullable } from "../../types/index.ts";
 import type { ResponseExitDeps } from "../responseExit.ts";
 import type { UserConfig } from "../../config/userConfig.ts";
 import { emitCurrentSystemStatus } from "../../browser/index.ts";
+import { formatSettingCount } from "./vocabulary.shared.ts";
 import { getStreamCount } from "../../streaming/registry.ts";
 import { saveConfiguration } from "../../config/index.ts";
 import { scheduleExitAfterResponse } from "../responseExit.ts";
@@ -81,13 +82,13 @@ export function scheduleServerRestart(reason: string): RestartResult {
   // When not running as a service, nothing can restart the process for the user, so the message asks for a manual restart of the settings marked Restart.
   if(!willRestart) {
 
-    LOG.info("Configuration saved %s. The settings marked %s take effect after a manual restart.", reason, REACTIVITY_BADGES.restart.label);
+    LOG.info("Settings saved %s. The settings marked %s take effect after a manual restart.", reason, REACTIVITY_BADGES.restart.label);
 
     return {
 
       activeStreams: 0,
       deferred: false,
-      message: "Configuration saved. Restart PrismCast for the settings marked " + REACTIVITY_BADGES.restart.label + " to take effect.",
+      message: "Settings saved. Restart PrismCast for the settings marked " + REACTIVITY_BADGES.restart.label + " to take effect.",
       willRestart: false
     };
   }
@@ -97,13 +98,13 @@ export function scheduleServerRestart(reason: string): RestartResult {
 
   if(activeStreams > 0) {
 
-    LOG.info("Configuration saved %s. Restart deferred until %d active stream(s) end.", reason, activeStreams);
+    LOG.info("Settings saved %s. Restart deferred until %d active stream(s) end.", reason, activeStreams);
 
     return {
 
       activeStreams,
       deferred: true,
-      message: "Configuration saved. " + String(activeStreams) + " stream(s) are active.",
+      message: "Settings saved. " + String(activeStreams) + " stream(s) are active.",
       willRestart: true
     };
   }
@@ -115,7 +116,7 @@ export function scheduleServerRestart(reason: string): RestartResult {
 
     activeStreams: 0,
     deferred: false,
-    message: "Configuration saved. Server is restarting...",
+    message: "Settings saved. Server is restarting...",
     willRestart: true
   };
 }
@@ -179,10 +180,10 @@ export function describeConfigurationOutcome(result: ApplyConfigurationResult): 
 
     const firstReason = rejected[0]?.reason ?? "The reason was not reported.";
 
-    return "Configuration saved, but " + String(rejected.length) + " change" + ((rejected.length === 1) ? " was" : "s were") + " rejected: " + firstReason;
+    return "Settings saved, but " + String(rejected.length) + " change" + ((rejected.length === 1) ? " was" : "s were") + " rejected: " + firstReason;
   }
 
-  const sentences = ["Configuration saved."];
+  const sentences = ["Settings saved."];
 
   if(applied.length > 0) {
 

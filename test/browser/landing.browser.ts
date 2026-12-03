@@ -5,7 +5,7 @@
  * channel's tint on a table no rule stripes, a column Table options turns off, the dimmed rows told apart, the marks a focused tag pill, a changed field and a
  * customized row draw, a ranked row's grip alone holding a touch, a Services row located from a login line under reduced motion, a setting saved through the
  * page, the Advanced sections' open state, the log viewer's stream and its height in the window, the login alert hidden while it names no service, the save
- * bar on each Configuration subtab, every element carrying the hidden attribute left unrendered, the focus ring on every control Tab reaches, each health
+ * bar on each Settings subtab, every element carrying the hidden attribute left unrendered, the focus ring on every control Tab reaches, each health
  * state's color on the status display's dots and rows, the health indicator's dot and words centred in its pill, and the theme control's choice with the mode
  * it resolves the page to.
  * Each row asserts the page as it stands and reads no script's text, so the same rows judge the page whatever form its scripts take.
@@ -926,7 +926,7 @@ describe("the landing page in Chrome", () => {
     const section = (id: string): string => ".advanced-section[data-section=\"" + id + "\"]";
 
     // The sections as the page shows them, read once the toggles Chrome fires after a load or a press have arrived, and the open state the page stored by section id.
-    const read = async (): Promise<{ logging: boolean; paths: boolean; stored: Record<string, boolean> }> => {
+    const read = async (): Promise<{ hls: boolean; logging: boolean; stored: Record<string, boolean> }> => {
 
       await settleFrames(row);
 
@@ -934,9 +934,9 @@ describe("the landing page in Chrome", () => {
 
         const open = (selector: string): boolean => document.querySelector<HTMLDetailsElement>(selector)?.open ?? false;
 
-        return { logging: open(selectors.logging), paths: open(selectors.paths),
+        return { hls: open(selectors.hls), logging: open(selectors.logging),
           stored: JSON.parse(localStorage.getItem("prismcast-advanced-sections") ?? "{}") as Record<string, boolean> };
-      }, { logging: section("logging"), paths: section("paths") });
+      }, { hls: section("hls-output"), logging: section("logging") });
     };
 
     // A restart-class setting saved while no restart runs is held for one, so the server renders its section open for the pending setting.
@@ -946,15 +946,15 @@ describe("the landing page in Chrome", () => {
 
     await row.load("/#config/advanced");
 
-    assert.deepEqual(await read(), { logging: false, paths: true, stored: {} }, "the server's section opens and nothing is stored for it");
+    assert.deepEqual(await read(), { hls: false, logging: true, stored: {} }, "the server's section opens and nothing is stored for it");
 
-    await row.page.click(section("logging") + " > summary");
+    await row.page.click(section("hls-output") + " > summary");
 
-    assert.deepEqual(await read(), { logging: true, paths: true, stored: { logging: true } }, "a press on a summary opens its section and stores it");
+    assert.deepEqual(await read(), { hls: true, logging: true, stored: { "hls-output": true } }, "a press on a summary opens its section and stores it");
 
     await row.load("/#config/advanced");
 
-    assert.deepEqual(await read(), { logging: true, paths: true, stored: { logging: true } }, "and each stands open across a reload, the server's still unstored");
+    assert.deepEqual(await read(), { hls: true, logging: true, stored: { "hls-output": true } }, "and each stands open across a reload, the server's still unstored");
   });
 
   test("the log viewer opens its stream when the page loads at the Logs address", async () => {
@@ -1455,7 +1455,7 @@ describe("the landing page in Chrome", () => {
       }, handlers);
       /* eslint-enable no-await-in-loop */
 
-      assert.deepEqual(readings.words, [ "Connecting...", "", "Browser offline", "Browser relaunch pending", "Updates paused" ], "precondition: at " +
+      assert.deepEqual(readings.words, [ "Connecting...", "", "Chrome offline", "Chrome relaunch pending", "Updates paused" ], "precondition: at " +
         String(viewport.width) + " the indicator draws each state");
       assert.deepEqual(readings.misses, [], "at " + String(viewport.width) + " each state sits centred in its pill with its words where the margin and a space set them");
     }

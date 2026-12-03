@@ -6,10 +6,11 @@
  * for the streams to end.
  */
 import { CHEVRON, CHEVRON_OPEN } from "./marks.ts";
+import { PHONE_SCROLL_FOOT, TAB_BAR_FOOT } from "./bar.ts";
 import { CONFIG_SUBTAB_GROUP } from "../root/tabGroups.shared.ts";
+import { FOOT_HEIGHT_PROPERTY } from "../config/vocabulary.shared.ts";
 import { MEDIA } from "./widths.ts";
 import { NO_TEXT_SELECTION } from "./base.ts";
-import { TAB_BAR_FOOT } from "./bar.ts";
 import { selectedTabSelector } from "./frame.ts";
 
 // The name of the container a card of settings is, whose width its rows lay out for.
@@ -18,11 +19,33 @@ const SETTING_ROWS_CONTAINER = "setting-rows";
 // The widest a card of settings stands while its rows lay out for a narrow box, each row's control beneath its words, a phone's card among them.
 const NARROW_ROWS_WIDTH = "600px";
 
+// The room the save bar keeps above the window's foot, wider than a phone, where it stands over the window's own safe area.
+const SAVE_BAR_BOTTOM = "calc(18px + env(safe-area-inset-bottom))";
+
 // The room the save bar keeps above the phone's tab bar, from the window's foot less the tab bar's own room beneath its labels, the tallest the tab bar stands.
 const SAVE_BAR_PHONE_BOTTOM = "calc(87px + " + TAB_BAR_FOOT + ")";
 
+/* The room a focused control keeps above the save bar is the bar's height, measured as it stands, plus the bar's distance above the edge the page keeps clear as it
+ * scrolls a control into view, plus the ring's room. The figures the rule keeps are the height before the bar is first measured and the ring's room. That height
+ * is the one-line bar's: 8px of the bar's padding above and beneath, 7px of a button's above and beneath, and a button's line, the body's 1.45 line height over
+ * the control step's 13px at the default text size, which makes 48.85px, held as 49px. The ring's room is 13px, which with that height and the bar's 18px
+ * offset keeps a focused control 80px above the window's foot over a one-line bar wider than a phone.
+ */
+const SAVE_BAR_ONE_LINE = "49px";
+const SAVE_BAR_RING_ROOM = "13px";
+
 /**
- * Generates Configuration's rules in the pages layer.
+ * Reads the room a focused control of the form keeps above the save bar.
+ * @param offset - The bar's distance above the edge the page keeps clear at the window's foot.
+ * @returns The room, as a CSS length.
+ */
+function focusRoom(offset: string): string {
+
+  return "calc(var(" + FOOT_HEIGHT_PROPERTY + ", " + SAVE_BAR_ONE_LINE + ") + " + offset + " + " + SAVE_BAR_RING_ROOM + ")";
+}
+
+/**
+ * Generates the Settings tab's rules in the pages layer.
  * @returns CSS rules as a string.
  */
 export function generateConfigurationStyles(): string {
@@ -98,15 +121,21 @@ export function generateConfigurationStyles(): string {
     ".section-count { margin-left: auto; color: var(--text-secondary); font-size: var(--type-control); }",
     ".section-content { border-top: 1px solid var(--border-hairline); background: var(--surface-disclosure); }",
 
-    /* Reset All to Defaults and Save Settings float in a bar at the window's foot, at the form's end, over the settings that scroll beneath it, on the translucent
-     * card surface the page blurs beneath, ringed as a card is. On a phone it stands above the tab bar, which keeps the safe area's room, and elsewhere above the
-     * window's own safe area. A control the keys reach in the form is scrolled to stand above the bar with room for its ring.
+    /* The count of unsaved settings, Discard Changes, Reset All to Defaults and Save Settings float in a bar at the window's foot, at the form's end, over the
+     * settings that scroll beneath it, on the translucent card surface the page blurs beneath, ringed as a card is. A bar wider than the window wraps its end
+     * onto a second line, the count in the secondary text beside the acts. On a phone it stands above the tab bar, which keeps the safe area's room, and
+     * elsewhere above the window's own safe area. A control the keys reach in the form is scrolled to stand above the bar, however many lines the bar takes, with
+     * room for its ring. Wider than a phone the page keeps no room clear at the window's foot, so the bar's distance above that edge is its own offset, and on a
+     * phone it is the bar's offset less the room the page keeps clear for the tab bar.
      */
-    ".save-bar { position: sticky; bottom: calc(18px + env(safe-area-inset-bottom)); z-index: 5; display: flex; align-items: center; gap: 8px; width: fit-content; " +
-      "margin: 28px 0 0 auto; padding: 8px; border-radius: var(--radius-card); background: var(--surface-save-bar); backdrop-filter: saturate(180%) blur(20px); " +
+    ".save-bar { position: sticky; bottom: " + SAVE_BAR_BOTTOM + "; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; " +
+      "justify-content: flex-end; gap: 8px; width: fit-content; margin: 28px 0 0 auto; padding: 8px; border-radius: var(--radius-card); " +
+      "background: var(--surface-save-bar); backdrop-filter: saturate(180%) blur(20px); " +
       "box-shadow: 0 0 0 1px var(--border-hairline), 0 1px 2px var(--shadow-card-near), 0 6px 20px var(--shadow-card-far); }",
-    ".settings-form :focus-visible { scroll-margin-bottom: 80px; }",
-    MEDIA.phone + " { .save-bar { bottom: " + SAVE_BAR_PHONE_BOTTOM + "; } }",
+    ".save-bar-count { padding-inline: 8px; color: var(--text-secondary); font-size: var(--type-control); }",
+    ".settings-form :focus-visible { scroll-margin-bottom: " + focusRoom(SAVE_BAR_BOTTOM) + "; }",
+    MEDIA.phone + " { .save-bar { bottom: " + SAVE_BAR_PHONE_BOTTOM + "; } .settings-form :focus-visible { scroll-margin-bottom: " +
+      focusRoom("(" + SAVE_BAR_PHONE_BOTTOM + " - " + PHONE_SCROLL_FOOT + ")") + "; } }",
 
     // Backup's cards side by side, one above the other on a phone: each card's title, each act's heading and paragraph, then the card's acts on one line.
     ".backup-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 20px; }",

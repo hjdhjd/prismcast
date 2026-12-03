@@ -436,7 +436,7 @@ describe("setupDebugEndpoint - POST /debug (filter persistence)", () => {
 
     await res.text();
 
-    assert.equal(info.mock.calls.filter((call) => call.arguments[0] === "Configuration saved. 1 setting applied live.").length, 1,
+    assert.equal(info.mock.calls.filter((call) => call.arguments[0] === "Settings saved. 1 setting applied live.").length, 1,
       "the outcome of the save is logged once");
   });
 
@@ -455,10 +455,10 @@ describe("setupDebugEndpoint - POST /debug (filter persistence)", () => {
 
     await (await fetch(urlFor("/debug"), { body: new URLSearchParams({ pattern: "tuning:hulu" }), method: "POST", redirect: "manual" })).text();
 
-    const refusals = warn.mock.calls.filter((call) => call.arguments[0] === "A configuration handler refused %s in the debug filter save (%s).");
+    const refusals = warn.mock.calls.filter((call) => call.arguments[0] === "A settings handler refused %s in the debug filter save (%s).");
 
     assert.deepEqual(refusals.map((call) => call.arguments.slice(1)), [[ "playback.stallThreshold", reason ]], "one warning per refusal, carrying its path and reason");
-    assert.equal(info.mock.calls.filter((call) => call.arguments[0] === "Configuration saved, but 1 change was rejected: " + reason).length, 1,
+    assert.equal(info.mock.calls.filter((call) => call.arguments[0] === "Settings saved, but 1 change was rejected: " + reason).length, 1,
       "the outcome sentence is logged at info");
   });
 

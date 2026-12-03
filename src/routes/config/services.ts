@@ -825,7 +825,7 @@ export function setupProfileRoutes(app: Express): void {
         return;
       }
 
-      sendSuccess(res, { message: "Test page opened. The browser window should be visible." });
+      sendSuccess(res, { message: "Test page opened. The Chrome window should be visible." });
     } catch(error) {
 
       sendErrorResponse(res, error, "start test");

@@ -354,7 +354,7 @@ export class CdpProxySession {
       session = await this.browser.target().createCDPSession();
     } catch(error) {
 
-      LOG.warn("CDP proxy could not open a browser session: %s.", formatError(error));
+      LOG.warn("CDP proxy could not open a Chrome session: %s.", formatError(error));
       this.closeWith(1011, "browser session creation failed");
 
       return;

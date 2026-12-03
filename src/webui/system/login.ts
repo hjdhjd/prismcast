@@ -1,9 +1,10 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * login.ts: The page's login client: a login started for a source or a service, a login alert dismissed, and login mode ended from the login box.
+ * login.ts: The page's login client: a login started for a source or a service, a login alert dismissed, and login mode ended from the login box or from Service
+ * Setup's login step.
  */
 import { attributeOf, pageElement } from "../kit/dom.ts";
-import { extractErrorMessage, postJson, readBody, thrownMessage } from "../kit/answers.ts";
+import { postJson, readAnswer, readBody, requestAnswer } from "../kit/answers.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { LoginModeStatus } from "../../routes/auth.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
@@ -13,10 +14,11 @@ import { registerAction } from "../kit/actionRegistry.ts";
 import { showToast } from "../kit/toast.ts";
 
 /* The client is one object, as the channel table is, whose methods start a login, dismiss a login alert and end login mode. The status poll's handle and the
- * helpers those methods share are this module's own, so nothing outside the module reaches them. A login it starts shows the login box over whichever tab is
- * showing, and the status poll hides the box when the session ends elsewhere, by a closed login tab or its timeout. The poll's handle is the client's one piece of
- * state. A login start that opens the login box goes through the one start, a channel's Log in and the login alert's alike, so each takes the same answers and opens
- * the same box; Service Setup's login step keeps its own path, showing its wizard's waiting step in place of the box.
+ * helpers those methods share are this module's own, and the one member of the client another module reaches is the exported endLoginMode, the end request the
+ * box's Done sends. A login it starts shows the login box over whichever tab is showing, and the status poll hides the box when the session ends elsewhere, by a
+ * closed login tab or its timeout. The poll's handle is the client's one piece of state. A login start that opens the login box goes through the one start, a
+ * channel's Log in and the login alert's alike, so each takes the same answers and opens the same box; Service Setup's login step keeps its own path, showing its
+ * wizard's waiting step in place of the box, and ends login mode through endLoginMode, so every end says why when it does not go through.
  */
 
 // How often the status poll asks whether the login session still runs, in milliseconds.
@@ -51,20 +53,7 @@ let statusInterval: Nullable<number> = null;
 // its own and only a failure toasts.
 async function dismissAlert(target: DismissTarget): Promise<void> {
 
-  try {
-
-    const answer = await postJson("/auth/dismiss", target);
-
-    if(!answer.success) {
-
-      showToast("Could not dismiss the login alert: " + extractErrorMessage(answer, "Unknown error."), { type: "error" });
-    }
-  } catch(error) {
-
-    // eslint-disable-next-line no-console -- The toast says the dismissal failed, so the console alone carries what failed.
-    console.error("Login alert dismissal request failed.", error);
-    showToast("Could not dismiss the login alert: " + thrownMessage(error), { type: "error" });
-  }
+  await requestAnswer(async () => postJson("/auth/dismiss", target), { failure: "Could not dismiss the login alert" });
 }
 
 // Hides the login box.
@@ -128,28 +117,26 @@ function startStatusPolling(): void {
   }, STATUS_POLL_MS);
 }
 
+/**
+ * Tells the server the login in Chrome is done, which ends login mode there, and says why in a toast when the request does not go through. The login box's Done
+ * and Service Setup's login step each end login mode through here.
+ */
+export async function endLoginMode(): Promise<void> {
+
+  await requestAnswer(async () => readAnswer(await fetch("/auth/done", { method: "POST" })), { failure: "Error ending login" });
+}
+
 // Starts login mode for what the target names, then shows the login box and polls the session's status.
 async function startLoginMode(target: LoginTarget, opener?: Nullable<HTMLElement>): Promise<void> {
 
-  try {
+  if(!(await requestAnswer(async () => postJson("/auth/login", target), { failure: "Could not start login" }))) {
 
-    const answer = await postJson("/auth/login", target);
-
-    if(answer.success) {
-
-      showToast("Browser window opened. Finish logging in.", { type: "info" });
-      showModal(opener);
-      startStatusPolling();
-    } else {
-
-      showToast(extractErrorMessage(answer, "Could not start login."), { type: "error" });
-    }
-  } catch(error) {
-
-    // eslint-disable-next-line no-console -- The toast says the login did not start, so the console alone carries what failed.
-    console.error("Login request failed.", error);
-    showToast("Could not start login: " + thrownMessage(error), { type: "error" });
+    return;
   }
+
+  showToast("Chrome window opened. Finish logging in.", { type: "info" });
+  showModal(opener);
+  startStatusPolling();
 }
 
 /**
@@ -175,18 +162,8 @@ export const login: LoginClient = {
   async end(): Promise<void> {
 
     stopStatusPolling();
-
-    try {
-
-      await fetch("/auth/done", { method: "POST" });
-      hideModal();
-    } catch(error) {
-
-      // eslint-disable-next-line no-console -- The toast says login mode did not end cleanly, so the console alone carries what failed.
-      console.error("Login end request failed.", error);
-      showToast("Error ending login: " + thrownMessage(error), { type: "error" });
-      hideModal();
-    }
+    await endLoginMode();
+    hideModal();
   },
 
   // Starts login mode for a service, from the login alert's Log in or a login panel's.

@@ -8,6 +8,10 @@
  */
 export interface PendingMarker {
 
+  // Why the running value differs from the saved one: a restart-class value waits for the restart, and a live or next-stream value a handler could not
+  // realize waits for a later save to retry it.
+  readonly kind: "restart" | "unrealized";
+
   // The dot-separated path of the setting.
   readonly path: string;
 

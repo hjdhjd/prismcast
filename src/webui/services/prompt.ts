@@ -3,11 +3,12 @@
  * prompt.ts: The upgrade prompt, which asks a user who has never saved a list to save one, on the page only while it is owed.
  */
 import { ORDER_SAVE_TOASTS, applySavedServiceOrder, postServiceOrder, queueServicesSave, recountLeaveNotice } from "./saveQueue.ts";
-import { extractErrorMessage, readAnswer, thrownMessage } from "../kit/answers.ts";
+import { extractErrorMessage, failureSentence, readAnswer, showPersistenceWarning, thrownMessage } from "../kit/answers.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import type { ServiceList } from "../kit/serviceList.ts";
 import type { ServiceOrderSave } from "../../routes/config/channels/endpoints/service.shared.ts";
+import type { SuccessEnvelope } from "../../routes/config/http/envelope.shared.ts";
 import { createServiceList } from "../kit/serviceList.ts";
 import { modalDialog } from "../kit/modal.ts";
 import { pageElement } from "../kit/dom.ts";
@@ -81,18 +82,14 @@ export async function saveServicesPrompt(): Promise<void> {
 
       // eslint-disable-next-line no-console -- The prompt says the list did not save, so the console alone carries what failed.
       console.error("The service list failed to save.", failure);
-      showError("Failed to save your services: " + thrownMessage(failure));
+      showError(failureSentence("Failed to save your services", thrownMessage(failure)));
     },
     land: (answer) => {
 
       modalDialog.close(modal);
       applySavedServiceOrder(answer);
       showToast(ORDER_SAVE_TOASTS.first, { type: "success" });
-
-      if(answer.persistenceWarning) {
-
-        showToast(answer.persistenceWarning, { type: "warning" });
-      }
+      showPersistenceWarning(answer);
     },
     post: async (options) => postServiceOrder(services, options),
     refuse: (answer) => {
@@ -117,13 +114,13 @@ export async function keepCurrentSetup(): Promise<void> {
 
   promptAnswering = true;
 
-  let warning: string | undefined;
+  let landed: Nullable<SuccessEnvelope> = null;
 
   try {
 
     const answer = await readAnswer(await fetch("/config/channels/services-prompt-closed", { method: "POST" }));
 
-    warning = answer.success ? answer.persistenceWarning : undefined;
+    landed = answer.success ? answer : null;
   } catch(error) {
 
     // eslint-disable-next-line no-console -- A close the server never took only means the next visit asks again, so the console alone says it failed.
@@ -132,9 +129,9 @@ export async function keepCurrentSetup(): Promise<void> {
 
   modalDialog.close(shownPrompt().modal);
 
-  if(warning) {
+  if(landed) {
 
-    showToast(warning, { type: "warning" });
+    showPersistenceWarning(landed);
   }
 }
 

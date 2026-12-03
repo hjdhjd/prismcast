@@ -1,8 +1,8 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * content.test.ts: Unit tests for the tab content HTML generators on the landing page. The module exports one generator per tab (Overview, Help, API
- * Reference, Channels, Logs, Configuration) plus several internal helpers. Each tab is a pure HTML-string generator with no DOM, so we lock in structural
- * properties (presence of the major sections, absence of template-literal artifacts) rather than running any real DOM logic. Configuration's footer reads
+ * Reference, Channels, Logs, Settings) plus several internal helpers. Each tab is a pure HTML-string generator with no DOM, so we lock in structural
+ * properties (presence of the major sections, absence of template-literal artifacts) rather than running any real DOM logic. Settings' footer reads
  * configuration state during generation (it needs the data directory initialized via getConfigFilePath), so we initialize a per-suite temp data directory
  * in before(); the Logs tab does not read configuration state.
  */
@@ -41,7 +41,7 @@ after(() => {
 });
 
 /**
- * Renders the Configuration tab with the service flag set to a value, or unset, and restores the caller's value after, so a row can read the page each mode
+ * Renders the Settings tab with the service flag set to a value, or unset, and restores the caller's value after, so a row can read the page each mode
  * renders without leaving the flag behind for the next row.
  * @param service - The PRISMCAST_SERVICE value to render with, or undefined to render with the flag unset.
  * @returns The rendered HTML.
@@ -629,7 +629,7 @@ describe("generateConfigContent", () => {
 
   test("returns HTML with a subtab bar including Backup", () => {
 
-    // The Configuration tab has Settings + Advanced + Backup as subtabs. Settings is default active. The Backup subtab is appended unconditionally after the
+    // The Settings tab has General + Advanced + Backup as subtabs. General is default active. The Backup subtab is appended unconditionally after the
     // dynamic tab list.
     const html = generateConfigContent();
 

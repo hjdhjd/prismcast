@@ -480,7 +480,7 @@ describe("initializeConfiguration - the boot's capture correction", () => {
   const DEVICE_ID_GENERATED = "An HDHomeRun DeviceID was generated: %s.";
   const DEVICE_ID_REPLACED = "The configured HDHomeRun DeviceID %s fails its checksum, so %s takes its place.";
   const DEVICE_ID_LINES = new Set<unknown>([ DEVICE_ID_GENERATED, DEVICE_ID_REPLACED ]);
-  const WRITE_FAILURE_LINE = "The corrected configuration could not be written (%s), so the file keeps its stored values until the next write.";
+  const WRITE_FAILURE_LINE = "The corrected settings could not be written (%s), so the file keeps its stored values until the next write.";
   const WRITE_FAILURE_LINES = new Set<unknown>([WRITE_FAILURE_LINE]);
   const ORIGINAL_ENV = { ...process.env };
 
@@ -822,7 +822,7 @@ describe("initializeConfiguration - the boot's capture correction", () => {
     assert.ok(validateDeviceId(CONFIG.hdhr.deviceId), "the generated DeviceID keeps running");
 
     // The line carries the store's error through formatError, which drops its closing period so the sentence around it supplies the punctuation.
-    assert.deepEqual(callsNaming(warn.mock.calls, WRITE_FAILURE_LINES), [[ WRITE_FAILURE_LINE, "The configuration file /memory/config.json could not be written" ]],
+    assert.deepEqual(callsNaming(warn.mock.calls, WRITE_FAILURE_LINES), [[ WRITE_FAILURE_LINE, "The settings file /memory/config.json could not be written" ]],
       "the could-not-be-written line, once, carrying the store's error");
   });
 

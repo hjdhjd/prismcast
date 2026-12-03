@@ -1398,7 +1398,7 @@ describe("a control's error on a tab out of sight", () => {
 
     assert.equal(shownTab(ctx), "sources");
     assert.equal(isFocused(ctx, "edit-url-abc-hulu"), true);
-    assert.deepEqual(settled(ctx).toasts.map(({ text }) => text), ["Hulu: URL is required."]);
+    assert.deepEqual(settled(ctx).toasts.map(({ text }) => text), ["Failed to save channel: Hulu: URL is required."]);
 
     refuse({ name: "Display name is required." });
     await pressSave(ctx);
@@ -1718,7 +1718,8 @@ describe("a custom source on the page", () => {
 
       assert.equal(shownTab(ctx), "sources", "the route's refusal comes back to the row");
       assert.equal(valueOf(ctx, "edit-url-+custom"), "https://www.hulu.com/elsewhere");
-      assert.deepEqual(settled(ctx).toasts.map(({ text }) => text), ["This URL is on Hulu, which this channel already has. Edit Hulu's URL in its Settings."]);
+      assert.deepEqual(settled(ctx).toasts.map(({ text }) => text),
+        ["Failed to save channel: This URL is on Hulu, which this channel already has. Edit Hulu's URL in its Settings."]);
     });
   });
 
@@ -1924,6 +1925,6 @@ describe("a save over the route", () => {
 
     assert.equal(openEditor(ctx), "abc");
     assert.equal(valueOf(ctx, "edit-name-abc"), "Typed Name");
-    assert.deepEqual(settled(ctx).toasts.map(({ text }) => text), ["This channel's sources changed. Open its editor again."]);
+    assert.deepEqual(settled(ctx).toasts.map(({ text }) => text), ["Failed to save channel: This channel's sources changed. Open its editor again."]);
   });
 });

@@ -5,7 +5,7 @@
 import { applySavedServiceOrder, queueServicesSave, readSavedServiceOrder } from "../services/saveQueue.ts";
 import { attributeOf, pageElement, placeMarkup } from "../kit/dom.ts";
 import { escapeHtml, html } from "../../utils/markup.shared.ts";
-import { extractErrorMessage, postJson, readAnswer } from "../kit/answers.ts";
+import { extractErrorMessage, failureSentence, postJson, readAnswer, requestAnswer, showPersistenceWarning, thrownMessage } from "../kit/answers.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { Answer } from "../kit/answers.ts";
 import { CHANNEL_WEBSITE_TAG } from "../../config/services.shared.ts";
@@ -17,12 +17,12 @@ import type { WizardController } from "../kit/wizard.ts";
 import { channelTable } from "../kit/channelTable.ts";
 import { createServiceList } from "../kit/serviceList.ts";
 import { createWizardController } from "../kit/wizard.ts";
+import { endLoginMode } from "../system/login.ts";
 import { formatNewStreamsWarning } from "../../routes/root/loginVocabulary.shared.ts";
 import { modalDialog } from "../kit/modal.ts";
 import { plural } from "../kit/words.ts";
 import { readPageData } from "../kit/pageData.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
-import { showToast } from "../kit/toast.ts";
 
 /* The wizard's list saves nothing until its first step's Next, which saves the whole list through the Services tab's save queue, behind any list the Services tab
  * still holds, so that list never lands after this one. An open a user asks for shows the saved list, so running the wizard again shows the list in its order and
@@ -135,27 +135,17 @@ function currentService(): { label: string; service: SetupService | undefined; s
 }
 
 /**
- * Tells the server the login in the browser is done, which ends login mode there.
- */
-function sendAuthDone(): void {
-
-  fetch("/auth/done", { method: "POST" }).catch((error: unknown) => {
-
-    // eslint-disable-next-line no-console -- The wizard moves on either way, so the console alone says the server was not told.
-    console.warn("Auth done notification failed.", error);
-  });
-}
-
-/**
- * Draws a step of the wizard into its content, with the navigation each step shows, the list standing beside the content on the first step alone.
+ * Draws a step of the wizard into its content, with the navigation each step shows, Finish on the last step the server rendered and Next and Skip before it, the
+ * list standing beside the content on the first step alone.
  * @param step - The step.
  */
 function renderSetupStep(step: number): void {
 
   const controller = wizard();
   const content = pageElement("#setup-content", HTMLElement);
+  const last = controller.getStepCount();
 
-  for(const [ id, shown ] of [ [ "setup-back", step > 1 ], [ "setup-next", step < 3 ], [ "setup-skip", step < 3 ], [ "setup-finish", step === 3 ] ] as const) {
+  for(const [ id, shown ] of [ [ "setup-back", step > 1 ], [ "setup-next", step < last ], [ "setup-skip", step < last ], [ "setup-finish", step === last ] ] as const) {
 
     if(shown) {
 
@@ -240,20 +230,16 @@ async function validateSetupStep(step: number): Promise<string> {
 
     fail: (error) => {
 
-      // eslint-disable-next-line no-console -- The wizard says the save failed, so the console alone carries why.
+      // eslint-disable-next-line no-console -- The wizard says why the save failed, so the console alone carries the whole error.
       console.error("Service list save failed.", error);
-      reason = "Failed to save your services.";
+      reason = failureSentence("Failed to save your services", thrownMessage(error));
     },
 
     // The step's save is the service list's save, so one that lands shows its list in the link, the rows and the Services tab, and applies the counts it answers
     // with, as the Services tab's own save does, whichever way the wizard is left afterward.
     land: (answer) => {
 
-      if(answer.persistenceWarning) {
-
-        showToast(answer.persistenceWarning, { type: "warning" });
-      }
-
+      showPersistenceWarning(answer);
       applySavedServiceOrder(answer);
     },
     post: async (options) => postJson<ServiceOrderSave>("/config/service-order", { services }, options),
@@ -317,23 +303,9 @@ async function setupAuthService(): Promise<void> {
     return;
   }
 
-  try {
+  if(await requestAnswer(async () => postJson("/auth/login", { service: slug }), { failure: "Could not start login" })) {
 
-    const answer = await postJson("/auth/login", { service: slug });
-
-    if(answer.success) {
-
-      renderSetupAuthWaiting();
-
-      return;
-    }
-
-    showToast("Could not start login: " + extractErrorMessage(answer, "Unknown error."), { type: "error" });
-  } catch(error) {
-
-    // eslint-disable-next-line no-console -- The toast says the login failed to start, so the console alone carries why.
-    console.error("Login start request failed.", error);
-    showToast("Could not start login.", { type: "error" });
+    renderSetupAuthWaiting();
   }
 }
 
@@ -389,9 +361,9 @@ export async function skipSetup(): Promise<void> {
 
   wizard().close();
 
-  if(answer?.success && answer.persistenceWarning) {
+  if(answer?.success) {
 
-    showToast(answer.persistenceWarning, { type: "warning" });
+    showPersistenceWarning(answer);
   }
 }
 
@@ -416,10 +388,7 @@ export async function finishSetup(): Promise<void> {
       channelTable.applyPatch(answer.patch);
     }
 
-    if(answer.persistenceWarning) {
-
-      showToast(answer.persistenceWarning, { type: "warning" });
-    }
+    showPersistenceWarning(answer);
   } catch(error) {
 
     // eslint-disable-next-line no-console -- The wizard closes either way, so the console alone says the request failed.
@@ -442,7 +411,8 @@ export function startSetupWizard(signal: AbortSignal): void {
   }, signal });
   setupOffered = setupList.order();
 
-  // A close on the login step tells the server the login is done, which ends login mode there.
+  // A close on the login step tells the server the login is done, which ends login mode there. The step's Done and Skip tell it too, and none waits on the
+  // answer, so the wizard moves on at once and a request that does not go through says why in a toast.
   setupWizard = createWizardController<SetupState>({
 
     errorId: "setup-error",
@@ -451,7 +421,7 @@ export function startSetupWizard(signal: AbortSignal): void {
 
       if(wizard().getStep() === 2) {
 
-        sendAuthDone();
+        void endLoginMode();
       }
     },
     onRender: renderSetupStep,
@@ -463,13 +433,13 @@ export function startSetupWizard(signal: AbortSignal): void {
 
   registerAction(ACTIONS.authDone, () => {
 
-    sendAuthDone();
+    void endLoginMode();
     setupAdvanceAuth();
   });
 
   registerAction(ACTIONS.authSkip, () => {
 
-    sendAuthDone();
+    void endLoginMode();
     setupAdvanceAuth();
   });
 

@@ -2,9 +2,10 @@
  *
  * undo.ts: The Undo a toast offers after an act that runs at once, the page's one way to take such an act back.
  */
-import type { ErrorEnvelope, SuccessEnvelope } from "../../routes/config/http/envelope.shared.ts";
-import { extractErrorMessage, postJson, thrownMessage } from "./answers.ts";
+import { failureOutcomes, postJson, requestAnswer } from "./answers.ts";
+import type { FailureOutcomes } from "./answers.ts";
 import type { Nullable } from "../../types/common.shared.ts";
+import type { SuccessEnvelope } from "../../routes/config/http/envelope.shared.ts";
 import type { ToastType } from "./toast.ts";
 import { showToast } from "./toast.ts";
 
@@ -87,7 +88,7 @@ export interface RestoreLanding<Fields extends object> {
   // How many entries an answer put back, zero for an answer that put nothing back.
   readonly count: (answer: Fields & SuccessEnvelope) => number;
 
-  // The sentence a refusal that carries none shows, and that a failed request's own words follow.
+  // The act's words, which a refusal's and a failed request's sentence opens with.
   readonly failure: string;
 
   // Places an answer that put something back and says what came back.
@@ -97,76 +98,55 @@ export interface RestoreLanding<Fields extends object> {
 /**
  * The ways out of an Undo's restore, as a save queue's entry and a post each hand them on.
  */
-export interface RestoreOutcomes<Fields extends object> {
-
-  // What a request that fails does.
-  readonly fail: (error: unknown) => void;
+export interface RestoreOutcomes<Fields extends object> extends FailureOutcomes {
 
   // What the answer's landing does.
   readonly land: (answer: Fields & SuccessEnvelope) => void;
+}
 
-  // What a refusal does.
-  readonly refuse: (answer: ErrorEnvelope) => void;
+// Land a restore's answer: one that put nothing back shows its own sentence as a warning, and one that put something back goes to its caller.
+function landRestore<Fields extends object>({ count, land }: RestoreLanding<Fields>, answer: Fields & SuccessEnvelope): void {
+
+  if(count(answer) === 0) {
+
+    showToast(answer.message ?? "", { type: "warning" });
+
+    return;
+  }
+
+  land(answer);
 }
 
 /**
- * Answers each way out of an Undo's restore: a refusal and a failed request as an error toast, an answer that put nothing back as its own sentence in a warning,
+ * Answers each way out of an Undo's restore: a refusal and a failed request by failureOutcomes, an answer that put nothing back as its own sentence in a warning,
  * and an answer that put something back through its caller.
  * @param landing - How the restore lands.
  * @returns The ways out.
  */
-export function restoreOutcomes<Fields extends object>({ count, failure, land }: RestoreLanding<Fields>): RestoreOutcomes<Fields> {
+export function restoreOutcomes<Fields extends object>(landing: RestoreLanding<Fields>): RestoreOutcomes<Fields> {
 
   return {
 
-    fail: (error): void => {
-
-      // eslint-disable-next-line no-console -- The toast says the change did not come back, so the console alone carries what failed.
-      console.error("An Undo's restore failed.", error);
-      showToast(failure + ": " + thrownMessage(error), { type: "error" });
-    },
+    ...failureOutcomes(landing.failure),
     land: (answer): void => {
 
-      if(count(answer) === 0) {
-
-        showToast(answer.message ?? "", { type: "warning" });
-
-        return;
-      }
-
-      land(answer);
-    },
-    refuse: (answer): void => {
-
-      showToast(extractErrorMessage(answer, failure + "."), { type: "error" });
+      landRestore(landing, answer);
     }
   };
 }
 
 /**
- * Posts an Undo's record back to the restore route of its act and answers the outcome by restoreOutcomes.
+ * Posts an Undo's record back to the restore route of its act through requestAnswer and lands an answer that went through as restoreOutcomes does.
  * @param route - The restore route.
  * @param previous - The signed record the act's answer carried, posted back unread.
  * @param landing - How the restore lands.
  */
 export async function postRestore<Fields extends object>(route: string, previous: string, landing: RestoreLanding<Fields>): Promise<void> {
 
-  const outcomes = restoreOutcomes(landing);
+  const answer = await requestAnswer<Fields>(async () => postJson(route, { previous }), { failure: landing.failure });
 
-  try {
+  if(answer) {
 
-    const answer = await postJson<Fields>(route, { previous });
-
-    if(!answer.success) {
-
-      outcomes.refuse(answer);
-
-      return;
-    }
-
-    outcomes.land(answer);
-  } catch(error) {
-
-    outcomes.fail(error);
+    landRestore(landing, answer);
   }
 }

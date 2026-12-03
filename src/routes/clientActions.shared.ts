@@ -59,6 +59,7 @@ export const ACTIONS = {
   deleteChannel: "delete-channel",
   deleteTag: "delete-tag",
   deleteUserProfile: "delete-user-profile",
+  discardSettingsChanges: "discard-settings-changes",
   dismissServiceLogin: "dismiss-service-login",
   editUserProfile: "edit-user-profile",
   endLogin: "end-login",

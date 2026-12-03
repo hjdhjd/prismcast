@@ -185,12 +185,12 @@ async function resolveFoxCategorySelector(selector: string, page: Page): Promise
     LOG.debug("tuning:fox", "discoverFoxChannels threw during category resolution for \"%s\": %s.", selector, formatError(error));
 
     return { reason: "Fox One channel discovery could not complete because the Fox.com page state is unstable. Retry the tune; if the problem persists, restart the " +
-      "browser session." };
+      "Chrome session." };
   }
 
   if(channels.length === 0) {
 
-    return { reason: "Fox.com returned no channels for this session. Log in to your TV provider on Fox One in the browser, then re-run channel discovery to " +
+    return { reason: "Fox.com returned no channels for this session. Log in to your TV provider on Fox One in Chrome, then re-run channel discovery to " +
       "confirm your lineup is reachable." };
   }
 

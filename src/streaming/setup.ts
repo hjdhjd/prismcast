@@ -180,7 +180,7 @@ export class PageClosedRetriesExhaustedError extends Error {
 
   public constructor() {
 
-    super("Browser crashed too many times during capture initialization.");
+    super("Chrome crashed too many times during capture initialization.");
     this.name = "PageClosedRetriesExhaustedError";
   }
 }
@@ -1881,7 +1881,7 @@ export async function setupStream(options: StreamSetupOptions, onSourceFailed: M
       // classifier below would make them a 500 the client never backs off from. This must precede isCaptureFailure.
       if((error instanceof BrowserUnavailableError) || (error instanceof BrowserSupersededError)) {
 
-        throw new StreamSetupError("Browser temporarily unavailable.", 503, "The capture system is recovering. Please retry shortly.", { cause: error });
+        throw new StreamSetupError("Chrome temporarily unavailable.", 503, "The capture system is recovering. Please retry shortly.", { cause: error });
       }
 
       /* The browser is alive and still serving the captures it started, but it can no longer start another, so this tune is refused before a page is even opened.
@@ -1891,7 +1891,7 @@ export async function setupStream(options: StreamSetupOptions, onSourceFailed: M
        */
       if(error instanceof BrowserCaptureImpairedError) {
 
-        throw new StreamSetupError("Browser temporarily unavailable.", 503, "The browser could not start a capture. It is re-checked periodically and will relaunch " +
+        throw new StreamSetupError("Chrome temporarily unavailable.", 503, "Chrome could not start a capture. It is re-checked periodically and will relaunch " +
           "as soon as nothing is using it. Please retry shortly.", { cause: error });
       }
 
@@ -2498,7 +2498,7 @@ async function probeCaptureSerialized(browser: Browser, timeout: number): Promis
       // on an instance that already carries one.
       onWedge: (): void => {
 
-        LOG.warn("A mid-life capture probe has wedged past the recovery bound; the browser was already marked when the probe's deadline fired, so this wedge " +
+        LOG.warn("A mid-life capture probe has wedged past the recovery bound; Chrome was already marked when the probe's deadline fired, so this wedge " +
           "is informational.");
       },
       turnWaitMs: CONFIG.streaming.navigationTimeout

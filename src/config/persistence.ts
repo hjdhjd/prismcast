@@ -258,7 +258,7 @@ export interface FileStoreOptions<T> {
   // indicates the file was written by a newer version of PrismCast; the framework logs and proceeds without applying any migrations (forward-compatible read).
   getSchemaVersion?: (data: T) => number;
 
-  // Human-readable label for log messages and error text (e.g., "configuration", "channels").
+  // Human-readable label for log messages and error text (e.g., "settings", "channels").
   label: string;
 
   // Ordered schema migrations keyed by target schema version. The runner applies migrations whose target is greater than the file's current version, in

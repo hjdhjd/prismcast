@@ -57,9 +57,9 @@ function checkedColumns(): string[] {
 /**
  * Shows or hides an optional column as its picker box reads, and saves the columns as a display preference. Each answer sets every picker box to the columns the
  * server last accepted, a save that lands recording the columns it sent, and every column and the Quick Action sections they gate follow their boxes, so overlapping
- * saves end on the columns of the answer that lands last rather than on a refused change. A save whose request fails keeps the change, unless an earlier save's
- * answer has already set its box back: a column pressed while another column's save is still out has its box reset by that save's answer, and its own failed
- * request then leaves it reset with no toast saying so.
+ * saves end on the columns of the answer that lands last rather than on a refused change. A save whose request fails keeps the change and says why, unless an
+ * earlier save's answer has already set its box back: a column pressed while another column's save is still out has its box reset by that save's answer, and its
+ * own failed request then leaves it reset, the failure's toast naming no reset.
  * @param checkbox - The column's picker box.
  */
 export async function toggleColumn(checkbox: HTMLInputElement): Promise<void> {

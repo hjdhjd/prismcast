@@ -144,7 +144,7 @@ export class BrowserUnavailableError extends Error {
 
   constructor(retryAfter: number) {
 
-    super("The browser is temporarily unavailable while its capture system recovers.");
+    super("Chrome is temporarily unavailable while its capture system recovers.");
 
     this.name = "BrowserUnavailableError";
     this.retryAfter = retryAfter;
@@ -160,7 +160,7 @@ export class BrowserSupersededError extends Error {
 
   constructor() {
 
-    super("The browser launch was superseded before it completed.");
+    super("The Chrome launch was superseded before it completed.");
 
     this.name = "BrowserSupersededError";
   }
@@ -177,7 +177,7 @@ export class BrowserCaptureImpairedError extends Error {
 
   constructor(impairment: CaptureImpairment) {
 
-    super("The browser could not start a capture. It is re-checked periodically, and it relaunches once nothing is using it.");
+    super("Chrome could not start a capture. It is re-checked periodically, and it relaunches once nothing is using it.");
 
     this.impairment = impairment;
     this.name = "BrowserCaptureImpairedError";
@@ -234,7 +234,7 @@ export function createBrowserSupervisor(ports: BrowserSupervisorPorts): BrowserS
         // immediately - the common transient costs no cooldown.
         if(outcome.tripped && (outcome.cooldownUntil !== null)) {
 
-          transition({ kind: "degraded", reason: "Browser launch failed and the relaunch governor tripped.", until: outcome.cooldownUntil });
+          transition({ kind: "degraded", reason: "Chrome launch failed and the relaunch governor tripped.", until: outcome.cooldownUntil });
         } else {
 
           transition({ kind: "absent" });

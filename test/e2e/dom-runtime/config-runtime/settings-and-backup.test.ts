@@ -7,7 +7,7 @@
 import { describe, test } from "node:test";
 import type { CapturedFetchCall } from "./config-runtime.helpers.ts";
 import type { DisposableDomTestContext } from "../../../helpers/dom.helpers.ts";
-import type { PendingSetting } from "../../../../src/routes/config/settings.ts";
+import type { PendingMarker } from "../../../../src/routes/config/settings.shared.ts";
 import assert from "node:assert/strict";
 import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 
@@ -21,8 +21,53 @@ const { QUESTION_IDS } = await import("../../../../src/routes/root/question.shar
 const { RESTART_SETTINGS_SENTENCE } = await import("../../../../src/routes/config/vocabulary.ts");
 const { openLandingPage } = await import("../../../helpers/dom.helpers.ts");
 const { generateCollapsibleSection } = await import("../../../../src/routes/config/settings.ts");
-const { getAdvancedSections } = await import("../../../../src/config/userConfig.ts");
+const { getSettingsSections } = await import("../../../../src/config/userConfig.ts");
+const { ADVANCED_TAB } = await import("../../../../src/config/uiTabs.shared.ts");
 const { postJson } = await import("../../../helpers/integration.helpers.ts");
+
+// The session storage key the form's unsaved edits are kept under, which the page reads as it loads.
+const UNSAVED_KEY = "unsavedSettings";
+
+/**
+ * The save bar as a person reads it.
+ */
+interface SaveBar {
+
+  // The count of unsaved settings it shows, null while the count is hidden.
+  readonly count: string | null;
+
+  // Whether Discard Changes shows.
+  readonly discard: boolean;
+
+  // Whether Save takes a press.
+  readonly save: boolean;
+}
+
+// Edits a settings field as a person types into it: its value, then the input its listener hears.
+function edit(ctx: DisposableDomTestContext, id: string, value: string): void {
+
+  ctx.evaluate("(() => { const field = document.getElementById(" + JSON.stringify(id) + "); field.value = " + JSON.stringify(value) + "; " +
+    "field.dispatchEvent(new Event('input', { bubbles: true })); })();");
+}
+
+// Reads the save bar.
+function readBar(ctx: DisposableDomTestContext): SaveBar {
+
+  return ctx.evaluateJson("(() => { const count = document.getElementById('unsaved-count'); return { count: count.hidden ? null : count.textContent, " +
+    "discard: !document.getElementById('discard-btn').hidden, save: !document.getElementById('save-btn').disabled }; })()") as SaveBar;
+}
+
+// Reads the edits the tab keeps, each by its setting's path, null while none is kept.
+function keptEdits(ctx: DisposableDomTestContext): Record<string, string> | null {
+
+  return JSON.parse((ctx.evaluate("sessionStorage.getItem(" + JSON.stringify(UNSAVED_KEY) + ")") as string | null) ?? "null") as Record<string, string> | null;
+}
+
+// Reads a field's value.
+function valueOf(ctx: DisposableDomTestContext, id: string): string {
+
+  return ctx.evaluate("document.getElementById(" + JSON.stringify(id) + ").value") as string;
+}
 
 describe("settings/subtab: subtab initialization", () => {
 
@@ -39,7 +84,7 @@ describe("settings/subtab: subtab initialization", () => {
       "switchConfigSubtab must persist under the config-specific storage key");
   });
 
-  test("a press on a subtab's button switches the bar and writes the subtab's address, which names the Configuration tab and the subtab", async () => {
+  test("a press on a subtab's button switches the bar and writes the subtab's address, which names the Settings tab and the subtab", async () => {
 
     await using ctx = await openLandingPage();
 
@@ -268,12 +313,12 @@ describe("settings/sections: the Advanced tab's collapsible sections", () => {
   // Plants the page's first section as the server renders it for a context holding one of its settings pending, in the page's own section's place.
   const plantPendingSection = (page: DisposableDomTestContext): void => {
 
-    const section = getAdvancedSections().find((candidate) => candidate.id === sectionId(page));
+    const section = getSettingsSections(ADVANCED_TAB.id).find((candidate) => candidate.id === sectionId(page));
     const path = section?.settings[0]?.path;
 
     assert.ok(section && path, "precondition: the page's first section is an Advanced section holding a setting");
 
-    const pending = new Map<string, PendingSetting>([[ path, { kind: "unrealized", path, text: "Held." } ]]);
+    const pending = new Map<string, PendingMarker>([[ path, { kind: "unrealized", path, text: "Held." } ]]);
 
     page.evaluate(SECTION + ".outerHTML = " + JSON.stringify(generateCollapsibleSection(section, { envOverrides: new Map(), pending })) + ";");
   };
@@ -425,46 +470,204 @@ describe("settings/presets: preset application (onPresetChange via streaming-qua
   });
 });
 
+describe("settings/fields: unsaved settings, the edits a tab keeps and Discard Changes", () => {
+
+  test("an edit counts as unsaved and enables Save, and an edit back to the saved value leaves the count", async () => {
+
+    await using ctx = await openLandingPage();
+
+    const name = valueOf(ctx, "hdhr-friendlyName");
+
+    assert.deepEqual(readBar(ctx), { count: null, discard: false, save: false }, "precondition: nothing is unsaved, so the count and Discard Changes are hidden and " +
+      "Save takes no press");
+
+    edit(ctx, "hdhr-friendlyName", "Test Tuner");
+
+    assert.deepEqual(readBar(ctx), { count: "1 setting not saved", discard: true, save: true }, "an edit shows the count, Discard Changes and an enabled Save");
+
+    edit(ctx, "hls-idleTimeout", "45");
+
+    assert.equal(readBar(ctx).count, "2 settings not saved", "a second setting counts");
+
+    edit(ctx, "hdhr-friendlyName", name);
+
+    assert.equal(readBar(ctx).count, "1 setting not saved", "a setting edited back to its saved value leaves the count");
+  });
+
+  test("Discard Changes puts every unsaved field back to its saved value and keeps nothing, and its Undo writes the edits back", async () => {
+
+    await using ctx = await openLandingPage();
+
+    const saved = { "hdhr-friendlyName": valueOf(ctx, "hdhr-friendlyName"), "hls-idleTimeout": valueOf(ctx, "hls-idleTimeout") };
+    const values = (): Record<string, string> => ({ "hdhr-friendlyName": valueOf(ctx, "hdhr-friendlyName"), "hls-idleTimeout": valueOf(ctx, "hls-idleTimeout") });
+
+    edit(ctx, "hdhr-friendlyName", "Test Tuner");
+    edit(ctx, "hls-idleTimeout", "45");
+
+    assert.deepEqual(keptEdits(ctx), { "hdhr.friendlyName": "Test Tuner", "hls.idleTimeout": "45" }, "precondition: the tab keeps each edit");
+
+    holdUndoDismissal(ctx);
+    ctx.evaluate("document.getElementById('discard-btn').click();");
+
+    assert.deepEqual(values(), saved, "each field holds its saved value");
+    assert.deepEqual([ keptEdits(ctx), readBar(ctx) ], [ null, { count: null, discard: false, save: false } ], "nothing is kept and nothing counts");
+    assert.deepEqual(settled(ctx).toasts.at(-1), { text: "Changes discarded.", type: "info" }, "the toast says so");
+
+    ctx.evaluate("document.querySelector('#toast-container .toast-action').click();");
+
+    assert.deepEqual(values(), { "hdhr-friendlyName": "Test Tuner", "hls-idleTimeout": "45" }, "the Undo writes the edits back");
+    assert.deepEqual([ keptEdits(ctx), readBar(ctx).count ], [ { "hdhr.friendlyName": "Test Tuner", "hls.idleTimeout": "45" }, "2 settings not saved" ],
+      "and the tab keeps them again as unsaved");
+  });
+
+  test("a reload shows the edits the tab kept as unsaved, and drops one whose setting the form does not hold", async () => {
+
+    let kept = "";
+
+    {
+
+      await using first = await openLandingPage();
+
+      edit(first, "hdhr-friendlyName", "Test Tuner");
+      kept = first.evaluate("sessionStorage.getItem(" + JSON.stringify(UNSAVED_KEY) + ")") as string;
+    }
+
+    const stored = JSON.stringify({ ...(JSON.parse(kept) as Record<string, string>), "retired.setting": "1" });
+
+    await using ctx = await openLandingPage({ beforeScripts: (page) => {
+
+      page.evaluate("sessionStorage.setItem(" + JSON.stringify(UNSAVED_KEY) + ", " + JSON.stringify(stored) + ");");
+    } });
+
+    assert.equal(valueOf(ctx, "hdhr-friendlyName"), "Test Tuner", "the reloaded form shows the kept edit");
+    assert.deepEqual(readBar(ctx), { count: "1 setting not saved", discard: true, save: true }, "and counts it as unsaved");
+    assert.deepEqual(keptEdits(ctx), { "hdhr.friendlyName": "Test Tuner" }, "the edit of a setting the form does not hold is dropped");
+  });
+
+  test("a save, an import and Discard Changes each leave nothing kept", async () => {
+
+    await using ctx = await openLandingPage();
+
+    stubReloadAndPoll(ctx);
+    installFetchSpy(ctx, saveResponse());
+    ctx.evaluate("document.getElementById('settings-form').noValidate = true;");
+
+    edit(ctx, "hdhr-friendlyName", "Test Tuner");
+    assert.notEqual(keptEdits(ctx), null, "precondition: the tab keeps the edit before the save");
+    ctx.evaluate("document.getElementById('save-btn').click();");
+    await ctx.flushAsync();
+
+    assert.deepEqual([ keptEdits(ctx), readBar(ctx).count ], [ null, null ], "a landed save keeps nothing, the posted value being saved");
+
+    edit(ctx, "hls-idleTimeout", "45");
+    assert.notEqual(keptEdits(ctx), null, "precondition: the tab keeps the edit before the import");
+    ctx.evaluate("window.harnessExports.importConfig({ files: [ new File(['{}'], 'cfg.json', { type: 'application/json' }) ], value: 'unset' });");
+    await ctx.flushAsync();
+    await answerQuestion(ctx, "act");
+
+    assert.equal(keptEdits(ctx), null, "a landed import keeps nothing, so its reload shows the imported settings");
+
+    edit(ctx, "hdhr-friendlyName", "Another Tuner");
+    assert.notEqual(keptEdits(ctx), null, "precondition: the tab keeps the edit before Discard Changes");
+    ctx.evaluate("document.getElementById('discard-btn').click();");
+
+    assert.equal(keptEdits(ctx), null, "Discard Changes keeps nothing");
+  });
+
+  test("an edit made while a save is out stays unsaved, counted and kept, once the save lands", async () => {
+
+    // The stub holds the save's answer until the row releases it, so the second edit lands while the save is out, and the save posts the first edit alone.
+    await using ctx = await openLandingPage();
+
+    edit(ctx, "hdhr-friendlyName", "Test Tuner");
+    ctx.evaluate("document.getElementById('settings-form').noValidate = true; window.harnessBodies = []; window.fetch = (url, options) => { " +
+      "window.harnessBodies.push(options.body); return new Promise((resolve) => { window.harnessRelease = () => resolve({ ok: true, json: () => " +
+      "Promise.resolve(" + JSON.stringify(saveResponse()) + ") }); }); };");
+    ctx.evaluate("document.getElementById('save-btn').click();");
+    await ctx.flushAsync();
+    edit(ctx, "hls-idleTimeout", "45");
+    ctx.evaluate("window.harnessRelease();");
+    await ctx.flushAsync();
+
+    assert.deepEqual(ctx.evaluateJson("window.harnessBodies.map((body) => JSON.parse(body))"), [{ hdhr: { friendlyName: "Test Tuner" } }],
+      "precondition: the save posts the first edit alone");
+    assert.deepEqual({ bar: readBar(ctx), kept: keptEdits(ctx) }, { bar: { count: "1 setting not saved", discard: true, save: true },
+      kept: { "hls.idleTimeout": "45" } }, "the edit the save never posted stays unsaved, counted and kept");
+  });
+
+  test("a save whose answer marks a setting not applied yet leaves Save taking a press with nothing unsaved, and the press posts the empty body", async () => {
+
+    // A save of nothing retries a saved value the server could not apply, so Save takes a press while a marker says one waits.
+    await using ctx = await openLandingPage();
+
+    edit(ctx, "hdhr-friendlyName", "Test Tuner");
+    installFetchSpy(ctx, saveResponse({ pending: [{ kind: "unrealized", path: "hdhr.friendlyName", text: "Not applied yet." }] }));
+    ctx.evaluate("document.getElementById('settings-form').noValidate = true;");
+    ctx.evaluate("document.getElementById('save-btn').click();");
+    await ctx.flushAsync();
+
+    assert.deepEqual(readBar(ctx), { count: null, discard: false, save: true }, "nothing is unsaved, and Save takes a press while the marker waits");
+
+    ctx.evaluate("document.getElementById('save-btn').click();");
+    await ctx.flushAsync();
+
+    assert.deepEqual((ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[]).map(({ body }) => JSON.parse(body ?? "null") as unknown),
+      [ { hdhr: { friendlyName: "Test Tuner" } }, {} ], "the press posts the empty body, which retries the value");
+  });
+
+  test("a kept edit of a field an environment variable locks is skipped, and the other kept edits are written", async () => {
+
+    const original = process.env["HDHR_FRIENDLY_NAME"];
+
+    process.env["HDHR_FRIENDLY_NAME"] = "Locked Tuner";
+
+    try {
+
+      await using ctx = await openLandingPage({ beforeScripts: (page) => {
+
+        page.evaluate("sessionStorage.setItem(" + JSON.stringify(UNSAVED_KEY) + ", " + JSON.stringify(JSON.stringify({ "hdhr.friendlyName": "Typed Tuner",
+          "hls.idleTimeout": "45" })) + ");");
+      } });
+
+      assert.equal(ctx.evaluate("document.getElementById('hdhr-friendlyName').disabled"), true, "precondition: the variable locks the field");
+      assert.notEqual(valueOf(ctx, "hdhr-friendlyName"), "Typed Tuner", "the locked field keeps what the server rendered");
+      assert.equal(valueOf(ctx, "hls-idleTimeout"), "45", "the other kept edit is written");
+      assert.deepEqual([ keptEdits(ctx), readBar(ctx).count ], [ { "hls.idleTimeout": "45" }, "1 setting not saved" ], "and the locked field's edit is dropped");
+    } finally {
+
+      if(original === undefined) {
+
+        Reflect.deleteProperty(process.env, "HDHR_FRIENDLY_NAME");
+      } else {
+
+        process.env["HDHR_FRIENDLY_NAME"] = original;
+      }
+    }
+  });
+});
+
 describe("settings/form: submitSettingsForm", () => {
 
-  test("builds a nested config object from FormData dot-paths and POSTs JSON to /config", async () => {
+  test("a save posts only the settings this tab changed, each nested by its dot-separated path, so a save another tab made is never written back over", async () => {
 
-    /* The contract: each form input's name is treated as a dot-separated path; the handler walks the path and sets the leaf to the input's value. We seed three
-     * inputs with paths foo.a, foo.b, and bar.c, submit, and assert the body shape matches the nested object the server expects.
+    /* A setting of each subtab is edited as a person types, and the press on Save posts those two alone, nested as the server reads them, every other setting the
+     * form shows left out for the server to keep as it stands. The form skips constraint validation, as the press on Save below explains.
      */
     await using ctx = await openLandingPage();
 
-    /* Strip every existing settings-form input so only our seeded fields are collected by FormData. submitSettingsForm walks every form input - leaving the
-     * production-rendered fields in would dilute the test's assertion to "our fields are SOMEWHERE in the nested object". Strip-then-seed produces a clean shape.
-     */
-    ctx.evaluate("document.getElementById('settings-form').innerHTML = '';");
-    appendFormField(ctx, "<input name=\"foo.a\" type=\"text\" value=\"1\">");
-    appendFormField(ctx, "<input name=\"foo.b\" type=\"text\" value=\"2\">");
-    appendFormField(ctx, "<input name=\"bar.c\" type=\"text\" value=\"3\">");
-    appendFormField(ctx, "<button id=\"save-btn\" type=\"submit\">Save</button>");
-
+    edit(ctx, "hdhr-friendlyName", "Test Tuner");
+    edit(ctx, "hls-idleTimeout", "45");
     installFetchSpy(ctx, saveResponse());
-
-    /* We call window.submitSettingsForm directly with a stub event whose preventDefault does nothing, rather than going through the form's delegated
-     * data-submit-action.
-     */
-    ctx.evaluate("window.harnessExports.submitSettingsForm({ preventDefault: () => {} })");
+    ctx.evaluate("document.getElementById('settings-form').noValidate = true;");
+    ctx.evaluate("document.getElementById('save-btn').click();");
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
 
-    assert.equal(calls.length, 1, "submitSettingsForm should issue exactly one fetch");
-
-    const call = calls[0]!;
-
-    assert.equal(call.url, "/config");
-    assert.equal(call.method, "POST");
-    assert.equal(call.contentType, "application/json");
-
-    const body = JSON.parse(call.body ?? "{}") as { bar: { c: string }; foo: { a: string; b: string } };
-
-    assert.deepEqual(body, { bar: { c: "3" }, foo: { a: "1", b: "2" } },
-      "nested config object must reflect dot-path leaf assignments");
+    assert.deepEqual(calls.map(({ contentType, method, url }) => ({ contentType, method, url })), [{ contentType: "application/json", method: "POST", url: "/config" }],
+      "one JSON post to /config");
+    assert.deepEqual(JSON.parse(calls[0]?.body ?? "null"), { hdhr: { friendlyName: "Test Tuner" }, hls: { idleTimeout: "45" } },
+      "the body holds the changed settings alone, nested by their paths");
   });
 
   test("a press on Save submits the settings form through the action the page registers, which posts the form once to /config", async () => {
@@ -473,10 +676,11 @@ describe("settings/form: submitSettingsForm", () => {
      * default whatever the handler does, so the post is what shows the handler ran. happy-dom's step check takes the floating-point remainder of a number
      * field's value by its step, ignoring the minimum the steps count from, so a served field whose value stands a whole number of fractional steps above its
      * minimum leaves a remainder and reads as a mismatch, which Chrome does not. The row has the form skip constraint validation, so the submit goes out as it
-     * does in Chrome.
+     * does in Chrome. Save takes a press once a setting is unsaved, so the row edits one first.
      */
     await using ctx = await openLandingPage();
 
+    edit(ctx, "hdhr-friendlyName", "Test Tuner");
     installFetchSpy(ctx, saveResponse());
     ctx.evaluate("document.getElementById('settings-form').noValidate = true;");
     ctx.evaluate("document.getElementById('save-btn').click();");
@@ -559,7 +763,7 @@ describe("settings/form: submitSettingsForm", () => {
     assert.match(toast.textContent, /Server explosion\./);
   });
 
-  test("network failure toasts 'Failed to save configuration' with the underlying error message", async () => {
+  test("network failure toasts 'Failed to save settings' with the underlying error message", async () => {
 
     /* The catch branch catches network errors and toasts with the err.message appended. We override fetch to throw and assert the toast format.
      */
@@ -575,7 +779,7 @@ describe("settings/form: submitSettingsForm", () => {
     const toast = ctx.document.querySelector("#toast-container .toast");
 
     assert.ok(toast, "submit failure should attach a toast to #toast-container");
-    assert.match(toast.textContent, /Failed to save configuration: Network down\./);
+    assert.match(toast.textContent, /Failed to save settings: Network down\./);
   });
 
   test("success without willRestart shows the data.message as a success toast (no restart polling)", async () => {
@@ -588,7 +792,7 @@ describe("settings/form: submitSettingsForm", () => {
     appendFormField(ctx, "<input name=\"x\" type=\"text\" value=\"1\">");
 
     ctx.evaluate(
-      "window.harnessSave = " + JSON.stringify(saveResponse({ message: "Configuration saved." })) + ";" +
+      "window.harnessSave = " + JSON.stringify(saveResponse({ message: "Settings saved." })) + ";" +
       "window.fetch = () => Promise.resolve({ ok: true, json: () => Promise.resolve(window.harnessSave) });"
     );
     ctx.evaluate("window.harnessExports.submitSettingsForm({ preventDefault: () => {} })");
@@ -597,7 +801,7 @@ describe("settings/form: submitSettingsForm", () => {
     const toast = ctx.document.querySelector("#toast-container .toast");
 
     assert.ok(toast, "submit success without willRestart should attach a toast to #toast-container");
-    assert.match(toast.textContent, /Configuration saved\./);
+    assert.match(toast.textContent, /Settings saved\./);
   });
 
   test("success + willRestart + deferred shows the restart dialog with the live stream count from the status channel", async () => {
@@ -625,6 +829,44 @@ describe("settings/form: submitSettingsForm", () => {
     assert.equal(dialogOpen(ctx, "restart-dialog"), true, "restart-dialog must be visible after deferred willRestart");
     assert.equal(ctx.document.getElementById("restart-stream-count")?.textContent, "2",
       "stream count must mirror activeStreamCount (the live client-side count), not the server's activeStreams snapshot");
+  });
+
+  test("a refused save's mark and sentence leave a field whose value changes, by Discard Changes, a typed edit and the field's own reset", async () => {
+
+    // The stub refuses every save, naming the friendly name's field, so each leg's save marks the field afresh.
+    await using ctx = await openLandingPage();
+
+    const SENTENCE = "The name is refused.";
+    const refusal = (): unknown => ctx.evaluateJson("(() => { const field = document.getElementById('hdhr-friendlyName'); return { mark: " +
+      "field.classList.contains('error'), sentence: field.closest('.form-group').querySelector('.form-error.dynamic')?.textContent ?? null }; })()");
+    const refuse = async (): Promise<void> => {
+
+      edit(ctx, "hdhr-friendlyName", "Refused Tuner");
+      ctx.evaluate("document.getElementById('save-btn').click();");
+      await ctx.flushAsync();
+
+      assert.deepEqual(refusal(), { mark: true, sentence: SENTENCE }, "precondition: the refusal marks the field and places its sentence");
+    };
+    const cleared = { mark: false, sentence: null };
+
+    routeFetch(ctx, { "/config": { body: { errors: { "hdhr.friendlyName": SENTENCE }, success: false }, ok: false } });
+    ctx.evaluate("document.getElementById('settings-form').noValidate = true;");
+
+    await refuse();
+    ctx.evaluate("document.getElementById('discard-btn').click();");
+
+    assert.deepEqual({ bar: readBar(ctx), refusal: refusal() }, { bar: { count: null, discard: false, save: false }, refusal: cleared },
+      "Discard Changes leaves the restored field with neither");
+
+    await refuse();
+    edit(ctx, "hdhr-friendlyName", "Retyped Tuner");
+
+    assert.deepEqual(refusal(), cleared, "a typed edit drops them");
+
+    await refuse();
+    ctx.evaluate("document.getElementById('hdhr-friendlyName').closest('.form-group').querySelector('.btn-reset').click();");
+
+    assert.deepEqual(refusal(), cleared, "and so does the field's own reset");
   });
 });
 
@@ -712,7 +954,25 @@ describe("settings/backup: exportConfig / exportChannels", () => {
     const toast = ctx.document.querySelector("#toast-container .toast");
 
     assert.ok(toast, "export failure should attach a toast to #toast-container");
-    assert.match(toast.textContent, /Failed to export configuration: Disk full\./);
+    assert.match(toast.textContent, /Failed to download settings: Disk full\./);
+  });
+
+  test("a refused download says why and downloads nothing", async () => {
+
+    // The stub answers the export as its route refuses one, the envelope's error, its body readable as a file too, and counts each download anchor the page
+    // builds, so a refusal read as the file shows as an anchor.
+    await using ctx = await openLandingPage();
+
+    const refusal = JSON.stringify({ error: "The settings could not be read.", success: false });
+
+    ctx.evaluate("window.fetch = () => Promise.resolve({ blob: () => Promise.resolve(new Blob([" + JSON.stringify(refusal) + "])), json: () => Promise.resolve(" +
+      refusal + "), ok: false }); window.harnessAnchors = 0; (() => { const append = document.body.appendChild.bind(document.body); " +
+      "document.body.appendChild = (element) => { window.harnessAnchors += (element.tagName === 'A') ? 1 : 0; return append(element); }; })();");
+    ctx.evaluate("window.harnessExports.exportConfig()");
+    await ctx.flushAsync();
+
+    assert.deepEqual({ anchors: ctx.evaluate("window.harnessAnchors"), toasts: settled(ctx).toasts }, { anchors: 0,
+      toasts: [{ text: "Failed to download settings: The settings could not be read.", type: "error" }] }, "the refusal says why and builds no download");
   });
 });
 
@@ -961,7 +1221,7 @@ describe("settings/fields: form input listeners (validation + modified indicator
     const probe = ctx.evaluate(
       "(() => {" +
       "  const inputs = document.querySelectorAll('#settings-form input[data-default]');" +
-      "  for(const i of inputs) { if(i.type !== 'checkbox') return { id: i.id, def: i.getAttribute('data-default') }; }" +
+      "  for(const i of inputs) { if((i.type === 'text') || (i.type === 'number')) return { id: i.id, def: i.getAttribute('data-default') }; }" +
       "  return null;" +
       "})()"
     ) as { def: string; id: string } | null;
@@ -987,15 +1247,15 @@ describe("settings/fields: form input listeners (validation + modified indicator
   test("a setting edited from its default gains its changed dot inside its label and its reset ahead of its control, in the places the server renders a changed " +
     "field's", async () => {
 
-    /* Idle Timeout holds its unit inside its field, so its control stands in a wrapper the reset must stand ahead of rather than inside. The page is served with
-     * the field at its default; a save through the app then holds it changed, and the server's render of its section draws the changed field, read in the page
-     * beside the page's own field once a person's edit has marked it. Each is read as its label's elements and its control column's, in order.
+    /* Stop Idle Stream After holds its unit inside its field, so its control stands in a wrapper the reset must stand ahead of rather than inside. The page is
+     * served with the field at its default; a save through the app then holds it changed, and the server's render of its section draws the changed field, read in
+     * the page beside the page's own field once a person's edit has marked it. Each is read as its label's elements and its control column's, in order.
      */
     await using ctx = await openLandingPage();
 
-    const section = getAdvancedSections().find((candidate) => candidate.settings.some((setting) => setting.path === "hls.idleTimeout"));
+    const section = getSettingsSections(ADVANCED_TAB.id).find((candidate) => candidate.settings.some((setting) => setting.path === "hls.idleTimeout"));
 
-    assert.ok(section, "precondition: an Advanced section holds Idle Timeout");
+    assert.ok(section, "precondition: an Advanced section holds Stop Idle Stream After");
 
     const places = "(group) => ({ control: Array.from(group.querySelector('.form-control').children, (child) => child.className), " +
       "label: Array.from(group.querySelector('.form-label').children, (child) => child.className) })";

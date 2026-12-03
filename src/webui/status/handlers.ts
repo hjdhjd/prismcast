@@ -515,9 +515,9 @@ function writeBrowserHealth(view: BrowserHealthView, ctx: HandlerContext): void 
   }
 }
 
-// Update the system-status display in the page header. The browser's indicator shows one state at a time, in precedence order: disconnected, which outranks
-// everything else and shows a red dot with "Browser offline"; connected but marked unable to start a capture, re-checked periodically and waiting to relaunch,
-// which shows the recovering-state dot and a "Browser relaunch pending" label whose tooltip explains why a tune is being refused and what ends it; and connected
+// Update the system-status display in the page header. Chrome's indicator shows one state at a time, in precedence order: disconnected, which outranks
+// everything else and shows a red dot with "Chrome offline"; connected but marked unable to start a capture, re-checked periodically and waiting to relaunch,
+// which shows the recovering-state dot and a "Chrome relaunch pending" label whose tooltip explains why a tune is being refused and what ends it; and connected
 // and able to start captures, which shows the plain green dot, the panel naming it Ready. A stream count summary follows it.
 function updateSystemStatus(ctx: HandlerContext): void {
 
@@ -536,15 +536,15 @@ function updateSystemStatus(ctx: HandlerContext): void {
 
   if(!ctx.state.systemData.browser.connected) {
 
-    writeBrowserHealth({ health: "error", label: html(" Browser offline"), name: "Browser offline" }, ctx);
+    writeBrowserHealth({ health: "error", label: html(" Chrome offline"), name: "Chrome offline" }, ctx);
   } else if(ctx.state.systemData.browser.captureImpaired) {
 
     writeBrowserHealth({
 
       health: "recovering",
-      label: html(" <span title=\"The browser could not start a capture. It is re-checked periodically and relaunches as soon as no stream is active, and new tunes ",
-        "are refused until it can start one.\">Browser relaunch pending</span>"),
-      name: "Browser relaunch pending"
+      label: html(" <span title=\"Chrome could not start a capture. It is re-checked periodically and relaunches as soon as no stream is active, and new tunes ",
+        "are refused until it can start one.\">Chrome relaunch pending</span>"),
+      name: "Chrome relaunch pending"
     }, ctx);
   } else {
 

@@ -6,7 +6,7 @@ import type { Nullable, ReactivityClass } from "../../types/index.ts";
 import type { BadgeVariant } from "../components.shared.ts";
 
 /* This module holds the words the settings page and the page's code share, so every sentence that names a badge, or promises when a save takes effect, is composed
- * from one statement of them, as every sentence that names the Save button reads its label from vocabulary.shared.ts beside it. Every import here is a type
+ * from one statement of them, as every sentence that names the Save button or counts settings reads vocabulary.shared.ts beside it. Every import here is a type
  * import and the module imports no value, so it is a leaf no module-initialization cycle can reach, and every consumer imports it directly rather than through a
  * barrel.
  */
@@ -46,13 +46,3 @@ export const REACTIVITY_BADGES = {
 // The sentence that tells the user when the settings marked Restart take effect, composed from the restart badge's label and its timing phrase. The page's
 // restart-cancelled notice and import confirmation read this one sentence from the settings data block.
 export const RESTART_SETTINGS_SENTENCE = "Settings marked " + REACTIVITY_BADGES.restart.label + " take effect " + RESTART_TIMING + ".";
-
-/**
- * Reads a count of settings for a person, "1 setting" or "2 settings". Every count of settings the page or a save message states reads this one phrase.
- * @param count - The number of settings.
- * @returns The count with its noun agreeing in number.
- */
-export function formatSettingCount(count: number): string {
-
-  return String(count) + " setting" + ((count === 1) ? "" : "s");
-}

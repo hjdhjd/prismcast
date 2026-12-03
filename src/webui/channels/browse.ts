@@ -10,7 +10,7 @@ import { attributeOf, pageElement, placeMarkup } from "../kit/dom.ts";
 import { channelDisplayHtml, serviceIconHtml } from "../kit/render.ts";
 import { dismissToast, showToast } from "../kit/toast.ts";
 import { escapeHtml, html, joinMarkup } from "../../utils/markup.shared.ts";
-import { extractErrorMessage, readAnswer, readBody, thrownMessage } from "../kit/answers.ts";
+import { extractErrorMessage, readAnswer, readBody, requestAnswer, showPersistenceWarning, thrownMessage } from "../kit/answers.ts";
 import { offerUndo, undoMayFocus } from "../kit/undo.ts";
 import { readSavedServiceOrder, showServiceOrderWarning } from "../services/saveQueue.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
@@ -181,19 +181,16 @@ function setBrowseChannel(box: HTMLInputElement, checked: boolean): void {
 }
 
 /**
- * Reads one box for each channel among the rows the filter leaves showing, because what a press counts and sends is a channel's change, which its rows share.
- * @returns The boxes.
+ * Keeps the first box of each channel, because a change belongs to the channel, whose rows share it and `setBrowseChannel` keeps in step, so the first box in the
+ * document stands for its channel.
+ * @param boxes - The boxes, in document order.
+ * @returns One box for each channel.
  */
-function shownBrowseChannels(): HTMLInputElement[] {
+function onePerChannel(boxes: readonly HTMLInputElement[]): HTMLInputElement[] {
 
   const seen = new Set<string>();
 
-  return Array.from(document.querySelectorAll<HTMLInputElement>(".browse-channel-cb")).filter((box) => {
-
-    if(box.closest<HTMLElement>(".browse-channel-item")?.hidden === true) {
-
-      return false;
-    }
+  return boxes.filter((box) => {
 
     const canonical = box.getAttribute("data-canonical");
 
@@ -214,8 +211,30 @@ function shownBrowseChannels(): HTMLInputElement[] {
 }
 
 /**
- * Writes the Apply button's count of the changes the boxes showing ask for, each kind named, and Select All as the boxes stand. An apply that is out holds the
- * button, because a box or the filter refreshing the count would otherwise wake it and let the same changes go twice.
+ * Reads one box for each channel among every row, hidden or showing, which Apply sends and its count reads, so what a person ticked is what Apply sends whatever the
+ * filter shows.
+ * @returns The boxes.
+ */
+function browseChannels(): HTMLInputElement[] {
+
+  return onePerChannel(Array.from(document.querySelectorAll<HTMLInputElement>(".browse-channel-cb")));
+}
+
+/**
+ * Reads one box for each channel among the rows the filter leaves showing, which Select All alone reads, for the rows it sets and for its own box's state.
+ * @returns The boxes.
+ */
+function shownBrowseChannels(): HTMLInputElement[] {
+
+  const boxes = Array.from(document.querySelectorAll<HTMLInputElement>(".browse-channel-cb"));
+
+  return onePerChannel(boxes.filter((box) => box.closest<HTMLElement>(".browse-channel-item")?.hidden !== true));
+}
+
+/**
+ * Writes the Apply button's count of the changes every box asks for, a box the filter hides among them since Apply sends it, each kind named, and Select All as the
+ * rows showing stand. An apply that is out holds the button, because a box or the filter refreshing the count would otherwise wake it and let the same changes go
+ * twice.
  */
 function updateBrowseCount(): void {
 
@@ -224,12 +243,11 @@ function updateBrowseCount(): void {
     return;
   }
 
-  const shown = shownBrowseChannels();
   let addCount = 0;
   let turnOnCount = 0;
   let turnOffCount = 0;
 
-  for(const box of shown) {
+  for(const box of browseChannels()) {
 
     const original = originalOf(box);
 
@@ -274,6 +292,8 @@ function updateBrowseCount(): void {
   const selectAll = document.getElementById("browse-select-all-cb");
 
   if(selectAll instanceof HTMLInputElement) {
+
+    const shown = shownBrowseChannels();
 
     selectAll.checked = (shown.length > 0) && shown.every((box) => box.checked);
   }
@@ -329,8 +349,8 @@ function toggleBrowseSelectAll(checked: boolean): void {
 }
 
 /**
- * Shows only the rows whose channel name holds the filter's text, compared in the form every layer compares channel names in, and the count follows, because a
- * hidden row is not sent.
+ * Shows only the rows whose channel name holds the filter's text, compared in the form every layer compares channel names in. A hidden row's box is counted and
+ * sent as a showing one is, so the filter leaves the count as it stands and refreshes Select All, which reads the rows showing.
  */
 function filterBrowseChannels(): void {
 
@@ -448,7 +468,7 @@ function renderBrowseChannelList(channels: readonly AnnotatedChannel[], label: s
   if(channels.length === 0) {
 
     placeMarkup(content, html("<div class=\"wizard-empty\"><div class=\"wizard-empty-title\">No channels found.</div>Make sure you are logged in to ",
-      escapeHtml(label), " in the browser.</div>"));
+      escapeHtml(label), " in Chrome.</div>"));
     modalDialog.focusContent(modal);
 
     return;
@@ -548,7 +568,7 @@ async function loadBrowseChannels(slug: string, label: string, refresh: boolean)
 
     wizard().state.loginCardSlug = null;
     placeMarkup(content, html("<div class=\"wizard-empty\"><div class=\"wizard-empty-title\">Could not discover channels.</div>",
-      escapeHtml(thrownMessage(error, "") || ("Check that the browser is running and you are logged in to " + label + ".")), "</div>"));
+      escapeHtml(thrownMessage(error, "") || ("Check that Chrome is running and you are logged in to " + label + ".")), "</div>"));
   }
 }
 
@@ -651,7 +671,7 @@ function pickBrowseService(card: HTMLElement): void {
 
 /**
  * Opens the window over the services the saved list names, or every service Browse offers when the list names none of them. With one service to offer, the window
- * opens on its channels, the picker skipped.
+ * opens on its channels, the last step the server rendered, the picker skipped.
  * @param opener - The control the window's close gives the focus back to.
  */
 export function openBrowseModal(opener?: HTMLElement): void {
@@ -664,8 +684,10 @@ export function openBrowseModal(opener?: HTMLElement): void {
 
   if(only && (available.length === 1)) {
 
+    const last = controller.getStepCount();
+
     controller.state = { available, label: only.label, slug: only.slug };
-    controller.open({ highestStep: 2, opener, step: 2 });
+    controller.open({ highestStep: last, opener, step: last });
 
     return;
   }
@@ -712,7 +734,23 @@ function changeOf(box: HTMLInputElement): Nullable<BrowseEntry["action"]> {
 }
 
 /**
- * Applies the change each box showing asks for. The button holds while the request is out, and a request that does not go through gives it back with its count.
+ * Reads the sentence the window's X and Escape ask Discard Changes? with while a box asks for a change Apply has not sent, the filter's hidden rows among them,
+ * since Apply sends them too, or null while none does.
+ * @returns The sentence, or null.
+ */
+function unappliedSentence(): Nullable<string> {
+
+  if(!Array.from(document.querySelectorAll<HTMLInputElement>(".browse-channel-cb")).some((box) => changeOf(box) !== null)) {
+
+    return null;
+  }
+
+  return "Your changes to " + pickedService().label + "'s channels have not been applied.";
+}
+
+/**
+ * Applies the change each channel's box asks for, a box the filter hides among them, since what a person ticked is what Apply sends whatever the filter shows. The
+ * button holds while the request is out, and a request that does not go through gives it back with its count.
  */
 export function submitBrowseChannels(): void {
 
@@ -721,7 +759,7 @@ export function submitBrowseChannels(): void {
   const guideUrl = ((typeof slug === "string") ? browseGuideUrls[slug] : undefined) ?? "";
   const entries: BrowseEntry[] = [];
 
-  for(const box of shownBrowseChannels()) {
+  for(const box of browseChannels()) {
 
     const action = changeOf(box);
 
@@ -764,49 +802,31 @@ export function submitBrowseChannels(): void {
 
   void (async (): Promise<void> => {
 
-    try {
+    const answer = await requestAnswer(async () => readAnswer(await fetch("/config/channels/modify", { body: JSON.stringify({ channels: entries }),
+      headers: { "Content-Type": "application/json" }, method: "POST" })), { failure: "Failed to apply the changes" });
 
-      const response = await fetch("/config/channels/modify", { body: JSON.stringify({ channels: entries }), headers: { "Content-Type": "application/json" },
-        method: "POST" });
-      const answer = await readAnswer(response);
+    if(!answer) {
 
-      if(!answer.success) {
-
-        giveBack();
-
-        // The envelope composes a server exception's whole sentence, so a failure's answer shows as it stands and only a refusal takes the prefix.
-        const reason = extractErrorMessage(answer, "Unknown error.");
-
-        showToast((response.status === 500) ? reason : ("Failed to apply the changes: " + reason), { type: "error" });
-
-        return;
-      }
-
-      wizard().close();
-      // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty message says nothing, so the fallback stands in as it does for an absent one.
-      showToast(answer.message || "Channels updated.", { type: "success" });
-
-      if(answer.patch) {
-
-        channelTable.applyPatch(answer.patch);
-      }
-
-      if(answer.serviceWarning) {
-
-        showServiceOrderWarning(answer.serviceWarning);
-      }
-
-      if(answer.persistenceWarning) {
-
-        showToast(answer.persistenceWarning, { type: "warning" });
-      }
-    } catch(error) {
-
-      // eslint-disable-next-line no-console -- The toast says the changes failed, so the console alone carries why.
-      console.error("Browse channels request failed.", error);
       giveBack();
-      showToast("Failed to apply the changes.", { type: "error" });
+
+      return;
     }
+
+    wizard().close();
+    // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty message says nothing, so the fallback stands in as it does for an absent one.
+    showToast(answer.message || "Channels updated.", { type: "success" });
+
+    if(answer.patch) {
+
+      channelTable.applyPatch(answer.patch);
+    }
+
+    if(answer.serviceWarning) {
+
+      showServiceOrderWarning(answer.serviceWarning);
+    }
+
+    showPersistenceWarning(answer);
   })();
 }
 
@@ -829,7 +849,8 @@ export function startBrowse(signal: AbortSignal): void {
     onRender: renderBrowseStep,
     onValidate: (step) => ((step === 1) && !wizard().state.slug) ? "Select a service." : "",
     signal,
-    titleId: "browse-title"
+    titleId: "browse-title",
+    unsavedSentence: unappliedSentence
   });
 
   registerAction(ACTIONS.checkBrowseAgain, () => {

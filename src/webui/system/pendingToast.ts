@@ -2,13 +2,13 @@
  *
  * pendingToast.ts: A toast queued across a reload: the page queues it and reloads, and the page that loads next shows it once.
  */
+import { safeStorageGet, safeStorageRemove, safeStorageSet } from "../kit/storage.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import type { ToastType } from "../kit/toast.ts";
 import { showToast } from "../kit/toast.ts";
 
-/* The toast waits in session storage, which the page that loads next reads and removes in one step. Storage can throw on any access, in private browsing among
- * other cases, and a queued toast is a message the page can do without, so a write storage refuses leaves the reload with no toast to show, and a read that fails
- * is logged and shows none.
+/* The toast waits in the tab's session storage, which the page that loads next reads and removes in one step. A queued toast is a message the page can do without,
+ * so it goes through the kit's guarded storage: a write storage refuses leaves the reload with no toast to show, and a read it refuses shows none.
  */
 
 // The session storage key the queued toast waits under.
@@ -33,37 +33,31 @@ interface PendingToast {
  */
 export function showToastAfterReload(message: string, type: ToastType = "success"): void {
 
-  try {
-
-    sessionStorage.setItem(PENDING_TOAST_KEY, JSON.stringify({ message, type } satisfies PendingToast));
-  } catch {
-
-    // A queued toast is a message the page can do without, so a write storage refuses only leaves the reload with none to show.
-  }
-
+  safeStorageSet(PENDING_TOAST_KEY, JSON.stringify({ message, type } satisfies PendingToast), { area: "session" });
   window.location.reload();
 }
 
-// Reads the toast queued before the last reload and removes it, so it shows once, or reads none when none is queued or storage cannot be read.
+// Reads the toast queued before the last reload and removes it, so it shows once, or reads none when none is queued, storage cannot be read or the entry does not
+// parse.
 function consumePendingToast(): Nullable<PendingToast> {
 
+  const queued = safeStorageGet(PENDING_TOAST_KEY, { area: "session" });
+
+  if(!queued) {
+
+    return null;
+  }
+
+  safeStorageRemove(PENDING_TOAST_KEY, { area: "session" });
+
   try {
-
-    const queued = sessionStorage.getItem(PENDING_TOAST_KEY);
-
-    if(!queued) {
-
-      return null;
-    }
-
-    sessionStorage.removeItem(PENDING_TOAST_KEY);
 
     // The page queues the toast itself, in this shape, so what it reads back is read as that shape.
     return JSON.parse(queued) as Nullable<PendingToast>;
   } catch(error) {
 
     // eslint-disable-next-line no-console -- The toast is a message the page can do without, so the console alone says it could not be read.
-    console.warn("Pending toast data failed to read or parse.", error);
+    console.warn("Pending toast data failed to parse.", error);
 
     return null;
   }

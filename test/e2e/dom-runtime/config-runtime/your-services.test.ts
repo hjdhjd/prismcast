@@ -1806,7 +1806,8 @@ describe("the record and the save", () => {
    * fails answers the routed stub's own error.
    */
   for(const { answer, outcome, toast } of [
-    { answer: { body: { error: UNKNOWN_SERVICE_MESSAGE, success: false }, ok: false }, outcome: "the server refuses", toast: UNKNOWN_SERVICE_MESSAGE },
+    { answer: { body: { error: UNKNOWN_SERVICE_MESSAGE, success: false }, ok: false }, outcome: "the server refuses",
+      toast: "Failed to save your services: " + UNKNOWN_SERVICE_MESSAGE },
     { answer: { throws: true }, outcome: "whose request fails", toast: "Failed to save your services: The request failed." }
   ]) {
 
@@ -2569,7 +2570,7 @@ describe("the automatic-ranking switch", () => {
       "the side column opens with the switch's card, its hint saying what it waits for");
   });
 
-  test("with a list saved, a change saves the switch, places the answer's column with the focus kept on the switch, and says whether ranking is on", async () => {
+  test("with a list saved, a change saves the switch and places the answer's column with the focus kept on the switch", async () => {
 
     await withSavedList(([first]) => [ "direct", first ], async (ctx) => {
 
@@ -2586,13 +2587,12 @@ describe("the automatic-ranking switch", () => {
         assert.equal(ctx.evaluate(SWITCH + ".checked"), true, "the answer's switch reads on");
         assert.equal(ctx.evaluate("document.activeElement === " + SWITCH), true, "the focus stays on the switch");
         assert.equal(configModule.CONFIG.channels.automaticRanking, true, "the server holds the switch");
-        assert.deepEqual(settled(ctx).toasts, [{ text: "Automatic ranking is on.", type: "success" }]);
+        assert.deepEqual(settled(ctx).toasts, [], "the switch shows its own state, so the landing says nothing more");
 
         setSwitch(ctx, false);
         await ctx.flushAsync();
 
         assert.equal(configModule.CONFIG.channels.automaticRanking, false, "the server turns it off");
-        assert.deepEqual(settled(ctx).toasts.at(-1), { text: "Automatic ranking is off.", type: "success" });
       } finally {
 
         await postJson(ctx, "/config/automatic-ranking", { enabled: false });
@@ -2600,7 +2600,7 @@ describe("the automatic-ranking switch", () => {
     });
   });
 
-  test("a persistence warning shows after the switch's own toast", async () => {
+  test("a persistence warning shows when the file refuses the switch's save", async () => {
 
     await withSavedList(([first]) => [ "direct", first ], async (ctx) => {
 
@@ -2608,15 +2608,16 @@ describe("the automatic-ranking switch", () => {
       setSwitch(ctx, true);
       await ctx.flushAsync();
 
-      assert.deepEqual(settled(ctx).toasts, [ { text: "Automatic ranking is on.", type: "success" }, { text: "The file refused.", type: "warning" } ]);
+      assert.deepEqual(settled(ctx).toasts, [{ text: "The file refused.", type: "warning" }]);
     });
   });
 
-  /* A change that does not land puts the switch back and says why: a refusal in its own sentence, a refusal carrying none in the switch's own words, and a request
-   * that fails with the routed stub's error.
+  /* A change that does not land puts the switch back and says why in the switch's own words: a refusal with its own sentence after them, a refusal carrying none
+   * with them alone, and a request that fails with the routed stub's error after them.
    */
   for(const { answer, outcome, toast } of [
-    { answer: { body: { error: RANKING_NEEDS_LIST_MESSAGE, success: false }, ok: false }, outcome: "the server refuses", toast: RANKING_NEEDS_LIST_MESSAGE },
+    { answer: { body: { error: RANKING_NEEDS_LIST_MESSAGE, success: false }, ok: false }, outcome: "the server refuses",
+      toast: "Failed to save automatic ranking: " + RANKING_NEEDS_LIST_MESSAGE },
     { answer: { body: { success: false }, ok: false }, outcome: "refused with no sentence", toast: "Failed to save automatic ranking." },
     { answer: { throws: true }, outcome: "whose request fails", toast: "Failed to save automatic ranking: The request failed." }
   ]) {
@@ -2635,7 +2636,7 @@ describe("the automatic-ranking switch", () => {
     });
   }
 
-  test("a change made while a save is out goes once that save lands, and only the last landing places the column and says so", async () => {
+  test("a change made while a save is out goes once that save lands, and only the last landing places the column", async () => {
 
     await withSavedList(([first]) => [ "direct", first ], async (ctx) => {
 
@@ -2659,7 +2660,7 @@ describe("the automatic-ranking switch", () => {
 
         assert.equal(configModule.CONFIG.channels.automaticRanking, false, "the server ends on the newest choice");
         assert.equal(ctx.evaluate(SWITCH + ".checked"), false, "the last answer's switch reads off");
-        assert.deepEqual(settled(ctx).toasts, [{ text: "Automatic ranking is off.", type: "success" }], "the last landing alone says so");
+        assert.deepEqual(settled(ctx).toasts, [], "and no landing says more than the switch shows");
       } finally {
 
         await postJson(ctx, "/config/automatic-ranking", { enabled: false });
@@ -2683,7 +2684,7 @@ describe("the automatic-ranking switch", () => {
 
         assert.equal(ctx.evaluate(RANKING_SEEN), 1, "the server already holds the newest choice");
         assert.equal(ctx.evaluate(SWITCH + ".checked"), true, "the switch reads on");
-        assert.deepEqual(settled(ctx).toasts, [{ text: "Automatic ranking is on.", type: "success" }]);
+        assert.deepEqual(settled(ctx).toasts, []);
       } finally {
 
         await postJson(ctx, "/config/automatic-ranking", { enabled: false });
@@ -2753,7 +2754,7 @@ describe("the service anchors", () => {
   // How many requests of an anchor the held-answer harness has seen.
   const ANCHORS_SEEN = "window.harnessHeldCounts['POST /config/service-anchors']";
 
-  test("a toggle saves at once, places the answer's panel with the focus kept on it, and says the service is anchored, then released", async () => {
+  test("a toggle saves at once and places the answer's panel with the focus kept on it, and a second toggle releases the service", async () => {
 
     await withAnchors(([first]) => [ "direct", first ], async (ctx, [first]) => {
 
@@ -2765,17 +2766,16 @@ describe("the service anchors", () => {
       assert.equal(ctx.evaluate(toggle(first) + ".checked"), true, "the answer's toggle reads anchored");
       assert.equal(ctx.evaluate("document.activeElement === " + toggle(first)), true, "the focus stays on the toggle");
       assert.deepEqual(configModule.CONFIG.channels.anchoredServices, [first], "the server holds the anchor");
-      assert.deepEqual(settled(ctx).toasts, [{ text: nameOf(ctx, first) + " is anchored.", type: "success" }]);
+      assert.deepEqual(settled(ctx).toasts, [], "the toggle shows its own state, so the landing says nothing more");
 
       setAnchor(ctx, first, false);
       await ctx.flushAsync();
 
       assert.deepEqual(configModule.CONFIG.channels.anchoredServices, [], "the release drops it");
-      assert.deepEqual(settled(ctx).toasts.at(-1), { text: nameOf(ctx, first) + " is released.", type: "success" });
     });
   });
 
-  test("a toggle made while a save is out waits, the newest per service, each service's landing says what it saved, and the last places the panel", async () => {
+  test("a toggle made while a save is out waits, the newest per service, and the last landing places the panel", async () => {
 
     await withAnchors(([ first, second ]) => [ "direct", first, second ], async (ctx, [ first, second ]) => {
 
@@ -2792,16 +2792,13 @@ describe("the service anchors", () => {
 
       assert.equal(ctx.evaluate(ANCHORS_SEEN), 2, "the first landing sends the one change the server does not hold");
       assert.deepEqual(anchoredOnPage(ctx, [ first, second ]), [ true, true ], "the toggles stay as the user left them");
-      assert.deepEqual(settled(ctx).toasts, [{ text: nameOf(ctx, first) + " is anchored.", type: "success" }],
-        "a landing with only another service's change behind it says what it saved");
 
       await releaseHeld(ctx, ANCHOR);
 
       assert.equal(ctx.evaluate(ANCHORS_SEEN), 2, "nothing more goes");
       assert.deepEqual(configModule.CONFIG.channels.anchoredServices, [ first, second ], "the server holds each anchor");
       assert.deepEqual(anchoredOnPage(ctx, [ first, second ]), [ true, true ], "the last answer's panel reads each anchored");
-      assert.deepEqual(settled(ctx).toasts, [ { text: nameOf(ctx, first) + " is anchored.", type: "success" },
-        { text: nameOf(ctx, second) + " is anchored.", type: "success" } ], "and the last landing says what it saved for the second service");
+      assert.deepEqual(settled(ctx).toasts, [], "and no landing says more than the toggles show");
     });
   });
 
@@ -2838,7 +2835,8 @@ describe("the service anchors", () => {
    */
   for(const { anchored, outcome, placed, release, toast } of [
     { anchored: [ false, false ], outcome: "the server refuses", placed: "puts back the panel last accepted",
-      release: async (ctx: DisposableDomTestContext): Promise<void> => releaseHeld(ctx, ANCHOR, ANCHOR_NEEDS_LIST_MESSAGE), toast: ANCHOR_NEEDS_LIST_MESSAGE },
+      release: async (ctx: DisposableDomTestContext): Promise<void> => releaseHeld(ctx, ANCHOR, ANCHOR_NEEDS_LIST_MESSAGE),
+      toast: "Failed to save the service anchor: " + ANCHOR_NEEDS_LIST_MESSAGE },
     { anchored: [ true, false ], outcome: "whose request fails", placed: "places the panel the server holds",
       release: async (ctx: DisposableDomTestContext): Promise<void> => failHeld(ctx, ANCHOR), toast: "Failed to save the service anchor: The request failed." }
   ]) {
@@ -2971,7 +2969,7 @@ describe("the automatic login switches", () => {
     }
   };
 
-  test("a switch saves at once with no list saved, places the answer's panel with the focus kept on it, and names the service in its row's form", async () => {
+  test("a switch saves at once with no list saved and places the answer's panel with the focus kept on it", async () => {
 
     await using ctx = await openLandingPage();
 
@@ -2987,19 +2985,17 @@ describe("the automatic login switches", () => {
       assert.equal(ctx.evaluate("document.activeElement === " + loginSwitch("direct")), true, "the focus stays on the switch");
       assert.deepEqual(configModule.CONFIG.channels.automaticLoginServices, ["direct"], "the server holds the switch");
       assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", "hulu" ], "the rows keep the arrangement no save has carried");
-      assert.deepEqual(settled(ctx).toasts, [{ text: "Automatic TV Everywhere login is on for Channel Website.", type: "success" }]);
+      assert.deepEqual(settled(ctx).toasts, [], "the switch shows its own state, so the landing says nothing more");
 
       setLogin(ctx, "hulu", true);
       await ctx.flushAsync();
 
       assert.deepEqual(configModule.CONFIG.channels.automaticLoginServices, [ "direct", "hulu" ], "the server holds each switch");
-      assert.deepEqual(settled(ctx).toasts.at(-1), { text: "Automatic login is on for Hulu.", type: "success" });
 
       setLogin(ctx, "hulu", false);
       await ctx.flushAsync();
 
       assert.deepEqual(configModule.CONFIG.channels.automaticLoginServices, ["direct"], "turning one off drops it alone");
-      assert.deepEqual(settled(ctx).toasts.at(-1), { text: "Automatic login is off for Hulu.", type: "success" });
     });
   });
 
@@ -3029,12 +3025,14 @@ describe("the automatic login switches", () => {
     });
   });
 
-  /* A refusal with no list saved puts its own box back through the switch's restore, while the rows keep the arrangement no save has carried, and says why: in
-   * its own sentence, or in the switch's own words when it carries none. A request that fails reads the panel afresh, in the row after these.
+  /* A refusal with no list saved puts its own box back through the switch's restore, while the rows keep the arrangement no save has carried, and says why in the
+   * switch's own words: with its own sentence after them, or with them alone when it carries none. A request that fails reads the panel afresh, in the row after
+   * these.
    */
   for(const { outcome, prepare, release, toast } of [
     { outcome: "the server refuses", prepare: (ctx: DisposableDomTestContext): void => holdRequests(ctx, [LOGIN]),
-      release: async (ctx: DisposableDomTestContext): Promise<void> => releaseHeld(ctx, LOGIN, "The switch was refused."), toast: "The switch was refused." },
+      release: async (ctx: DisposableDomTestContext): Promise<void> => releaseHeld(ctx, LOGIN, "The switch was refused."),
+      toast: DIRECT_FAILURE + ": The switch was refused." },
     { outcome: "refused with no sentence", prepare: (ctx: DisposableDomTestContext): void => routeFetch(ctx, { "/config/automatic-login": { body: { success: false },
       ok: false } }), release: async (ctx: DisposableDomTestContext): Promise<void> => ctx.flushAsync(), toast: DIRECT_FAILURE + "." }
   ]) {
@@ -3177,33 +3175,6 @@ describe("the automatic login switches", () => {
     });
   });
 
-  test("with no list saved, Channel Website's and Hulu's switch saves held and released in turn each say what they saved, in the order they landed", async () => {
-
-    await using ctx = await openLandingPage();
-
-    await withSwitches(ctx, async () => {
-
-      setBox(ctx, "hulu", true);
-      holdRequests(ctx, [LOGIN]);
-      setLogin(ctx, "direct", true);
-      setLogin(ctx, "hulu", true);
-      await ctx.flushAsync();
-
-      assert.equal(ctx.evaluate(LOGINS_SEEN), 1, "precondition: Hulu's save waits behind Channel Website's");
-
-      await releaseHeld(ctx, LOGIN);
-
-      assert.deepEqual(settled(ctx).toasts, [{ text: "Automatic TV Everywhere login is on for Channel Website.", type: "success" }],
-        "Channel Website's landing, with only another service's save behind it, says what it saved");
-
-      await releaseHeld(ctx, LOGIN);
-
-      assert.deepEqual(configModule.CONFIG.channels.automaticLoginServices, [ "direct", "hulu" ], "the server holds each switch");
-      assert.deepEqual(settled(ctx).toasts, [ { text: "Automatic TV Everywhere login is on for Channel Website.", type: "success" },
-        { text: "Automatic login is on for Hulu.", type: "success" } ], "and Hulu's landing says what it saved after it");
-    });
-  });
-
   // Runs a row on a page served with no list saved, Hulu checked onto the unsaved arrangement so its switch shows.
   const withNoList = async (body: (ctx: DisposableDomTestContext) => Promise<void>): Promise<void> => {
 
@@ -3257,7 +3228,7 @@ describe("the automatic login switches", () => {
     });
   }
 
-  test("a switch changed while the read after a failed request is out goes once that read lands, and its own landing places the panel and says so", async () => {
+  test("a switch changed while the read after a failed request is out goes once that read lands, and its own landing places the panel", async () => {
 
     await using ctx = await openLandingPage();
 
@@ -3286,11 +3257,10 @@ describe("the automatic login switches", () => {
 
       assert.equal(panelStands(ctx), false, "the change's landing places its panel");
       assert.deepEqual(loginOnPage(ctx, [ "direct", "hulu" ]), [ true, true ], "which reads each switch as the server holds it");
-      assert.deepEqual(settled(ctx).toasts.at(-1), { text: "Automatic login is on for Hulu.", type: "success" });
     });
   });
 
-  test("a switch changed while a list save is out waits for that landing, then goes, and its own landing places the panel and says so", async () => {
+  test("a switch changed while a list save is out waits for that landing, then goes, and its own landing places the panel", async () => {
 
     await withSavedList(([ first, second ]) => [ "direct", first, second ], async (ctx, [ first, second ]) => {
 
@@ -3318,7 +3288,6 @@ describe("the automatic login switches", () => {
         assert.equal(panelStands(ctx), false, "the switch's landing places its panel");
         assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", second, first ], "which holds the list as moved");
         assert.deepEqual(loginOnPage(ctx, ["direct"]), [true], "and the switch on");
-        assert.deepEqual(settled(ctx).toasts.at(-1), { text: "Automatic TV Everywhere login is on for Channel Website.", type: "success" });
       });
     });
   });
@@ -3467,7 +3436,8 @@ describe("the count card and its reset", () => {
   });
 
   for(const { answer, name, toast } of [
-    { answer: { body: { error: "The file is unusable.", success: false }, ok: false }, name: "refused", toast: "The file is unusable." },
+    { answer: { body: { error: "The file is unusable.", success: false }, ok: false }, name: "refused",
+      toast: "Failed to reset the channel orders: The file is unusable." },
     { answer: { throws: true }, name: "failed", toast: "Failed to reset the channel orders: The request failed." }
   ]) {
 
@@ -3779,7 +3749,7 @@ describe("one save queue for every write that places the Services panel", () => 
     });
   });
 
-  test("a check and an anchor draining together each say what they saved, the check first with its playlist hint, then the anchor", async () => {
+  test("a check and an anchor draining together: the check's landing says what it saved with its playlist hint, and the anchor's adds nothing", async () => {
 
     await withAnchors(([ first, second ]) => [ "direct", first, second ], async (ctx, [ first, , third ]) => {
 
@@ -3795,11 +3765,11 @@ describe("one save queue for every write that places the Services panel", () => 
       await releaseHeld(ctx, SAVE);
 
       assert.deepEqual(settled(ctx).toasts, [{ text: CHECK_TOAST, type: "success" }], "the list's landing says what the list saved, the anchor still to go");
+      assert.equal(heldRequestCount(ctx, ANCHOR), 1, "and the anchor's request goes out once the list lands");
 
       await releaseHeld(ctx, ANCHOR);
 
-      assert.deepEqual(settled(ctx).toasts, [ { text: CHECK_TOAST, type: "success" }, { text: nameOf(ctx, first) + " is anchored.", type: "success" } ],
-        "and the anchor's landing says what it saved");
+      assert.deepEqual(settled(ctx).toasts, [{ text: CHECK_TOAST, type: "success" }], "and the anchor's landing, which its toggle shows, adds nothing");
     });
   });
 
@@ -3840,14 +3810,14 @@ describe("one save queue for every write that places the Services panel", () => 
     }
   });
 
-  /* A list save that does not go through ends the anchors and the switch waiting behind it, each anchor a change of one kind: the refusal answers in its own
-   * sentence, and a request that fails answers the held stub's error.
+  /* A list save that does not go through ends the anchors and the switch waiting behind it, each anchor a change of one kind: the refusal answers with its own
+   * sentence after the save's words, and a request that fails with the held stub's error after them.
    */
   for(const { outcome, release, toast } of [
     { outcome: "fails", release: async (ctx: DisposableDomTestContext): Promise<void> => failHeld(ctx, SAVE),
       toast: "Failed to save your services: The request failed." },
     { outcome: "is refused", release: async (ctx: DisposableDomTestContext): Promise<void> => releaseHeld(ctx, SAVE, UNKNOWN_SERVICE_MESSAGE),
-      toast: UNKNOWN_SERVICE_MESSAGE }
+      toast: "Failed to save your services: " + UNKNOWN_SERVICE_MESSAGE }
   ]) {
 
     test("a list save that " + outcome + " with anchors and the switch waiting sends none of them, each kind says once that it failed, and the panel last " +
@@ -4170,7 +4140,8 @@ describe("one save queue for every write that places the Services panel", () => 
 
       assert.equal(heldRequestCount(ctx, SAVE), 1, "the wizard's save never goes");
       assert.deepEqual(settled(ctx).toasts.map(({ text }) => text), ["Failed to save your services: The request failed."], "the tab's save says why");
-      assert.equal(ctx.evaluate("document.getElementById('setup-error').textContent"), "Failed to save your services.", "the step shows the wizard's reason");
+      assert.equal(ctx.evaluate("document.getElementById('setup-error').textContent"), "Failed to save your services: An earlier save failed.",
+        "the step shows the wizard's reason");
       assert.equal(ctx.evaluate("document.getElementById('setup-service-list').hidden"), false, "and the wizard stays on it");
 
       ctx.evaluate(WIZARD_NEXT + ".click();");
@@ -4325,7 +4296,7 @@ describe("one save queue for every write that places the Services panel", () => 
     { outcome: "fails", release: async (ctx: DisposableDomTestContext): Promise<void> => failHeld(ctx, SAVE),
       toast: "Failed to save your services: The request failed." },
     { outcome: "is refused", release: async (ctx: DisposableDomTestContext): Promise<void> => releaseHeld(ctx, SAVE, UNKNOWN_SERVICE_MESSAGE),
-      toast: UNKNOWN_SERVICE_MESSAGE }
+      toast: "Failed to save your services: " + UNKNOWN_SERVICE_MESSAGE }
   ]) {
 
     test("with no list saved, a first Save My Order that " + outcome + " says why once and leaves the ticks and the order in the rows with Save My Order offered, " +
@@ -4729,7 +4700,8 @@ describe("one save queue for every write that places the Services panel", () => 
         assert.equal(heldRequestCount(ctx, SAVE), 1, "nor does the wizard's save");
         assert.deepEqual(settled(ctx).toasts.map(({ text }) => text), [ "Failed to save your services: The request failed.",
           "Failed to reset the channel orders: An earlier save failed." ], "the list says why, and the reset says it failed");
-        assert.equal(ctx.evaluate("document.getElementById('setup-error').textContent"), "Failed to save your services.", "and the step shows the wizard's reason");
+        assert.equal(ctx.evaluate("document.getElementById('setup-error').textContent"), "Failed to save your services: An earlier save failed.",
+          "and the step shows the wizard's reason");
       } finally {
 
         await postJson(ctx, "/config/channels/reset-sources", {});
@@ -4815,7 +4787,8 @@ describe("one save queue for every write that places the Services panel", () => 
     });
 
   for(const { outcome, reason, release } of [
-    { outcome: "fails", reason: "Failed to save your services.", release: async (ctx: DisposableDomTestContext): Promise<void> => failHeld(ctx, SAVE) },
+    { outcome: "fails", reason: "Failed to save your services: The request failed.",
+      release: async (ctx: DisposableDomTestContext): Promise<void> => failHeld(ctx, SAVE) },
     { outcome: "is refused", reason: UNKNOWN_SERVICE_MESSAGE,
       release: async (ctx: DisposableDomTestContext): Promise<void> => releaseHeld(ctx, SAVE, UNKNOWN_SERVICE_MESSAGE) }
   ]) {
@@ -4838,26 +4811,6 @@ describe("one save queue for every write that places the Services panel", () => 
       });
     });
   }
-
-  test("an anchor's landing with a list waiting and another settling behind it says what it saved at once", async () => {
-
-    await withAnchors(([ first, second, third ]) => [ "direct", first, second, third ], async (ctx, [ first, , third ]) => {
-
-      installSettleRig(ctx);
-      holdRequests(ctx, [ SAVE, ANCHOR ]);
-      setAnchor(ctx, first, true);
-      press(ctx, third, "up");
-      runSettle(ctx);
-      press(ctx, third, "up");
-      await ctx.flushAsync();
-
-      assert.deepEqual([ heldRequestCount(ctx, SAVE), settleTimers(ctx) ], [ 0, 1 ], "precondition: a list waits behind the anchor, and another settles");
-
-      await releaseHeld(ctx, ANCHOR);
-
-      assert.deepEqual(settled(ctx).toasts, [{ text: nameOf(ctx, first) + " is anchored.", type: "success" }], "the anchor's landing says what it saved");
-    });
-  });
 
   test("a profile save made while a list save is out waits for that landing, then goes, and its own landing places the panel", async () => {
 

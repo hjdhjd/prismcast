@@ -1,28 +1,30 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * settings.test.ts: Unit tests for the settings UI generators and the route-aggregator wiring in settings.ts. The HTML generators (Settings tab,
- * Advanced tab, collapsible section, footer) are pure functions of the loaded snapshot (the saved configuration), CONFIG_METADATA, getSettingsTabSections,
- * getAdvancedSections, and the render context their caller passes in - the page render resolves the environment-override map and the pending view once,
+ * settings.test.ts: Unit tests for the settings UI generators and the route-aggregator wiring in settings.ts. The HTML generators (General tab,
+ * Advanced tab, collapsible section, footer) are pure functions of the loaded snapshot (the saved configuration), CONFIG_METADATA, getSettingsSections,
+ * and the render context their caller passes in - the page render resolves the environment-override map and the pending view once,
  * and every generator draws the disabled fields, the badges and the pending markers from the copy it was handed. Internal helpers (formatValueForDisplay,
  * parseFormValue, validateSettingValue, etc.) are not exported and are exercised through the public surface. The route-aggregator setupSettingsRoutes has
  * its pre-I/O validation short-circuit branches exercised directly through the Express stub's invoke helper. The rows that save or import go through the
  * real file store in a data directory of their own, and the restart-scheduling continuation is exercised by the service-branch describe with the scheduled
  * exit's timer stubbed.
  */
-import type { AdvancedSection, SettingMetadata } from "../../config/userConfig.ts";
 import { CONFIG, getConfigurationGap, getLoadedConfiguration, initializeConfiguration, saveConfiguration } from "../../config/index.ts";
 import type { ChangeRejection, ConfigChange } from "../../config/reactivity.ts";
-import type { PendingSetting, SettingsFormContext } from "./settings.ts";
+import { DEFAULT_PRESET, VIDEO_QUALITY_PRESETS } from "../../config/presets.ts";
+import type { SettingMetadata, SettingsSection } from "../../config/userConfig.ts";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import { buildSaveResponseData, collectPendingSettings, generateAdvancedTabContent, generateCollapsibleSection, generateSettingsFormFooter,
   generateSettingsTabContent, setupSettingsRoutes } from "./settings.ts";
-import { getAdvancedSections, getSettingByPath, readConfig } from "../../config/userConfig.ts";
 import { getConfigFilePath, initializeDataDir } from "../../config/paths.ts";
 import { getGpuCapabilities, setGpuCapabilities } from "../../browser/display.ts";
+import { getSettingByPath, getSettingsSections, readConfig } from "../../config/userConfig.ts";
 import { registerConfigChangeHandler, resetConfigChangeHandlers } from "../../config/reactivity.ts";
+import { ADVANCED_TAB } from "../../config/uiTabs.shared.ts";
 import type { ConfigStore } from "../../config/index.ts";
+import type { PendingMarker } from "./settings.shared.ts";
 import { SEEDED_DEVICE_ID } from "../../config/index.helpers.ts";
-import { VIDEO_QUALITY_PRESETS } from "../../config/presets.ts";
+import type { SettingsFormContext } from "./settings.ts";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { makeExpressStub } from "../express.helpers.ts";
@@ -90,7 +92,7 @@ describe("generateSettingsTabContent", () => {
 
     const html = generateSettingsTabContent(NO_CONTEXT);
 
-    assert.ok(html.length > 0, "Settings tab content renders");
+    assert.ok(html.length > 0, "General tab content renders");
     assert.ok(typeof html === "string", "returns a string");
   });
 
@@ -115,9 +117,8 @@ describe("generateSettingsTabContent", () => {
 
   test("renders one settings-section block per section", () => {
 
-    // The Settings tab is composed of ordered sections (Server, Browser, Capture, etc.) each emitted as a settings-section div with a
-    // header. We count the section divs to ensure none are dropped silently. The exact count depends on SETTINGS_TAB_SECTIONS but must always be
-    // at least 1.
+    // The General tab is composed of ordered sections, each emitted as a settings-section div with a header. We count the section divs to ensure none are
+    // dropped silently. The exact count depends on the settings sections table but must always be at least 1.
     const html = generateSettingsTabContent(NO_CONTEXT);
     const sectionMatches = html.match(/class="settings-section"/g) ?? [];
 
@@ -134,7 +135,7 @@ describe("generateSettingsTabContent", () => {
 
   test("renders form-group divs for individual settings (no validation errors path)", () => {
 
-    // Each setting in the Settings tab emits a form-group wrapper. With at least one section containing settings, at least one form-group must be
+    // Each setting in the General tab emits a form-group wrapper. With at least one section containing settings, at least one form-group must be
     // present.
     const html = generateSettingsTabContent(NO_CONTEXT);
 
@@ -205,7 +206,7 @@ describe("generateCollapsibleSection", () => {
 
     // Boundary: an empty settings array should still render the section frame. The count text must read "(0 settings)" because 0 is plural in this
     // implementation (only the value 1 takes the singular form).
-    const empty: AdvancedSection = { displayName: "Empty Section", id: "empty", settings: [] };
+    const empty: SettingsSection = { displayName: "Empty Section", id: "empty", settings: [] };
     const html = generateCollapsibleSection(empty, NO_CONTEXT);
 
     assert.match(html, /class="advanced-section"/, "section wrapper rendered");
@@ -216,7 +217,7 @@ describe("generateCollapsibleSection", () => {
   test("escapes HTML in the section displayName", () => {
 
     // Guard against XSS in any future user-provided section name. The renderer pipes displayName through escapeHtml.
-    const evil: AdvancedSection = { displayName: "<script>alert(1)</script>", id: "evil", settings: [] };
+    const evil: SettingsSection = { displayName: "<script>alert(1)</script>", id: "evil", settings: [] };
     const html = generateCollapsibleSection(evil, NO_CONTEXT);
 
     assert.match(html, /&lt;script&gt;/, "script tag is HTML-escaped");
@@ -226,7 +227,7 @@ describe("generateCollapsibleSection", () => {
   test("escapes HTML in the section id used as the data attribute", () => {
 
     // Boundary: the id is interpolated into the section's data-section= attribute, which must escape it.
-    const tricky: AdvancedSection = { displayName: "Tricky", id: "id\"with-quote", settings: [] };
+    const tricky: SettingsSection = { displayName: "Tricky", id: "id\"with-quote", settings: [] };
     const html = generateCollapsibleSection(tricky, NO_CONTEXT);
 
     assert.match(html, /data-section="id&quot;with-quote"/, "id is escaped in data-section attribute");
@@ -234,7 +235,7 @@ describe("generateCollapsibleSection", () => {
 
   test("renders the section as a details element carrying the section id, whose summary is its header", () => {
 
-    const section: AdvancedSection = { displayName: "Foo", id: "foo", settings: [] };
+    const section: SettingsSection = { displayName: "Foo", id: "foo", settings: [] };
     const html = generateCollapsibleSection(section, NO_CONTEXT);
 
     assert.ok(html.startsWith("<details class=\"advanced-section\" data-section=\"foo\">\n<summary class=\"section-header\">"),
@@ -252,7 +253,7 @@ describe("generateCollapsibleSection", () => {
   test("uses singular 'setting' for exactly 1 setting (boundary)", () => {
 
     // The first real Advanced section we have access to provides a SettingMetadata sample. We construct a synthetic section with one of its settings.
-    const sections = getAdvancedSections();
+    const sections = getSettingsSections(ADVANCED_TAB.id);
     const firstWithSetting = sections.find((s) => s.settings.length > 0);
 
     if(firstWithSetting === undefined) {
@@ -261,7 +262,7 @@ describe("generateCollapsibleSection", () => {
       return;
     }
 
-    const synthetic: AdvancedSection = {
+    const synthetic: SettingsSection = {
 
       displayName: "OneSetting",
       id: "one-setting",
@@ -282,7 +283,7 @@ describe("the class badge on a settings field", () => {
     /* The classes are set on the rendered settings themselves rather than read from the metadata, so the row holds the badge rule for each class whatever class a
      * later build gives these paths.
      */
-    const section: AdvancedSection = {
+    const section: SettingsSection = {
 
       displayName: "Classes",
       id: "classes",
@@ -340,9 +341,9 @@ describe("the environment-override map the render passes down", () => {
   let originalAdvanced: string | undefined;
   let originalPort: string | undefined;
 
-  const hlsSection = (): AdvancedSection => {
+  const hlsSection = (): SettingsSection => {
 
-    const section = getAdvancedSections().find((candidate) => candidate.settings.some((setting) => setting.path === OVERRIDDEN_ADVANCED_PATH));
+    const section = getSettingsSections(ADVANCED_TAB.id).find((candidate) => candidate.settings.some((setting) => setting.path === OVERRIDDEN_ADVANCED_PATH));
 
     assert.ok(section, "the advanced section carrying " + OVERRIDDEN_ADVANCED_PATH + " is present");
 
@@ -484,7 +485,7 @@ describe("the form renders the saved configuration", () => {
     initializeDataDir(os.tmpdir());
   });
 
-  test("the Settings tab renders a field from the saved configuration, not the running one", async () => {
+  test("the General tab renders a field from the saved configuration, not the running one", async () => {
 
     await withTempDir(async (dir) => {
 
@@ -502,7 +503,7 @@ describe("the form renders the saved configuration", () => {
 
     assert.ok(setting !== undefined, "precondition: the setting exists");
 
-    const section: AdvancedSection = { displayName: "HDHomeRun", id: "hdhr", settings: [setting] };
+    const section: SettingsSection = { displayName: "HDHomeRun", id: "hdhr", settings: [setting] };
 
     await withTempDir(async (dir) => {
 
@@ -565,7 +566,7 @@ describe("POST /config/import - a key that is not a setting", () => {
           const result = await invoke("post", "/config/import", { body: JSON.parse(document) as unknown });
 
           assert.equal(result.statusCode, 400, "the import answers a validation error");
-          assert.equal((result.body as { error: string }).error, "The configuration document carries the key " + key + ", which is not a setting.",
+          assert.equal((result.body as { error: string }).error, "The settings document carries the key " + key + ", which is not a setting.",
             "the import is refused by the key it carries");
           assert.equal(Object.hasOwn(Object.prototype, "polluted"), false, "the shared prototype is untouched");
           assert.equal(existsSync(getConfigFilePath()), false, "nothing was written");
@@ -735,31 +736,33 @@ describe("the pending view of the gap", () => {
     initializeDataDir(os.tmpdir());
   });
 
-  test("the Default: line reads each kind of value exactly as the form has always written it", () => {
+  test("the Default: line reads each kind of value as its control shows it", () => {
 
     const cases: readonly (readonly [ SettingMetadata, string ])[] = [
-      [ settingAt("streaming.captureCodecs"), "Default: h264, hevc" ],
+      [ settingAt("streaming.captureCodecs"), "Default: H.264, HEVC" ],
       [ { ...settingAt("streaming.captureCodecs"), path: "channels.serviceOrder" }, "Default: none" ],
-      [ settingAt("browser.executablePath"), "Default: autodetect" ],
+      [ settingAt("browser.executablePath"), "Default: empty" ],
       [ settingAt("browser.initTimeout"), "Default: 15 seconds" ],
       [ settingAt("recovery.backoffJitter"), "Default: 1 second" ],
       [ settingAt("server.port"), "Default: 5589" ],
       [ { ...settingAt("server.port"), type: "integer" }, "Default: " + (5589).toLocaleString() ],
-      [ settingAt("hdhr.enabled"), "Default: true" ],
-      [ { ...settingAt("hdhr.enabled"), path: "channels.setupCompleted" }, "Default: false" ],
+      [ settingAt("hdhr.enabled"), "Default: on" ],
+      [ { ...settingAt("hdhr.enabled"), path: "channels.setupCompleted" }, "Default: off" ],
       [ { ...settingAt("hdhr.friendlyName"), displayUnit: "seconds" }, "Default: PrismCast seconds" ],
-      [ settingAt("logging.httpLogLevel"), "Default: errors" ]
+      [ settingAt("logging.httpLogLevel"), "Default: errors" ],
+      [ settingAt("streaming.qualityPreset"), "Default: " + DEFAULT_PRESET.name ]
     ];
 
     assert.notEqual((5589).toLocaleString(), "5589", "precondition: the runtime groups a number at or above 1000");
+    assert.notEqual(DEFAULT_PRESET.name, DEFAULT_PRESET.id, "precondition: the default preset's name is not its id");
 
     for(const [ setting, expected ] of cases) {
 
-      assert.equal(defaultLineOf(renderAlone(setting)), expected, setting.path + " as " + setting.type + " reads its default verbatim");
+      assert.equal(defaultLineOf(renderAlone(setting)), expected, setting.path + " as " + setting.type + " reads its default as its control shows it");
     }
   });
 
-  test("a restart-class save leaves one restart entry naming the running value, and the Settings tab shows it in that field's slot alone", async () => {
+  test("a restart-class save leaves one restart entry naming the running value, and the General tab shows it in that field's slot alone", async () => {
 
     await withTempDir(async (dir) => {
 
@@ -782,9 +785,9 @@ describe("the pending view of the gap", () => {
 
       const html = generateSettingsTabContent({ envOverrides: new Map(), pending });
 
-      assert.equal(slotOf(html, "server.port"), "<div class=\"form-pending\" data-pending-path=\"server.port\">" +
-        "Takes effect after PrismCast restarts. Running value: 5589.</div>", "the pending field's slot is visible and holds the marker");
-      assert.equal(slotOf(html, "browser.initTimeout"), "<div class=\"form-pending\" data-pending-path=\"browser.initTimeout\" hidden></div>",
+      assert.equal(slotOf(html, "server.port"), "<div class=\"form-pending\" data-pending-path=\"server.port\" data-pending-kind=\"restart\">" +
+        "Takes effect after PrismCast restarts. Running value: 5589.</div>", "the pending field's slot is visible and holds the marker with its kind");
+      assert.equal(slotOf(html, "server.host"), "<div class=\"form-pending\" data-pending-path=\"server.host\" hidden></div>",
         "a field with nothing pending carries an empty hidden slot");
     });
   });
@@ -807,7 +810,7 @@ describe("the pending view of the gap", () => {
       });
 
       assert.deepEqual(collectPendingSettings().get("hdhr.enabled"), { kind: "unrealized", path: "hdhr.enabled",
-        text: "Saved, but not applied yet. Running value: true. The next save retries it." });
+        text: "Saved, but not applied yet. Running value: on. The next save retries it." });
     });
   });
 
@@ -829,7 +832,7 @@ describe("the pending view of the gap", () => {
 
   test("both tabs together carry exactly one slot for every field and none for anything else", () => {
 
-    const context = { envOverrides: new Map<string, string>(), pending: new Map<string, PendingSetting>() };
+    const context = { envOverrides: new Map<string, string>(), pending: new Map<string, PendingMarker>() };
     const html = generateSettingsTabContent(context) + generateAdvancedTabContent(context);
     const inputs = new Set([...html.matchAll(/ name="([a-zA-Z]+\.[a-zA-Z]+)"/g)].map((match) => match[1]));
     const slots = [...html.matchAll(/data-pending-path="([^"]+)"/g)].map((match) => match[1]);
@@ -838,26 +841,27 @@ describe("the pending view of the gap", () => {
     assert.deepEqual(slots.toSorted(), [...inputs].toSorted(), "every field's path carries exactly one slot, and no other path carries one");
   });
 
-  test("a hand-built context renders its entry in the Settings tab and in a collapsible section, escaped, with no gap behind it", () => {
+  test("a hand-built context renders its entry in the General tab and in a collapsible section, escaped, with no gap behind it", () => {
 
     const advanced = settingAt("hls.maxSegments");
-    const pending = new Map<string, PendingSetting>([
+    const pending = new Map<string, PendingMarker>([
       [ "server.port", { kind: "restart", path: "server.port", text: "Waiting <b>& more" } ],
       [ advanced.path, { kind: "unrealized", path: advanced.path, text: "Held <b>& retried" } ]
     ]);
     const context = { envOverrides: new Map<string, string>(), pending };
 
     assert.deepEqual(getConfigurationGap(), { held: [], live: [], nextStream: [] }, "precondition: nothing is pending in the running process");
-    assert.ok(generateSettingsTabContent(context).includes("data-pending-path=\"server.port\">Waiting &lt;b&gt;&amp; more</div>"),
-      "the Settings tab renders the context's entry, escaped");
+    assert.ok(generateSettingsTabContent(context).includes("data-pending-path=\"server.port\" data-pending-kind=\"restart\">Waiting &lt;b&gt;&amp; more</div>"),
+      "the General tab renders the context's entry, escaped");
     assert.ok(generateCollapsibleSection({ displayName: "HLS", id: "hls", settings: [advanced] }, context)
-      .includes("data-pending-path=\"hls.maxSegments\">Held &lt;b&gt;&amp; retried</div>"), "the collapsible section renders the context's entry, escaped");
+      .includes("data-pending-path=\"hls.maxSegments\" data-pending-kind=\"unrealized\">Held &lt;b&gt;&amp; retried</div>"),
+    "the collapsible section renders the context's entry, escaped");
   });
 
   test("a collapsible section holding a pending setting renders open, and one whose settings hold none renders collapsed", () => {
 
-    const section: AdvancedSection = { displayName: "HLS", id: "hls", settings: [settingAt("hls.maxSegments")] };
-    const entry = (path: string): PendingSetting => ({ kind: "unrealized", path, text: "Held." });
+    const section: SettingsSection = { displayName: "HLS", id: "hls", settings: [settingAt("hls.maxSegments")] };
+    const entry = (path: string): PendingMarker => ({ kind: "unrealized", path, text: "Held." });
     const inside = generateCollapsibleSection(section, { envOverrides: new Map(), pending: new Map([[ "hls.maxSegments", entry("hls.maxSegments") ]]) });
     const outside = generateCollapsibleSection(section, { envOverrides: new Map(), pending: new Map([[ "server.port", entry("server.port") ]]) });
 
@@ -872,7 +876,7 @@ describe("the pending view of the gap", () => {
 
       apply: { applied: [change("hls.maxSegments")], deferred: [change("server.port")], nextStream: [change("streaming.frameRate")],
         rejected: [{ change: change("hdhr.enabled"), reason: "The surface refused it." }] },
-      restart: { activeStreams: 3, deferred: true, message: "Configuration saved. 3 stream(s) are active.", willRestart: true }
+      restart: { activeStreams: 3, deferred: true, message: "Settings saved. 3 stream(s) are active.", willRestart: true }
     });
 
     assert.deepEqual(data.changes, { applied: ["hls.maxSegments"], deferred: ["server.port"], nextStream: ["streaming.frameRate"],
@@ -898,12 +902,12 @@ describe("the pending view of the gap", () => {
 
 describe("generateSettingsFormFooter", () => {
 
-  test("returns a div containing the literal 'Configuration file' label", () => {
+  test("returns a div containing the literal 'Settings file' label", () => {
 
     const html = generateSettingsFormFooter();
 
     assert.match(html, /class="config-path"/, "wrapper class is present");
-    assert.match(html, /Configuration file:/, "label text is present");
+    assert.match(html, /Settings file:/, "label text is present");
   });
 
   test("includes a <code> element holding the resolved config file path", () => {
@@ -1066,7 +1070,7 @@ describe("setupSettingsRoutes - validation handlers (invoked via Express stub)",
     const result = await invoke("post", "/config/import", { body: { browser: { initTimeout: 1 } } });
 
     assert.equal(result.statusCode, 400);
-    assert.match((result.body as { error: string }).error, /^A settings file imports only when every setting in it is valid\.\nBrowser Init Timeout /);
+    assert.match((result.body as { error: string }).error, /^A settings file imports only when every setting in it is valid\.\nChrome Start Timeout /);
   });
 
   test("POST /config/import - a list setting that holds no list is refused naming the setting once", async () => {
@@ -1208,7 +1212,7 @@ const CODEC_GRID_HEVC_AVAILABLE = CODEC_GRID_OPEN + CODEC_BASELINE_ITEM + "<labe
   "<input type=\"checkbox\" value=\"hevc\" checked data-change-action=\"update-checkbox-list\"> HEVC\n</label>\n</div>";
 
 /**
- * Reads the capture-codec field's checkbox grid out of the rendered Settings tab, from its opening tag to its closing tag, inside the field's control column, which
+ * Reads the capture-codec field's checkbox grid out of the rendered General tab, from its opening tag to its closing tag, inside the field's control column, which
  * the field's list input opens and the field's row closes.
  * @returns The grid's markup.
  */
@@ -1248,7 +1252,7 @@ function setPlatform(value: string): void {
 }
 
 /**
- * Reads the Video Bitrate Mode field's form group out of the rendered Settings tab, from the group's opening tag to the next group's, so a row asserts what that
+ * Reads the Video Bitrate Mode field's form group out of the rendered General tab, from the group's opening tag to the next group's, so a row asserts what that
  * field carries rather than what some other field on the page does.
  * @returns The group's markup.
  */

@@ -68,7 +68,7 @@ async function persistedServices(ctx: IntegrationContext): Promise<unknown> {
 
 // The opening of the sentence the restriction warns with. The rows select that warning by it, so one selector serves the rows that expect the warning and the
 // row that expects none, and a reworded warning fails the positive rows rather than passing the absence row.
-const RESTRICTION_WARNING_OPENING = "Ignoring unrecognized service tags in configuration: ";
+const RESTRICTION_WARNING_OPENING = "Ignoring unrecognized service tags in the settings: ";
 
 /**
  * Selects the warnings the restriction logged by the opening of their sentence.

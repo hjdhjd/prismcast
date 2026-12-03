@@ -392,7 +392,7 @@ describe("serveMpegTsStream: a setup failure before the init segment", () => {
       await Promise.resolve();
 
       handleSetupFailure(entry.id, "mpegts-failure-channel",
-        new StreamSetupError("Browser temporarily unavailable.", 503, "The capture system is recovering. Please retry shortly."));
+        new StreamSetupError("Chrome temporarily unavailable.", 503, "The capture system is recovering. Please retry shortly."));
 
       await pending;
 

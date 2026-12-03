@@ -3724,7 +3724,7 @@ describe("createBrowserAdapter", () => {
 
       firstOf(world.doubles).disconnect();
 
-      assert.deepEqual(terminated, entries.map((entry) => [ entry.id, entry.info.storeKey, "browser disconnect" ]),
+      assert.deepEqual(terminated, entries.map((entry) => [ entry.id, entry.info.storeKey, "Chrome disconnect" ]),
         "each registered stream is terminated once, in registry order, under its store key");
     } finally {
 
@@ -4018,7 +4018,7 @@ describe("createBrowserAdapter", () => {
       await tickRestartCheck(world);
       await until(() => world.adapter.current() === relaunched.browser, "the relaunched browser's publication");
 
-      const line = info.mock.calls.find((call) => String(call.arguments[0]).startsWith("Restarting the browser because"));
+      const line = info.mock.calls.find((call) => String(call.arguments[0]).startsWith("Restarting Chrome because"));
 
       assert.ok(line, "the relaunch logged its restart line");
       assert.deepEqual(line.arguments.slice(1), [ 2, 5 ], "the restart line logs the hours and minutes the world's clock measured");
@@ -4095,8 +4095,8 @@ describe("createBrowserAdapter", () => {
    * interval does, and reads a restart off the retiring double's teardown and the restart's line. The rule reads the running setting, which each row moves and
    * the describe's hook restores.
    */
-  const APPROVAL_LINE = "Restarting the browser so the automatic login change takes effect (uptime: %sh %sm).";
-  const MAINTENANCE_LINE = "Restarting browser for scheduled maintenance (uptime: %sh %sm).";
+  const APPROVAL_LINE = "Restarting Chrome so the automatic login change takes effect (uptime: %sh %sm).";
+  const MAINTENANCE_LINE = "Restarting Chrome for scheduled maintenance (uptime: %sh %sm).";
 
   // How many times the info mock logged the given line.
   const countLines = (info: { mock: { calls: readonly { arguments: readonly unknown[] }[] } }, line: string): number => {
@@ -4412,7 +4412,7 @@ describe("createBrowserAdapter", () => {
       assert.equal(world.adapter.current(), marked.browser, "from the same published browser");
       assert.equal(world.restoredObserverCalls, 1, "and the clear told the capture-restored observer once");
 
-      const clears = info.mock.calls.filter((call) => String(call.arguments[0]).startsWith("The browser can start captures again"));
+      const clears = info.mock.calls.filter((call) => String(call.arguments[0]).startsWith("Chrome can start captures again"));
 
       assert.equal(clears.length, 1, "the clear's line is logged once");
       assert.equal(clears[0]?.arguments[1], MARK_REASON, "naming the failure the mark recorded");
@@ -4507,7 +4507,7 @@ describe("createBrowserAdapter", () => {
 
   test("a mark raises the alarm's sentence once", async (t) => {
 
-    const alarm = "The browser could not start a capture (%s). Streams already running continue, and new stream requests are refused with a 503 until it " +
+    const alarm = "Chrome could not start a capture (%s). Streams already running continue, and new stream requests are refused with a 503 until it " +
       "recovers. PrismCast re-checks it periodically and relaunches it as soon as nothing is using it.";
     const error = t.mock.method(LOG, "error", () => undefined);
     const world = makeAdapterWorld([ makeCaptureBrowserDouble(), makeCaptureBrowserDouble() ], NO_STREAMS);

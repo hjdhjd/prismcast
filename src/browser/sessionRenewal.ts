@@ -597,7 +597,7 @@ function settleCycle(provider: SessionRenewalProvider, outcome: CycleOutcome, si
       // Dropping the slot probably costs the session, so the drop is logged at warn as it happens rather than left for the user to find at a tune.
       if(failures > MAX_TRANSIENT_REARMS) {
 
-        LOG.warn("The %s session renewal failed %d times in a row (%s), so PrismCast resumes it at the next browser launch.", name, failures, outcome.reason);
+        LOG.warn("The %s session renewal failed %d times in a row (%s), so PrismCast resumes it at the next Chrome launch.", name, failures, outcome.reason);
         scheduler.write(id, null);
 
         return;

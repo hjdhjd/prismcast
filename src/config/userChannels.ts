@@ -1850,9 +1850,9 @@ export interface EntryChange {
 }
 
 /**
- * What one write changed of a list of the tag registry: the names it added and the names it removed.
+ * What one write changed of a list of names, a list of the tag registry or the disabled predefined list: the names it added and the names it removed.
  */
-export interface RegistryListChange {
+export interface ListChange {
 
   readonly added: readonly string[];
   readonly removed: readonly string[];
@@ -1867,7 +1867,7 @@ export interface ChannelsWriteRecord {
 
   readonly channelSources: Readonly<Record<string, EntryChange>>;
   readonly channels: Readonly<Record<string, EntryChange>>;
-  readonly tagRegistry: Readonly<Record<keyof TagRegistry, RegistryListChange>>;
+  readonly tagRegistry: Readonly<Record<keyof TagRegistry, ListChange>>;
 }
 
 /**
@@ -1939,11 +1939,14 @@ Record<string, EntryChange> {
   return Object.fromEntries(changes);
 }
 
+// What a write changed of a list of names, read from the list as it stood before the write and as it stands after.
+function listChange(was: readonly string[], now: readonly string[]): ListChange {
+
+  return { added: now.filter((name) => !was.includes(name)), removed: was.filter((name) => !now.includes(name)) };
+}
+
 // Record what a write changed between the parts of the file as read and as written.
 function recordChannelsWrite(before: Pick<ChannelsFileData, "channelSources" | "channels" | "tagRegistry">, after: ChannelsFileData): ChannelsWriteRecord {
-
-  const listChange = (was: readonly string[], now: readonly string[]): RegistryListChange => ({ added: now.filter((name) => !was.includes(name)),
-    removed: was.filter((name) => !now.includes(name)) });
 
   // A stored channel and a stored choice are read field by field, the one shape every entry of channels and of channelSources shares.
   const entries = (map: object): Readonly<Record<string, StoredFields>> => map as Readonly<Record<string, StoredFields>>;
@@ -3255,17 +3258,6 @@ export function getUserChannels(): StoredChannelMap {
 
 // Tag Registry.
 
-// The longest tag name a channel can carry. The tag endpoint's validateTagName enforces it and the tag-manager input's maxlength attribute reads it, so the
-// two cannot drift.
-export const TAG_NAME_MAX_LENGTH = 30;
-
-/* The tag-name rule: a name starts and ends with a letter or number, with only letters, numbers, spaces and hyphens between. It is one source string that the
- * tag endpoint anchors into the RegExp validateTagName tests and the tag-manager input reads as its pattern attribute, so the field marks exactly the names the
- * server refuses. The class's hyphen is escaped because a browser compiles a pattern attribute under the v flag, where an unescaped hyphen inside a class makes
- * the whole pattern invalid and the field marks nothing.
- */
-export const TAG_NAME_PATTERN = "[a-zA-Z0-9]([a-zA-Z0-9 \\-]*[a-zA-Z0-9])?";
-
 // The channel-key rule: lowercase letters, numbers and hyphens only. It is one source string that validateChannelKey anchors into the RegExp it tests and the
 // add-channel form's Channel Key field reads as its pattern attribute, its hyphen escaped as the tag-name rule's is, so the field compiles under the v flag and
 // marks exactly the keys the server refuses for their characters.
@@ -3709,42 +3701,58 @@ export function getDisabledPredefinedChannels(): string[] {
 }
 
 /**
+ * What a write of the disabledPredefined list answers: whether the file took it, and what it changed of the list, the keys it disabled as added and the keys it
+ * enabled as removed, a key the list already held as the write asked being in neither.
+ */
+export interface DisabledListWrite extends ProcessWriteResult {
+
+  readonly change: ListChange;
+}
+
+/**
  * Writes the disabledPredefined list through one process write: the stored list with the enabled keys removed and then the disabled keys added, sorted. The
  * list lands in CONFIG before this resolves, so a route's same-request patches read the new list, and in the file too unless the store refuses the write, which the
  * answer reports while the list stays in effect until the next restart. A call with no key to enable or disable writes nothing and dispatches nothing, because the
  * browse route calls this on every request and most have nothing to change; it answers persisted, because nothing was left unsaved. The stored list is read only when
- * it is an array, the shape rule mergeConfiguration keeps. disablePredefinedChannels and enablePredefinedChannels delegate here, so the list's write lives in exactly one
- * place.
+ * it is an array, the shape rule mergeConfiguration keeps. disablePredefinedChannels, enablePredefinedChannels and restoreDisabledPredefined delegate here, so the
+ * list's write lives in exactly one place.
  * @param keys - The predefined channel keys to change.
  * @param keys.disable - The keys to add to the disabled list.
  * @param keys.enable - The keys to remove from the disabled list.
- * @returns Whether the file took the write.
+ * @returns Whether the file took the write, and what it changed of the list.
  */
-async function mutateDisabledPredefined(keys: { readonly disable: readonly string[]; readonly enable: readonly string[] }): Promise<ProcessWriteResult> {
+async function mutateDisabledPredefined(keys: { readonly disable: readonly string[]; readonly enable: readonly string[] }): Promise<DisabledListWrite> {
 
   const { disable, enable } = keys;
+  let change: ListChange = { added: [], removed: [] };
 
   if((disable.length === 0) && (enable.length === 0)) {
 
-    return { persisted: true };
+    return { change, persisted: true };
   }
 
-  return writeProcessFields((stored) => {
+  const { persisted } = await writeProcessFields((stored) => {
 
     const list = stored.channels?.disabledPredefined;
-    const disabledSet = new Set(Array.isArray(list) ? list : []).difference(new Set(enable)).union(new Set(disable));
+    const held = [...new Set(Array.isArray(list) ? list : [])];
+    const disabled = [...new Set(held).difference(new Set(enable)).union(new Set(disable))].toSorted();
 
-    return { "channels.disabledPredefined": [...disabledSet].toSorted() };
+    // The store runs this on the file it read, and again on the running list where it refuses the write, so the change kept is the last run's, the list committed.
+    change = listChange(held, disabled);
+
+    return { "channels.disabledPredefined": disabled };
   });
+
+  return { change, persisted };
 }
 
 /**
  * Disables one or more predefined channels by adding their keys to the disabledPredefined list in user config. Safe to call again with the same keys.
  * @param keys - The predefined channel keys to disable. Duplicates within the input array and pre-existing disabled entries are handled without producing
  * duplicate list entries.
- * @returns Whether the file took the write; when it did not, the channels are disabled until the next restart.
+ * @returns Whether the file took the write, and the keys it added to the list; when the file did not take it, the channels are disabled until the next restart.
  */
-export async function disablePredefinedChannels(keys: readonly string[]): Promise<ProcessWriteResult> {
+export async function disablePredefinedChannels(keys: readonly string[]): Promise<DisabledListWrite> {
 
   return mutateDisabledPredefined({ disable: keys, enable: [] });
 }
@@ -3752,11 +3760,23 @@ export async function disablePredefinedChannels(keys: readonly string[]): Promis
 /**
  * Enables one or more predefined channels by removing their keys from the disabledPredefined list in user config. Safe to call again with the same keys.
  * @param keys - The predefined channel keys to enable. Entries that aren't in the disabled list are ignored.
- * @returns Whether the file took the write; when it did not, the channels are enabled until the next restart.
+ * @returns Whether the file took the write, and the keys it removed from the list; when the file did not take it, the channels are enabled until the next restart.
  */
-export async function enablePredefinedChannels(keys: readonly string[]): Promise<ProcessWriteResult> {
+export async function enablePredefinedChannels(keys: readonly string[]): Promise<DisabledListWrite> {
 
   return mutateDisabledPredefined({ disable: [], enable: keys });
+}
+
+/**
+ * Takes back what one write of the disabledPredefined list changed, in one process write: each key it added leaves the list and each key it removed returns, over
+ * whatever a later write left, so a channel disabled or enabled one by one before that write stays as it stood. A key already standing as it stood before that write
+ * is left as it stands, and the answer's change names only the keys that moved.
+ * @param change - What the write changed, as its record holds it.
+ * @returns Whether the file took the write, and the keys it moved back.
+ */
+export async function restoreDisabledPredefined(change: ListChange): Promise<DisabledListWrite> {
+
+  return mutateDisabledPredefined({ disable: change.removed, enable: change.added });
 }
 
 /**

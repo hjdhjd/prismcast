@@ -4,10 +4,9 @@
  */
 import type { UpgradeInfo, UpgradeOutcome } from "../../routes/upgrade.shared.ts";
 import { dismissToast, showToast } from "../kit/toast.ts";
-import { readAnswer, readBody, thrownMessage } from "../kit/answers.ts";
+import { failureSentence, readAnswer, readBody, refusalSentence, thrownMessage } from "../kit/answers.ts";
 import { readStreamCount, settleInPlace, waitForServerRestart } from "./restart.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
-import type { FailureSentences } from "../kit/answers.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import type { RestartSettle } from "./restart.ts";
 import { askQuestion } from "../kit/question.ts";
@@ -52,16 +51,19 @@ async function upgradeAgreed(opener: Nullable<HTMLElement>): Promise<boolean> {
 }
 
 /**
- * Upgrades PrismCast in place, once the user agrees while streams run. An installation that cannot upgrade in place closes the changelog and says how to upgrade it.
- * A success that does not restart the server can still mean the upgrade is unfinished, which the server's message tells apart: an upgrade handed to a detached
- * helper is still running when the answer lands, and names the helper's log so the user can follow it, while an upgrade that ran here is done. The toast shows the
- * server's message, a fallback for an answer that carries none, and the still-running case as an advisory that stays longer. The Upgrading toast stays
- * until it is closed, so the upgrade holds it and dismisses it as the failure or the give-up it waits on arrives: a refused upgrade, a thrown request, or a
- * restart wait that gives up. Each then settles in place, so no failure stands beside a claim that the upgrade runs. An upgrade that ran here dismisses it as
- * its success shows, while one a helper still runs leaves it standing, since that upgrade is still running.
+ * Upgrades PrismCast in place, once the user agrees while streams run. An installation that cannot upgrade in place closes the changelog and says how to upgrade it,
+ * and a read of the installation's information that does not go through says why with the upgrade's words, as a refused upgrade does. A success that does not
+ * restart the server can still mean the upgrade is unfinished, which the server's message tells apart: an upgrade handed to a detached helper is still running
+ * when the answer lands, and names the helper's log so the user can follow it, while an upgrade that ran here is done. The toast shows the server's message, a
+ * fallback for an answer that carries none, and the still-running case as an advisory that stays longer. The Upgrading toast stays until it is closed, so the
+ * upgrade holds it and dismisses it as the failure or the give-up it waits on arrives: a refused upgrade, a thrown request, or a restart wait that gives up. Each
+ * then settles in place, so no failure stands beside a claim that the upgrade runs. An upgrade that ran here dismisses it as its success shows, while one a
+ * helper still runs leaves it standing, since that upgrade is still running.
  * @param opener - The control the question's close gives the focus back to, none when absent.
  */
 export async function startUpgrade(opener: Nullable<HTMLElement> = null): Promise<void> {
+
+  const failure = "Upgrade failed";
 
   // The Upgrading toast once it shows, null before then and on a page that holds no toast container.
   let upgrading: Nullable<HTMLElement> = null;
@@ -79,7 +81,17 @@ export async function startUpgrade(opener: Nullable<HTMLElement> = null): Promis
 
   try {
 
-    const info = await readBody<UpgradeInfo>(await fetch("/upgrade/info"));
+    const response = await fetch("/upgrade/info");
+
+    // The information answers bare data, with no envelope, so its status tells it from the envelope's error, which reads with never for its fields.
+    if(!response.ok) {
+
+      settle(refusalSentence(failure, await readAnswer<never>(response)), "error");
+
+      return;
+    }
+
+    const info = await readBody<UpgradeInfo>(response);
 
     if(!info.upgradeable) {
 
@@ -102,9 +114,7 @@ export async function startUpgrade(opener: Nullable<HTMLElement> = null): Promis
 
     if(!outcome.success) {
 
-      const failure: FailureSentences = outcome;
-
-      settle("Upgrade failed: " + String(failure.error), "error");
+      settle(refusalSentence(failure, outcome), "error");
 
       return;
     }
@@ -129,7 +139,7 @@ export async function startUpgrade(opener: Nullable<HTMLElement> = null): Promis
 
     // eslint-disable-next-line no-console -- The toast says the upgrade failed, so the console alone carries what failed.
     console.error("Upgrade request failed.", error);
-    settle("Upgrade failed: " + thrownMessage(error), "error");
+    settle(failureSentence(failure, thrownMessage(error)), "error");
   }
 }
 

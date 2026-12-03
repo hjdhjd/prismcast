@@ -205,7 +205,7 @@ describe("setupHealthEndpoint - GET /health (browser disconnected)", () => {
     const body = await res.json() as HealthBody;
 
     assert.equal(body.status, "unhealthy");
-    assert.equal(body.message, "Browser is not connected.");
+    assert.equal(body.message, "Chrome is not connected.");
   });
 
   test("browser.connected is false and pageCount is 0 when disconnected", async () => {
@@ -434,7 +434,7 @@ describe("setupHealthEndpoint - GET /health (degraded branch + threshold boundar
 
     assert.equal(res.status, 503, "browser-disconnected dominates the response code");
     assert.equal(body.status, "unhealthy", "unhealthy branch wins over degraded");
-    assert.equal(body.message, "Browser is not connected.");
+    assert.equal(body.message, "Chrome is not connected.");
   });
 });
 
@@ -453,7 +453,7 @@ describe("setupHealthEndpoint - GET /health (browser connected, capture-impaired
 
     assert.equal(res.status, 200, "a marked browser is degraded, not unhealthy - it is still serving what it started");
     assert.equal(body.status, "degraded");
-    assert.equal(body.message, "The browser could not start a capture; it is re-checked periodically and will relaunch once it is idle.");
+    assert.equal(body.message, "Chrome could not start a capture; it is re-checked periodically and will relaunch once it is idle.");
     assert.equal(body.browser.captureImpaired, true, "and the mark is reported field by field for a monitor to read");
   });
 });
@@ -556,9 +556,9 @@ describe("deriveHealthStatus - the pure decision core", () => {
 
     // Branch precedence: browser-down outranks any utilization. Asserts the single source of truth the handler derives status, message, and HTTP code from.
     assert.deepEqual(deriveHealthStatus({ browserConnected: false, captureImpaired: false, streamUtilization: 0 }),
-      { httpStatus: 503, message: "Browser is not connected.", status: "unhealthy" });
+      { httpStatus: 503, message: "Chrome is not connected.", status: "unhealthy" });
     assert.deepEqual(deriveHealthStatus({ browserConnected: false, captureImpaired: false, streamUtilization: 0.9 }),
-      { httpStatus: 503, message: "Browser is not connected.", status: "unhealthy" }, "browser-down outranks a high utilization");
+      { httpStatus: 503, message: "Chrome is not connected.", status: "unhealthy" }, "browser-down outranks a high utilization");
   });
 
   test("connected and below 0.8 utilization is healthy (200, no message)", () => {
@@ -580,7 +580,7 @@ describe("deriveHealthStatus - the pure decision core", () => {
     // The mark's own branch. An idle browser reads healthy on every other input, so a decision that ignored the mark would return healthy here and the endpoint
     // would report nothing while every tune was being refused.
     assert.deepEqual(deriveHealthStatus({ browserConnected: true, captureImpaired: true, streamUtilization: 0 }),
-      { httpStatus: 200, message: "The browser could not start a capture; it is re-checked periodically and will relaunch once it is idle.", status: "degraded" });
+      { httpStatus: 200, message: "Chrome could not start a capture; it is re-checked periodically and will relaunch once it is idle.", status: "degraded" });
   });
 
   test("the mark outranks utilization, so a busy marked browser reports the mark", () => {
@@ -588,7 +588,7 @@ describe("deriveHealthStatus - the pure decision core", () => {
     // Both conditions are degraded, so only the message tells them apart - and the mark is the one an operator has to act on, since capacity resolves itself as
     // streams end while the mark is what is refusing the next tune.
     assert.deepEqual(deriveHealthStatus({ browserConnected: true, captureImpaired: true, streamUtilization: 0.9 }),
-      { httpStatus: 200, message: "The browser could not start a capture; it is re-checked periodically and will relaunch once it is idle.", status: "degraded" });
+      { httpStatus: 200, message: "Chrome could not start a capture; it is re-checked periodically and will relaunch once it is idle.", status: "degraded" });
   });
 
   test("disconnection outranks the mark, so a disconnected marked browser is still unhealthy", () => {
@@ -596,6 +596,6 @@ describe("deriveHealthStatus - the pure decision core", () => {
     // A marked browser is still serving what it started; a disconnected one is serving nothing. The 503 has to survive the mark, or a monitoring system watching
     // status codes would see a browser crash reported as a 200.
     assert.deepEqual(deriveHealthStatus({ browserConnected: false, captureImpaired: true, streamUtilization: 0 }),
-      { httpStatus: 503, message: "Browser is not connected.", status: "unhealthy" });
+      { httpStatus: 503, message: "Chrome is not connected.", status: "unhealthy" });
   });
 });

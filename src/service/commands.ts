@@ -133,7 +133,7 @@ export function printServiceUsage(ctx: ServiceContext = createDefaultServiceCont
   ctx.stdout("  --force             Force reinstall even if already installed");
   ctx.stdout("");
   ctx.stdout("The service runs as the current user and starts automatically at login.");
-  ctx.stdout("Configuration is read from " + path.join(ctx.getDataDir(), "config.json") + ".");
+  ctx.stdout("Settings are read from " + path.join(ctx.getDataDir(), "config.json") + ".");
 }
 
 /**
@@ -281,7 +281,7 @@ export async function handleUninstall(ctx: ServiceContext = createDefaultService
 
   ctx.stdout("Service uninstalled successfully.");
   ctx.stdout("");
-  ctx.stdout("Note: Configuration and data files in " + ctx.getDataDir() + " have been preserved.");
+  ctx.stdout("Note: Settings and data files in " + ctx.getDataDir() + " have been preserved.");
   ctx.stdout("To remove all data, delete the " + ctx.getDataDir() + " directory manually.");
 
   return 0;

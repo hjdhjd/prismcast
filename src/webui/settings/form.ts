@@ -1,22 +1,27 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * form.ts: The settings form's save: the settings it posts, the field errors a refusal names, and the pending markers and the restart a landed save brings.
+ * form.ts: The settings form's save: the settings it posts, the field errors a refusal names, and the pending markers, the saved values and the restart a landed
+ * save brings.
  */
+import { PENDING_KIND_ATTRIBUTE, PENDING_PATH_ATTRIBUTE } from "../../routes/config/vocabulary.shared.ts";
 import type { PendingMarker, SettingsSave } from "../../routes/config/settings.shared.ts";
 import { ancestorOf, attributeOf, pageElement } from "../kit/dom.ts";
-import { extractErrorMessage, readAnswer, thrownMessage } from "../kit/answers.ts";
+import { clearFieldRefusal, dismissFormUndos, markSettingsSaved, unsavedSettings } from "./fields.ts";
+import { failureOutcomes, readAnswer, requestAnswer } from "../kit/answers.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { ConfigurationOutcome } from "../system/outcome.ts";
 import type { FailureSentences } from "../kit/answers.ts";
 import type { Nullable } from "../../types/common.shared.ts";
-import { PENDING_PATH_ATTRIBUTE } from "../../routes/config/vocabulary.shared.ts";
 import { applyConfigurationOutcome } from "../system/outcome.ts";
-import { dismissResetUndos } from "./fields.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 import { settleInPlace } from "../system/restart.ts";
 import { showToast } from "../kit/toast.ts";
 
-/* The server composes every pending marker's sentence and the page only places it. An answer carries the whole pending view after the save, so every slot is
+/* A save posts only the settings this tab changed, so a save in another tab, which this tab's form does not show, is never written back over, and tabs each
+ * saving what they changed leave each other's settings standing. The server keeps every setting a body leaves out as it stands. With nothing changed the body is
+ * empty, which the server takes as a save of nothing and which retries a saved value it could not apply.
+ *
+ * The server composes every pending marker's sentence and the page only places it. An answer carries the whole pending view after the save, so every slot is
  * rewritten from it: a marker the save cleared is emptied and hidden, and nothing the page showed before survives. A save settles in place, because the form
  * already holds what it posted.
  */
@@ -26,20 +31,15 @@ import { showToast } from "../kit/toast.ts";
  */
 interface SettingsTree {
 
-  [key: string]: FormDataEntryValue | SettingsTree;
+  [key: string]: string | SettingsTree;
 }
 
-// Clears every field's error mark and every error message a refusal placed.
+// Clears what a refusal left on every field of the form, its mark and its sentence, as a save goes out.
 function clearFieldErrors(): void {
 
-  for(const control of document.querySelectorAll(".form-input.error, .form-select.error")) {
+  for(const field of pageElement("#settings-form", HTMLFormElement).querySelectorAll("input, select")) {
 
-    control.classList.remove("error");
-  }
-
-  for(const message of document.querySelectorAll(".form-error.dynamic")) {
-
-    message.remove();
+    clearFieldRefusal(field);
   }
 }
 
@@ -63,89 +63,85 @@ function displayFieldErrors(errors: Readonly<Record<string, string>>): void {
   }
 }
 
-// Rewrites every pending marker's slot from a save's answer.
+// Rewrites every pending marker's slot from a save's answer: its sentence, and its kind while it shows one.
 function renderPendingSettings(pending: readonly PendingMarker[]): void {
 
-  const texts = new Map(pending.map((marker) => [ marker.path, marker.text ]));
+  const markers = new Map(pending.map((marker) => [ marker.path, marker ]));
 
   for(const slot of document.querySelectorAll<HTMLElement>("[" + PENDING_PATH_ATTRIBUTE + "]")) {
 
-    const text = texts.get(attributeOf(slot, PENDING_PATH_ATTRIBUTE)) ?? "";
+    const marker = markers.get(attributeOf(slot, PENDING_PATH_ATTRIBUTE));
 
-    slot.textContent = text;
-    slot.hidden = text === "";
+    slot.textContent = marker?.text ?? "";
+    slot.hidden = !marker;
+
+    if(marker) {
+
+      slot.setAttribute(PENDING_KIND_ATTRIBUTE, marker.kind);
+    } else {
+
+      slot.removeAttribute(PENDING_KIND_ATTRIBUTE);
+    }
   }
 }
 
-// Reads the settings the form holds, each nested by its dot-separated path, as the server reads them.
-function readSettings(form: HTMLFormElement): SettingsTree {
+// Nests settings by their dot-separated paths, as the server reads them.
+function nestSettings(settings: ReadonlyMap<string, string>): SettingsTree {
 
-  const settings: SettingsTree = {};
+  const tree: SettingsTree = {};
 
-  for(const [ path, value ] of new FormData(form)) {
+  for(const [ path, value ] of settings) {
 
     const parts = path.split(".");
     const leaf = parts.pop() ?? path;
-    let branch = settings;
+    let branch = tree;
 
     for(const part of parts) {
 
       const next = branch[part];
 
-      branch = ((typeof next === "object") && !(next instanceof File)) ? next : (branch[part] = {});
+      branch = (typeof next === "object") ? next : (branch[part] = {});
     }
 
     branch[leaf] = value;
   }
 
-  return settings;
+  return tree;
 }
 
 // Posts the settings and reads the save's answer, with the Save button showing its spinner while the request is out. A refusal that names fields marks each one,
 // and any other refusal or a request that fails says why in a toast.
 async function postSettings(settings: SettingsTree): Promise<Nullable<ConfigurationOutcome>> {
 
+  const failure = "Failed to save settings";
   const saveButton = document.getElementById("save-btn");
 
   saveButton?.classList.add("loading");
 
-  try {
+  const answer = await requestAnswer<SettingsSave>(async () => readAnswer(await fetch("/config", { body: JSON.stringify(settings),
+    headers: { "Accept": "application/json", "Content-Type": "application/json" }, method: "POST" })), { failure, refuse: (refusal) => {
 
-    const response = await fetch("/config", { body: JSON.stringify(settings), headers: { "Accept": "application/json", "Content-Type": "application/json" },
-      method: "POST" });
-    const answer = await readAnswer<SettingsSave>(response);
+    const sentences: FailureSentences = refusal;
 
-    saveButton?.classList.remove("loading");
+    if(!sentences.errors) {
 
-    if(response.ok && answer.success) {
+      failureOutcomes(failure).refuse(refusal);
 
-      return answer;
+      return;
     }
 
-    const failure: FailureSentences = answer;
+    displayFieldErrors(sentences.errors);
+    showToast("Please correct the errors below.", { type: "error" });
+  } });
 
-    if(failure.errors) {
+  saveButton?.classList.remove("loading");
 
-      displayFieldErrors(failure.errors);
-      showToast("Please correct the errors below.", { type: "error" });
-    } else {
-
-      showToast(extractErrorMessage(answer, "Failed to save configuration."), { type: "error" });
-    }
-  } catch(error) {
-
-    // eslint-disable-next-line no-console -- The toast says the save failed, so the console alone carries what failed.
-    console.error("Settings save request failed.", error);
-    saveButton?.classList.remove("loading");
-    showToast("Failed to save configuration: " + thrownMessage(error), { type: "error" });
-  }
-
-  return null;
+  return answer;
 }
 
 /**
- * Saves the settings form. A save that lands dismisses a reset's Undo still standing, rewrites the pending markers and settles as its outcome reads, outside the
- * request's catch, so a save that landed never shows its failure sentence.
+ * Saves the settings the form holds unsaved. A save that lands dismisses each form Undo still standing, rewrites the pending markers, makes the values it posted
+ * the saved ones and settles as its outcome reads, outside the request's catch, so a save that landed never shows its failure sentence.
  * @param event - The form's submit, whose default the save prevents.
  */
 export async function submitSettingsForm(event: Event): Promise<void> {
@@ -153,16 +149,18 @@ export async function submitSettingsForm(event: Event): Promise<void> {
   event.preventDefault();
   clearFieldErrors();
 
-  const saved = await postSettings(readSettings(pageElement("#settings-form", HTMLFormElement)));
+  const posted = unsavedSettings();
+  const saved = await postSettings(nestSettings(posted));
 
   if(!saved) {
 
     return;
   }
 
-  dismissResetUndos();
+  dismissFormUndos();
   renderPendingSettings(saved.pending);
-  applyConfigurationOutcome(saved, { fallbackMessage: "Configuration saved.", settle: settleInPlace });
+  markSettingsSaved(posted);
+  applyConfigurationOutcome(saved, { fallbackMessage: "Settings saved.", settle: settleInPlace });
 }
 
 /**

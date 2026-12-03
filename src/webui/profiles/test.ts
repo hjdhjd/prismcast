@@ -5,7 +5,7 @@
  */
 import type { ProfileTestEnd, SelectorCheck } from "../../routes/config/services.shared.ts";
 import { escapeHtml, html, joinMarkup } from "../../utils/markup.shared.ts";
-import { extractErrorMessage, postJson, readAnswer } from "../kit/answers.ts";
+import { failureSentence, postJson, readAnswer, refusalSentence, requestAnswer, thrownMessage } from "../kit/answers.ts";
 import { pageElement, placeMarkup } from "../kit/dom.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { Markup } from "../../utils/markup.shared.ts";
@@ -13,7 +13,6 @@ import { applyProfilePanel } from "./panel.ts";
 import { generateStatusChip } from "../../routes/components.shared.ts";
 import { modalDialog } from "../kit/modal.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
-import { showToast } from "../kit/toast.ts";
 
 /**
  * The selectors a test checks against the page it opened, by their names.
@@ -33,31 +32,19 @@ export async function runProfileTest(url: string, selectors: TestSelectors): Pro
 
   testSelectors = selectors;
 
-  try {
+  if(!(await requestAnswer(async () => postJson("/config/profiles/test", { url: url.includes("://") ? url : "https://" + url }), { failure: "Failed to start test" }))) {
 
-    const answer = await postJson("/config/profiles/test", { url: url.includes("://") ? url : "https://" + url });
-
-    if(!answer.success) {
-
-      showToast("Failed to start test: " + extractErrorMessage(answer, "Unknown error."), { type: "error" });
-
-      return;
-    }
-
-    // What the dialog shows is set before it opens, because its open places the focus on its first control that shows.
-    pageElement("#test-selector-results", HTMLElement).hidden = true;
-    pageElement("#test-check-btn", HTMLElement).hidden = Object.keys(testSelectors).length === 0;
-    modalDialog.open(pageElement("#test-modal", HTMLDialogElement));
-  } catch(error) {
-
-    // eslint-disable-next-line no-console -- The toast says the test failed to start, so the console alone carries why.
-    console.error("Profile test failed to start.", error);
-    showToast("Failed to start test.", { type: "error" });
+    return;
   }
+
+  // What the dialog shows is set before it opens, because its open places the focus on its first control that shows.
+  pageElement("#test-selector-results", HTMLElement).hidden = true;
+  pageElement("#test-check-btn", HTMLElement).hidden = Object.keys(testSelectors).length === 0;
+  modalDialog.open(pageElement("#test-modal", HTMLDialogElement));
 }
 
 /**
- * Checks the test's selectors against the page it shows and draws each selector's count of matching elements, or says the check failed.
+ * Checks the test's selectors against the page it shows and draws each selector's count of matching elements, or says in the dialog why the check failed.
  */
 export async function checkSelectors(): Promise<void> {
 
@@ -67,6 +54,11 @@ export async function checkSelectors(): Promise<void> {
   }
 
   const results = pageElement("#test-selector-results", HTMLElement);
+  const showFailure = (sentence: string): void => {
+
+    placeMarkup(results, html("<p class=\"selector-check-error\">", escapeHtml(sentence), "</p>"));
+    results.hidden = false;
+  };
 
   try {
 
@@ -74,8 +66,7 @@ export async function checkSelectors(): Promise<void> {
 
     if(!answer.success) {
 
-      placeMarkup(results, html("<p class=\"selector-check-error\">Check failed.</p>"));
-      results.hidden = false;
+      showFailure(refusalSentence("Check failed", answer));
 
       return;
     }
@@ -96,31 +87,26 @@ export async function checkSelectors(): Promise<void> {
     results.hidden = false;
   } catch(error) {
 
-    // eslint-disable-next-line no-console -- The dialog says the check failed, so the console alone carries why.
+    // eslint-disable-next-line no-console -- The dialog says why the check failed, so the console alone carries the whole error.
     console.error("Selector check request failed.", error);
-    placeMarkup(results, html("<p class=\"selector-check-error\">Check request failed.</p>"));
-    results.hidden = false;
+    showFailure(failureSentence("Check request failed", thrownMessage(error)));
   }
 }
 
 /**
- * Ends the test and closes its dialog, then places the Custom Profiles panel the end answers with.
+ * Ends the test and closes its dialog whatever the end's answer, then places the Custom Profiles panel an end that landed answers with. An end that does not go
+ * through says why in a toast.
  */
 export async function endProfileTest(): Promise<void> {
 
-  const modal = pageElement("#test-modal", HTMLDialogElement);
+  const answer = await requestAnswer<ProfileTestEnd>(async () => readAnswer(await fetch("/config/profiles/test/done", { method: "POST" })),
+    { failure: "Failed to end test" });
 
-  try {
+  modalDialog.close(pageElement("#test-modal", HTMLDialogElement));
 
-    const answer = await readAnswer<ProfileTestEnd>(await fetch("/config/profiles/test/done", { method: "POST" }));
+  if(answer) {
 
-    modalDialog.close(modal);
-    applyProfilePanel(answer.success ? answer : {});
-  } catch(error) {
-
-    // eslint-disable-next-line no-console -- The dialog closes either way, so the console alone says the end's request failed.
-    console.error("Profile test end request failed.", error);
-    modalDialog.close(modal);
+    applyProfilePanel(answer);
   }
 }
 

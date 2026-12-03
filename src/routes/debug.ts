@@ -235,7 +235,7 @@ function generateDebugBody(): Markup {
   // Header.
   parts.push(html("<div class=\"debug-header\">"));
   parts.push(html("<h1>Debug Logging</h1>"));
-  parts.push(html("<p>Select categories to enable debug output. Changes take effect immediately and are saved across restarts.</p>"));
+  parts.push(html("<p>Select categories to enable debug output. Changes take effect when you click Apply and are saved across restarts.</p>"));
   parts.push(html("</div>"));
 
   // Environment variable override warning. When PRISMCAST_DEBUG is set, the env var takes precedence at startup. Changes from the UI are still saved to
@@ -401,7 +401,7 @@ export function setupDebugEndpoint(app: Express): void {
 
       for(const rejection of outcome.apply.rejected) {
 
-        LOG.warn("A configuration handler refused %s in the debug filter save (%s).", rejection.change.path, rejection.reason);
+        LOG.warn("A settings handler refused %s in the debug filter save (%s).", rejection.change.path, rejection.reason);
       }
     } catch(error) {
 

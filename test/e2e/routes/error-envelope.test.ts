@@ -140,6 +140,10 @@ const ENDPOINT_SPECS: readonly EndpointSpec[] = [
   { body: {}, expectedField: "error", expectedStatus: 400, method: "POST", registeredPath: "/config/channels/bulk-toggle-predefined",
     requestPath: "/config/channels/bulk-toggle-predefined" },
 
+  // The restore of a scope's toggle refuses a body whose text holds no signature this process made.
+  { body: { previous: UNSIGNED }, expectedField: "error", expectedStatus: 400, method: "POST", registeredPath: "/config/channels/restore-predefined",
+    requestPath: "/config/channels/restore-predefined" },
+
   // Channel prefs - prefs.ts. display-prefs has a "visibleColumns must be an array" guard when visibleColumns is non-array; empty body succeeds (all fields optional).
   { body: { visibleColumns: "not-an-array" }, expectedField: "error", expectedStatus: 400, method: "POST",
     registeredPath: "/config/channels/display-prefs", requestPath: "/config/channels/display-prefs" },
@@ -693,6 +697,7 @@ const BODY_ROUTES: readonly BodyRoute[] = [
   { method: "POST", registeredPath: "/config/channels/display-prefs", requestPath: "/config/channels/display-prefs" },
   { method: "POST", registeredPath: "/config/channels/toggle-predefined", requestPath: "/config/channels/toggle-predefined" },
   { method: "POST", registeredPath: "/config/channels/bulk-toggle-predefined", requestPath: "/config/channels/bulk-toggle-predefined" },
+  { method: "POST", registeredPath: "/config/channels/restore-predefined", requestPath: "/config/channels/restore-predefined" },
 
   // Channel restore - restore.ts.
   { method: "POST", registeredPath: "/config/channels/restore", requestPath: "/config/channels/restore" },

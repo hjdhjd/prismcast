@@ -108,7 +108,7 @@ describe("handleUninstall (literal context)", () => {
     assert.equal(code, 0);
     assert.equal(generator.uninstallCalls, 1);
     assert.match(stdout.join("\n"), /Service uninstalled successfully/);
-    assert.match(stdout.join("\n"), /Configuration and data files .* preserved/);
+    assert.match(stdout.join("\n"), /Settings and data files .* preserved/);
   });
 
   test("returns 1 when the service is not installed", async () => {

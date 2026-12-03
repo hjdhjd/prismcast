@@ -4,7 +4,7 @@
  */
 import type { PackImport, ProfileListing } from "../../routes/config/services.shared.ts";
 import { escapeHtml, html, joinMarkup } from "../../utils/markup.shared.ts";
-import { extractErrorMessage, postJson, readAnswer } from "../kit/answers.ts";
+import { failureOutcomes, postJson, readAnswer, requestAnswer } from "../kit/answers.ts";
 import { pageElement, placeMarkup } from "../kit/dom.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { Markup } from "../../utils/markup.shared.ts";
@@ -146,14 +146,14 @@ export async function executeImport(): Promise<void> {
   const includeChannels = document.getElementById("import-include-channels");
   const body = { ...pendingImport, ...(((includeChannels instanceof HTMLInputElement) && !includeChannels.checked) ? { skipChannels: true } : {}) };
 
+  const failed = failureOutcomes("Import failed");
+
   await queueServicesSave<PackImport>({
 
     fail: (error) => {
 
-      // eslint-disable-next-line no-console -- The toast says the import failed, so the console alone carries why.
-      console.error("Service pack import request failed.", error);
       closeImportModal();
-      showToast("Import request failed.", { type: "error" });
+      failed.fail(error);
     },
     land: (answer) => {
 
@@ -174,7 +174,7 @@ export async function executeImport(): Promise<void> {
     refuse: (answer) => {
 
       closeImportModal();
-      showToast("Import failed: " + extractErrorMessage(answer, "Unknown error."), { type: "error" });
+      failed.refuse(answer);
     }
   });
 }
@@ -186,45 +186,43 @@ export async function executeImport(): Promise<void> {
  */
 export async function startServiceExport(opener?: HTMLElement): Promise<void> {
 
-  try {
+  const answer = await requestAnswer<ProfileListing>(async () => readAnswer(await fetch("/config/profiles")), { failure: "Failed to load profiles" });
 
-    const answer = await readAnswer<ProfileListing>(await fetch("/config/profiles"));
-    const profiles = answer.success ? answer.profiles : [];
+  if(!answer) {
 
-    if(profiles.length === 0) {
-
-      showToast("No user profiles to export.", { type: "error" });
-
-      return;
-    }
-
-    const markup: Markup[] = [];
-
-    for(const profile of profiles) {
-
-      const serviceName = profile.domains.find((domain) => domain.service)?.service ?? "";
-      const meta = [ ...(serviceName ? [escapeHtml(serviceName)] : []), escapeHtml(plural(profile.domains.length, "domain")),
-        escapeHtml(plural(profile.channelCount, "channel")) ];
-
-      markup.push(html("<label class=\"export-profile-item\">"));
-      markup.push(html("<input type=\"checkbox\" class=\"export-profile-cb\" value=\"", escapeHtml(profile.key), "\" checked>"));
-      markup.push(html("<div class=\"export-profile-info\">"));
-      markup.push(html("<div class=\"export-profile-name\">", escapeHtml(profile.key), "</div>"));
-      markup.push(html("<div class=\"export-profile-meta\">", joinMarkup(meta, " &middot; "), "</div>"));
-      markup.push(html("</div></label>"));
-    }
-
-    placeMarkup(pageElement("#export-profile-list", HTMLElement), joinMarkup(markup));
-    pageElement("#export-select-all", HTMLInputElement).checked = true;
-    pageElement("#export-select-all-row", HTMLElement).hidden = profiles.length <= 1;
-    pageElement("#export-include-channels", HTMLInputElement).checked = false;
-    modalDialog.open(pageElement("#" + PROFILE_EXPORT_DIALOG_ID, HTMLDialogElement), { opener });
-  } catch(error) {
-
-    // eslint-disable-next-line no-console -- The toast says the profiles failed to load, so the console alone carries why.
-    console.error("Profiles failed to load for export.", error);
-    showToast("Failed to load profiles.", { type: "error" });
+    return;
   }
+
+  const { profiles } = answer;
+
+  if(profiles.length === 0) {
+
+    showToast("No user profiles to export.", { type: "error" });
+
+    return;
+  }
+
+  const markup: Markup[] = [];
+
+  for(const profile of profiles) {
+
+    const serviceName = profile.domains.find((domain) => domain.service)?.service ?? "";
+    const meta = [ ...(serviceName ? [escapeHtml(serviceName)] : []), escapeHtml(plural(profile.domains.length, "domain")),
+      escapeHtml(plural(profile.channelCount, "channel")) ];
+
+    markup.push(html("<label class=\"export-profile-item\">"));
+    markup.push(html("<input type=\"checkbox\" class=\"export-profile-cb\" value=\"", escapeHtml(profile.key), "\" checked>"));
+    markup.push(html("<div class=\"export-profile-info\">"));
+    markup.push(html("<div class=\"export-profile-name\">", escapeHtml(profile.key), "</div>"));
+    markup.push(html("<div class=\"export-profile-meta\">", joinMarkup(meta, " &middot; "), "</div>"));
+    markup.push(html("</div></label>"));
+  }
+
+  placeMarkup(pageElement("#export-profile-list", HTMLElement), joinMarkup(markup));
+  pageElement("#export-select-all", HTMLInputElement).checked = true;
+  pageElement("#export-select-all-row", HTMLElement).hidden = profiles.length <= 1;
+  pageElement("#export-include-channels", HTMLInputElement).checked = false;
+  modalDialog.open(pageElement("#" + PROFILE_EXPORT_DIALOG_ID, HTMLDialogElement), { opener });
 }
 
 /**

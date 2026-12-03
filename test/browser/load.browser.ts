@@ -42,12 +42,12 @@ const VISIT_LOAD_MS = 10000;
 // The time a restored page is given to request a stream anew and to read it open, many times what each takes.
 const STREAM_OPEN_MS = 10000;
 
-// The browser storage a row seeds before the page's scripts run: the theme, Advanced sections stored open, Show disabled on, the Configuration subtab and a
+// The browser storage a row seeds before the page's scripts run: the theme, Advanced sections stored open, Show disabled on, the Settings subtab and a
 // toast pending from before a reload.
 const SEED_LOCAL: Readonly<Record<string, string>> = {
 
   [CONFIG_SUBTAB_GROUP.storageKey]: "advanced",
-  "prismcast-advanced-sections": JSON.stringify({ hls: true, logging: true }),
+  "prismcast-advanced-sections": JSON.stringify({ "hls-output": true, logging: true }),
   "prismcast-show-disabled-channels": "true",
   [THEME_CHOICE.storageKey]: "dark"
 };
@@ -63,7 +63,7 @@ interface FrameState {
   readonly ariaMain: string | null;
   readonly tabStop: string | null;
 
-  // The Channels and Configuration subtab buttons marked selected.
+  // The Channels and Settings subtab buttons marked selected.
   readonly ariaChannels: string | null;
   readonly ariaConfig: string | null;
 
@@ -172,7 +172,7 @@ async function recordLoads(row: BrowserRow): Promise<void> {
 
       recording.frames.push({
 
-        advanced: Array.from(document.querySelectorAll<HTMLDetailsElement>(".advanced-section[data-section=\"logging\"], .advanced-section[data-section=\"hls\"]"))
+        advanced: Array.from(document.querySelectorAll<HTMLDetailsElement>(".advanced-section[data-section=\"logging\"], .advanced-section[data-section=\"hls-output\"]"))
           .filter((section) => section.open).length,
         ariaChannels: selected(".channels-subtab-btn", "data-channels-subtab"),
         ariaConfig: selected(".subtab-btn", "data-subtab"),

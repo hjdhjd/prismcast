@@ -5,7 +5,7 @@
 import { PROFILE_EXPORT_BUTTON_ID, PROFILE_EXPORT_DIALOG_ID } from "../../routes/config/services.shared.ts";
 import { applySavedServiceOrder, queueServicesSave } from "../services/saveQueue.ts";
 import { attributeOf, pageElement, placeMarkup } from "../kit/dom.ts";
-import { extractErrorMessage, postJson, readAnswer } from "../kit/answers.ts";
+import { failureOutcomes, postJson, readAnswer } from "../kit/answers.ts";
 import { offerUndo, restoreOutcomes, undoMayFocus } from "../kit/undo.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { ChannelTablePatch } from "../../routes/config/channels/table.shared.ts";
@@ -78,12 +78,7 @@ export async function deleteUserProfile(key: string): Promise<void> {
 
   await queueServicesSave<ProfileWrite & UndoableAnswer>({
 
-    fail: (error) => {
-
-      // eslint-disable-next-line no-console -- The toast says the deletion failed, so the console alone carries why.
-      console.error("Profile delete request failed.", error);
-      showToast("Failed to delete profile.", { type: "error" });
-    },
+    ...failureOutcomes("Failed to delete profile"),
     land: (answer) => {
 
       const focus = undoMayFocus((element) => (element.getAttribute("data-click-action") === ACTIONS.deleteUserProfile) &&
@@ -107,11 +102,7 @@ export async function deleteUserProfile(key: string): Promise<void> {
         restoreUserProfile(previous);
       }, type: "success" });
     },
-    post: async (options) => readAnswer<ProfileWrite & UndoableAnswer>(await fetch("/config/profiles/" + encodeURIComponent(key), { method: "DELETE", ...options })),
-    refuse: (answer) => {
-
-      showToast("Failed to delete profile: " + extractErrorMessage(answer, "Unknown error."), { type: "error" });
-    }
+    post: async (options) => readAnswer<ProfileWrite & UndoableAnswer>(await fetch("/config/profiles/" + encodeURIComponent(key), { method: "DELETE", ...options }))
   });
 }
 

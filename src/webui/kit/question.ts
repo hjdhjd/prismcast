@@ -115,6 +115,22 @@ export function askQuestion({ act, opener, owner, sentence, title, variant, wayO
 }
 
 /**
+ * Asks Discard Changes? over a dialog holding work its close would lose, as the dialog's own question, so it shows only while the dialog does. It starts on Keep
+ * Editing, so a second stray key still loses nothing, and its close gives the focus back to what held it in the dialog, or with nothing there, as a Safari click on
+ * the X leaves it, to the dialog's X.
+ * @param dialog - The dialog.
+ * @param sentence - The sentence saying what has not been saved.
+ * @returns The question, whose answer is true for Discard.
+ */
+export function askDiscardChanges(dialog: HTMLDialogElement, sentence: string): Question {
+
+  const active = document.activeElement;
+
+  return askQuestion({ act: "Discard", opener: ((active instanceof HTMLElement) && dialog.contains(active)) ? active : dialog.querySelector<HTMLElement>(".wizard-close"),
+    owner: dialog, sentence, title: "Discard Changes?", variant: "danger", wayOut: "Keep Editing" });
+}
+
+/**
  * Starts the question dialog: its act's button and its way out, which its X and its Escape press.
  */
 export function startQuestion(): void {

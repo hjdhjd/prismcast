@@ -4,7 +4,7 @@
  * channel by key; bulk-toggle-predefined operates on a scope (all, east, pacific). Disabled channels do NOT appear in the playlist or HDHR lineup, so a
  * regression in the toggle path manifests as channels appearing/disappearing from the user's library.
  */
-import { bootApp, createIntegrationContext, initializePersistence, readPersistedJson } from "../../helpers/integration.helpers.ts";
+import { bootApp, createIntegrationContext, initializePersistence, postJson, readPersistedJson } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 
@@ -126,5 +126,33 @@ describe("POST /config/channels/bulk-toggle-predefined - scope-based toggle", ()
 
     // The disabled list should be non-empty - many channels disabled.
     assert.ok(disabled.length > 0, "disabledPredefined should be populated after bulk-toggle all");
+  });
+});
+
+describe("POST /config/channels/restore-predefined - a scope toggle put back", () => {
+
+  test("a scope's Undo takes back only the channels the toggle changed, a channel disabled by hand before it staying disabled", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const app = await bootApp(ctx);
+
+    await postJson(app, "/config/channels/toggle-predefined", { enabled: false, key: "abc" });
+
+    const toggled = await postJson(app, "/config/channels/bulk-toggle-predefined", { enabled: false, scope: "all" });
+
+    assert.equal(typeof toggled.body["previous"], "string", "precondition: the toggle answered its record");
+
+    // A channel enabled by hand after the toggle already stands as it stood before it, so the Undo passes it over.
+    await postJson(app, "/config/channels/toggle-predefined", { enabled: true, key: "nbc" });
+
+    const { body } = await postJson(app, "/config/channels/restore-predefined", { previous: toggled.body["previous"] });
+    const persisted = await readPersistedJson(ctx, "config.json") as { channels?: { disabledPredefined?: string[] } };
+
+    assert.deepEqual(persisted.channels?.disabledPredefined, ["abc"], "every channel the toggle disabled is enabled again, and the one disabled before it is not");
+    assert.deepEqual({ passedOver: body["passedOver"], playlistHint: body["playlistHint"] }, { passedOver: 1, playlistHint: true },
+      "the channel enabled by hand since is passed over");
   });
 });

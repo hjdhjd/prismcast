@@ -65,7 +65,7 @@ describe("StreamSetupError", () => {
 describe("isBrowserRefusal", () => {
 
   // The refusals setupStream's catch builds ahead of its classifier, each wrapped as the cause of the setup error the client reads.
-  const refusal = (cause: unknown): StreamSetupError => new StreamSetupError("Browser temporarily unavailable.", 503, "Please retry shortly.", { cause });
+  const refusal = (cause: unknown): StreamSetupError => new StreamSetupError("Chrome temporarily unavailable.", 503, "Please retry shortly.", { cause });
 
   test("reads true for a setup error whose cause is each of the browser's refusals", () => {
 
@@ -81,7 +81,7 @@ describe("isBrowserRefusal", () => {
     assert.equal(isBrowserRefusal(new StreamSetupError("Stream error.", 500, "Failed to start stream.")), false, "a setup error with no cause");
     assert.equal(isBrowserRefusal(new BrowserCaptureImpairedError({ reason: "Could not start video source", since: 0 })), false,
       "a refusal that never became a setup error");
-    assert.equal(isBrowserRefusal(new Error("Browser temporarily unavailable.")), false, "a plain error");
+    assert.equal(isBrowserRefusal(new Error("Chrome temporarily unavailable.")), false, "a plain error");
   });
 });
 

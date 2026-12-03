@@ -3,7 +3,7 @@
  * sourcePanels.ts: A channel row's Log in and Channel health panels, one panel every row shares, which a row's icon opens.
  */
 import { attributeOf, elementIn, placeMarkup } from "../kit/dom.ts";
-import { extractErrorMessage, readAnswer, thrownMessage } from "../kit/answers.ts";
+import { failureSentence, readAnswer, refusalSentence, thrownMessage } from "../kit/answers.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import { CHANNEL_MENU_IDS } from "../../routes/config/channels/menus.shared.ts";
 import type { LoginPanel } from "../../routes/config/channels/endpoints/service.shared.ts";
@@ -110,6 +110,8 @@ export function toggleChannelLoginPanel(button: HTMLElement, event: Event): void
  */
 async function loadLoginPanel(panel: HTMLElement, shown: ShownSourcePanel): Promise<void> {
 
+  const failure = "Failed to load the login panel";
+
   try {
 
     const answer = await readAnswer<LoginPanel>(await fetch("/config/channels/" + encodeURIComponent(shown.key) + "/login-panel"));
@@ -122,7 +124,7 @@ async function loadLoginPanel(panel: HTMLElement, shown: ShownSourcePanel): Prom
     if(!answer.success) {
 
       panel.hidePopover();
-      showToast("Failed to load the login panel: " + extractErrorMessage(answer, "Unknown error."), { type: "error" });
+      showToast(refusalSentence(failure, answer), { type: "error" });
 
       return;
     }
@@ -141,7 +143,7 @@ async function loadLoginPanel(panel: HTMLElement, shown: ShownSourcePanel): Prom
     }
 
     panel.hidePopover();
-    showToast("Failed to load the login panel: " + thrownMessage(error), { type: "error" });
+    showToast(failureSentence(failure, thrownMessage(error)), { type: "error" });
   }
 }
 

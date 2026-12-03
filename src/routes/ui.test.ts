@@ -8,6 +8,7 @@
 import { after, before, describe, test } from "node:test";
 import { generatePageWrapper, generateTabButton, generateTabPanel } from "./ui.ts";
 import type { AddressInfo } from "node:net";
+import { FOOT_HEIGHT_PROPERTY } from "./config/vocabulary.shared.ts";
 import type { Nullable } from "../types/index.ts";
 import type { Server } from "node:http";
 import { THEME_CHOICE } from "./theme.shared.ts";
@@ -306,7 +307,8 @@ describe("the custom properties the rendered pages read", () => {
     /* A var(--name) whose name is defined nowhere resolves to nothing, and the browser drops the declaration it sits in without a word, so a token lost from the
      * theme would fail silently. Each page is read whole - its markup, the stylesheet it links as the stylesheet route answers it, and its scripts - with every
      * module its entries load, and every reference counts, a fallback's included. The theme's names are read from its :root block alone, because a token declared
-     * only under a forced mode would be undefined in the other. The page's own custom properties are the debug page's grid measures, which set no color.
+     * only under a forced mode would be undefined in the other. The page's own custom properties are the debug page's grid measures, which set no color, and the
+     * height of a form's foot, which the page's scripts write as they measure the foot, so a page whose scripts carry its name defines it.
      */
     const themeCss = generateThemeStyles();
     const themeNames = new Set(Array.from(themeCss.slice(0, themeCss.indexOf("\n}")).matchAll(/(--[a-z0-9-]+)\s*:/g), ([ , name = "" ]) => name));
@@ -326,12 +328,13 @@ describe("the custom properties the rendered pages read", () => {
       assert.ok(sheet.includes(themeCss), page + " links its sheet, which carries the theme's declarations");
 
       const pageNames = new Set(Array.from(body.replace(themeCss, "").matchAll(/(--[a-z0-9-]+)\s*:/g), ([ , name = "" ]) => name));
+      const written = modules.includes(JSON.stringify(FOOT_HEIGHT_PROPERTY)) ? [FOOT_HEIGHT_PROPERTY] : [];
       const referenced = new Set(Array.from((body + "\n" + modules).matchAll(/var\(\s*(--[a-z0-9-]+)/g), ([ , name = "" ]) => name));
 
       assert.ok(referenced.size > 20, page + " reads many custom properties; got " + String(referenced.size));
       assert.deepEqual(Array.from(pageNames).filter((name) => !name.startsWith("--debug-")), [],
         page + " declares no custom property of its own beyond the debug page's grid measures");
-      assert.deepEqual(Array.from(referenced).filter((name) => !themeNames.has(name) && !pageNames.has(name)).toSorted(), [],
+      assert.deepEqual(Array.from(referenced).filter((name) => !themeNames.has(name) && !pageNames.has(name) && !written.includes(name)).toSorted(), [],
         "every custom property " + page + " reads is defined");
     }
   });

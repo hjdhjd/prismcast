@@ -52,8 +52,11 @@ const LONG_CHANNEL = "A Channel Whose Name Runs Past The Width Of A Phone And Th
 // The most logins Service Setup's walk skips before its last step shows, past the number of services it can offer.
 const MAX_SETUP_SKIPS = 50;
 
-// The most Tabs a walk of the Settings subtab's controls takes before it leaves the subtab, past the number of controls the subtab holds.
+// The most Tabs a walk of the General subtab's controls takes before it leaves the subtab, past the number of controls the subtab holds.
 const MAX_FORM_STEPS = 60;
+
+// The browser's default text size, in pixels, under a person's larger text setting: half again the size the browser starts at.
+const LARGER_TEXT_SIZE = 24;
 
 /**
  * A service's channels as the server's discovery answers them for Browse Channels, holding each state a row shows: a new channel whose name runs past a phone's
@@ -364,6 +367,55 @@ async function loginDotsApart(row: BrowserRow): Promise<string[]> {
   return found;
 }
 
+/**
+ * Walks the keys through the controls of Settings' General subtab from its first field, each Tab read once its scroll has settled, until the keys leave the
+ * subtab, and reads each control the keys reach for standing under the save bar. The keys leave the subtab for the save bar, so a walk that ends anywhere else
+ * fails.
+ * @param row - The row, its page showing General.
+ * @returns A finding for each control that stands under the save bar.
+ */
+async function walkGeneral(row: BrowserRow): Promise<string[]> {
+
+  const found: string[] = [];
+
+  await row.page.focus("#subtab-settings .form-group input:not([type=\"hidden\"])");
+
+  for(let step = 0; step < MAX_FORM_STEPS; step++) {
+
+    /* eslint-disable no-await-in-loop -- Each Tab moves from the control the Tab before it reached, read once its scroll has settled. */
+    await row.page.keyboard.press("Tab");
+    await settleFrames(row);
+
+    const reached = await row.page.evaluate(() => {
+
+      const focused = document.activeElement;
+      const bar = document.getElementById("settings-buttons");
+
+      if(!focused?.closest("#subtab-settings") || !bar) {
+
+        return null;
+      }
+
+      const under = focused.getBoundingClientRect().bottom > (bar.getBoundingClientRect().top + 0.5);
+
+      return under ? [(focused.id || focused.className) + " stands under the save bar."] : [];
+    });
+    /* eslint-enable no-await-in-loop */
+
+    if(reached === null) {
+
+      break;
+    }
+
+    found.push(...reached.map((finding) => "the keys on Settings: " + finding));
+  }
+
+  assert.ok(await row.page.evaluate(() => document.activeElement === document.querySelector("#settings-buttons button")),
+    "the walk of the keys on Settings ends on the save bar's first button");
+
+  return found;
+}
+
 describe("the page at a phone's width in Chrome", () => {
 
   test("the frame, the bar and its tab bar, every menu, panel and toast, and each dialog's box, head and foot stand whole inside the window at a phone's width",
@@ -378,7 +430,7 @@ describe("the page at a phone's width in Chrome", () => {
        * read. Each kind of toast shows, one with an action and one marked as work in progress. Each dialog is shown modal on its own. The dialogs the page
        * holds at its own level, apart from every tab's surface, are each read whole as a person meets them: What's new opened by the version link, with its list
        * from an answer given here as the changelog route answers it, since the route reads the project's releases over the network; the page's question with the
-       * words a question writes into it; and Restart Required and Channel Login with the words the server renders in them.
+       * words a question writes into it; and Restart Required and Service Login with the words the server renders in them.
        */
       await using row = await openRow(chrome());
       const changelog: Changelog = { displayVersion: "2.0.0", items: [ "Every tab in the new look, at every width from a phone's to a wide window's.",
@@ -609,7 +661,7 @@ describe("the page at a phone's width in Chrome", () => {
         .map((finding) => QUESTION_IDS.dialog + ": " + finding));
       await row.page.keyboard.press("Escape");
 
-      // Restart Required and Channel Login, each shown modal on its own with the words the server renders in it.
+      // Restart Required and Service Login, each shown modal on its own with the words the server renders in it.
       for(const id of [ "restart-dialog", "login-modal" ]) {
 
         /* eslint-disable no-await-in-loop -- Each dialog shows and closes in turn. */
@@ -1121,13 +1173,13 @@ describe("the page at a phone's width in Chrome", () => {
     assert.deepEqual(found, [], "nothing is cut, off the screen, under the tab bar, scrolling sideways, shortened or lying over another of the controls");
   });
 
-  test("Configuration's Settings, Advanced with each section open and Backup stand whole inside the window at a phone's width with a bottom safe-area inset, " +
+  test("Settings' General, Advanced with each section open and Backup stand whole inside the window at a phone's width with a bottom safe-area inset, " +
     "the save bar standing above the tab bar and every control the keys reach standing above the save bar", async () => {
 
     /* Chrome is told the screen's bottom safe-area inset before the page loads, as a phone with a home indicator reports it, so the tab bar keeps the inset's
      * room and the save bar must stand above it. A restart setting saved on each subtab gives its row the changed dot, the reset and the waiting sentence, and
-     * the server opens the Advanced section that holds one; a variable the environment sets gives a Settings row its notice and the tab the environment notice;
-     * and a save the server refuses gives a row its refusal. Each subtab is read whole, its rows' words and controls apart, and on Settings the keys walk the
+     * the server opens the Advanced section that holds one; a variable the environment sets gives a General row its notice and the tab the environment notice;
+     * and a save the server refuses gives a row its refusal. Each subtab is read whole, its rows' words and controls apart, and on General the keys walk the
      * form's controls, each read standing above the save bar where it floats. Backup shows neither the save bar nor the Reset to Defaults, which have no
      * setting to act on there.
      */
@@ -1163,19 +1215,23 @@ describe("the page at a phone's width in Chrome", () => {
       };
       const shows = async (selector: string): Promise<boolean> => row.page.evaluate((target) => document.querySelector(target)?.checkVisibility() ?? false, selector);
 
-      // Settings, then with the server's refusal of an empty host, which it names in its answer.
+      // General, then with the server's refusal of an empty host, which it names in its answer.
       assert.ok(await shows("#subtab-settings .form-group:has(.modified-dot) .form-pending:not([hidden])"), "precondition: a changed row shows its waiting sentence");
       assert.ok(await shows("#panel-config .warning") && await shows("#subtab-settings .form-env"), "precondition: the environment's notices show");
-      await read("Settings", [ "#panel-config .subtab-row", "#panel-config .warning", "#subtab-settings" ], [ ".subtab-row", "#subtab-settings .form-row",
+      await read("General", [ "#panel-config .subtab-row", "#panel-config .warning", "#subtab-settings" ], [ ".subtab-row", "#subtab-settings .form-row",
         "#subtab-settings .form-control" ]);
-      await row.page.$eval("#server-host", (field) => { (field as HTMLInputElement).value = ""; });
+      await row.page.$eval("#server-host", (field) => {
+
+        (field as HTMLInputElement).value = "";
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+      });
 
       const refused = row.page.waitForResponse((response) => (response.url() === row.urlFor("/config")) && (response.request().method() === "POST"));
 
       await row.page.click("#save-btn");
       await refused;
       await row.page.waitForSelector("#subtab-settings .form-error");
-      await read("Settings with a refusal", ["#subtab-settings"], []);
+      await read("General with a refusal", ["#subtab-settings"], []);
 
       /* The save bar where it floats over the form, the page scrolled to the form's middle, at a phone's width and at the narrowest a phone gives the page, where
        * the tab bar's labels take a second line, then each control the keys reach from the form's first.
@@ -1201,42 +1257,7 @@ describe("the page at a phone's width in Chrome", () => {
       }
 
       await row.page.setViewport(PHONE);
-
-      await row.page.focus("#subtab-settings .form-group input:not([type=\"hidden\"])");
-
-      for(let step = 0; step < MAX_FORM_STEPS; step++) {
-
-        /* eslint-disable no-await-in-loop -- Each Tab moves from the control the Tab before it reached, read once its scroll has settled. */
-        await row.page.keyboard.press("Tab");
-        await settleFrames(row);
-
-        const reached = await row.page.evaluate(() => {
-
-          const focused = document.activeElement;
-          const bar = document.getElementById("settings-buttons");
-
-          if(!focused?.closest("#subtab-settings") || !bar) {
-
-            return null;
-          }
-
-          const under = focused.getBoundingClientRect().bottom > (bar.getBoundingClientRect().top + 0.5);
-
-          return under ? [(focused.id || focused.className) + " stands under the save bar."] : [];
-        });
-        /* eslint-enable no-await-in-loop */
-
-        if(reached === null) {
-
-          break;
-        }
-
-        found.push(...reached.map((finding) => "the keys on Settings: " + finding));
-      }
-
-      // The keys leave the subtab for the save bar, so the walk ends on its first button, and a walk that left the subtab anywhere else or never left it fails.
-      assert.ok(await row.page.evaluate(() => document.activeElement === document.querySelector("#settings-buttons button")),
-        "the walk of the keys on Settings ends on the save bar's first button");
+      found.push(...await walkGeneral(row));
 
       // Advanced with each section open, its rows' words and controls apart, and each section's header.
       await row.page.click(".subtab-btn[data-subtab=\"advanced\"]");
@@ -1267,6 +1288,32 @@ describe("the page at a phone's width in Chrome", () => {
       delete process.env["HDHR_FRIENDLY_NAME"];
     }
   });
+
+  test("at a phone's width with a larger text size, each control the keys reach on Settings' General stands clear of the save bar wrapped past two lines",
+    async () => {
+
+      /* A person's larger text setting raises the browser's default text size, which the page's root keeps, so the save bar's count and acts grow and wrap onto
+       * more lines than a figure kept by hand would allow for. A setting is edited so the count shows beside Discard Changes, the bar's widest state.
+       */
+      await using row = await openRow(chrome());
+      await using session = await row.page.createCDPSession();
+
+      await row.page.setViewport(PHONE);
+      await session.send("Page.setFontSizes", { fontSizes: { standard: LARGER_TEXT_SIZE } });
+      await row.load("/#config/settings");
+      await row.page.$eval("#hdhr-friendlyName", (field) => {
+
+        (field as HTMLInputElement).value = "An Edited Tuner";
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await settleFrames(row);
+
+      const lines = await row.page.evaluate(() => new Set(Array.from(document.querySelectorAll("#settings-buttons > *"),
+        (part) => part.getBoundingClientRect()).filter(({ height }) => height > 0).map(({ top }) => Math.round(top))).size);
+
+      assert.ok(lines > 2, "precondition: the save bar stands past two lines; it stands on " + String(lines));
+      assert.deepEqual(await walkGeneral(row), [], "no control the keys reach stands under the save bar");
+    });
 
   test("the Overview with its login lines and stream rows, Help and the API Reference with their tables in their scroll boxes, and the debug page stand whole " +
     "inside the window at a phone's width", async () => {

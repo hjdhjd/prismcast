@@ -96,7 +96,7 @@ describe("createPageWithCapture - closed-page turn recursion", () => {
     await assert.rejects(
       createPageWithCapture({ bitrateMode: "variable", codecString: "avc1.64002A", profile, settings: makeStreamSettings(), signal: new AbortController().signal,
         skipManifestInterception: true, surface: { height: 1080, width: 1920 }, url: "https://closed.example/live" }, deps),
-      { constructor: PageClosedRetriesExhaustedError, message: "Browser crashed too many times during capture initialization." },
+      { constructor: PageClosedRetriesExhaustedError, message: "Chrome crashed too many times during capture initialization." },
       "the closed-page recursion exhausts the retry cap and throws the terminal error, typed"
     );
 

@@ -133,10 +133,10 @@ export async function initializeConfiguration(cliOverrides?: CliOverrides, io: C
   // One warning names which failure it was, because the store refuses every write until the file is readable again.
   if(result.readError) {
 
-    LOG.warn("The configuration file could not be read, so the configuration starts from the defaults and saves are refused until it can be.");
+    LOG.warn("The settings file could not be read, so the settings start from the defaults and saves are refused until it can be.");
   } else if(result.parseError) {
 
-    LOG.warn("The configuration file is not valid JSON (%s) and has no usable backup, so the configuration starts from the defaults and saves are refused until it is.",
+    LOG.warn("The settings file is not valid JSON (%s) and has no usable backup, so the settings start from the defaults and saves are refused until it is.",
       result.parseErrorMessage ?? "no detail from the parser");
   }
 
@@ -195,13 +195,13 @@ export async function initializeConfiguration(cliOverrides?: CliOverrides, io: C
     } catch(error) {
 
       // The running configuration keeps a corrected DeviceID, and the next settings save writes it onto the file.
-      LOG.warn("The corrected configuration could not be written (%s), so the file keeps its stored values until the next write.", formatError(error));
+      LOG.warn("The corrected settings could not be written (%s), so the file keeps its stored values until the next write.", formatError(error));
     }
   }
 
   loadedConfig = structuredClone(CONFIG);
 
-  LOG.info("Configuration initialized from defaults, user config, environment variables, and CLI overrides.");
+  LOG.info("Settings initialized from defaults, the settings file, environment variables, and CLI overrides.");
 }
 
 /**
@@ -321,10 +321,12 @@ const processWrites = new Set<Promise<ProcessWriteResult>>();
  * next settings save that lands. A rejection that arrives once the follow-up has begun is rethrown instead, because that write has landed: committing and
  * dispatching the leaves a second time would log a refusal the file never made.
  *
- * A caller's fields answers from its argument alone and changes nothing it reaches, because it may run twice, once on the file the store read and once on the
- * clone of CONFIG the refused path hands it, and Readonly holds only its argument's top level. A handler for a process field never writes the configuration,
- * because the commit it runs inside holds the store's queue; a handler that refuses a process leaf leaves it committed regardless. The write counts as in
- * progress from its call until it settles, which settleProcessWrites reads.
+ * A caller's fields answers from its argument alone and changes nothing it reaches but its record of the change a run makes, because it may run twice, once on
+ * the file the store read and once on the clone of CONFIG the refused path hands it, and Readonly holds only its argument's top level. The leaves committed are
+ * the last run's, so a caller may keep from each run the record of the change it made, the last run's standing for the committed run, as the disabled list's
+ * write keeps the change it answers with. A handler for a process field never writes the configuration, because the commit it runs inside holds the store's
+ * queue; a handler that refuses a process leaf leaves it committed regardless. The write counts as in progress from its call until it settles, which
+ * settleProcessWrites reads.
  * @param fields - Answers the leaves to write, keyed by path, from the stored configuration it is handed.
  * @param io - The config store the write goes through.
  * @returns Whether the file took the write: persisted is true once the write has landed and false when the store refused it.
@@ -398,7 +400,7 @@ async function runProcessWrite(fields: (stored: Readonly<UserConfig>) => Process
 
     const values = fields(structuredClone(CONFIG));
 
-    LOG.warn("PrismCast could not save %s to the configuration file (%s), so the new value applies only until PrismCast restarts.", Object.keys(values).join(", "),
+    LOG.warn("PrismCast could not save %s to the settings file (%s), so the new value applies only until PrismCast restarts.", Object.keys(values).join(", "),
       formatError(error));
 
     await commitProcessFields(values);
@@ -442,7 +444,7 @@ async function commitProcessFields(values: ProcessFieldValues): Promise<void> {
 
   for(const refusal of dispatch.rejected) {
 
-    LOG.warn("A configuration handler refused %s (%s), but the running configuration takes the new value anyway.", refusal.change.path, refusal.reason);
+    LOG.warn("A settings handler refused %s (%s), but the new value applies anyway.", refusal.change.path, refusal.reason);
   }
 
   // Each value is cloned so CONFIG never shares an array with the loaded snapshot or with the file the store wrote.
@@ -860,7 +862,7 @@ function logReconcileOutcome(result: ApplyResult): void {
     return;
   }
 
-  LOG.info("Configuration saved and reconciled with the running process: %d applied, %d deferred, %d for the next stream, %d rejected.",
+  LOG.info("Settings saved and reconciled with the running process: %d applied, %d deferred, %d for the next stream, %d rejected.",
     counts.applied, counts.deferred, counts.nextStream, counts.rejected);
 }
 
@@ -1142,7 +1144,7 @@ export function validateConfiguration(): void {
   // If any validation errors occurred, throw with the complete list so the operator can fix every issue at once.
   if(errors.length > 0) {
 
-    throw new Error("Configuration validation failed:\n  " + errors.join("\n  "));
+    throw new Error("Settings validation failed:\n  " + errors.join("\n  "));
   }
 }
 
@@ -1230,8 +1232,8 @@ export function displayConfiguration(): void {
   const viewport = getPresetViewport(CONFIG);
   const presetStatus = CONFIG.streaming.qualityPreset + " (" + String(viewport.width) + "\u00d7" + String(viewport.height) + ")";
 
-  displayLine("Starting PrismCast v%s with configuration:", getPackageVersion());
-  printConfigRow("Configuration file", getConfigFilePath());
+  displayLine("Starting PrismCast v%s with settings:", getPackageVersion());
+  printConfigRow("Settings file", getConfigFilePath());
   printConfigRow("Chrome profile", getChromeDataDir(CONFIG));
   printConfigRow("Server port", CONFIG.server.port);
   printConfigRow("Quality preset", presetStatus);
@@ -1241,7 +1243,7 @@ export function displayConfiguration(): void {
   printConfigRow("Max concurrent streams", CONFIG.streaming.maxConcurrentStreams);
   displayLine("  Circuit breaker threshold: %s failures in %s minutes",
     CONFIG.recovery.circuitBreakerThreshold, Math.round(CONFIG.recovery.circuitBreakerWindow / 60000));
-  displayLine("  Browser relaunch governor: trips at %s failures in %s minutes, %s minute health hold",
+  displayLine("  Chrome relaunch governor: trips at %s failures in %s minutes, %s minute health hold",
     CONFIG.recovery.relaunchFailureThreshold, Math.round(CONFIG.recovery.relaunchFailureWindow / 60000), Math.round(CONFIG.recovery.relaunchHealthHold / 60000));
   printConfigRow("Chrome executable", CONFIG.browser.executablePath ?? "autodetect");
   displayLine("  HLS segment duration: %ss, max segments: %s", CONFIG.hls.segmentDuration, CONFIG.hls.maxSegments);

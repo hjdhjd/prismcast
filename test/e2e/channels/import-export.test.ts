@@ -725,4 +725,31 @@ describe("POST /config/channels/import-m3u", () => {
 
     assert.equal(response.status, 400, "invalid conflict mode should reject");
   });
+
+  test("the import's Undo takes away each channel it added and puts back each channel it wrote over as it stood", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const app = await bootApp(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channels["mine"] = { name: "Mine", url: "https://example.test/mine" };
+    });
+
+    const seeded = await readPersistedJson(ctx, "channels.json");
+    const m3u = "#EXTM3U\n#EXTINF:-1,Mine\nhttps://example.test/mine-imported\n#EXTINF:-1,Added\nhttps://example.test/added\n";
+    const imported = await postJson(app, "/config/channels/import-m3u", { conflictMode: "replace", content: m3u });
+
+    assert.deepEqual({ imported: imported.body["imported"], record: typeof imported.body["previous"], replaced: imported.body["replaced"] },
+      { imported: 1, record: "string", replaced: 1 }, "precondition: the import added one channel, wrote over one and answered its record");
+
+    const { body } = await postJson(app, "/config/channels/restore", { previous: imported.body["previous"] });
+
+    assert.deepEqual(await readPersistedJson(ctx, "channels.json"), seeded, "the file holds what it held before the import");
+    assert.deepEqual({ passedOver: body["passedOver"], playlistHint: body["playlistHint"] }, { passedOver: 0, playlistHint: true },
+      "every entry went back, and the playlist hint applies, since a channel left the playlist");
+  });
 });

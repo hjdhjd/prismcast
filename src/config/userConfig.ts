@@ -9,6 +9,7 @@ import { DEFAULT_PRESET, getValidPresetIds } from "./presets.ts";
 import { LOG, assertNever, generateDeviceId, isPlainObject, ownEntry, sanitizeString, validateDeviceId } from "../utils/index.ts";
 import type { Migration, MigrationNote } from "./persistence.ts";
 import type { CliOverrides } from "./index.ts";
+import type { SettingsTabId } from "./uiTabs.shared.ts";
 import { createFileStore } from "./persistence.ts";
 import { getConfigFilePath } from "./paths.ts";
 import { isDeepStrictEqual } from "node:util";
@@ -119,13 +120,13 @@ export const CONFIG_METADATA: Record<string, SettingMetadata[]> = {
     },
     {
 
-      description: "Maximum wait after browser launch for PrismCast's capture extension to connect: its worker starting, its recording document opening, " +
+      description: "Maximum wait after Chrome launches for PrismCast's capture extension to connect: its worker starting, its recording document opening, " +
         "and that document's hello reaching PrismCast. The launch proceeds as soon as the extension connects. Increase it if PrismCast cannot start " +
         "Chrome on a heavily loaded machine.",
       displayDivisor: 1000,
       displayUnit: "seconds",
       envVar: "BROWSER_INIT_TIMEOUT",
-      label: "Browser Init Timeout",
+      label: "Chrome Start Timeout",
       max: 30000,
       min: 100,
       path: "browser.initTimeout",
@@ -194,7 +195,7 @@ export const CONFIG_METADATA: Record<string, SettingMetadata[]> = {
       dependsOn: "hdhr.enabled",
       description: "Display name shown in clients for this tuner. Helps identify PrismCast when you have multiple HDHomeRun devices.",
       envVar: "HDHR_FRIENDLY_NAME",
-      label: "Friendly Name",
+      label: "Tuner Name",
       path: "hdhr.friendlyName",
       reactivity: "live",
       type: "string"
@@ -231,7 +232,7 @@ export const CONFIG_METADATA: Record<string, SettingMetadata[]> = {
       displayDivisor: 1000,
       displayUnit: "seconds",
       envVar: "HLS_IDLE_TIMEOUT",
-      label: "Idle Timeout",
+      label: "Stop Idle Stream After",
       max: FIVE_MINUTES_MS,
       min: 10000,
       path: "hls.idleTimeout",
@@ -406,7 +407,7 @@ export const CONFIG_METADATA: Record<string, SettingMetadata[]> = {
 
       description: "Consecutive stalled checks before triggering recovery.",
       envVar: "STALL_COUNT_THRESHOLD",
-      label: "Stall Count Threshold",
+      label: "Stalled Checks Before Recovery",
       max: 10,
       min: 1,
       path: "playback.stallCountThreshold",
@@ -417,7 +418,7 @@ export const CONFIG_METADATA: Record<string, SettingMetadata[]> = {
 
       description: "Minimum change in video.currentTime (seconds) to consider playback progressing.",
       envVar: "STALL_THRESHOLD",
-      label: "Stall Threshold",
+      label: "Minimum Playback Progress",
       max: 5,
       min: 0.01,
       path: "playback.stallThreshold",
@@ -497,7 +498,7 @@ export const CONFIG_METADATA: Record<string, SettingMetadata[]> = {
     },
     {
 
-      description: "Failed browser relaunches within the window that trip the relaunch governor into a cooldown. The first failures relaunch immediately.",
+      description: "Failed Chrome relaunches within the window that trip the relaunch governor into a cooldown. The first failures relaunch immediately.",
       envVar: "RELAUNCH_FAILURE_THRESHOLD",
       label: "Relaunch Failure Threshold",
       max: 20,
@@ -508,7 +509,7 @@ export const CONFIG_METADATA: Record<string, SettingMetadata[]> = {
     },
     {
 
-      description: "Time window for counting failed browser relaunches toward the governor trip.",
+      description: "Time window for counting failed Chrome relaunches toward the governor trip.",
       displayDivisor: 60000,
       displayUnit: "minutes",
       envVar: "RELAUNCH_FAILURE_WINDOW",
@@ -536,7 +537,7 @@ export const CONFIG_METADATA: Record<string, SettingMetadata[]> = {
     },
     {
 
-      description: "Interval between stale page cleanup runs. Identifies and closes orphaned browser pages.",
+      description: "Interval between stale page cleanup runs. Identifies and closes orphaned Chrome pages.",
       displayDivisor: 1000,
       displayUnit: "seconds",
       envVar: "STALE_PAGE_CLEANUP_INTERVAL",
@@ -569,7 +570,7 @@ export const CONFIG_METADATA: Record<string, SettingMetadata[]> = {
 
       description: "IP address to bind the HTTP server. Use 0.0.0.0 for all interfaces, 127.0.0.1 for local only.",
       envVar: "HOST",
-      label: "Host",
+      label: "Listen Address",
       path: "server.host",
       reactivity: "restart",
       type: "host"
@@ -590,7 +591,7 @@ export const CONFIG_METADATA: Record<string, SettingMetadata[]> = {
   streaming: [
     {
 
-      description: "Video codecs allowed for browser capture. H.264 is always available as the universal baseline. Additional codecs require GPU hardware " +
+      description: "Video codecs allowed for Chrome capture. H.264 is always available as the universal baseline. Additional codecs require GPU hardware " +
         "encoding support - codecs without hardware support are shown as disabled.",
       envVar: "CAPTURE_CODECS",
       label: "Capture Codecs",
@@ -622,7 +623,7 @@ export const CONFIG_METADATA: Record<string, SettingMetadata[]> = {
     },
     {
 
-      description: "Audio bitrate for browser capture. The capture encodes its audio as AAC at this rate. 256kbps provides high-quality stereo audio.",
+      description: "Audio bitrate for Chrome capture. The capture encodes its audio as AAC at this rate. 256kbps provides high-quality stereo audio.",
       displayDivisor: 1000,
       displayUnit: "kbps",
       envVar: "AUDIO_BITRATE",
@@ -649,7 +650,7 @@ export const CONFIG_METADATA: Record<string, SettingMetadata[]> = {
     },
     {
 
-      description: "Maximum simultaneous streams. Each stream uses a browser tab and resources.",
+      description: "Maximum simultaneous streams. Each stream uses a Chrome tab and resources.",
       envVar: "MAX_CONCURRENT_STREAMS",
       label: "Max Concurrent Streams",
       max: 100,
@@ -685,7 +686,7 @@ export const CONFIG_METADATA: Record<string, SettingMetadata[]> = {
     },
     {
 
-      description: "Video bitrate for browser capture. HLS copies this stream directly (no re-encoding). 8Mbps suits 720p; 15-20Mbps for 1080p. " +
+      description: "Video bitrate for Chrome capture. HLS copies this stream directly (no re-encoding). 8Mbps suits 720p; 15-20Mbps for 1080p. " +
         "Under variable mode the rate is a ceiling: a calm picture uses far less, a busy one fills it.",
       displayDivisor: 1000000,
       displayUnit: "Mbps",
@@ -1509,7 +1510,7 @@ const configStore = createFileStore<UserConfig>({
   currentSchemaVersion: CURRENT_CONFIG_SCHEMA_VERSION,
   defaultValue: (): UserConfig => ({ schemaVersion: CURRENT_CONFIG_SCHEMA_VERSION }),
   getSchemaVersion: (data: UserConfig): number => data.schemaVersion ?? 1,
-  label: "configuration",
+  label: "settings",
   migrations: configMigrations,
   parse: (raw: string): UserConfig => JSON.parse(raw) as UserConfig,
   path: getConfigFilePath,
@@ -2065,120 +2066,125 @@ export function mergeConfiguration(userConfig: UserConfig, cliOverrides?: CliOve
   return config;
 }
 
-/* The configuration UI uses a simplified two-tab structure: Settings (common options) and Advanced (expert tuning). Rather than annotating every setting with UI
- * placement, we explicitly list the Settings tab contents and derive everything else.
- *
- * Architecture:
- * - CONFIG_METADATA is the single source of truth for what settings exist
- * - SETTINGS_TAB_SECTIONS defines the Settings tab with explicit sections and paths (non-collapsible visual groupings)
- * - Advanced tab contains everything NOT in SETTINGS_TAB_SECTIONS, grouped by storage category (collapsible sections)
- * - ADVANCED_SECTION_META defines Advanced section display names and order
- *
- * Common tasks:
- * - Add a new setting: Add to CONFIG_METADATA under the appropriate category. It appears in the Advanced tab under its category's section when the category
- *   has an ADVANCED_SECTION_META entry; a setting in any other category renders only once it is promoted to SETTINGS_TAB_SECTIONS or its category is added to
- *   ADVANCED_SECTION_META.
- * - Promote a setting to Settings tab: Add its path to the appropriate section in SETTINGS_TAB_SECTIONS. It moves from Advanced to Settings.
- * - Reorder Settings sections: Reorder entries in SETTINGS_TAB_SECTIONS.
- * - Reorder Advanced sections: Reorder entries in ADVANCED_SECTION_META.
- * - Add a new Advanced section: Add a new category to CONFIG_METADATA and a corresponding entry to ADVANCED_SECTION_META.
- *
- * Edge cases:
- * - Orphaned path in SETTINGS_TAB_SECTIONS (setting removed from CONFIG_METADATA): Silently filtered out during derivation.
- * - Category not in ADVANCED_SECTION_META: Settings in that category are excluded from the Advanced tab.
- */
-
 /**
- * Metadata for a UI tab in the configuration interface.
+ * A settings tab as the Settings tab's subtab bar shows it: its id and name, and the description shown at its top.
  */
 export interface UITab {
 
   // Brief description shown at the top of the tab.
-  description: string;
+  readonly description: string;
 
   // Human-readable tab name.
-  displayName: string;
+  readonly displayName: string;
 
   // Tab identifier used in URLs and DOM.
-  id: string;
-
-  // Settings to display in this tab.
-  settings: SettingMetadata[];
+  readonly id: SettingsTabId;
 }
 
 /**
- * Metadata for a collapsible section within the Advanced tab.
+ * A section of a settings tab as the page renders it: on General under its header, on Advanced as a collapsible section.
  */
-export interface AdvancedSection {
+export interface SettingsSection {
 
   // Human-readable section name.
-  displayName: string;
+  readonly displayName: string;
 
-  // Section identifier.
-  id: string;
+  // Section identifier, which an Advanced section's open state is kept under.
+  readonly id: string;
 
-  // Settings to display in this section.
-  settings: SettingMetadata[];
+  // The section's settings, in the order it shows them.
+  readonly settings: readonly SettingMetadata[];
 }
 
-/**
- * Metadata for a non-collapsible section within the Settings tab. Uses the same structure as AdvancedSection for consistency.
+/* The settings sections, one table in the order the page shows them: each section names the subtab it stands on, its id, its name and the paths of its
+ * settings in the order it shows them. General holds the settings most people touch, those that need a restart last, and Advanced the tuning a person changes
+ * only when something misbehaves, in the order a stream lives. Every setting of CONFIG_METADATA stands in exactly one section, so where a setting shows is read
+ * here and nowhere else, whatever key it is stored under, and a setting the table leaves out shows nowhere. An Advanced section's kept open state is read by its
+ * id, so a section given a new id opens as the server renders it.
  */
-export type SettingsSection = AdvancedSection;
-
-/* The settings "promoted" to the main Settings tab, organized into visual sections. These are the options most users might actually change. Everything else goes to
- * the Advanced tab, grouped by storage category. Sections are displayed in array order.
- */
-const SETTINGS_TAB_SECTIONS: { displayName: string; id: string; paths: string[] }[] = [
+const SETTINGS_SECTIONS: readonly { readonly displayName: string; readonly id: string; readonly paths: readonly string[]; readonly subtab: SettingsTabId }[] = [
 
   {
 
-    displayName: "Server",
-    id: "server",
-    paths: [ "server.port", "server.host" ]
+    displayName: "Video quality",
+    id: "video-quality",
+    paths: [ "streaming.qualityPreset", "streaming.captureAtPreset", "streaming.captureCodecs", "streaming.videoBitsPerSecond", "streaming.videoBitrateMode",
+      "streaming.audioBitsPerSecond", "streaming.frameRate" ],
+    subtab: SETTINGS_TAB.id
   },
   {
 
-    displayName: "Browser",
-    id: "browser",
-    paths: [ "browser.executablePath", "browser.initTimeout" ]
+    displayName: "Streams",
+    id: "streams",
+    paths: ["streaming.maxConcurrentStreams"],
+    subtab: SETTINGS_TAB.id
   },
   {
 
-    displayName: "Capture",
-    id: "capture",
-    paths: [ "streaming.captureCodecs", "streaming.qualityPreset", "streaming.captureAtPreset", "streaming.videoBitsPerSecond", "streaming.videoBitrateMode",
-      "streaming.audioBitsPerSecond", "streaming.frameRate" ]
+    displayName: "Channels DVR and Plex",
+    id: "dvr-and-plex",
+    paths: [ "channelsDvr.port", "hdhr.enabled", "hdhr.discoveryEnabled", "hdhr.port", "hdhr.friendlyName" ],
+    subtab: SETTINGS_TAB.id
   },
   {
 
-    displayName: "HDHomeRun / Plex",
-    id: "hdhr",
-    paths: [ "hdhr.enabled", "hdhr.discoveryEnabled", "hdhr.port", "hdhr.friendlyName" ]
+    displayName: "Network",
+    id: "network",
+    paths: [ "server.port", "server.host" ],
+    subtab: SETTINGS_TAB.id
+  },
+  {
+
+    displayName: "Chrome",
+    id: "chrome",
+    paths: [ "browser.executablePath", "paths.chromeDataDir" ],
+    subtab: SETTINGS_TAB.id
+  },
+  {
+
+    displayName: "Tuning a channel",
+    id: "tuning",
+    paths: [ "streaming.navigationTimeout", "streaming.maxNavigationRetries", "streaming.videoTimeout", "playback.channelSelectorDelay", "playback.iframeInitDelay" ],
+    subtab: ADVANCED_TAB.id
+  },
+  {
+
+    displayName: "Watching for stalls",
+    id: "stalls",
+    paths: [ "playback.monitorInterval", "playback.channelSwitchDelay", "playback.stallThreshold", "playback.stallCountThreshold", "playback.bufferingGracePeriod" ],
+    subtab: ADVANCED_TAB.id
+  },
+  {
+
+    displayName: "Recovering a stream",
+    id: "recovering",
+    paths: [ "playback.sourceReloadDelay", "playback.sustainedPlaybackRequired", "playback.maxPageReloads", "playback.pageReloadWindow",
+      "recovery.circuitBreakerThreshold", "recovery.circuitBreakerWindow", "recovery.maxBackoffDelay", "recovery.backoffJitter" ],
+    subtab: ADVANCED_TAB.id
+  },
+  {
+
+    displayName: "Chrome upkeep",
+    id: "chrome-upkeep",
+    paths: [ "browser.initTimeout", "recovery.relaunchFailureThreshold", "recovery.relaunchFailureWindow", "recovery.relaunchHealthHold",
+      "recovery.stalePageCleanupInterval", "recovery.stalePageGracePeriod" ],
+    subtab: ADVANCED_TAB.id
+  },
+  {
+
+    displayName: "HLS output",
+    id: "hls-output",
+    paths: [ "hls.segmentDuration", "hls.maxSegments", "hls.idleTimeout" ],
+    subtab: ADVANCED_TAB.id
+  },
+  {
+
+    displayName: "Logging",
+    id: "logging",
+    paths: [ "logging.httpLogLevel", "logging.maxSize", "paths.logFile" ],
+    subtab: ADVANCED_TAB.id
   }
 ];
-
-/* Display metadata for Advanced tab sections. The category field must match a key in CONFIG_METADATA. Entries are sorted alphabetically by category.
- */
-const ADVANCED_SECTION_META: { category: string; displayName: string }[] = [
-
-  { category: "channelsDvr", displayName: "Channels DVR" },
-  { category: "hls", displayName: "HLS" },
-  { category: "logging", displayName: "Logging" },
-  { category: "paths", displayName: "Paths" },
-  { category: "playback", displayName: "Playback" },
-  { category: "recovery", displayName: "Recovery" },
-  { category: "streaming", displayName: "Streaming" }
-];
-
-/**
- * Returns all setting paths from CONFIG_METADATA.
- * @returns Array of all setting paths.
- */
-function getAllSettingPaths(): string[] {
-
-  return Object.values(CONFIG_METADATA).flat().map((s) => s.path);
-}
 
 /**
  * Looks up a setting by its path.
@@ -2288,81 +2294,30 @@ function nameQuantity(text: string, unit: string | undefined): string {
 }
 
 /**
- * Returns the sections for the Settings tab with resolved setting metadata.
- * @returns Array of section definitions.
+ * Returns the sections of a settings tab, in the order it shows them, each with its settings' metadata.
+ * @param subtab - The settings tab's id.
+ * @returns The tab's sections.
  */
-export function getSettingsTabSections(): SettingsSection[] {
+export function getSettingsSections(subtab: SettingsTabId): SettingsSection[] {
 
-  return SETTINGS_TAB_SECTIONS.map((section) => ({
+  return SETTINGS_SECTIONS.filter((section) => section.subtab === subtab).map(({ displayName, id, paths }) => ({
 
-    displayName: section.displayName,
-    id: section.id,
-    settings: section.paths.map((p) => getSettingByPath(p)).filter((s): s is SettingMetadata => s !== undefined)
+    displayName,
+    id,
+    settings: paths.map((path) => getSettingByPath(path)).filter((setting): setting is SettingMetadata => setting !== undefined)
   }));
 }
 
 /**
- * Returns the UI tabs for the configuration interface. The Settings tab contains commonly-used options; the Advanced tab contains everything else.
- * @returns Array of UI tab definitions.
+ * Returns the settings tabs, General for the options most users change and Advanced for the tuning, each with the description shown at its top.
+ * @returns The settings tabs, in the order the subtab bar shows them.
  */
 export function getUITabs(): UITab[] {
 
-  // Derive settings tab paths from sections.
-  const settingsTabPaths = SETTINGS_TAB_SECTIONS.flatMap((s) => s.paths);
-
-  // Build Settings tab from sections.
-  const settingsTabSettings = settingsTabPaths.map((p) => getSettingByPath(p)).filter((s): s is SettingMetadata => s !== undefined);
-
-  // Build Advanced tab from everything not in Settings.
-  const advancedPaths = getAllSettingPaths().filter((p) => !settingsTabPaths.includes(p));
-  const advancedSettings = advancedPaths.map((p) => getSettingByPath(p)).filter((s): s is SettingMetadata => s !== undefined);
-
   return [
-    {
-
-      ...SETTINGS_TAB,
-      description: "Configure common server and streaming options.",
-      settings: settingsTabSettings
-    },
-    {
-
-      ...ADVANCED_TAB,
-      description: "Expert tuning options. The defaults work well for most setups.",
-      settings: advancedSettings
-    }
+    { ...SETTINGS_TAB, description: "Configure common server and streaming options." },
+    { ...ADVANCED_TAB, description: "Expert tuning options. The defaults work well for most setups." }
   ];
-}
-
-/**
- * Returns the collapsible sections for the Advanced tab. Each section groups settings by their storage category.
- * @returns Array of section definitions.
- */
-export function getAdvancedSections(): AdvancedSection[] {
-
-  // Derive settings tab paths from sections.
-  const settingsTabPaths = SETTINGS_TAB_SECTIONS.flatMap((s) => s.paths);
-
-  // Get all paths that belong in Advanced (not in Settings).
-  const advancedPaths = getAllSettingPaths().filter((p) => !settingsTabPaths.includes(p));
-
-  // Pair every advanced path with its resolved setting and category prefix, then drop entries whose category is empty or whose setting lookup failed. The
-  // surviving pairs feed Map.groupBy below for the actual grouping.
-  const settingsByPath = advancedPaths
-    .map((path) => ({ category: path.split(".")[0] ?? "", setting: getSettingByPath(path) }))
-    .filter((entry): entry is { category: string; setting: SettingMetadata } => Boolean(entry.category && entry.setting));
-
-  // Group by category (first path segment) using the standard ESNext.Collection grouper.
-  const byCategory = Map.groupBy(settingsByPath, (entry) => entry.category);
-
-  // Return sections in the defined order with display names.
-  return ADVANCED_SECTION_META
-    .filter((meta) => byCategory.has(meta.category))
-    .map((meta) => ({
-
-      displayName: meta.displayName,
-      id: meta.category,
-      settings: byCategory.get(meta.category)?.map((entry) => entry.setting) ?? []
-    }));
 }
 
 /* When saving user configuration, we only want to persist values that differ from defaults. This keeps the config file clean and makes it easy to see what the user has

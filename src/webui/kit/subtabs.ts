@@ -1,6 +1,6 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * subtabs.ts: The switch a subtab bar's buttons, its arrow keys and its address changes run, shared by the Channels and Configuration subtab bars, and the step
+ * subtabs.ts: The switch a subtab bar's buttons, its arrow keys and its address changes run, shared by the Channels and Settings subtab bars, and the step
  * every tab bar's arrow keys take, the main tab bar's among them.
  */
 import type { Nullable } from "../../types/common.shared.ts";

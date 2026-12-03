@@ -60,7 +60,7 @@ function generateBackupPanel(): Markup {
   return joinMarkup([
 
     // Panel description.
-    "<p class=\"settings-panel-description\">Export and import configuration and channel data. See the ",
+    "<p class=\"settings-panel-description\">Export and import settings and channel data. See the ",
     "<a href=\"#help\">Backup and Migration</a> section in the Help tab for details on what is included, what is not, and how to migrate to ",
     "a new machine.</p>",
     "<div class=\"backup-cards\">",
@@ -69,8 +69,8 @@ function generateBackupPanel(): Markup {
     "<div class=\"backup-card card\">",
     "<h2>Settings Backup</h2>",
     "<h3>Download Settings</h3>",
-    "<p>Download your current server configuration as a JSON file. This includes all settings (server, browser, streaming, playback, etc.) ",
-    "but does not include channel definitions.</p>",
+    "<p>Download your current settings as a JSON file. This includes all settings, your service order with its anchors and automatic logins, the channels you ",
+    "disabled, and the table's columns and sort, but does not include channel definitions.</p>",
     "<h3>Import Settings</h3>",
     html("<p>Import a previously saved settings file. ", escapeHtml(importNote), "</p>"),
     "<div class=\"backup-acts\">",
@@ -1016,7 +1016,7 @@ export function generateChannelsTabContent(): Markup {
 
     generateChannelSummary(),
 
-    // Channels subtab bar. Uses scoped CSS classes to avoid collision with Configuration tab subtabs. Each button renders unselected, because the root element
+    // Channels subtab bar. Uses scoped CSS classes to avoid collision with Settings tab subtabs. Each button renders unselected, because the root element
     // carries the selection, the stylesheet marks the selected button from it, and the subtab switcher sets aria-selected. A press and the bar's Left and Right
     // arrows reach the bar's switch through the action dispatcher.
     "<div class=\"channels-subtab-row\">",
@@ -1098,8 +1098,8 @@ export function generateLogsContent(): Markup {
 }
 
 /**
- * Generates the Configuration tab content with subtabs for settings, advanced, and backup.
- * @returns HTML content for the Configuration tab.
+ * Generates the Settings tab content with subtabs for general, advanced, and backup.
+ * @returns HTML content for the Settings tab.
  */
 export function generateConfigContent(): Markup {
 
@@ -1142,7 +1142,7 @@ export function generateConfigContent(): Markup {
   // Start the settings form (wraps the settings and advanced subtabs, not backup).
   lines.push(html("<form id=\"settings-form\" class=\"settings-form\" data-submit-action=\"", ACTIONS.submitSettingsForm, "\" data-submit-prevent-default>"));
 
-  // Settings subtab panel with non-collapsible section headers.
+  // General subtab panel with non-collapsible section headers.
   lines.push(html("<div id=\"subtab-settings\" class=\"subtab-panel\" role=\"tabpanel\">"));
   lines.push(generateSettingsTabContent(context));
   lines.push(html("</div>"));
@@ -1152,11 +1152,14 @@ export function generateConfigContent(): Markup {
   lines.push(generateAdvancedTabContent(context));
   lines.push(html("</div>"));
 
-  /* The settings buttons, the bar that floats at the window's foot over the form's subtabs, Reset All to Defaults first and Save last. The bar stands inside the
-   * form, so Save submits it, and the stylesheet hides it on the Backup subtab. The Save label is the same in every mode, because each field's badge carries when
-   * a save of it takes effect.
+  /* The settings buttons, the bar that floats at the window's foot over the form's subtabs: the count of settings that differ from what is saved and Discard
+   * Changes, which the page shows while any does, then Reset All to Defaults and Save last. The bar stands inside the form, so Save submits it, and the
+   * stylesheet hides it on the Backup subtab. The Save label is the same in every mode, because each field's badge carries when a save of it takes effect.
    */
   lines.push(html("<div id=\"settings-buttons\" class=\"save-bar\">"));
+  lines.push(html("<span id=\"unsaved-count\" class=\"save-bar-count\" hidden></span>"));
+  lines.push(html("<button type=\"button\" class=\"btn btn-quiet\" id=\"discard-btn\" data-click-action=\"", ACTIONS.discardSettingsChanges,
+    "\" hidden>Discard Changes</button>"));
   lines.push(html("<button type=\"button\" class=\"btn btn-secondary\" data-click-action=\"", ACTIONS.resetAllToDefaults, "\">Reset All to Defaults</button>"));
   lines.push(html("<button type=\"submit\" class=\"btn btn-primary\" id=\"save-btn\">", escapeHtml(SAVE_SETTINGS_LABEL), "</button>"));
   lines.push(html("</div>"));

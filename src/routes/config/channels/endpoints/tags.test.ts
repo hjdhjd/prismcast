@@ -4,12 +4,13 @@
  * conflicts) and the response shape; the cascading channel updates run inside transformChannelTags which is tested in its own file.
  */
 import type { Express, RequestHandler } from "express";
-import { TAG_NAME_PATTERN, initializeUserChannels } from "../../../../config/userChannels.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { PLAYLIST_HINT } from "../http/playlistHint.shared.ts";
+import { TAG_NAME_PATTERN } from "../../../../config/userChannels.shared.ts";
 import assert from "node:assert/strict";
 import { initializeDataDir } from "../../../../config/paths.ts";
+import { initializeUserChannels } from "../../../../config/userChannels.ts";
 import { makeReqRes } from "../../../express.helpers.ts";
 import os from "node:os";
 import path from "node:path";

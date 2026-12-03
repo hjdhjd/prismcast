@@ -31,8 +31,8 @@ declare const connectHost: CaptureWorker["connectHost"];
 
 // The failures this module raises. Each carries the phrase "capture extension", because PrismCast classifies a capture failure as capture infrastructure by that
 // phrase, which earns the browser a re-verification rather than blaming the stream.
-export const CAPTURE_EXTENSION_ABSENT_MESSAGE = "The capture extension is not loaded in this browser.";
-export const CAPTURE_EXTENSION_GONE_MESSAGE = "The browser running the capture extension disconnected.";
+export const CAPTURE_EXTENSION_ABSENT_MESSAGE = "The capture extension is not loaded in Chrome.";
+export const CAPTURE_EXTENSION_GONE_MESSAGE = "Chrome, which runs the capture extension, disconnected.";
 export const CAPTURE_WORKER_ABSENT_MESSAGE = "The capture extension's worker did not start.";
 
 /**

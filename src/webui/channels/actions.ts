@@ -5,7 +5,7 @@
  */
 import { CHANNEL_ACT_ATTRIBUTE, CHANNEL_MENU_IDS } from "../../routes/config/channels/menus.shared.ts";
 import { applyTagResponse, offerChannelsUndo, tagFilterNote } from "./tags.ts";
-import { extractErrorMessage, postJson, readAnswer, thrownMessage } from "../kit/answers.ts";
+import { postJson, readAnswer, requestAnswer, showPersistenceWarning } from "../kit/answers.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { ChannelSave } from "../../routes/config/channels/endpoints/crud.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
@@ -49,27 +49,18 @@ function inQuickActions(element: Element): boolean {
  */
 export async function deleteChannel(key: string): Promise<void> {
 
-  try {
+  const answer = await requestAnswer<ChannelSave & UndoableAnswer>(async () => readAnswer(await fetch("/config/channels/" + encodeURIComponent(key),
+    { headers: { "Accept": "application/json" }, method: "DELETE" })), { failure: "Failed to delete channel" });
 
-    const response = await fetch("/config/channels/" + encodeURIComponent(key), { headers: { "Accept": "application/json" }, method: "DELETE" });
-    const answer = await readAnswer<ChannelSave & UndoableAnswer>(response);
+  if(!answer) {
 
-    if(response.ok && answer.success) {
-
-      const focus = undoMayFocus((element) => element.matches(MORE_BUTTON) && (element.getAttribute("data-channel-key") === key));
-
-      channelTable.applyPatch(answer.patch);
-      offerChannelsUndo(answer.message ?? "", { focus, previous: answer.previous, type: "success", words: "Channel '" + key + "' restored." });
-    } else {
-
-      showToast(extractErrorMessage(answer, "Failed to delete channel."), { type: "error" });
-    }
-  } catch(error) {
-
-    // eslint-disable-next-line no-console -- The toast says the channel was not deleted, so the console alone carries what failed.
-    console.error("Channel delete request failed.", error);
-    showToast("Failed to delete channel: " + thrownMessage(error), { type: "error" });
+    return;
   }
+
+  const focus = undoMayFocus((element) => element.matches(MORE_BUTTON) && (element.getAttribute("data-channel-key") === key));
+
+  channelTable.applyPatch(answer.patch);
+  offerChannelsUndo(answer.message ?? "", { focus, previous: answer.previous, type: "success", words: "Channel '" + key + "' restored." });
 }
 
 /**
@@ -82,61 +73,41 @@ export async function deleteChannel(key: string): Promise<void> {
  */
 export async function togglePredefinedChannel(key: string, enable: boolean): Promise<void> {
 
-  try {
+  const answer = await requestAnswer(async () => postJson("/config/channels/toggle-predefined", { enabled: enable, key }), { failure: "Failed to toggle channel" });
 
-    const answer = await postJson("/config/channels/toggle-predefined", { enabled: enable, key });
+  if(!answer) {
 
-    if(answer.success) {
-
-      showToast("Channel " + key + " " + (enable ? "enabled" : "disabled") + "." + PLAYLIST_HINT, { type: "success" });
-      channelTable.applyPatch(answer.patch);
-
-      if(answer.persistenceWarning) {
-
-        showToast(answer.persistenceWarning, { type: "warning" });
-      }
-    } else {
-
-      showToast(extractErrorMessage(answer, "Failed to toggle channel."), { type: "error" });
-    }
-  } catch(error) {
-
-    // eslint-disable-next-line no-console -- The toast says the channel did not change, so the console alone carries what failed.
-    console.error("Channel toggle request failed.", error);
-    showToast("Failed to toggle channel: " + thrownMessage(error), { type: "error" });
+    return;
   }
+
+  showToast("Channel " + key + " " + (enable ? "enabled" : "disabled") + "." + PLAYLIST_HINT, { type: "success" });
+  channelTable.applyPatch(answer.patch);
+  showPersistenceWarning(answer);
 }
 
 /**
- * Enables or disables every predefined channel of a scope.
+ * Enables or disables every predefined channel of a scope at once, its toast offering Undo while the press changed a channel, which puts back only the channels the
+ * press changed, so one disabled or enabled by hand before it stays as it stood.
  * @param enable - Whether the channels are enabled.
  * @param scope - The scope.
  */
 export async function bulkTogglePredefined(enable: boolean, scope: string): Promise<void> {
 
-  try {
+  const answer = await requestAnswer<UndoableAnswer>(async () => postJson("/config/channels/bulk-toggle-predefined", { enabled: enable, scope }),
+    { failure: "Failed to toggle channels" });
 
-    const answer = await postJson("/config/channels/bulk-toggle-predefined", { enabled: enable, scope });
+  if(!answer) {
 
-    if(answer.success) {
-
-      showToast((SCOPE_LABELS[scope] ?? "Predefined") + " channels " + (enable ? "enabled" : "disabled") + "." + PLAYLIST_HINT, { type: "success" });
-      channelTable.applyPatch(answer.patch);
-
-      if(answer.persistenceWarning) {
-
-        showToast(answer.persistenceWarning, { type: "warning" });
-      }
-    } else {
-
-      showToast(extractErrorMessage(answer, "Failed to toggle channels."), { type: "error" });
-    }
-  } catch(error) {
-
-    // eslint-disable-next-line no-console -- The toast says the channels did not change, so the console alone carries what failed.
-    console.error("Bulk channel toggle failed.", error);
-    showToast("Failed to toggle channels: " + thrownMessage(error), { type: "error" });
+    return;
   }
+
+  const focus = undoMayFocus(inQuickActions);
+  const label = SCOPE_LABELS[scope] ?? "Predefined";
+
+  channelTable.applyPatch(answer.patch);
+  offerChannelsUndo(label + " channels " + (enable ? "enabled" : "disabled") + "." + PLAYLIST_HINT, { focus, previous: answer.previous,
+    route: "/config/channels/restore-predefined", type: "success", words: label + " channels restored." });
+  showPersistenceWarning(answer);
 }
 
 /**
@@ -160,29 +131,21 @@ export async function autoNumberChannels(): Promise<void> {
   // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty attribute names no direction, so it falls back as an absent one does.
   const sortDirection = table ? (table.getAttribute("data-sort-dir") || "asc") : "asc";
 
-  try {
+  const answer = await requestAnswer<UndoableAnswer>(async () => postJson("/config/channels/auto-number", { sortDirection, sortField, start }),
+    { failure: "Failed to auto-number channels" });
 
-    const answer = await postJson<UndoableAnswer>("/config/channels/auto-number", { sortDirection, sortField, start });
+  if(!answer) {
 
-    if(answer.success) {
-
-      const focus = undoMayFocus(inQuickActions);
-
-      channelTable.applyPatch(answer.patch);
-
-      // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty message says nothing, so the fallback stands in as for an absent one.
-      offerChannelsUndo((answer.message || "Channels numbered.") + tagFilterNote(answer.patch), { focus, previous: answer.previous, type: "success",
-        words: "Channel numbers restored." });
-    } else {
-
-      showToast(extractErrorMessage(answer, "Failed to auto-number channels."), { type: "error" });
-    }
-  } catch(error) {
-
-    // eslint-disable-next-line no-console -- The toast says the channels were not numbered, so the console alone carries what failed.
-    console.error("Channel auto-numbering failed.", error);
-    showToast("Failed to auto-number channels: " + thrownMessage(error), { type: "error" });
+    return;
   }
+
+  const focus = undoMayFocus(inQuickActions);
+
+  channelTable.applyPatch(answer.patch);
+
+  // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty message says nothing, so the fallback stands in as for an absent one.
+  offerChannelsUndo((answer.message || "Channels numbered.") + tagFilterNote(answer.patch), { focus, previous: answer.previous, type: "success",
+    words: "Channel numbers restored." });
 }
 
 /**
@@ -192,29 +155,20 @@ export async function autoNumberChannels(): Promise<void> {
  */
 export async function bulkToggleHdhr(enable: boolean): Promise<void> {
 
-  try {
+  const answer = await requestAnswer<UndoableAnswer>(async () => postJson("/config/channels/hdhr-bulk", { enable }), { failure: "Failed to update HDHR settings" });
 
-    const answer = await postJson<UndoableAnswer>("/config/channels/hdhr-bulk", { enable });
+  if(!answer) {
 
-    if(answer.success) {
-
-      const focus = undoMayFocus(inQuickActions);
-
-      channelTable.applyPatch(answer.patch);
-
-      // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty message says nothing, so the fallback stands in as for an absent one.
-      offerChannelsUndo((answer.message || "HDHR settings updated.") + tagFilterNote(answer.patch), { focus, previous: answer.previous, type: "success",
-        words: "HDHomeRun lineup restored." });
-    } else {
-
-      showToast(extractErrorMessage(answer, "Failed to update HDHR settings."), { type: "error" });
-    }
-  } catch(error) {
-
-    // eslint-disable-next-line no-console -- The toast says the lineup did not change, so the console alone carries what failed.
-    console.error("HDHR bulk toggle failed.", error);
-    showToast("Failed to update HDHR settings: " + thrownMessage(error), { type: "error" });
+    return;
   }
+
+  const focus = undoMayFocus(inQuickActions);
+
+  channelTable.applyPatch(answer.patch);
+
+  // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty message says nothing, so the fallback stands in as for an absent one.
+  offerChannelsUndo((answer.message || "HDHR settings updated.") + tagFilterNote(answer.patch), { focus, previous: answer.previous, type: "success",
+    words: "HDHomeRun lineup restored." });
 }
 
 /**
@@ -226,26 +180,18 @@ export async function bulkToggleHdhr(enable: boolean): Promise<void> {
  */
 export async function bulkToggleTag(tag: string, add: boolean): Promise<void> {
 
-  try {
+  const answer = await requestAnswer<UndoableAnswer>(async () => postJson("/config/channels/bulk-tags", { action: add ? "add" : "remove", tag }),
+    { failure: "Failed to update tags" });
 
-    const answer = await postJson<UndoableAnswer>("/config/channels/bulk-tags", { action: add ? "add" : "remove", tag });
+  if(!answer) {
 
-    if(answer.success) {
-
-      const focus = undoMayFocus(inQuickActions);
-
-      // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty message says nothing, so the fallback stands in as for an absent one.
-      applyTagResponse(answer, answer.message || "Tags updated.", { filterNote: true, undo: { focus, words: "Channel tags restored." } });
-    } else {
-
-      showToast(extractErrorMessage(answer, "Failed to update tags."), { type: "error" });
-    }
-  } catch(error) {
-
-    // eslint-disable-next-line no-console -- The toast says the tags did not change, so the console alone carries what failed.
-    console.error("Bulk tag update failed.", error);
-    showToast("Failed to update tags: " + thrownMessage(error), { type: "error" });
+    return;
   }
+
+  const focus = undoMayFocus(inQuickActions);
+
+  // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty message says nothing, so the fallback stands in as for an absent one.
+  applyTagResponse(answer, answer.message || "Tags updated.", { filterNote: true, undo: { focus, words: "Channel tags restored." } });
 }
 
 /**

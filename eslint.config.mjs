@@ -818,19 +818,19 @@ const browserRunIgnores = ["src/webui/**/*.ts"];
 // The clock-port, config-write-entry and log-format-arguments blocks read this one list.
 const nodeRuntimeIgnores = [ ...testOnlyIgnores, ...browserRunIgnores, "src/capture/extension/**" ];
 
-// A cast or a type predicate to Markup, refused outside the markup helper, the one module that makes a Markup by declaration, so every other module builds markup
-// through the helper's joins and escapes. The selectors read a cast whose written type is Markup by that name, written with as or in angle brackets, and a type
-// predicate naming it; a cast to a type that holds Markup inside another, such as Markup[] or a record of Markup, and a cast through another name for the type
-// are not read.
+// A cast or a type predicate to Markup outside the markup helper, the one module that makes a Markup by declaration, reported as an error in a file the browser
+// runs and at the preset's warning in a server file, so every other module builds markup through the helper's joins and escapes. The selectors read a cast
+// whose written type is Markup by that name, written with as or in angle brackets, and a type predicate naming it; a cast to a type that holds Markup inside
+// another, such as Markup[] or a record of Markup, and a cast through another name for the type are not read.
 const markupCasts = [{
 
   message: "Build Markup through html(), joinMarkup() or escapeHtml(), because src/utils/markup.shared.ts is the one module that declares a value to be Markup.",
   selector: ":matches(TSAsExpression, TSTypeAssertion)[typeAnnotation.typeName.name=Markup], TSTypePredicate[typeAnnotation.typeAnnotation.typeName.name=Markup]"
 }];
 
-// A write of markup into the page outside the page's sink module, refused so every placement goes through placeMarkup() or insertMarkup(), whose markup
-// parameter takes Markup: an assignment, = or +=, to a member named innerHTML or outerHTML, dotted or a bracketed literal, and a call of a member named
-// insertAdjacentHTML or setHTMLUnsafe. A read of innerHTML or outerHTML stays open.
+// A write of markup into the page outside the page's sink module in the forms these selectors name, refused so a placement in them goes through placeMarkup()
+// or insertMarkup(), whose markup parameter takes Markup: an assignment, = or +=, to a member named innerHTML or outerHTML, dotted or a bracketed literal, and a
+// call of a member named insertAdjacentHTML or setHTMLUnsafe. A read of innerHTML or outerHTML stays open, as does a write in a form the selectors do not name.
 const markupSinks = [{
 
   message: "Place markup through placeMarkup() or insertMarkup() of src/webui/kit/dom.ts, whose markup parameters take Markup.",
@@ -860,11 +860,13 @@ export default hbPluginUtils({
    * favor of the webui-imports rule, and the block scoped to the src TypeScript sources less the test-only list enforces that rule, so a page module reaches only
    * page modules and shared files, a shared file only shared files, and no other file a page module. The block scoped to the src TypeScript sources less the
    * test-only list and the browser-shipped files, and the block scoped to the browser-shipped files less the test-only list, the markup helper and the page's
-   * sink module, each refuse a cast or a type predicate to Markup through no-restricted-syntax, so only the markup helper declares a value to be Markup, and the
-   * second also refuses a write of markup into the page, so every placement goes through the page's sink module, src/webui/kit/dom.ts. The block scoped to the
-   * markup helper alone refuses the write and exempts the helper from the cast ban, and the block scoped to the page's sink module alone refuses the cast and
-   * exempts the module from the sink check, so each browser-shipped file outside the test-only list reads exactly one of these blocks. A block's setting for a
-   * rule replaces an earlier block's, so each carries the entries the preset sets for the files it reaches, at the preset's severity there.
+   * sink module, each report a cast or a type predicate to Markup through no-restricted-syntax, the first at the preset's warning and the second as an error,
+   * so only the markup helper declares a value to be Markup, and the second also refuses a write of markup into the page in the forms its sink selectors name,
+   * an assignment to a member named innerHTML or outerHTML and a call of a member named insertAdjacentHTML or setHTMLUnsafe, so a placement in those forms goes
+   * through the page's sink module, src/webui/kit/dom.ts. The block scoped to the markup helper alone refuses the write and exempts the helper from the cast
+   * ban, and the block scoped to the page's sink module alone refuses the cast and exempts the module from the sink check, so each browser-shipped file outside
+   * the test-only list reads exactly one of these blocks. A block's setting for a rule replaces an earlier block's, so each carries the entries the preset sets
+   * for the files it reaches, at the preset's severity there.
    */
   extraConfigs: [
     {

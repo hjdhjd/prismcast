@@ -2,16 +2,16 @@
  *
  * userConfig.test.ts: Unit tests for the pure-function surface of the user-config layer - the DEFAULTS shape, the CONFIG_METADATA structure that
  * drives the UI, and the small primitives (getNestedValue/setNestedValue/isEqualToDefault) plus the capture corrections, the store's write normalization, and
- * the UI-tab/section accessors - and for one write through the configuration store itself, which shows the store's write hook storing corrected capture
+ * the settings sections reader - and for one write through the configuration store itself, which shows the store's write hook storing corrected capture
  * values. The merge priority order, env var handling, and filterDefaults are covered in userConfig.merge.test.ts.
  */
 import { CONFIG_METADATA, DEFAULTS, PROCESS_FIELDS, applyCaptureModeRetirementMigration, collectStoredCorrections,
-  correctCaptureValues, correctStoredDeviceId, formatDisplayQuantity, formatDisplayValue, formatStorageQuantity, getAdvancedSections,
-  getNestedValue, getReactivityClass, getSettingByPath, getSettingsTabSections, getUITabs, isEqualToDefault, mergeConfiguration, mutateConfig,
-  normalizeStoredConfig, readConfig, setNestedValue } from "./userConfig.ts";
+  correctCaptureValues, correctStoredDeviceId, formatDisplayQuantity, formatDisplayValue, formatStorageQuantity, getNestedValue, getReactivityClass,
+  getSettingByPath, getSettingsSections, isEqualToDefault, mergeConfiguration, mutateConfig, normalizeStoredConfig, readConfig, setNestedValue } from "./userConfig.ts";
 import type { Config, ReactivityClass } from "../types/index.ts";
 import { LOG, validateDeviceId } from "../utils/index.ts";
 import type { ProcessFieldPath, UserConfig } from "./userConfig.ts";
+import { SETTINGS_TAB, SETTINGS_TABS } from "./uiTabs.shared.ts";
 import { describe, test } from "node:test";
 import { listConfigLeafPaths, withTempDir } from "../testing.helpers.ts";
 import { CONFIG } from "./index.ts";
@@ -612,30 +612,50 @@ describe("display formatting", () => {
   });
 });
 
-describe("getSettingsTabSections", () => {
+describe("getSettingsSections", () => {
 
-  test("returns the explicit Settings tab sections in declared order", () => {
+  test("every setting stands in exactly one section of one subtab, and no section stands empty", () => {
 
-    const sections = getSettingsTabSections();
+    // Every section of every settings tab, read through the one reader the page renders from, with the places each setting stands in. A setting the table left
+    // out would show nowhere and one it named again would show its field again under the same name, so each must stand in exactly one place.
+    const places = new Map<string, string[]>();
 
-    assert.deepEqual(sections.map((s) => s.id), [ "server", "browser", "capture", "hdhr" ]);
+    for(const tab of SETTINGS_TABS) {
+
+      for(const section of getSettingsSections(tab.id)) {
+
+        assert.ok(section.settings.length > 0, tab.id + "/" + section.id + " holds a setting");
+
+        for(const setting of section.settings) {
+
+          places.set(setting.path, [ ...(places.get(setting.path) ?? []), tab.id + "/" + section.id ]);
+        }
+      }
+    }
+
+    for(const setting of Object.values(CONFIG_METADATA).flat()) {
+
+      assert.equal((places.get(setting.path) ?? []).length, 1, setting.path + " stands in exactly one section of one subtab: " +
+        JSON.stringify(places.get(setting.path) ?? []));
+    }
   });
 
-  test("the capture section lists the capture-at-preset setting directly after the quality preset", () => {
+  test("the video quality section lists the capture-at-preset setting directly after the quality preset", () => {
 
-    // A path the sections leave out falls to the Advanced tab, so the placement is read from the section the Settings tab renders.
-    const paths = getSettingsTabSections().find((s) => s.id === "capture")?.settings.map((s) => s.path) ?? [];
+    // The placement is read from the section General renders the quality preset in.
+    const paths = getSettingsSections(SETTINGS_TAB.id).find((s) => s.id === "video-quality")?.settings.map((s) => s.path) ?? [];
     const preset = paths.indexOf("streaming.qualityPreset");
 
-    assert.ok(preset >= 0, "precondition: the capture section lists the quality preset");
+    assert.ok(preset >= 0, "precondition: the video quality section lists the quality preset");
     assert.equal(paths[preset + 1], "streaming.captureAtPreset", "the capture-at-preset setting follows the quality preset");
   });
 
-  test("the Video Bitrate Mode entry declares the modes, the next-stream class and VIDEO_BITRATE_MODE, and follows the video bitrate in the capture section", () => {
+  test("the Video Bitrate Mode entry declares the modes, the next-stream class and VIDEO_BITRATE_MODE, and follows the video bitrate in the video quality " +
+    "section", () => {
 
     // The entry's valid values are the typed list itself, so the settings form offers exactly the modes the configuration's type holds.
     const setting = getSettingByPath("streaming.videoBitrateMode");
-    const paths = getSettingsTabSections().find((s) => s.id === "capture")?.settings.map((s) => s.path) ?? [];
+    const paths = getSettingsSections(SETTINGS_TAB.id).find((s) => s.id === "video-quality")?.settings.map((s) => s.path) ?? [];
     const bitrate = paths.indexOf("streaming.videoBitsPerSecond");
 
     assert.ok(setting, "precondition: the Video Bitrate Mode entry exists");
@@ -643,74 +663,8 @@ describe("getSettingsTabSections", () => {
     assert.equal(setting.reactivity, "next-stream", "a saved mode reaches the next stream");
     assert.equal(setting.envVar, "VIDEO_BITRATE_MODE", "and VIDEO_BITRATE_MODE sets it");
     assert.equal(setting.lockoutKey, "videoBitrateMode", "its control is decided by the bitrate mode's lockout provider");
-    assert.ok(bitrate >= 0, "precondition: the capture section lists the video bitrate");
+    assert.ok(bitrate >= 0, "precondition: the video quality section lists the video bitrate");
     assert.equal(paths[bitrate + 1], "streaming.videoBitrateMode", "the bitrate mode follows the video bitrate");
-  });
-
-  test("each section's settings array contains resolved SettingMetadata entries", () => {
-
-    const sections = getSettingsTabSections();
-    const server = sections.find((s) => s.id === "server");
-
-    assert.ok(server, "server section should be present in getSettingsTabSections result");
-    assert.ok(server.settings.some((s) => s.path === "server.port"), "server section should include the server.port setting");
-  });
-
-  test("orphan paths in SETTINGS_TAB_SECTIONS are silently filtered (defensive)", () => {
-
-    /* The source documents that a path in SETTINGS_TAB_SECTIONS that does not resolve to a CONFIG_METADATA entry is dropped during derivation rather than
-     * throwing. SETTINGS_TAB_SECTIONS is module-private and holds no orphan path, so this row cannot drive one through the filter; what it asserts is that every
-     * resolved section setting carries a path.
-     */
-    const sections = getSettingsTabSections();
-
-    for(const section of sections) {
-
-      for(const setting of section.settings) {
-
-        assert.ok((typeof setting.path === "string") && (setting.path.length > 0), "every surviving setting has a defined dotted path");
-      }
-    }
-  });
-});
-
-describe("getUITabs", () => {
-
-  test("returns the Settings and Advanced tabs", () => {
-
-    const tabs = getUITabs();
-
-    assert.equal(tabs.length, 2);
-    assert.equal(tabs[0]?.id, "settings");
-    assert.equal(tabs[1]?.id, "advanced");
-  });
-
-  test("Advanced tab does not duplicate any Settings-tab paths", () => {
-
-    const tabs = getUITabs();
-    const settingsPaths = new Set(tabs[0]!.settings.map((s) => s.path));
-
-    for(const setting of tabs[1]!.settings) {
-
-      assert.equal(settingsPaths.has(setting.path), false, "Advanced tab contains Settings path: " + setting.path);
-    }
-  });
-});
-
-describe("getAdvancedSections", () => {
-
-  test("returns sections grouped by category in the documented order", () => {
-
-    const sections = getAdvancedSections();
-
-    // ADVANCED_SECTION_META declares: channelsDvr, hls, logging, paths, playback, recovery, streaming. Subset relation is what we lock - some categories may
-    // be empty depending on what's promoted to the Settings tab.
-    const ids = sections.map((s) => s.id);
-
-    for(const id of ids) {
-
-      assert.ok([ "channelsDvr", "hls", "logging", "paths", "playback", "recovery", "streaming" ].includes(id), id + " is one of the documented advanced categories");
-    }
   });
 });
 

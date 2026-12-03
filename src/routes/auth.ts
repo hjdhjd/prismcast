@@ -164,7 +164,7 @@ export function setupAuthEndpoint(app: Express): void {
 
     if(result.success) {
 
-      sendSuccess(res, { message: "Login mode started. Finish logging in through the browser window." });
+      sendSuccess(res, { message: "Login mode started. Finish logging in through the Chrome window." });
     } else {
 
       sendConflictError(res, result.error ?? "Login mode could not be started.");

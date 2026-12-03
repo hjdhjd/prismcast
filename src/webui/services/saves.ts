@@ -1,7 +1,7 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * saves.ts: The Services tab's controls that save as they change: the automatic-ranking switch, each service's anchor and each service's automatic login switch,
- * with the note a login switch opens.
+ * with the note a login switch opens. Each shows its own new state, so a save that lands says nothing more.
  */
 import type { AutomaticLoginSave, AutomaticRankingSave, ServiceAnchorSave } from "../../routes/config/channels/endpoints/service.shared.ts";
 import { ancestorOf, attributeOf, elementIn, placeMarkup } from "../kit/dom.ts";
@@ -19,48 +19,40 @@ const rankingSave = createImmediateSave<AutomaticRankingSave>({
 
   body: (_key, enabled) => ({ enabled }),
   failure: () => "Failed to save automatic ranking",
-  landed: (_key, answer) => answer.enabled ? "Automatic ranking is on." : "Automatic ranking is off.",
   url: "/config/automatic-ranking"
 });
 
 // Each service's anchor, keyed by its tag. A refusal leaves every anchor to the panel the queue puts back, which reads each as the server last answered it, and a
-// failed request to the panel the queue reads afresh, which reads each as the server holds it. A landing names the service by its row.
+// failed request to the panel the queue reads afresh, which reads each as the server holds it.
 const anchorSave = createImmediateSave<ServiceAnchorSave>({
 
   body: (service, anchored) => ({ anchored, service }),
   failure: () => "Failed to save the service anchor",
-  landed: (service, answer) => (serviceRowOf(servicesSection(), service)?.getAttribute("data-name") ?? service) + (answer.anchored ? " is anchored." : " is released."),
   url: "/config/service-anchors"
 });
 
-/* Each service's automatic login switch, keyed by its tag. Its landing and its failure words name the switch by the label its row's switch carries and the service
- * by the row's name, so each reads in the form the server rendered for that service. A refusal puts the switches back: with a list saved the queue puts back the
- * panel last accepted, and with none saved the queue puts back no panel and runs the switch's restore, which sets every switch box to the state the panel last
- * accepted holds for it. A failed request reads the panel afresh, whose landing sets every switch box to the state the server holds, and the same put-back runs only
- * where that read does not go through. The queue runs the restore once however many switch saves the failure ended, and every save it discarded has left the queue
- * by then, so the one pass reaches the box of each of them, another service's among them.
+/* Each service's automatic login switch, keyed by its tag. Its failure words name the switch by the label its row's switch carries, so they read in the form the
+ * server rendered for that service. A refusal puts the switches back: with a list saved the queue puts back the panel last accepted, and with none saved the
+ * queue puts back no panel and runs the switch's restore, which sets every switch box to the state the panel last accepted holds for it. A failed request reads
+ * the panel afresh, whose landing sets every switch box to the state the server holds, and the same put-back runs only where that read does not go through. The
+ * queue runs the restore once however many switch saves the failure ended, and every save it discarded has left the queue by then, so the one pass reaches the
+ * box of each of them, another service's among them.
  */
 const loginSave = createImmediateSave<AutomaticLoginSave>({
 
   body: (service, enabled) => ({ enabled, service }),
-  failure: (service) => "Failed to save the " + loginWords(service).label + " switch",
-  landed: (service, answer) => {
-
-    const { label, name } = loginWords(service);
-
-    return label + " is " + (answer.enabled ? "on" : "off") + " for " + name + ".";
-  },
+  failure: (service) => "Failed to save the " + loginLabel(service) + " switch",
   restore: restoreLoginSwitches,
   url: "/config/automatic-login"
 });
 
 /**
- * Reads the words a service's automatic login switch is named by: the label its row's switch carries and the row's name.
+ * Reads the label a service's automatic login switch carries, the words its failure names the switch by.
  * @param service - The service's tag.
- * @returns The label and the name.
+ * @returns The label.
  * @throws An Error naming the service when the panel holds no row for it.
  */
-function loginWords(service: string): { readonly label: string; readonly name: string } {
+function loginLabel(service: string): string {
 
   const row = serviceRowOf(servicesSection(), service);
 
@@ -69,7 +61,7 @@ function loginWords(service: string): { readonly label: string; readonly name: s
     throw new Error("The Services panel holds no row for " + service + ".");
   }
 
-  return { label: attributeOf(elementIn(row, LOGIN_SWITCH, HTMLInputElement), "data-label"), name: attributeOf(row, "data-name") };
+  return attributeOf(elementIn(row, LOGIN_SWITCH, HTMLInputElement), "data-label");
 }
 
 // Set every automatic login switch box to the state the panel last accepted holds for it.

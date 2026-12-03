@@ -13,8 +13,8 @@
  *   4. Construct a happy-dom Window with every timeout's delay capped at zero, intervals keeping theirs, and with a stand-in for AbortSignal.timeout whose
  *      signals end only when a row runs them out through runTimeLimits(). The Window's URL is pointed at the bootApp listener so relative-URL fetch calls from
  *      the page's code resolve against the production server.
- *   5. Load the served HTML into the Window. happy-dom evaluates no script of its own, and a module tag the parser meets is refused by happy-dom itself, which
- *      writes the refusal to the Window's console, where no row reads it.
+ *   5. Load the served HTML into the Window, each option its markup marks selected selected as a browser's parser selects it. happy-dom evaluates no script of
+ *      its own, and a module tag the parser meets is refused by happy-dom itself, which writes the refusal to the Window's console, where no row reads it.
  *   6. Install the top layer stand-in on the Window's document, described below, and the browser's own rule for the hidden attribute.
  *   7. Run the page's entry modules through runEntryModules(), or one module through importModule(path), each loaded from its TypeScript source under src/
  *      through Node's module linker (test/helpers/modules.helpers.ts), which needs node --experimental-vm-modules.
@@ -68,8 +68,8 @@
  * inner integration context.
  */
 import type { BootedApp, DisposableIntegrationContext } from "./integration.helpers.ts";
+import type { Document, HTMLOptionElement } from "happy-dom";
 import { bootApp, createIntegrationContext, initializePersistence } from "./integration.helpers.ts";
-import type { Document } from "happy-dom";
 import type { ModuleNamespace } from "./modules.helpers.ts";
 import { Window } from "happy-dom";
 import assert from "node:assert/strict";
@@ -331,6 +331,13 @@ export async function createDomTestContext(options?: DomTestContextOptions): Pro
   // Load the served HTML. We use document.write() because it accepts a full HTML document (DOCTYPE + html + head + body), parses it, and replaces the
   // current document tree in one call.
   window.document.write(html);
+
+  // A browser's parser selects the option its markup marks selected, and happy-dom's selects the option before it where the marked one stands third or later in
+  // its select, so each marked option is selected once the page is written, and the page reads every select as the server rendered it, as it does in a browser.
+  for(const option of window.document.querySelectorAll<HTMLOptionElement>("option[selected]")) {
+
+    option.selected = true;
+  }
 
   // The stand-in's rule goes into the head the served HTML wrote, ahead of the page's own sheets, and the rule for the hidden attribute beside it.
   installTopLayer(window);

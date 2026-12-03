@@ -1,6 +1,6 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * tabGroups.shared.ts: The landing page's tab groups: the main tabs and the subtabs of the Channels and Configuration tabs, which the server's markup and the
+ * tabGroups.shared.ts: The landing page's tab groups: the main tabs and the subtabs of the Channels and Settings tabs, which the server's markup and the
  * page's tab selection read.
  */
 import { SETTINGS_TABS } from "../../config/uiTabs.shared.ts";
@@ -49,7 +49,7 @@ export const MAIN_TABS = [
   { id: "overview", label: "Overview" },
   { id: "channels", label: "Channels" },
   { id: "logs", label: "Logs" },
-  { id: "config", label: "Configuration" },
+  { id: "config", label: "Settings" },
   { id: "api", label: "API Reference" },
   { id: "help", label: "Help" }
 ] as const satisfies readonly TabEntry[];
@@ -79,7 +79,7 @@ export const CHANNELS_SUBTAB_GROUP: SubtabGroup = {
   storageKey: "prismcast-channels-subtab"
 };
 
-// The Configuration tab's subtabs: the settings tabs, then Backup.
+// The Settings tab's subtabs: the settings tabs, then Backup.
 export const CONFIG_SUBTABS: readonly TabEntry[] = [ ...SETTINGS_TABS.map((tab) => ({ id: tab.id, label: tab.displayName })), { id: "backup", label: "Backup" } ];
 
 export const CONFIG_SUBTAB_GROUP: SubtabGroup = {

@@ -433,7 +433,7 @@ export async function unminimizeWindow(extension: CaptureExtension, windowId: nu
      * will not report itself restored would convert a presentation fault into a stream failure, which is strictly worse than capturing against a window whose
      * state we have named in the log.
      */
-    LOG.warn("The browser window did not report a completed restore within %s, so capture continues with the window in its reported state of %s.",
+    LOG.warn("The Chrome window did not report a completed restore within %s, so capture continues with the window in its reported state of %s.",
       formatProseDuration(WINDOW_RESTORE_CEILING_MS), outcome.value ?? "unknown");
   } else {
 
@@ -556,7 +556,7 @@ async function openTab(browser: Browser, context: OpenSharedWindowTabContext): P
 
     if(retriesSpent) {
 
-      LOG.warn("A tab could not be opened in PrismCast's own browser window, so Chrome chose the window for it.");
+      LOG.warn("A tab could not be opened in PrismCast's own Chrome window, so Chrome chose the window for it.");
     } else {
 
       LOG.debug("browser:lifecycle", "A tab was created the plain way: %s.", formatError(reason));

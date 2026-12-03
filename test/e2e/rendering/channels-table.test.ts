@@ -2026,8 +2026,7 @@ describe("generateChannelsPanel - every menu item is a button", () => {
     const moreMenu = panel.slice(moreStart, panel.indexOf("\n</div>", moreStart));
     const moreItems = items(moreMenu);
 
-    for(const label of [ "Add Channel", "Browse Service Channels", "Manage Tags", "Service Setup", "Import Channels (JSON)", "Import M3U Playlist",
-      "Export Channels (JSON)" ]) {
+    for(const label of [ "Add Channel", "Browse Service Channels", "Manage Tags", "Service Setup", "Import Channels", "Import M3U Playlist", "Download Channels" ]) {
 
       assert.ok(toolbarItems.some((item) => item.endsWith(" " + label)), "the toolbar offers " + label);
     }

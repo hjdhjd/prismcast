@@ -342,7 +342,8 @@ describe("channels/tagDropdown: the tags cell in Chrome", () => {
 
   test("a save that leaves its row out of the narrowed tag filter lands on the tags button of the next row the filter shows", async () => {
 
-    // The filter shows the Local rows alone, abc and nbc, with cnn's News row between them hidden, and the save takes Local off abc.
+    // The filter shows the Local rows alone, abc and nbc, with cnn's News row between them hidden, and the save takes Local off abc. The menu closes with
+    // Shift+Tab off its first box, a close that saves, since Escape cancels.
     await using row = await openRow(chrome());
 
     await row.load("/#channels");
@@ -358,10 +359,16 @@ describe("channels/tagDropdown: the tags cell in Chrome", () => {
       if(box) {
 
         box.checked = false;
-        box.focus();
       }
+
+      document.querySelector<HTMLInputElement>("#inline-tag-portal .inline-tag-checkbox")?.focus();
     });
-    await untilRebuilt(row, tagsButton("abc"), async () => row.page.keyboard.press("Escape"));
+    await untilRebuilt(row, tagsButton("abc"), async () => {
+
+      await row.page.keyboard.down("Shift");
+      await row.page.keyboard.press("Tab");
+      await row.page.keyboard.up("Shift");
+    });
 
     assert.equal(await tagFiltered(row, "abc"), true, "precondition: the filter hides the saved row");
     assert.equal(await holdsFocus(row, tagsButton("nbc")), true, "the next row the filter shows holds the focus");

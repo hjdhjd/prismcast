@@ -415,29 +415,6 @@ describe("channels/inlineEdit: startInlineEdit (channel number / station ID)", (
 
 describe("channels/tagDropdown: toggleInlineTagDropdown (the tags cell)", () => {
 
-  test("Escape on the open dropdown closes it through the save hook, which sends the change it holds", async () => {
-
-    await using ctx = await openLandingPage();
-
-    installFetchSpy(ctx);
-    ctx.evaluate(TAGS_BUTTON + ".click();");
-    await ctx.flushAsync();
-
-    const tag = ctx.evaluate("(() => { const box = Array.from(document.querySelectorAll('#inline-tag-portal .inline-tag-checkbox')).find((b) => !b.checked); " +
-      "box.checked = true; box.focus(); return box.getAttribute('data-tag'); })()") as string;
-
-    ctx.evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' }));");
-    await ctx.flushAsync();
-
-    const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
-
-    assert.equal(ctx.evaluate("document.getElementById('inline-tag-portal').matches(':popover-open')"), false, "Escape closes the dropdown");
-    assert.equal(calls.length, 1, "the close sends one save");
-    assert.equal(calls[0]!.url, "/config/channels/abc");
-    assert.equal(calls[0]!.method, "PATCH");
-    assert.ok((JSON.parse(calls[0]!.body ?? "{}") as { tags: string[] }).tags.includes(tag), "carrying the tag the box added");
-  });
-
   /* A key's press on the abc row's tags button: the focus on it and the click a browser makes of the key, whose detail reads 0. The page hides the Tags column
    * until the column picker shows it, and a menu's close gives the focus back only to a control the page renders, so the column shows first, as the picker
    * leaves it.
@@ -463,20 +440,39 @@ describe("channels/tagDropdown: toggleInlineTagDropdown (the tags cell)", () => 
     assert.equal((ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[]).length, 0, "and a dropdown holding no change sends nothing");
   });
 
-  test("a change then Escape sends its save and lands on the button of the row the save rebuilt", async () => {
+  test("a change then Shift+Tab off the menu's first box sends its save and lands on the button of the row the save rebuilt", async () => {
 
     await using ctx = await openLandingPage();
 
     ctx.evaluate(pressTags + "window.harnessOldTags = " + TAGS_BUTTON + ";");
     await ctx.flushAsync();
-    ctx.evaluate("(() => { const box = document.querySelector('#inline-tag-portal .inline-tag-checkbox[data-tag=\"News\"]'); box.checked = true; box.focus(); })();");
-    ctx.evaluate(escape);
+    ctx.evaluate("(() => { document.querySelector('#inline-tag-portal .inline-tag-checkbox[data-tag=\"News\"]').checked = true; " +
+      "document.querySelector('#inline-tag-portal .inline-tag-checkbox').focus(); })();");
+    ctx.evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Tab', shiftKey: true }));");
     await ctx.flushAsync();
 
     assert.equal(ctx.evaluate("document.querySelector('#display-row-abc .col-tags').getAttribute('data-tags')"), "Local,News",
       "precondition: the row is the save's render");
     assert.equal(ctx.evaluate("window.harnessOldTags.isConnected"), false, "precondition: the save rebuilt the row");
     assert.equal(ctx.evaluate("document.activeElement === " + TAGS_BUTTON), true, "the rebuilt row's button holds the focus");
+  });
+
+  test("Escape after a change closes the menu with no save, so the row keeps the tags it had", async () => {
+
+    await using ctx = await openLandingPage();
+
+    const rowTags = "document.querySelector('#display-row-abc .col-tags').getAttribute('data-tags')";
+    const before = ctx.evaluate(rowTags);
+
+    ctx.evaluate(pressTags);
+    await ctx.flushAsync();
+    ctx.evaluate("(() => { const box = document.querySelector('#inline-tag-portal .inline-tag-checkbox[data-tag=\"News\"]'); box.checked = true; box.focus(); })();");
+    ctx.evaluate(escape);
+    await ctx.flushAsync();
+
+    assert.equal(ctx.evaluate("document.getElementById('inline-tag-portal').matches(':popover-open')"), false, "precondition: Escape closes the menu");
+    assert.equal(ctx.evaluate(rowTags), before, "the row keeps the tags it had");
+    assert.equal(ctx.evaluate("document.activeElement === " + TAGS_BUTTON), true, "and the focus lands on the cell's button");
   });
 
   test("a mouse's open of the dropdown moves no focus", async () => {
@@ -1551,7 +1547,8 @@ describe("channels/editor: the edit form the server builds when the user opens E
     await ctx.flushAsync();
     await releaseHeld(ctx, EDIT_FORM_REQUEST, "The edit form could not be built.");
 
-    assert.deepEqual(settled(ctx).toasts, [{ text: "The edit form could not be built.", type: "error" }], "the refusal should show as an error toast");
+    assert.deepEqual(settled(ctx).toasts, [{ text: "Failed to load the channel editor: The edit form could not be built.", type: "error" }],
+      "the refusal should show as an error toast");
     assert.equal(hiddenOf(ctx, "display-row-abc"), false, "the display row should stay on screen");
     assert.equal(openEditor(ctx), null, "no form should be placed");
   });
@@ -1738,7 +1735,8 @@ describe("channels/editor: the edit form the server builds when the user opens E
     await ctx.flushAsync();
     await releaseHeld(ctx, EDIT_FORM_REQUEST, "The edit form could not be built.");
 
-    assert.deepEqual(settled(ctx).toasts, [{ text: "The edit form could not be built.", type: "error" }], "the refusal should show as an error toast");
+    assert.deepEqual(settled(ctx).toasts, [{ text: "Failed to load the channel editor: The edit form could not be built.", type: "error" }],
+      "the refusal should show as an error toast");
     assert.equal(openEditor(ctx), null, "the form older than its channel should close");
     assert.equal(hiddenOf(ctx, "display-row-abc"), false, "the display row should show again");
     assert.equal(rowHdhrRendered(ctx, "abc"), false, "the display row should be the update's render");
@@ -1756,7 +1754,8 @@ describe("channels/editor: the edit form the server builds when the user opens E
     ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed During Wait';");
     await releaseHeld(ctx, EDIT_FORM_REQUEST, "The edit form could not be built.");
 
-    assert.deepEqual(settled(ctx).toasts, [{ text: "The edit form could not be built.", type: "error" }], "the refusal should show as an error toast");
+    assert.deepEqual(settled(ctx).toasts, [{ text: "Failed to load the channel editor: The edit form could not be built.", type: "error" }],
+      "the refusal should show as an error toast");
     assert.ok(isMarkedForm(ctx), "the typed form should stay open");
     assert.equal(valueOf(ctx, "edit-name-abc"), "Typed During Wait", "the typed value should be intact");
     assert.equal(hiddenOf(ctx, "display-row-abc"), false, "the display row should stay shown behind the open form");
@@ -2264,7 +2263,8 @@ describe("channels/columns: toggleColumn", () => {
     ctx.evaluate("window.harnessExports.toggleColumn(document.getElementById('tc-cb'))");
     await ctx.flushAsync();
 
-    assert.deepEqual(settled(ctx).toasts, [{ text: UNKNOWN_COLUMN_MESSAGE, type: "error" }], "the refusal should show as an error toast");
+    assert.deepEqual(settled(ctx).toasts, [{ text: "Failed to save the display preferences: " + UNKNOWN_COLUMN_MESSAGE, type: "error" }],
+      "the refusal should show as an error toast");
     assert.equal(ctx.evaluate("document.getElementById('tc-cb').checked"), true, "the checkbox should read shown again");
     assert.equal(ctx.evaluate("document.querySelector('.channel-table').classList.contains('hide-channelNumber')"), false, "the column should show again");
     assert.equal(hiddenOf(ctx, "quick-action-autonumber"), false, "the column's Quick Action should show again");
@@ -2370,7 +2370,8 @@ describe("channels/columns: the columns and the service list a page is served wi
         " window.harnessExports.toggleColumn(cb); })();");
       await ctx.flushAsync();
 
-      assert.deepEqual(settled(ctx).toasts, [{ text: UNKNOWN_COLUMN_MESSAGE, type: "error" }], "the column refusal should show as an error toast");
+      assert.deepEqual(settled(ctx).toasts, [{ text: "Failed to save the display preferences: " + UNKNOWN_COLUMN_MESSAGE, type: "error" }],
+        "the column refusal should show as an error toast");
       assert.deepEqual(checkedColumns(), ["channelNumber"], "the picker should check the served column alone again");
       assert.equal(ctx.evaluate("document.querySelector('.channel-table').classList.contains('hide-col-chnum')"), false, "the served column should still show");
 
@@ -2378,8 +2379,8 @@ describe("channels/columns: the columns and the service list a page is served wi
         " box.dispatchEvent(new Event('change', { bubbles: true })); })();");
       await ctx.flushAsync();
 
-      assert.deepEqual(settled(ctx).toasts, [ { text: UNKNOWN_COLUMN_MESSAGE, type: "error" }, { text: UNKNOWN_SERVICE_MESSAGE, type: "error" } ],
-        "the list's refusal should show as an error toast");
+      assert.deepEqual(settled(ctx).toasts, [ { text: "Failed to save the display preferences: " + UNKNOWN_COLUMN_MESSAGE, type: "error" },
+        { text: "Failed to save your services: " + UNKNOWN_SERVICE_MESSAGE, type: "error" } ], "the list's refusal should show as an error toast");
       assert.deepEqual(checkedServices(), [tag], "the tab should check the served service alone again");
     } finally {
 

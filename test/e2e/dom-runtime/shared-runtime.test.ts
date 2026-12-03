@@ -502,17 +502,18 @@ describe("kit/displayPrefs: persistDisplayPrefs", () => {
   });
 
   /* The answer each row stubs is the envelope the route sends: a refusal carries UNKNOWN_COLUMN_MESSAGE, the validator's sentence for a column it does not know,
-   * and a success carries nothing the page shows, while a request that fails never answers. The promise the call returns is read back through the page, as
-   * the column toggle awaits it.
+   * and a success carries nothing the page shows, while a request that fails never answers and says why with the sentence it rejected with. The promise the call
+   * returns is read back through the page, as the column toggle awaits it.
    */
   for(const { answer, name, outcome, toasts } of [
     { answer: "Promise.resolve({ json: () => Promise.resolve(" + JSON.stringify({ error: UNKNOWN_COLUMN_MESSAGE, success: false }) + "), ok: false })",
-      name: "the server refuses", outcome: "refused", toasts: [{ error: true, text: UNKNOWN_COLUMN_MESSAGE }] },
+      name: "the server refuses", outcome: "refused", toasts: [{ error: true, text: "Failed to save the display preferences: " + UNKNOWN_COLUMN_MESSAGE }] },
     { answer: "Promise.resolve({ json: () => Promise.resolve({ success: true }), ok: true })", name: "the server accepts", outcome: "saved", toasts: [] },
-    { answer: "Promise.reject(new Error('The request failed.'))", name: "whose request fails", outcome: "failed", toasts: [] }
+    { answer: "Promise.reject(new Error('The request failed.'))", name: "whose request fails", outcome: "failed",
+      toasts: [{ error: true, text: "Failed to save the display preferences: The request failed." }] }
   ]) {
 
-    test("a save " + name + " shows " + ((toasts.length > 0) ? "its refusal as an error toast" : "nothing") + " and resolves to '" + outcome + "'",
+    test("a save " + name + " shows " + ((toasts.length > 0) ? "why as an error toast" : "nothing") + " and resolves to '" + outcome + "'",
       async () => {
 
         await using ctx = await openLandingPage();
@@ -524,7 +525,7 @@ describe("kit/displayPrefs: persistDisplayPrefs", () => {
         const shown = ctx.evaluateJson("Array.from(document.querySelectorAll('#toast-container .toast'), (toast) => ({ error: toast.classList.contains('error'), " +
           "text: toast.firstChild.textContent }))") as { error: boolean; text: string }[];
 
-        assert.deepEqual(shown, toasts, (toasts.length > 0) ? "the refusal should show as an error toast" : "no toast should show");
+        assert.deepEqual(shown, toasts, (toasts.length > 0) ? "the sentence saying why should show as an error toast" : "no toast should show");
         assert.equal(ctx.evaluate("window.harnessOutcome"), outcome, "the call should resolve to the save's outcome");
       });
   }
@@ -585,11 +586,11 @@ describe("kit/subtabs: createSubtabSwitch", () => {
   test("clicking a subtab button invokes switchFn with that button's data-attr", async () => {
 
     /* Each subtab bar's buttons carry their feature's action, which the dispatcher routes to the bar's switch with the subtab the pressed button names. A fresh
-     * visit selects the Settings subtab, so we click the Advanced button of the served Configuration bar and verify the root element records the click target.
+     * visit selects the General subtab, so we click the Advanced button of the served Settings bar and verify the root element records the click target.
      */
     await using ctx = await openLandingPage();
 
-    // Click the Advanced button. The dispatcher should run the Configuration bar's switch with 'advanced'.
+    // Click the Advanced button. The dispatcher should run the Settings bar's switch with 'advanced'.
     ctx.evaluate("document.querySelector('.subtab-btn[data-subtab=\"advanced\"]').click()");
 
     assert.equal(ctx.document.documentElement.getAttribute("data-active-config-subtab"), "advanced", "clicking the advanced button should select the advanced subtab");
@@ -2807,7 +2808,8 @@ describe("kit/channelTable: the channelTable object", () => {
     const shown = ctx.evaluateJson("Array.from(document.querySelectorAll('#toast-container .toast'), (toast) => ({ error: toast.classList.contains('error'), " +
       "text: toast.firstChild.textContent }))") as { error: boolean; text: string }[];
 
-    assert.deepEqual(shown, [{ error: true, text: UNKNOWN_SORT_FIELD_MESSAGE }], "the refusal should show as an error toast");
+    assert.deepEqual(shown, [{ error: true, text: "Failed to save the display preferences: " + UNKNOWN_SORT_FIELD_MESSAGE }],
+      "the refusal should show as an error toast");
     assert.equal(ctx.evaluate("document.querySelector('.channel-table').getAttribute('data-sort-field')"), "name", "the table should stay sorted as clicked");
   });
 

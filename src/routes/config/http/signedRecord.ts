@@ -23,9 +23,9 @@ import { isUnchangedRecord } from "../../../config/userChannels.ts";
 export const UNDO_REFUSED_MESSAGE = "This change can no longer be undone.";
 
 /**
- * The kinds of record an Undo puts back: a write of the channels file, and a deleted profile.
+ * The kinds of record an Undo puts back: a write of the channels file, a write of the disabled predefined list, and a deleted profile.
  */
-export type SignedRecordKind = "channels" | "profile";
+export type SignedRecordKind = "channels" | "disabledPredefined" | "profile";
 
 // The signing key, made as the process starts and stored nowhere.
 const SIGNING_KEY = randomBytes(32);

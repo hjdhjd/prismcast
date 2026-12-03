@@ -520,9 +520,10 @@ describe("the page's dialogs in Chrome", () => {
 
     await row.page.evaluate(async (module) => module.runProfileTest("dialogs.example.test", { matchSelector: ".tile" }), profileTest);
 
-    assert.deepEqual(await check(), { color: errorText, open: true, sentence: "Check failed." },
-      "a check the server answers as failed says so in the error text's color");
-    assert.deepEqual(await check(), { color: errorText, open: true, sentence: "Check request failed." }, "and so does a check whose request fails");
+    assert.deepEqual(await check(), { color: errorText, open: true, sentence: "Check failed: No page." },
+      "a check the server answers as failed says so and why in the error text's color");
+    assert.deepEqual(await check(), { color: errorText, open: true, sentence: "Check request failed: Failed to fetch" },
+      "and so does a check whose request fails, with Chrome's own reason");
   });
 
   test("the toast host's box stands at the window's upper right with a dialog open and with none, with no border of the browser's", async () => {
@@ -543,9 +544,13 @@ describe("the page's dialogs in Chrome", () => {
     await row.load("/#channels");
     await openManageTags(row);
 
-    // A tag added through the dialog shows its toast while the dialog stands open.
+    // A tag's delete through the dialog shows its toast while the dialog stands open. The tag is added there first, a create showing no toast of its own.
+    const deleteButton = "#tag-manager-modal [data-click-action=\"" + ACTIONS.deleteTag + "\"][data-tag-name=\"hostplace\"]";
+
     await row.page.type("#tag-manager-input", "hostplace");
     await row.page.keyboard.press("Enter");
+    await row.page.waitForSelector(deleteButton);
+    await row.page.click(deleteButton);
     await row.page.waitForFunction(() => Array.from(document.querySelectorAll("#toast-container .toast")).some((toast) => toast.textContent.includes("hostplace")));
 
     assert.deepEqual(await readHost(), { borders: [ "0px", "0px", "0px", "0px" ], parent: "tag-manager-modal", right: 20, top: 72 },

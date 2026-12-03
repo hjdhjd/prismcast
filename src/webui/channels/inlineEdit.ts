@@ -4,7 +4,7 @@
  * each row has in flight.
  */
 import { attributeOf, placeMarkup } from "../kit/dom.ts";
-import { extractErrorMessage, readAnswer, thrownMessage } from "../kit/answers.ts";
+import { readAnswer, requestAnswer } from "../kit/answers.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { Answer } from "../kit/answers.ts";
 import type { ChannelSave } from "../../routes/config/channels/endpoints/crud.shared.ts";
@@ -12,16 +12,6 @@ import type { Nullable } from "../../types/common.shared.ts";
 import { channelTable } from "../kit/channelTable.ts";
 import { markupOf } from "../../utils/markup.shared.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
-import { showToast } from "../kit/toast.ts";
-
-/**
- * A channel edit's answer and whether its response's status was ok.
- */
-interface ChannelEditAnswer {
-
-  readonly answer: Answer<ChannelSave>;
-  readonly ok: boolean;
-}
 
 /* The saves in flight per channel key, the cell editor's and the inline tag dropdown's. Each is tracked as the promise of its request together with what follows it,
  * the patch it applies and the cell editor's close. The channel editor awaits its row's saves before it opens, so the editor opens on the rows they render rather
@@ -70,18 +60,16 @@ export function rowSavesOf(key: string): Nullable<ReadonlySet<Promise<void>>> {
  * Sends a partial update of a channel's record from its row: its cell editor's, its HDHomeRun box's and the inline tag menu's.
  * @param key - The channel's key.
  * @param body - The fields the update changes.
- * @returns The answer and whether the response's status was ok.
+ * @returns The answer.
  */
-export async function patchChannel(key: string, body: Readonly<Record<string, unknown>>): Promise<ChannelEditAnswer> {
+export async function patchChannel(key: string, body: Readonly<Record<string, unknown>>): Promise<Answer<ChannelSave>> {
 
-  const response = await fetch("/config/channels/" + encodeURIComponent(key), {
+  return readAnswer<ChannelSave>(await fetch("/config/channels/" + encodeURIComponent(key), {
 
     body: JSON.stringify(body),
     headers: { "Accept": "application/json", "Content-Type": "application/json" },
     method: "PATCH"
-  });
-
-  return { answer: await readAnswer<ChannelSave>(response), ok: response.ok };
+  }));
 }
 
 /**
@@ -166,22 +154,11 @@ export function startInlineEdit(td: HTMLElement): void {
 
     await trackRowSave(key, async () => {
 
-      try {
+      const answer = await requestAnswer(async () => patchChannel(key, body), { failure: "Failed to save" });
 
-        const { answer, ok } = await patchChannel(key, body);
+      if(answer) {
 
-        if(ok && answer.success) {
-
-          channelTable.applyPatch(answer.patch);
-        } else {
-
-          showToast(extractErrorMessage(answer, "Failed to save."), { type: "error" });
-        }
-      } catch(error) {
-
-        // eslint-disable-next-line no-console -- The toast says the value did not save, so the console alone carries what failed.
-        console.error("Channel inline edit failed.", error);
-        showToast("Failed to save: " + thrownMessage(error), { type: "error" });
+        channelTable.applyPatch(answer.patch);
       }
 
       closeCell();
@@ -220,24 +197,13 @@ export function startInlineEdit(td: HTMLElement): void {
 export async function toggleHdhr(checkbox: HTMLInputElement): Promise<void> {
 
   const key = attributeOf(checkbox, "data-key");
+  const answer = await requestAnswer(async () => patchChannel(key, { hdhrEnabled: checkbox.checked }), { failure: "Failed to update HDHR setting" });
 
-  try {
+  if(answer) {
 
-    const { answer, ok } = await patchChannel(key, { hdhrEnabled: checkbox.checked });
+    channelTable.applyPatch(answer.patch);
 
-    if(ok && answer.success) {
-
-      channelTable.applyPatch(answer.patch);
-
-      return;
-    }
-
-    showToast(extractErrorMessage(answer, "Failed to update HDHR setting."), { type: "error" });
-  } catch(error) {
-
-    // eslint-disable-next-line no-console -- The toast says the setting did not save, so the console alone carries what failed.
-    console.error("HDHR setting update failed.", error);
-    showToast("Failed to update HDHR setting: " + thrownMessage(error), { type: "error" });
+    return;
   }
 
   if(checkbox.isConnected) {

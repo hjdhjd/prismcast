@@ -5,7 +5,7 @@
 import type { SourceOrdersReset, SourceOrdersRestore } from "../../routes/config/channels/endpoints/service.shared.ts";
 import { UNDO_TOAST_MS, offerUndo, restoreOutcomes, undoMayFocus } from "../kit/undo.ts";
 import { applySavedServiceOrder, queueServicesSave } from "./saveQueue.ts";
-import { extractErrorMessage, postJson, readAnswer, thrownMessage } from "../kit/answers.ts";
+import { failureOutcomes, postJson, readAnswer } from "../kit/answers.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 import { showToast } from "../kit/toast.ts";
@@ -38,12 +38,7 @@ export function resetSourceOrders(): void {
 
   void queueServicesSave<SourceOrdersReset>({
 
-    fail: (error) => {
-
-      // eslint-disable-next-line no-console -- The toast says the orders did not reset, so the console alone carries what failed.
-      console.error("The channel orders failed to reset.", error);
-      showToast("Failed to reset the channel orders: " + thrownMessage(error), { type: "error" });
-    },
+    ...failureOutcomes("Failed to reset the channel orders"),
     land: (answer) => {
 
       const focus = undoMayFocus((element) => element.matches("[data-click-action=\"" + ACTIONS.resetSourceOrders + "\"]"));
@@ -64,11 +59,7 @@ export function resetSourceOrders(): void {
         restoreSourceOrders(previous);
       }, type: "success" });
     },
-    post: async (options) => readAnswer<SourceOrdersReset>(await fetch("/config/channels/reset-sources", { method: "POST", ...options })),
-    refuse: (answer) => {
-
-      showToast(extractErrorMessage(answer, "Failed to reset the channel orders."), { type: "error" });
-    }
+    post: async (options) => readAnswer<SourceOrdersReset>(await fetch("/config/channels/reset-sources", { method: "POST", ...options }))
   });
 }
 

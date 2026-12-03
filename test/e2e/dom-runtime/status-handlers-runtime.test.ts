@@ -1048,9 +1048,9 @@ describe("status/handlers: updateSystemStatus (DOM mutator)", () => {
     })();
   });
 
-  test("renders 'Browser offline' when browser.connected is false", () => {
+  test("renders 'Chrome offline' when browser.connected is false", () => {
 
-    /* The offline branch swaps the color and appends a label. We assert the literal 'Browser offline' so a regression that renamed the label surfaces here.
+    /* The offline branch swaps the color and appends a label. We assert the literal 'Chrome offline' so a regression that renamed the label surfaces here.
      */
     return (async (): Promise<void> => {
 
@@ -1062,7 +1062,7 @@ describe("status/handlers: updateSystemStatus (DOM mutator)", () => {
 
       const healthEl = ctx.document.getElementById("system-health");
 
-      assert.match(healthEl?.innerHTML ?? "", /Browser offline/);
+      assert.match(healthEl?.innerHTML ?? "", /Chrome offline/);
       assert.equal(healthEl?.querySelector(".status-dot")?.getAttribute("data-health"), "error", "offline state must name the error state on its dot");
     })();
   });
@@ -1083,19 +1083,19 @@ describe("status/handlers: updateSystemStatus (DOM mutator)", () => {
 
       const healthEl = ctx.document.getElementById("system-health");
 
-      assert.match(healthEl?.innerHTML ?? "", /Browser relaunch pending/);
+      assert.match(healthEl?.innerHTML ?? "", /Chrome relaunch pending/);
 
-      const tooltip = "The browser could not start a capture. It is re-checked periodically and relaunches as soon as no stream is active, and new tunes are " +
+      const tooltip = "Chrome could not start a capture. It is re-checked periodically and relaunches as soon as no stream is active, and new tunes are " +
         "refused until it can start one.";
 
       assert.ok((healthEl?.innerHTML ?? "").includes("title=\"" + tooltip + "\""), "the label carries a tooltip explaining the refusal");
-      assert.doesNotMatch(healthEl?.innerHTML ?? "", /Browser offline/, "a marked but connected browser is not offline");
+      assert.doesNotMatch(healthEl?.innerHTML ?? "", /Chrome offline/, "a marked but connected browser is not offline");
       assert.equal(healthEl?.querySelector(".status-dot")?.getAttribute("data-health"), "recovering",
         "the relaunch-pending state must name the recovering state on its dot");
     })();
   });
 
-  test("renders 'Browser offline' rather than relaunch-pending when a marked browser is also disconnected", () => {
+  test("renders 'Chrome offline' rather than relaunch-pending when a marked browser is also disconnected", () => {
 
     // Precedence at the interface, matching the health endpoint's: a disconnected browser is serving nothing, so it outranks a mark that says it can still serve
     // what it started. A branch order that tested the mark first would render the wrong state here.
@@ -1109,8 +1109,8 @@ describe("status/handlers: updateSystemStatus (DOM mutator)", () => {
 
       const healthEl = ctx.document.getElementById("system-health");
 
-      assert.match(healthEl?.innerHTML ?? "", /Browser offline/);
-      assert.doesNotMatch(healthEl?.innerHTML ?? "", /Browser relaunch pending/, "disconnected outranks the mark");
+      assert.match(healthEl?.innerHTML ?? "", /Chrome offline/);
+      assert.doesNotMatch(healthEl?.innerHTML ?? "", /Chrome relaunch pending/, "disconnected outranks the mark");
       assert.equal(healthEl?.querySelector(".status-dot")?.getAttribute("data-health"), "error", "offline state must name the error state on its dot");
     })();
   });
@@ -1157,8 +1157,8 @@ describe("status/handlers: updateSystemStatus (DOM mutator)", () => {
   // Each browser state the indicator shows, with the health state its dot names and the name the health panel's state line takes for it.
   for(const { browser, health, name } of [
     { browser: { captureImpaired: false, connected: true }, health: "healthy", name: "Ready" },
-    { browser: { captureImpaired: false, connected: false }, health: "error", name: "Browser offline" },
-    { browser: { captureImpaired: true, connected: true }, health: "recovering", name: "Browser relaunch pending" }
+    { browser: { captureImpaired: false, connected: false }, health: "error", name: "Chrome offline" },
+    { browser: { captureImpaired: true, connected: true }, health: "recovering", name: "Chrome relaunch pending" }
   ]) {
 
     test("names the " + name + " state in the health panel's state line as it writes the indicator's dot", () => {
@@ -2753,7 +2753,7 @@ describe("status/handlers: handleSystemStatusChanged (SSE handler)", () => {
       handlers.handleSystemStatusChanged({ browser: { captureImpaired: false, connected: false }, streams: { active: 2, limit: 10 } }, harness.ctx);
 
       assert.equal(harness.ctx.state.systemData?.browser.connected, false);
-      assert.match(ctx.document.getElementById("system-health")?.innerHTML ?? "", /Browser offline/);
+      assert.match(ctx.document.getElementById("system-health")?.innerHTML ?? "", /Chrome offline/);
       assert.equal(ctx.document.getElementById("stream-count")?.textContent, "2/10 streams");
     })();
   });

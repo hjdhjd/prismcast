@@ -38,7 +38,7 @@ import { stylesheetAddress } from "../stylesheet.ts";
  *    working with channels, and system requirements
  * 2. Channels - Channel management (enable/disable, edit, sources) plus the Services and Custom Profiles subtabs
  * 3. Logs - Real-time log viewer for troubleshooting
- * 4. Configuration - Server settings and advanced tuning options, with a Backup subtab
+ * 4. Settings - Server settings and advanced tuning options, with a Backup subtab
  * 5. API Reference - Documentation for all HTTP endpoints
  * 6. Help - updating instructions, backup and migration guidance, display and resolution requirements, platform notes, troubleshooting, and known
  *    limitations
@@ -292,7 +292,7 @@ export function setupRootEndpoint(app: Express): void {
     // Cancel.
     const restartModal = generateWizardModal({
 
-      body: joinMarkup([ html("<p>Configuration saved. <span id=\"restart-stream-count\">0</span> active stream(s) will be interrupted if you restart now.</p>"),
+      body: joinMarkup([ html("<p>Settings saved. <span id=\"restart-stream-count\">0</span> active stream(s) will be interrupted if you restart now.</p>"),
         html("<div class=\"restart-modal-status\">Waiting for streams to end...</div>") ], "\n"),
       buttons: [
         { action: ACTIONS.cancelPendingRestart, escape: true, label: "Cancel", position: "right" },
@@ -320,7 +320,7 @@ export function setupRootEndpoint(app: Express): void {
       buttons: [{ action: ACTIONS.endLogin, label: "Done", position: "right", variant: "primary" }],
       closable: false,
       id: "login-modal",
-      title: "Channel Login"
+      title: "Service Login"
     });
 
     // The page's one question dialog, asked before an act that cannot be undone, into which each question writes its title, its sentence and the words of its way out and

@@ -1,7 +1,7 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * dom.ts: The page's typed reads of what the server always renders: an element on the page by its selector or its id, or inside an element it drew, the element a
- * control stands in, and an element's attribute. Beside the reads stand the page's markup sinks, the one place a page module puts markup into the page.
+ * control stands in, and an element's attribute. Beside the reads stand the page's markup sinks, where a page module puts markup into the page.
  */
 import type { Markup } from "../../utils/markup.shared.ts";
 
@@ -9,7 +9,8 @@ import type { Markup } from "../../utils/markup.shared.ts";
  * rather than a case a caller goes on through. A read of something the page may lack keeps its own branch for the absent case, outside these readers.
  *
  * The sinks, placeMarkup and insertMarkup, take their markup as Markup, which only the markup helper makes, so a plain string reaches the page as markup only
- * through the helper's escapes and joins. The lint configuration refuses a write of markup into the page anywhere else the browser runs, so every placement
+ * through the helper's escapes and joins. Anywhere else the browser runs, the lint configuration's sink check refuses the forms its selectors name, an
+ * assignment to a member named innerHTML or outerHTML and a call of a member named insertAdjacentHTML or setHTMLUnsafe, so a placement in any of those forms
  * goes through these two.
  */
 

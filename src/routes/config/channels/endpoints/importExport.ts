@@ -4,18 +4,20 @@
  *
  * Export produces a JSON snapshot of user channels with deltas resolved to full definitions (backward compatibility for the import validator that requires url), beside
  * the channels' source choices. Import JSON replaces all user channels atomically, and the source choices when the file carries them. Import M3U parses an M3U playlist,
- * validates each entry, and applies a skip/replace conflict policy.
+ * validates each entry, and applies a skip/replace conflict policy, its answer carrying the record of its write for an Undo.
  */
 import type { Channel, StoredChannelMap } from "../../../../types/index.ts";
 import type { Express, Request, Response } from "express";
 import { LOG, generateChannelKey, isPlainObject, parseM3U, sanitizeString, stringifySorted } from "../../../../utils/index.ts";
-import { describeVariantRefusal, getDefinedChannelKeys, getUserChannels, mutateChannels, parseChannelSources, resolveStoredChannel, validateChannelName,
-  validateChannelProfile, validateChannelUrl, validateImportedChannels } from "../../../../config/userChannels.ts";
+import { describeVariantRefusal, getDefinedChannelKeys, getUserChannels, mutateChannels, mutateChannelsRecorded, parseChannelSources, resolveStoredChannel,
+  validateChannelName, validateChannelProfile, validateChannelUrl, validateImportedChannels } from "../../../../config/userChannels.ts";
 import { hasProfilesParseError, isKnownProfile } from "../../../../config/userProfiles.ts";
 import { readRequestBody, sendSuccess, sendValidationError } from "../../http/envelope.ts";
 import type { M3uImport } from "./importExport.shared.ts";
+import type { UndoableAnswer } from "../../http/envelope.shared.ts";
 import type { UserChannel } from "../../../../config/userChannels.ts";
 import { buildChannelTablePatch } from "../table.ts";
+import { channelsPrevious } from "../../http/signedRecord.ts";
 import { currentProfileName } from "../../../../config/sites.ts";
 import { getChannelSources } from "../../../../config/services.ts";
 import { route } from "../http/handler.ts";
@@ -144,7 +146,8 @@ export function registerImportExportRoutes(app: Express): void {
     sendSuccess(res, { affectedKeys: allKeys, message });
   }));
 
-  // POST /config/channels/import-m3u - Import channels from an M3U playlist file.
+  // POST /config/channels/import-m3u - Import channels from an M3U playlist file. The answer carries the signed record of what the import wrote, which the page
+  // posts back to the channel restore for an Undo that takes each added channel away and returns each channel the import wrote over to how it stood.
   app.post("/config/channels/import-m3u", route("import channels", async (req: Request, res: Response) => {
 
     const body = readRequestBody<{ conflictMode?: string; content?: string }>(req, res);
@@ -247,7 +250,7 @@ export function registerImportExportRoutes(app: Express): void {
     }
 
     // Apply the validated entries inside the transactional mutation. Conflict detection happens against the current stored channels.
-    await mutateChannels((data) => {
+    const record = await mutateChannelsRecorded((data) => {
 
       for(const { channel, key } of validEntries) {
 
@@ -280,7 +283,8 @@ export function registerImportExportRoutes(app: Express): void {
 
     sendSuccess(res, {
 
-      data: { conflicts, errors: [ ...parseResult.errors, ...importErrors ], imported, replaced, skipped } satisfies M3uImport,
+      data: { conflicts, errors: [ ...parseResult.errors, ...importErrors ], imported, replaced, skipped, ...channelsPrevious(record) } satisfies
+        M3uImport & UndoableAnswer,
       patch
     });
   }));

@@ -246,7 +246,7 @@ export async function startLoginMode(url: string, service: Nullable<string> = nu
 
   if(!loginDeps || !browser?.connected) {
 
-    return { error: "Browser is not connected.", success: false };
+    return { error: "Chrome is not connected.", success: false };
   }
 
   // Claim login mode before the first await, so a start arriving during this one's awaits finds it taken. The claim holds no tab until the browser hands one over.

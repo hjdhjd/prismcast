@@ -3346,11 +3346,11 @@ describe("requestLoginCheck - a site's login check", () => {
     describe("the startup pass over flagged rows", () => {
 
       // The lines the pass logs, each a format whose every %s is the service's name, and the skip line, whose last %s is the reason.
-      const CONFIRMED = "%s is logged in: its page, read as the browser started, showed it signed in.";
-      const LOGGED_OUT = "%s still needs you to log in: its page, read as the browser started, showed it signed out. Log in to %s from the alert at the top of " +
+      const CONFIRMED = "%s is logged in: its page, read as Chrome started, showed it signed in.";
+      const LOGGED_OUT = "%s still needs you to log in: its page, read as Chrome started, showed it signed out. Log in to %s from the alert at the top of " +
         "PrismCast's web page, or from any %s channel's login icon in the channel table.";
-      const UNDECIDED_LINE = "The page of %s, read as the browser started, could not tell whether it is logged in, so it stays marked as needing login.";
-      const SKIP = "The page of %s is left unread as the browser started, since %s.";
+      const UNDECIDED_LINE = "The page of %s, read as Chrome started, could not tell whether it is logged in, so it stays marked as needing login.";
+      const SKIP = "The page of %s is left unread as Chrome started, since %s.";
 
       /**
        * Reads the skip reasons the pass logged at debug, in order.

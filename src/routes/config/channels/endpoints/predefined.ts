@@ -1,6 +1,6 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * predefined.ts: Predefined channel enable/disable endpoints.
+ * predefined.ts: Predefined channel enable/disable endpoints, and the restore that undoes a scope's toggle.
  *
  * Toggles predefined channels without deleting their definitions. Disabled channels remain in the lineup but are hidden from streaming and the playlist. State
  * lives in user config's disabledPredefined list - a deliberate choice since the state belongs to "which predefineds are active" rather than to the channel
@@ -10,7 +10,12 @@ import type { Express, Request, Response } from "express";
 import { LOG, readTextField } from "../../../../utils/index.ts";
 import { UNSAVED_CHANGE_WARNING, readRequestBody, sendSuccess, sendValidationError } from "../../http/envelope.ts";
 import { disablePredefinedChannels, enablePredefinedChannels, getEastWithPacificPredefinedKeys, getPacificPredefinedKeys, getPredefinedChannels,
-  isPredefinedChannel } from "../../../../config/userChannels.ts";
+  isPredefinedChannel, restoreDisabledPredefined } from "../../../../config/userChannels.ts";
+import { readSignedRecord, signRecord } from "../../http/signedRecord.ts";
+import type { ChannelsRestored } from "./restore.shared.ts";
+import type { ListChange } from "../../../../config/userChannels.ts";
+import type { UndoableAnswer } from "../../http/envelope.shared.ts";
+import { restoredMessage } from "./restore.ts";
 import { route } from "../http/handler.ts";
 
 type BulkScope = "all" | "east" | "pacific";
@@ -62,7 +67,9 @@ export function registerPredefinedRoutes(app: Express): void {
     sendSuccess(res, { affectedKeys: [key], persistenceWarning: persisted ? undefined : UNSAVED_CHANGE_WARNING });
   }));
 
-  // POST /config/channels/bulk-toggle-predefined - Toggle predefined channels by scope (all, pacific, east).
+  /* POST /config/channels/bulk-toggle-predefined - Toggle predefined channels by scope (all, pacific, east). The answer carries the signed record of the keys the
+   * toggle added to the disabled list and removed from it, which the page posts back for an Undo, and none when the list already stood as the toggle asked.
+   */
   app.post("/config/channels/bulk-toggle-predefined", route("toggle channels", async (req: Request, res: Response) => {
 
     const body = readRequestBody<{ enabled?: boolean; scope?: string }>(req, res);
@@ -118,12 +125,42 @@ export function registerPredefinedRoutes(app: Express): void {
 
     // Route through the shared enable/disable helpers so every path that mutates the disabled-predefined list goes through the same implementation. No separate
     // inline branches - the helpers handle the subtractive/additive set manipulation and the CONFIG sync.
-    const { persisted } = await (enabled ? enablePredefinedChannels(targetKeys) : disablePredefinedChannels(targetKeys));
+    const { change, persisted } = await (enabled ? enablePredefinedChannels(targetKeys) : disablePredefinedChannels(targetKeys));
 
     const scopeLabel = (scope === "all") ? "All" : (scope === "pacific") ? "Pacific" : "East";
 
     LOG.info("%s predefined channels %s (%d affected).", scopeLabel, enabled ? "enabled" : "disabled", targetKeys.length);
 
-    sendSuccess(res, { affectedKeys: targetKeys, persistenceWarning: persisted ? undefined : UNSAVED_CHANGE_WARNING });
+    sendSuccess(res, { affectedKeys: targetKeys,
+      data: (((change.added.length + change.removed.length) === 0) ? {} : { previous: signRecord("disabledPredefined", change) }) satisfies UndoableAnswer,
+      persistenceWarning: persisted ? undefined : UNSAVED_CHANGE_WARNING });
+  }));
+
+  /* POST /config/channels/restore-predefined - Put back the disabled list a scope's toggle changed: the signed record its answer carried in previous, whose keys
+   * go back in one write by the rules of restoreDisabledPredefined, over whatever a later write left, so a channel disabled or enabled one by one before the toggle
+   * stays as it stood. A key already standing as it stood before the toggle is passed over, and the answer counts what went back and what was passed over.
+   */
+  app.post("/config/channels/restore-predefined", route("undo the change", async (req: Request, res: Response) => {
+
+    const record = readSignedRecord<ListChange>(req, res, "disabledPredefined");
+
+    if(!record) {
+
+      return;
+    }
+
+    const { change, persisted } = await restoreDisabledPredefined(record);
+    const moved = [ ...change.added, ...change.removed ];
+    const passedOver = record.added.length + record.removed.length - moved.length;
+
+    LOG.info("A predefined channel change was restored: %d channels went back and %d were passed over.", moved.length, passedOver);
+
+    sendSuccess(res, {
+
+      affectedKeys: moved,
+      data: { passedOver, playlistHint: moved.length > 0, restored: moved.length } satisfies ChannelsRestored,
+      message: restoredMessage(moved.length, passedOver),
+      persistenceWarning: persisted ? undefined : UNSAVED_CHANGE_WARNING
+    });
   }));
 }

@@ -20,13 +20,13 @@ export const SEEDED_DEVICE_ID = "e2370904";
  * The error message the double's read failure throws from a mutation, the file store's own wording for a file it could not read, carrying the reason the
  * double's permission failure gives. It is written out rather than composed, so a change to the store's wording reddens the rows that match it.
  */
-export const READ_FAILURE_MESSAGE = "The configuration file /memory/config.json could not be read (EACCES: permission denied), so nothing was written.";
+export const READ_FAILURE_MESSAGE = "The settings file /memory/config.json could not be read (EACCES: permission denied), so nothing was written.";
 
 /**
  * The error message the double's write failure throws from a mutation once its callback has run and before its follow-up, standing in for a write or a readback
  * the file store reports failed.
  */
-export const WRITE_FAILURE_MESSAGE = "The configuration file /memory/config.json could not be written.";
+export const WRITE_FAILURE_MESSAGE = "The settings file /memory/config.json could not be written.";
 
 /**
  * An in-memory ConfigStore whose state a row reads and assigns on the object it holds: the file it stores, the failure a row arms, and how many reads and writes
@@ -69,12 +69,12 @@ export function makeMemoryConfigStore(file: UserConfig = {}): MemoryConfigStore 
 
         case "parse": {
 
-          throw new FileStoreParseError("configuration", "/memory/config.json", "Unexpected token.");
+          throw new FileStoreParseError("settings", "/memory/config.json", "Unexpected token.");
         }
 
         case "read": {
 
-          throw new FileStoreReadError("configuration", "/memory/config.json", new Error("EACCES: permission denied"));
+          throw new FileStoreReadError("settings", "/memory/config.json", new Error("EACCES: permission denied"));
         }
 
         default: {

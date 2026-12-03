@@ -1,7 +1,7 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * config-runtime.helpers.ts: The shared harness of the config-runtime suites in this folder, one suite per subject, which together are the DOM-runtime
- * coverage for the Configuration tab and the page's own flows: the settings form, the presets, the imports and exports, the channel table's controls and the
+ * coverage for the Settings tab and the page's own flows: the settings form, the presets, the imports and exports, the channel table's controls and the
  * channel editor, the Services tab, the restart dialog, the changelog and the login (src/webui/settings/, src/webui/system/, src/webui/channels/ and
  * src/webui/services/). These suites assert what the page's modules do when a synthetic browser runs them ("when submitSettingsForm runs against a real DOM, it
  * POSTs the right body and toggles the right controls").
@@ -445,7 +445,7 @@ export function saveResponse(members: Partial<SettingsSaveData & { message: stri
     activeStreams: 0,
     changes: { applied: [], deferred: [], nextStream: [], rejected: [] },
     deferred: false,
-    message: "Configuration saved.",
+    message: "Settings saved.",
     pending: [],
     success: true,
     willRestart: false
@@ -464,6 +464,9 @@ interface FetchRoute {
 
   // False for a refused answer.
   readonly ok?: boolean;
+
+  // The status the answer carries, which a row names for a server failure's answer and leaves out for every other.
+  readonly status?: number;
 
   // True for a request that fails rather than answers.
   readonly throws?: boolean;
@@ -485,8 +488,8 @@ interface SettledPage {
 }
 
 /**
- * Installs a fetch stub that answers by URL. Each route answers its body, a refused answer when ok is false, or a failed request when throws is set; a URL no
- * route names fails the request, so a row sees every request it did not plan for.
+ * Installs a fetch stub that answers by URL. Each route answers its body at the status it names, a refused answer when ok is false, or a failed request when
+ * throws is set; a URL no route names fails the request, so a row sees every request it did not plan for.
  * @param ctx - The DOM context.
  * @param routes - The answers keyed by URL.
  */
@@ -497,7 +500,7 @@ export function routeFetch(ctx: DisposableDomTestContext, routes: Readonly<Recor
     "window.fetch = (url) => {" +
     "  const route = window.harnessRoutes[url];" +
     "  if(!route || route.throws) return Promise.reject(new Error('The request failed.'));" +
-    "  return Promise.resolve({ ok: route.ok !== false, json: () => Promise.resolve(route.body || {}) });" +
+    "  return Promise.resolve({ ok: route.ok !== false, status: route.status, json: () => Promise.resolve(route.body || {}) });" +
     "};"
   );
 }

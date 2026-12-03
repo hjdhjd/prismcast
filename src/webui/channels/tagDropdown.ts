@@ -1,9 +1,9 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * tagDropdown.ts: The channel table's inline tag menu, one menu every row shares, which a row's tags cell opens and which saves the tags it changed as it closes.
+ * tagDropdown.ts: The channel table's inline tag menu, one menu every row shares, which a row's tags cell opens and which saves the tags it changed as it closes,
+ * unless Escape closes it.
  */
 import { ancestorOf, attributeOf } from "../kit/dom.ts";
-import { extractErrorMessage, thrownMessage } from "../kit/answers.ts";
 import { patchChannel, trackRowSave } from "./inlineEdit.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import { CHANNEL_MENU_IDS } from "../../routes/config/channels/menus.shared.ts";
@@ -11,10 +11,11 @@ import type { Nullable } from "../../types/common.shared.ts";
 import { channelTable } from "../kit/channelTable.ts";
 import { dropdowns } from "../kit/dropdowns.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
-import { showToast } from "../kit/toast.ts";
+import { requestAnswer } from "../kit/answers.ts";
 
 /* One menu serves every row: a press on a row's tags cell, whose button fills the cell, draws the boxes from the cell's data-tags attribute and names that button
- * as the menu's, and the hook that runs before the menu hides, on every close, saves the change it holds.
+ * as the menu's, and the hook that runs before the menu hides, on every close, saves the change it holds. Escape cancels, as it does in a table cell and in a
+ * tag's rename: the menu's cancel drops the open edit before that hook runs, so the row keeps the tags it had.
  */
 
 /**
@@ -71,22 +72,11 @@ export async function saveTagDropdownIfChanged(): Promise<void> {
 
   await trackRowSave(key, async () => {
 
-    try {
+    const answer = await requestAnswer(async () => patchChannel(key, { tags }), { failure: "Failed to update tags" });
 
-      const { answer } = await patchChannel(key, { tags });
+    if(answer) {
 
-      if(answer.success) {
-
-        channelTable.applyPatch(answer.patch);
-      } else {
-
-        showToast(extractErrorMessage(answer, "Failed to update tags."), { type: "error" });
-      }
-    } catch(error) {
-
-      // eslint-disable-next-line no-console -- The toast says the tags did not save, so the console alone carries what failed.
-      console.error("Tag edit failed to persist.", error);
-      showToast("Failed to update tags: " + thrownMessage(error), { type: "error" });
+      channelTable.applyPatch(answer.patch);
     }
   });
 }
@@ -130,7 +120,8 @@ export function toggleInlineTagDropdown(button: HTMLElement, event: Event): void
 }
 
 /**
- * Starts the inline tag menu: the hook that saves its change before it hides, which runs on every close so whatever closes the menu saves it, and its action.
+ * Starts the inline tag menu: the hook that saves its change before it hides, which saves it on every close but Escape's, the cancel that drops the change as
+ * Escape closes the menu, ahead of the hook, and its action.
  */
 export function startTagDropdown(): void {
 
@@ -139,6 +130,10 @@ export function startTagDropdown(): void {
     beforeHide: () => {
 
       void saveTagDropdownIfChanged();
+    },
+    cancel: () => {
+
+      activeTagDropdown = null;
     }
   });
 

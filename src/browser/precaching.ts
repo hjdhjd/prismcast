@@ -1691,7 +1691,7 @@ async function readFlaggedRows(deps: PrecachingDeps): Promise<void> {
 
       if("skip" in turn) {
 
-        LOG.debug("precache", "The page of %s is left unread as the browser started, since %s.", name, turn.skip);
+        LOG.debug("precache", "The page of %s is left unread as Chrome started, since %s.", name, turn.skip);
 
         continue;
       }
@@ -1809,21 +1809,21 @@ function answerFlaggedRowReading({ controller, deps, signIn, stood }: FlaggedRow
 
     case "confirmed": {
 
-      LOG.info("%s is logged in: its page, read as the browser started, showed it signed in.", name);
+      LOG.info("%s is logged in: its page, read as Chrome started, showed it signed in.", name);
 
       break;
     }
 
     case "loggedOut": {
 
-      LOG.info("%s still needs you to log in: its page, read as the browser started, showed it signed out." + LOG_IN_REMEDY, name, name, name);
+      LOG.info("%s still needs you to log in: its page, read as Chrome started, showed it signed out." + LOG_IN_REMEDY, name, name, name);
 
       break;
     }
 
     case "unconfirmed": {
 
-      LOG.debug("precache", "The page of %s, read as the browser started, could not tell whether it is logged in, so it stays marked as needing login.", name);
+      LOG.debug("precache", "The page of %s, read as Chrome started, could not tell whether it is logged in, so it stays marked as needing login.", name);
 
       break;
     }

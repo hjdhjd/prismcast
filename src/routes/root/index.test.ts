@@ -315,7 +315,7 @@ describe("setupRootEndpoint", () => {
 
     assert.match(body, /<dialog id="login-modal" class="wizard-modal" closedby="none" aria-labelledby="login-modal-title">/,
       "the modal renders closed as a dialog in the one shell its title names");
-    assert.ok(modal.includes("<h3 id=\"login-modal-title\">Channel Login</h3>"), "the modal carries its heading");
+    assert.ok(modal.includes("<h3 id=\"login-modal-title\">Service Login</h3>"), "the modal carries its heading");
     assert.ok(modal.includes(sentence), "the modal says new streams wait for Done");
     assert.ok(modal.includes("This login session will automatically close after 15 minutes.</p>\n" + sentence), "the sentence follows the modal's existing paragraph");
     assert.match(body, /data-click-action="end-login" type="button">Done<\/button>/, "Done button wired to the end-login action");

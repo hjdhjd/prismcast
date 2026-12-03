@@ -161,7 +161,7 @@ describe("setupStream - a browser that can no longer start captures", () => {
 
     await assert.rejects(setupStream(makeSetupOptions(stream.controller.signal), (): void => { /* No circuit break here. */ },
       makeDeps(refusal)), { constructor: StreamSetupError, statusCode: 503,
-      userMessage: "The browser could not start a capture. It is re-checked periodically and will relaunch as soon as nothing is using it. Please retry shortly." },
+      userMessage: "Chrome could not start a capture. It is re-checked periodically and will relaunch as soon as nothing is using it. Please retry shortly." },
     "the refusal reaches the caller as a 503 carrying the impairment message");
 
     assert.deepEqual(purposes, ["capture"], "the establishment declared the capture purpose, so the refusal landed before a page existed");

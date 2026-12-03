@@ -766,7 +766,7 @@ export function monitorPlaybackHealth(
   const canReplaceTab = (): boolean => (onTabReplacement !== undefined) && (deps.getCaptureImpairment() === null);
 
   // The reason a replacement cannot proceed, put into words in one place so every message that has to explain a decline says the same thing.
-  const tabReplacementUnavailableReason = (): string => (onTabReplacement ? "the browser can no longer start captures" : "no tab replacement handler");
+  const tabReplacementUnavailableReason = (): string => (onTabReplacement ? "Chrome can no longer start captures" : "no tab replacement handler");
 
   // Segment production state. We watch the segment index on every tick to detect capture pipeline death, whether spontaneous or left behind by a recovery that
   // reported success: a dead pipeline stops producing segments while the video element appears healthy.

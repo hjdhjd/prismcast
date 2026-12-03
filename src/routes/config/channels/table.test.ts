@@ -6,8 +6,8 @@
  * exercised end-to-end by the panel route handlers; we test only that they return non-empty strings and include the expected key fragments rather than diffing
  * the full markup.
  */
-import { CHANNEL_KEY_PATTERN, TAG_NAME_PATTERN, getActiveTagVocabulary, getChannelEffectiveTags, getChannelListing, initializeUserChannels, mutateChannels,
-  setTagRegistry, transformChannelTags } from "../../../config/userChannels.ts";
+import { CHANNEL_KEY_PATTERN, getActiveTagVocabulary, getChannelEffectiveTags, getChannelListing, initializeUserChannels, mutateChannels, setTagRegistry,
+  transformChannelTags } from "../../../config/userChannels.ts";
 import { OPTIONAL_COLUMNS, VALID_OPTIONAL_COLUMNS, buildChannelTablePatch, buildChannelTableState, generateChannelRowHtml, generateChannelToolbar,
   generateChannelsPanel, generateTagFilterContent, generateTagManagerBody } from "./table.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
@@ -17,6 +17,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { ACTIONS } from "../../clientActions.shared.ts";
 import { CONFIG } from "../../../config/index.ts";
 import type { MarkedTune } from "../../../config/health.ts";
+import { TAG_NAME_PATTERN } from "../../../config/userChannels.shared.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import { VALID_SORT_FIELDS } from "../../../config/channelSort.ts";
 import assert from "node:assert/strict";

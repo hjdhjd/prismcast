@@ -4,15 +4,22 @@
  */
 import { attributeOf, pageElement, placeMarkup } from "./dom.ts";
 import type { Markup } from "../../utils/markup.shared.ts";
+import type { Nullable } from "../../types/common.shared.ts";
+import { askDiscardChanges } from "./question.ts";
 import { modalDialog } from "./modal.ts";
 
 /* Each wizard provides its own rendering and validation, and the controller keeps the step and the highest step visited, draws the step markers, validates before
  * it advances, shows the step's error, and opens and closes the modal. The wizard's step count is not configured: the controller reads it, each time it needs one,
- * from the .wizard-step markers generateWizardModal rendered from the wizard's steps into the steps container, and a modal that renders no steps has none.
+ * from the .wizard-step markers generateWizardModal rendered from the wizard's steps into the steps container, and a modal that renders no steps has none. The
+ * controller answers the count to its wizard too, so a wizard names its last step by the steps the server rendered.
  *
  * A step marker's press is its onclick property, set at each render, because the marker stays on the page while its step changes and a listener added at each
  * render would stack one more each time. The Back, Next and close buttons are wired once, as the controller is created, under the page's signal, since the modal
  * the server renders lives as long as the page.
+ *
+ * The X, which the dialog's Escape presses, is the close a stray press or key reaches, so a wizard holding work its close would lose asks Discard Changes? first,
+ * as the channel editor does, and closes on Discard alone, Keep Editing leaving it open. Its Cancel says what it does, so it closes at once, as a save that lands
+ * does.
  */
 
 /**
@@ -52,6 +59,10 @@ export interface WizardOptions {
 
   // The title's id, for a wizard that changes its title.
   readonly titleId?: string;
+
+  // Reads the sentence Discard Changes? asks with while the wizard holds work its close would lose, or null while it holds none, which its X and its Escape read
+  // before they close it. A wizard whose close loses nothing has none.
+  readonly unsavedSentence?: () => Nullable<string>;
 }
 
 /**
@@ -76,6 +87,7 @@ export interface WizardController<State extends object> {
   back(): void;
   close(): void;
   getStep(): number;
+  getStepCount(): number;
   goToStep(step: number): Promise<boolean>;
   hide(id: string): void;
   next(): Promise<boolean>;
@@ -229,6 +241,12 @@ export function createWizardController<State extends object>(options: WizardOpti
       return currentStep;
     },
 
+    // The step count, one for each marker the server rendered from the wizard's steps, so the count is the wizard's last step.
+    getStepCount(): number {
+
+      return renderedSteps().length;
+    },
+
     // Go to a step by its marker. Going back is always allowed to a visited step, and going forward validates the current step and reaches only a visited step,
     // resolving to whether the wizard advanced, which a step back or a step the marker cannot reach never does.
     async goToStep(step: number): Promise<boolean> {
@@ -261,7 +279,7 @@ export function createWizardController<State extends object>(options: WizardOpti
     // Step forward one step once the current step validates, resolving to whether the wizard advanced. The last step has nowhere to go.
     async next(): Promise<boolean> {
 
-      if(currentStep >= renderedSteps().length) {
+      if(currentStep >= controller.getStepCount()) {
 
         return true;
       }
@@ -373,9 +391,20 @@ export function createWizardController<State extends object>(options: WizardOpti
     }, { signal: options.signal });
   }
 
+  // Close the wizard from its X, at once while it holds nothing its close would lose, and on Discard alone while it does.
+  const closeFromX = async (): Promise<void> => {
+
+    const sentence = options.unsavedSentence?.() ?? null;
+
+    if((sentence === null) || await askDiscardChanges(modal, sentence).answer) {
+
+      controller.close();
+    }
+  };
+
   modal.querySelector(".wizard-close")?.addEventListener("click", () => {
 
-    controller.close();
+    void closeFromX();
   }, { signal: options.signal });
 
   return controller;

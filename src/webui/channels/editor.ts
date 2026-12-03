@@ -7,7 +7,7 @@ import type { ChannelEditForm, ChannelSave } from "../../routes/config/channels/
 import { ancestorOf, attributeOf, elementIn, pageElement } from "../kit/dom.ts";
 import { channelTable, editFormBaseline, registerEditFormLoader } from "../kit/channelTable.ts";
 import { expandedSourceRows, formOf, refreshSourcesView, setSourceSettings, sourceRowsOf, suggestForSourceRow } from "./sourceRows.ts";
-import { extractErrorMessage, readAnswer, thrownMessage } from "../kit/answers.ts";
+import { failureOutcomes, failureSentence, readAnswer, refusalSentence, requestAnswer, thrownMessage } from "../kit/answers.ts";
 import { saveTagDropdownIfChanged, tagDropdownKey } from "./tagDropdown.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { ChannelPatch } from "../kit/channelTable.ts";
@@ -16,9 +16,10 @@ import type { Nullable } from "../../types/common.shared.ts";
 import { QUESTION_IDS } from "../../routes/root/question.shared.ts";
 import type { Question } from "../kit/question.ts";
 import type { UndoableAnswer } from "../../routes/config/http/envelope.shared.ts";
-import { askQuestion } from "../kit/question.ts";
+import { askDiscardChanges } from "../kit/question.ts";
 import { dropdowns } from "../kit/dropdowns.ts";
 import { hideAddForm } from "./addForm.ts";
+import { keepFootHeight } from "../kit/footHeight.ts";
 import { offerChannelsUndo } from "./tags.ts";
 import { processServiceDisplays } from "../kit/render.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
@@ -86,6 +87,9 @@ let editorOpener = EDIT_BUTTON;
 
 // The Discard Changes question the editor last asked, which a refused save closes, as the editor's own question, and null before any.
 let discardQuestion: Nullable<Question> = null;
+
+// The page's signal, which ends the measure of each placed form's foot as a page closes, held from the editor's start, and null before it.
+let pageSignal: Nullable<AbortSignal> = null;
 
 // The fields of a save's body read from the form's own controls, which the body carries apart from the identity fields.
 const SOURCE_FIELDS = [ "anchor", "automaticRanking", "on", "order", "remove", "reset" ];
@@ -281,34 +285,44 @@ async function loadEditForm(key: string, load: EditFormLoad): Promise<void> {
 }
 
 /**
- * Fetches a channel's edit form.
+ * Fetches a channel's edit form. Its failure's sentence is returned rather than shown, because the load shows it only while it is still the row's load.
  * @param key - The channel's key.
  * @returns The form, or the sentence of why it did not load.
  */
 async function fetchEditForm(key: string): Promise<EditFormAnswer> {
 
+  const failure = "Failed to load the channel editor";
+
   try {
 
-    const response = await fetch("/config/channels/" + encodeURIComponent(key) + "/edit-form", { headers: { "Accept": "application/json" } });
-    const answer = await readAnswer<ChannelEditForm>(response);
+    const answer = await readAnswer<ChannelEditForm>(await fetch("/config/channels/" + encodeURIComponent(key) + "/edit-form",
+      { headers: { "Accept": "application/json" } }));
 
-    return (response.ok && answer.success && answer.editor) ? { editor: answer.editor } : { error: extractErrorMessage(answer, "Failed to load the channel editor.") };
+    return answer.success ? { editor: answer.editor } : { error: refusalSentence(failure, answer) };
   } catch(error) {
 
     // eslint-disable-next-line no-console -- The toast says the editor did not load, so the console alone carries what failed.
     console.error("Channel edit form request failed.", error);
 
-    return { error: "Failed to load the channel editor: " + thrownMessage(error) };
+    return { error: failureSentence(failure, thrownMessage(error)) };
   }
 }
 
-/* Set what a form just placed needs and its markup does not hold: the view, its icons, and the listener that keeps a row's suggestions on its address and Next Tune
- * Tries on the Automatic Ranking select, which goes with the form node. The page's dispatcher carries no input event, so the form listens for it, and a select fires
- * one as its value changes. A row's suggestions run as it expands, so a form with its rows closed asks the discovery route for nothing.
+/* Set what a form just placed needs and its markup does not hold: the view, its icons, the listener that keeps a row's suggestions on its address and Next Tune
+ * Tries on the Automatic Ranking select, which goes with the form node, and the measure of its foot's height, which its focus rule reads. The page's dispatcher
+ * carries no input event, so the form listens for it, and a select fires one as its value changes. A row's suggestions run as it expands, so a form with its rows
+ * closed asks the discovery route for nothing. The foot's measure starts once the tab is set, because the tab decides which of the foot's buttons show, so the
+ * height it writes as it starts is the one the focus restored below reads. It ends itself once the form leaves the shell, so a hide, a reload's new form and the
+ * row's removal each end it with no call of their own.
  */
 function settleEditForm(form: HTMLFormElement, view: EditFormView, isFirstOpen: boolean): void {
 
   setEditorTab(form, view.tab);
+
+  if(pageSignal) {
+
+    keepFootHeight(elementIn(form, ".form-buttons", HTMLElement), { holder: form, signal: pageSignal, writeAtStart: true });
+  }
 
   for(const row of sourceRowsOf(form)) {
 
@@ -537,21 +551,15 @@ export function hideEditForm(key: string, patch?: ChannelPatch): void {
 
 /**
  * Asks Discard Changes over a changed editor, in the page's question dialog rather than a native confirm, because Safari drops a confirm opened from an Escape
- * keydown as soon as it shows. The question stacks over the editor as the editor's own, showing only while the editor does, and starts on Keep Editing, so a second
- * stray key still loses nothing, and its close gives the focus back to what held it in the editor, or with nothing there, as a Safari click on the X leaves it, to
- * the X.
+ * keydown as soon as it shows. The question stacks over the editor as the editor's own.
  * @param key - The channel the editor holds.
  * @returns Whether the person chose Discard while the editor still holds the channel.
  */
 async function discardAsked(key: string): Promise<boolean> {
 
-  const editor = pageElement("#channel-editor", HTMLDialogElement);
-  const active = document.activeElement;
   const name = attributeOf(pageElement("#edit-channel-form-" + key, HTMLFormElement), "data-channel-name");
 
-  discardQuestion = askQuestion({ act: "Discard", opener: ((active instanceof HTMLElement) && editor.contains(active)) ? active :
-    editor.querySelector<HTMLElement>(".wizard-close"), owner: editor, sentence: "Your changes to " + name + " have not been saved.", title: "Discard Changes?",
-  variant: "danger", wayOut: "Keep Editing" });
+  discardQuestion = askDiscardChanges(pageElement("#channel-editor", HTMLDialogElement), "Your changes to " + name + " have not been saved.");
 
   return (await discardQuestion.answer) && (channelTable.editorKey() === key);
 }
@@ -698,52 +706,45 @@ export async function submitChannelForm(event: SubmitPress, action: "add" | "edi
     data = readEditorBody(form);
   }
 
-  try {
+  const failure = "Failed to save channel";
+  const url = (action === "add") ? "/config/channels" : ("/config/channels/" + encodeURIComponent(formKey(form)));
+  const request = { body: JSON.stringify(data), headers: { "Accept": "application/json", "Content-Type": "application/json" },
+    method: (action === "add") ? "POST" : "PUT" };
 
-    const response = await fetch((action === "add") ? "/config/channels" : ("/config/channels/" + encodeURIComponent(formKey(form))), {
+  // A refusal says why in its toast, and an edit's refusal naming fields shows the first of them on its tab as well.
+  const answer = await requestAnswer<ChannelSave>(async () => readAnswer(await fetch(url, request)), { failure, refuse: (refusal) => {
 
-      body: JSON.stringify(data),
-      headers: { "Accept": "application/json", "Content-Type": "application/json" },
-      method: (action === "add") ? "POST" : "PUT"
-    });
-    const answer = await readAnswer<ChannelSave>(response);
-
-    if(response.ok && answer.success) {
-
-      showToast(answer.message ?? "", { type: "success" });
-
-      if(action === "edit") {
-
-        hideEditForm(answer.key, answer.patch);
-      } else {
-
-        channelTable.applyPatch(answer.patch);
-        hideAddForm();
-      }
-
-      if(answer.serviceWarning) {
-
-        showServiceOrderWarning(answer.serviceWarning);
-      }
-
-      return;
-    }
-
-    showToast(extractErrorMessage(answer, "Failed to save channel."), { type: "error" });
+    failureOutcomes(failure).refuse(refusal);
 
     // A save refused while the discard question stands closes the question first, so the focus the error takes is never beneath an overlay.
-    const errors = answer.success ? undefined : ("errors" in answer) ? answer.errors : undefined;
+    const errors = ("errors" in refusal) ? refusal.errors : undefined;
 
     if((action === "edit") && (typeof errors === "object") && (errors !== null) && form.isConnected) {
 
       discardQuestion?.close();
       revealFirstError(form, errors);
     }
-  } catch(error) {
+  } });
 
-    // eslint-disable-next-line no-console -- The toast says the channel did not save, so the console alone carries what failed.
-    console.error("Channel save request failed.", error);
-    showToast("Failed to save channel: " + thrownMessage(error), { type: "error" });
+  if(!answer) {
+
+    return;
+  }
+
+  showToast(answer.message ?? "", { type: "success" });
+
+  if(action === "edit") {
+
+    hideEditForm(answer.key, answer.patch);
+  } else {
+
+    channelTable.applyPatch(answer.patch);
+    hideAddForm();
+  }
+
+  if(answer.serviceWarning) {
+
+    showServiceOrderWarning(answer.serviceWarning);
   }
 }
 
@@ -760,27 +761,18 @@ export async function revertChannel(key: string): Promise<void> {
     return;
   }
 
-  try {
+  const answer = await requestAnswer<ChannelSave & UndoableAnswer>(async () => readAnswer(await fetch("/config/channels/" + encodeURIComponent(key) + "/revert",
+    { headers: { "Content-Type": "application/json" }, method: "POST" })), { failure: "Failed to revert channel" });
 
-    const response = await fetch("/config/channels/" + encodeURIComponent(key) + "/revert", { headers: { "Content-Type": "application/json" }, method: "POST" });
-    const answer = await readAnswer<ChannelSave & UndoableAnswer>(response);
+  if(!answer) {
 
-    if(response.ok && answer.success) {
-
-      const focus = undoMayFocus((element) => element.getAttribute("data-click-action") === ACTIONS.revertChannel);
-
-      hideEditForm(key, answer.patch);
-      offerChannelsUndo(answer.message ?? "", { focus, previous: answer.previous, type: "success", words: "Channel '" + key + "' restored." });
-    } else {
-
-      showToast(extractErrorMessage(answer, "Failed to revert channel."), { type: "error" });
-    }
-  } catch(error) {
-
-    // eslint-disable-next-line no-console -- The toast says the channel did not revert, so the console alone carries what failed.
-    console.error("Channel revert request failed.", error);
-    showToast("Failed to revert channel: " + thrownMessage(error), { type: "error" });
+    return;
   }
+
+  const focus = undoMayFocus((element) => element.getAttribute("data-click-action") === ACTIONS.revertChannel);
+
+  hideEditForm(key, answer.patch);
+  offerChannelsUndo(answer.message ?? "", { focus, previous: answer.previous, type: "success", words: "Channel '" + key + "' restored." });
 }
 
 /**
@@ -801,9 +793,11 @@ export function updateTagsHidden(formRow: Element): void {
 /**
  * Starts the channel editor: the loader the channel table calls to load an untouched form again on its row's new render, and the actions of the editor, its
  * tabs, its close and its fields.
+ * @param signal - The page's signal, which ends the measure of each placed form's foot.
  */
-export function startChannelEditor(): void {
+export function startChannelEditor(signal: AbortSignal): void {
 
+  pageSignal = signal;
   registerEditFormLoader(async (key) => showEditForm(key));
 
   registerAction(ACTIONS.closeChannelEditor, () => {

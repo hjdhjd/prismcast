@@ -4,13 +4,14 @@
  */
 import type { BrowseGuideUrls, BrowseService, ChannelSelectorData, ChannelTableCounts, ChannelTablePatch, SelectorSuggestion, SetupService } from "./table.shared.ts";
 import { CHANNEL_ACT_ATTRIBUTE, CHANNEL_MENU_IDS } from "./menus.shared.ts";
-import { CHANNEL_KEY_PATTERN, TAG_NAME_MAX_LENGTH, TAG_NAME_PATTERN, getActiveTagVocabulary, getChannelEffectiveTags, getChannelListing,
+import { CHANNEL_KEY_PATTERN, getActiveTagVocabulary, getChannelEffectiveTags, getChannelListing,
   getChannelsParseErrorMessage, getEffectiveHdhrEnabled, getPredefinedScopeCounts, getTagRegistry, getUserChannelsFilePath, hasChannelsParseError,
   isPredefinedChannel, isPredefinedChannelDisabled, isUserChannel, isVisibleChannel, resolveChannelLogo, tagsMatch } from "../../../config/userChannels.ts";
 import type { ChannelAvailability, ServiceMeta } from "../../../config/services.ts";
 import type { ChannelListingEntry, ChannelSortField, Nullable, ResolvedChannel } from "../../../types/index.ts";
 import { ICON_ADD, ICON_BOLT, ICON_BROWSE, ICON_COLUMNS, ICON_COPY, ICON_DELETE, ICON_DISABLE, ICON_EDIT, ICON_ENABLE, ICON_EXPORT, ICON_FILTER, ICON_HEALTH,
   ICON_IMPORT, ICON_LINK, ICON_LOGIN, ICON_MANAGE, ICON_MORE, ICON_REVERT, ICON_SETUP, ICON_TAG, ICON_TRANSFER } from "../../icons.ts";
+import { TAG_NAME_MAX_LENGTH, TAG_NAME_PATTERN } from "../../../config/userChannels.shared.ts";
 import { categorizeProfiles, getProfileForChannel, getProfiles } from "../../../config/profiles.ts";
 import { countOwnOrders, getAllServiceTags, getChannelAvailability, getChannelServiceLabel, getChannelSource, getPredefinedDomainMap, getServiceMeta,
   getServiceTagForChannel, getSourceLabel, hasOwnOrder, listChannelSources, readTuneWalk, resolvePredefinedVariant, resolveSourceIcon,
@@ -1635,13 +1636,13 @@ export function generateChannelToolbar(): Markup {
     "popovertarget=\"import-export-menu\">", ICON_TRANSFER, " Import / Export", chevron, "</button>"));
   lines.push(html("<div class=\"dropdown-menu\" id=\"import-export-menu\" popover>"));
   lines.push(html("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" data-click-action=\"", ACTIONS.triggerChannelsImport, "\" ",
-    menuHideAttributes("import-export-menu"), ">", ICON_IMPORT, " Import Channels (JSON)</button>"));
+    menuHideAttributes("import-export-menu"), ">", ICON_IMPORT, " Import Channels</button>"));
   lines.push(html("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" data-click-action=\"", ACTIONS.triggerM3uImport, "\" ",
     menuHideAttributes("import-export-menu"), ">", ICON_IMPORT, " Import M3U Playlist</button>"));
   lines.push(html("<label class=\"dropdown-option\"><input type=\"checkbox\" id=\"m3u-replace-duplicates\"> Replace duplicates on M3U import</label>"));
   lines.push(html("<div class=\"dropdown-divider\"></div>"));
   lines.push(html("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" data-click-action=\"", ACTIONS.exportChannels, "\" ",
-    menuHideAttributes("import-export-menu"), ">", ICON_EXPORT, " Export Channels (JSON)</button>"));
+    menuHideAttributes("import-export-menu"), ">", ICON_EXPORT, " Download Channels</button>"));
   lines.push(html("</div>"));
   lines.push(html("</div>"));
   // The file input the M3U import presses on the person's behalf, hidden, as Backup's import inputs are.

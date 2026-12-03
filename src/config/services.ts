@@ -464,7 +464,7 @@ export function applyServiceOrder(tags: readonly string[]): void {
 
   if(ignored.length > 0) {
 
-    LOG.warn("Ignoring unrecognized service tags in configuration: %s.", ignored.join(", "));
+    LOG.warn("Ignoring unrecognized service tags in the settings: %s.", ignored.join(", "));
   }
 
   setServiceOrder(configured.filter((tag) => knownTags.has(tag)));

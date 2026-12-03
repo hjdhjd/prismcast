@@ -4,9 +4,10 @@
  * playlist address a filter names.
  */
 import type { SuccessEnvelope, UndoableAnswer } from "../../routes/config/http/envelope.shared.ts";
+import { TAG_NAME_MAX_LENGTH, TAG_NAME_PATTERN } from "../../config/userChannels.shared.ts";
 import { attributeOf, pageElement, placeMarkup } from "../kit/dom.ts";
 import { escapeHtml, html, joinMarkup } from "../../utils/markup.shared.ts";
-import { extractErrorMessage, postJson, readAnswer } from "../kit/answers.ts";
+import { extractErrorMessage, postJson, readAnswer, requestAnswer, showPersistenceWarning } from "../kit/answers.ts";
 import { offerUndo, postRestore, undoMayFocus } from "../kit/undo.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import { CHANNEL_MENU_IDS } from "../../routes/config/channels/menus.shared.ts";
@@ -48,7 +49,7 @@ export interface TagResponseOptions {
 }
 
 /**
- * The Undo of a write of the channels file.
+ * The Undo of a channel change: a write of the channels file, or of the disabled predefined list.
  */
 export interface ChannelsUndo {
 
@@ -57,6 +58,9 @@ export interface ChannelsUndo {
 
   // The signed record the act's answer carried, absent from an answer that wrote nothing.
   readonly previous: string | undefined;
+
+  // The restore route the record goes back to, the channel restore route when absent.
+  readonly route?: string;
 
   // The act's toast kind.
   readonly type: ToastType;
@@ -81,13 +85,14 @@ export function tagFilterNote(patch: ChannelTablePatch | undefined): string {
 }
 
 /**
- * Offers Undo for a write of the channels file on the toast that says it ran, with the act's own words and kind, or shows that toast alone for an answer that wrote
- * nothing. The Undo posts the record back to the channel restore route, and an answer that put something back lands where every tag answer lands, so the table and
- * the tag surfaces follow what came back, with the page's own restored words, then the playlist hint where the answer carries it, in place of the answer's message.
+ * Offers Undo for a channel change on the toast that says it ran, with the act's own words and kind, or shows that toast alone for an answer that wrote nothing.
+ * The Undo posts the record back to the change's restore route, and an answer that put something back lands where every tag answer lands, so the table and the
+ * tag surfaces follow what came back, with the page's own restored words, then the playlist hint where the answer carries it, in place of the answer's message,
+ * and the warning of a restore the file did not take.
  * @param message - The act's own words.
- * @param undo - The record, the focus, the kind and the restored words.
+ * @param undo - The record, its restore route, the focus, the kind and the restored words.
  */
-export function offerChannelsUndo(message: string, { focus, previous, type, words }: ChannelsUndo): void {
+export function offerChannelsUndo(message: string, { focus, previous, route = "/config/channels/restore", type, words }: ChannelsUndo): void {
 
   if(previous === undefined) {
 
@@ -98,11 +103,11 @@ export function offerChannelsUndo(message: string, { focus, previous, type, word
 
   offerUndo(message, { focus, restore: (): void => {
 
-    void postRestore<ChannelsRestored>("/config/channels/restore", previous, { count: (answer) => answer.restored, failure: "Failed to undo the change",
-      land: (answer) => {
+    void postRestore<ChannelsRestored>(route, previous, { count: (answer) => answer.restored, failure: "Failed to undo the change", land: (answer) => {
 
-        applyTagResponse({ ...answer, message: words + (answer.playlistHint ? PLAYLIST_HINT : "") }, "");
-      } });
+      applyTagResponse({ ...answer, message: words + (answer.playlistHint ? PLAYLIST_HINT : "") }, "");
+      showPersistenceWarning(answer);
+    } });
   }, type });
 }
 
@@ -147,7 +152,7 @@ function rewriteTagBoxes(menu: HTMLElement, content: Markup, rename: TagRename |
  *
  * The toast offers Undo where the caller asks for one and the answer carries a record, as a tag's delete and a Quick Actions tag box do.
  * @param answer - The change's answer.
- * @param toastMessage - The toast shown when the answer carries no message.
+ * @param toastMessage - The toast shown when the answer carries no message, none when it is empty.
  * @param options - What the toast adds, and a rename's names, for a rename's answer.
  */
 export function applyTagResponse(answer: SuccessEnvelope & UndoableAnswer, toastMessage: string, { filterNote, rename, undo }: TagResponseOptions = {}): void {
@@ -238,7 +243,8 @@ export function closeTagManager(): void {
 }
 
 /**
- * Creates the tag the Tag Manager's input names, its refusal shown beside the input.
+ * Creates the tag the Tag Manager's input names, its refusal shown beside the input and a failed request in a toast. A create that lands says nothing more, since
+ * the new tag stands in the Tag Manager's list.
  */
 export async function createTag(): Promise<void> {
 
@@ -252,25 +258,15 @@ export async function createTag(): Promise<void> {
 
   error.hidden = true;
 
-  try {
+  const answer = await requestAnswer(async () => postJson("/config/tags", { tag }), { failure: "Failed to create tag", refuse: (refusal) => {
 
-    const answer = await postJson("/config/tags", { tag });
-
-    if(!answer.success) {
-
-      error.textContent = extractErrorMessage(answer, "Failed to create tag.");
-      error.hidden = false;
-
-      return;
-    }
-
-    applyTagResponse(answer, "Tag created: " + tag);
-  } catch(failure) {
-
-    // eslint-disable-next-line no-console -- The Tag Manager says the tag failed, so the console alone carries why.
-    console.error("Tag creation request failed.", failure);
-    error.textContent = "Failed to create tag.";
+    error.textContent = extractErrorMessage(refusal, "Failed to create tag.");
     error.hidden = false;
+  } });
+
+  if(answer) {
+
+    applyTagResponse(answer, "");
   }
 }
 
@@ -280,26 +276,17 @@ export async function createTag(): Promise<void> {
  */
 export async function deleteTag(tag: string): Promise<void> {
 
-  try {
+  const answer = await requestAnswer<UndoableAnswer>(async () => readAnswer(await fetch("/config/tags/" + encodeURIComponent(tag), { method: "DELETE" })),
+    { failure: "Failed to delete tag" });
 
-    const answer = await readAnswer<UndoableAnswer>(await fetch("/config/tags/" + encodeURIComponent(tag), { method: "DELETE" }));
+  if(!answer) {
 
-    if(!answer.success) {
-
-      showToast(extractErrorMessage(answer, "Failed to delete tag."), { type: "error" });
-
-      return;
-    }
-
-    const focus = undoMayFocus((element) => (element.getAttribute("data-click-action") === ACTIONS.deleteTag) && (element.getAttribute("data-tag-name") === tag));
-
-    applyTagResponse(answer, "Tag deleted: " + tag, { undo: { focus, words: "Tag '" + tag + "' restored." } });
-  } catch(error) {
-
-    // eslint-disable-next-line no-console -- The toast says the tag failed to delete, so the console alone carries why.
-    console.error("Tag deletion request failed.", error);
-    showToast("Failed to delete tag.", { type: "error" });
+    return;
   }
+
+  const focus = undoMayFocus((element) => (element.getAttribute("data-click-action") === ACTIONS.deleteTag) && (element.getAttribute("data-tag-name") === tag));
+
+  applyTagResponse(answer, "Tag deleted: " + tag, { undo: { focus, words: "Tag '" + tag + "' restored." } });
 }
 
 /**
@@ -308,23 +295,11 @@ export async function deleteTag(tag: string): Promise<void> {
  */
 export async function restoreTag(tag: string): Promise<void> {
 
-  try {
+  const answer = await requestAnswer(async () => postJson("/config/tags/restore", { tag }), { failure: "Failed to restore tag" });
 
-    const answer = await postJson("/config/tags/restore", { tag });
-
-    if(!answer.success) {
-
-      showToast(extractErrorMessage(answer, "Failed to restore tag."), { type: "error" });
-
-      return;
-    }
+  if(answer) {
 
     applyTagResponse(answer, "Tag restored: " + tag);
-  } catch(error) {
-
-    // eslint-disable-next-line no-console -- The toast says the tag failed to restore, so the console alone carries why.
-    console.error("Tag restore request failed.", error);
-    showToast("Failed to restore tag.", { type: "error" });
   }
 }
 
@@ -386,7 +361,8 @@ export function copyPlaylistHintUrl(): void {
  * Renames a tag in place: the tag's pill gives way to an input, and the same pill comes back on a cancel, an unchanged name or a failed rename. Enter or the
  * input losing the focus sends the rename once. The pill takes the focus back only when the input held it as it left, so Escape and a refused Enter land on the
  * pill and a blur leaves the focus where it went. Escape marks the rename sent before the pill returns, because a browser can fire a blur as the input leaves the
- * page, and that blur must send nothing. The input's handlers are its own properties, which live and end with it.
+ * page, and that blur must send nothing. The input's handlers are its own properties, which live and end with it. The input takes the tag-name rule's length
+ * and pattern, as the Tag Manager's input does, so it marks a name the server would refuse.
  * @param pill - The tag's pill.
  * @param oldTag - The tag's name.
  */
@@ -430,32 +406,23 @@ export function startTagRename(pill: HTMLElement, oldTag: string): void {
       return;
     }
 
-    try {
+    const answer = await requestAnswer(async () => postJson("/config/tags/rename", { newTag, oldTag }), { failure: "Failed to rename tag" });
 
-      const answer = await postJson("/config/tags/rename", { newTag, oldTag });
+    if(!answer) {
 
-      if(!answer.success) {
-
-        restore();
-        showToast(extractErrorMessage(answer, "Failed to rename tag."), { type: "error" });
-
-        return;
-      }
-
-      applyTagResponse(answer, "Tag renamed: " + oldTag + " → " + newTag, { rename: { newTag, oldTag } });
-    } catch(error) {
-
-      // eslint-disable-next-line no-console -- The toast says the rename failed, so the console alone carries why.
-      console.error("Tag rename request failed.", error);
       restore();
-      showToast("Failed to rename tag.", { type: "error" });
+
+      return;
     }
+
+    applyTagResponse(answer, "Tag renamed: " + oldTag + " → " + newTag, { rename: { newTag, oldTag } });
   };
 
   input.type = "text";
   input.value = oldTag;
   input.className = "form-input tag-rename-input";
-  input.maxLength = 30;
+  input.maxLength = TAG_NAME_MAX_LENGTH;
+  input.pattern = TAG_NAME_PATTERN;
   input.onkeydown = (event): void => {
 
     if(event.key === "Enter") {

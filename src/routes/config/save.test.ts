@@ -53,7 +53,7 @@ describe("scheduleServerRestart", () => {
     assert.equal(result.willRestart, false, "manual-restart path");
     assert.equal(result.deferred, false, "no deferral when not a service");
     assert.equal(result.activeStreams, 0, "no active stream tracking on manual path");
-    assert.equal(result.message, "Configuration saved. Restart PrismCast for the settings marked Restart to take effect.",
+    assert.equal(result.message, "Settings saved. Restart PrismCast for the settings marked Restart to take effect.",
       "the message asks for a restart of the settings marked Restart");
   });
 
@@ -88,7 +88,7 @@ describe("scheduleServerRestart", () => {
 
         activeStreams: 1,
         deferred: true,
-        message: "Configuration saved. 1 stream(s) are active.",
+        message: "Settings saved. 1 stream(s) are active.",
         willRestart: true
       });
       assert.equal(setTimeoutSpy.mock.callCount(), 0, "a deferred restart schedules no exit");
@@ -183,7 +183,7 @@ describe("describeConfigurationOutcome", () => {
     assert.equal(describeConfigurationOutcome(outcome), "Server is restarting...");
   });
 
-  test("returns a generic 'Configuration saved.' when nothing changed and no restart was scheduled", () => {
+  test("returns a generic 'Settings saved.' when nothing changed and no restart was scheduled", () => {
 
     const outcome: ApplyConfigurationResult = {
 
@@ -191,7 +191,7 @@ describe("describeConfigurationOutcome", () => {
       restart: null
     };
 
-    assert.equal(describeConfigurationOutcome(outcome), "Configuration saved.");
+    assert.equal(describeConfigurationOutcome(outcome), "Settings saved.");
   });
 
   test("reports a single live-applied change in the singular", () => {
@@ -202,7 +202,7 @@ describe("describeConfigurationOutcome", () => {
       restart: null
     };
 
-    assert.equal(describeConfigurationOutcome(outcome), "Configuration saved. 1 setting applied live.");
+    assert.equal(describeConfigurationOutcome(outcome), "Settings saved. 1 setting applied live.");
   });
 
   test("reports multiple live-applied changes in the plural", () => {
@@ -213,7 +213,7 @@ describe("describeConfigurationOutcome", () => {
       restart: null
     };
 
-    assert.equal(describeConfigurationOutcome(outcome), "Configuration saved. 3 settings applied live.");
+    assert.equal(describeConfigurationOutcome(outcome), "Settings saved. 3 settings applied live.");
   });
 
   test("surfaces the first rejection reason when any change was rejected and no restart was scheduled", () => {
@@ -235,7 +235,7 @@ describe("describeConfigurationOutcome", () => {
 
     // The message reports the count using grammatical agreement ("2 changes were rejected") and carries the first reason verbatim as a directly actionable hint,
     // its own sentence-ending period included and no second one added.
-    assert.equal(describeConfigurationOutcome(outcome), "Configuration saved, but 2 changes were rejected: FFmpeg is unavailable.");
+    assert.equal(describeConfigurationOutcome(outcome), "Settings saved, but 2 changes were rejected: FFmpeg is unavailable.");
   });
 
   test("agrees in number when exactly one change was rejected", () => {
@@ -246,7 +246,7 @@ describe("describeConfigurationOutcome", () => {
       restart: null
     };
 
-    assert.equal(describeConfigurationOutcome(outcome), "Configuration saved, but 1 change was rejected: FFmpeg is unavailable.");
+    assert.equal(describeConfigurationOutcome(outcome), "Settings saved, but 1 change was rejected: FFmpeg is unavailable.");
   });
   test("reports next-stream changes alone, agreeing the verb with the count", () => {
 
@@ -257,9 +257,9 @@ describe("describeConfigurationOutcome", () => {
     });
 
     assert.equal(describeConfigurationOutcome(outcome([makeChange("streaming.frameRate")])),
-      "Configuration saved. 1 setting applies to streams that start after the save.");
+      "Settings saved. 1 setting applies to streams that start after the save.");
     assert.equal(describeConfigurationOutcome(outcome([ makeChange("streaming.frameRate"), makeChange("streaming.videoBitsPerSecond") ])),
-      "Configuration saved. 2 settings apply to streams that start after the save.");
+      "Settings saved. 2 settings apply to streams that start after the save.");
   });
 
   test("reports live and next-stream changes together, the live sentence first", () => {
@@ -272,7 +272,7 @@ describe("describeConfigurationOutcome", () => {
     };
 
     assert.equal(describeConfigurationOutcome(outcome),
-      "Configuration saved. 1 setting applied live. 2 settings apply to streams that start after the save.");
+      "Settings saved. 1 setting applied live. 2 settings apply to streams that start after the save.");
   });
 
   test("a rejection outranks a next-stream change, and a scheduled restart outranks both", () => {
@@ -280,9 +280,9 @@ describe("describeConfigurationOutcome", () => {
     const rejection = { change: makeChange("hdhr.enabled"), reason: "FFmpeg is unavailable." };
 
     assert.equal(describeConfigurationOutcome({ apply: { applied: [], deferred: [], nextStream: [makeChange("streaming.frameRate")], rejected: [rejection] },
-      restart: null }), "Configuration saved, but 1 change was rejected: FFmpeg is unavailable.");
+      restart: null }), "Settings saved, but 1 change was rejected: FFmpeg is unavailable.");
     assert.equal(describeConfigurationOutcome({ apply: { applied: [], deferred: [makeChange("server.port")], nextStream: [makeChange("streaming.frameRate")],
-      rejected: [] }, restart: makeRestart("Configuration saved. Server is restarting...") }), "Configuration saved. Server is restarting...");
+      rejected: [] }, restart: makeRestart("Settings saved. Server is restarting...") }), "Settings saved. Server is restarting...");
   });
 });
 

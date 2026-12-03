@@ -894,7 +894,7 @@ describe("describeSetupFailure", () => {
      * untouched. The rows walk the statuses the setup paths actually produce - a capacity or recovery refusal, an upstream failure, and a flat rejection - because
      * a description that special-cased one status would collapse the others onto it.
      */
-    assert.deepEqual(describeSetupFailure(new StreamSetupError("Browser temporarily unavailable.", 503, "The capture system is recovering. Please retry shortly.")),
+    assert.deepEqual(describeSetupFailure(new StreamSetupError("Chrome temporarily unavailable.", 503, "The capture system is recovering. Please retry shortly.")),
       { statusCode: 503, userMessage: "The capture system is recovering. Please retry shortly." });
 
     assert.deepEqual(describeSetupFailure(new StreamSetupError("Upstream refused.", 502, "The service is not responding.")),
@@ -984,7 +984,7 @@ describe("handleHLSPlaylist: a setup failure before the first playlist", () => {
       await Promise.resolve();
 
       handleSetupFailure(entry.id, "setup-failure-channel",
-        new StreamSetupError("Browser temporarily unavailable.", 503, "The capture system is recovering. Please retry shortly."));
+        new StreamSetupError("Chrome temporarily unavailable.", 503, "The capture system is recovering. Please retry shortly."));
 
       await pending;
 
@@ -1126,7 +1126,7 @@ describe("handleSetupFailure: a tune the browser refused", () => {
 
     // The attempt's own settle wrote its result, and the mark's alarm already told the operator once, so a refusal that recurs on every client retry records
     // nothing more and warns about nothing. What the client reads, and the entry's end, stand as for every failure.
-    const outcome = await runFailure(t, new StreamSetupError("Browser temporarily unavailable.", 503, "Please retry shortly.",
+    const outcome = await runFailure(t, new StreamSetupError("Chrome temporarily unavailable.", 503, "Please retry shortly.",
       { cause: new BrowserCaptureImpairedError({ reason: "Could not start video source", since: 0 }) }));
 
     assert.equal(outcome.recorded, true, "the failure's status is recorded on the entry");
@@ -1139,7 +1139,7 @@ describe("handleSetupFailure: a tune the browser refused", () => {
 
   test("a refusal by a browser that is unavailable reads the same", async (t) => {
 
-    const outcome = await runFailure(t, new StreamSetupError("Browser temporarily unavailable.", 503, "The capture system is recovering. Please retry shortly.",
+    const outcome = await runFailure(t, new StreamSetupError("Chrome temporarily unavailable.", 503, "The capture system is recovering. Please retry shortly.",
       { cause: new BrowserUnavailableError(0) }));
 
     assert.equal(outcome.recorded, true, "the failure's status is recorded on the entry");

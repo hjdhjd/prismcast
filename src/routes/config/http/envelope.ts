@@ -28,7 +28,7 @@ import type { Nullable } from "../../../types/index.ts";
 import { PLAYLIST_HINT } from "../channels/http/playlistHint.shared.ts";
 
 // The sentence a route answers beside a success when a process write it made applies to the running configuration but the file refused it.
-export const UNSAVED_CHANGE_WARNING = "This change is in effect, but the configuration file could not be saved, so it will revert when PrismCast restarts.";
+export const UNSAVED_CHANGE_WARNING = "This change is in effect, but the settings file could not be saved, so it will revert when PrismCast restarts.";
 
 /**
  * Input to sendSuccess describing the response payload. Fields not provided are omitted from the response.

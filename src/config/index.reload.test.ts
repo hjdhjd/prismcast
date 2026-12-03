@@ -55,7 +55,7 @@ import assert from "node:assert/strict";
 import { setImmediate as macrotaskTurn } from "node:timers/promises";
 
 // The outcome line a reconcile logs when its save reported something.
-const OUTCOME_LINE = "Configuration saved and reconciled with the running process: %d applied, %d deferred, %d for the next stream, %d rejected.";
+const OUTCOME_LINE = "Settings saved and reconciled with the running process: %d applied, %d deferred, %d for the next stream, %d rejected.";
 
 let store: MemoryConfigStore = makeMemoryConfigStore();
 
@@ -490,9 +490,9 @@ describe("saveConfiguration - the loaded snapshot moves with the commit", () => 
 
 describe("the boot warning and the outcome line", () => {
 
-  const PARSE_WARNING = "The configuration file is not valid JSON (%s) and has no usable backup, so the configuration starts from the defaults and saves are " +
+  const PARSE_WARNING = "The settings file is not valid JSON (%s) and has no usable backup, so the settings start from the defaults and saves are " +
     "refused until it is.";
-  const READ_WARNING = "The configuration file could not be read, so the configuration starts from the defaults and saves are refused until it can be.";
+  const READ_WARNING = "The settings file could not be read, so the settings start from the defaults and saves are refused until it can be.";
 
   test("a store that reports a read failure logs the read-failure warning once and no parse-failure warning, and the boot starts from the defaults",
     async (t) => {
@@ -815,8 +815,8 @@ describe("saveConfiguration - the DeviceID correction", () => {
  */
 describe("writeProcessFields - the process write", () => {
 
-  const REFUSED_WRITE = "PrismCast could not save %s to the configuration file (%s), so the new value applies only until PrismCast restarts.";
-  const HANDLER_REFUSED = "A configuration handler refused %s (%s), but the running configuration takes the new value anyway.";
+  const REFUSED_WRITE = "PrismCast could not save %s to the settings file (%s), so the new value applies only until PrismCast restarts.";
+  const HANDLER_REFUSED = "A settings handler refused %s (%s), but the new value applies anyway.";
   const UNRECOGNIZED_WARNING = "The configured capture codecs include identifiers the server does not recognize (%s), so they are ignored and %s is in use.";
 
   /**

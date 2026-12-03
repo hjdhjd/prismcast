@@ -174,7 +174,7 @@ describe("setupAuthEndpoint - POST /auth/login (validation paths)", () => {
 
   test("returns 409 when a provider's service tag is provided but no browser is connected (the service branch reaches the login start)", async () => {
 
-    // A provider's tag resolves to its guide page, so the handler goes on to startLoginMode(), which answers "Browser is not connected." without Chrome.
+    // A provider's tag resolves to its guide page, so the handler goes on to startLoginMode(), which answers "Chrome is not connected." without Chrome.
     const res = await fetch(urlFor("/auth/login"), {
 
       body: JSON.stringify({ service: "fios" }),
@@ -185,12 +185,12 @@ describe("setupAuthEndpoint - POST /auth/login (validation paths)", () => {
 
     assert.equal(res.status, 409);
     assert.equal(body.success, false);
-    assert.match(body.error ?? "", /Browser is not connected/);
+    assert.match(body.error ?? "", /Chrome is not connected/);
   });
 
   test("returns 409 when a URL is provided but no browser is connected (locks the disconnected branch)", async () => {
 
-    // The test environment never launches Chrome, so startLoginMode() returns success=false with "Browser is not connected." The handler maps that to HTTP 409
+    // The test environment never launches Chrome, so startLoginMode() returns success=false with "Chrome is not connected." The handler maps that to HTTP 409
     // (Conflict). This is the unhealthy-state branch most production deployments would hit if they tried to login while Chrome was being restarted.
     const res = await fetch(urlFor("/auth/login"), {
 
@@ -202,7 +202,7 @@ describe("setupAuthEndpoint - POST /auth/login (validation paths)", () => {
 
     assert.equal(res.status, 409);
     assert.equal(body.success, false);
-    assert.match(body.error ?? "", /Browser is not connected/);
+    assert.match(body.error ?? "", /Chrome is not connected/);
   });
 });
 
@@ -603,7 +603,7 @@ describe("setupAuthEndpoint - POST /auth/login (the service the session carries)
 
     const started = await res.json() as AuthResponse;
 
-    assert.equal(started.message, "Login mode started. Finish logging in through the browser window.", "the start's message asks the user to finish logging in");
+    assert.equal(started.message, "Login mode started. Finish logging in through the Chrome window.", "the start's message asks the user to finish logging in");
 
     await (await fetch(urlFor("/auth/done"), { method: "POST" })).json();
   }

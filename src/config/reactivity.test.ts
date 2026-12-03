@@ -298,7 +298,7 @@ describe("applyConfigChanges", () => {
     const ay = { current: 1, path: "a.y", previous: 0 };
     const bz = { current: 1, path: "b.z", previous: 0 };
     const result = await applyConfigChanges(livePartition([ ax, ay, bz ]), NEXT);
-    const reason = "The configuration handler for \"a.\" failed: boom.";
+    const reason = "The settings handler for \"a.\" failed: boom.";
 
     assert.deepEqual(result.realized, [bz], "the other bucket is realized");
     assert.deepEqual(result.rejected, [ { change: ax, reason }, { change: ay, reason } ]);

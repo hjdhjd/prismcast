@@ -41,7 +41,7 @@ const { PLAYLIST_HINT } = await import("../../../src/routes/config/channels/http
 const { PROFILE_EXPORT_BUTTON_ID } = await import("../../../src/routes/config/services.shared.ts");
 const { UNKNOWN_SERVICE_MESSAGE } = await import("../../../src/routes/config/channels/endpoints/service.ts");
 const { checkThrowingSetupClosesPage, openLandingPage } = await import("../../helpers/dom.helpers.ts");
-const { dialogOpen, hiddenOf, holdUndoDismissal, showChannelsTab } = await import("./config-runtime/config-runtime.helpers.ts");
+const { answerQuestion, dialogOpen, hiddenOf, holdUndoDismissal, readQuestion, showChannelsTab } = await import("./config-runtime/config-runtime.helpers.ts");
 const { generateBadge } = await import("../../../src/routes/components.shared.ts");
 const { escapeHtml } = await import("../../../src/utils/markup.shared.ts");
 const { renderLoginCheck } = await import("../../../src/routes/root/loginAlert.ts");
@@ -465,7 +465,8 @@ describe("profiles/wizard: editUserProfile", () => {
       "      hideSelector: '.overlay'," +
       "      description: 'My docs'" +
       "    }," +
-      "    domains: [{ domain: 'example.test', service: 'My Service', serviceTag: 'myservice' }]" +
+      "    domains: [{ config: { profile: 'myProfile', service: 'My Service', serviceTag: 'myservice' }, domain: 'example.test', iconUrl: '', " +
+      "      service: 'My Service', serviceTag: 'myservice' }]" +
       "  }]" +
       "}) });"
     );
@@ -679,6 +680,27 @@ describe("profiles/wizard: saveProfile", () => {
 
     assert.equal(dialogOpen(ctx, "wizard-modal"), true, "wizard must remain open on save failure");
     assert.equal(ctx.document.getElementById("wizard-error")?.textContent, "Conflict.");
+  });
+
+  test("a save that lands closes the wizard and says so in a toast naming the profile", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    showChannelsTab(ctx);
+    await seedProfileWizardEdit(ctx, {
+
+      domains: [{ domain: "example.test", service: "Example", serviceTag: "example" }],
+      key: "myProfile",
+      profile: { extends: "default" }
+    });
+
+    installFetchSpy(ctx, { key: "myProfile", success: true });
+    ctx.evaluate("document.getElementById('toast-container').replaceChildren(); window.harnessExports.saveProfile(false);");
+    await ctx.flushAsync();
+
+    assert.equal(dialogOpen(ctx, "wizard-modal"), false, "precondition: the save closes the wizard");
+    assert.deepEqual(ctx.evaluateJson("Array.from(document.querySelectorAll('#toast-container .toast'), (toast) => toast.firstChild.textContent)"),
+      ["Profile 'myProfile' saved."], "a toast says the profile is saved");
   });
 
   test("shows a domain's icon address on the domain step, saves the address typed there, and drops it once cleared", async () => {
@@ -1320,10 +1342,19 @@ describe("profiles: profile test flow handlers", () => {
 
   test("endProfileTest POSTs /config/profiles/test/done and hides the test modal", async () => {
 
+    // The dialog stands in the Custom Profiles subtab, which shows for the dialog to open, as a test the user starts there opens it.
     await using ctx = await setupChannelsRuntime();
 
-    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('test-modal'));");
+    const openTestDialog = (): void => {
 
+      ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('test-modal'));");
+
+      assert.equal(dialogOpen(ctx, "test-modal"), true, "precondition: the test dialog is open");
+    };
+
+    showChannelsPanel(ctx);
+    ctx.evaluate("document.documentElement.setAttribute('data-active-channels-subtab', 'custom-profiles');");
+    openTestDialog();
     installFetchSpy(ctx, { success: true });
     ctx.evaluate("window.harnessExports.endProfileTest()");
     await ctx.flushAsync();
@@ -1337,6 +1368,17 @@ describe("profiles: profile test flow handlers", () => {
     assert.equal(call.url, "/config/profiles/test/done");
     assert.equal(call.method, "POST");
     assert.equal(dialogOpen(ctx, "test-modal"), false, "test modal must be hidden after endProfileTest");
+
+    // A Done the server fails still closes the dialog, and shows whole the sentence the route composes for a failure, which it answers at a server failure's status.
+    openTestDialog();
+    ctx.evaluate("window.fetch = () => Promise.resolve({ json: () => Promise.resolve({ error: 'Failed to end test: The login tab could not be closed', " +
+      "success: false }), ok: false, status: 500 });");
+    ctx.evaluate("window.harnessExports.endProfileTest()");
+    await ctx.flushAsync();
+
+    assert.deepEqual({ open: dialogOpen(ctx, "test-modal"), toasts: ctx.evaluateJson("Array.from(document.querySelectorAll('#toast-container .toast'), " +
+      "(toast) => toast.firstChild.textContent)") }, { open: false, toasts: ["Failed to end test: The login tab could not be closed"] },
+    "a failed Done closes the dialog and shows the server's sentence");
   });
 });
 
@@ -1705,6 +1747,107 @@ describe("channels/browse: openBrowseModal", () => {
     assert.match(ctx.evaluate("document.querySelector('#browse-content .wizard-empty-title').textContent") as string, / needs a login\.$/,
       "precondition: the card draws again");
     assert.equal(ctx.evaluate("document.getElementById('login-modal').contains(document.activeElement)"), true, "the box keeps the focus");
+  });
+});
+
+describe("the X of Browse Channels and of the profile wizard: Discard Changes? over unsaved work", () => {
+
+  /* The X asks Discard Changes? in the page's question dialog while the dialog holds work its close would lose, closes at once while it holds none, and closes on
+   * Discard. Cancel closes at once whatever the dialog holds, since its word says it discards. Escape presses the X, as the dialog kit's own rows hold.
+   */
+  const press = (ctx: DisposableDomTestContext, modal: string, control: string): void => {
+
+    ctx.evaluate("document.querySelector('#" + modal + " " + control + "').click();");
+  };
+
+  test("Browse asks over a box that asks for a change, closes at once over none, and Cancel closes at once", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    showChannelsTab(ctx);
+    await openBrowseAndSelectFirstService(ctx, [ { channelSelector: "ONE", name: "Channel One" }, { channelSelector: "TWO", name: "Channel Two" } ]);
+
+    const label = ctx.evaluate("(() => { const services = JSON.parse(document.getElementById('browse-services-data').textContent); " +
+      "const slug = window.__harnessClickedSlug; return (slug ? services.find((service) => service.slug === slug) : services[0]).label; })()") as string;
+    const checkFirst = (): void => {
+
+      ctx.evaluate("(() => { const box = document.querySelector('.browse-channel-cb'); box.click(); })();");
+    };
+
+    assert.equal(dialogOpen(ctx, "browse-modal"), true, "precondition: Browse shows the service's channels");
+
+    press(ctx, "browse-modal", ".wizard-close");
+
+    assert.deepEqual([ dialogOpen(ctx, "browse-modal"), readQuestion(ctx).open ], [ false, false ], "the X closes Browse at once while no box asks for a change");
+
+    await openBrowseAndSelectFirstService(ctx, [ { channelSelector: "ONE", name: "Channel One" }, { channelSelector: "TWO", name: "Channel Two" } ]);
+    checkFirst();
+    press(ctx, "browse-modal", ".wizard-close");
+
+    assert.deepEqual(readQuestion(ctx), { act: "Discard", open: true, sentence: "Your changes to " + label + "'s channels have not been applied.",
+      title: "Discard Changes?", wayOut: "Keep Editing" }, "the X asks first while a box asks for a change");
+    assert.equal(dialogOpen(ctx, "browse-modal"), true, "and Browse stays open beneath the question");
+
+    await answerQuestion(ctx, "act");
+
+    assert.equal(dialogOpen(ctx, "browse-modal"), false, "Discard closes Browse");
+
+    await openBrowseAndSelectFirstService(ctx, [ { channelSelector: "ONE", name: "Channel One" }, { channelSelector: "TWO", name: "Channel Two" } ]);
+    checkFirst();
+    press(ctx, "browse-modal", "[data-wizard-role=\"close\"]");
+
+    assert.deepEqual([ dialogOpen(ctx, "browse-modal"), readQuestion(ctx).open ], [ false, false ], "Cancel closes Browse at once over a change");
+
+    // A box checked and then hidden by the filter still asks for its change, so the X asks over it.
+    await openBrowseAndSelectFirstService(ctx, [ { channelSelector: "ONE", name: "Channel One" }, { channelSelector: "TWO", name: "Channel Two" } ]);
+    checkFirst();
+    ctx.evaluate("(() => { const input = document.getElementById('browse-search'); input.value = 'two'; " +
+      "input.dispatchEvent(new Event('input', { bubbles: true })); })();");
+
+    assert.equal(ctx.evaluate("document.querySelector('.browse-channel-cb').closest('.browse-channel-item').hidden"), true,
+      "precondition: the filter hides the checked box's row");
+
+    press(ctx, "browse-modal", ".wizard-close");
+
+    assert.deepEqual([ dialogOpen(ctx, "browse-modal"), readQuestion(ctx).open ], [ true, true ], "the X asks over the hidden box's change");
+  });
+
+  test("the profile wizard asks over a profile a save would write differently, closes at once over one it would not, and Cancel closes at once", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    const typeName = (name: string): void => {
+
+      ctx.evaluate("(() => { const input = document.getElementById('wizard-profile-name'); input.value = " + JSON.stringify(name) + "; " +
+        "input.dispatchEvent(new Event('input', { bubbles: true })); })();");
+    };
+
+    showChannelsTab(ctx);
+    ctx.evaluate("window.harnessExports.openWizard()");
+    typeName("Typed");
+    typeName("");
+    press(ctx, "wizard-modal", ".wizard-close");
+
+    assert.deepEqual([ dialogOpen(ctx, "wizard-modal"), readQuestion(ctx).open ], [ false, false ],
+      "the X closes the wizard at once over a name typed and cleared, which a save writes as it opened");
+
+    ctx.evaluate("window.harnessExports.openWizard()");
+    typeName("Test Profile");
+    press(ctx, "wizard-modal", ".wizard-close");
+
+    assert.deepEqual(readQuestion(ctx), { act: "Discard", open: true, sentence: "Your new profile has not been saved.", title: "Discard Changes?",
+      wayOut: "Keep Editing" }, "the X asks first over a typed name");
+    assert.equal(dialogOpen(ctx, "wizard-modal"), true, "and the wizard stays open beneath the question");
+
+    await answerQuestion(ctx, "act");
+
+    assert.equal(dialogOpen(ctx, "wizard-modal"), false, "Discard closes the wizard");
+
+    ctx.evaluate("window.harnessExports.openWizard()");
+    typeName("Test Profile");
+    press(ctx, "wizard-modal", "[data-wizard-role=\"close\"]");
+
+    assert.deepEqual([ dialogOpen(ctx, "wizard-modal"), readQuestion(ctx).open ], [ false, false ], "Cancel closes the wizard at once over a typed name");
   });
 });
 
@@ -2306,10 +2449,10 @@ describe("channels/browse: submitBrowseChannels", () => {
     assert.equal(entry.canonicalKey, "R");
   });
 
-  test("skips checkboxes whose row is hidden by the search filter", async () => {
+  test("sends a checked box whose row the search filter hides", async () => {
 
-    /* The search filter sets the hidden attribute on non-matching rows. submitBrowseChannels must skip hidden rows so a typed-then-cleared search doesn't
-     * accidentally include channels the user can't see at submit time.
+    /* The search filter sets the hidden attribute on the rows it does not match. A box checked and then hidden asks for its change as a showing one does, so
+     * submitBrowseChannels sends it: what a person ticked is what Apply sends, whatever the filter shows.
      */
     await using ctx = await setupChannelsRuntime();
 
@@ -2328,7 +2471,11 @@ describe("channels/browse: submitBrowseChannels", () => {
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
 
-    assert.equal(calls.length, 0, "hidden rows must be excluded from the modify entries");
+    assert.equal(calls.length, 1, "a hidden row's checked box posts its change");
+
+    const body = JSON.parse(calls[0]!.body ?? "{}") as { channels: { action: string; channelSelector: string }[] };
+
+    assert.deepEqual(body.channels.map(({ action, channelSelector }) => [ action, channelSelector ]), [[ "add", "H" ]]);
   });
 });
 
@@ -2427,7 +2574,7 @@ describe("channels/browse: Browse's words, counts and Select All", () => {
     assert.equal(apply(ctx), "Apply (add 2, turn off 1)");
   });
 
-  test("a filter refreshes the count and Select All, because a row it hides is not sent", async () => {
+  test("a filter leaves the count, because a row it hides is sent, and refreshes Select All, which reads the rows showing", async () => {
 
     await using ctx = await setupChannelsRuntime();
 
@@ -2440,14 +2587,16 @@ describe("channels/browse: Browse's words, counts and Select All", () => {
 
     filterTo(ctx, "elsewhere");
 
-    assert.equal(apply(ctx), "Apply (turn on 1)", "the count reads what a press would send");
+    assert.equal(ctx.evaluate(box("NEW") + ".closest('.browse-channel-item').hidden"), true, "precondition: the filter hides the new channel's row");
+    assert.equal(apply(ctx), "Apply (add 1, turn on 1)", "the count reads what a press would send, the hidden row's box among it");
     assert.equal(ctx.evaluate(selectAll + ".checked"), true, "Select All reads the rows showing");
 
     installFetchSpy(ctx, { success: true });
     ctx.evaluate("window.harnessExports.submitBrowseChannels()");
     await ctx.flushAsync();
 
-    assert.deepEqual(sentEntries(ctx).map(({ action, canonicalKey }) => [ action, canonicalKey ]), [[ "switch", "elsewhere" ]]);
+    assert.deepEqual(sentEntries(ctx).map(({ action, canonicalKey }) => [ action, canonicalKey ]), [ [ "switch", "elsewhere" ], [ "add", "" ] ],
+      "a press sends the hidden new channel beside the switch showing");
   });
 
   test("Select All's uncheck turns the rows off at once, its toast naming the channels it turns off and offering Undo, which draws every row back", async () => {
@@ -2512,7 +2661,8 @@ describe("channels/browse: Browse's words, counts and Select All", () => {
 
     assert.equal(undoToast(ctx), "standing", "precondition: a second uncheck offers Undo");
 
-    ctx.evaluate("document.querySelector('#browse-modal .wizard-close').click();");
+    // Cancel closes Browse at once, where the X asks first over the boxes the uncheck changed.
+    ctx.evaluate("document.querySelector('#browse-modal [data-wizard-role=\"close\"]').click();");
 
     assert.equal(undoToast(ctx), "leaving", "and so does Browse's close");
   });
@@ -2625,7 +2775,7 @@ describe("channels/browse: Browse's words, counts and Select All", () => {
     assert.equal(ctx.evaluate("window.harnessPosts"), 1);
   });
 
-  test("a save toasts the server's words, its own with none, and says the changes failed on a refusal and a failed request", async () => {
+  test("a save toasts the server's words, its own with none, and says the changes failed and why on a refusal and a failed request", async () => {
 
     await using ctx = await setupChannelsRuntime();
 
@@ -2663,7 +2813,7 @@ describe("channels/browse: Browse's words, counts and Select All", () => {
     ctx.evaluate("window.harnessExports.submitBrowseChannels()");
     await ctx.flushAsync();
 
-    assert.deepEqual(toasts(ctx), ["Failed to apply the changes."]);
+    assert.deepEqual(toasts(ctx), ["Failed to apply the changes: The request failed."]);
   });
 
   test("a server exception's answer shows whole, the envelope having composed it, where a refusal takes the prefix", async () => {
@@ -2685,6 +2835,12 @@ describe("channels/browse: Browse's words, counts and Select All", () => {
 
     assert.deepEqual(toasts(ctx), ["Failed to apply the changes: The channel file could not be read"]);
     assert.equal(apply(ctx), "Apply (add 1)", "the box stands, so a press can answer again");
+
+    // A route naming the act in other words than the page's still shows its sentence whole, since the status alone says the route composed it.
+    answer(500, "Failed to write the channel list: The disk is full");
+    await ctx.flushAsync();
+
+    assert.deepEqual(toasts(ctx), ["Failed to write the channel list: The disk is full"]);
 
     answer(400, "No channels provided.");
     await ctx.flushAsync();
@@ -2889,6 +3045,28 @@ describe("channels/tags: deleteTag and restoreTag", () => {
 
     assert.equal(call.url, "/config/tags/news%2Fsports");
     assert.equal(call.method, "DELETE");
+  });
+
+  test("a delete the server refuses, or whose request fails, says so in one error toast, the delete's words and then why", async () => {
+
+    // The routes answer for real, so the refusal is the route's own sentence for a tag the Tag Manager does not hold, and the failed request rejects with the
+    // stub's error. Each toast opens with the delete's words.
+    await using ctx = await setupChannelsRuntime();
+
+    const shown = (): { error: boolean; text: string }[] => ctx.evaluateJson("Array.from(document.querySelectorAll('#toast-container .toast'), (toast) => " +
+      "({ error: toast.classList.contains('error'), text: toast.firstChild.textContent }))") as { error: boolean; text: string }[];
+
+    ctx.evaluate("window.harnessExports.deleteTag('never-made')");
+    await ctx.flushAsync();
+
+    assert.deepEqual(shown(), [{ error: true, text: "Failed to delete tag: Only a tag in the tag manager can be deleted." }],
+      "the refusal says the delete failed and why");
+
+    ctx.evaluate("document.getElementById('toast-container').replaceChildren(); window.fetch = () => Promise.reject(new Error('The request failed.'));");
+    ctx.evaluate("window.harnessExports.deleteTag('never-made')");
+    await ctx.flushAsync();
+
+    assert.deepEqual(shown(), [{ error: true, text: "Failed to delete tag: The request failed." }], "and so does the request that fails");
   });
 
   test("a deleted tag comes back by its Undo through the channel restore route, the Tag Manager and the restored words following", async () => {
@@ -3531,9 +3709,9 @@ describe("channels/setup: setup wizard handlers", () => {
     assert.equal(onServiceStep(ctx), true, "the service step stays, and the login step is not rendered");
   });
 
-  test("a service selection whose save never reaches the server keeps the service step and shows the fallback reason", async () => {
+  test("a service selection whose save never reaches the server keeps the service step and shows why", async () => {
 
-    // The list's save rejects before any answer arrives, so the step's validation resolves to its own fallback sentence rather than advancing.
+    // The list's save rejects before any answer arrives, so the step's validation resolves to its own words and the rejection's reason rather than advancing.
     await using ctx = await setupChannelsRuntime({ setupServices: LOGIN_STEP_SERVICES });
 
     ctx.evaluate("window.harnessExports.openSetupWizard()");
@@ -3542,7 +3720,7 @@ describe("channels/setup: setup wizard handlers", () => {
     clickWizardNext(ctx, "setup-modal");
     await ctx.flushAsync();
 
-    assert.equal(ctx.document.getElementById("setup-error")?.textContent, "Failed to save your services.", "the step shows the fallback reason");
+    assert.equal(ctx.document.getElementById("setup-error")?.textContent, "Failed to save your services: Network down.", "the step shows why the save failed");
     assert.equal(hiddenOf(ctx, "setup-error"), false, "the reason is visible");
     assert.equal(onServiceStep(ctx), true, "the service step stays, and the login step is not rendered");
   });
@@ -3650,14 +3828,14 @@ describe("channels/setup: the Setup Wizard's login step", () => {
 
     await using ctx = await setupChannelsRuntime({ setupServices: LOGIN_STEP_SERVICES });
 
-    await openSetupLoginStep(ctx, { error: "Browser is not connected.", success: false });
+    await openSetupLoginStep(ctx, { error: "Chrome is not connected.", success: false });
     clickSetupAction(ctx, ACTIONS.authStart);
     await ctx.flushAsync();
 
     const toast = ctx.document.querySelector("#toast-container .toast");
 
     assert.ok(toast, "a failed start should toast");
-    assert.match(toast.textContent, /Could not start login: Browser is not connected\./);
+    assert.match(toast.textContent, /Could not start login: Chrome is not connected\./);
     assert.ok(ctx.document.querySelector("#setup-content .wizard-spinner") === null, "a failed start should not render the waiting state");
     assert.equal(ctx.document.querySelector("#setup-content .wizard-step-provider-name")?.textContent, "Fios TV", "the step should stay on the same service");
     assert.ok(ctx.document.querySelector("#setup-content [data-click-action=\"" + ACTIONS.authStart + "\"]"), "the step should still offer Log in");

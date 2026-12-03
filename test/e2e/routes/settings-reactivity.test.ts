@@ -229,12 +229,13 @@ describe("POST /config - the pending view the response carries and the page rend
       assert.equal(savedData.willRestart, false, "manual mode schedules no restart");
       assert.equal(savedData.deferred, false);
       assert.equal(savedData.activeStreams, 0);
-      assert.equal(savedData.message, "Configuration saved. Restart PrismCast for the settings marked Restart to take effect.");
+      assert.equal(savedData.message, "Settings saved. Restart PrismCast for the settings marked Restart to take effect.");
       assert.deepEqual(savedData.pending, [{ kind: "restart", path: "server.port", text: marker }], "the save's own response carries its pending entry");
 
       const marked = await page();
 
-      assert.ok(marked.includes("<div class=\"form-pending\" data-pending-path=\"server.port\">" + marker + "</div>"), "the page shows the port's marker");
+      assert.ok(marked.includes("<div class=\"form-pending\" data-pending-path=\"server.port\" data-pending-kind=\"restart\">" + marker + "</div>"),
+        "the page shows the port's marker with its kind");
       assert.ok(portLabel(marked).includes("class=\"badge badge-restart\""), "the port's own label carries the restart badge");
 
       const unrelated = (await postJson(app, "/config", { playback: { stallThreshold: 0.2 } })).body as unknown as SettingsSaveData;

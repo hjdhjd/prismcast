@@ -36,9 +36,9 @@ describe("the markup joins' types", () => {
     // eslint-disable-next-line @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-member-access -- The row joins a value typed any on purpose.
     html("<b>", JSON.parse(text).name, "</b>");
 
-    // @ts-expect-error - each element of a spread list is a part, so a spread of values typed any is refused as each of them is.
+    // @ts-expect-error - each element of a spread list is a part, so a list typed any[], whose length the checker does not know, is refused as its elements are.
     // eslint-disable-next-line @typescript-eslint/no-unsafe-argument -- The row joins a value typed any on purpose.
-    html("<b>", ...[JSON.parse(text)], "</b>");
+    html("<b>", ...Array.of(JSON.parse(text)), "</b>");
 
     // @ts-expect-error - a conditional is the union of its branches, and a branch typed as the wide string makes the part one.
     html("<b>", flag ? name : "", "</b>");

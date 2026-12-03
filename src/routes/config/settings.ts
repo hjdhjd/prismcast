@@ -3,25 +3,25 @@
  * settings.ts: Settings UI and route handlers for the PrismCast configuration interface.
  */
 import { ADVANCED_TAB, SETTINGS_TAB } from "../../config/uiTabs.shared.ts";
-import type { AdvancedSection, SettingMetadata, UserConfig } from "../../config/userConfig.ts";
 import type { ApplyConfigurationResult, RestartResult } from "./save.ts";
 import type { ApplyResult, ChangeRejection, ConfigChange, ConfigChangePartition } from "../../config/reactivity.ts";
 import { CAPTURE_BASELINE_CODEC, RECOGNIZED_CODECS } from "../../types/index.ts";
-import { CONFIG_METADATA, DEFAULTS, getAdvancedSections, getEnvOverrides, getNestedValue, getSettingsTabSections, getUITabs, isEqualToDefault,
-  isSchemaVersion, migrateConfigDocument, readConfig, setNestedValue } from "../../config/userConfig.ts";
+import { CONFIG_METADATA, DEFAULTS, getEnvOverrides, getNestedValue, getSettingsSections, getUITabs, isEqualToDefault, isSchemaVersion,
+  migrateConfigDocument, readConfig, setNestedValue } from "../../config/userConfig.ts";
 import type { CaptureCodec, Config, Nullable } from "../../types/index.ts";
 import { ConfigurationRejectedError, getCaptureCodecAllowlist, getConfigurationGap, getDefaults, getLoadedConfiguration, validateInteger,
   validateNumber } from "../../config/index.ts";
 import type { Express, Request, Response } from "express";
 import { LOG, escapeHtml, html, isPlainObject, isRunningAsService, joinMarkup, sanitizeString, serializeAttrs, stringifySorted } from "../../utils/index.ts";
+import { PENDING_KIND_ATTRIBUTE, PENDING_PATH_ATTRIBUTE, formatSettingCount } from "./vocabulary.shared.ts";
 import type { PendingMarker, SettingsSave } from "./settings.shared.ts";
-import { REACTIVITY_BADGES, formatSettingCount } from "./vocabulary.ts";
+import type { SettingMetadata, SettingsSection, UserConfig } from "../../config/userConfig.ts";
 import { applyConfigurationChange, describeConfigurationOutcome, scheduleRestartExit } from "./save.ts";
 import { getEffectiveCaptureCodec, isCaptureCodecSupported, resolveVideoBitrateMode } from "../../streaming/codec.ts";
 import { readRequestBody, sendErrorResponse, sendFormErrors, sendSuccess, sendValidationError } from "./http/envelope.ts";
 import { ACTIONS } from "../clientActions.shared.ts";
 import type { Markup } from "../../utils/index.ts";
-import { PENDING_PATH_ATTRIBUTE } from "./vocabulary.shared.ts";
+import { REACTIVITY_BADGES } from "./vocabulary.ts";
 import { VIDEO_QUALITY_PRESETS } from "../../config/presets.ts";
 import { defaultServiceOrder } from "../../config/services.ts";
 import { generateBadge } from "../components.shared.ts";
@@ -48,7 +48,7 @@ interface ListItem {
   // non-negotiable baseline. Fixed items are included in validation but excluded from user interaction.
   fixed?: boolean;
 
-  // Human-readable label displayed next to the checkbox.
+  // Human-readable label displayed next to the checkbox, the item alone: the checkbox of a fixed item adds that it is always enabled.
   label: string;
 
   // Value stored in the JSON array when the checkbox is checked.
@@ -58,7 +58,7 @@ interface ListItem {
 /* The capture-codec items' words: each recognized codec's label, and the reason each codec other than the baseline states when this GPU cannot capture it. Each
  * table is keyed by the codec types, so a codec added to the recognized list cannot compile until the form decides its label and, unless it is the baseline,
  * its reason. Which codecs are fixed and which are available is the codec module's answer, so the form holds only these words. A label names its codec alone,
- * and the " (always enabled)" suffix is the fixed item's, which the provider below appends to whichever codec is the baseline.
+ * which the Default line reads, and the " (always enabled)" suffix is the fixed item's checkbox's, which the grid appends to whichever codec is the baseline.
  */
 const CAPTURE_CODEC_LABELS: Readonly<Record<CaptureCodec, string>> = {
 
@@ -76,9 +76,46 @@ const LIST_ITEM_PROVIDERS: Record<string, () => ListItem[]> = {
 
   // Every recognized codec in order: the baseline as the fixed item, and every other codec disabled while this GPU cannot capture it.
   captureCodecs: (): ListItem[] => RECOGNIZED_CODECS.map((codec): ListItem => (codec === CAPTURE_BASELINE_CODEC) ?
-    { fixed: true, label: CAPTURE_CODEC_LABELS[codec] + " (always enabled)", value: codec } :
+    { fixed: true, label: CAPTURE_CODEC_LABELS[codec], value: codec } :
     { disabled: !isCaptureCodecSupported(codec), disabledReason: CAPTURE_CODEC_REASONS[codec], label: CAPTURE_CODEC_LABELS[codec], value: codec })
 };
+
+/**
+ * Reads the items of a checkboxList setting from the provider its listItemsKey names: the one reading the checkbox grid, the save's validation and the Default
+ * line take, so each names the same items.
+ * @param setting - The setting metadata.
+ * @returns The setting's items, none for a setting whose key names no provider.
+ */
+function listItemsOf(setting: SettingMetadata): ListItem[] {
+
+  const provider = setting.listItemsKey ? LIST_ITEM_PROVIDERS[setting.listItemsKey] : undefined;
+
+  return provider ? provider() : [];
+}
+
+/**
+ * Reads the choices a select setting offers, each with the words its option shows: the one reading the select and the Default line take, so a choice reads
+ * alike wherever the form names it. The quality presets come from the preset table, each by its friendly name rather than its id, and every preset is offered
+ * unconditionally: a capture is sized to the resolution its channel delivers, never above whichever preset is chosen, because the surface is emulated rather
+ * than taken from the display. Every other setting offers its valid values as they are stored, and a setting with none offers no choice, its control a box, a
+ * list or a field.
+ * @param setting - The setting metadata.
+ * @returns The choices, in the order the select offers them.
+ */
+function selectChoices(setting: SettingMetadata): readonly { readonly label: string; readonly value: string }[] {
+
+  if(!setting.validValues || (setting.validValues.length === 0)) {
+
+    return [];
+  }
+
+  if(setting.path === "streaming.qualityPreset") {
+
+    return VIDEO_QUALITY_PRESETS.map((preset) => ({ label: preset.name, value: preset.id }));
+  }
+
+  return setting.validValues.map((value) => ({ label: value, value }));
+}
 
 /* A setting whose metadata names a lockoutKey has its control decided at render by the lockout provider the key names: the provider reads the saved
  * configuration the form renders and answers the notice shown under the control when it disables it, or undefined when the control is live. The registry sits
@@ -280,20 +317,13 @@ function isWideField(setting: SettingMetadata): boolean {
   return true;
 }
 
-export interface PendingSetting extends PendingMarker {
-
-  // Why the running value differs from the saved one: a restart-class value waits for the restart, and a live or next-stream value a handler could not
-  // realize waits for a later save to retry it.
-  readonly kind: "restart" | "unrealized";
-}
-
 export interface SettingsFormContext {
 
   // The settings an environment variable owns, each with the value it supplies.
   readonly envOverrides: ReadonlyMap<string, string>;
 
   // The saved settings the running process has not taken, keyed by path.
-  readonly pending: ReadonlyMap<string, PendingSetting>;
+  readonly pending: ReadonlyMap<string, PendingMarker>;
 }
 
 // One gap bucket's changes and the marker kind each of them carries.
@@ -303,12 +333,12 @@ interface PendingBucket {
   readonly changes: readonly ConfigChange[];
 
   // The marker kind of every change in the bucket.
-  readonly kind: PendingSetting["kind"];
+  readonly kind: PendingMarker["kind"];
 }
 
 // The marker sentence of each kind, given the running value as the form displays it. Keyed by the kind union, so a kind added later cannot compile until
 // it decides its sentence.
-const PENDING_SENTENCES: Readonly<Record<PendingSetting["kind"], (running: string) => string>> = {
+const PENDING_SENTENCES: Readonly<Record<PendingMarker["kind"], (running: string) => string>> = {
 
   restart: (running: string): string => REACTIVITY_BADGES.restart.title + " Running value: " + running + ".",
   unrealized: (running: string): string => "Saved, but not applied yet. Running value: " + running + ". The next save retries it."
@@ -328,31 +358,40 @@ export type SettingsSaveData = Readonly<Pick<RestartResult, "activeStreams" | "d
   readonly changes: SettingsSaveChanges;
 
   // Every saved setting the running server has not taken, read once the save resolved. The client replaces its markers from it.
-  readonly pending: readonly PendingSetting[];
+  readonly pending: readonly PendingMarker[];
 };
 
 /**
- * Reads a setting's value for a person: the one reading the default line and the pending markers both use, so a value reads the same wherever the form names
- * it. A checkbox list reads as its members joined, or none when it has no member; a missing value reads as autodetect; a number reads in display units, grouped
- * unless the setting is a port, with its unit pluralized by the number; any other value reads as its display text with its unit appended as declared.
+ * Reads a setting's value as its control shows it: the one reading the Default line and the pending markers take, so a value reads the same wherever the
+ * form names it. A checkbox list reads as its members' labels joined, or none when it has no member; a missing value reads as empty, as its field shows it; a
+ * choice reads as its option's words, a quality preset by its name; a box reads as on or off; a number reads in display units, grouped unless the setting is a
+ * port, with its unit pluralized by the number; any other value reads as its display text with its unit appended as declared.
  * @param value - The value, in storage units.
  * @param setting - The setting metadata.
  * @returns The value's text with its display unit.
  */
 function formatSettingValue(value: unknown, setting: SettingMetadata): string {
 
+  const choices = selectChoices(setting);
   const displayUnit = getDisplayUnit(setting);
   const displayValue = toDisplayValue(value, setting);
   let text: string;
 
   if(setting.type === "checkboxList") {
 
+    const items = listItemsOf(setting);
     const members = Array.isArray(value) ? value as string[] : [];
 
-    text = (members.length > 0) ? members.join(", ") : "none";
+    text = (members.length > 0) ? members.map((member) => items.find((item) => item.value === member)?.label ?? member).join(", ") : "none";
   } else if(displayValue === null) {
 
-    text = "autodetect";
+    text = "empty";
+  } else if(choices.length > 0) {
+
+    text = choices.find((choice) => choice.value === String(displayValue))?.label ?? String(displayValue);
+  } else if(setting.type === "boolean") {
+
+    text = (displayValue === "true") ? "on" : "off";
   } else if(typeof displayValue === "number") {
 
     text = formatValueForDisplay(displayValue, setting.type);
@@ -376,7 +415,7 @@ function formatSettingValue(value: unknown, setting: SettingMetadata): string {
  * @param gap - The gap to project, the live gap between the running configuration and the loaded snapshot by default.
  * @returns The pending settings, keyed by path.
  */
-export function collectPendingSettings(gap: ConfigChangePartition = getConfigurationGap()): ReadonlyMap<string, PendingSetting> {
+export function collectPendingSettings(gap: ConfigChangePartition = getConfigurationGap()): ReadonlyMap<string, PendingMarker> {
 
   const buckets: { readonly [Bucket in keyof ConfigChangePartition]: PendingBucket } = {
 
@@ -384,7 +423,7 @@ export function collectPendingSettings(gap: ConfigChangePartition = getConfigura
     live: { changes: gap.live, kind: "unrealized" },
     nextStream: { changes: gap.nextStream, kind: "unrealized" }
   };
-  const filed = new Map<string, { readonly change: ConfigChange; readonly kind: PendingSetting["kind"] }>();
+  const filed = new Map<string, { readonly change: ConfigChange; readonly kind: PendingMarker["kind"] }>();
 
   for(const bucket of Object.values(buckets)) {
 
@@ -395,7 +434,7 @@ export function collectPendingSettings(gap: ConfigChangePartition = getConfigura
   }
 
   // Walking the metadata settings rather than looking each gap path up means no lookup can miss, and the view comes out in the order the form renders.
-  const pending = new Map<string, PendingSetting>();
+  const pending = new Map<string, PendingMarker>();
 
   for(const setting of Object.values(CONFIG_METADATA).flat()) {
 
@@ -433,7 +472,7 @@ interface SettingFieldOptions {
   readonly envOverride: string | undefined;
 
   // The setting's pending entry when the running process has not taken its saved value, undefined otherwise.
-  readonly pending: PendingSetting | undefined;
+  readonly pending: PendingMarker | undefined;
 
   // The setting's metadata.
   readonly setting: SettingMetadata;
@@ -463,8 +502,9 @@ function generateSettingField(options: SettingFieldOptions): Markup {
   const displayMin = getDisplayMin(setting);
   const displayMax = getDisplayMax(setting);
 
-  // Determine if this should be a select dropdown.
-  const hasValidValues = setting.validValues && (setting.validValues.length > 0);
+  // A setting that offers choices renders as a select dropdown.
+  const choices = selectChoices(setting);
+  const hasValidValues = choices.length > 0;
 
   // A boolean with no valid values renders as a checkbox. The row class and the branch that renders the checkbox each read this, so a row's class and its
   // control cannot disagree.
@@ -570,31 +610,13 @@ function generateSettingField(options: SettingFieldOptions): Markup {
 
     lines.push(html("<select ", joinMarkup(selectAttrs, " "), ">"));
 
-    /* The quality preset dropdown reads the preset table directly so each option carries the preset's friendly name rather than its id. Every preset is offered
-     * unconditionally: a capture is sized to the resolution its channel delivers, never above whichever preset is chosen, because the surface is emulated rather
-     * than taken from the display.
-     */
-    if(setting.path === "streaming.qualityPreset") {
+    // A boolean's choices hold its value as a string, so its stored value is compared stringified.
+    const selectedValue = (setting.type === "boolean") ? String(currentValue) : currentValue;
 
-      for(const preset of VIDEO_QUALITY_PRESETS) {
+    for(const choice of choices) {
 
-        const selected = (preset.id === currentValue) ? " selected" : "";
-
-        lines.push(html("<option value=\"", escapeHtml(preset.id), "\"", selected, ">", escapeHtml(preset.name), "</option>"));
-      }
-    } else {
-
-      // Standard dropdown for non-preset fields.
-      for(const validValue of setting.validValues ?? []) {
-
-        // For boolean types, compare string validValue with stringified currentValue to handle boolean-to-string comparison.
-        const isSelected = (setting.type === "boolean") ?
-          (validValue === String(currentValue)) :
-          (validValue === currentValue);
-        const selected = isSelected ? " selected" : "";
-
-        lines.push(html("<option value=\"", escapeHtml(validValue), "\"", selected, ">", escapeHtml(validValue), "</option>"));
-      }
+      lines.push(html("<option value=\"", escapeHtml(choice.value), "\"", (choice.value === selectedValue) ? " selected" : "", ">", escapeHtml(choice.label),
+        "</option>"));
     }
 
     lines.push(html("</select>"));
@@ -644,13 +666,9 @@ function generateSettingField(options: SettingFieldOptions): Markup {
     lines.push(html("<input type=\"hidden\" id=\"", inputId, "\" name=\"", inputName, "\" value=\"", hiddenValue,
       "\" data-default=\"", hiddenDefault, "\" data-checkbox-list>"));
 
-    // Look up the list item provider for this checkboxList setting. The registry is defined at the top of this file.
-    const itemProvider = setting.listItemsKey ? LIST_ITEM_PROVIDERS[setting.listItemsKey] : undefined;
-    const items = itemProvider ? itemProvider() : [];
-
     lines.push(html("<div class=\"checkbox-list-grid\">"));
 
-    for(const item of items) {
+    for(const item of listItemsOf(setting)) {
 
       // Fixed items are always checked and disabled - they represent non-negotiable baseline values. Disabled items are conditionally unavailable (e.g., GPU
       // capability missing). Each renders as a disabled checkbox, for its own reason, its label drawn as one that takes no press.
@@ -659,7 +677,7 @@ function generateSettingField(options: SettingFieldOptions): Markup {
 
       lines.push(html("<label class=\"", isDisabled ? "checkbox-list-item checkbox-list-item-disabled" : "checkbox-list-item", "\">"));
       lines.push(html("<input type=\"checkbox\" value=\"", escapeHtml(item.value), "\"", checked, isDisabled ? " disabled" : "",
-        " data-change-action=\"", ACTIONS.updateCheckboxList, "\"> ", escapeHtml(item.label)));
+        " data-change-action=\"", ACTIONS.updateCheckboxList, "\"> ", escapeHtml(item.label), item.fixed ? " (always enabled)" : ""));
 
       if(item.disabled && item.disabledReason) {
 
@@ -746,10 +764,10 @@ function generateSettingField(options: SettingFieldOptions): Markup {
   lines.push(html("</div>"));
   lines.push(html("</div>"));
 
-  // Every field carries one marker slot, holding the server's sentence when the saved value is not the running one and hidden otherwise, so a save's response
-  // fills or clears it as text without creating markup.
-  lines.push(html("<div", serializeAttrs({ "class": "form-pending" }), serializeAttrs({ [PENDING_PATH_ATTRIBUTE]: setting.path, hidden: pending === undefined }),
-    ">", escapeHtml(pending?.text ?? ""), "</div>"));
+  // Every field carries one marker slot, holding the server's sentence and the marker's kind when the saved value is not the running one and hidden otherwise,
+  // so a save's response fills or clears it as text without creating markup.
+  lines.push(html("<div", serializeAttrs({ "class": "form-pending" }), serializeAttrs({ [PENDING_PATH_ATTRIBUTE]: setting.path }),
+    serializeAttrs({ [PENDING_KIND_ATTRIBUTE]: pending?.kind, hidden: pending === undefined }), ">", escapeHtml(pending?.text ?? ""), "</div>"));
   lines.push(html("</div>"));
 
   return joinMarkup(lines, "\n");
@@ -806,8 +824,7 @@ function validateSettingValue(setting: SettingMetadata, value: unknown): string 
       }
 
       // Derive valid values from the list item provider registry. Each checkboxList validates against its own provider's items, not a hardcoded set.
-      const itemProvider = setting.listItemsKey ? LIST_ITEM_PROVIDERS[setting.listItemsKey] : undefined;
-      const validValues = itemProvider ? new Set(itemProvider().map((item) => item.value)) : new Set<string>();
+      const validValues = new Set(listItemsOf(setting).map((item) => item.value));
 
       for(const entry of value as string[]) {
 
@@ -961,7 +978,7 @@ function parseFormValue(setting: SettingMetadata, value: string): Nullable<boole
 }
 
 /**
- * Generates the fields of a run of settings, the one per-field loop the Settings tab and every collapsible section share.
+ * Generates the fields of a run of settings, the one per-field loop the General tab and every collapsible section share.
  * @param settings - The settings to render, in order.
  * @param context - The environment overrides and the pending view the page render resolved once.
  * @returns One HTML string per field.
@@ -986,13 +1003,13 @@ function generateSettingFields(settings: readonly SettingMetadata[], context: Se
 }
 
 /**
- * Generates the content for the Settings tab with non-collapsible section headers.
+ * Generates the content for the General tab with non-collapsible section headers.
  * @param context - The environment overrides and the pending view the page render resolved once and shares with every section it draws.
- * @returns HTML string for the Settings tab content.
+ * @returns HTML string for the General tab content.
  */
 export function generateSettingsTabContent(context: SettingsFormContext): Markup {
 
-  const sections = getSettingsTabSections();
+  const sections = getSettingsSections(SETTINGS_TAB.id);
   const tabs = getUITabs();
   const settingsTab = tabs.find((t) => t.id === SETTINGS_TAB.id);
   const lines: Markup[] = [];
@@ -1020,7 +1037,7 @@ export function generateSettingsTabContent(context: SettingsFormContext): Markup
  * @param context - The environment overrides and the pending view the page render resolved once and shares with every section it draws.
  * @returns HTML string for the section.
  */
-export function generateCollapsibleSection(section: AdvancedSection, context: SettingsFormContext): Markup {
+export function generateCollapsibleSection(section: SettingsSection, context: SettingsFormContext): Markup {
 
   const lines: Markup[] = [];
 
@@ -1059,7 +1076,7 @@ export function generateCollapsibleSection(section: AdvancedSection, context: Se
  */
 export function generateAdvancedTabContent(context: SettingsFormContext): Markup {
 
-  const sections = getAdvancedSections();
+  const sections = getSettingsSections(ADVANCED_TAB.id);
   const tabs = getUITabs();
   const advancedTab = tabs.find((t) => t.id === ADVANCED_TAB.id);
   const lines: Markup[] = [];
@@ -1084,7 +1101,7 @@ export function generateAdvancedTabContent(context: SettingsFormContext): Markup
  */
 export function generateSettingsFormFooter(): Markup {
 
-  return html("<div class=\"config-path\">Configuration file: <code>", escapeHtml(getConfigFilePath()), "</code></div>");
+  return html("<div class=\"config-path\">Settings file: <code>", escapeHtml(getConfigFilePath()), "</code></div>");
 }
 
 /**
@@ -1103,7 +1120,7 @@ function refusePrototypeKey(key: string): void {
 
   if(PROTOTYPE_KEYS.has(key)) {
 
-    throw new ConfigurationRejectedError("The configuration document carries the key " + key + ", which is not a setting.");
+    throw new ConfigurationRejectedError("The settings document carries the key " + key + ", which is not a setting.");
   }
 }
 
@@ -1245,7 +1262,7 @@ export function setupSettingsRoutes(app: Express): void {
       // channelSortDirection, channelsDvr.host, hdhr.deviceId, etc.). Merging form values into the existing config preserves all non-form fields
       // automatically - no carry-forward list to maintain. The save then reconciles the running configuration against the file: each change takes effect as
       // its reactivity class allows, and a restart is scheduled only when this save holds a restart-class change for one.
-      const outcome = await applyConfigurationChange("to apply configuration changes", (existing) => {
+      const outcome = await applyConfigurationChange("to apply settings changes", (existing) => {
 
         mergeConfigValues(existing, newConfig);
       });
@@ -1253,7 +1270,7 @@ export function setupSettingsRoutes(app: Express): void {
       sendSuccess(res, { data: buildSaveResponseData(outcome) satisfies SettingsSave, message: describeConfigurationOutcome(outcome) });
     } catch(error) {
 
-      sendErrorResponse(res, error, "save configuration");
+      sendErrorResponse(res, error, "save settings");
     }
   });
 
@@ -1269,7 +1286,7 @@ export function setupSettingsRoutes(app: Express): void {
       res.send(stringifySorted(result.config) + "\n");
     } catch(error) {
 
-      sendErrorResponse(res, error, "export configuration");
+      sendErrorResponse(res, error, "export settings");
     }
   });
 
@@ -1398,7 +1415,7 @@ export function setupSettingsRoutes(app: Express): void {
       // key the document carries, so a system-state field missing from the document keeps its current value, while one present in the document - as in a
       // file written by the export, which carries the whole configuration - is merged over the current one. The save validates the result before anything
       // reaches disk and reconciles the running configuration against it, the same path every write to the settings takes.
-      const outcome = await applyConfigurationChange("after configuration import", (existing) => {
+      const outcome = await applyConfigurationChange("after a settings import", (existing) => {
 
         // Clear all user settings from the existing config, leaving only system state.
         for(const settings of Object.values(CONFIG_METADATA)) {
@@ -1428,7 +1445,7 @@ export function setupSettingsRoutes(app: Express): void {
       sendSuccess(res, { data: buildSaveResponseData(outcome) satisfies SettingsSave, message: describeConfigurationOutcome(outcome) });
     } catch(error) {
 
-      sendErrorResponse(res, error, "import configuration");
+      sendErrorResponse(res, error, "import settings");
     }
   });
 

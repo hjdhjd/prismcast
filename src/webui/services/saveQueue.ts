@@ -3,13 +3,14 @@
  * saveQueue.ts: The Services tab's save queue and what it keeps: the one queue every write placing the Services panel goes through, the list a change settles
  * before it saves, the record of the service list and the panel the server last accepted, and the placing of that panel.
  */
-import type { Answer, PostOptions } from "../kit/answers.ts";
-import type { ErrorEnvelope, ServiceWarning, SuccessEnvelope } from "../../routes/config/http/envelope.shared.ts";
+import type { Answer, ErrorAnswer, PostOptions } from "../kit/answers.ts";
 import type { ServiceList, ServiceListChange } from "../kit/serviceList.ts";
 import type { ServiceOrderSave, ServicesPanelRead } from "../../routes/config/channels/endpoints/service.shared.ts";
+import type { ServiceWarning, SuccessEnvelope } from "../../routes/config/http/envelope.shared.ts";
 import { ancestorOf, attributeOf, elementIn, pageElement, placeMarkup } from "../kit/dom.ts";
-import { extractErrorMessage, postJson, readAnswer, thrownMessage } from "../kit/answers.ts";
+import { failureOutcomes, postJson, readAnswer, showPersistenceWarning } from "../kit/answers.ts";
 import { html, markupOf } from "../../utils/markup.shared.ts";
+import { safeStorageGet, safeStorageRemove, safeStorageSet } from "../kit/storage.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { ChannelTablePatch } from "../../routes/config/channels/table.shared.ts";
 import type { ChannelTagSet } from "../../routes/config/channels/servicesPanel.shared.ts";
@@ -69,7 +70,7 @@ export interface ServicesSave<Fields extends object> {
   readonly post: (options: PostOptions) => Promise<Answer<Fields>>;
 
   // What a refusal does.
-  readonly refuse: (answer: ErrorEnvelope) => void;
+  readonly refuse: (answer: ErrorAnswer) => void;
 
   // Whether the write saves the service list itself, so the queue sends a list the tab still holds first, as none when absent.
   readonly savesList?: boolean;
@@ -109,16 +110,13 @@ export interface ImmediateSave {
 /**
  * What a control of the tab that saves as it changes gives the queue, each read as its entry is made.
  */
-export interface ImmediateSaveOptions<Fields extends object> {
+export interface ImmediateSaveOptions {
 
   // The body a change posts.
   readonly body: (key: string, value: boolean) => Readonly<Record<string, unknown>>;
 
   // The words a failure of a key opens with.
   readonly failure: (key: string) => string;
-
-  // What a landing says.
-  readonly landed: (key: string, answer: Fields & SuccessEnvelope) => string;
 
   // What puts the control's boxes back to what the server last answered while no list is saved, for a control whose boxes stand then.
   readonly restore?: () => void;
@@ -247,6 +245,10 @@ export const ORDER_SAVE_TOASTS: Readonly<Record<OrderChange, string>> = {
 
 // The kinds of change, strongest first, so a run of saves says what its strongest change asks of the user.
 const CHANGE_STRENGTH: readonly OrderChange[] = [ "first", "check", "move" ];
+
+// What a list save that does not go through says: its refusal, and its failed request, its own or that of a list the queue discarded behind an earlier one, a
+// settling list among them.
+const ORDER_SAVE_FAILURE = failureOutcomes("Failed to save your services");
 
 /**
  * How long the Services tab's list stands unchanged before it saves.
@@ -643,7 +645,7 @@ function resolveLanding(entry: QueuedSave): void {
  * @returns What the answer does.
  */
 function answeredWith<Fields extends object>(answer: Answer<Fields>, land: (answer: Fields & SuccessEnvelope) => void,
-  refuse: (answer: ErrorEnvelope) => void): Answered {
+  refuse: (answer: ErrorAnswer) => void): Answered {
 
   return (answer.success) ? { apply: (): void => { land(answer); }, landed: true } : { apply: (): void => { refuse(answer); }, landed: false };
 }
@@ -785,7 +787,7 @@ function endSavesBehind(entry: QueuedSave, outcome: SaveOutcome): void {
 
     applyOutcome(() => {
 
-      failServiceOrder(reason);
+      ORDER_SAVE_FAILURE.fail(reason);
     });
   }
 
@@ -907,15 +909,12 @@ function saveServiceOrder(services: readonly string[], changes: Iterable<OrderCh
   const entry: ListSave = {
 
     changes: new Set(changes),
-    fail: failServiceOrder,
+    fail: ORDER_SAVE_FAILURE.fail,
     kind: "list",
     send: async (options) => answeredWith(await postServiceOrder(entry.services, options), (answer) => {
 
       landServiceOrder(entry.changes, answer);
-    }, (answer) => {
-
-      showToast(extractErrorMessage(answer, "Failed to save your services."), { type: "error" });
-    }),
+    }, ORDER_SAVE_FAILURE.refuse),
     services
   };
 
@@ -957,35 +956,26 @@ function landServiceOrder(changes: ReadonlySet<OrderChange>, answer: ServiceOrde
     showToast(ORDER_SAVE_TOASTS[strongest], { type: "success" });
   }
 
-  if(answer.persistenceWarning) {
-
-    showToast(answer.persistenceWarning, { type: "warning" });
-  }
-}
-
-// What a list save whose request fails says: its own failure, or the failure of a list the queue discarded behind an earlier one, a settling list among them.
-function failServiceOrder(error: unknown): void {
-
-  // eslint-disable-next-line no-console -- The toast says the list did not save, so the console alone carries what failed.
-  console.error("The service list failed to save.", error);
-  showToast("Failed to save your services: " + thrownMessage(error), { type: "error" });
+  showPersistenceWarning(answer);
 }
 
 /**
  * Builds a control of the tab that saves as it changes: the automatic-ranking switch, each service's anchor and each service's automatic login switch. Its saves go
  * through the save queue, as the list's do, because answers landing out of order would leave a control, or the panel, on whichever landed last. A change made while
  * any save is out or waiting waits in the queue, the newest per key replacing its waiting one in its place, and a waiting change the server already holds once a
- * save of its key lands is dropped. A landing with a change of its own key still waiting behind it applies its record and its patch and says nothing, so each key's
- * last landing says what it saved, another key's change waiting behind it among them, and the queue places the panel once nothing is out or waiting. A refusal or
- * a failed request says why, and the queue's rule for a save that does not go through does the rest: nothing waiting behind it goes, and after a refusal, with a
- * list saved the panel last accepted goes back, which puts the control back to what the server last answered, while with none saved the queue releases the panel
- * and runs the control's restore. A failed request reads the Services panel afresh in place of that put-back, so the control shows what the server holds, the
- * server having taken the save or not, and the put-back runs only where that read does not go through. Entries of one control are told apart from every other kind
- * by the route it posts to.
+ * save of its key lands is dropped. A landing applies its record and its patch and says nothing, since the control shows its own new state, save the warning of a
+ * write the file did not take, which a key's last landing alone shows, and the queue places the panel once nothing is out or waiting. A refusal or a failed
+ * request says why, and the queue's rule for a save that does not go through does the rest: nothing waiting behind it goes, and after a refusal, with a list
+ * saved the panel last accepted goes back, which puts the control back to what the server last answered, while with none saved the queue releases the panel and
+ * runs the control's restore. A failed request reads the Services panel afresh in place of that put-back, so the control shows what the server holds, the server
+ * having taken the save or not, and the put-back runs only where that read does not go through. Entries of one control are told apart from every other kind by
+ * the route it posts to. The wire type a caller names is held to the landing its answer is handed, so an answer field typed apart from the landing's, markup
+ * typed as a plain string among them, fails the compile where the control is built.
  * @param options - What the control gives the queue.
  * @returns The control's save.
  */
-export function createImmediateSave<Fields extends object>({ body, failure, landed, restore, url }: ImmediateSaveOptions<Fields>): ImmediateSave {
+// eslint-disable-next-line @typescript-eslint/no-unnecessary-type-parameters -- The caller names the wire type its route answers with, which its landing reads.
+export function createImmediateSave<Fields extends SavedOrderLanding>({ body, failure, restore, url }: ImmediateSaveOptions): ImmediateSave {
 
   const landSave = (key: string, value: boolean, answer: Fields & SuccessEnvelope): void => {
 
@@ -998,16 +988,9 @@ export function createImmediateSave<Fields extends object>({ body, failure, land
 
     applySavedServiceOrder(answer);
 
-    if(waitingControlSave(url, key)) {
+    if(!waitingControlSave(url, key)) {
 
-      return;
-    }
-
-    showToast(landed(key, answer), { type: "success" });
-
-    if(answer.persistenceWarning) {
-
-      showToast(answer.persistenceWarning, { type: "warning" });
+      showPersistenceWarning(answer);
     }
   };
 
@@ -1024,15 +1007,10 @@ export function createImmediateSave<Fields extends object>({ body, failure, land
         return;
       }
 
-      const words = failure(key);
+      const outcomes = failureOutcomes(failure(key));
       const entry: ControlSave = {
 
-        fail: (error): void => {
-
-          // eslint-disable-next-line no-console -- The toast says the control did not save, so the console alone carries what failed.
-          console.error(words + ".", error);
-          showToast(words + ": " + thrownMessage(error), { type: "error" });
-        },
+        fail: outcomes.fail,
         key,
         kind: url,
         readsPanelOnFailure: true,
@@ -1040,10 +1018,7 @@ export function createImmediateSave<Fields extends object>({ body, failure, land
         send: async (options) => answeredWith(await postJson<Fields>(url, body(key, entry.value), options), (answer) => {
 
           landSave(key, entry.value, answer);
-        }, (answer) => {
-
-          showToast(extractErrorMessage(answer, words + "."), { type: "error" });
-        }),
+        }, outcomes.refuse),
         value
       };
 
@@ -1121,25 +1096,21 @@ function flushOnPagehide(event: PageTransitionEvent): void {
   const listSaves = [ outSave, waitingList ].filter((entry) => entry?.kind === "list");
   const changes = [ ...(settlingOrder?.changes ?? []), ...listSaves.flatMap((entry) => Array.from(entry.changes)) ];
 
-  try {
-
-    sessionStorage.setItem(UNSENT_ORDER_KEY, JSON.stringify({ at: Date.now(), changes, services } satisfies UnsentOrder));
-  } catch {
-
-    // Storage the browser refuses leaves the next page nothing to save, as a closed tab does.
-  }
+  // Storage the browser refuses leaves the next page nothing to save, as a closed tab does.
+  safeStorageSet(UNSENT_ORDER_KEY, JSON.stringify({ at: Date.now(), changes, services } satisfies UnsentOrder), { area: "session" });
 }
 
 // Save the list a page going left unsent, when it is recent and differs from the list this page shows.
 function saveUnsentOrder(): void {
 
+  const stored = safeStorageGet(UNSENT_ORDER_KEY, { area: "session" });
+
+  safeStorageRemove(UNSENT_ORDER_KEY, { area: "session" });
+
   try {
 
     // The page going writes the entry as an unsent order, so the parsed entry is read as that shape here alone.
-    const left = JSON.parse(sessionStorage.getItem(UNSENT_ORDER_KEY) ?? "null") as Nullable<UnsentOrder>;
-
-    sessionStorage.removeItem(UNSENT_ORDER_KEY);
-
+    const left = JSON.parse(stored ?? "null") as Nullable<UnsentOrder>;
     const isRecent = left && ((Date.now() - left.at) <= UNSENT_ORDER_MS);
 
     if(isRecent && (JSON.stringify(left.services) !== JSON.stringify(savedOrder()))) {
@@ -1148,7 +1119,7 @@ function saveUnsentOrder(): void {
     }
   } catch {
 
-    // Storage the browser refuses, or an entry it cannot read, leaves the list as this page shows it.
+    // An entry that does not parse leaves the list as this page shows it, as storage the browser refuses does.
   }
 }
 

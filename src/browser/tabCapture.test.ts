@@ -345,7 +345,7 @@ describe("acquireCaptureStream", () => {
     // be identified or started on that path.
     const fake = makeFakeCapture();
     const page = makeFakePage();
-    const absent = "The capture extension is not loaded in this browser.";
+    const absent = "The capture extension is not loaded in Chrome.";
     const deps = makeDeps(fake, { lookup: (): CaptureBrowser => { throw new Error(absent); } });
 
     await assert.rejects(acquireCaptureStream(page.page, OPTIONS, { clock: new TestClock(), deps, signal: BOUND }), { constructor: Error, message: absent },
