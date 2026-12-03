@@ -4,10 +4,10 @@
  * its selector fills, and the profile reference it and the channel editor show.
  */
 import { PROFILE_REFERENCE_EXPANDED, channelTable } from "../kit/channelTable.ts";
-import { elementIn, pageElement } from "../kit/dom.ts";
+import { elementIn, pageElement, placeMarkup } from "../kit/dom.ts";
+import { escapeHtml, html, joinMarkup } from "../../utils/markup.shared.ts";
 import { selectorData, updateSelectorSuggestions } from "./suggestions.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
-import { escapeHtml } from "../../utils/markup.shared.ts";
 import { plural } from "../kit/words.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 
@@ -200,10 +200,10 @@ function followAddress(urlInput: HTMLInputElement): void {
     return;
   }
 
-  const names = matches.map((match) => "<strong>" + escapeHtml(match.name) + "</strong> (" + plural(match.serviceCount, "source") + ")");
+  const names = matches.map((match) => html("<strong>", escapeHtml(match.name), "</strong> (", escapeHtml(plural(match.serviceCount, "source")), ")"));
 
-  predefinedHint.innerHTML = names.join(", ") + " available as " + ((matches.length === 1) ? "a predefined channel" : "predefined channels") +
-    ". <a href=\"#\" data-click-action=\"" + ACTIONS.openBrowseModal + "\" data-click-prevent-default>Browse predefined channels</a>";
+  placeMarkup(predefinedHint, html(joinMarkup(names, ", "), " available as ", (matches.length === 1) ? "a predefined channel" : "predefined channels",
+    ". <a href=\"#\" data-click-action=\"", ACTIONS.openBrowseModal, "\" data-click-prevent-default>Browse predefined channels</a>"));
   predefinedHint.hidden = false;
 }
 

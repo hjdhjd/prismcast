@@ -3,14 +3,15 @@
  * packs.ts: Service packs: a pack's import from a file, previewed before it is sent, and the export of chosen custom profiles as a pack.
  */
 import type { PackImport, ProfileListing } from "../../routes/config/services.shared.ts";
+import { escapeHtml, html, joinMarkup } from "../../utils/markup.shared.ts";
 import { extractErrorMessage, postJson, readAnswer } from "../kit/answers.ts";
+import { pageElement, placeMarkup } from "../kit/dom.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import type { Markup } from "../../utils/markup.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { PROFILE_EXPORT_DIALOG_ID } from "../../routes/config/services.shared.ts";
 import { applyProfilePanel } from "./panel.ts";
-import { escapeHtml } from "../../utils/markup.shared.ts";
 import { modalDialog } from "../kit/modal.ts";
-import { pageElement } from "../kit/dom.ts";
 import { plural } from "../kit/words.ts";
 import { queueServicesSave } from "../services/saveQueue.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
@@ -84,28 +85,28 @@ export function startServiceImport(opener?: HTMLElement): void {
         const profileCount = countOf(pack.profiles);
         const domainCount = countOf(pack.domains);
         const channelCount = countOf(pack.channels);
-        let html = "<table class=\"import-summary-table\">";
+        const markup: Markup[] = [html("<table class=\"import-summary-table\">")];
 
-        html += "<tr><td class=\"import-summary-label\">Pack name</td>";
+        markup.push(html("<tr><td class=\"import-summary-label\">Pack name</td>"));
         // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty name names nothing, so the pack reads as unnamed as it does with none.
-        html += "<td>" + escapeHtml(pack.name || "Unnamed") + "</td></tr>";
-        html += "<tr><td class=\"import-summary-label\">Profiles</td>";
-        html += "<td>" + plural(profileCount, "profile") + "</td></tr>";
-        html += "<tr><td class=\"import-summary-label\">Domains</td>";
-        html += "<td>" + plural(domainCount, "domain") + "</td></tr>";
-        html += "<tr><td class=\"import-summary-label\">Channels</td>";
-        html += "<td>" + plural(channelCount, "channel") + "</td></tr>";
-        html += "</table>";
+        markup.push(html("<td>", escapeHtml(pack.name || "Unnamed"), "</td></tr>"));
+        markup.push(html("<tr><td class=\"import-summary-label\">Profiles</td>"));
+        markup.push(html("<td>", escapeHtml(plural(profileCount, "profile")), "</td></tr>"));
+        markup.push(html("<tr><td class=\"import-summary-label\">Domains</td>"));
+        markup.push(html("<td>", escapeHtml(plural(domainCount, "domain")), "</td></tr>"));
+        markup.push(html("<tr><td class=\"import-summary-label\">Channels</td>"));
+        markup.push(html("<td>", escapeHtml(plural(channelCount, "channel")), "</td></tr>"));
+        markup.push(html("</table>"));
 
         if(channelCount > 0) {
 
-          html += "<div class=\"export-divider\"></div>";
-          html += "<label class=\"export-option-label\">";
-          html += "<input type=\"checkbox\" id=\"import-include-channels\" checked> Include " + plural(channelCount, "channel") + "</label>";
-          html += "<div class=\"export-hint\">Import the channel definitions from this pack. Uncheck to import only the service profiles and domains.</div>";
+          markup.push(html("<div class=\"export-divider\"></div>"));
+          markup.push(html("<label class=\"export-option-label\">"));
+          markup.push(html("<input type=\"checkbox\" id=\"import-include-channels\" checked> Include ", escapeHtml(plural(channelCount, "channel")), "</label>"));
+          markup.push(html("<div class=\"export-hint\">Import the channel definitions from this pack. Uncheck to import only the service profiles and domains.</div>"));
         }
 
-        pageElement("#import-modal-body", HTMLElement).innerHTML = html;
+        placeMarkup(pageElement("#import-modal-body", HTMLElement), joinMarkup(markup));
         modalDialog.open(pageElement("#import-modal", HTMLDialogElement), { opener });
       } catch(error) {
 
@@ -197,22 +198,23 @@ export async function startServiceExport(opener?: HTMLElement): Promise<void> {
       return;
     }
 
-    let html = "";
+    const markup: Markup[] = [];
 
     for(const profile of profiles) {
 
       const serviceName = profile.domains.find((domain) => domain.service)?.service ?? "";
-      const meta = [ ...(serviceName ? [escapeHtml(serviceName)] : []), plural(profile.domains.length, "domain"), plural(profile.channelCount, "channel") ];
+      const meta = [ ...(serviceName ? [escapeHtml(serviceName)] : []), escapeHtml(plural(profile.domains.length, "domain")),
+        escapeHtml(plural(profile.channelCount, "channel")) ];
 
-      html += "<label class=\"export-profile-item\">";
-      html += "<input type=\"checkbox\" class=\"export-profile-cb\" value=\"" + escapeHtml(profile.key) + "\" checked>";
-      html += "<div class=\"export-profile-info\">";
-      html += "<div class=\"export-profile-name\">" + escapeHtml(profile.key) + "</div>";
-      html += "<div class=\"export-profile-meta\">" + meta.join(" &middot; ") + "</div>";
-      html += "</div></label>";
+      markup.push(html("<label class=\"export-profile-item\">"));
+      markup.push(html("<input type=\"checkbox\" class=\"export-profile-cb\" value=\"", escapeHtml(profile.key), "\" checked>"));
+      markup.push(html("<div class=\"export-profile-info\">"));
+      markup.push(html("<div class=\"export-profile-name\">", escapeHtml(profile.key), "</div>"));
+      markup.push(html("<div class=\"export-profile-meta\">", joinMarkup(meta, " &middot; "), "</div>"));
+      markup.push(html("</div></label>"));
     }
 
-    pageElement("#export-profile-list", HTMLElement).innerHTML = html;
+    placeMarkup(pageElement("#export-profile-list", HTMLElement), joinMarkup(markup));
     pageElement("#export-select-all", HTMLInputElement).checked = true;
     pageElement("#export-select-all-row", HTMLElement).hidden = profiles.length <= 1;
     pageElement("#export-include-channels", HTMLInputElement).checked = false;

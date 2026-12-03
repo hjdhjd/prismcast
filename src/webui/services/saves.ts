@@ -4,7 +4,7 @@
  * with the note a login switch opens.
  */
 import type { AutomaticLoginSave, AutomaticRankingSave, ServiceAnchorSave } from "../../routes/config/channels/endpoints/service.shared.ts";
-import { ancestorOf, attributeOf, elementIn } from "../kit/dom.ts";
+import { ancestorOf, attributeOf, elementIn, placeMarkup } from "../kit/dom.ts";
 import { createImmediateSave, readAcceptedServicesPanel, serviceRowOf, servicesSection } from "./saveQueue.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
@@ -77,7 +77,7 @@ function restoreLoginSwitches(): void {
 
   const accepted = document.createElement("template");
 
-  accepted.innerHTML = readAcceptedServicesPanel();
+  placeMarkup(accepted, readAcceptedServicesPanel());
 
   for(const box of servicesSection().querySelectorAll<HTMLInputElement>(LOGIN_SWITCH)) {
 

@@ -3,13 +3,14 @@
  * inlineEdit.ts: The channel table's edits in a row's own cells: the channel number and station ID cell editor and the HDHomeRun box, with the record of the saves
  * each row has in flight.
  */
+import { attributeOf, placeMarkup } from "../kit/dom.ts";
 import { extractErrorMessage, readAnswer, thrownMessage } from "../kit/answers.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { Answer } from "../kit/answers.ts";
 import type { ChannelSave } from "../../routes/config/channels/endpoints/crud.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
-import { attributeOf } from "../kit/dom.ts";
 import { channelTable } from "../kit/channelTable.ts";
+import { markupOf } from "../../utils/markup.shared.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 import { showToast } from "../kit/toast.ts";
 
@@ -106,13 +107,13 @@ export function startInlineEdit(td: HTMLElement): void {
   const field = attributeOf(td, "data-field");
   const key = attributeOf(td, "data-key");
   const value = td.getAttribute("data-value") ?? "";
-  const original = td.innerHTML;
+  const original = markupOf(td);
   const input = document.createElement("input");
 
   input.type = (field === "channelNumber") ? "number" : "text";
   input.className = "inline-edit";
   input.value = value;
-  td.innerHTML = "";
+  td.replaceChildren();
   td.appendChild(input);
   input.focus();
   input.select();
@@ -123,7 +124,7 @@ export function startInlineEdit(td: HTMLElement): void {
 
     const focused = td.contains(document.activeElement);
 
-    td.innerHTML = original;
+    placeMarkup(td, original);
     channelTable.releaseRow(key);
 
     if(focused) {

@@ -4,8 +4,9 @@
  */
 import { DIALOG_ESCAPE_ATTRIBUTE, DIALOG_SIZE_ATTRIBUTE } from "./components.shared.ts";
 import { ICON_ANCHOR, ICON_GRIP } from "./icons.ts";
-import { escapeHtml, serializeAttrs } from "../utils/index.ts";
+import { escapeHtml, html, joinMarkup, scriptJson, serializeAttrs } from "../utils/index.ts";
 import type { DialogSize } from "./components.shared.ts";
+import type { Markup } from "../utils/index.ts";
 
 /* This module provides reusable HTML component generators for consistent UI across PrismCast. Each component returns an HTML string that can be included in page
  * generation. Components use CSS custom properties from theme.ts for styling, so each follows the theme's light and dark modes.
@@ -22,16 +23,15 @@ export type ButtonVariant = "danger" | "primary" | "quiet" | "secondary" | "succ
 export type ButtonSize = "md" | "sm";
 
 /**
- * Generates a JSON data block the page reads as it starts, every block the server writes into a page written here. The data is written as JSON with each "<" as
- * its JSON Unicode escape, so no value can end the block early: a value holding "</script" would otherwise close the element the parser reads it in, and the
- * escape reads back as the same character when the page parses the block.
+ * Generates a JSON data block the page reads as it starts, every block the server writes into a page written here. The data is written through scriptJson,
+ * so no value can end the block early.
  * @param id - The block's id, which the page reads it by.
  * @param data - The block's data, a wire type a shared file beside its writer declares.
  * @returns HTML string for the data block.
  */
-export function generateDataBlock(id: string, data: unknown): string {
+export function generateDataBlock(id: string, data: unknown): Markup {
 
-  return "<script type=\"application/json\" id=\"" + escapeHtml(id) + "\">" + JSON.stringify(data).replaceAll("<", "\\u003c") + "</script>";
+  return html("<script type=\"application/json\" id=\"", escapeHtml(id), "\">", scriptJson(data), "</script>");
 }
 
 /**
@@ -45,14 +45,14 @@ export function generateDataBlock(id: string, data: unknown): string {
  * @param logoOnly - When true, the pass draws the icon alone, with the name as its alternative text and as what shows if no icon loads.
  * @returns HTML span string with data attributes for client-side processing.
  */
-export function serviceDisplaySpan(name: string, domain?: string, iconUrl?: string, small?: boolean, logoOnly?: boolean): string {
+export function serviceDisplaySpan(name: string, domain?: string, iconUrl?: string, small?: boolean, logoOnly?: boolean): Markup {
 
-  const domainAttr = domain ? " data-domain=\"" + escapeHtml(domain) + "\"" : "";
-  const iconAttr = iconUrl ? " data-icon-url=\"" + escapeHtml(iconUrl) + "\"" : "";
+  const domainAttr = domain ? html(" data-domain=\"", escapeHtml(domain), "\"") : "";
+  const iconAttr = iconUrl ? html(" data-icon-url=\"", escapeHtml(iconUrl), "\"") : "";
   const sizeAttr = small ? " data-sm" : "";
   const logoAttr = logoOnly ? " data-logo-only" : "";
 
-  return "<span class=\"provider-display\"" + domainAttr + iconAttr + sizeAttr + logoAttr + ">" + escapeHtml(name) + "</span>";
+  return html("<span class=\"provider-display\"", domainAttr, iconAttr, sizeAttr, logoAttr, ">", escapeHtml(name), "</span>");
 }
 
 /**
@@ -75,9 +75,9 @@ export const LOGIN_STATE_WORDS: Readonly<Record<LoginStatus, string>> = {
  * @param status - The login's state.
  * @returns The class with its leading space, or an empty string.
  */
-export function loginStateClass(status: LoginStatus): string {
+export function loginStateClass(status: LoginStatus): Markup {
 
-  return (status === "verified") ? " health-success" : (status === "needsLogin") ? " health-failed" : "";
+  return html((status === "verified") ? " health-success" : (status === "needsLogin") ? " health-failed" : "");
 }
 
 /**
@@ -86,9 +86,9 @@ export function loginStateClass(status: LoginStatus): string {
  * @param menu - The menu's id.
  * @returns The attributes, to follow the item's other attributes.
  */
-export function menuHideAttributes(menu: string): string {
+export function menuHideAttributes(menu: string): Markup {
 
-  return "popovertarget=\"" + menu + "\" popovertargetaction=\"hide\"";
+  return html("popovertarget=\"", escapeHtml(menu), "\" popovertargetaction=\"hide\"");
 }
 
 /**
@@ -136,50 +136,50 @@ export interface SelectOptions {
  * @param config - Select configuration options.
  * @returns HTML string for the form row.
  */
-export function generateSelect(label: string, config: SelectOptions): string {
+export function generateSelect(label: string, config: SelectOptions): Markup {
 
   const { disabled, hint, id, name, options, required } = config;
 
-  const lines: string[] = [];
+  const lines: Markup[] = [];
 
-  lines.push("<div class=\"form-row\">");
-  lines.push("<label for=\"" + escapeHtml(id) + "\">" + escapeHtml(label) + "</label>");
+  lines.push(html("<div class=\"form-row\">"));
+  lines.push(html("<label for=\"", escapeHtml(id), "\">", escapeHtml(label), "</label>"));
 
-  const selectAttrs: string[] = [
-    "class=\"form-select\"",
-    "id=\"" + escapeHtml(id) + "\"",
-    "name=\"" + escapeHtml(name) + "\""
+  const selectAttrs: Markup[] = [
+    html("class=\"form-select\""),
+    html("id=\"", escapeHtml(id), "\""),
+    html("name=\"", escapeHtml(name), "\"")
   ];
 
   if(required) {
 
-    selectAttrs.push("required");
+    selectAttrs.push(html("required"));
   }
 
   if(disabled) {
 
-    selectAttrs.push("disabled");
+    selectAttrs.push(html("disabled"));
   }
 
-  lines.push("<select " + selectAttrs.join(" ") + ">");
+  lines.push(html("<select ", joinMarkup(selectAttrs, " "), ">"));
 
   for(const option of options) {
 
     const selectedAttr = option.selected ? " selected" : "";
 
-    lines.push("<option value=\"" + escapeHtml(option.value) + "\"" + selectedAttr + ">" + escapeHtml(option.label) + "</option>");
+    lines.push(html("<option value=\"", escapeHtml(option.value), "\"", selectedAttr, ">", escapeHtml(option.label), "</option>"));
   }
 
-  lines.push("</select>");
+  lines.push(html("</select>"));
 
   if(hint) {
 
-    lines.push("<div class=\"hint\">" + escapeHtml(hint) + "</div>");
+    lines.push(html("<div class=\"hint\">", escapeHtml(hint), "</div>"));
   }
 
-  lines.push("</div>");
+  lines.push(html("</div>"));
 
-  return lines.join("\n");
+  return joinMarkup(lines, "\n");
 }
 
 // Wizard Modal.
@@ -239,7 +239,7 @@ export interface WizardModalOptions {
 
   // Pre-filled HTML body for the content area. When provided, the content div is populated server-side. When omitted, the content div is empty for client-side
   // rendering. Used by simple dialogs like Import/Export that render their body at page generation time.
-  body?: string;
+  body?: Markup;
 
   // Footer buttons in display order. An empty list renders no footer, for a dialog whose body carries its own buttons.
   buttons: WizardModalButton[];
@@ -255,7 +255,7 @@ export interface WizardModalOptions {
   dataAttributes?: Record<string, string>;
 
   // JSON data blocks to embed after the modal. Each entry is a complete <script type="application/json"> element string, as generateDataBlock writes it.
-  dataBlocks?: string[];
+  dataBlocks?: readonly Markup[];
 
   // The ID of an element in the dialog that says what it asks, which the dialog's aria-describedby names, for a dialog whose title leaves that to its body.
   describedBy?: string;
@@ -302,7 +302,7 @@ export interface WizardModalOptions {
  * @param options - Modal configuration.
  * @returns HTML string for the complete modal shell, including any embedded data blocks.
  */
-export function generateWizardModal(options: WizardModalOptions): string {
+export function generateWizardModal(options: WizardModalOptions): Markup {
 
   const { body, buttons, closable = true, closeAction, contentId, dataAttributes, dataBlocks, describedBy, description, errorId, id, size, steps, stepsId, title,
     titleClass, titleId } = options;
@@ -311,106 +311,106 @@ export function generateWizardModal(options: WizardModalOptions): string {
   const resolvedStepsId = stepsId ?? (id + "-steps");
   const resolvedTitleId = titleId ?? (id + "-title");
 
-  const lines: string[] = [];
+  const lines: Markup[] = [];
 
   /* The dialog element is the modal's box, closed until the page's dialog stack shows it, and named by its title. Its closedby keeps the browser's own close
    * requests from closing it behind the stack, which owns Escape. The optional size names the width the stylesheet gives the box, under the sheet's max-width,
    * which caps it against the viewport, so a narrow dialog keeps its gutters on a phone. The data-* attributes are used by client code to pass server state to
    * the client (e.g., setup-completed flag).
    */
-  const rootAttrs: string[] = [
-    "id=\"" + escapeHtml(id) + "\"",
-    "class=\"wizard-modal\"",
-    ...(size ? [DIALOG_SIZE_ATTRIBUTE + "=\"" + size + "\""] : []),
-    "closedby=\"none\"",
-    "aria-labelledby=\"" + escapeHtml(resolvedTitleId) + "\""
+  const rootAttrs: Markup[] = [
+    html("id=\"", escapeHtml(id), "\""),
+    html("class=\"wizard-modal\""),
+    ...(size ? [html(DIALOG_SIZE_ATTRIBUTE, "=\"", escapeHtml(size), "\"")] : []),
+    html("closedby=\"none\""),
+    html("aria-labelledby=\"", escapeHtml(resolvedTitleId), "\"")
   ];
 
   if(describedBy) {
 
-    rootAttrs.push("aria-describedby=\"" + escapeHtml(describedBy) + "\"");
+    rootAttrs.push(html("aria-describedby=\"", escapeHtml(describedBy), "\""));
   }
 
   if(dataAttributes) {
 
     for(const [ key, value ] of Object.entries(dataAttributes)) {
 
-      rootAttrs.push("data-" + escapeHtml(key) + "=\"" + escapeHtml(value) + "\"");
+      rootAttrs.push(html("data-", escapeHtml(key), "=\"", escapeHtml(value), "\""));
     }
   }
 
-  lines.push("<dialog " + rootAttrs.join(" ") + ">");
+  lines.push(html("<dialog ", joinMarkup(rootAttrs, " "), ">"));
 
   // Header. When a description is present, the header uses flex-wrap so the description can sit below the title row while the close button stays top-right.
   const headerClass = description ? "wizard-header wizard-header-wrap" : "wizard-header";
 
-  lines.push("<div class=\"" + headerClass + "\">");
+  lines.push(html("<div class=\"", headerClass, "\">"));
 
-  lines.push("<h3 id=\"" + escapeHtml(resolvedTitleId) + "\"" + (titleClass ? " class=\"" + escapeHtml(titleClass) + "\"" : "") + ">" + escapeHtml(title) +
-    "</h3>");
+  lines.push(html("<h3 id=\"", escapeHtml(resolvedTitleId), "\"", titleClass ? html(" class=\"", escapeHtml(titleClass), "\"") : "", ">", escapeHtml(title),
+    "</h3>"));
 
   // The X close button, which the dialog's Escape presses. Controller-managed modals omit closeAction and let the controller discover the button by class.
   // Non-controller modals (Import/Export) pass closeAction; the renderer emits it as a data-click-action that the project-wide action dispatcher routes to a
   // registered handler.
   if(closable) {
 
-    lines.push("<button" + serializeAttrs({
+    lines.push(html("<button", serializeAttrs({
 
       "aria-label": "Close",
       "class": "wizard-close",
       "data-click-action": closeAction,
       type: "button"
-    }) + " " + DIALOG_ESCAPE_ATTRIBUTE + ">\u2715</button>");
+    }), " ", DIALOG_ESCAPE_ATTRIBUTE, ">\u2715</button>"));
   }
 
   if(description) {
 
-    lines.push("<div class=\"wizard-description\">" + escapeHtml(description) + "</div>");
+    lines.push(html("<div class=\"wizard-description\">", escapeHtml(description), "</div>"));
   }
 
-  lines.push("</div>");
+  lines.push(html("</div>"));
 
   // Step indicator. Each step is a button holding a numbered circle and label, connected by horizontal lines. The first step is marked active and current, and
   // every marker starts disabled, because none is pressable until the client-side controller, which manages the active, completed and clickable states during
   // navigation, enables the steps visited before the current one.
   if(steps && (steps.length > 0)) {
 
-    lines.push("<div class=\"wizard-steps\" id=\"" + escapeHtml(resolvedStepsId) + "\">");
+    lines.push(html("<div class=\"wizard-steps\" id=\"", escapeHtml(resolvedStepsId), "\">"));
 
     for(const [ i, step ] of steps.entries()) {
 
       const stepClass = (i === 0) ? "wizard-step active" : "wizard-step";
 
-      lines.push("<button type=\"button\" class=\"" + stepClass + "\" data-step=\"" + String(i + 1) + "\"" + ((i === 0) ? " aria-current=\"step\"" : "") + " disabled>" +
-        "<span class=\"step-circle\">" + String(i + 1) + "</span>" +
-        "<span class=\"step-label\">" + escapeHtml(step) + "</span></button>");
+      lines.push(html("<button type=\"button\" class=\"", stepClass, "\" data-step=\"", i + 1, "\"", (i === 0) ? " aria-current=\"step\"" : "", " disabled>",
+        "<span class=\"step-circle\">", i + 1, "</span>",
+        "<span class=\"step-label\">", escapeHtml(step), "</span></button>"));
 
       // Connecting line between steps. Omitted after the last step.
       if(i < steps.length - 1) {
 
-        lines.push("<div class=\"wizard-step-line\"></div>");
+        lines.push(html("<div class=\"wizard-step-line\"></div>"));
       }
     }
 
-    lines.push("</div>");
+    lines.push(html("</div>"));
   }
 
   // Content area. Empty for client-rendered wizards, pre-filled for simple dialogs. Dialog modals (no step indicator) use wizard-content-compact to avoid the
   // min-height that stepped wizards need for consistent layout.
   const contentClass = (steps && (steps.length > 0)) ? "wizard-content" : "wizard-content wizard-content-compact";
 
-  lines.push("<div class=\"" + contentClass + "\" id=\"" + escapeHtml(resolvedContentId) + "\">" + (body ?? "") + "</div>");
+  lines.push(html("<div class=\"", contentClass, "\" id=\"", escapeHtml(resolvedContentId), "\">", body ?? "", "</div>"));
 
   // Validation error area. Only rendered when errorId is provided, and hidden until the client controller shows an error in it.
   if(errorId) {
 
-    lines.push("<div id=\"" + escapeHtml(errorId) + "\" class=\"wizard-error\" hidden></div>");
+    lines.push(html("<div id=\"", escapeHtml(errorId), "\" class=\"wizard-error\" hidden></div>"));
   }
 
   // Footer buttons. Left-positioned buttons (e.g., Back) sit on the leading edge, right-positioned buttons (Cancel, Next, Save) sit on the trailing edge.
   if(buttons.length > 0) {
 
-    lines.push("<div class=\"wizard-buttons\">");
+    lines.push(html("<div class=\"wizard-buttons\">"));
 
     const leftButtons = buttons.filter((b) => (b.position === "left"));
     const rightButtons = buttons.filter((b) => (b.position === "right"));
@@ -420,18 +420,18 @@ export function generateWizardModal(options: WizardModalOptions): string {
       lines.push(generateWizardButton(btn));
     }
 
-    lines.push("<div class=\"wizard-buttons-right\">");
+    lines.push(html("<div class=\"wizard-buttons-right\">"));
 
     for(const btn of rightButtons) {
 
       lines.push(generateWizardButton(btn));
     }
 
-    lines.push("</div>");
-    lines.push("</div>");
+    lines.push(html("</div>"));
+    lines.push(html("</div>"));
   }
 
-  lines.push("</dialog>");
+  lines.push(html("</dialog>"));
 
   // Embedded JSON data blocks sit outside the dialog so they are always accessible to client JavaScript regardless of whether it shows.
   if(dataBlocks) {
@@ -442,7 +442,7 @@ export function generateWizardModal(options: WizardModalOptions): string {
     }
   }
 
-  return lines.join("\n");
+  return joinMarkup(lines, "\n");
 }
 
 /**
@@ -452,16 +452,16 @@ export function generateWizardModal(options: WizardModalOptions): string {
  * @param disabled - Whether the grip starts disabled, as one on a row out of its list does.
  * @returns The grip's HTML.
  */
-export function generateRowGrip(name: string, disabled = false): string {
+export function generateRowGrip(name: string, disabled = false): Markup {
 
-  return "<button" + serializeAttrs({
+  return html("<button", serializeAttrs({
 
     "aria-label": "Move " + name,
     "class": "service-grip",
     "data-service-control": "grip",
     disabled,
     type: "button"
-  }) + ">" + ICON_GRIP + "</button>";
+  }), ">", ICON_GRIP, "</button>");
 }
 
 /**
@@ -478,14 +478,14 @@ export function generateRowGrip(name: string, disabled = false): string {
  * @returns The toggle's HTML.
  */
 export function generateAnchorToggle({ action, anchored, attributes = {}, name }: { readonly action: string; readonly anchored: boolean;
-  readonly attributes?: Readonly<Record<string, string | boolean | undefined>>; readonly name: string; }): string {
+  readonly attributes?: Readonly<Record<string, string | boolean | undefined>>; readonly name: string; }): Markup {
 
   const labels = { anchored: "Release " + name, released: "Anchor " + name + " in place" };
 
-  return "<label" + serializeAttrs({ "class": "anchor-toggle", title: anchored ? labels.anchored : labels.released }) + "><input" + serializeAttrs({ ...attributes,
-    checked: anchored, "class": "anchor-box", "data-change-action": action, type: "checkbox" }) + ">" + ICON_ANCHOR +
-    "<span class=\"anchor-label anchor-label-released\">" + escapeHtml(labels.released) + "</span><span class=\"anchor-label anchor-label-anchored\">" +
-    escapeHtml(labels.anchored) + "</span></label>";
+  return html("<label", serializeAttrs({ "class": "anchor-toggle", title: anchored ? labels.anchored : labels.released }), "><input",
+    serializeAttrs({ ...attributes, checked: anchored, "class": "anchor-box", "data-change-action": action, type: "checkbox" }), ">", ICON_ANCHOR,
+    "<span class=\"anchor-label anchor-label-released\">", escapeHtml(labels.released), "</span><span class=\"anchor-label anchor-label-anchored\">",
+    escapeHtml(labels.anchored), "</span></label>");
 }
 
 /**
@@ -493,7 +493,7 @@ export function generateAnchorToggle({ action, anchored, attributes = {}, name }
  * @param btn - Button configuration.
  * @returns HTML string for the button or the link.
  */
-function generateWizardButton(btn: WizardModalButton): string {
+function generateWizardButton(btn: WizardModalButton): Markup {
 
   const variant = btn.variant ?? "secondary";
   const size = btn.size ?? "md";
@@ -529,9 +529,9 @@ function generateWizardButton(btn: WizardModalButton): string {
 
   if(btn.href) {
 
-    return "<a" + serializeAttrs({ "class": classes.join(" "), hidden: !visible, href: btn.href, id: btn.id, rel: "noopener", target: "_blank" }) + ">" +
-      escapeHtml(btn.label) + "</a>";
+    return html("<a", serializeAttrs({ "class": classes.join(" "), hidden: !visible, href: btn.href, id: btn.id, rel: "noopener", target: "_blank" }), ">",
+      escapeHtml(btn.label), "</a>");
   }
 
-  return "<button" + serializeAttrs(attrs) + (btn.escape ? " " + DIALOG_ESCAPE_ATTRIBUTE : "") + ">" + escapeHtml(btn.label) + "</button>";
+  return html("<button", serializeAttrs(attrs), btn.escape ? html(" ", DIALOG_ESCAPE_ATTRIBUTE) : "", ">", escapeHtml(btn.label), "</button>");
 }

@@ -17,6 +17,7 @@ import assert from "node:assert/strict";
 import { closeServer } from "../testing.helpers.ts";
 import express from "express";
 import { generateThemeStyles } from "./theme.ts";
+import { html } from "../utils/index.ts";
 import { readPageModules } from "../webui/browserModules.helpers.ts";
 import { safeStorageGet } from "../webui/kit/storage.ts";
 import { selectTabs } from "../webui/tabs/selection.ts";
@@ -123,37 +124,37 @@ describe("generateTabButton", () => {
 
   test("emits an unselected button with category, label, and role, the root element carrying the selection", () => {
 
-    const html = generateTabButton("config", "Config");
+    const markup = generateTabButton("config", html("Config"));
 
-    assert.match(html, /class="tab-btn"/);
-    assert.match(html, /data-category="config"/);
-    assert.match(html, /role="tab"/);
-    assert.match(html, /aria-selected="false"/);
-    assert.match(html, /aria-controls="panel-config"/);
-    assert.match(html, /tabindex="-1"/);
-    assert.match(html, />Config</);
+    assert.match(markup, /class="tab-btn"/);
+    assert.match(markup, /data-category="config"/);
+    assert.match(markup, /role="tab"/);
+    assert.match(markup, /aria-selected="false"/);
+    assert.match(markup, /aria-controls="panel-config"/);
+    assert.match(markup, /tabindex="-1"/);
+    assert.match(markup, />Config</);
   });
 
   test("includes has-error when hasError=true", () => {
 
-    const html = generateTabButton("config", "Config", true);
+    const markup = generateTabButton("config", html("Config"), true);
 
-    assert.match(html, /class="tab-btn has-error"/);
+    assert.match(markup, /class="tab-btn has-error"/);
   });
 
   test("does not include has-error by default", () => {
 
-    const html = generateTabButton("config", "Config");
+    const markup = generateTabButton("config", html("Config"));
 
-    assert.doesNotMatch(html, /has-error/);
+    assert.doesNotMatch(markup, /has-error/);
   });
 
   test("does not escape the label (label is server-controlled, not user input)", () => {
 
     // The label is always a hard-coded constant; the function does not escape it, allowing simple HTML in tab labels if ever needed. Locking the contract.
-    const html = generateTabButton("c", "Bold <b>Text</b>");
+    const markup = generateTabButton("c", html("Bold <b>Text</b>"));
 
-    assert.match(html, />Bold <b>Text<\/b></);
+    assert.match(markup, />Bold <b>Text<\/b></);
   });
 });
 

@@ -82,6 +82,30 @@ describe("HTML escaping guarantees - table renderer", () => {
     assert.equal(editor.includes("data-channel-name=\"" + DANGEROUS_NAME + "\""), false, "the raw name must not reach the attribute");
   });
 
+  test("a stored channel key holding a quote reaches the editor's field ids and names escaped", async () => {
+
+    /* The key rule refuses a quote in a key a form submits, but the store loads a hand-edited or older channels file whatever its keys hold, and the editor
+     * writes the channel's key and each source's key into its fields' ids, the labels that name them and the names they post under. A key that closed one of
+     * those attributes would add attributes of its own to the field, so each must arrive escaped.
+     */
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const key = "probe\" autofocus onfocus=\"x";
+
+    await mutateChannels((data) => {
+
+      data.channels[key] = { name: "Probe", url: "https://example.test/probe" };
+    });
+
+    const editor = generateChannelEditor(key, getProfiles());
+
+    assert.ok(editor.includes("for=\"edit-name-probe&quot; autofocus onfocus=&quot;x\""), "the name field's label should name the field by its escaped id");
+    assert.ok(editor.includes("name=\"url:probe&quot; autofocus onfocus=&quot;x\""), "the URL field should post under its escaped name");
+    assert.equal(editor.includes(" autofocus onfocus=\"x"), false, "the raw key must not reach an attribute");
+  });
+
   test("a channel URL with quote and ampersand characters renders with the URL safely escaped in the edit form's value attribute", async () => {
 
     /* The edit form contains the channel URL inside an <input value="..."> attribute (the form builder generateChannelEditor -> generateTextField). A URL like

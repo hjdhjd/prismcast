@@ -3,14 +3,16 @@
  * channelTable.ts: The channel table's one home on the page: every insert, removal, filter, sort and update of its rows, the order of the server's renders, and the
  * one editor shell its rows open in.
  */
-import { ancestorOf, attributeOf, elementIn, pageElement } from "./dom.ts";
+import { ancestorOf, attributeOf, elementIn, pageElement, placeMarkup } from "./dom.ts";
 import { channelDisplayHtml, processServiceDisplays } from "./render.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { ChannelSortEntry } from "../../config/channelSort.shared.ts";
 import type { ChannelTablePatch } from "../../routes/config/channels/table.shared.ts";
+import type { Markup } from "../../utils/markup.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { compareChannels } from "../../config/channelSort.shared.ts";
 import { dropdowns } from "./dropdowns.ts";
+import { html } from "../../utils/markup.shared.ts";
 import { modalDialog } from "./modal.ts";
 import { ownOrderLabel } from "../../routes/config/channels/servicesPanel.shared.ts";
 import { persistDisplayPrefs } from "./displayPrefs.ts";
@@ -91,8 +93,8 @@ export interface ChannelTable {
   editorKey(): Nullable<string>;
   editorState(key: string): EditorState;
   focusRowControl(key: string, selector: string): void;
-  insertRow(displayRow: string, key: string): void;
-  placeEditForm(key: string, html: string): void;
+  insertRow(displayRow: Markup, key: string): void;
+  placeEditForm(key: string, markup: Markup): void;
   processLogos(): void;
   recordEditForm(key: string): void;
   refilter(): void;
@@ -197,6 +199,10 @@ export const PROFILE_REFERENCE_EXPANDED = "profile-reference-expanded";
 
 // A link that shows the profile reference panel, which names the panel.
 const PROFILE_REFERENCE_LINK = "[aria-controls=\"profile-reference\"]";
+
+// The classes processLogos draws a row's logo and name with.
+const ROW_LOGO_CLASS = html("channel-table-logo");
+const ROW_TEXT_CLASS = html("channel-table-text");
 
 // The action a press on a control inside a row's cell dispatches, read as the dispatcher reads a press: the nearest element at or above the control carrying a
 // click or change action, inside the cell, or null with none there.
@@ -738,7 +744,7 @@ export const channelTable: ChannelTable = {
    * way, because the number and station ID cells' buttons carry none of their own and a press on one reaches its cell's. The note keeps whether the window
    * showed the control, so the page follows a focus a person can see and never brings back one a person scrolled away from, as a background redraw of the row would.
    */
-  insertRow(displayRow: string, key: string): void {
+  insertRow(displayRow: Markup, key: string): void {
 
     const table = document.querySelector(".channel-table");
     const tbody = table?.querySelector("tbody");
@@ -765,7 +771,7 @@ export const channelTable: ChannelTable = {
 
     const temp = document.createElement("tbody");
 
-    temp.innerHTML = displayRow;
+    placeMarkup(temp, displayRow);
 
     const newDisplayRow = temp.firstElementChild;
 
@@ -788,17 +794,17 @@ export const channelTable: ChannelTable = {
 
   // Put the form the server built for a channel in the editor shell, in place of what it holds, take the title the form carries, and open the dialog. A reload's
   // open changes nothing, because the dialog is already open.
-  placeEditForm(key: string, html: string): void {
+  placeEditForm(key: string, markup: Markup): void {
 
     const shell = document.getElementById("channel-editor");
 
-    if(!(shell instanceof HTMLDialogElement) || !document.getElementById("display-row-" + key) || !html) {
+    if(!(shell instanceof HTMLDialogElement) || !document.getElementById("display-row-" + key) || !markup) {
 
       return;
     }
 
     sendProfileReferenceHome();
-    pageElement("#channel-editor-content", HTMLElement).innerHTML = html;
+    placeMarkup(pageElement("#channel-editor-content", HTMLElement), markup);
     shell.setAttribute("data-channel-key", key);
     pageElement("#channel-editor-title", HTMLElement).textContent = attributeOf(pageElement("#edit-channel-form-" + key, HTMLElement), "data-editor-title");
     modalDialog.open(shell);
@@ -815,8 +821,7 @@ export const channelTable: ChannelTable = {
 
       if(url && nameSpan) {
 
-        nameSpan.innerHTML = channelDisplayHtml({ logoClass: "channel-table-logo", logoUrl: url, mode: "both", name: nameSpan.textContent,
-          textClass: "channel-table-text" });
+        placeMarkup(nameSpan, channelDisplayHtml({ logoClass: ROW_LOGO_CLASS, logoUrl: url, mode: "both", name: nameSpan.textContent, textClass: ROW_TEXT_CLASS }));
         cell.setAttribute("data-logo-processed", "1");
       }
     }
@@ -877,7 +882,7 @@ export const channelTable: ChannelTable = {
     const shell = pageElement("#channel-editor", HTMLDialogElement);
 
     sendProfileReferenceHome();
-    pageElement("#channel-editor-content", HTMLElement).innerHTML = "";
+    pageElement("#channel-editor-content", HTMLElement).replaceChildren();
     shell.removeAttribute("data-channel-key");
     modalDialog.close(shell);
   },

@@ -6,8 +6,9 @@
  * server's markup writes and the page's dialog stack reads, the sizes a dialog names, which the server's dialog shell writes and the stylesheet reads, and the
  * class a toast standing for work under way carries, which the page's toast writes and the stylesheet reads.
  */
-import { escapeHtml, serializeAttrs } from "../utils/markup.shared.ts";
+import { escapeHtml, html, serializeAttrs } from "../utils/markup.shared.ts";
 import { HEALTH_ATTRIBUTE } from "./theme.shared.ts";
+import type { Markup } from "../utils/markup.shared.ts";
 
 /**
  * The attribute that marks the control a dialog's Escape presses: the shell's X, or the button of a dialog with no X that says what Escape means. A dialog that
@@ -84,7 +85,7 @@ export interface BadgeOptions {
  * @param options - Badge configuration options.
  * @returns HTML string for the badge.
  */
-export function generateBadge(label: string, options: BadgeOptions): string {
+export function generateBadge(label: string, options: BadgeOptions): Markup {
 
   const { action, className, dataAttributes = {}, title, variant } = options;
   const element = action ? "button" : "span";
@@ -101,7 +102,7 @@ export function generateBadge(label: string, options: BadgeOptions): string {
     attributes["data-" + name] = value;
   }
 
-  return "<" + element + serializeAttrs(attributes) + ">" + escapeHtml(label) + "</" + element + ">";
+  return html("<", element, serializeAttrs(attributes), ">", escapeHtml(label), "</", element, ">");
 }
 
 /**
@@ -132,9 +133,9 @@ export interface StatusChip {
  * @param chip - The chip.
  * @returns HTML string for the chip.
  */
-export function generateStatusChip({ kind, label }: StatusChip): string {
+export function generateStatusChip({ kind, label }: StatusChip): Markup {
 
-  return "<span" + serializeAttrs({ "class": "status-chip" + (kind ? " status-chip-" + kind : "") }) + ">" + escapeHtml(label) + "</span>";
+  return html("<span", serializeAttrs({ "class": "status-chip" + (kind ? " status-chip-" + kind : "") }), ">", escapeHtml(label), "</span>");
 }
 
 /**
@@ -143,7 +144,7 @@ export function generateStatusChip({ kind, label }: StatusChip): string {
  * @param health - The state the dot shows.
  * @returns HTML string for the dot.
  */
-export function generateStatusDot(health: string): string {
+export function generateStatusDot(health: string): Markup {
 
-  return "<span class=\"status-dot\"" + serializeAttrs({ [HEALTH_ATTRIBUTE]: health }) + ">&#9679;</span>";
+  return html("<span class=\"status-dot\"", serializeAttrs({ [HEALTH_ATTRIBUTE]: health }), ">&#9679;</span>");
 }

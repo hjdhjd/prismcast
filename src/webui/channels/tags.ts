@@ -4,19 +4,20 @@
  * playlist address a filter names.
  */
 import type { SuccessEnvelope, UndoableAnswer } from "../../routes/config/http/envelope.shared.ts";
-import { attributeOf, pageElement } from "../kit/dom.ts";
+import { attributeOf, pageElement, placeMarkup } from "../kit/dom.ts";
+import { escapeHtml, html, joinMarkup } from "../../utils/markup.shared.ts";
 import { extractErrorMessage, postJson, readAnswer } from "../kit/answers.ts";
 import { offerUndo, postRestore, undoMayFocus } from "../kit/undo.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import { CHANNEL_MENU_IDS } from "../../routes/config/channels/menus.shared.ts";
 import type { ChannelTablePatch } from "../../routes/config/channels/table.shared.ts";
 import type { ChannelsRestored } from "../../routes/config/channels/endpoints/restore.shared.ts";
+import type { Markup } from "../../utils/markup.shared.ts";
 import { PLAYLIST_HINT } from "../../routes/config/channels/http/playlistHint.shared.ts";
 import type { ToastType } from "../kit/toast.ts";
 import { channelTable } from "../kit/channelTable.ts";
 import { copyToClipboard } from "../kit/clipboard.ts";
 import { dropdowns } from "../kit/dropdowns.ts";
-import { escapeHtml } from "../../utils/markup.shared.ts";
 import { modalDialog } from "../kit/modal.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 import { showToast } from "../kit/toast.ts";
@@ -113,7 +114,7 @@ export function offerChannelsUndo(message: string, { focus, previous, type, word
  * @param content - The menu's new boxes, as the answer carries them.
  * @param rename - A rename's names, for a rename's answer.
  */
-function rewriteTagBoxes(menu: HTMLElement, content: string, rename: TagRename | undefined): void {
+function rewriteTagBoxes(menu: HTMLElement, content: Markup, rename: TagRename | undefined): void {
 
   const held = new Map(Array.from(menu.querySelectorAll<HTMLInputElement>("input[data-tag]"), (box) => [ attributeOf(box, "data-tag"), box.checked ]));
   const renamed = rename && held.get(rename.oldTag);
@@ -123,7 +124,7 @@ function rewriteTagBoxes(menu: HTMLElement, content: string, rename: TagRename |
     held.set(rename.newTag, renamed);
   }
 
-  menu.innerHTML = content;
+  placeMarkup(menu, content);
 
   for(const box of menu.querySelectorAll<HTMLInputElement>("input[data-tag]")) {
 
@@ -165,7 +166,7 @@ export function applyTagResponse(answer: SuccessEnvelope & UndoableAnswer, toast
 
   if(answer.modalBody) {
 
-    content.innerHTML = answer.modalBody;
+    placeMarkup(content, answer.modalBody);
   }
 
   if(held) {
@@ -360,12 +361,12 @@ function drawPlaylistHint(menu: HTMLElement): void {
 
   const useExclude = unchecked.length < checked.length;
   const url = location.origin + "/playlist?tag=" + (useExclude ? unchecked.map((tag) => "-" + tag).join(",") : checked.join(","));
-  const label = useExclude ? "all channels except those tagged <strong>" + unchecked.map((tag) => escapeHtml(tag)).join(", ") + "</strong>" :
-    "channels tagged <strong>" + checked.map((tag) => escapeHtml(tag)).join(", ") + "</strong>";
+  const label = useExclude ? html("all channels except those tagged <strong>", joinMarkup(unchecked.map((tag) => escapeHtml(tag)), ", "), "</strong>") :
+    html("channels tagged <strong>", joinMarkup(checked.map((tag) => escapeHtml(tag)), ", "), "</strong>");
 
-  menu.innerHTML = "<div class=\"playlist-hint-content\"><p>Playlist URL for Channels DVR: " + label + ".</p><div class=\"playlist-hint-url\"><code>" +
-    escapeHtml(url) + "</code><button type=\"button\" class=\"btn btn-tinted btn-sm\" data-click-action=\"" + ACTIONS.copyPlaylistHintUrl + "\">Copy</button>" +
-    "</div></div>";
+  placeMarkup(menu, html("<div class=\"playlist-hint-content\"><p>Playlist URL for Channels DVR: ", label, ".</p><div class=\"playlist-hint-url\"><code>",
+    escapeHtml(url), "</code><button type=\"button\" class=\"btn btn-tinted btn-sm\" data-click-action=\"", ACTIONS.copyPlaylistHintUrl, "\">Copy</button>",
+    "</div></div>"));
 }
 
 /**

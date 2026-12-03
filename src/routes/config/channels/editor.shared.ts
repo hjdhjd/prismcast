@@ -3,9 +3,10 @@
  * editor.shared.ts: The words the channel editor's Sources tab derives from its rows, and the markup of the lines beneath a source's name, which the server renders
  * and the page rewrites as the rows change.
  */
+import { escapeHtml, html, joinMarkup } from "../../../utils/markup.shared.ts";
+import type { Markup } from "../../../utils/markup.shared.ts";
 import type { Nullable } from "../../../types/common.shared.ts";
 import type { SourceBand } from "../../../config/health.shared.ts";
-import { escapeHtml } from "../../../utils/markup.shared.ts";
 
 /**
  * The mark of a line beneath a source's name, the meaning its sentence carries: up for a line saying the ranking placed the source above another, down for one
@@ -37,10 +38,10 @@ export const SOURCE_LINE_MARK_ATTRIBUTE = "data-mark";
  * @param lines - The lines.
  * @returns The lines' HTML, empty for no line.
  */
-export function generateSourceLines(lines: readonly SourceLine[]): string {
+export function generateSourceLines(lines: readonly SourceLine[]): Markup {
 
-  return lines.map(({ mark, text }) => "<div class=\"source-line\"" + ((mark === null) ? "" : " " + SOURCE_LINE_MARK_ATTRIBUTE + "=\"" + mark + "\"") + ">" +
-    escapeHtml(text) + "</div>").join("");
+  return joinMarkup(lines.map(({ mark, text }) => html("<div class=\"source-line\"", (mark === null) ? "" : html(" ", SOURCE_LINE_MARK_ATTRIBUTE, "=\"",
+    escapeHtml(mark), "\""), ">", escapeHtml(text), "</div>")));
 }
 
 /**

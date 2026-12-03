@@ -3,17 +3,18 @@
  * logs.ts: The Logs tab's log viewer, which draws the log's recent history and streams each entry PrismCast writes while the tab shows.
  */
 import { armStalenessCheck, closeWhileLeft, readStreamEvent } from "../kit/eventStream.ts";
+import { escapeHtml, html, joinMarkup } from "../../utils/markup.shared.ts";
+import { insertMarkup, pageElement, placeMarkup } from "../kit/dom.ts";
 import { readBody, thrownMessage } from "../kit/answers.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { LogEntry } from "../../utils/logEmitter.shared.ts";
 import type { LogsResponse } from "../../routes/logs.shared.ts";
 import { MAIN_TAB_GROUP } from "../../routes/root/tabGroups.shared.ts";
+import type { Markup } from "../../utils/markup.shared.ts";
 import type { StreamHealthStatus } from "../../streaming/statusEmitter.shared.ts";
 import { TAB_ACTIVATED } from "../kit/tabActivated.ts";
 import { activatedTab } from "../tabs/tabs.ts";
-import { escapeHtml } from "../../utils/markup.shared.ts";
 import { generateStatusDot } from "../../routes/components.shared.ts";
-import { pageElement } from "../kit/dom.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 
 /* The viewer connects to the log stream when its tab shows and disconnects when another tab does, so a page that never opens Logs holds no stream and no check
@@ -73,11 +74,11 @@ let historyLoad = new AbortController();
  * Writes the stream's state beside the controls: a dot naming the stream health state whose color it takes, and its label.
  * @param view - The log viewer.
  * @param health - The health state the dot names.
- * @param label - The state's label.
+ * @param label - The state's label, as markup.
  */
-function writeStreamState(view: LogView, health: StreamHealthStatus, label: string): void {
+function writeStreamState(view: LogView, health: StreamHealthStatus, label: Markup): void {
 
-  view.status.innerHTML = generateStatusDot(health) + " " + label;
+  placeMarkup(view.status, html(generateStatusDot(health), " ", label));
 }
 
 /**
@@ -96,13 +97,13 @@ function chosenLevel(view: LogView): string {
  * @param entry - The entry.
  * @returns The line's markup.
  */
-function formatLogEntry(entry: LogEntry): string {
+function formatLogEntry(entry: LogEntry): Markup {
 
   const level = entry.level.toUpperCase();
-  const badge = (entry.level === "info") ? "" : "[" + escapeHtml(entry.categoryTag ? level + ":" + entry.categoryTag : level) + "] ";
+  const badge = (entry.level === "info") ? "" : html("[", escapeHtml(entry.categoryTag ? level + ":" + entry.categoryTag : level), "] ");
 
-  return "<div class=\"" + LEVEL_CLASSES[entry.level] + "\"><span class=\"log-time\">[" + escapeHtml(entry.timestamp) + "]</span> " + badge +
-    escapeHtml(entry.message) + "</div>";
+  return html("<div class=\"", escapeHtml(LEVEL_CLASSES[entry.level]), "\"><span class=\"log-time\">[", escapeHtml(entry.timestamp), "]</span> ", badge,
+    escapeHtml(entry.message), "</div>");
 }
 
 /**
@@ -132,7 +133,7 @@ async function loadLogs(view: LogView): Promise<void> {
     if(answer.mode === "console") {
 
       consoleMode = true;
-      view.container.innerHTML = "<div class=\"log-warn\">File logging is disabled. Logs are being written to the console.</div>";
+      placeMarkup(view.container, html("<div class=\"log-warn\">File logging is disabled. Logs are being written to the console.</div>"));
 
       return;
     }
@@ -141,12 +142,12 @@ async function loadLogs(view: LogView): Promise<void> {
 
     if(answer.entries.length === 0) {
 
-      view.container.innerHTML = "<div class=\"log-muted\">No log entries found.</div>";
+      placeMarkup(view.container, html("<div class=\"log-muted\">No log entries found.</div>"));
 
       return;
     }
 
-    view.container.innerHTML = answer.entries.map((entry) => formatLogEntry(entry)).join("");
+    placeMarkup(view.container, joinMarkup(answer.entries.map((entry) => formatLogEntry(entry))));
     view.container.scrollTop = view.container.scrollHeight;
   } catch(error) {
 
@@ -155,7 +156,7 @@ async function loadLogs(view: LogView): Promise<void> {
       return;
     }
 
-    view.container.innerHTML = "<div class=\"log-error\">Error loading logs: " + escapeHtml(thrownMessage(error, "")) + "</div>";
+    placeMarkup(view.container, html("<div class=\"log-error\">Error loading logs: ", escapeHtml(thrownMessage(error, "")), "</div>"));
   }
 }
 
@@ -176,7 +177,7 @@ function appendLogEntry(view: LogView, entry: LogEntry): void {
 
   const atBottom = (view.container.scrollHeight - view.container.scrollTop - view.container.clientHeight) < BOTTOM_DISTANCE;
 
-  view.container.insertAdjacentHTML("beforeend", formatLogEntry(entry));
+  insertMarkup(view.container, "beforeend", formatLogEntry(entry));
 
   if(atBottom) {
 
@@ -211,7 +212,7 @@ function connect(view: LogView): void {
   const source = new EventSource("/logs/stream");
 
   lastEventTime = Date.now();
-  writeStreamState(view, "buffering", "Connecting...");
+  writeStreamState(view, "buffering", html("Connecting..."));
 
   const listen = (type: string, handler?: (event: MessageEvent<string>) => void): void => {
 
@@ -237,13 +238,13 @@ function connect(view: LogView): void {
   source.onopen = (): void => {
 
     lastEventTime = Date.now();
-    writeStreamState(view, "healthy", "Live");
+    writeStreamState(view, "healthy", html("Live"));
     void loadLogs(view);
   };
 
   source.onerror = (): void => {
 
-    writeStreamState(view, "error", "Disconnected");
+    writeStreamState(view, "error", html("Disconnected"));
   };
 
   changeConnection({
@@ -261,7 +262,7 @@ function connect(view: LogView): void {
 function disconnect(view: LogView): void {
 
   changeConnection({ state: "disconnected" });
-  view.status.innerHTML = "";
+  view.status.replaceChildren();
 }
 
 /**

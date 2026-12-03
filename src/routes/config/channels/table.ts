@@ -16,13 +16,14 @@ import { countOwnOrders, getAllServiceTags, getChannelAvailability, getChannelSe
   getServiceTagForChannel, getSourceLabel, hasOwnOrder, listChannelSources, readTuneWalk, resolvePredefinedVariant, resolveSourceIcon,
   resolveSourceRead } from "../../../config/services.ts";
 import { describeSourceLogin, generateServiceList, generateServicesLink, generateSourcePanelShell, offeredServiceOrder } from "./servicesPanel.ts";
-import { escapeHtml, formatTimeAgo, serializeAttrs } from "../../../utils/index.ts";
+import { escapeHtml, formatTimeAgo, html, joinMarkup, serializeAttrs } from "../../../utils/index.ts";
 import { generateDataBlock, generateWizardModal, loginStateClass, menuHideAttributes, serviceDisplaySpan } from "../../components.ts";
 import { getCachedProviderChannels, getProviderDomainMap, getProviderGuideUrls, getProviderModuleInfo } from "../../../browser/channelSelection.ts";
 import { getChannelSortKey, getSourcesSortKey, sortChannels } from "../../../config/channelSort.ts";
 import { ACTIONS } from "../../clientActions.shared.ts";
 import { CHANNEL_WEBSITE_TAG } from "../../../config/services.shared.ts";
 import { CONFIG } from "../../../config/index.ts";
+import type { Markup } from "../../../utils/index.ts";
 import { PREDEFINED_CHANNELS } from "../../../channels/index.ts";
 import { PROFILE_CATEGORIES } from "../../../types/index.ts";
 import type { ProfileInfo } from "../../../config/profiles.ts";
@@ -51,13 +52,13 @@ export const VALID_OPTIONAL_COLUMNS: ReadonlySet<string> = new Set(OPTIONAL_COLU
 const SOURCE_ICON_COUNT = 4;
 
 // What Manage Tags and the Tags filter's menu each say while the vocabulary holds no tag, in one sentence they share.
-const TAG_VOCABULARY_EMPTY = "<div class=\"empty-state-text\">No tags defined.</div>";
+const TAG_VOCABULARY_EMPTY = html("<div class=\"empty-state-text\">No tags defined.</div>");
 
 /* The acts the More menu offers for its channel, one item each, every item rendered hidden: a row's More button names the act its channel takes, Disable or Enable
  * for a predefined channel and Delete for one of the user's own, and the menu shows that item alone for the row it opens for. An item names no channel, so its
  * press acts on the channel the menu is open for.
  */
-const CHANNEL_ACT_ITEMS: readonly { readonly act: string; readonly action: string; readonly danger?: boolean; readonly enabled?: string; readonly icon: string;
+const CHANNEL_ACT_ITEMS: readonly { readonly act: string; readonly action: string; readonly danger?: boolean; readonly enabled?: string; readonly icon: Markup;
   readonly label: string; }[] = [
 
   { act: "disable", action: ACTIONS.togglePredefinedChannel, enabled: "false", icon: ICON_DISABLE, label: "Disable" },
@@ -82,8 +83,8 @@ interface TextFieldOptions {
   // Whether the field shows its value and takes none (optional).
   disabled?: boolean;
 
-  // Hint text displayed below the input (optional).
-  hint?: string;
+  // Hint markup displayed below the input (optional). The caller builds it, so an apostrophe in a hint stands as written rather than as an entity.
+  hint?: Markup;
 
   // True when the user has explicitly customized this field (the field is present in their stored channel deltas, on either the canonical or active variant
   // entry). Determines whether the field renders the changed dot before its label and the per-field reset button. This is the single source of truth for
@@ -115,41 +116,45 @@ interface TextFieldOptions {
  * @param options - Additional options (hint, list, pattern, placeholder, required, type).
  * @returns Array of HTML strings for the form row.
  */
-export function generateTextField(id: string, name: string, label: string, value: string, options: TextFieldOptions = {}): string[] {
+export function generateTextField(id: string, name: string, label: string, value: string, options: TextFieldOptions = {}): Markup[] {
 
-  const lines: string[] = [];
-  const inputType = options.type ?? "text";
-  const listAttr = options.list ? " list=\"" + options.list + "\"" : "";
+  const lines: Markup[] = [];
+
+  // An id carries the stored channel or source key the editor derives it from, and a stored channels file loads whatever its keys hold, so the id, the name
+  // and the datalist's id reach their attributes escaped.
+  const escapedId = escapeHtml(id);
+  const inputType = escapeHtml(options.type ?? "text");
+  const listAttr = options.list ? html(" list=\"", escapeHtml(options.list), "\"") : "";
   const required = options.required ? " required" : "";
   const disabled = options.disabled ? " disabled" : "";
-  const pattern = options.pattern ? " pattern=\"" + options.pattern + "\"" : "";
-  const placeholder = options.placeholder ? " placeholder=\"" + escapeHtml(options.placeholder) + "\"" : "";
+  const pattern = options.pattern ? html(" pattern=\"", escapeHtml(options.pattern), "\"") : "";
+  const placeholder = options.placeholder ? html(" placeholder=\"", escapeHtml(options.placeholder), "\"") : "";
 
   // Modification tracking is driven by storage provenance (isCustomized), not value comparison. A field is customized iff the user has explicitly set it on
   // the canonical or active variant stored entry - that is the single source of truth, supplied by getChannelCustomizations in the storage layer.
   const isModified = options.isCustomized === true;
   const modifiedDot = isModified ? "<span class=\"modified-dot\" title=\"Modified from predefined default\"></span>" : "";
-  const defaultAttr = (options.defaultValue !== undefined) ? " data-default=\"" + escapeHtml(options.defaultValue) + "\"" : "";
-  const resetBtn = isModified ? "<button type=\"button\" class=\"btn-reset\" title=\"Reset to predefined default\" aria-label=\"Reset to predefined default\" " +
-    "data-click-action=\"" + ACTIONS.resetChannelField + "\" data-field-id=\"" + id + "\">&#8635;</button>" : "";
+  const defaultAttr = (options.defaultValue !== undefined) ? html(" data-default=\"", escapeHtml(options.defaultValue), "\"") : "";
+  const resetBtn = isModified ? html("<button type=\"button\" class=\"btn-reset\" title=\"Reset to predefined default\" aria-label=\"Reset to predefined default\" ",
+    "data-click-action=\"", ACTIONS.resetChannelField, "\" data-field-id=\"", escapedId, "\">&#8635;</button>") : "";
 
   // The modified dot is the label's first child in every channel-form row, as the settings form places it, so it keeps its size beside a field that shrinks.
-  lines.push("<div class=\"form-row\">");
-  lines.push("<label for=\"" + id + "\">" + modifiedDot + label + "</label>");
-  lines.push("<input class=\"form-input\" type=\"" + inputType + "\" id=\"" + id + "\" name=\"" + name + "\"" + required + disabled + listAttr + pattern +
-    placeholder + defaultAttr + " value=\"" + escapeHtml(value) + "\">" + resetBtn);
-  lines.push("</div>");
+  lines.push(html("<div class=\"form-row\">"));
+  lines.push(html("<label for=\"", escapedId, "\">", modifiedDot, escapeHtml(label), "</label>"));
+  lines.push(html("<input class=\"form-input\" type=\"", inputType, "\" id=\"", escapedId, "\" name=\"", escapeHtml(name), "\"", required, disabled, listAttr,
+    pattern, placeholder, defaultAttr, " value=\"", escapeHtml(value), "\">", resetBtn));
+  lines.push(html("</div>"));
 
   // When a datalist ID is specified, append an empty <datalist> element outside the form-row flex container. The client-side JavaScript populates it dynamically
   // based on the URL field value.
   if(options.list) {
 
-    lines.push("<datalist id=\"" + options.list + "\"></datalist>");
+    lines.push(html("<datalist id=\"", escapeHtml(options.list), "\"></datalist>"));
   }
 
   if(options.hint) {
 
-    lines.push("<div class=\"hint\">" + options.hint + "</div>");
+    lines.push(html("<div class=\"hint\">", options.hint, "</div>"));
   }
 
   return lines;
@@ -185,35 +190,38 @@ interface ProfileDropdownOptions {
  * @param options - The field's options. See ProfileDropdownOptions.
  * @returns Array of HTML strings for the form row.
  */
-export function generateProfileDropdown(id: string, selectedProfile: string, profiles: readonly ProfileInfo[], options: ProfileDropdownOptions = {}): string[] {
+export function generateProfileDropdown(id: string, selectedProfile: string, profiles: readonly ProfileInfo[], options: ProfileDropdownOptions = {}): Markup[] {
 
   const { defaultProfile, disabled = false, fieldName = "profile", isCustomized, showHint = true } = options;
-  const lines: string[] = [];
+  const lines: Markup[] = [];
+
+  // The id carries a stored source key, so every attribute writes it escaped, as generateTextField does.
+  const escapedId = escapeHtml(id);
   const groups = categorizeProfiles(profiles);
 
   // Modification tracking is driven by storage provenance (isCustomized), not value comparison. Symmetric with generateTextField.
   const isModified = isCustomized === true;
   const modifiedDot = isModified ? "<span class=\"modified-dot\" title=\"Modified from predefined default\"></span>" : "";
-  const defaultAttr = (defaultProfile !== undefined) ? " data-default=\"" + escapeHtml(defaultProfile) + "\"" : "";
-  const resetBtn = isModified ? "<button type=\"button\" class=\"btn-reset\" title=\"Reset to predefined default\" aria-label=\"Reset to predefined default\" " +
-    "data-click-action=\"" + ACTIONS.resetChannelField + "\" data-field-id=\"" + id + "\">&#8635;</button>" : "";
+  const defaultAttr = (defaultProfile !== undefined) ? html(" data-default=\"", escapeHtml(defaultProfile), "\"") : "";
+  const resetBtn = isModified ? html("<button type=\"button\" class=\"btn-reset\" title=\"Reset to predefined default\" aria-label=\"Reset to predefined default\" ",
+    "data-click-action=\"", ACTIONS.resetChannelField, "\" data-field-id=\"", escapedId, "\">&#8635;</button>") : "";
 
   // Helper to generate option elements for a profile.
-  const renderOption = (profile: ProfileInfo): string => {
+  const renderOption = (profile: ProfileInfo): Markup => {
 
     const selected = (profile.name === selectedProfile) ? " selected" : "";
-    const title = profile.description ? " title=\"" + escapeHtml(profile.description) + "\"" : "";
+    const title = profile.description ? html(" title=\"", escapeHtml(profile.description), "\"") : "";
     const displayText = profile.summary ? profile.name + " \u2014 " + profile.summary : profile.name;
 
-    return "<option value=\"" + escapeHtml(profile.name) + "\"" + title + selected + ">" + escapeHtml(displayText) + "</option>";
+    return html("<option value=\"", escapeHtml(profile.name), "\"", title, selected, ">", escapeHtml(displayText), "</option>");
   };
 
-  lines.push("<div class=\"form-row\">");
-  lines.push("<label for=\"" + id + "\">" + modifiedDot + "Profile</label>");
+  lines.push(html("<div class=\"form-row\">"));
+  lines.push(html("<label for=\"", escapedId, "\">", modifiedDot, "Profile</label>"));
 
   // The select carries no field-width class: a channel form lets it shrink below its widest option at every width, so a width minimum would never apply here.
-  lines.push("<select class=\"form-select\" id=\"" + id + "\" name=\"" + escapeHtml(fieldName) + "\"" + (disabled ? " disabled" : "") + defaultAttr + ">");
-  lines.push("<option value=\"\">Autodetect (Recommended)</option>");
+  lines.push(html("<select class=\"form-select\" id=\"", escapedId, "\" name=\"", escapeHtml(fieldName), "\"", disabled ? " disabled" : "", defaultAttr, ">"));
+  lines.push(html("<option value=\"\">Autodetect (Recommended)</option>"));
 
   // One optgroup per category, in the table's display order. The "(needs selector)" note is keyed on requiresSelector so the label and the reference's
   // selector guide stay tied to the same property rather than to a repeated category name. An empty category renders nothing.
@@ -226,26 +234,26 @@ export function generateProfileDropdown(id: string, selectedProfile: string, pro
       continue;
     }
 
-    lines.push("<optgroup label=\"" + category.title + (category.requiresSelector ? " (needs selector)" : "") + "\">");
+    lines.push(html("<optgroup label=\"", category.title, category.requiresSelector ? " (needs selector)" : "", "\">"));
 
     for(const profile of group) {
 
       lines.push(renderOption(profile));
     }
 
-    lines.push("</optgroup>");
+    lines.push(html("</optgroup>"));
   }
 
-  lines.push("</select>" + resetBtn);
-  lines.push("</div>");
+  lines.push(html("</select>", resetBtn));
+  lines.push(html("</div>"));
 
   if(showHint) {
 
-    lines.push("<div class=\"hint\">Autodetect uses predefined profiles for known sites. If the video doesn't play or doesn't fill the picture, " +
-      "try experimenting with different profiles. ");
+    lines.push(html("<div class=\"hint\">Autodetect uses predefined profiles for known sites. If the video doesn't play or doesn't fill the picture, ",
+      "try experimenting with different profiles. "));
     // The link names the one profile reference panel and says whether that panel stands open beside it.
-    lines.push("<a href=\"#\" data-click-action=\"" + ACTIONS.toggleProfileReference + "\" data-click-prevent-default aria-expanded=\"false\" " +
-      "aria-controls=\"profile-reference\">View profile reference</a></div>");
+    lines.push(html("<a href=\"#\" data-click-action=\"", ACTIONS.toggleProfileReference, "\" data-click-prevent-default aria-expanded=\"false\" ",
+      "aria-controls=\"profile-reference\">View profile reference</a></div>"));
   }
 
   return lines;
@@ -257,20 +265,20 @@ export function generateProfileDropdown(id: string, selectedProfile: string, pro
  * @param profiles - List of available profiles with descriptions and summaries.
  * @returns HTML string for the profile reference section.
  */
-function generateProfileReference(profiles: ProfileInfo[]): string {
+function generateProfileReference(profiles: ProfileInfo[]): Markup {
 
-  const lines: string[] = [];
+  const lines: Markup[] = [];
 
   const groups = categorizeProfiles(profiles);
 
-  lines.push("<div id=\"profile-reference\" class=\"profile-reference\">");
-  lines.push("<div class=\"profile-reference-header\">");
-  lines.push("<h3>Profile Reference</h3>");
-  lines.push("<button type=\"button\" class=\"profile-reference-close\" aria-label=\"Close\" data-click-action=\"" +
-    ACTIONS.toggleProfileReference + "\">\u2715</button>");
-  lines.push("</div>");
-  lines.push("<p class=\"reference-intro\">Profiles configure how PrismCast interacts with different video players. Autodetect uses predefined " +
-    "profiles for known sites. If the video doesn't play or doesn't fill the picture, use this reference to experiment with different profiles.</p>");
+  lines.push(html("<div id=\"profile-reference\" class=\"profile-reference\">"));
+  lines.push(html("<div class=\"profile-reference-header\">"));
+  lines.push(html("<h3>Profile Reference</h3>"));
+  lines.push(html("<button type=\"button\" class=\"profile-reference-close\" aria-label=\"Close\" data-click-action=\"",
+    ACTIONS.toggleProfileReference, "\">\u2715</button>"));
+  lines.push(html("</div>"));
+  lines.push(html("<p class=\"reference-intro\">Profiles configure how PrismCast interacts with different video players. Autodetect uses predefined ",
+    "profiles for known sites. If the video doesn't play or doesn't fill the picture, use this reference to experiment with different profiles.</p>"));
 
   // One block per category, in the table's display order, each rendering the table's own title and description. An empty category renders nothing.
   for(const category of PROFILE_CATEGORIES) {
@@ -282,60 +290,60 @@ function generateProfileReference(profiles: ProfileInfo[]): string {
       continue;
     }
 
-    lines.push("<div class=\"profile-category\">");
-    lines.push("<h4>" + category.title + " Profiles</h4>");
-    lines.push("<p class=\"category-desc\">" + escapeHtml(category.description) + "</p>");
-    lines.push("<dl class=\"profile-list\">");
+    lines.push(html("<div class=\"profile-category\">"));
+    lines.push(html("<h4>", category.title, " Profiles</h4>"));
+    lines.push(html("<p class=\"category-desc\">", escapeHtml(category.description), "</p>"));
+    lines.push(html("<dl class=\"profile-list\">"));
 
     for(const profile of group) {
 
-      lines.push("<dt>" + escapeHtml(profile.name) + "</dt>");
-      lines.push("<dd>" + escapeHtml(profile.description || "No description provided.") + "</dd>");
+      lines.push(html("<dt>", escapeHtml(profile.name), "</dt>"));
+      lines.push(html("<dd>", escapeHtml(profile.description || "No description provided."), "</dd>"));
     }
 
-    lines.push("</dl>");
+    lines.push(html("</dl>"));
 
     // The channel-selector guide belongs to the category whose profiles need a selector, so it is keyed on requiresSelector rather than on a category name.
     if(category.requiresSelector) {
 
       // Per-strategy guidance for finding Channel Selector values. Organized by strategy type since the same strategy can be used across multiple profiles.
-      lines.push("<h4 class=\"selector-guide-heading\">Finding Your Channel Selector</h4>");
-      lines.push("<p class=\"category-desc\">Predefined channels already have Channel Selector values set. For custom channels, the value depends on the " +
-        "profile's strategy type:</p>");
-      lines.push("<dl class=\"profile-list\">");
-      lines.push("<dt>disneyPlus, multiChannelThumbnails, multiChannelTiles (element selector)</dt>");
-      lines.push("<dd>These profiles use a <code>matchSelector</code> CSS template to find the channel element. The default pattern matches image URLs: " +
-        "right-click the channel's image on the site \u2192 Inspect Element \u2192 find the &lt;img&gt; tag \u2192 copy a unique portion " +
-        "of the <code>src</code> URL that identifies the channel (e.g., \"espn\" from a URL containing \"poster_linear_espn_none\"). " +
-        "Custom <code>matchSelector</code> patterns can match any attribute (aria-label, data-testid, title, etc.).</dd>");
-      lines.push("<dt>foxLive (station code)</dt>");
-      lines.push("<dd>Inspect a channel logo in the guide \u2192 find the <code>&lt;button&gt;</code> inside <code>GuideChannelLogo</code> \u2192 use " +
-        "the <code>title</code> attribute value (e.g., BTN, FOXD2C, FS1, FS2, FWX).</dd>");
-      lines.push("<dt>hboMax (channel name)</dt>");
-      lines.push("<dd>Inspect a channel tile in the HBO rail \u2192 find the <code>&lt;p aria-hidden=\"true\"&gt;</code> element \u2192 use the text " +
-        "content (e.g., HBO, HBO Comedy, HBO Drama, HBO Hits, HBO Movies).</dd>");
-      lines.push("<dt>huluLive (channel name)</dt>");
-      lines.push("<dd>Inspect a channel entry in the guide \u2192 find the <code>data-testid</code> attribute starting with " +
-        "<code>live-guide-channel-kyber-</code> \u2192 use the portion after that prefix. The name may differ from the logo shown " +
-        "(e.g., the full name rather than an abbreviation). For local affiliates (ABC, CBS, FOX, NBC), use the network name \u2014 PrismCast " +
-        "resolves the local station automatically.</dd>");
-      lines.push("<dt>slingLive (channel name)</dt>");
-      lines.push("<dd>Inspect a channel entry in the guide \u2192 find the <code>data-testid</code> attribute starting with <code>channel-</code> " +
-        "\u2192 use the portion after that prefix. The name may differ from the logo shown (e.g., \"FOX Sports 1\" not \"FS1\"). For local " +
-        "affiliates (ABC, CBS, FOX, NBC), use the network name \u2014 PrismCast resolves the local station automatically.</dd>");
-      lines.push("<dt>youtubeTV (channel name)</dt>");
-      lines.push("<dd>Use the name shown under the channel's logo in the guide (e.g., CNN). " +
-        "For locals, use the network name (e.g., NBC) \u2014 a local affiliate listed as the network name followed by its channel number is resolved " +
-        "automatically. PBS resolves to the local affiliate in major markets.</dd>");
-      lines.push("</dl>");
+      lines.push(html("<h4 class=\"selector-guide-heading\">Finding Your Channel Selector</h4>"));
+      lines.push(html("<p class=\"category-desc\">Predefined channels already have Channel Selector values set. For custom channels, the value depends on the ",
+        "profile's strategy type:</p>"));
+      lines.push(html("<dl class=\"profile-list\">"));
+      lines.push(html("<dt>disneyPlus, multiChannelThumbnails, multiChannelTiles (element selector)</dt>"));
+      lines.push(html("<dd>These profiles use a <code>matchSelector</code> CSS template to find the channel element. The default pattern matches image URLs: ",
+        "right-click the channel's image on the site \u2192 Inspect Element \u2192 find the &lt;img&gt; tag \u2192 copy a unique portion ",
+        "of the <code>src</code> URL that identifies the channel (e.g., \"espn\" from a URL containing \"poster_linear_espn_none\"). ",
+        "Custom <code>matchSelector</code> patterns can match any attribute (aria-label, data-testid, title, etc.).</dd>"));
+      lines.push(html("<dt>foxLive (station code)</dt>"));
+      lines.push(html("<dd>Inspect a channel logo in the guide \u2192 find the <code>&lt;button&gt;</code> inside <code>GuideChannelLogo</code> \u2192 use ",
+        "the <code>title</code> attribute value (e.g., BTN, FOXD2C, FS1, FS2, FWX).</dd>"));
+      lines.push(html("<dt>hboMax (channel name)</dt>"));
+      lines.push(html("<dd>Inspect a channel tile in the HBO rail \u2192 find the <code>&lt;p aria-hidden=\"true\"&gt;</code> element \u2192 use the text ",
+        "content (e.g., HBO, HBO Comedy, HBO Drama, HBO Hits, HBO Movies).</dd>"));
+      lines.push(html("<dt>huluLive (channel name)</dt>"));
+      lines.push(html("<dd>Inspect a channel entry in the guide \u2192 find the <code>data-testid</code> attribute starting with ",
+        "<code>live-guide-channel-kyber-</code> \u2192 use the portion after that prefix. The name may differ from the logo shown ",
+        "(e.g., the full name rather than an abbreviation). For local affiliates (ABC, CBS, FOX, NBC), use the network name \u2014 PrismCast ",
+        "resolves the local station automatically.</dd>"));
+      lines.push(html("<dt>slingLive (channel name)</dt>"));
+      lines.push(html("<dd>Inspect a channel entry in the guide \u2192 find the <code>data-testid</code> attribute starting with <code>channel-</code> ",
+        "\u2192 use the portion after that prefix. The name may differ from the logo shown (e.g., \"FOX Sports 1\" not \"FS1\"). For local ",
+        "affiliates (ABC, CBS, FOX, NBC), use the network name \u2014 PrismCast resolves the local station automatically.</dd>"));
+      lines.push(html("<dt>youtubeTV (channel name)</dt>"));
+      lines.push(html("<dd>Use the name shown under the channel's logo in the guide (e.g., CNN). ",
+        "For locals, use the network name (e.g., NBC) \u2014 a local affiliate listed as the network name followed by its channel number is resolved ",
+        "automatically. PBS resolves to the local affiliate in major markets.</dd>"));
+      lines.push(html("</dl>"));
     }
 
-    lines.push("</div>");
+    lines.push(html("</div>"));
   }
 
-  lines.push("</div>");
+  lines.push(html("</div>"));
 
-  return lines.join("\n");
+  return joinMarkup(lines, "\n");
 }
 
 /**
@@ -420,17 +428,17 @@ interface ChannelSelectorFieldOptions {
  * @param options - The field's options. See ChannelSelectorFieldOptions.
  * @returns Array of HTML strings for the field.
  */
-export function generateChannelSelectorField(idPrefix: string, value: string, options: ChannelSelectorFieldOptions = {}): string[] {
+export function generateChannelSelectorField(idPrefix: string, value: string, options: ChannelSelectorFieldOptions = {}): Markup[] {
 
   const { defaultValue, disabled, fieldName = "channelSelector", isCustomized, showHints = true } = options;
 
   // The guide-based service list is derived from the provider module registry so it stays current as services are added.
   const guideProviderNames = getProviderModuleInfo().map((p) => p.label).sort().join(", ");
   const hint = showHints ?
-    "Identifies which channel to select on sites that host multiple live streams. Known values are suggested when the URL matches a supported site. " +
-    "For guide-based profiles (" + guideProviderNames + "), use the channel name or station code from the guide. " +
-    "For tile and thumbnail profiles, right-click the channel element \u2192 Inspect \u2192 copy a unique value matching the profile's selector pattern " +
-    "(typically a portion of the image src URL)." :
+    html("Identifies which channel to select on sites that host multiple live streams. Known values are suggested when the URL matches a supported site. ",
+      "For guide-based profiles (", escapeHtml(guideProviderNames), "), use the channel name or station code from the guide. ",
+      "For tile and thumbnail profiles, right-click the channel element \u2192 Inspect \u2192 copy a unique value matching the profile's selector pattern ",
+      "(typically a portion of the image src URL).") :
     undefined;
 
   return generateTextField(idPrefix + "-channelSelector", fieldName, "Channel Selector", value, { defaultValue, disabled, hint, isCustomized,
@@ -444,19 +452,19 @@ export function generateChannelSelectorField(idPrefix: string, value: string, op
 interface ChannelFieldGroups {
 
   // The channel number field.
-  readonly channelNumber: string[];
+  readonly channelNumber: Markup[];
 
   // The guide title field.
-  readonly guideTitle: string[];
+  readonly guideTitle: Markup[];
 
   // The lineup fields: the tags, the HDHomeRun toggle and force capture.
-  readonly lineup: string[];
+  readonly lineup: Markup[];
 
   // The logo URL field.
-  readonly logoUrl: string[];
+  readonly logoUrl: Markup[];
 
   // The station ID field.
-  readonly stationId: string[];
+  readonly stationId: Markup[];
 }
 
 /**
@@ -469,30 +477,33 @@ export function generateChannelFieldGroups(idPrefix: string, options: AdvancedFi
 
   const { channelNumberValue = "", forceCapture = false, guideTitleValue = "", hdhrEnabled = true, logoUrlValue = "", showHints = true, stationIdValue = "",
     tagsValue = "" } = options;
-  const lineup: string[] = [];
+  const lineup: Markup[] = [];
+
+  // The prefix carries a stored channel key, so the ids this function writes itself take it escaped, as generateTextField does for the fields it builds.
+  const escapedPrefix = escapeHtml(idPrefix);
 
   // Station ID.
-  const stationIdHint = showHints ? "Optional Gracenote station ID for guide data (tvc-guide-stationid)." : undefined;
+  const stationIdHint = showHints ? html("Optional Gracenote station ID for guide data (tvc-guide-stationid).") : undefined;
   const defs = options.defaults;
   const customized = options.customizedFields;
   const stationId = generateTextField(idPrefix + "-stationId", "stationId", "Station ID", stationIdValue,
     { defaultValue: defs?.stationId, hint: stationIdHint, isCustomized: customized?.has("stationId"), placeholder: showHints ? "e.g., 12345" : undefined });
 
   // Guide title override. When set, this value replaces the channel name in the M3U playlist's tvg-name attribute and guide placeholder airings.
-  const guideTitleHint = showHints ? "Optional title for guide display. When set, overrides the channel name in the M3U playlist (tvg-name)." : undefined;
+  const guideTitleHint = showHints ? html("Optional title for guide display. When set, overrides the channel name in the M3U playlist (tvg-name).") : undefined;
   const guideTitle = generateTextField(idPrefix + "-guideTitle", "guideTitle", "Guide Title", guideTitleValue,
     { defaultValue: defs?.guideTitle, hint: guideTitleHint, isCustomized: customized?.has("guideTitle"),
       placeholder: showHints ? "e.g., Flighty Airport Delays" : undefined });
 
   // Custom logo URL. When set, this value is emitted as the tvg-logo attribute in the M3U playlist.
-  const logoUrlHint = showHints ? "Optional logo URL for the channel. Overrides any logo derived from Channels DVR." : undefined;
+  const logoUrlHint = showHints ? html("Optional logo URL for the channel. Overrides any logo derived from Channels DVR.") : undefined;
   const logoUrl = generateTextField(idPrefix + "-logoUrl", "logoUrl", "Logo URL", logoUrlValue,
     { defaultValue: defs?.logoUrl, hint: logoUrlHint, isCustomized: customized?.has("logoUrl"),
       placeholder: showHints ? "https://example.com/logo.png" : undefined, type: "url" });
 
   // Channel number for Channels DVR and Plex integration.
   const channelNumberHint = showHints ?
-    "Optional numeric channel number for guide matching in Channels DVR and Plex." :
+    html("Optional numeric channel number for guide matching in Channels DVR and Plex.") :
     undefined;
   const channelNumber = generateTextField(idPrefix + "-channelNumber", "channelNumber", "Channel Number", channelNumberValue,
     { defaultValue: defs?.channelNumber, hint: channelNumberHint, isCustomized: customized?.has("channelNumber"),
@@ -508,52 +519,52 @@ export function generateChannelFieldGroups(idPrefix: string, options: AdvancedFi
     // Tags are an identity field stored on the canonical entry. Customization is presence in the canonical-stored entry, surfaced via customizedFields.
     const tagsModified = customized?.has("tags") === true;
     const tagsModifiedDot = tagsModified ? "<span class=\"modified-dot\" title=\"Modified from predefined default\"></span>" : "";
-    const tagsDefaultAttr = (defs?.tags !== undefined) ? " data-default=\"" + escapeHtml(defs.tags) + "\"" : "";
+    const tagsDefaultAttr = (defs?.tags !== undefined) ? html(" data-default=\"", escapeHtml(defs.tags), "\"") : "";
 
-    lineup.push("<div class=\"form-row\">");
-    lineup.push("<label>" + tagsModifiedDot + "Tags</label>");
-    lineup.push("<input type=\"hidden\" name=\"tags\" id=\"" + idPrefix + "-tags-hidden\" value=\"" + escapeHtml(tagsValue) + "\"" + tagsDefaultAttr + ">");
-    lineup.push("<div class=\"tag-checkbox-grid\">");
+    lineup.push(html("<div class=\"form-row\">"));
+    lineup.push(html("<label>", tagsModifiedDot, "Tags</label>"));
+    lineup.push(html("<input type=\"hidden\" name=\"tags\" id=\"", escapedPrefix, "-tags-hidden\" value=\"", escapeHtml(tagsValue), "\"", tagsDefaultAttr, ">"));
+    lineup.push(html("<div class=\"tag-checkbox-grid\">"));
 
     for(const tag of vocabulary) {
 
       const checked = currentTags.some((t) => tagsMatch(t, tag)) ? " checked" : "";
 
-      lineup.push("<label class=\"tag-checkbox-label\">" +
-        "<input type=\"checkbox\" class=\"tag-checkbox\" data-tag=\"" + escapeHtml(tag) + "\"" + checked +
-        " data-change-action=\"" + ACTIONS.updateTagsHidden + "\">" + generateBadge(tag, { variant: "tag" }) + "</label>");
+      lineup.push(html("<label class=\"tag-checkbox-label\">",
+        "<input type=\"checkbox\" class=\"tag-checkbox\" data-tag=\"", escapeHtml(tag), "\"", checked,
+        " data-change-action=\"", ACTIONS.updateTagsHidden, "\">", generateBadge(tag, { variant: "tag" }), "</label>"));
     }
 
-    lineup.push("</div>");
+    lineup.push(html("</div>"));
 
     if(showHints) {
 
-      lineup.push("<div class=\"hint\">Select tags for playlist filtering. Manage available tags via Manage Channels &gt; Manage Tags.</div>");
+      lineup.push(html("<div class=\"hint\">Select tags for playlist filtering. Manage available tags via Manage Channels &gt; Manage Tags.</div>"));
     }
 
-    lineup.push("</div>");
+    lineup.push(html("</div>"));
   }
 
   // HDHomeRun lineup inclusion. A hidden input provides the "false" value when the checkbox is unchecked (unchecked checkboxes are not submitted in FormData).
   // When checked, the checkbox value "true" overwrites the hidden input's "false" since it appears later in DOM order.
   const hdhrChecked = hdhrEnabled ? " checked" : "";
   // Customization is presence in stored deltas (identity field, lives on canonical entry); surfaced via customizedFields. The default value (when present)
-  // arrives pre-stringified as "true" or "false" from resetValueFor -> getEffectiveHdhrEnabled, so it goes directly into the data-default attribute.
+  // arrives pre-stringified as "true" or "false" from resetValueFor -> getEffectiveHdhrEnabled, so its escape into the data-default attribute writes it as it stands.
   const hdhrModified = customized?.has("hdhrEnabled") === true;
   const hdhrModifiedDot = hdhrModified ? "<span class=\"modified-dot\" title=\"Modified from predefined default\"></span>" : "";
-  const hdhrDefaultAttr = (defs?.hdhrEnabled !== undefined) ? " data-default=\"" + defs.hdhrEnabled + "\"" : "";
+  const hdhrDefaultAttr = (defs?.hdhrEnabled !== undefined) ? html(" data-default=\"", escapeHtml(defs.hdhrEnabled), "\"") : "";
   const hdhrHint = showHints ? "When unchecked, this channel is hidden from the HDHomeRun lineup and not available in Plex." : undefined;
 
   // A checkbox row sets its box ahead of the label naming it.
-  lineup.push("<div class=\"form-row form-row-checkbox\">");
-  lineup.push("<input type=\"hidden\" name=\"hdhrEnabled\" value=\"false\">");
-  lineup.push("<input type=\"checkbox\" id=\"" + idPrefix + "-hdhrEnabled\" name=\"hdhrEnabled\" value=\"true\"" + hdhrChecked + hdhrDefaultAttr + ">");
-  lineup.push("<label for=\"" + idPrefix + "-hdhrEnabled\">" + hdhrModifiedDot + "Include in HDHomeRun/Plex Lineup</label>");
-  lineup.push("</div>");
+  lineup.push(html("<div class=\"form-row form-row-checkbox\">"));
+  lineup.push(html("<input type=\"hidden\" name=\"hdhrEnabled\" value=\"false\">"));
+  lineup.push(html("<input type=\"checkbox\" id=\"", escapedPrefix, "-hdhrEnabled\" name=\"hdhrEnabled\" value=\"true\"", hdhrChecked, hdhrDefaultAttr, ">"));
+  lineup.push(html("<label for=\"", escapedPrefix, "-hdhrEnabled\">", hdhrModifiedDot, "Include in HDHomeRun/Plex Lineup</label>"));
+  lineup.push(html("</div>"));
 
   if(hdhrHint) {
 
-    lineup.push("<div class=\"hint\">" + hdhrHint + "</div>");
+    lineup.push(html("<div class=\"hint\">", hdhrHint, "</div>"));
   }
 
   // Force screen capture. There is no hidden-input partner here: this field's default is false, so an unchecked box submitting nothing is unambiguous and the
@@ -563,20 +574,20 @@ export function generateChannelFieldGroups(idPrefix: string, options: AdvancedFi
   // pre-stringified from resetValueFor, which yields the empty string for a field no predefined source declares - and the empty string unchecks the box.
   const forceCaptureModified = customized?.has("forceCapture") === true;
   const forceCaptureModifiedDot = forceCaptureModified ? "<span class=\"modified-dot\" title=\"Modified from predefined default\"></span>" : "";
-  const forceCaptureDefaultAttr = (defs?.forceCapture !== undefined) ? " data-default=\"" + defs.forceCapture + "\"" : "";
+  const forceCaptureDefaultAttr = (defs?.forceCapture !== undefined) ? html(" data-default=\"", escapeHtml(defs.forceCapture), "\"") : "";
   const forceCaptureHint = showHints ?
     "When checked, this channel always uses screen capture, skipping native HLS streaming. Useful for sites whose native stream misbehaves." :
     undefined;
 
-  lineup.push("<div class=\"form-row form-row-checkbox\">");
-  lineup.push("<input type=\"checkbox\" id=\"" + idPrefix + "-forceCapture\" name=\"forceCapture\" value=\"true\"" + forceCaptureChecked +
-    forceCaptureDefaultAttr + ">");
-  lineup.push("<label for=\"" + idPrefix + "-forceCapture\">" + forceCaptureModifiedDot + "Force capture</label>");
-  lineup.push("</div>");
+  lineup.push(html("<div class=\"form-row form-row-checkbox\">"));
+  lineup.push(html("<input type=\"checkbox\" id=\"", escapedPrefix, "-forceCapture\" name=\"forceCapture\" value=\"true\"", forceCaptureChecked,
+    forceCaptureDefaultAttr, ">"));
+  lineup.push(html("<label for=\"", escapedPrefix, "-forceCapture\">", forceCaptureModifiedDot, "Force capture</label>"));
+  lineup.push(html("</div>"));
 
   if(forceCaptureHint) {
 
-    lineup.push("<div class=\"hint\">" + forceCaptureHint + "</div>");
+    lineup.push(html("<div class=\"hint\">", forceCaptureHint, "</div>"));
   }
 
   return { channelNumber, guideTitle, lineup, logoUrl, stationId };
@@ -588,9 +599,9 @@ export function generateChannelFieldGroups(idPrefix: string, options: AdvancedFi
  * @param full - Whether the cell spans the grid's width. Defaults to false.
  * @returns The cell's markup.
  */
-export function formField(lines: readonly string[], full = false): string[] {
+export function formField(lines: readonly Markup[], full = false): Markup[] {
 
-  return [ "<div class=\"form-field" + (full ? " form-field-full" : "") + "\">", ...lines, "</div>" ];
+  return [ html("<div class=\"form-field", full ? " form-field-full" : "", "\">"), ...lines, html("</div>") ];
 }
 
 /**
@@ -600,28 +611,28 @@ export function formField(lines: readonly string[], full = false): string[] {
  * @param options - Field values, defaults, and customization metadata. See AdvancedFieldOptions.
  * @returns Array of HTML strings for the advanced fields section.
  */
-function generateAdvancedFields(idPrefix: string, options: AdvancedFieldOptions = {}): string[] {
+function generateAdvancedFields(idPrefix: string, options: AdvancedFieldOptions = {}): Markup[] {
 
   const { channelNumber, guideTitle, lineup, logoUrl, stationId } = generateChannelFieldGroups(idPrefix, options);
-  const advancedId = idPrefix + "-advanced";
+  const advancedId = escapeHtml(idPrefix + "-advanced");
 
   /* The section is a details element, so the browser opens and closes it by its summary, from the keyboard, and states whether it is open. The summary holds a
    * label for each state, and the stylesheet shows the one its section's open attribute names, so no script writes it.
    */
   return [
-    "<details id=\"" + advancedId + "\" class=\"advanced-fields\">",
-    "<summary class=\"btn-link advanced-toggle\"><span class=\"advanced-label-closed\">Show Advanced Options</span><span class=\"advanced-label-open\">" +
-      "Hide Advanced Options</span></summary>",
-    "<div class=\"form-grid\">",
+    html("<details id=\"", advancedId, "\" class=\"advanced-fields\">"),
+    html("<summary class=\"btn-link advanced-toggle\"><span class=\"advanced-label-closed\">Show Advanced Options</span><span class=\"advanced-label-open\">",
+      "Hide Advanced Options</span></summary>"),
+    html("<div class=\"form-grid\">"),
     ...formField(generateChannelSelectorField(idPrefix, options.channelSelectorValue ?? "", { defaultValue: options.defaults?.channelSelector,
       isCustomized: options.customizedFields?.has("channelSelector"), showHints: options.showHints })),
     ...formField(channelNumber),
     ...formField(stationId),
     ...formField(guideTitle),
     ...formField(logoUrl, true),
-    "</div>",
+    html("</div>"),
     ...lineup,
-    "</details>"
+    html("</details>")
   ];
 }
 
@@ -706,7 +717,7 @@ function buildChannelSelectorData(): ChannelSelectorData {
  * provides only the inner content (checkbox labels + "Show All" item), or with no tag the empty state Manage Tags says the same with.
  * @returns HTML string for the filter dropdown content.
  */
-export function generateTagFilterContent(): string {
+export function generateTagFilterContent(): Markup {
 
   const vocabulary = getActiveTagVocabulary();
 
@@ -715,20 +726,20 @@ export function generateTagFilterContent(): string {
     return TAG_VOCABULARY_EMPTY;
   }
 
-  const lines: string[] = [];
+  const lines: Markup[] = [];
 
   for(const tag of vocabulary) {
 
-    lines.push("<label class=\"provider-option\">" +
-      "<input type=\"checkbox\" class=\"tag-filter-checkbox\" data-tag=\"" + escapeHtml(tag) + "\" checked data-change-action=\"" +
-      ACTIONS.applyTagColumnFilter + "\"> " + escapeHtml(tag) + "</label>");
+    lines.push(html("<label class=\"provider-option\">",
+      "<input type=\"checkbox\" class=\"tag-filter-checkbox\" data-tag=\"", escapeHtml(tag), "\" checked data-change-action=\"",
+      ACTIONS.applyTagColumnFilter, "\"> ", escapeHtml(tag), "</label>"));
   }
 
-  lines.push("<div class=\"dropdown-divider\"></div>");
-  lines.push("<button type=\"button\" class=\"dropdown-item\" id=\"tag-filter-toggle\" data-click-action=\"" + ACTIONS.toggleTagColumnFilter +
-    "\">Show None</button>");
+  lines.push(html("<div class=\"dropdown-divider\"></div>"));
+  lines.push(html("<button type=\"button\" class=\"dropdown-item\" id=\"tag-filter-toggle\" data-click-action=\"", ACTIONS.toggleTagColumnFilter,
+    "\">Show None</button>"));
 
-  return lines.join("");
+  return joinMarkup(lines);
 }
 
 /**
@@ -737,10 +748,10 @@ export function generateTagFilterContent(): string {
  * the vocabulary it leaves.
  * @returns HTML string for the menu's boxes.
  */
-export function generateRowTagMenuContent(): string {
+export function generateRowTagMenuContent(): Markup {
 
-  return getActiveTagVocabulary().map((tag) => "<label class=\"provider-option\"><input type=\"checkbox\" class=\"inline-tag-checkbox\" data-tag=\"" +
-    escapeHtml(tag) + "\"> " + escapeHtml(tag) + "</label>").join("");
+  return joinMarkup(getActiveTagVocabulary().map((tag) => html("<label class=\"provider-option\"><input type=\"checkbox\" class=\"inline-tag-checkbox\" data-tag=\"",
+    escapeHtml(tag), "\"> ", escapeHtml(tag), "</label>")));
 }
 
 /**
@@ -748,55 +759,55 @@ export function generateRowTagMenuContent(): string {
  * incremental updates after tag CRUD operations. The endpoints return this HTML in the response so the client can replace the modal content without a page reload.
  * @returns HTML string for the tag manager body (tag list, input field, deleted tags section).
  */
-export function generateTagManagerBody(): string {
+export function generateTagManagerBody(): Markup {
 
   const vocabulary = getActiveTagVocabulary();
   const registry = getTagRegistry();
 
   // Build the tag list HTML. Each tag is a badge with a delete button and inline rename on click.
-  const tagListItems: string[] = [];
+  const tagListItems: Markup[] = [];
 
   for(const tag of vocabulary) {
 
-    tagListItems.push("<div class=\"tag-manager-item\" data-tag=\"" + escapeHtml(tag) + "\">" +
-      generateBadge(tag, { action: ACTIONS.startTagRename, className: "tag-editable", dataAttributes: { "tag-name": tag }, title: "Click to rename", variant: "tag" }) +
-      "<button type=\"button\" class=\"btn-icon btn-icon-delete\" title=\"Delete tag\" data-click-action=\"" +
-      ACTIONS.deleteTag + "\" data-tag-name=\"" + escapeHtml(tag) + "\" aria-label=\"Delete tag " + escapeHtml(tag) + "\">" + ICON_DELETE + "</button></div>");
+    tagListItems.push(html("<div class=\"tag-manager-item\" data-tag=\"", escapeHtml(tag), "\">",
+      generateBadge(tag, { action: ACTIONS.startTagRename, className: "tag-editable", dataAttributes: { "tag-name": tag }, title: "Click to rename", variant: "tag" }),
+      "<button type=\"button\" class=\"btn-icon btn-icon-delete\" title=\"Delete tag\" data-click-action=\"",
+      ACTIONS.deleteTag, "\" data-tag-name=\"", escapeHtml(tag), "\" aria-label=\"Delete tag ", escapeHtml(tag), "\">", ICON_DELETE, "</button></div>"));
   }
 
   // Deleted predefined tags section - show restore option for tags the user has deleted.
-  const deletedItems: string[] = [];
+  const deletedItems: Markup[] = [];
 
   for(const tag of registry.deletedTags) {
 
-    deletedItems.push("<div class=\"tag-manager-item tag-deleted\" data-tag=\"" + escapeHtml(tag) + "\">" +
-      generateBadge(tag, { variant: "tag" }) + " <span class=\"tag-annotation\">(deleted)</span>" +
-      "<button type=\"button\" class=\"btn-icon\" title=\"Restore tag\" data-click-action=\"" + ACTIONS.restoreTag + "\" data-tag-name=\"" + escapeHtml(tag) +
-      "\" aria-label=\"Restore tag " + escapeHtml(tag) + "\">" + ICON_REVERT + "</button></div>");
+    deletedItems.push(html("<div class=\"tag-manager-item tag-deleted\" data-tag=\"", escapeHtml(tag), "\">",
+      generateBadge(tag, { variant: "tag" }), " <span class=\"tag-annotation\">(deleted)</span>",
+      "<button type=\"button\" class=\"btn-icon\" title=\"Restore tag\" data-click-action=\"", ACTIONS.restoreTag, "\" data-tag-name=\"", escapeHtml(tag),
+      "\" aria-label=\"Restore tag ", escapeHtml(tag), "\">", ICON_REVERT, "</button></div>"));
   }
 
-  return "<div class=\"tag-manager\">" +
-    "<p class=\"wizard-hint\">Create and manage the tag vocabulary. Tags can be assigned to channels via the channel table " +
-    "for playlist filtering and organization.</p>" +
-    "<div class=\"tag-manager-add\">" +
-    "<input type=\"text\" id=\"tag-manager-input\" placeholder=\"New tag name\" maxlength=\"" + String(TAG_NAME_MAX_LENGTH) + "\" " +
-    "pattern=\"" + TAG_NAME_PATTERN + "\" data-keydown-action=\"" + ACTIONS.createTagOnEnter + "\" class=\"form-input\">" +
-    "<button type=\"button\" class=\"btn btn-tinted\" data-click-action=\"" + ACTIONS.createTag + "\">Add</button>" +
-    "</div>" +
-    "<div id=\"tag-manager-error\" class=\"wizard-error\" hidden></div>" +
-    "<div id=\"tag-manager-list\" class=\"tag-manager-list\">" +
-    (tagListItems.length > 0 ? tagListItems.join("") : TAG_VOCABULARY_EMPTY) +
-    "</div>" +
-    (deletedItems.length > 0 ? "<div class=\"tag-manager-section-label\">Deleted Predefined Tags</div>" +
-      "<div id=\"tag-manager-deleted\" class=\"tag-manager-list\">" + deletedItems.join("") + "</div>" : "") +
-    "</div>";
+  return html("<div class=\"tag-manager\">",
+    "<p class=\"wizard-hint\">Create and manage the tag vocabulary. Tags can be assigned to channels via the channel table ",
+    "for playlist filtering and organization.</p>",
+    "<div class=\"tag-manager-add\">",
+    "<input type=\"text\" id=\"tag-manager-input\" placeholder=\"New tag name\" maxlength=\"", TAG_NAME_MAX_LENGTH, "\" ",
+    "pattern=\"", TAG_NAME_PATTERN, "\" data-keydown-action=\"", ACTIONS.createTagOnEnter, "\" class=\"form-input\">",
+    "<button type=\"button\" class=\"btn btn-tinted\" data-click-action=\"", ACTIONS.createTag, "\">Add</button>",
+    "</div>",
+    "<div id=\"tag-manager-error\" class=\"wizard-error\" hidden></div>",
+    "<div id=\"tag-manager-list\" class=\"tag-manager-list\">",
+    (tagListItems.length > 0) ? joinMarkup(tagListItems) : TAG_VOCABULARY_EMPTY,
+    "</div>",
+    (deletedItems.length > 0) ? html("<div class=\"tag-manager-section-label\">Deleted Predefined Tags</div>",
+      "<div id=\"tag-manager-deleted\" class=\"tag-manager-list\">", joinMarkup(deletedItems), "</div>") : "",
+    "</div>");
 }
 
 /**
  * Generates the Tag Management modal shell using the wizard modal infrastructure for consistent styling.
  * @returns HTML string for the complete tag management modal.
  */
-function generateTagManagementModal(): string {
+function generateTagManagementModal(): Markup {
 
   return generateWizardModal({
 
@@ -816,7 +827,7 @@ function generateTagManagementModal(): string {
  * embedded as JSON data blocks for the client-side wizard controller.
  * @returns HTML string for the browse modal.
  */
-function generateBrowseModal(): string {
+function generateBrowseModal(): Markup {
 
   // Build the service info array from the provider module registry. The client uses this to render the service picker.
   const providers: readonly BrowseService[] = getProviderModuleInfo();
@@ -847,7 +858,7 @@ function generateBrowseModal(): string {
  * can auto-show the wizard on first visit.
  * @returns HTML string for the setup wizard modal.
  */
-function generateSetupWizardModal(): string {
+function generateSetupWizardModal(): Markup {
 
   // getAllServiceTags is the single source of truth for service metadata (domain, iconUrl, displayName), which the login steps name each service by. Channel Website has
   // no login.
@@ -855,8 +866,8 @@ function generateSetupWizardModal(): string {
 
   return generateWizardModal({
 
-    body: "<div id=\"setup-content\"></div><div id=\"setup-service-list\">" + generateServiceList({ idPrefix: "setup", order: offeredServiceOrder() }) +
-      "</div>",
+    body: html("<div id=\"setup-content\"></div><div id=\"setup-service-list\">", generateServiceList({ idPrefix: "setup", order: offeredServiceOrder() }),
+      "</div>"),
     buttons: [
       { id: "setup-back", label: "Back", position: "left", role: "back", visible: false },
       { action: ACTIONS.skipSetup, id: "setup-skip", label: "Skip Setup", position: "right" },
@@ -888,7 +899,7 @@ interface ChannelRowInputs {
   readonly effectiveTags: readonly string[];
 
   // The channel key, HTML-escaped for the ids and attributes the rows carry.
-  readonly escapedKey: string;
+  readonly escapedKey: Markup;
 
   // Whether the channel is a predefined channel the user has customized.
   readonly isOverride: boolean;
@@ -994,11 +1005,11 @@ export function channelHealthSentence({ availability, record }: { readonly avail
  * @param options.value - The value, HTML-escaped, empty for an empty cell.
  * @returns The button's HTML.
  */
-function generateCellButton({ action, content, field, name, value }: { readonly action?: string; readonly content: string; readonly field: string;
-  readonly name: string; readonly value: string; }): string {
+function generateCellButton({ action, content, field, name, value }: { readonly action?: string; readonly content: Markup; readonly field: string;
+  readonly name: Markup; readonly value: Markup; }): Markup {
 
-  return "<button type=\"button\" class=\"editable-cell-button\" aria-label=\"" + field + " for " + name + ": " + (value || "none") + "\"" +
-    ((action === undefined) ? "" : " data-click-action=\"" + action + "\"") + ">" + content + "</button>";
+  return html("<button type=\"button\" class=\"editable-cell-button\" aria-label=\"", escapeHtml(field), " for ", name, ": ", value || "none", "\"",
+    (action === undefined) ? "" : html(" data-click-action=\"", escapeHtml(action), "\""), ">", content, "</button>");
 }
 
 /**
@@ -1017,13 +1028,13 @@ function generateCellButton({ action, content, field, name, value }: { readonly 
  * @returns The cell's button.
  */
 function generateSourcesCell({ channel, key, ranked, safeName, serviceMeta, walk }: { readonly channel: ResolvedChannel;
-  readonly key: string; readonly ranked: boolean; readonly safeName: string; readonly serviceMeta: ServiceMeta; readonly walk: readonly string[];
-}): string {
+  readonly key: string; readonly ranked: boolean; readonly safeName: Markup; readonly serviceMeta: ServiceMeta; readonly walk: readonly string[];
+}): Markup {
 
   const named = walk.map((sourceKey) => ({ key: sourceKey, label: getSourceLabel(sourceKey) ?? getChannelServiceLabel(channel) }));
   const [ first, ...rest ] = named;
-  const accessibleSources = first ? named.map(({ label }) => escapeHtml(label)).join(", ") : "none available";
-  const parts: string[] = [];
+  const accessibleSources = first ? joinMarkup(named.map(({ label }) => escapeHtml(label)), ", ") : "none available";
+  const parts: Markup[] = [];
 
   if(first) {
 
@@ -1032,7 +1043,7 @@ function generateSourcesCell({ channel, key, ranked, safeName, serviceMeta, walk
     parts.push(serviceDisplaySpan(first.label, icon.domain, icon.iconUrl));
   } else {
 
-    parts.push("<em class=\"no-provider-label\">No available sources</em>");
+    parts.push(html("<em class=\"no-provider-label\">No available sources</em>"));
   }
 
   // Every source after the first shows as its service's icon alone, read as the first source's is, in walk order behind a joiner the button's label leaves unspoken.
@@ -1046,9 +1057,9 @@ function generateSourcesCell({ channel, key, ranked, safeName, serviceMeta, walk
       return serviceDisplaySpan(label, icon.domain, icon.iconUrl, false, true);
     });
     const hidden = rest.slice(SOURCE_ICON_COUNT).map(({ label }) => label);
-    const count = (hidden.length > 0) ? "<span class=\"sources-cell-more\" title=\"" + escapeHtml(hidden.join(", ")) + "\">+" + String(hidden.length) + "</span>" : "";
+    const count = (hidden.length > 0) ? html("<span class=\"sources-cell-more\" title=\"", escapeHtml(hidden.join(", ")), "\">+", hidden.length, "</span>") : "";
 
-    parts.push("<span class=\"sources-cell-more\" aria-hidden=\"true\">&rsaquo;</span><span class=\"sources-cell-icons\">" + icons.join("") + count + "</span>");
+    parts.push(html("<span class=\"sources-cell-more\" aria-hidden=\"true\">&rsaquo;</span><span class=\"sources-cell-icons\">", joinMarkup(icons), count, "</span>"));
   }
 
   if(hasOwnOrder(getChannelSource(key))) {
@@ -1061,8 +1072,8 @@ function generateSourcesCell({ channel, key, ranked, safeName, serviceMeta, walk
     parts.push(generateBadge("Ranked automatically", { variant: "tag" }));
   }
 
-  return "<button type=\"button\" class=\"sources-cell\" aria-label=\"Sources for " + safeName + ": " + accessibleSources + "\" data-click-action=\"" +
-    ACTIONS.openChannelSources + "\" data-channel-key=\"" + escapeHtml(key) + "\">" + parts.join("") + "</button>";
+  return html("<button type=\"button\" class=\"sources-cell\" aria-label=\"Sources for ", safeName, ": ", accessibleSources, "\" data-click-action=\"",
+    ACTIONS.openChannelSources, "\" data-channel-key=\"", escapeHtml(key), "\">", joinMarkup(parts), "</button>");
 }
 
 /**
@@ -1074,13 +1085,13 @@ function generateSourcesCell({ channel, key, ranked, safeName, serviceMeta, walk
  * @param serviceMeta - What the service list knows of each service.
  * @returns The display row HTML, or an empty string for a key the listing lacks.
  */
-export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry, serviceMeta: ServiceMeta = getServiceMeta()): string {
+export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry, serviceMeta: ServiceMeta = getServiceMeta()): Markup {
 
   const inputs = resolveChannelRowInputs(key, entry);
 
   if(!inputs) {
 
-    return "";
+    return html();
   }
 
   const { channel, effectiveTags, escapedKey, isOverride } = inputs;
@@ -1103,79 +1114,80 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry,
   // ("user-channel"), while predefined overrides get an accent bar on the row's first cell ("channel-override"). Disabled and unavailable rows get additional
   // classes for opacity and visibility control: a channel the list leaves out hides until Show disabled is on, and a channel the user switched every source off
   // for stays in view, dimmed, because it is theirs to switch back on.
-  const displayLines: string[] = [];
-  const rowClasses: string[] = [];
+  const displayLines: Markup[] = [];
+  const rowClasses: Markup[] = [];
 
   if(isOverride) {
 
-    rowClasses.push("channel-override");
+    rowClasses.push(html("channel-override"));
   } else if(isUser) {
 
-    rowClasses.push("user-channel");
+    rowClasses.push(html("user-channel"));
   }
 
   if(isDisabled) {
 
-    rowClasses.push("channel-disabled");
+    rowClasses.push(html("channel-disabled"));
   }
 
   if(availability === "unlisted") {
 
-    rowClasses.push("channel-unavailable");
+    rowClasses.push(html("channel-unavailable"));
   } else if(availability === "sourcesOff") {
 
-    rowClasses.push("channel-sources-off");
+    rowClasses.push(html("channel-sources-off"));
   }
 
-  const rowClassAttr = (rowClasses.length > 0) ? " class=\"" + rowClasses.join(" ") + "\"" : "";
+  const rowClassAttr = (rowClasses.length > 0) ? html(" class=\"", joinMarkup(rowClasses, " "), "\"") : "";
   const rowTitleAttr = isOverride ? " title=\"Customized from predefined defaults\"" : "";
 
   // The effective tags feed the row data attribute (tag column filter) and the Tags column cell rendering below.
-  const channelTagsAttr = (effectiveTags.length > 0) ? " data-channel-tags=\"" + escapeHtml(effectiveTags.join(",")) + "\"" : "";
+  const channelTagsAttr = (effectiveTags.length > 0) ? html(" data-channel-tags=\"", escapeHtml(effectiveTags.join(",")), "\"") : "";
 
   // The row's cells stand in the order of the header's columns, the name first and the key beside it, because the page reads a cell's sort value by its header's
   // place.
   const channelLogoUrl = resolveChannelLogo(key) ?? "";
-  const logoAttr = channelLogoUrl ? " data-logo=\"" + escapeHtml(channelLogoUrl) + "\"" : "";
+  const logoAttr = channelLogoUrl ? html(" data-logo=\"", escapeHtml(channelLogoUrl), "\"") : "";
 
-  displayLines.push("<tr id=\"display-row-" + escapedKey + "\"" + rowClassAttr + rowTitleAttr + channelTagsAttr + ">");
-  displayLines.push("<td data-sort-value=\"" + escapeHtml(getChannelSortKey(channel, key, "name")) + "\"" + logoAttr +
-    "><span class=\"channel-name-cell\">" + safeName + "</span></td>");
-  displayLines.push("<td class=\"ch-key\" data-sort-value=\"" + escapeHtml(getChannelSortKey(channel, key, "key")) + "\">" + escapedKey + "</td>");
+  displayLines.push(html("<tr id=\"display-row-", escapedKey, "\"", rowClassAttr, rowTitleAttr, channelTagsAttr, ">"));
+  displayLines.push(html("<td data-sort-value=\"", escapeHtml(getChannelSortKey(channel, key, "name")), "\"", logoAttr,
+    "><span class=\"channel-name-cell\">", safeName, "</span></td>"));
+  displayLines.push(html("<td class=\"ch-key\" data-sort-value=\"", escapeHtml(getChannelSortKey(channel, key, "key")), "\">", escapedKey, "</td>"));
 
   // Sources column: what the next tune tries, in the button that opens the channel's sources. The sort value is the label of the head of the channel's rank, the row's
   // own read, so the row ranks once, and a channel with nothing to walk hands none.
-  displayLines.push("<td data-sort-value=\"" + escapeHtml(getSourcesSortKey(channel, (walk.length > 0) ? first : undefined)) + "\">" +
-    generateSourcesCell({ channel, key, ranked, safeName, serviceMeta, walk }) + "</td>");
+  displayLines.push(html("<td data-sort-value=\"", escapeHtml(getSourcesSortKey(channel, (walk.length > 0) ? first : undefined)), "\">",
+    generateSourcesCell({ channel, key, ranked, safeName, serviceMeta, walk }), "</td>"));
 
   // Optional columns: Number, HDHR, Station ID, Profile, Selector - every optional column except Tags is rendered here individually; Tags is rendered
   // separately below because its button opens the tag menu. All are always rendered here; visibility is controlled by CSS classes on the table element. The
   // number and station ID cells each hold their cell button, which the keyboard reaches while the cell keeps its action for the mouse.
-  const channelNumber = channel.channelNumber ? escapeHtml(String(channel.channelNumber)) : "";
-  const stationId = channel.stationId ? escapeHtml(channel.stationId) : "";
+  const channelNumber = channel.channelNumber ? escapeHtml(String(channel.channelNumber)) : html();
+  const stationId = channel.stationId ? escapeHtml(channel.stationId) : html();
 
-  displayLines.push("<td class=\"col-chnum editable-cell\" data-sort-value=\"" + escapeHtml(getChannelSortKey(channel, key, "channelNumber")) +
-    "\" data-field=\"channelNumber\" data-key=\"" + escapedKey + "\" data-value=\"" + channelNumber + "\" data-click-action=\"" + ACTIONS.startInlineEdit + "\">" +
-    generateCellButton({ content: channelNumber || "<span class=\"text-muted\">&ndash;</span>", field: "Channel number", name: safeName, value: channelNumber }) +
-    "</td>");
+  displayLines.push(html("<td class=\"col-chnum editable-cell\" data-sort-value=\"", escapeHtml(getChannelSortKey(channel, key, "channelNumber")),
+    "\" data-field=\"channelNumber\" data-key=\"", escapedKey, "\" data-value=\"", channelNumber, "\" data-click-action=\"", ACTIONS.startInlineEdit, "\">",
+    generateCellButton({ content: channelNumber || html("<span class=\"text-muted\">&ndash;</span>"), field: "Channel number", name: safeName,
+      value: channelNumber }),
+    "</td>"));
 
   // HDHR column: inline checkbox for quick toggling. The checkbox submits changes via the toggleHdhr() client-side function.
   const hdhrCheckedAttr = getEffectiveHdhrEnabled(channel) ? " checked" : "";
 
-  displayLines.push("<td class=\"col-hdhr\" data-sort-value=\"" + escapeHtml(getChannelSortKey(channel, key, "hdhrEnabled")) +
-    "\"><input type=\"checkbox\" data-key=\"" + escapedKey + "\"" + hdhrCheckedAttr +
-    " data-change-action=\"" + ACTIONS.toggleHdhr + "\" title=\"Include in HDHomeRun/Plex lineup\"></td>");
+  displayLines.push(html("<td class=\"col-hdhr\" data-sort-value=\"", escapeHtml(getChannelSortKey(channel, key, "hdhrEnabled")),
+    "\"><input type=\"checkbox\" data-key=\"", escapedKey, "\"", hdhrCheckedAttr,
+    " data-change-action=\"", ACTIONS.toggleHdhr, "\" title=\"Include in HDHomeRun/Plex lineup\"></td>"));
 
-  displayLines.push("<td class=\"col-stationid editable-cell\" data-sort-value=\"" + escapeHtml(getChannelSortKey(channel, key, "stationId")) +
-    "\" data-field=\"stationId\" data-key=\"" + escapedKey + "\" data-value=\"" + stationId + "\" data-click-action=\"" + ACTIONS.startInlineEdit + "\">" +
-    generateCellButton({ content: stationId || "<span class=\"text-muted\">&ndash;</span>", field: "Station ID", name: safeName, value: stationId }) + "</td>");
+  displayLines.push(html("<td class=\"col-stationid editable-cell\" data-sort-value=\"", escapeHtml(getChannelSortKey(channel, key, "stationId")),
+    "\" data-field=\"stationId\" data-key=\"", escapedKey, "\" data-value=\"", stationId, "\" data-click-action=\"", ACTIONS.startInlineEdit, "\">",
+    generateCellButton({ content: stationId || html("<span class=\"text-muted\">&ndash;</span>"), field: "Station ID", name: safeName, value: stationId }), "</td>"));
 
   // Profile column: show explicit profile as-is, or the auto-resolved friendly name with "(auto)" suffix in muted style.
   const profileSortKey = escapeHtml(getChannelSortKey(channel, key, "profile"));
 
   if(channel.profile) {
 
-    displayLines.push("<td class=\"col-profile\" data-sort-value=\"" + profileSortKey + "\">" + escapeHtml(channel.profile) + "</td>");
+    displayLines.push(html("<td class=\"col-profile\" data-sort-value=\"", profileSortKey, "\">", escapeHtml(channel.profile), "</td>"));
   } else {
 
     const resolved = getProfileForChannel(channel);
@@ -1184,31 +1196,31 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry,
 
       const label = getChannelServiceLabel(channel);
 
-      displayLines.push("<td class=\"col-profile\" data-sort-value=\"" + profileSortKey +
-        "\"><span class=\"text-muted\">" + escapeHtml(label + " (auto)") + "</span></td>");
+      displayLines.push(html("<td class=\"col-profile\" data-sort-value=\"", profileSortKey,
+        "\"><span class=\"text-muted\">", escapeHtml(label + " (auto)"), "</span></td>"));
     } else {
 
-      displayLines.push("<td class=\"col-profile\" data-sort-value=\"" + profileSortKey + "\"></td>");
+      displayLines.push(html("<td class=\"col-profile\" data-sort-value=\"", profileSortKey, "\"></td>"));
     }
   }
 
-  displayLines.push("<td class=\"col-selector\" data-sort-value=\"" + escapeHtml(getChannelSortKey(channel, key, "channelSelector")) + "\">" +
-    (channel.channelSelector ? escapeHtml(channel.channelSelector) : "<span class=\"text-muted\">&ndash;</span>") + "</td>");
+  displayLines.push(html("<td class=\"col-selector\" data-sort-value=\"", escapeHtml(getChannelSortKey(channel, key, "channelSelector")), "\">",
+    channel.channelSelector ? escapeHtml(channel.channelSelector) : "<span class=\"text-muted\">&ndash;</span>", "</td>"));
 
   // Tags column: render effective tags as pills. A press anywhere in the cell is a press on its button, which opens the tag menu every row shares for inline tag
   // editing. The cell carries data-key and data-tags so the menu can draw the correct checked state.
   const tagsHtml = (effectiveTags.length > 0) ?
-    effectiveTags.map((tag) => generateBadge(tag, { variant: "tag" })).join(" ") :
-    "<span class=\"text-muted\">&ndash;</span>";
+    joinMarkup(effectiveTags.map((tag) => generateBadge(tag, { variant: "tag" })), " ") :
+    html("<span class=\"text-muted\">&ndash;</span>");
 
-  displayLines.push("<td class=\"col-tags editable-cell\" data-sort-value=\"" + escapeHtml(getChannelSortKey(channel, key, "tags")) +
-    "\" data-key=\"" + escapedKey + "\" data-tags=\"" + escapeHtml(effectiveTags.join(",")) + "\">" + generateCellButton({ action: ACTIONS.toggleInlineTagDropdown,
-    content: tagsHtml, field: "Tags", name: safeName, value: effectiveTags.map((tag) => escapeHtml(tag)).join(", ") }) + "</td>");
+  displayLines.push(html("<td class=\"col-tags editable-cell\" data-sort-value=\"", escapeHtml(getChannelSortKey(channel, key, "tags")),
+    "\" data-key=\"", escapedKey, "\" data-tags=\"", escapeHtml(effectiveTags.join(",")), "\">", generateCellButton({ action: ACTIONS.toggleInlineTagDropdown,
+      content: tagsHtml, field: "Tags", name: safeName, value: joinMarkup(effectiveTags.map((tag) => escapeHtml(tag)), ", ") }), "</td>"));
 
   // The actions column with its icon buttons, in the order they read: Login, Last tune, Edit, then More, which opens the menu every row shares for the
   // channel's other acts.
-  displayLines.push("<td class=\"col-actions\">");
-  displayLines.push("<div class=\"btn-group\">");
+  displayLines.push(html("<td class=\"col-actions\">"));
+  displayLines.push(html("<div class=\"btn-group\">"));
 
   // Login for a channel a tune can use, a placeholder for a disabled predefined channel and for one with no source a tune can use, whose dimmed or hidden row
   // already says it cannot tune and whose panel would list nothing. The icon opens the panel listing each source a tune of the channel can use, and it reads the
@@ -1230,12 +1242,12 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry,
       (login.status === "verified") ? " verified " + formatTimeAgo(login.timestamp) + "." : " not yet verified.";
     const loginTitle = "Click to log in to this channel's sources." + ((login.status === "untracked") ? "" : " " + loginLabel + loginState);
 
-    displayLines.push("<button type=\"button\" class=\"btn-icon btn-icon-login" + loginColorClass + "\" title=\"" + escapeHtml(loginTitle) +
-      "\" aria-label=\"Login status for " + safeName + "\" aria-haspopup=\"dialog\" data-click-action=\"" + ACTIONS.toggleChannelLoginPanel + "\" data-channel-key=\"" +
-      escapedKey + "\">" + ICON_LOGIN + "</button>");
+    displayLines.push(html("<button type=\"button\" class=\"btn-icon btn-icon-login", loginColorClass, "\" title=\"", escapeHtml(loginTitle),
+      "\" aria-label=\"Login status for ", safeName, "\" aria-haspopup=\"dialog\" data-click-action=\"", ACTIONS.toggleChannelLoginPanel, "\" data-channel-key=\"",
+      escapedKey, "\">", ICON_LOGIN, "</button>"));
   } else {
 
-    displayLines.push("<span class=\"btn-icon-placeholder\"></span>");
+    displayLines.push(html("<span class=\"btn-icon-placeholder\"></span>"));
   }
 
   // Last tune: the channel's health. Shows the last tune result via color and opens the panel saying so, the same panel the login icon opens. A channel with no
@@ -1245,17 +1257,17 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry,
     const healthColorClass = (record?.status === "success") ? " health-success" : (record?.status === "failed") ? " health-failed" : "";
     const healthTitle = channelHealthSentence({ availability, record });
 
-    displayLines.push("<button type=\"button\" class=\"btn-icon btn-icon-health" + healthColorClass + "\" title=\"" + escapeHtml(healthTitle) +
-      "\" aria-label=\"Health for " + safeName + "\" aria-haspopup=\"dialog\" data-click-action=\"" + ACTIONS.toggleChannelHealthPanel + "\" data-channel-key=\"" +
-      escapedKey + "\">" + ICON_HEALTH + "</button>");
+    displayLines.push(html("<button type=\"button\" class=\"btn-icon btn-icon-health", healthColorClass, "\" title=\"", escapeHtml(healthTitle),
+      "\" aria-label=\"Health for ", safeName, "\" aria-haspopup=\"dialog\" data-click-action=\"", ACTIONS.toggleChannelHealthPanel, "\" data-channel-key=\"",
+      escapedKey, "\">", ICON_HEALTH, "</button>"));
   } else {
 
-    displayLines.push("<span class=\"btn-icon-placeholder\"></span>");
+    displayLines.push(html("<span class=\"btn-icon-placeholder\"></span>"));
   }
 
   // Edit, for every channel.
-  displayLines.push("<button type=\"button\" class=\"btn-icon btn-icon-edit\" title=\"Edit\" aria-label=\"Edit " + safeName + "\" " +
-    "data-click-action=\"" + ACTIONS.showEditForm + "\" data-channel-key=\"" + escapedKey + "\">" + ICON_EDIT + "</button>");
+  displayLines.push(html("<button type=\"button\" class=\"btn-icon btn-icon-edit\" title=\"Edit\" aria-label=\"Edit ", safeName, "\" ",
+    "data-click-action=\"", ACTIONS.showEditForm, "\" data-channel-key=\"", escapedKey, "\">", ICON_EDIT, "</button>"));
 
   /* More, for every channel, which opens the menu every row shares: its copy pair, then the act the channel takes. A predefined channel takes Disable or Enable
    * whatever its customizations, since its state and its overrides are independent concerns, and one of the user's own takes Delete. The button carries the
@@ -1264,15 +1276,15 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry,
    */
   const act = isPredefined ? (isDisabled ? "enable" : "disable") : "delete";
 
-  displayLines.push("<button type=\"button\" class=\"btn-icon btn-icon-more\" title=\"More\" aria-label=\"More actions for " + safeName + "\" " +
-    "data-click-action=\"" + ACTIONS.toggleMoreMenu + "\" data-channel-key=\"" + escapedKey + "\" " + CHANNEL_ACT_ATTRIBUTE + "=\"" + act + "\">" + ICON_MORE +
-    "</button>");
+  displayLines.push(html("<button type=\"button\" class=\"btn-icon btn-icon-more\" title=\"More\" aria-label=\"More actions for ", safeName, "\" ",
+    "data-click-action=\"", ACTIONS.toggleMoreMenu, "\" data-channel-key=\"", escapedKey, "\" ", CHANNEL_ACT_ATTRIBUTE, "=\"", act, "\">", ICON_MORE,
+    "</button>"));
 
-  displayLines.push("</div>");
-  displayLines.push("</td>");
-  displayLines.push("</tr>");
+  displayLines.push(html("</div>"));
+  displayLines.push(html("</td>"));
+  displayLines.push(html("</tr>"));
 
-  return displayLines.join("\n");
+  return joinMarkup(displayLines, "\n");
 }
 
 // Channel table patch system.
@@ -1475,12 +1487,12 @@ export function buildChannelTablePatch(affectedKeys: readonly string[]): Channel
  * @returns The row's HTML.
  */
 function generateBulkToggleRow({ action, box, count, enabled, label, total, unit = "" }: { readonly action: string; readonly box: Readonly<Record<string, string>>;
-  readonly count: Readonly<Record<string, string>>; readonly enabled: number; readonly label: string; readonly total: number; readonly unit?: string; }): string {
+  readonly count: Readonly<Record<string, string>>; readonly enabled: number; readonly label: string; readonly total: number; readonly unit?: string; }): Markup {
 
-  return "<label class=\"provider-option\"><input type=\"checkbox\"" +
-    serializeAttrs({ ...box, checked: (total > 0) && (enabled === total), "data-change-action": action }) + "> " + escapeHtml(label) +
-    "<span class=\"quick-action-count\"" + serializeAttrs({ ...count, "data-enabled": String(enabled), "data-total": String(total) }) + ">" + String(enabled) + " of " +
-    String(total) + unit + "</span></label>";
+  return html("<label class=\"provider-option\"><input type=\"checkbox\"",
+    serializeAttrs({ ...box, checked: (total > 0) && (enabled === total), "data-change-action": action }), "> ", escapeHtml(label),
+    "<span class=\"quick-action-count\"", serializeAttrs({ ...count, "data-enabled": String(enabled), "data-total": String(total) }), ">", enabled, " of ",
+    total, escapeHtml(unit), "</span></label>");
 }
 
 /**
@@ -1489,15 +1501,15 @@ function generateBulkToggleRow({ action, box, count, enabled, label, total, unit
  * agree. The user's span holds the whole of the user's part, its comma, count and word, so the page writes it whole, and is empty while the user has none.
  * @returns HTML string for the summary.
  */
-export function generateChannelSummary(): string {
+export function generateChannelSummary(): Markup {
 
   const { counts } = buildChannelTableState();
-  const userPortion = (counts.user > 0) ? ", " + String(counts.user) + " user" : "";
+  const userPortion = (counts.user > 0) ? html(", ", counts.user, " user") : "";
 
-  return "<div class=\"channel-summary\"><span id=\"total-count\">" + String(counts.total) + "</span> channels " +
-    "(<span id=\"predefined-count\">" + String(counts.predefined) + "</span> predefined<span id=\"user-count\">" + userPortion + "</span>) &middot; " +
-    "<span id=\"enabled-count\">" + String(counts.enabled) + "</span> enabled &middot; " +
-    "<span id=\"disabled-count\">" + String(counts.disabled) + "</span> disabled</div>";
+  return html("<div class=\"channel-summary\"><span id=\"total-count\">", counts.total, "</span> channels ",
+    "(<span id=\"predefined-count\">", counts.predefined, "</span> predefined<span id=\"user-count\">", userPortion, "</span>) &middot; ",
+    "<span id=\"enabled-count\">", counts.enabled, "</span> enabled &middot; ",
+    "<span id=\"disabled-count\">", counts.disabled, "</span> disabled</div>");
 }
 
 /**
@@ -1505,10 +1517,10 @@ export function generateChannelSummary(): string {
  * file input the M3U import presses. The Channels tab stands it in the row its subtab bar heads, beside that bar and outside its tab list.
  * @returns HTML string for the toolbar.
  */
-export function generateChannelToolbar(): string {
+export function generateChannelToolbar(): Markup {
 
   const listing = getChannelListing();
-  const lines: string[] = [];
+  const lines: Markup[] = [];
 
   // The toolbar's menus, in the order they read: Quick Actions (bulk operations), Import / Export (data I/O) and Manage Channels (primary actions), the primary
   // one last. Each dropdown has an inline SVG icon, its label and a chevron. Each button names its menu, a popover, and an item that closes its menu carries the
@@ -1518,16 +1530,16 @@ export function generateChannelToolbar(): string {
   // so the button's gap rather than a space sets it off from the label.
   const chevron = "<span aria-hidden=\"true\">&#9662;</span>";
 
-  lines.push("<div class=\"channel-toolbar\">");
+  lines.push(html("<div class=\"channel-toolbar\">"));
 
   // Visible column set, used by Quick Actions to gate column-dependent options and by the table header to set initial hide classes.
   const visibleCols = new Set(CONFIG.channels.visibleColumns);
 
   // Quick Actions dropdown - bulk operations for predefined channels.
-  lines.push("<div class=\"dropdown quick-actions-dropdown\">");
-  lines.push("<button type=\"button\" class=\"btn btn-secondary toolbar-icon-btn\" title=\"Bulk operations for predefined channels\" " +
-    "popovertarget=\"quick-actions-menu\">" + ICON_BOLT + " Quick Actions" + chevron + "</button>");
-  lines.push("<div class=\"dropdown-menu\" id=\"quick-actions-menu\" popover>");
+  lines.push(html("<div class=\"dropdown quick-actions-dropdown\">"));
+  lines.push(html("<button type=\"button\" class=\"btn btn-secondary toolbar-icon-btn\" title=\"Bulk operations for predefined channels\" ",
+    "popovertarget=\"quick-actions-menu\">", ICON_BOLT, " Quick Actions", chevron, "</button>"));
+  lines.push(html("<div class=\"dropdown-menu\" id=\"quick-actions-menu\" popover>"));
 
   // Compute initial toggle counts for predefined channel scopes. The server is the single source of truth - the client renders what we return here.
   const scopeCounts = getPredefinedScopeCounts();
@@ -1547,27 +1559,27 @@ export function generateChannelToolbar(): string {
   }
 
   // Divider before column-gated quick actions. Hidden when neither the channel number nor HDHR column is visible.
-  lines.push("<div class=\"dropdown-divider\" id=\"quick-action-divider\"" +
-    serializeAttrs({ hidden: !visibleCols.has("channelNumber") && !visibleCols.has("hdhrEnabled") }) + "></div>");
+  lines.push(html("<div class=\"dropdown-divider\" id=\"quick-action-divider\"",
+    serializeAttrs({ hidden: !visibleCols.has("channelNumber") && !visibleCols.has("hdhrEnabled") }), "></div>"));
 
   // Auto-number channels - assign sequential channel numbers to visible channels in current sort order. Visible when the channel number column is shown.
-  lines.push("<div id=\"quick-action-autonumber\"" + serializeAttrs({ hidden: !visibleCols.has("channelNumber") }) + ">");
-  lines.push("<div class=\"quick-action-row\">");
-  lines.push("<span>Auto-number from:</span>");
-  lines.push("<input type=\"number\" id=\"auto-number-start\" class=\"auto-number-input\" value=\"1\" min=\"0\" max=\"99999\" " +
-    "placeholder=\"Clear\">");
-  lines.push("<button type=\"button\" class=\"btn btn-sm btn-secondary\" data-click-action=\"" + ACTIONS.autoNumberChannels +
-    "\" " + menuHideAttributes("quick-actions-menu") + ">Apply</button>");
-  lines.push("</div>");
-  lines.push("</div>");
+  lines.push(html("<div id=\"quick-action-autonumber\"", serializeAttrs({ hidden: !visibleCols.has("channelNumber") }), ">"));
+  lines.push(html("<div class=\"quick-action-row\">"));
+  lines.push(html("<span>Auto-number from:</span>"));
+  lines.push(html("<input type=\"number\" id=\"auto-number-start\" class=\"auto-number-input\" value=\"1\" min=\"0\" max=\"99999\" ",
+    "placeholder=\"Clear\">"));
+  lines.push(html("<button type=\"button\" class=\"btn btn-sm btn-secondary\" data-click-action=\"", ACTIONS.autoNumberChannels,
+    "\" ", menuHideAttributes("quick-actions-menu"), ">Apply</button>"));
+  lines.push(html("</div>"));
+  lines.push(html("</div>"));
 
   // HDHR bulk toggle - tri-state checkbox to enable/disable all channels for the HDHomeRun lineup. Visible when the HDHR column is shown.
   const hdhrCounts = getHdhrCounts(listing);
 
-  lines.push("<div id=\"quick-action-hdhr\"" + serializeAttrs({ hidden: !visibleCols.has("hdhrEnabled") }) + ">");
+  lines.push(html("<div id=\"quick-action-hdhr\"", serializeAttrs({ hidden: !visibleCols.has("hdhrEnabled") }), ">"));
   lines.push(generateBulkToggleRow({ action: ACTIONS.bulkToggleHdhr, box: { id: "hdhr-bulk-toggle" }, count: { id: "hdhr-bulk-count" }, enabled: hdhrCounts.enabled,
     label: "Include all in HDHR/Plex", total: hdhrCounts.total }));
-  lines.push("</div>");
+  lines.push(html("</div>"));
 
   // Bulk tag toggles - tristate checkboxes for each tag in the active vocabulary. Visible when the tags column is shown. Each checkbox shows how many enabled
   // channels have the tag, and clicking it adds or removes the tag on all visible channels.
@@ -1601,9 +1613,9 @@ export function generateChannelToolbar(): string {
       }
     }
 
-    lines.push("<div class=\"dropdown-divider\" id=\"quick-action-tags-divider\"" + tagsHidden + "></div>");
-    lines.push("<div id=\"quick-action-tags\"" + tagsHidden + ">");
-    lines.push("<div class=\"quick-action-section-label\">Tag Channels</div>");
+    lines.push(html("<div class=\"dropdown-divider\" id=\"quick-action-tags-divider\"", tagsHidden, "></div>"));
+    lines.push(html("<div id=\"quick-action-tags\"", tagsHidden, ">"));
+    lines.push(html("<div class=\"quick-action-section-label\">Tag Channels</div>"));
 
     for(const tag of tagsVocabulary) {
 
@@ -1611,49 +1623,49 @@ export function generateChannelToolbar(): string {
         enabled: tagCountMap.get(tag) ?? 0, label: tag, total: totalEnabled }));
     }
 
-    lines.push("</div>");
+    lines.push(html("</div>"));
   }
 
-  lines.push("</div>");
-  lines.push("</div>");
+  lines.push(html("</div>"));
+  lines.push(html("</div>"));
 
   // Import / Export dropdown - data I/O operations.
-  lines.push("<div class=\"dropdown\">");
-  lines.push("<button type=\"button\" class=\"btn btn-secondary toolbar-icon-btn\" title=\"Import or export channel data\" " +
-    "popovertarget=\"import-export-menu\">" + ICON_TRANSFER + " Import / Export" + chevron + "</button>");
-  lines.push("<div class=\"dropdown-menu\" id=\"import-export-menu\" popover>");
-  lines.push("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" data-click-action=\"" + ACTIONS.triggerChannelsImport + "\" " +
-    menuHideAttributes("import-export-menu") + ">" + ICON_IMPORT + " Import Channels (JSON)</button>");
-  lines.push("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" data-click-action=\"" + ACTIONS.triggerM3uImport + "\" " +
-    menuHideAttributes("import-export-menu") + ">" + ICON_IMPORT + " Import M3U Playlist</button>");
-  lines.push("<label class=\"dropdown-option\"><input type=\"checkbox\" id=\"m3u-replace-duplicates\"> Replace duplicates on M3U import</label>");
-  lines.push("<div class=\"dropdown-divider\"></div>");
-  lines.push("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" data-click-action=\"" + ACTIONS.exportChannels + "\" " +
-    menuHideAttributes("import-export-menu") + ">" + ICON_EXPORT + " Export Channels (JSON)</button>");
-  lines.push("</div>");
-  lines.push("</div>");
+  lines.push(html("<div class=\"dropdown\">"));
+  lines.push(html("<button type=\"button\" class=\"btn btn-secondary toolbar-icon-btn\" title=\"Import or export channel data\" ",
+    "popovertarget=\"import-export-menu\">", ICON_TRANSFER, " Import / Export", chevron, "</button>"));
+  lines.push(html("<div class=\"dropdown-menu\" id=\"import-export-menu\" popover>"));
+  lines.push(html("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" data-click-action=\"", ACTIONS.triggerChannelsImport, "\" ",
+    menuHideAttributes("import-export-menu"), ">", ICON_IMPORT, " Import Channels (JSON)</button>"));
+  lines.push(html("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" data-click-action=\"", ACTIONS.triggerM3uImport, "\" ",
+    menuHideAttributes("import-export-menu"), ">", ICON_IMPORT, " Import M3U Playlist</button>"));
+  lines.push(html("<label class=\"dropdown-option\"><input type=\"checkbox\" id=\"m3u-replace-duplicates\"> Replace duplicates on M3U import</label>"));
+  lines.push(html("<div class=\"dropdown-divider\"></div>"));
+  lines.push(html("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" data-click-action=\"", ACTIONS.exportChannels, "\" ",
+    menuHideAttributes("import-export-menu"), ">", ICON_EXPORT, " Export Channels (JSON)</button>"));
+  lines.push(html("</div>"));
+  lines.push(html("</div>"));
   // The file input the M3U import presses on the person's behalf, hidden, as Backup's import inputs are.
-  lines.push("<input type=\"file\" id=\"import-m3u-file\" accept=\".m3u,.m3u8\" data-change-action=\"" + ACTIONS.importM3u + "\" hidden>");
+  lines.push(html("<input type=\"file\" id=\"import-m3u-file\" accept=\".m3u,.m3u8\" data-change-action=\"", ACTIONS.importM3u, "\" hidden>"));
 
   // Manage Channels dropdown - primary channel creation and setup actions.
-  lines.push("<div class=\"dropdown\">");
-  lines.push("<button type=\"button\" class=\"btn btn-primary toolbar-icon-btn\" id=\"manage-channels-btn\" title=\"Add, browse, or set up channels\" " +
-    "popovertarget=\"manage-channels-menu\">" + ICON_MANAGE + " Manage Channels" + chevron + "</button>");
-  lines.push("<div class=\"dropdown-menu\" id=\"manage-channels-menu\" popover>");
+  lines.push(html("<div class=\"dropdown\">"));
+  lines.push(html("<button type=\"button\" class=\"btn btn-primary toolbar-icon-btn\" id=\"manage-channels-btn\" title=\"Add, browse, or set up channels\" ",
+    "popovertarget=\"manage-channels-menu\">", ICON_MANAGE, " Manage Channels", chevron, "</button>"));
+  lines.push(html("<div class=\"dropdown-menu\" id=\"manage-channels-menu\" popover>"));
   // The menus' items draw their icons in the one quiet color the stylesheet gives every menu icon.
-  lines.push("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" data-click-action=\"" + ACTIONS.showAddChannelForm + "\" " +
-    menuHideAttributes("manage-channels-menu") + ">" + ICON_ADD + " Add Channel</button>");
-  lines.push("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" data-click-action=\"" + ACTIONS.openBrowseModal + "\" " +
-    menuHideAttributes("manage-channels-menu") + ">" + ICON_BROWSE + " Browse Service Channels</button>");
-  lines.push("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" data-click-action=\"" + ACTIONS.openTagManager + "\" " +
-    menuHideAttributes("manage-channels-menu") + ">" + ICON_TAG + " Manage Tags</button>");
-  lines.push("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" data-click-action=\"" + ACTIONS.openSetupWizard + "\" " +
-    menuHideAttributes("manage-channels-menu") + ">" + ICON_SETUP + " Service Setup</button>");
-  lines.push("</div>");
-  lines.push("</div>");
-  lines.push("</div>");
+  lines.push(html("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" data-click-action=\"", ACTIONS.showAddChannelForm, "\" ",
+    menuHideAttributes("manage-channels-menu"), ">", ICON_ADD, " Add Channel</button>"));
+  lines.push(html("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" data-click-action=\"", ACTIONS.openBrowseModal, "\" ",
+    menuHideAttributes("manage-channels-menu"), ">", ICON_BROWSE, " Browse Service Channels</button>"));
+  lines.push(html("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" data-click-action=\"", ACTIONS.openTagManager, "\" ",
+    menuHideAttributes("manage-channels-menu"), ">", ICON_TAG, " Manage Tags</button>"));
+  lines.push(html("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" data-click-action=\"", ACTIONS.openSetupWizard, "\" ",
+    menuHideAttributes("manage-channels-menu"), ">", ICON_SETUP, " Service Setup</button>"));
+  lines.push(html("</div>"));
+  lines.push(html("</div>"));
+  lines.push(html("</div>"));
 
-  return lines.join("\n");
+  return joinMarkup(lines, "\n");
 }
 
 /**
@@ -1661,46 +1673,46 @@ export function generateChannelToolbar(): string {
  * and the dialogs and menus the table opens.
  * @returns HTML string for the Channels panel content.
  */
-export function generateChannelsPanel(): string {
+export function generateChannelsPanel(): Markup {
 
   // Get the canonical channel listing (service variants already filtered out, sorted by key). This is the single source of truth for merged channel data -
   // it handles predefined/user merging, disabled state, and service availability.
   const listing = getChannelListing();
   const profiles = getProfiles();
-  const lines: string[] = [];
+  const lines: Markup[] = [];
 
   // Panel description.
-  lines.push("<div class=\"settings-panel-description\">");
-  lines.push("<p>Define and manage streaming channels for the playlist. Customized channels are highlighted.</p>");
-  lines.push("<p class=\"description-hint\">Tip: Rank the services you have on the <strong>Services</strong> tab. PrismCast tunes each channel from the first one that " +
-    "carries it, and this also controls which channels Channels DVR sees in the playlist. Click a channel's <strong>Sources</strong> to give it an order of its own. " +
-    "Click the <strong>edit icon</strong> to customize any channel's name, Gracenote station ID, or other properties.</p>");
-  lines.push("</div>");
+  lines.push(html("<div class=\"settings-panel-description\">"));
+  lines.push(html("<p>Define and manage streaming channels for the playlist. Customized channels are highlighted.</p>"));
+  lines.push(html("<p class=\"description-hint\">Tip: Rank the services you have on the <strong>Services</strong> tab. PrismCast tunes each channel from the first ",
+    "one that carries it, and this also controls which channels Channels DVR sees in the playlist. Click a channel's <strong>Sources</strong> to give it an order ",
+    "of its own. Click the <strong>edit icon</strong> to customize any channel's name, Gracenote station ID, or other properties.</p>"));
+  lines.push(html("</div>"));
 
   // Show channels file parse error if applicable.
   if(hasChannelsParseError()) {
 
-    lines.push("<div class=\"error\">");
-    lines.push("<div class=\"error-title\">Channels File Error</div>");
-    lines.push("The channels file at <code>" + escapeHtml(getUserChannelsFilePath()) + "</code> contains invalid JSON and could not be loaded. ");
-    lines.push("User channels are disabled. Fix the file manually or add a new channel to create a valid file.");
+    lines.push(html("<div class=\"error\">"));
+    lines.push(html("<div class=\"error-title\">Channels File Error</div>"));
+    lines.push(html("The channels file at <code>", escapeHtml(getUserChannelsFilePath()), "</code> contains invalid JSON and could not be loaded. "));
+    lines.push(html("User channels are disabled. Fix the file manually or add a new channel to create a valid file."));
 
     const parseError = getChannelsParseErrorMessage();
 
     if(parseError) {
 
-      lines.push("<br><br>Error: <code>" + escapeHtml(parseError) + "</code>");
+      lines.push(html("<br><br>Error: <code>", escapeHtml(parseError), "</code>"));
     }
 
-    lines.push("</div>");
+    lines.push(html("</div>"));
   }
 
   // The add form, a card hidden until Add Channel shows it.
-  lines.push("<div id=\"add-channel-form\" class=\"channel-form card\" hidden>");
-  lines.push("<h3>Add New Channel</h3>");
-  lines.push("<form id=\"add-channel-form-el\" data-submit-action=\"" + ACTIONS.submitChannelFormAdd + "\" data-submit-prevent-default data-keydown-action=\"" +
-    ACTIONS.closeChannelFormOnEscape + "\">");
-  lines.push("<input type=\"hidden\" name=\"action\" value=\"add\">");
+  lines.push(html("<div id=\"add-channel-form\" class=\"channel-form card\" hidden>"));
+  lines.push(html("<h3>Add New Channel</h3>"));
+  lines.push(html("<form id=\"add-channel-form-el\" data-submit-action=\"", ACTIONS.submitChannelFormAdd, "\" data-submit-prevent-default data-keydown-action=\"",
+    ACTIONS.closeChannelFormOnEscape, "\">"));
+  lines.push(html("<input type=\"hidden\" name=\"action\" value=\"add\">"));
 
   // Service pills. Clicking a service auto-fills the URL field, which triggers the existing URL-change infrastructure (datalist population, profile
   // resolution). The pills use serviceDisplaySpan for icon rendering via the shared processServiceDisplays path. Guide-grid services fill with their
@@ -1708,8 +1720,8 @@ export function generateChannelsPanel(): string {
   const addFormTags = getAllServiceTags();
   const addFormGuideUrls = getProviderGuideUrls();
 
-  lines.push("<div class=\"form-row\"><label>Service</label>");
-  lines.push("<div class=\"provider-pills\">");
+  lines.push(html("<div class=\"form-row\"><label>Service</label>"));
+  lines.push(html("<div class=\"provider-pills\">"));
 
   for(const tagInfo of addFormTags) {
 
@@ -1720,21 +1732,21 @@ export function generateChannelsPanel(): string {
 
     const pillUrl = addFormGuideUrls[tagInfo.tag] ?? (tagInfo.domain ? "https://" + tagInfo.domain + "/" : "");
 
-    lines.push("<button type=\"button\" class=\"provider-pill\" data-slug=\"" + escapeHtml(tagInfo.tag) + "\" data-url=\"" + escapeHtml(pillUrl) +
-      "\" data-click-action=\"" + ACTIONS.selectServicePill + "\">" + serviceDisplaySpan(tagInfo.displayName, tagInfo.domain, tagInfo.iconUrl) + "</button>");
+    lines.push(html("<button type=\"button\" class=\"provider-pill\" data-slug=\"", escapeHtml(tagInfo.tag), "\" data-url=\"", escapeHtml(pillUrl),
+      "\" data-click-action=\"", ACTIONS.selectServicePill, "\">", serviceDisplaySpan(tagInfo.displayName, tagInfo.domain, tagInfo.iconUrl), "</button>"));
   }
 
-  lines.push("</div>");
-  lines.push("</div>");
-  lines.push("<div class=\"hint\">Select a service to auto-fill the URL, or enter one manually below.</div>");
+  lines.push(html("</div>"));
+  lines.push(html("</div>"));
+  lines.push(html("<div class=\"hint\">Select a service to auto-fill the URL, or enter one manually below.</div>"));
 
   // The form's grid: the channel key and its name, then the address with the hints it raises beneath it and the profile.
-  lines.push("<div class=\"form-grid\">");
+  lines.push(html("<div class=\"form-grid\">"));
 
   // Channel key (add form only).
   lines.push(...formField(generateTextField("add-key", "key", "Channel Key", "", {
 
-    hint: "Lowercase letters, numbers, and hyphens only. Used in the URL: /stream/channel-key",
+    hint: html("Lowercase letters, numbers, and hyphens only. Used in the URL: /stream/channel-key"),
     pattern: CHANNEL_KEY_PATTERN,
     placeholder: "e.g., my-channel",
     required: true
@@ -1743,7 +1755,7 @@ export function generateChannelsPanel(): string {
   // Channel name.
   lines.push(...formField(generateTextField("add-name", "name", "Display Name", "", {
 
-    hint: "Friendly name shown in the playlist and UI.",
+    hint: html("Friendly name shown in the playlist and UI."),
     placeholder: "e.g., My Channel",
     required: true
   })));
@@ -1753,29 +1765,29 @@ export function generateChannelsPanel(): string {
   // auto-detection).
   lines.push(...formField([ ...generateTextField("add-url", "url", "Stream URL", "", {
 
-    hint: "The URL of the streaming page to capture.",
+    hint: html("The URL of the streaming page to capture."),
     placeholder: "https://example.com/live",
     required: true,
     type: "url"
-  }), "<div id=\"add-predefined-hint\" class=\"hint predefined-hint\" hidden></div>" ]));
+  }), html("<div id=\"add-predefined-hint\" class=\"hint predefined-hint\" hidden></div>") ]));
 
   // Profile dropdown.
   lines.push(...formField(generateProfileDropdown("add-profile", "", profiles)));
-  lines.push("</div>");
+  lines.push(html("</div>"));
 
   // Advanced fields (channel selector, channel number, station ID, guide title, logo URL, tags, HDHR, force capture), each at its default.
   lines.push(...generateAdvancedFields("add"));
 
   // Form buttons, the way out ahead of the act, as a dialog's foot sets them.
-  lines.push("<div class=\"form-buttons\">");
-  lines.push("<button type=\"button\" class=\"btn btn-secondary\" data-click-action=\"" + ACTIONS.hideAddChannelForm + "\">Cancel</button>");
-  lines.push("<button type=\"submit\" class=\"btn btn-primary\">Add Channel</button>");
-  lines.push("</div>");
+  lines.push(html("<div class=\"form-buttons\">"));
+  lines.push(html("<button type=\"button\" class=\"btn btn-secondary\" data-click-action=\"", ACTIONS.hideAddChannelForm, "\">Cancel</button>"));
+  lines.push(html("<button type=\"submit\" class=\"btn btn-primary\">Add Channel</button>"));
+  lines.push(html("</div>"));
 
-  lines.push("</form>");
+  lines.push(html("</form>"));
 
   // Close the add-channel-form wrapper opened at the top of this builder.
-  lines.push("</div>");
+  lines.push(html("</div>"));
 
   // Profile reference section (hidden by default, toggled via link in profile dropdown hint).
   lines.push(generateProfileReference(profiles));
@@ -1783,13 +1795,13 @@ export function generateChannelsPanel(): string {
   // Channels table. Disabled predefined channels are hidden by default and revealed via the "Show disabled" toggle. The wrapper div enables horizontal scrolling on
   // small screens. Table classes dynamically include hide-col-* for each hidden optional column.
   const visibleCols = new Set(CONFIG.channels.visibleColumns);
-  const tableClasses = [ "channel-table", "hide-disabled" ];
+  const tableClasses = [ html("channel-table"), html("hide-disabled") ];
 
   for(const col of OPTIONAL_COLUMNS) {
 
     if(!visibleCols.has(col.field)) {
 
-      tableClasses.push("hide-" + col.cssClass);
+      tableClasses.push(html("hide-", escapeHtml(col.cssClass)));
     }
   }
 
@@ -1797,14 +1809,14 @@ export function generateChannelsPanel(): string {
   const sortDir = CONFIG.channels.channelSortDirection;
 
   // The Services link, in the place a list save's answer puts a new one.
-  lines.push("<div class=\"services-link-row\" id=\"services-link-row\">" + generateServicesLink() + "</div>");
+  lines.push(html("<div class=\"services-link-row\" id=\"services-link-row\">", generateServicesLink(), "</div>"));
 
   // Channels table, in the card that scrolls it sideways when it is wider than the page. Its menus are popovers, which the top layer draws outside the card's
   // clipping.
-  lines.push("<div class=\"channel-table-wrapper\">");
-  lines.push("<table class=\"" + tableClasses.join(" ") + "\" data-sort-field=\"" + sortField + "\" data-sort-dir=\"" + sortDir + "\">");
-  lines.push("<thead>");
-  lines.push("<tr>");
+  lines.push(html("<div class=\"channel-table-wrapper\">"));
+  lines.push(html("<table class=\"", joinMarkup(tableClasses, " "), "\" data-sort-field=\"", escapeHtml(sortField), "\" data-sort-dir=\"", escapeHtml(sortDir), "\">"));
+  lines.push(html("<thead>"));
+  lines.push(html("<tr>"));
 
   // Sortable column headers, Name first, in the order of the row's cells. All columns except Actions are sortable. The active sort column gets a direction
   // indicator triangle. A header's field is the sort preference its click saves, so each one is a server sort field the display-prefs endpoint accepts.
@@ -1824,13 +1836,15 @@ export function generateChannelsPanel(): string {
    */
   for(const hdr of sortableHeaders) {
 
+    const field = escapeHtml(hdr.field);
     const isActive = (sortField === hdr.field);
-    const sortAttr = isActive ? " aria-sort=\"" + ((sortDir === "asc") ? "ascending" : "descending") + "\"" : "";
+    const sortAttr = isActive ? html(" aria-sort=\"", (sortDir === "asc") ? "ascending" : "descending", "\"") : "";
     const arrow = isActive ? ((sortDir === "asc") ? " &#9650;" : " &#9660;") : "";
 
-    lines.push("<th class=\"" + hdr.cssClass + " sortable\" data-sort-field=\"" + hdr.field +
-      "\" data-click-action=\"" + ACTIONS.channelTableSort + "\" data-field=\"" + hdr.field + "\"" + sortAttr + ">");
-    lines.push("<button type=\"button\" class=\"sort-label\">" + hdr.label + "<span class=\"sort-arrow\" aria-hidden=\"true\">" + arrow + "</span></button>");
+    lines.push(html("<th class=\"", escapeHtml(hdr.cssClass), " sortable\" data-sort-field=\"", field,
+      "\" data-click-action=\"", ACTIONS.channelTableSort, "\" data-field=\"", field, "\"", sortAttr, ">"));
+    lines.push(html("<button type=\"button\" class=\"sort-label\">", escapeHtml(hdr.label), "<span class=\"sort-arrow\" aria-hidden=\"true\">", arrow,
+      "</span></button>"));
 
     // Tags header: the filter's button alongside the sort label. The filter is a client-side-only view filter (transient, not persisted) that shows/hides rows
     // based on their data-channel-tags attribute. Its menu renders after the table, outside this header, so a press inside it never sorts, and its content
@@ -1838,43 +1852,43 @@ export function generateChannelsPanel(): string {
     // into the menu in its place.
     if(hdr.field === "tags") {
 
-      lines.push("<button type=\"button\" class=\"btn-icon btn-tag-filter\" title=\"Filter by tag\" popovertarget=\"" + CHANNEL_MENU_IDS.tagFilter + "\">" +
-        ICON_FILTER + "</button>");
+      lines.push(html("<button type=\"button\" class=\"btn-icon btn-tag-filter\" title=\"Filter by tag\" popovertarget=\"", CHANNEL_MENU_IDS.tagFilter, "\">",
+        ICON_FILTER, "</button>"));
 
       // Playlist hint icon. Hidden by default, shown by channelTable.applyTagColumnFilter() when the filter is active. Clicking opens a popover with the
       // playlist URL that corresponds to the current tag filter, so users can copy it for Channels DVR configuration. Its menu renders after the table too.
-      lines.push("<button type=\"button\" class=\"btn-icon btn-playlist-hint\" id=\"playlist-hint-btn\" " +
-        "title=\"Playlist URL for this filter\" hidden popovertarget=\"" + CHANNEL_MENU_IDS.playlistHint + "\">" + ICON_LINK + "</button>");
+      lines.push(html("<button type=\"button\" class=\"btn-icon btn-playlist-hint\" id=\"playlist-hint-btn\" ",
+        "title=\"Playlist URL for this filter\" hidden popovertarget=\"", CHANNEL_MENU_IDS.playlistHint, "\">", ICON_LINK, "</button>"));
     }
 
-    lines.push("</th>");
+    lines.push(html("</th>"));
   }
 
   // Actions header with the table options dropdown, its button drawn as the columns glyph. Contains the show-disabled toggle and column visibility checkboxes.
-  lines.push("<th class=\"col-actions\"><span>Actions</span>");
-  lines.push("<div class=\"dropdown column-picker\">");
-  lines.push("<button type=\"button\" class=\"btn-icon btn-col-picker\" title=\"Table options\" aria-label=\"Table options\" " +
-    "popovertarget=\"column-picker-menu\">" + ICON_COLUMNS + "</button>");
-  lines.push("<div class=\"dropdown-menu column-picker-menu\" id=\"column-picker-menu\" popover>");
-  lines.push("<label class=\"provider-option\"><input type=\"checkbox\" id=\"show-disabled-toggle\" data-change-action=\"" + ACTIONS.toggleDisabledVisibility + "\"> " +
-    "Show disabled channels</label>");
-  lines.push("<div class=\"dropdown-divider\"></div>");
+  lines.push(html("<th class=\"col-actions\"><span>Actions</span>"));
+  lines.push(html("<div class=\"dropdown column-picker\">"));
+  lines.push(html("<button type=\"button\" class=\"btn-icon btn-col-picker\" title=\"Table options\" aria-label=\"Table options\" ",
+    "popovertarget=\"column-picker-menu\">", ICON_COLUMNS, "</button>"));
+  lines.push(html("<div class=\"dropdown-menu column-picker-menu\" id=\"column-picker-menu\" popover>"));
+  lines.push(html("<label class=\"provider-option\"><input type=\"checkbox\" id=\"show-disabled-toggle\" data-change-action=\"", ACTIONS.toggleDisabledVisibility,
+    "\"> Show disabled channels</label>"));
+  lines.push(html("<div class=\"dropdown-divider\"></div>"));
 
   for(const col of OPTIONAL_COLUMNS) {
 
     const checked = visibleCols.has(col.field) ? " checked" : "";
 
-    lines.push("<label class=\"provider-option\"><input type=\"checkbox\" data-col-class=\"" + col.cssClass + "\" data-col-field=\"" + col.field +
-      "\" data-change-action=\"" + ACTIONS.toggleColumn + "\"" + checked + "> " + col.label + "</label>");
+    lines.push(html("<label class=\"provider-option\"><input type=\"checkbox\" data-col-class=\"", escapeHtml(col.cssClass), "\" data-col-field=\"",
+      escapeHtml(col.field), "\" data-change-action=\"", ACTIONS.toggleColumn, "\"", checked, "> ", escapeHtml(col.label), "</label>"));
   }
 
-  lines.push("</div>");
-  lines.push("</div>");
-  lines.push("</th>");
+  lines.push(html("</div>"));
+  lines.push(html("</div>"));
+  lines.push(html("</th>"));
 
-  lines.push("</tr>");
-  lines.push("</thead>");
-  lines.push("<tbody>");
+  lines.push(html("</tr>"));
+  lines.push(html("</thead>"));
+  lines.push(html("<tbody>"));
 
   // Sort the listing by the user's preferred field and direction before rendering rows. The canonical getChannelListing() order is preserved for other callers.
   const sortedListing = sortChannels(listing, { direction: sortDir, field: sortField, read: (entry) => entry });
@@ -1888,9 +1902,9 @@ export function generateChannelsPanel(): string {
     lines.push(generateChannelRowHtml(entry.key, entry, serviceMeta));
   }
 
-  lines.push("</tbody>");
-  lines.push("</table>");
-  lines.push("</div>");
+  lines.push(html("</tbody>"));
+  lines.push(html("</table>"));
+  lines.push(html("</div>"));
 
   // Embed channel selector data for datalist population. The page uses this to offer known selector suggestions when the URL matches a multi-channel site
   // like Disney+ or USA Network.
@@ -1916,30 +1930,30 @@ export function generateChannelsPanel(): string {
   // one as served.
   lines.push(generateSourcePanelShell());
 
-  lines.push("<div id=\"" + CHANNEL_MENU_IDS.rowTags + "\" class=\"dropdown-menu inline-tag-menu\" popover>" + generateRowTagMenuContent() + "</div>");
+  lines.push(html("<div id=\"", CHANNEL_MENU_IDS.rowTags, "\" class=\"dropdown-menu inline-tag-menu\" popover>", generateRowTagMenuContent(), "</div>"));
 
-  lines.push("<div id=\"" + CHANNEL_MENU_IDS.more + "\" class=\"dropdown-menu more-menu\" popover>");
+  lines.push(html("<div id=\"", CHANNEL_MENU_IDS.more, "\" class=\"dropdown-menu more-menu\" popover>"));
 
   for(const [ protocol, label ] of [ [ "hls", "Copy HLS URL" ], [ "mpegts", "Copy MPEG-TS URL" ] ] as const) {
 
-    lines.push("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" data-click-action=\"" + ACTIONS.copyStreamUrl + "\" data-protocol=\"" + protocol +
-      "\" " + menuHideAttributes(CHANNEL_MENU_IDS.more) + ">" + ICON_COPY + " " + label + "</button>");
+    lines.push(html("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" data-click-action=\"", ACTIONS.copyStreamUrl, "\" data-protocol=\"",
+      escapeHtml(protocol), "\" ", menuHideAttributes(CHANNEL_MENU_IDS.more), ">", ICON_COPY, " ", escapeHtml(label), "</button>"));
   }
 
-  lines.push("<div class=\"dropdown-divider\"></div>");
+  lines.push(html("<div class=\"dropdown-divider\"></div>"));
 
   for(const { act, action, danger, enabled, icon, label } of CHANNEL_ACT_ITEMS) {
 
-    lines.push("<button type=\"button\" class=\"dropdown-item dropdown-item-icon" + (danger ? " dropdown-item-danger" : "") + "\"" +
-      serializeAttrs({ [CHANNEL_ACT_ATTRIBUTE]: act, "data-click-action": action, "data-enabled": enabled, hidden: true }) + " " +
-      menuHideAttributes(CHANNEL_MENU_IDS.more) + ">" + icon + " " + label + "</button>");
+    lines.push(html("<button type=\"button\" class=\"dropdown-item dropdown-item-icon", danger ? " dropdown-item-danger" : "", "\"",
+      serializeAttrs({ [CHANNEL_ACT_ATTRIBUTE]: act, "data-click-action": action, "data-enabled": enabled, hidden: true }), " ",
+      menuHideAttributes(CHANNEL_MENU_IDS.more), ">", icon, " ", escapeHtml(label), "</button>"));
   }
 
-  lines.push("</div>");
+  lines.push(html("</div>"));
 
   // The Tags header's menus, the filter's and the playlist address's, beside the row menus rather than in the sortable header that holds their buttons.
-  lines.push("<div class=\"dropdown-menu\" id=\"" + CHANNEL_MENU_IDS.tagFilter + "\" popover>" + generateTagFilterContent() + "</div>");
-  lines.push("<div class=\"dropdown-menu playlist-hint-menu\" id=\"" + CHANNEL_MENU_IDS.playlistHint + "\" popover></div>");
+  lines.push(html("<div class=\"dropdown-menu\" id=\"", CHANNEL_MENU_IDS.tagFilter, "\" popover>", generateTagFilterContent(), "</div>"));
+  lines.push(html("<div class=\"dropdown-menu playlist-hint-menu\" id=\"", CHANNEL_MENU_IDS.playlistHint, "\" popover></div>"));
 
-  return lines.join("\n");
+  return joinMarkup(lines, "\n");
 }

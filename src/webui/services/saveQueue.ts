@@ -7,11 +7,13 @@ import type { Answer, PostOptions } from "../kit/answers.ts";
 import type { ErrorEnvelope, ServiceWarning, SuccessEnvelope } from "../../routes/config/http/envelope.shared.ts";
 import type { ServiceList, ServiceListChange } from "../kit/serviceList.ts";
 import type { ServiceOrderSave, ServicesPanelRead } from "../../routes/config/channels/endpoints/service.shared.ts";
-import { ancestorOf, attributeOf, elementIn, pageElement } from "../kit/dom.ts";
+import { ancestorOf, attributeOf, elementIn, pageElement, placeMarkup } from "../kit/dom.ts";
 import { extractErrorMessage, postJson, readAnswer, thrownMessage } from "../kit/answers.ts";
+import { html, markupOf } from "../../utils/markup.shared.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { ChannelTablePatch } from "../../routes/config/channels/table.shared.ts";
 import type { ChannelTagSet } from "../../routes/config/channels/servicesPanel.shared.ts";
+import type { Markup } from "../../utils/markup.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { PLAYLIST_HINT } from "../../routes/config/channels/http/playlistHint.shared.ts";
 import { channelTable } from "../kit/channelTable.ts";
@@ -79,8 +81,8 @@ export interface ServicesSave<Fields extends object> {
  */
 export interface SavedOrderLanding {
 
-  readonly linkHtml?: string;
-  readonly panelHtml?: string;
+  readonly linkHtml?: Markup;
+  readonly panelHtml?: Markup;
   readonly patch?: ChannelTablePatch;
   readonly services?: readonly string[];
 }
@@ -277,7 +279,7 @@ let savedServiceOrder: Nullable<readonly string[]> = null;
 
 // The panel the server last answered, which a save that does not land puts back once a list is saved, whether the rows are standing in its place until it can be
 // placed, and whether the rows hold ticks or an order the user made while no list is saved, which no save has carried.
-let acceptedServicesPanel = "";
+let acceptedServicesPanel: Markup = html();
 let isPanelHeld = false;
 let hasUnsavedArrangement = false;
 
@@ -336,7 +338,7 @@ export function servicesSection(): HTMLElement {
  * Reads the panel the server last answered, which the put-back places.
  * @returns The panel's markup.
  */
-export function readAcceptedServicesPanel(): string {
+export function readAcceptedServicesPanel(): Markup {
 
   return acceptedServicesPanel;
 }
@@ -416,7 +418,7 @@ export function recountLeaveNotice(root: ParentNode, services: readonly string[]
  * carries.
  *
  * New rows would end a hold the user has begun or undo a change the server has not seen, so while a row is held, a list is settling, or a save is out or waiting,
- * the html only becomes the accepted panel and the rows stand. With a landing to come that landing places its own panel, and with none the save queue places the
+ * the markup only becomes the accepted panel and the rows stand. With a landing to come that landing places its own panel, and with none the save queue places the
  * accepted one as it drains, or the hold's end does.
  *
  * While no list is saved, a panel that itself carries none lands around the ticks and the order the user has made: the new rows take the arrangement the rows held
@@ -440,9 +442,9 @@ export function recountLeaveNotice(root: ParentNode, services: readonly string[]
  * own event for it, and a verified login's lapse, which raises no event of its own, reaches them at the next refresh of the view the server keeps, a health event's
  * or a connecting page's snapshot among them. The button carries its control mark, so a focused one takes the focus back as every control does.
  */
-function placeServicesPanel(html: string): void {
+function placeServicesPanel(markup: Markup): void {
 
-  acceptedServicesPanel = html;
+  acceptedServicesPanel = markup;
   isPanelHeld = isRowHeld || Boolean(settlingOrder) || isSavePending();
 
   if(isPanelHeld) {
@@ -461,7 +463,7 @@ function placeServicesPanel(html: string): void {
   const logins = new Map(Array.from(section.querySelectorAll("[data-service-login]"), (place) => [ attributeOf(place, "data-service-login"), place ]));
   const openNotes = Array.from(section.querySelectorAll(".service-login-expanded"), (login) => attributeOf(ancestorOf(login, ".service-row", HTMLElement), "data-tag"));
 
-  section.innerHTML = html;
+  placeMarkup(section, markup);
 
   const placed = readPanelOrder(section);
 
@@ -570,7 +572,7 @@ export function applySavedServiceOrder(answer: SavedOrderLanding): void {
 
   if(answer.linkHtml) {
 
-    pageElement("#services-link-row", HTMLElement).innerHTML = answer.linkHtml;
+    placeMarkup(pageElement("#services-link-row", HTMLElement), answer.linkHtml);
     channelTable.drawOwnOrders();
   }
 
@@ -1166,7 +1168,7 @@ export function startServicesTab(signal: AbortSignal): void {
   const section = pageElement("#channels-subtab-services .section", HTMLElement);
 
   savedServiceOrder = readPanelOrder(section);
-  acceptedServicesPanel = section.innerHTML;
+  acceptedServicesPanel = markupOf(section);
   window.addEventListener("pagehide", flushOnPagehide, { signal });
   saveUnsentOrder();
 

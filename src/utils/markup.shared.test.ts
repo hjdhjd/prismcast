@@ -1,13 +1,14 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * markup.shared.test.ts: Unit tests for the markup-escape primitives in markup.shared.ts. This suite covers the escape functions (escapeHtml, escapeXml), which
+ * markup.shared.test.ts: Unit tests for the markup primitives in markup.shared.ts. This suite covers the escape functions (escapeHtml, escapeXml), which
  * share an internal regex callback; it asserts the exact entity mapping for each metacharacter for both flavors, locks surrounding-text passthrough, and asserts
  * the apostrophe entity differs between HTML5 (&#39;) and XML (&apos;) so a future regression in either entity table or the shared regex surfaces immediately.
- * It also covers unescapeXml, the decoder the launchd plist reader uses, by reading back what escapeXml writes. The attribute serializer, serializeAttrs,
- * delegates value encoding to escapeHtml and is intentionally out of scope here, exercised through its renderer callers rather than this primitive suite.
+ * It also covers unescapeXml, the decoder the launchd plist reader uses, by reading back what escapeXml writes, and the joins, html and joinMarkup, by the
+ * bytes each writes. What the joins refuse is the compiler's, held by markup.shared.types.test.ts. The attribute serializer, serializeAttrs, delegates value
+ * encoding to escapeHtml and is intentionally out of scope here, exercised through its renderer callers rather than this primitive suite.
  */
 import { describe, test } from "node:test";
-import { escapeHtml, escapeXml, unescapeXml } from "./markup.shared.ts";
+import { escapeHtml, escapeXml, html, joinMarkup, unescapeXml } from "./markup.shared.ts";
 import assert from "node:assert/strict";
 
 describe("escapeHtml", () => {
@@ -129,4 +130,18 @@ describe("unescapeXml", () => {
       assert.equal(unescapeXml(escapeXml(value)), value);
     });
   }
+});
+
+describe("the markup joins", () => {
+
+  test("html joins its parts in the order given with nothing between them, a number as String writes it", () => {
+
+    assert.equal(html("<b>", escapeHtml("A&B"), 3, "</b>"), "<b>A&amp;B3</b>");
+  });
+
+  test("joinMarkup writes its separator between parts, and nothing between them when none is given", () => {
+
+    assert.equal(joinMarkup([ html("<li>a</li>"), html("<li>b</li>") ], "\n"), "<li>a</li>\n<li>b</li>");
+    assert.equal(joinMarkup([ "<i>", "</i>" ]), "<i></i>");
+  });
 });

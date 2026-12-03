@@ -4,11 +4,12 @@
  */
 import { PROFILE_EXPORT_BUTTON_ID, PROFILE_EXPORT_DIALOG_ID } from "../../routes/config/services.shared.ts";
 import { applySavedServiceOrder, queueServicesSave } from "../services/saveQueue.ts";
-import { attributeOf, pageElement } from "../kit/dom.ts";
+import { attributeOf, pageElement, placeMarkup } from "../kit/dom.ts";
 import { extractErrorMessage, postJson, readAnswer } from "../kit/answers.ts";
 import { offerUndo, restoreOutcomes, undoMayFocus } from "../kit/undo.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { ChannelTablePatch } from "../../routes/config/channels/table.shared.ts";
+import type { Markup } from "../../utils/markup.shared.ts";
 import type { ProfileWrite } from "../../routes/config/services.shared.ts";
 import type { UndoableAnswer } from "../../routes/config/http/envelope.shared.ts";
 import { modalDialog } from "../kit/modal.ts";
@@ -21,10 +22,10 @@ import { showToast } from "../kit/toast.ts";
  */
 export interface ProfileLanding {
 
-  readonly linkHtml?: string;
-  readonly panelHtml?: string;
+  readonly linkHtml?: Markup;
+  readonly panelHtml?: Markup;
   readonly patch?: ChannelTablePatch;
-  readonly servicesPanelHtml?: string;
+  readonly servicesPanelHtml?: Markup;
 }
 
 /**
@@ -41,7 +42,7 @@ export function applyProfilePanel(answer: ProfileLanding): void {
 
     const panel = pageElement("#channels-subtab-custom-profiles .section", HTMLElement);
 
-    panel.innerHTML = answer.panelHtml;
+    placeMarkup(panel, answer.panelHtml);
     pageElement("#" + PROFILE_EXPORT_BUTTON_ID, HTMLButtonElement).hidden = panel.querySelector("#" + PROFILE_EXPORT_DIALOG_ID) === null;
     modalDialog.refresh();
     processServiceDisplays();

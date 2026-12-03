@@ -7,6 +7,7 @@
  * in before(); the Logs tab does not read configuration state.
  */
 import { after, before, describe, test } from "node:test";
+import { escapeHtml, html } from "../../utils/index.ts";
 import { generateApiReferenceContent, generateChannelsTabContent, generateConfigContent, generateHelpContent, generateLogsContent,
   generateOverviewContent } from "./content.ts";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -14,14 +15,13 @@ import { ACTIONS } from "../clientActions.shared.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { LoginAlertView } from "./loginAlert.shared.ts";
 import assert from "node:assert/strict";
-import { escapeHtml } from "../../utils/index.ts";
 import { getProviderModuleInfo } from "../../browser/channelSelection.ts";
 import { initializeDataDir } from "../../config/paths.ts";
 import { renderLoginAlert } from "./loginAlert.ts";
 import { tmpdir } from "node:os";
 
 // The login alert's view while no service needs login, the view the Overview renders with in every row that is not about the alert.
-const NO_LOGIN_ALERT: LoginAlertView = { badge: "", lines: "", menu: "", serviceLogins: {} };
+const NO_LOGIN_ALERT: LoginAlertView = { badge: "", lines: html(), menu: html(), serviceLogins: {} };
 
 let sharedTempDir = "";
 

@@ -69,7 +69,7 @@ export function updateSelectorSuggestions(urlInputId: string, datalistId: string
     return;
   }
 
-  datalist.innerHTML = "";
+  datalist.replaceChildren();
 
   // The hint sits below the address's form row, made the first time an address needs it.
   const hintId = urlInputId + "-url-hint";
@@ -83,7 +83,7 @@ export function updateSelectorSuggestions(urlInputId: string, datalistId: string
     urlInput.closest(".form-row")?.after(hint);
   }
 
-  hint.innerHTML = "";
+  hint.replaceChildren();
   hint.hidden = true;
 
   const raw = urlInput.value;
@@ -190,7 +190,7 @@ function useSuggestedUrl(link: HTMLElement): void {
   const hint = ancestorOf(link, ".hint", HTMLElement);
 
   elementById(urlInputId, HTMLInputElement).value = attributeOf(link, "data-url");
-  hint.innerHTML = "";
+  hint.replaceChildren();
   hint.hidden = true;
   updateSelectorSuggestions(urlInputId, attributeOf(link, "data-datalist"));
 }

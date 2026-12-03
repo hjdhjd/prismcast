@@ -2,12 +2,15 @@
  *
  * render.ts: The page's markup for a channel's logo and name and a service's icon and name, and the fallback an image runs through when it fails to load.
  */
-import { escapeHtml } from "../../utils/markup.shared.ts";
+import { escapeHtml, html } from "../../utils/markup.shared.ts";
+import type { Markup } from "../../utils/markup.shared.ts";
+import { placeMarkup } from "./dom.ts";
 import { safeUrl } from "./safeUrl.ts";
 
 /* Each renderer escapes the name once, through the escaper the server shares, and reuses it for the text and the title and alt attributes, so a caller passes the
  * raw name and this is the one escape of a channel's or a service's name wherever it is drawn: the status display, the channel table and the Browse wizard among
- * them. A URL written into an attribute that loads it is vetted for its scheme first and escaped after, escapeHtml(safeUrl(url)).
+ * them. A URL written into an attribute that loads it is vetted for its scheme first and escaped after, escapeHtml(safeUrl(url)). The classes are markup each
+ * caller builds once from its class words, so they join as they stand and a draw escapes nothing more for them.
  *
  * Every image a renderer draws carries the fallback's marker, and one listener on the document runs each marked image that fails to load through the fallback, so
  * the markup holds no handler of its own. An image's error does not bubble, so the listener hears it in the capture phase, and the marker keeps it to the images
@@ -16,6 +19,12 @@ import { safeUrl } from "./safeUrl.ts";
 
 // The attribute marking an image the fallback runs.
 const FALLBACK_ATTRIBUTE = "data-img-fallback";
+
+// The classes processServiceDisplays draws a span's icon and name with, the small pair for a span flagged small.
+const SERVICE_ICON_CLASS = html("provider-icon");
+const SERVICE_ICON_CLASS_SMALL = html("provider-icon-sm");
+const SERVICE_TEXT_CLASS = html("provider-icon-text");
+const SERVICE_TEXT_CLASS_SMALL = html("provider-icon-text-sm");
 
 /**
  * How a channel or service is drawn: its image with its name hidden as the image's fallback, its image and its name side by side, or its name alone.
@@ -28,7 +37,7 @@ export type DisplayMode = "both" | "logo" | "text";
 export interface ChannelDisplayOptions {
 
   // The image's class.
-  readonly logoClass: string;
+  readonly logoClass: Markup;
 
   // The logo's URL, or empty for none.
   readonly logoUrl: string;
@@ -40,7 +49,7 @@ export interface ChannelDisplayOptions {
   readonly name: string;
 
   // The name's class.
-  readonly textClass: string;
+  readonly textClass: Markup;
 }
 
 /**
@@ -55,7 +64,7 @@ export interface ServiceIconOptions {
   readonly eager?: boolean;
 
   // The image's class.
-  readonly iconClass: string;
+  readonly iconClass: Markup;
 
   // The configured icon's URL, empty or absent for none.
   readonly iconUrl?: string;
@@ -70,7 +79,7 @@ export interface ServiceIconOptions {
   readonly name: string;
 
   // The name's class.
-  readonly textClass: string;
+  readonly textClass: Markup;
 }
 
 /**
@@ -79,25 +88,25 @@ export interface ServiceIconOptions {
  * @param options - The channel and how it is drawn.
  * @returns The markup.
  */
-export function channelDisplayHtml({ logoClass, logoUrl, mode = "logo", name, textClass }: ChannelDisplayOptions): string {
+export function channelDisplayHtml({ logoClass, logoUrl, mode = "logo", name, textClass }: ChannelDisplayOptions): Markup {
 
   const safeName = escapeHtml(name);
 
   if((mode === "text") || !logoUrl) {
 
-    return "<span class=\"" + textClass + "\">" + safeName + "</span>";
+    return html("<span class=\"", textClass, "\">", safeName, "</span>");
   }
 
   const safeLogo = escapeHtml(safeUrl(logoUrl));
 
   if(mode === "both") {
 
-    return "<img src=\"" + safeLogo + "\" class=\"" + logoClass + "\" alt=\"\" title=\"" + safeName + "\" " + FALLBACK_ATTRIBUTE + ">" +
-      "<span class=\"" + textClass + "\">" + safeName + "</span>";
+    return html("<img src=\"", safeLogo, "\" class=\"", logoClass, "\" alt=\"\" title=\"", safeName, "\" ", FALLBACK_ATTRIBUTE, "><span class=\"", textClass, "\">",
+      safeName, "</span>");
   }
 
-  return "<img src=\"" + safeLogo + "\" class=\"" + logoClass + "\" alt=\"" + safeName + "\" title=\"" + safeName + "\" " + FALLBACK_ATTRIBUTE + ">" +
-    "<span class=\"" + textClass + "\" hidden>" + safeName + "</span>";
+  return html("<img src=\"", safeLogo, "\" class=\"", logoClass, "\" alt=\"", safeName, "\" title=\"", safeName, "\" ", FALLBACK_ATTRIBUTE, "><span class=\"",
+    textClass, "\" hidden>", safeName, "</span>");
 }
 
 /**
@@ -155,7 +164,7 @@ export function startImageFallback(signal: AbortSignal): void {
  * @param options - The service and how it is drawn.
  * @returns The markup.
  */
-export function serviceIconHtml({ domain, eager = false, iconClass, iconUrl = "", label, mode = "logo", name, textClass }: ServiceIconOptions): string {
+export function serviceIconHtml({ domain, eager = false, iconClass, iconUrl = "", label, mode = "logo", name, textClass }: ServiceIconOptions): Markup {
 
   const safeName = escapeHtml(name);
   // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty label says nothing, so the name stands in as it does for an absent one.
@@ -164,11 +173,11 @@ export function serviceIconHtml({ domain, eager = false, iconClass, iconUrl = ""
 
   if((mode === "text") || ((mode === "both") && !domain)) {
 
-    return "<span class=\"" + textClass + "\">" + safeName + "</span>";
+    return html("<span class=\"", textClass, "\">", safeName, "</span>");
   }
 
-  const tile = (hidden: boolean): string => "<span class=\"provider-icon-tile\" title=\"" + safeLabel + "\"" + (hidden ? " hidden" : "") + ">" +
-    escapeHtml(name.charAt(0)) + "</span>";
+  const tile = (hidden: boolean): Markup => html("<span class=\"provider-icon-tile\" title=\"", safeLabel, "\"", hidden ? " hidden" : "", ">",
+    escapeHtml(name.charAt(0)), "</span>");
 
   if(!domain) {
 
@@ -188,12 +197,12 @@ export function serviceIconHtml({ domain, eager = false, iconClass, iconUrl = ""
 
   if(mode === "both") {
 
-    return "<img " + loading + "src=\"" + safeSrc + "\" class=\"" + iconClass + "\" alt=\"\" title=\"" + safeLabel + "\" data-fallbacks=\"" + safeFallbacks +
-      "\" " + FALLBACK_ATTRIBUTE + "><span class=\"" + textClass + "\">" + safeName + "</span>";
+    return html("<img ", loading, "src=\"", safeSrc, "\" class=\"", iconClass, "\" alt=\"\" title=\"", safeLabel, "\" data-fallbacks=\"", safeFallbacks, "\" ",
+      FALLBACK_ATTRIBUTE, "><span class=\"", textClass, "\">", safeName, "</span>");
   }
 
-  return "<img " + loading + "src=\"" + safeSrc + "\" class=\"" + iconClass + "\" alt=\"" + safeLabel + "\" title=\"" + safeLabel + "\" data-fallbacks=\"" +
-    safeFallbacks + "\" " + FALLBACK_ATTRIBUTE + ">" + tile(true);
+  return html("<img ", loading, "src=\"", safeSrc, "\" class=\"", iconClass, "\" alt=\"", safeLabel, "\" title=\"", safeLabel, "\" data-fallbacks=\"", safeFallbacks,
+    "\" ", FALLBACK_ATTRIBUTE, ">", tile(true));
 }
 
 /**
@@ -206,9 +215,9 @@ export function processServiceDisplays(): void {
 
     const small = element.hasAttribute("data-sm");
 
-    element.innerHTML = serviceIconHtml({ domain: element.getAttribute("data-domain") ?? "", iconClass: small ? "provider-icon-sm" : "provider-icon",
+    placeMarkup(element, serviceIconHtml({ domain: element.getAttribute("data-domain") ?? "", iconClass: small ? SERVICE_ICON_CLASS_SMALL : SERVICE_ICON_CLASS,
       iconUrl: element.getAttribute("data-icon-url") ?? "", mode: element.hasAttribute("data-logo-only") ? "logo" : "both", name: element.textContent,
-      textClass: small ? "provider-icon-text-sm" : "provider-icon-text" });
+      textClass: small ? SERVICE_TEXT_CLASS_SMALL : SERVICE_TEXT_CLASS }));
     element.setAttribute("data-processed", "1");
   }
 }

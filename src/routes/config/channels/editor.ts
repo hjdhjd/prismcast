@@ -15,6 +15,7 @@ import { NEW_CUSTOM_SOURCE, compareRankedSources, getChannelAvailability, getCha
   resolveSourceIcon } from "../../../config/services.ts";
 import { channelHealthSentence, formField, generateChannelFieldGroups, generateChannelSelectorField, generateProfileDropdown, generateTextField,
   readChannelRecord, resolveChannelRowInputs } from "./table.ts";
+import { escapeHtml, html, joinMarkup } from "../../../utils/index.ts";
 import { formatResolution, formatResolutionLabel, formatTimeAgo } from "../../../utils/format.ts";
 import { generateAnchorToggle, generateRowGrip, generateSelect, serviceDisplaySpan } from "../../components.ts";
 import { generateSourceLines, rankingDetail, sourcesViewWords } from "./editor.shared.ts";
@@ -24,6 +25,7 @@ import { CONFIG } from "../../../config/index.ts";
 import type { ChannelCustomizations } from "../../../config/userChannels.ts";
 import type { CustomizableField } from "../../../types/channels.ts";
 import { ICON_EDIT } from "../../icons.ts";
+import type { Markup } from "../../../utils/index.ts";
 import type { ProfileInfo } from "../../../config/profiles.ts";
 import type { SourceBand } from "../../../config/health.shared.ts";
 import type { SourceDelivery } from "../../../config/health.ts";
@@ -31,7 +33,6 @@ import type { SourceLine } from "./editor.shared.ts";
 import type { SourceLogin } from "./servicesPanel.ts";
 import type { StatusChip } from "../../components.shared.ts";
 import { describeSourceLogin } from "./servicesPanel.ts";
-import { escapeHtml } from "../../../utils/index.ts";
 import { formatMegabits } from "../../../utils/rates.shared.ts";
 import { generateStatusChip } from "../../components.shared.ts";
 import { readSourceBand } from "../../../config/health.ts";
@@ -355,7 +356,7 @@ ReadonlyMap<string, RowRanking> {
  * @returns The fields' HTML.
  */
 function generateSourceSettings({ canonicalKey, isOriginal, isUserAdded, profiles, source }: { readonly canonicalKey: string; readonly isOriginal: boolean;
-  readonly isUserAdded: boolean; readonly profiles: readonly ProfileInfo[]; readonly source: SourceRow; }): string {
+  readonly isUserAdded: boolean; readonly profiles: readonly ProfileInfo[]; readonly source: SourceRow; }): Markup {
 
   const channel = getResolvedChannel(source.key);
   const customizations = (isPredefinedChannel(source.key) && !source.custom) ? getChannelCustomizations(canonicalKey, source.key).customizations : undefined;
@@ -367,12 +368,12 @@ function generateSourceSettings({ canonicalKey, isOriginal, isUserAdded, profile
   });
 
   // The fields stand in the channel forms' grid: the address across its width, then the profile beside the channel selector.
-  return [
-    "<div class=\"form-grid\">",
+  return joinMarkup([
+    html("<div class=\"form-grid\">"),
     ...formField(generateTextField("edit-url-" + source.key, "url:" + source.key, "Stream URL", channel?.url ?? "", {
 
       ...fieldOptions("url"),
-      hint: "The URL of the streaming page to capture.",
+      hint: html("The URL of the streaming page to capture."),
       required: true,
       type: "url"
     }), true),
@@ -389,10 +390,10 @@ function generateSourceSettings({ canonicalKey, isOriginal, isUserAdded, profile
       ...fieldOptions("channelSelector"),
       fieldName: "channelSelector:" + source.key
     })),
-    "</div>",
-    ...(isUserAdded ? ["<button type=\"button\" class=\"btn btn-quiet source-remove\" data-click-action=\"" + ACTIONS.removeSourceRow +
-      "\">Remove Source</button>"] : [])
-  ].join("\n");
+    html("</div>"),
+    ...(isUserAdded ? [html("<button type=\"button\" class=\"btn btn-quiet source-remove\" data-click-action=\"", ACTIONS.removeSourceRow,
+      "\">Remove Source</button>")] : [])
+  ], "\n");
 }
 
 /**
@@ -415,7 +416,7 @@ function generateSourceSettings({ canonicalKey, isOriginal, isUserAdded, profile
 function generateSourceRow({ anchor, canonicalKey, channelName, defaultRank, hasList, profiles, rank, ranking, serviceMeta, source }: { readonly anchor?: RowAnchor;
   readonly canonicalKey: string; readonly channelName: string; readonly defaultRank: number; readonly hasList: boolean; readonly profiles: readonly ProfileInfo[];
   readonly rank: number; readonly ranking?: RowRanking; readonly serviceMeta: ServiceMeta; readonly source: SourceRow;
-}): string {
+}): Markup {
 
   const safeKey = escapeHtml(source.key);
   const safeLabel = escapeHtml(source.label);
@@ -437,41 +438,41 @@ function generateSourceRow({ anchor, canonicalKey, channelName, defaultRank, has
 
   // The row's lines of its band and its anchor stand in an element of their own, the band's failures and hours on it, so the page words them again through
   // rankingDetail as the toggle moves. The element stands even while it holds no line, because a press can give it lines.
-  const words = (ranking && anchor) ? "<div class=\"source-row-ranking\" data-band=\"" + ranking.band + "\" data-failures=\"" + String(ranking.failures) +
-    "\" data-hours=\"" + String(ranking.hours) + "\">" + generateSourceLines(rankingDetail({ anchored: anchor.anchored, band: ranking.band,
-    failures: ranking.failures, hours: ranking.hours, service: anchor.service })) + "</div>" : "";
-  const details = generateSourceLines(own) + words + generateSourceLines(move);
+  const words = (ranking && anchor) ? html("<div class=\"source-row-ranking\" data-band=\"", escapeHtml(ranking.band), "\" data-failures=\"", ranking.failures,
+    "\" data-hours=\"", ranking.hours, "\">", generateSourceLines(rankingDetail({ anchored: anchor.anchored, band: ranking.band,
+      failures: ranking.failures, hours: ranking.hours, service: anchor.service })), "</div>") : "";
+  const details = html(generateSourceLines(own), words, generateSourceLines(move));
   const icon = resolveSourceIcon(source.key, serviceMeta.get(source.tag));
-  const settingsId = "edit-settings-" + safeKey;
+  const settingsId = html("edit-settings-", safeKey);
 
-  return [
-    "<li class=\"source-row" + (source.off ? " source-row-off" : "") + "\" data-source-key=\"" + safeKey + "\" data-default-rank=\"" + String(defaultRank) +
-      "\" data-label=\"" + safeLabel + "\"" + (ranking ? " data-ranked-tier=\"" + String(ranking.tier) + "\"" : "") + ((reasons.length > 0) ? " data-demoted" : "") + ">",
-    "<input type=\"hidden\" name=\"order\" value=\"" + safeKey + "\">",
+  return joinMarkup([
+    html("<li class=\"source-row", source.off ? " source-row-off" : "", "\" data-source-key=\"", safeKey, "\" data-default-rank=\"", defaultRank,
+      "\" data-label=\"", safeLabel, "\"", ranking ? html(" data-ranked-tier=\"", ranking.tier, "\"") : "", (reasons.length > 0) ? " data-demoted" : "", ">"),
+    html("<input type=\"hidden\" name=\"order\" value=\"", safeKey, "\">"),
 
     // The removal a press of Remove Source enables, so the form's own serialization sees it. A row not yet saved has nothing to remove, and the page takes the row away.
-    ...((isUserAdded && (source.key !== NEW_CUSTOM_SOURCE.key)) ? ["<input type=\"hidden\" name=\"remove\" value=\"" + safeKey + "\" disabled>"] : []),
-    "<div class=\"source-row-main\">",
+    ...((isUserAdded && (source.key !== NEW_CUSTOM_SOURCE.key)) ? [html("<input type=\"hidden\" name=\"remove\" value=\"", safeKey, "\" disabled>")] : []),
+    html("<div class=\"source-row-main\">"),
     generateRowGrip(source.label),
-    "<span class=\"service-rank\">" + String(rank) + "</span>",
-    "<input type=\"checkbox\" class=\"service-box\" name=\"on\" value=\"" + safeKey + "\" aria-label=\"Use " + safeLabel + " for " + escapeHtml(channelName) + "\"" +
-      (source.off ? "" : " checked") + " data-change-action=\"" + ACTIONS.toggleSource + "\">",
-    "<div class=\"source-row-text\"><div class=\"source-row-name\">",
+    html("<span class=\"service-rank\">", rank, "</span>"),
+    html("<input type=\"checkbox\" class=\"service-box\" name=\"on\" value=\"", safeKey, "\" aria-label=\"Use ", safeLabel, " for ", escapeHtml(channelName), "\"",
+      source.off ? "" : " checked", " data-change-action=\"", ACTIONS.toggleSource, "\">"),
+    html("<div class=\"source-row-text\"><div class=\"source-row-name\">"),
     serviceDisplaySpan(source.label, icon.domain, icon.iconUrl, true),
     ...((chip.label === source.label) ? [] : [generateStatusChip(chip)]),
     ...chipReasons.map((reason) => generateStatusChip(DEMOTION_CHIPS[reason])),
     ...((ranking && (ranking.band !== "healthy")) ? [generateStatusChip(BAND_CHIPS[ranking.band])] : []),
-    "</div>" + ((details === "") ? "" : "<div class=\"source-row-detail\">" + details + "</div>") + "</div>",
+    html("</div>", (details === "") ? "" : html("<div class=\"source-row-detail\">", details, "</div>"), "</div>"),
     ...(anchor ? [generateAnchorToggle({ action: ACTIONS.toggleSource, anchored: anchor.anchored,
       attributes: { "data-service-anchored": String(anchor.service), name: "anchor", value: source.key }, name: source.label })] : []),
-    "<button type=\"button\" class=\"btn-icon btn-icon-edit source-settings-toggle\" title=\"Settings\" aria-label=\"Settings for " + safeLabel +
-      "\" aria-expanded=\"false\" aria-controls=\"" + settingsId + "\" data-click-action=\"" + ACTIONS.toggleSourceSettings + "\">" + ICON_EDIT + "</button>",
-    "</div>",
-    "<div class=\"source-settings\" id=\"" + settingsId + "\">",
+    html("<button type=\"button\" class=\"btn-icon btn-icon-edit source-settings-toggle\" title=\"Settings\" aria-label=\"Settings for ", safeLabel,
+      "\" aria-expanded=\"false\" aria-controls=\"", settingsId, "\" data-click-action=\"", ACTIONS.toggleSourceSettings, "\">", ICON_EDIT, "</button>"),
+    html("</div>"),
+    html("<div class=\"source-settings\" id=\"", settingsId, "\">"),
     generateSourceSettings({ canonicalKey, isOriginal, isUserAdded, profiles, source }),
-    "</div>",
-    "</li>"
-  ].join("\n");
+    html("</div>"),
+    html("</li>")
+  ], "\n");
 }
 
 /**
@@ -508,13 +509,13 @@ function sourcesFootLine(key: string, name: string): string {
  * @param entry - Optional pre-resolved listing entry. When omitted, looked up from getChannelListing().
  * @returns The form's HTML, or an empty string for a key the listing lacks.
  */
-export function generateChannelEditor(key: string, profiles: readonly ProfileInfo[], entry?: ChannelListingEntry): string {
+export function generateChannelEditor(key: string, profiles: readonly ProfileInfo[], entry?: ChannelListingEntry): Markup {
 
   const inputs = resolveChannelRowInputs(key, entry);
 
   if(!inputs) {
 
-    return "";
+    return html();
   }
 
   const { channel, effectiveTags, escapedKey, isOverride } = inputs;
@@ -589,36 +590,42 @@ export function generateChannelEditor(key: string, profiles: readonly ProfileInf
     stationIdValue: channel.stationId ?? "",
     tagsValue: effectiveTags.join(", ")
   });
-  const tab = (panel: EditorTab, label: string, selected: boolean): string => "<button type=\"button\" role=\"tab\" class=\"channel-editor-tab\" id=\"edit-tab-" + panel +
-    "\" aria-selected=\"" + String(selected) + "\" aria-controls=\"edit-panel-" + panel + "\" data-editor-tab=\"" + panel + "\" data-click-action=\"" +
-    ACTIONS.switchEditorTab + "\" data-keydown-action=\"" + ACTIONS.moveEditorTab + "\">" + label + "</button>";
+  const tab = (panel: EditorTab, label: string, selected: boolean): Markup => {
 
-  return [
-    "<div class=\"channel-form\">",
+    const safePanel = escapeHtml(panel);
+
+    return html("<button type=\"button\" role=\"tab\" class=\"channel-editor-tab\" id=\"edit-tab-", safePanel, "\" aria-selected=\"", selected ? "true" : "false",
+      "\" aria-controls=\"edit-panel-", safePanel, "\" data-editor-tab=\"", safePanel, "\" data-click-action=\"", ACTIONS.switchEditorTab, "\" data-keydown-action=\"",
+      ACTIONS.moveEditorTab, "\">", escapeHtml(label), "</button>");
+  };
+
+  return joinMarkup([
+    html("<div class=\"channel-form\">"),
 
     // The form carries what the shell around it shows and asks, and what the page reads as it derives the Sources tab from its rows, the Services tab's switch
     // among it, which a channel following it ranks by.
-    "<form id=\"edit-channel-form-" + escapedKey + "\" class=\"channel-editor-form\" novalidate data-submit-action=\"" + ACTIONS.submitChannelFormEdit +
-      "\" data-submit-prevent-default data-channel-name=\"" + safeName + "\" data-editor-title=\"Edit " + safeName + "\" data-editor-tab=\"details\" data-has-list=\"" +
-      String(hasList) + "\" data-holds-hidden-choice=\"" + String(holdsHiddenChoice) + "\" data-global-ranking=\"" + String(CONFIG.channels.automaticRanking) + "\">",
-    "<input type=\"hidden\" name=\"action\" value=\"edit\">",
-    "<input type=\"hidden\" name=\"key\" value=\"" + escapedKey + "\">",
-    "<input type=\"hidden\" name=\"reset\" value=\"\">",
-    "<p class=\"channel-editor-status\"><span class=\"channel-editor-key\">Key: " + escapedKey + "</span> <span>" + escapeHtml(healthSentence) + "</span></p>",
-    "<div role=\"tablist\" class=\"channel-editor-tabs\" aria-label=\"Channel editor\">",
+    html("<form id=\"edit-channel-form-", escapedKey, "\" class=\"channel-editor-form\" novalidate data-submit-action=\"", ACTIONS.submitChannelFormEdit,
+      "\" data-submit-prevent-default data-channel-name=\"", safeName, "\" data-editor-title=\"Edit ", safeName, "\" data-editor-tab=\"details\" data-has-list=\"",
+      hasList ? "true" : "false", "\" data-holds-hidden-choice=\"", holdsHiddenChoice ? "true" : "false", "\" data-global-ranking=\"",
+      CONFIG.channels.automaticRanking ? "true" : "false", "\">"),
+    html("<input type=\"hidden\" name=\"action\" value=\"edit\">"),
+    html("<input type=\"hidden\" name=\"key\" value=\"", escapedKey, "\">"),
+    html("<input type=\"hidden\" name=\"reset\" value=\"\">"),
+    html("<p class=\"channel-editor-status\"><span class=\"channel-editor-key\">Key: ", escapedKey, "</span> <span>", escapeHtml(healthSentence), "</span></p>"),
+    html("<div role=\"tablist\" class=\"channel-editor-tabs\" aria-label=\"Channel editor\">"),
     tab("details", "Details", true),
     tab("sources", words.tab, false),
-    "</div>",
+    html("</div>"),
 
-    "<div role=\"tabpanel\" class=\"channel-editor-panel channel-editor-panel-details\" id=\"edit-panel-details\" aria-labelledby=\"edit-tab-details\">",
-    "<button type=\"button\" class=\"sources-summary\" data-editor-tab=\"sources\" data-click-action=\"" + ACTIONS.switchEditorTab + "\">" +
-      "<span class=\"sources-summary-text\"><span class=\"sources-summary-title\">Sources</span><span class=\"sources-summary-walk\">" + escapeHtml(words.summary) +
-      "</span></span><span class=\"sources-summary-action\">Manage Sources</span></button>",
-    "<div class=\"form-grid\">",
+    html("<div role=\"tabpanel\" class=\"channel-editor-panel channel-editor-panel-details\" id=\"edit-panel-details\" aria-labelledby=\"edit-tab-details\">"),
+    html("<button type=\"button\" class=\"sources-summary\" data-editor-tab=\"sources\" data-click-action=\"", ACTIONS.switchEditorTab, "\">",
+      "<span class=\"sources-summary-text\"><span class=\"sources-summary-title\">Sources</span><span class=\"sources-summary-walk\">", escapeHtml(words.summary),
+      "</span></span><span class=\"sources-summary-action\">Manage Sources</span></button>"),
+    html("<div class=\"form-grid\">"),
     ...formField(generateTextField("edit-name-" + key, "name", "Display Name", name, {
 
       defaultValue: resetValueOf(customizations, "name"),
-      hint: "Friendly name shown in the playlist and UI.",
+      hint: html("Friendly name shown in the playlist and UI."),
       isCustomized: customizedFields?.has("name"),
       required: true
     })),
@@ -626,12 +633,12 @@ export function generateChannelEditor(key: string, profiles: readonly ProfileInf
     ...formField(identityFields.stationId),
     ...formField(identityFields.guideTitle),
     ...formField(identityFields.logoUrl, true),
-    "</div>",
+    html("</div>"),
     ...identityFields.lineup,
-    "</div>",
+    html("</div>"),
 
-    "<div role=\"tabpanel\" class=\"channel-editor-panel channel-editor-panel-sources\" id=\"edit-panel-sources\" aria-labelledby=\"edit-tab-sources\">",
-    "<p class=\"source-mode\">" + escapeHtml(words.mode) + "</p>",
+    html("<div role=\"tabpanel\" class=\"channel-editor-panel channel-editor-panel-sources\" id=\"edit-panel-sources\" aria-labelledby=\"edit-tab-sources\">"),
+    html("<p class=\"source-mode\">", escapeHtml(words.mode), "</p>"),
 
     // The channel's own automatic-ranking choice, which a saved list alone gives sources to order. The option that follows the Services tab names what its switch
     // reads as the form renders.
@@ -646,37 +653,37 @@ export function generateChannelEditor(key: string, profiles: readonly ProfileInf
         { label: "Off for this channel", selected: choice?.automaticRanking === false, value: "false" }
       ]
     })] : []),
-    "<ol class=\"source-rows\"" + ((hasList && !isAutomaticRanking(key)) ? " data-ranking-off" : "") + ">",
+    html("<ol class=\"source-rows\"", (hasList && !isAutomaticRanking(key)) ? " data-ranking-off" : "", ">"),
     ...rows.map((source, index) => generateSourceRow({ anchor: anchors.get(source.key), canonicalKey: key, channelName: name,
       defaultRank: defaultRanks.get(source.key) ?? index, hasList, profiles, rank: index + 1, ranking: rankings.get(source.key), serviceMeta, source })),
-    "</ol>",
-    "<div class=\"source-rows-status service-list-status\" role=\"status\"></div>",
+    html("</ol>"),
+    html("<div class=\"source-rows-status service-list-status\" role=\"status\"></div>"),
     ...(canAddCustom ? [
-      "<button type=\"button\" class=\"btn btn-secondary source-add-custom\" data-click-action=\"" + ACTIONS.addCustomSource + "\">Add Custom Source</button>",
+      html("<button type=\"button\" class=\"btn btn-secondary source-add-custom\" data-click-action=\"", ACTIONS.addCustomSource, "\">Add Custom Source</button>"),
 
       // The server composes the row a press adds, so the page holds no row markup of its own, and a template's content stays out of the form's serialization until
       // placed. A custom source not yet saved has no service to follow, so its toggle reads released.
-      "<template class=\"source-custom-template\">",
+      html("<template class=\"source-custom-template\">"),
       generateSourceRow({ anchor: hasList ? { anchored: false, service: false } : undefined, canonicalKey: key, channelName: name, defaultRank: -1, hasList, profiles,
         rank: 1, ranking: rankings.get(NEW_CUSTOM_SOURCE.key), serviceMeta, source: { ...NEW_CUSTOM_SOURCE, off: false } }),
-      "</template>"
+      html("</template>")
     ] : []),
-    "<div class=\"source-next-tune\"><span class=\"source-next-tune-title\">Next Tune Tries</span> <span class=\"source-next-tune-walk\">" + escapeHtml(words.nextTune) +
-      "</span></div>",
-    ...((footLine === "") ? [] : ["<p class=\"source-foot-line\">" + escapeHtml(footLine) + "</p>"]),
-    "</div>",
+    html("<div class=\"source-next-tune\"><span class=\"source-next-tune-title\">Next Tune Tries</span> <span class=\"source-next-tune-walk\">",
+      escapeHtml(words.nextTune), "</span></div>"),
+    ...((footLine === "") ? [] : [html("<p class=\"source-foot-line\">", escapeHtml(footLine), "</p>")]),
+    html("</div>"),
 
-    "<div class=\"form-buttons\">",
-    "<button type=\"button\" class=\"btn btn-quiet channel-editor-sources-only\" data-click-action=\"" + ACTIONS.resetSourceRows + "\"" +
-      (hasOwnOrder(choice) ? "" : " disabled") + ">Reset to Service Order</button>",
-    ...(hasChannelOverrides(key) ? ["<button type=\"button\" class=\"btn btn-quiet btn-revert channel-editor-details-only\" data-click-action=\"" +
-      ACTIONS.revertChannel + "\" data-channel-key=\"" + escapedKey + "\">Revert to Defaults</button>"] : []),
-    "<span class=\"form-buttons-end\">",
-    "<button type=\"button\" class=\"btn btn-secondary\" data-click-action=\"" + ACTIONS.hideEditForm + "\" data-channel-key=\"" + escapedKey + "\">Cancel</button>",
-    "<button type=\"submit\" class=\"btn btn-primary\">Save Changes</button>",
-    "</span>",
-    "</div>",
-    "</form>",
-    "</div>"
-  ].join("\n");
+    html("<div class=\"form-buttons\">"),
+    html("<button type=\"button\" class=\"btn btn-quiet channel-editor-sources-only\" data-click-action=\"", ACTIONS.resetSourceRows, "\"",
+      hasOwnOrder(choice) ? "" : " disabled", ">Reset to Service Order</button>"),
+    ...(hasChannelOverrides(key) ? [html("<button type=\"button\" class=\"btn btn-quiet btn-revert channel-editor-details-only\" data-click-action=\"",
+      ACTIONS.revertChannel, "\" data-channel-key=\"", escapedKey, "\">Revert to Defaults</button>")] : []),
+    html("<span class=\"form-buttons-end\">"),
+    html("<button type=\"button\" class=\"btn btn-secondary\" data-click-action=\"", ACTIONS.hideEditForm, "\" data-channel-key=\"", escapedKey, "\">Cancel</button>"),
+    html("<button type=\"submit\" class=\"btn btn-primary\">Save Changes</button>"),
+    html("</span>"),
+    html("</div>"),
+    html("</form>"),
+    html("</div>")
+  ], "\n");
 }

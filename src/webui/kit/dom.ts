@@ -1,11 +1,16 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * dom.ts: The page's typed reads of what the server always renders: an element on the page by its selector or its id, or inside an element it drew, the element a
- * control stands in, and an element's attribute.
+ * control stands in, and an element's attribute. Beside the reads stand the page's markup sinks, the one place a page module puts markup into the page.
  */
+import type { Markup } from "../../utils/markup.shared.ts";
 
 /* Each read here throws by name when what it reads is absent, because the server renders it every time, so its absence is a fault in the page the server built
  * rather than a case a caller goes on through. A read of something the page may lack keeps its own branch for the absent case, outside these readers.
+ *
+ * The sinks, placeMarkup and insertMarkup, take their markup as Markup, which only the markup helper makes, so a plain string reaches the page as markup only
+ * through the helper's escapes and joins. The lint configuration refuses a write of markup into the page anywhere else the browser runs, so every placement
+ * goes through these two.
  */
 
 /**
@@ -97,4 +102,26 @@ export function attributeOf(element: Element, name: string): string {
   }
 
   return value;
+}
+
+/**
+ * Places markup in an element in place of everything it holds. A page module puts markup into the page here or through insertMarkup, the sinks whose markup
+ * parameter takes Markup, so a plain string never reaches the page as markup.
+ * @param element - The element.
+ * @param markup - The markup.
+ */
+export function placeMarkup(element: Element, markup: Markup): void {
+
+  element.innerHTML = markup;
+}
+
+/**
+ * Inserts markup at a place beside or inside an element, the places insertAdjacentHTML names, leaving what the element holds where it stands.
+ * @param element - The element.
+ * @param position - Where the markup goes.
+ * @param markup - The markup.
+ */
+export function insertMarkup(element: Element, position: InsertPosition, markup: Markup): void {
+
+  element.insertAdjacentHTML(position, markup);
 }

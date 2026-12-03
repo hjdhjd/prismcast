@@ -35,6 +35,7 @@ import type { SourceAttemptStatus, StreamRemoval } from "../../../src/streaming/
 import { after, before, describe, test } from "node:test";
 import type { ChannelPatch } from "../../../src/webui/kit/channelTable.ts";
 import type { DisposableDomTestContext } from "../../helpers/dom.helpers.ts";
+import type { Markup } from "../../../src/utils/markup.shared.ts";
 import assert from "node:assert/strict";
 import { usePageTestCatalog } from "../../helpers/catalog.helpers.ts";
 
@@ -44,7 +45,7 @@ usePageTestCatalog();
 const handlers = await import("../../../src/webui/status/handlers.ts");
 const labels = await import("../../../src/webui/status/labels.ts");
 const { renderLoginAlert, renderLoginCheck } = await import("../../../src/routes/root/loginAlert.ts");
-const { escapeHtml } = await import("../../../src/utils/markup.shared.ts");
+const { escapeHtml, html } = await import("../../../src/utils/markup.shared.ts");
 const { createDomTestContext } = await import("../../helpers/dom.helpers.ts");
 const { generateBadge } = await import("../../../src/routes/components.shared.ts");
 
@@ -52,7 +53,7 @@ const { generateBadge } = await import("../../../src/routes/components.shared.ts
 const NATIVE_BANDWIDTH = 5000000;
 
 // The login alert's view while the alert names no service, the view the server sends after the last dismissal.
-const EMPTY_LOGIN_ALERT: LoginAlertView = { badge: "", lines: "", menu: "", serviceLogins: {} };
+const EMPTY_LOGIN_ALERT: LoginAlertView = { badge: "", lines: html(), menu: html(), serviceLogins: {} };
 
 /**
  * Recorded invocation log for the stubbed externals. Tests inspect this to assert that handlers delegated to the right collaborator with the right arguments.
@@ -113,11 +114,11 @@ function makeHandlerContext(document: Document, options?: {
   // how many service display spans the login alert's menu and lines hold at each call, so a row can read that the pass ran once those places were written.
   const externals: ClientExternals = {
 
-    channelDisplayHtml({ logoClass, logoUrl, name, textClass }): string {
+    channelDisplayHtml({ logoClass, logoUrl, name, textClass }): Markup {
 
       recorder.channelDisplayCalls.push({ logoClass, logoUrl, name, textClass });
 
-      return "<span class=\"" + textClass + "\">" + name + "</span>";
+      return html("<span class=\"", textClass, "\">", escapeHtml(name), "</span>");
     },
     channelTable: { applyPatch: (patch: unknown): void => { recorder.applyPatchCalls.push(patch); } },
     copyToClipboard: async (text: string, message: string): Promise<void> => { recorder.copyToClipboardCalls.push({ message, text }); await Promise.resolve(); },
@@ -131,12 +132,12 @@ function makeHandlerContext(document: Document, options?: {
       recorder.processServiceDisplaysCalls.push({ lines: document.querySelectorAll("#login-alert-lines .provider-display").length,
         menu: document.querySelectorAll("#login-alert-menu .provider-display").length });
     },
-    serviceIconHtml({ domain, eager = false, iconClass, iconUrl = "", label, name }): string {
+    serviceIconHtml({ domain, eager = false, iconClass, iconUrl = "", label, name }): Markup {
 
       const safeLabel = escapeHtml(label ?? name);
 
-      return "<img " + (eager ? "" : "loading=\"lazy\" ") + "class=\"" + iconClass + "\" alt=\"" + safeLabel + "\" title=\"" + safeLabel + "\" data-domain=\"" +
-        escapeHtml(domain) + "\" data-icon-url=\"" + escapeHtml(iconUrl) + "\">";
+      return html("<img ", eager ? "" : "loading=\"lazy\" ", "class=\"", iconClass, "\" alt=\"", safeLabel, "\" title=\"", safeLabel, "\" data-domain=\"",
+        escapeHtml(domain), "\" data-icon-url=\"", escapeHtml(iconUrl), "\">");
     },
     showToast(message, { duration, type = "info" } = {}): HTMLElement {
 

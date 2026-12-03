@@ -8,7 +8,7 @@ import type { LoginAlertView, LoginCheckView } from "./loginAlert.shared.ts";
 import type { LoginAttemptStop, TvEverywhereLoginStop } from "../../config/health.ts";
 import type { Nullable, ServiceAsk, SignInSubject } from "../../types/index.ts";
 import { SIGN_INS, TV_PROVIDERS, getSignIn, getSignInName } from "../../providers/index.ts";
-import { assertNever, escapeHtml, serializeAttrs } from "../../utils/index.ts";
+import { assertNever, escapeHtml, html, joinMarkup, serializeAttrs } from "../../utils/index.ts";
 import { emitLoginAlert, emitLoginCheck } from "../../streaming/statusEmitter.ts";
 import { getAllServiceTags, getServiceDisplayName, isAutomaticLoginInEffect, isChannelWebsite, isServiceTagEnabled, linksThroughTvProvider,
   offersAutomaticLogin } from "../../config/services.ts";
@@ -20,6 +20,7 @@ import { ICON_LOGIN } from "../icons.ts";
 import { LOGIN_ALERT_MENU } from "./loginAlert.shared.ts";
 import type { ListedSubjectChannels } from "../../config/userChannels.ts";
 import type { LoginCheck } from "../../browser/precaching.ts";
+import type { Markup } from "../../utils/index.ts";
 import { isAutomaticLoginTooSlow } from "../../browser/automaticLogin.ts";
 import { isDeepStrictEqual } from "node:util";
 import { isGracefulShutdown } from "../../browser/index.ts";
@@ -150,38 +151,38 @@ export type LoginAlertEntry = ServiceDisplay & {
 });
 
 // The words an Overview line adds after the service's name. The space keeps the sentence whole for a screen reader, and the row's flex layout sets what the eye sees.
-const LINE_WORDS = " <span class=\"login-alert-words\">needs you to log in.</span>";
+const LINE_WORDS = html(" <span class=\"login-alert-words\">needs you to log in.</span>");
 
 // The words a line and a logged-out pop-up say for a service whose needs-login entry carries an ask: the login is unfinished, and its page asks for something
 // PrismCast cannot give. The line's words open with the same space and span as a login's.
 const ASK_SENTENCE = "Its page is asking for something PrismCast can't complete on its own.";
-const ASK_LINE_WORDS = " <span class=\"login-alert-words\">needs you to finish logging in. " + ASK_SENTENCE + "</span>";
+const ASK_LINE_WORDS = html(" <span class=\"login-alert-words\">needs you to finish logging in. ", ASK_SENTENCE, "</span>");
 
 // The reason a line gives for each stop of an automatic login, after the words saying PrismCast couldn't finish logging in to the service automatically.
-const STOP_REASONS: Readonly<Record<LoginAttemptStop, string>> = {
+const STOP_REASONS: Readonly<Record<LoginAttemptStop, Markup>> = {
 
-  needsPerson: "Its login page asked for something PrismCast can't complete on its own.",
-  stayedSlow: "Its login page stayed too slow to load.",
-  unrecognized: "Its login page showed something PrismCast didn't recognize."
+  needsPerson: html("Its login page asked for something PrismCast can't complete on its own."),
+  stayedSlow: html("Its login page stayed too slow to load."),
+  unrecognized: html("Its login page showed something PrismCast didn't recognize.")
 };
 
 // The reason a line gives for each stop of a TV Everywhere login, after the words saying PrismCast couldn't finish linking the subject to your TV provider automatically.
-const TV_EVERYWHERE_LOGIN_STOP_REASONS: Readonly<Record<TvEverywhereLoginStop, string>> = {
+const TV_EVERYWHERE_LOGIN_STOP_REASONS: Readonly<Record<TvEverywhereLoginStop, Markup>> = {
 
-  needsPerson: "Its page asked for something PrismCast can't complete on its own.",
-  noAnswer: "It ran out of time before the link was confirmed.",
-  noService: "None of the services you are logged in to could link it.",
-  unrecognized: "Its page showed something PrismCast didn't recognize."
+  needsPerson: html("Its page asked for something PrismCast can't complete on its own."),
+  noAnswer: html("It ran out of time before the link was confirmed."),
+  noService: html("None of the services you are logged in to could link it."),
+  unrecognized: html("Its page showed something PrismCast didn't recognize.")
 };
 
 // The reason a line gives for a service whose automatic login has met a login page too slow to load on enough tries in a row, after the same words a stop's
 // line opens with, saying the automatic login goes on trying.
-const TOO_SLOW_REASON = "Its login page is too slow to load right now, and PrismCast will try again later.";
+const TOO_SLOW_REASON = html("Its login page is too slow to load right now, and PrismCast will try again later.");
 
 // What a line says PrismCast couldn't finish, around the subject's name, which stopLineWords escapes: an automatic login's login, stopped or too slow, and the
 // linking of the subject through its TV provider.
-const loginStopSentence = (name: string): string => "PrismCast couldn't finish logging in to " + name + " automatically.";
-const linkStopSentence = (name: string): string => "PrismCast couldn't finish linking " + name + " to your TV provider automatically.";
+const loginStopSentence = (name: Markup): Markup => html("PrismCast couldn't finish logging in to ", name, " automatically.");
+const linkStopSentence = (name: Markup): Markup => html("PrismCast couldn't finish linking ", name, " to your TV provider automatically.");
 
 // The words of a line's link to the switch its subject could use, in the form linksThroughTvProvider places for the switch: a service's, and Channel Website's
 // and a record's that links through a TV provider.
@@ -366,22 +367,22 @@ export function collectLoginAlerts(): LoginAlertEntry[] {
  * @param options.entry - The service.
  * @returns The buttons' HTML.
  */
-function renderServiceButtons({ closesDropdown, entry }: { closesDropdown: boolean; entry: LoginAlertEntry }): string {
+function renderServiceButtons({ closesDropdown, entry }: { closesDropdown: boolean; entry: LoginAlertEntry }): Markup {
 
-  const login = serializeAttrs({ "class": "btn btn-primary btn-sm", "data-click-action": ("tag" in entry) ? ACTIONS.startServiceLogin : ACTIONS.startSourceLogin,
-    ...(("tag" in entry) ? { "data-service": entry.tag } : { "data-url": "https://" + entry.domain + "/" }), type: "button" }) +
-    (closesDropdown ? " " + menuHideAttributes(LOGIN_ALERT_MENU) : "");
+  const login = html(serializeAttrs({ "class": "btn btn-primary btn-sm", "data-click-action": ("tag" in entry) ? ACTIONS.startServiceLogin : ACTIONS.startSourceLogin,
+    ...(("tag" in entry) ? { "data-service": entry.tag } : { "data-url": "https://" + entry.domain + "/" }),
+    type: "button" }), closesDropdown ? html(" ", menuHideAttributes(LOGIN_ALERT_MENU)) : "");
 
   // A dismissal never lifts a stop, which only a confirmed login check, a verified mark or, for a TV Everywhere login's stop, its retry does, so a record's row
   // showing a stopped automatic login or TV Everywhere login offers Log in alone. The row reads the stops its entry carries, which collectLoginAlerts sets only while
   // the record's automatic login is on, so a stopped record with the setting off keeps its Dismiss. A site's row keeps its Dismiss whatever stop it shows: it
   // stands only while the site needs login, and the dismissal clears that flag and leaves the stop.
   const offersDismiss = !("tag" in entry) || ((entry.stop === undefined) && (entry.tvEverywhereLoginStop === undefined));
-  const dismiss = offersDismiss ? "<button" + serializeAttrs({ "class": "btn btn-secondary btn-sm", "data-click-action": ACTIONS.dismissServiceLogin,
-    ...(("tag" in entry) ? { "data-service": entry.tag } : { "data-domain": entry.domain }), type: "button" }) + ">Dismiss</button>" : "";
-  const logIn = "<button" + login + ">Log in</button>";
+  const dismiss = offersDismiss ? html("<button", serializeAttrs({ "class": "btn btn-secondary btn-sm", "data-click-action": ACTIONS.dismissServiceLogin,
+    ...(("tag" in entry) ? { "data-service": entry.tag } : { "data-domain": entry.domain }), type: "button" }), ">Dismiss</button>") : "";
+  const logIn = html("<button", login, ">Log in</button>");
 
-  return "<span class=\"login-alert-actions\">" + (closesDropdown ? dismiss + logIn : logIn + dismiss) + "</span>";
+  return html("<span class=\"login-alert-actions\">", closesDropdown ? html(dismiss, logIn) : html(logIn, dismiss), "</span>");
 }
 
 /**
@@ -394,12 +395,12 @@ function renderServiceButtons({ closesDropdown, entry }: { closesDropdown: boole
  * @param options.words - The markup that follows the service's name.
  * @returns The row's HTML.
  */
-function renderServiceRow({ closesDropdown, entry, link, words }: { closesDropdown: boolean; entry: LoginAlertEntry; link: string; words: string }): string {
+function renderServiceRow({ closesDropdown, entry, link, words }: { closesDropdown: boolean; entry: LoginAlertEntry; link: Markup; words: Markup }): Markup {
 
   const { domain, iconUrl, name } = entry;
 
-  return "<div class=\"login-alert-row\"><span class=\"login-alert-service\">" + serviceDisplaySpan(name, domain, iconUrl, true) + "</span>" + words + link +
-    renderServiceButtons({ closesDropdown, entry }) + "</div>";
+  return html("<div class=\"login-alert-row\"><span class=\"login-alert-service\">", serviceDisplaySpan(name, domain, iconUrl, true), "</span>", words, link,
+    renderServiceButtons({ closesDropdown, entry }), "</div>");
 }
 
 /**
@@ -409,15 +410,15 @@ function renderServiceRow({ closesDropdown, entry, link, words }: { closesDropdo
  * @param entry - The subject.
  * @returns The link's HTML, or an empty string when the entry names no switch.
  */
-function setUpLinkOf({ setUpTag }: LoginAlertEntry): string {
+function setUpLinkOf({ setUpTag }: LoginAlertEntry): Markup {
 
   if(setUpTag === undefined) {
 
-    return "";
+    return html();
   }
 
-  return "<a class=\"login-alert-setup\" href=\"#channels/services/" + escapeHtml(setUpTag) + "\">" +
-    (linksThroughTvProvider(setUpTag) ? SET_UP_TV_EVERYWHERE_LABEL : SET_UP_LABEL) + "</a>";
+  return html("<a class=\"login-alert-setup\" href=\"#channels/services/", escapeHtml(setUpTag), "\">",
+    linksThroughTvProvider(setUpTag) ? SET_UP_TV_EVERYWHERE_LABEL : SET_UP_LABEL, "</a>");
 }
 
 /**
@@ -430,9 +431,9 @@ function setUpLinkOf({ setUpTag }: LoginAlertEntry): string {
  * @param options.sentence - What PrismCast couldn't finish, around the name it is handed: loginStopSentence or linkStopSentence.
  * @returns The line's words.
  */
-function stopLineWords({ name, reason, sentence }: { name: string; reason: string; sentence: (name: string) => string }): string {
+function stopLineWords({ name, reason, sentence }: { name: string; reason: Markup; sentence: (name: Markup) => Markup }): Markup {
 
-  return " <span class=\"login-alert-words\">needs you to log in. " + sentence(escapeHtml(name)) + " " + reason + "</span>";
+  return html(" <span class=\"login-alert-words\">needs you to log in. ", sentence(escapeHtml(name)), " ", reason, "</span>");
 }
 
 /**
@@ -443,7 +444,7 @@ function stopLineWords({ name, reason, sentence }: { name: string; reason: strin
  * @param entry - The subject.
  * @returns The line's words.
  */
-function lineWordsOf(entry: LoginAlertEntry): string {
+function lineWordsOf(entry: LoginAlertEntry): Markup {
 
   if(entry.ask !== undefined) {
 
@@ -476,7 +477,7 @@ export function renderLoginAlert(entries: readonly LoginAlertEntry[]): LoginAler
 
   if(entries.length === 0) {
 
-    return { badge: "", lines: "", menu: "", serviceLogins };
+    return { badge: "", lines: html(), menu: html(), serviceLogins };
   }
 
   const count = entries.length;
@@ -485,8 +486,8 @@ export function renderLoginAlert(entries: readonly LoginAlertEntry[]): LoginAler
   // An Overview line and a menu row are the same row. Only the line states the sentence, because the menu opens under a badge that already says it, and a
   // service whose page asks for something besides a login says its login is unfinished, and one whose automatic login stopped or met a login page too slow to
   // load says why. Only the line carries the link to a switch, which the Services tab opens beside the switch's note.
-  const lines = entries.map((entry) => renderServiceRow({ closesDropdown: false, entry, link: setUpLinkOf(entry), words: lineWordsOf(entry) })).join("");
-  const menu = entries.map((entry) => renderServiceRow({ closesDropdown: true, entry, link: "", words: "" })).join("");
+  const lines = joinMarkup(entries.map((entry) => renderServiceRow({ closesDropdown: false, entry, link: setUpLinkOf(entry), words: lineWordsOf(entry) })));
+  const menu = joinMarkup(entries.map((entry) => renderServiceRow({ closesDropdown: true, entry, link: html(), words: html() })));
 
   return { badge, lines, menu, serviceLogins };
 }
@@ -501,21 +502,21 @@ export function renderLoginAlert(entries: readonly LoginAlertEntry[]): LoginAler
  * @param tag - The service's tag.
  * @returns The place's HTML.
  */
-export function renderServiceLoginButton(tag: string): string {
+export function renderServiceLoginButton(tag: string): Markup {
 
   const signIn = getSignIn(tag);
-  const place = (content: string): string => "<span class=\"service-login-icon\" data-service-login=\"" + escapeHtml(tag) + "\">" + content + "</span>";
+  const place = (content: Markup): Markup => html("<span class=\"service-login-icon\" data-service-login=\"", escapeHtml(tag), "\">", content, "</span>");
 
   if(!signIn) {
 
-    return place("<span class=\"btn-icon-placeholder\"></span>");
+    return place(html("<span class=\"btn-icon-placeholder\"></span>"));
   }
 
   const status = getSignInState({ id: signIn.id, kind: "signIn" })?.status ?? "notVerified";
 
-  return place("<button" + serializeAttrs({ "aria-label": "Log in to " + signIn.name, "class": "btn-icon btn-icon-login" + loginStateClass(status),
+  return place(html("<button", serializeAttrs({ "aria-label": "Log in to " + signIn.name, "class": "btn-icon btn-icon-login" + loginStateClass(status),
     "data-click-action": ACTIONS.startServiceLogin, "data-service": tag, "data-service-control": "sign-in",
-    title: "Log in to " + signIn.name + ". " + LOGIN_STATE_WORDS[status] + ".", type: "button" }) + ">" + ICON_LOGIN + "</button>");
+    title: "Log in to " + signIn.name + ". " + LOGIN_STATE_WORDS[status] + ".", type: "button" }), ">", ICON_LOGIN, "</button>"));
 }
 
 /**

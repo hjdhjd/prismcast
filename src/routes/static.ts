@@ -2,13 +2,14 @@
  *
  * static.ts: The content-hashed route for the compiled page modules and shared files.
  */
+import { html, joinMarkup, serializeAttrs } from "../utils/markup.shared.ts";
 import { join, posix, relative, sep } from "node:path";
 import { readFile, readdir } from "node:fs/promises";
 import type { Express } from "express";
+import type { Markup } from "../utils/markup.shared.ts";
 import type { Nullable } from "../types/index.ts";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { serializeAttrs } from "../utils/markup.shared.ts";
 
 /* This module serves the code the browser runs as files: every compiled page module, a .js file under webui/, and every compiled shared file, a file anywhere
  * named *.shared.js, each at /static/<token>/<path> under the compiled tree, where the token is a hash of every served file's path and bytes. A page names its
@@ -237,7 +238,7 @@ export async function staticUrl(path: string): Promise<string> {
  * @returns The tag.
  * @throws The load's error when the snapshot cannot be read.
  */
-export async function moduleTag(path: string, attributes: Readonly<Record<string, string>> = {}): Promise<string> {
+export async function moduleTag(path: string, attributes: Readonly<Record<string, string>> = {}): Promise<Markup> {
 
   return scriptTag((await currentSnapshot()).token, path, attributes);
 }
@@ -249,9 +250,9 @@ export async function moduleTag(path: string, attributes: Readonly<Record<string
  * @param attributes - The attributes the tag carries beside its own.
  * @returns The tag.
  */
-function scriptTag(token: string, path: string, attributes: Readonly<Record<string, string>>): string {
+function scriptTag(token: string, path: string, attributes: Readonly<Record<string, string>>): Markup {
 
-  return "<script" + serializeAttrs({ blocking: "render", src: addressUnder(token, path), type: "module", ...attributes }) + "></script>";
+  return html("<script", serializeAttrs({ blocking: "render", src: addressUnder(token, path), type: "module", ...attributes }), "></script>");
 }
 
 /**
@@ -262,12 +263,12 @@ function scriptTag(token: string, path: string, attributes: Readonly<Record<stri
  * @returns The links and the tag, one to a line.
  * @throws The load's error when the snapshot cannot be read.
  */
-export async function entryTags(entry: string): Promise<string> {
+export async function entryTags(entry: string): Promise<Markup> {
 
   const { graphs, token } = await currentSnapshot();
-  const links = (graphs.get(entry) ?? []).map((path) => "<link" + serializeAttrs({ href: addressUnder(token, path), rel: "modulepreload" }) + ">");
+  const links = (graphs.get(entry) ?? []).map((path) => html("<link", serializeAttrs({ href: addressUnder(token, path), rel: "modulepreload" }), ">"));
 
-  return [ ...links, scriptTag(token, entry, {}) ].join("\n");
+  return joinMarkup([ ...links, scriptTag(token, entry, {}) ], "\n");
 }
 
 /**

@@ -4,15 +4,16 @@
  * the Services tab's save queue and, on its Save & Test, tested at once.
  */
 import type { DomainMapping, ProfileListing, ProfileWizardData, ProfileWrite, StoredProfile } from "../../routes/config/services.shared.ts";
-import { attributeOf, elementIn, pageElement } from "../kit/dom.ts";
+import { attributeOf, elementIn, insertMarkup, pageElement, placeMarkup } from "../kit/dom.ts";
+import { escapeHtml, html, joinMarkup } from "../../utils/markup.shared.ts";
 import { extractErrorMessage, postJson, readAnswer } from "../kit/answers.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import type { Markup } from "../../utils/markup.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import type { TestSelectors } from "./test.ts";
 import type { WizardController } from "../kit/wizard.ts";
 import { applyProfilePanel } from "./panel.ts";
 import { createWizardController } from "../kit/wizard.ts";
-import { escapeHtml } from "../../utils/markup.shared.ts";
 import { queueServicesSave } from "../services/saveQueue.ts";
 import { readPageData } from "../kit/pageData.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
@@ -174,60 +175,61 @@ function autoServiceTag(name: string): string {
  * @param state - The wizard's state.
  * @returns The fields' markup.
  */
-function strategyFieldsHtml(state: ProfileWizardState): string {
+function strategyFieldsHtml(state: ProfileWizardState): Markup {
 
   const strategy = registries().strategies.find((each) => each.id === state.strategy);
 
   if(!strategy || (strategy.fields.length === 0)) {
 
-    return "";
+    return html();
   }
 
-  let html = "<hr class=\"wizard-divider\">";
+  const markup: Markup[] = [html("<hr class=\"wizard-divider\">")];
 
   for(const field of strategy.fields) {
 
     const value = state.strategyFields[field.id];
+    const safeId = escapeHtml(field.id);
 
     if(field.type === "text") {
 
       const optional = field.required ? "" : " <span class=\"wizard-label-note\">(optional)</span>";
 
-      html += "<div class=\"field-group\">";
-      html += "<label class=\"wizard-label\" for=\"wizard-sf-" + field.id + "\">" + field.label + optional + "</label>";
-      html += "<input type=\"text\" class=\"form-input\" id=\"wizard-sf-" + field.id + "\" data-field=\"" + field.id + "\" value=\"" +
-        escapeHtml((typeof value === "string") ? value : "") + "\"";
+      markup.push(html("<div class=\"field-group\">"));
+      markup.push(html("<label class=\"wizard-label\" for=\"wizard-sf-", safeId, "\">", escapeHtml(field.label), optional, "</label>"));
+      markup.push(html("<input type=\"text\" class=\"form-input\" id=\"wizard-sf-", safeId, "\" data-field=\"", safeId, "\" value=\"",
+        escapeHtml((typeof value === "string") ? value : ""), "\""));
 
       if(field.placeholder) {
 
-        html += " placeholder=\"" + escapeHtml(field.placeholder) + "\"";
+        markup.push(html(" placeholder=\"", escapeHtml(field.placeholder), "\""));
       }
 
-      html += ">";
+      markup.push(html(">"));
 
       if(field.hint) {
 
-        html += "<div class=\"field-hint\">" + field.hint + "</div>";
+        markup.push(html("<div class=\"field-hint\">", escapeHtml(field.hint), "</div>"));
       }
 
-      html += "</div>";
+      markup.push(html("</div>"));
 
       continue;
     }
 
-    html += "<label class=\"wizard-flag\">";
-    html += "<input type=\"checkbox\" data-field=\"" + field.id + "\"" + (value ? " checked" : "") + " data-change-action=\"" + ACTIONS.toggleStrategyField + "\">";
-    html += "<div><div class=\"wizard-flag-label\">" + field.label + "</div>";
+    markup.push(html("<label class=\"wizard-flag\">"));
+    markup.push(html("<input type=\"checkbox\" data-field=\"", safeId, "\"", value ? " checked" : "", " data-change-action=\"", ACTIONS.toggleStrategyField, "\">"));
+    markup.push(html("<div><div class=\"wizard-flag-label\">", escapeHtml(field.label), "</div>"));
 
     if(field.hint) {
 
-      html += "<div class=\"wizard-flag-desc\">" + field.hint + "</div>";
+      markup.push(html("<div class=\"wizard-flag-desc\">", escapeHtml(field.hint), "</div>"));
     }
 
-    html += "</div></label>";
+    markup.push(html("</div></label>"));
   }
 
-  return html;
+  return joinMarkup(markup);
 }
 
 /**
@@ -296,7 +298,7 @@ function chooseProfileStrategy(radio: HTMLInputElement): void {
   const fields = pageElement("#wizard-strategy-fields", HTMLElement);
 
   state.strategy = radio.value;
-  fields.innerHTML = strategyFieldsHtml(state);
+  placeMarkup(fields, strategyFieldsHtml(state));
   bindStrategyFields(state, fields);
 }
 
@@ -306,30 +308,31 @@ function chooseProfileStrategy(radio: HTMLInputElement): void {
  * @param index - The row's place.
  * @returns The row's markup.
  */
-function domainRowHtml(domain: WizardDomain, index: number): string {
+function domainRowHtml(domain: WizardDomain, index: number): Markup {
 
-  let html = "<div class=\"wizard-domain-row\" data-domain-idx=\"" + String(index) + "\">";
+  const markup: Markup[] = [html("<div class=\"wizard-domain-row\" data-domain-idx=\"", index, "\">")];
 
-  html += "<div class=\"field-group\">";
-  html += "<label class=\"wizard-label\">Domain</label>";
-  html += "<input type=\"text\" class=\"form-input domain-input\" value=\"" + escapeHtml(domain.domain) + "\" placeholder=\"e.g., watch.sling.com\">";
-  html += "</div>";
-  html += "<div class=\"field-group\">";
-  html += "<label class=\"wizard-label\">Service Name</label>";
-  html += "<input type=\"text\" class=\"form-input provider-input\" value=\"" + escapeHtml(domain.service) + "\" placeholder=\"e.g., Sling TV\">";
-  html += "</div>";
-  html += "<div class=\"field-group\">";
-  html += "<label class=\"wizard-label\">Service Tag <span class=\"wizard-label-note\">(auto-filled)</span></label>";
-  html += "<input type=\"text\" class=\"form-input provider-tag-input\" value=\"" + escapeHtml(domain.serviceTag) + "\" placeholder=\"auto-generated\">";
-  html += "<div class=\"field-hint\">Identifier for the service on your list. Auto-generated from the service name.</div>";
-  html += "</div>";
-  html += "<div class=\"field-group\">";
-  html += "<label class=\"wizard-label\">Icon Address <span class=\"wizard-label-note\">(optional)</span></label>";
-  html += "<input type=\"text\" class=\"form-input icon-url-input\" value=\"" + escapeHtml(domain.iconUrl) + "\" placeholder=\"e.g., https://example.com/icon.png\">";
-  html += "<div class=\"field-hint\">The address of an icon for the service, which PrismCast shows in place of guessing one from the domain.</div>";
-  html += "</div>";
+  markup.push(html("<div class=\"field-group\">"));
+  markup.push(html("<label class=\"wizard-label\">Domain</label>"));
+  markup.push(html("<input type=\"text\" class=\"form-input domain-input\" value=\"", escapeHtml(domain.domain), "\" placeholder=\"e.g., watch.sling.com\">"));
+  markup.push(html("</div>"));
+  markup.push(html("<div class=\"field-group\">"));
+  markup.push(html("<label class=\"wizard-label\">Service Name</label>"));
+  markup.push(html("<input type=\"text\" class=\"form-input provider-input\" value=\"", escapeHtml(domain.service), "\" placeholder=\"e.g., Sling TV\">"));
+  markup.push(html("</div>"));
+  markup.push(html("<div class=\"field-group\">"));
+  markup.push(html("<label class=\"wizard-label\">Service Tag <span class=\"wizard-label-note\">(auto-filled)</span></label>"));
+  markup.push(html("<input type=\"text\" class=\"form-input provider-tag-input\" value=\"", escapeHtml(domain.serviceTag), "\" placeholder=\"auto-generated\">"));
+  markup.push(html("<div class=\"field-hint\">Identifier for the service on your list. Auto-generated from the service name.</div>"));
+  markup.push(html("</div>"));
+  markup.push(html("<div class=\"field-group\">"));
+  markup.push(html("<label class=\"wizard-label\">Icon Address <span class=\"wizard-label-note\">(optional)</span></label>"));
+  markup.push(html("<input type=\"text\" class=\"form-input icon-url-input\" value=\"", escapeHtml(domain.iconUrl),
+    "\" placeholder=\"e.g., https://example.com/icon.png\">"));
+  markup.push(html("<div class=\"field-hint\">The address of an icon for the service, which PrismCast shows in place of guessing one from the domain.</div>"));
+  markup.push(html("</div>"));
 
-  return html + "</div>";
+  return html(joinMarkup(markup), "</div>");
 }
 
 /**
@@ -381,7 +384,7 @@ function addWizardDomain(): void {
 
   const index = state.domains.push(domain) - 1;
 
-  addButton.insertAdjacentHTML("beforebegin", domainRowHtml(domain, index));
+  insertMarkup(addButton, "beforebegin", domainRowHtml(domain, index));
   bindDomainRow(pageElement(".wizard-domain-row[data-domain-idx=\"" + String(index) + "\"]", HTMLElement), domain);
 }
 
@@ -443,17 +446,18 @@ function attachProfileHandlers(state: ProfileWizardState): void {
  * @param state - The wizard's state.
  * @returns The step's markup.
  */
-function baseStepHtml(state: ProfileWizardState): string {
+function baseStepHtml(state: ProfileWizardState): Markup {
 
   const { categories, profiles } = registries();
-  let html = "<div class=\"field-group\">";
+  const markup: Markup[] = [html("<div class=\"field-group\">")];
 
-  html += "<label class=\"wizard-label\" for=\"wizard-profile-name\">Profile Name</label>";
-  html += "<input type=\"text\" class=\"form-input\" id=\"wizard-profile-name\" value=\"" + escapeHtml(state.profileName) + "\" placeholder=\"e.g., myService\"" +
-    (state.editMode ? " readonly" : "") + ">";
-  html += "<div class=\"field-hint\">" + (state.editMode ? "Profile name cannot be changed." : "Unique identifier. Letters, numbers, and hyphens only.") + "</div>";
-  html += "</div>";
-  html += "<label class=\"wizard-label\">Base Profile</label>";
+  markup.push(html("<label class=\"wizard-label\" for=\"wizard-profile-name\">Profile Name</label>"));
+  markup.push(html("<input type=\"text\" class=\"form-input\" id=\"wizard-profile-name\" value=\"", escapeHtml(state.profileName), "\" placeholder=\"e.g., myService\"",
+    state.editMode ? " readonly" : "", ">"));
+  markup.push(html("<div class=\"field-hint\">", state.editMode ? "Profile name cannot be changed." : "Unique identifier. Letters, numbers, and hyphens only.",
+    "</div>"));
+  markup.push(html("</div>"));
+  markup.push(html("<label class=\"wizard-label\">Base Profile</label>"));
 
   for(const category of categories) {
 
@@ -464,29 +468,29 @@ function baseStepHtml(state: ProfileWizardState): string {
       continue;
     }
 
-    html += "<div class=\"wizard-profile-category\">";
-    html += "<h4>" + category.title + "</h4>";
+    markup.push(html("<div class=\"wizard-profile-category\">"));
+    markup.push(html("<h4>", escapeHtml(category.title), "</h4>"));
 
     if(category.description) {
 
-      html += "<div class=\"wizard-category-desc\">" + escapeHtml(category.description) + "</div>";
+      markup.push(html("<div class=\"wizard-category-desc\">", escapeHtml(category.description), "</div>"));
     }
 
     for(const option of options) {
 
-      html += "<label class=\"wizard-profile-option\">";
-      html += "<input type=\"radio\" name=\"baseProfile\" value=\"" + option.name + "\"" + ((state.baseProfile === option.name) ? " checked" : "") +
-        " data-change-action=\"" + ACTIONS.chooseBaseProfile + "\">";
-      html += "<div><div class=\"profile-option-name\">" + escapeHtml(option.name) +
-        (option.summary ? " <span class=\"profile-option-summary\">(" + escapeHtml(option.summary) + ")</span>" : "") + "</div>";
-      html += "<div class=\"profile-option-desc\">" + escapeHtml(option.description) + "</div></div>";
-      html += "</label>";
+      markup.push(html("<label class=\"wizard-profile-option\">"));
+      markup.push(html("<input type=\"radio\" name=\"baseProfile\" value=\"", escapeHtml(option.name), "\"", (state.baseProfile === option.name) ? " checked" : "",
+        " data-change-action=\"", ACTIONS.chooseBaseProfile, "\">"));
+      markup.push(html("<div><div class=\"profile-option-name\">", escapeHtml(option.name),
+        option.summary ? html(" <span class=\"profile-option-summary\">(", escapeHtml(option.summary), ")</span>") : "", "</div>"));
+      markup.push(html("<div class=\"profile-option-desc\">", escapeHtml(option.description), "</div></div>"));
+      markup.push(html("</label>"));
     }
 
-    html += "</div>";
+    markup.push(html("</div>"));
   }
 
-  return html;
+  return joinMarkup(markup);
 }
 
 /**
@@ -494,21 +498,21 @@ function baseStepHtml(state: ProfileWizardState): string {
  * @param state - The wizard's state.
  * @returns The step's markup.
  */
-function strategyStepHtml(state: ProfileWizardState): string {
+function strategyStepHtml(state: ProfileWizardState): Markup {
 
-  let html = "<label class=\"wizard-label\">Channel Selection Strategy</label>";
+  const markup: Markup[] = [html("<label class=\"wizard-label\">Channel Selection Strategy</label>")];
 
   for(const strategy of registries().strategies) {
 
-    html += "<label class=\"wizard-strategy-option\">";
-    html += "<input type=\"radio\" name=\"strategy\" value=\"" + strategy.id + "\"" + ((state.strategy === strategy.id) ? " checked" : "") +
-      " data-change-action=\"" + ACTIONS.chooseProfileStrategy + "\">";
-    html += "<div><div class=\"wizard-strategy-label\">" + strategy.name + "</div>";
-    html += "<div class=\"wizard-strategy-desc\">" + strategy.description + "</div></div>";
-    html += "</label>";
+    markup.push(html("<label class=\"wizard-strategy-option\">"));
+    markup.push(html("<input type=\"radio\" name=\"strategy\" value=\"", escapeHtml(strategy.id), "\"", (state.strategy === strategy.id) ? " checked" : "",
+      " data-change-action=\"", ACTIONS.chooseProfileStrategy, "\">"));
+    markup.push(html("<div><div class=\"wizard-strategy-label\">", escapeHtml(strategy.name), "</div>"));
+    markup.push(html("<div class=\"wizard-strategy-desc\">", escapeHtml(strategy.description), "</div></div>"));
+    markup.push(html("</label>"));
   }
 
-  return html + "<div id=\"wizard-strategy-fields\">" + strategyFieldsHtml(state) + "</div>";
+  return html(joinMarkup(markup), "<div id=\"wizard-strategy-fields\">", strategyFieldsHtml(state), "</div>");
 }
 
 /**
@@ -516,34 +520,37 @@ function strategyStepHtml(state: ProfileWizardState): string {
  * @param state - The wizard's state.
  * @returns The step's markup.
  */
-function fieldsStepHtml(state: ProfileWizardState): string {
+function fieldsStepHtml(state: ProfileWizardState): Markup {
 
   const { fields } = registries();
-  let html = "<label class=\"wizard-label\">Profile Flags</label>";
+  const markup: Markup[] = [html("<label class=\"wizard-label\">Profile Flags</label>")];
 
-  html += "<div class=\"field-hint\">These override the base profile. Only change what differs from " + state.baseProfile + ".</div>";
+  markup.push(html("<div class=\"field-hint\">These override the base profile. Only change what differs from ", escapeHtml(state.baseProfile), ".</div>"));
 
   for(const field of fields.filter((each) => each.type === "boolean")) {
 
-    html += "<label class=\"wizard-flag\">";
-    html += "<input type=\"checkbox\" name=\"flag-" + field.id + "\"" + (state.flags[field.id] ? " checked" : "") + " data-change-action=\"" +
-      ACTIONS.toggleProfileFlag + "\">";
-    html += "<div><div class=\"wizard-flag-label\">" + field.label + "</div>";
-    html += "<div class=\"wizard-flag-desc\">" + String(field.description) + "</div></div>";
-    html += "</label>";
+    markup.push(html("<label class=\"wizard-flag\">"));
+    markup.push(html("<input type=\"checkbox\" name=\"flag-", escapeHtml(field.id), "\"", state.flags[field.id] ? " checked" : "", " data-change-action=\"",
+      ACTIONS.toggleProfileFlag, "\">"));
+    markup.push(html("<div><div class=\"wizard-flag-label\">", escapeHtml(field.label), "</div>"));
+    markup.push(html("<div class=\"wizard-flag-desc\">", escapeHtml(String(field.description)), "</div></div>"));
+    markup.push(html("</label>"));
   }
 
   for(const field of fields.filter((each) => each.type === "text")) {
 
-    html += "<div class=\"field-group wizard-flag-field\">";
-    html += "<label class=\"wizard-label\" for=\"wizard-field-" + field.id + "\">" + field.label + " <span class=\"wizard-label-note\">(optional)</span></label>";
-    html += "<input type=\"text\" class=\"form-input wizard-field-input\" data-field-id=\"" + field.id + "\" id=\"wizard-field-" + field.id + "\" value=\"" +
-      escapeHtml(state.fieldValues[field.id] ?? "") + "\" placeholder=\"" + escapeHtml(field.placeholder ?? "") + "\">";
-    html += "<div class=\"field-hint\">" + (field.hint ?? "") + "</div>";
-    html += "</div>";
+    const safeId = escapeHtml(field.id);
+
+    markup.push(html("<div class=\"field-group wizard-flag-field\">"));
+    markup.push(html("<label class=\"wizard-label\" for=\"wizard-field-", safeId, "\">", escapeHtml(field.label),
+      " <span class=\"wizard-label-note\">(optional)</span></label>"));
+    markup.push(html("<input type=\"text\" class=\"form-input wizard-field-input\" data-field-id=\"", safeId, "\" id=\"wizard-field-", safeId, "\" value=\"",
+      escapeHtml(state.fieldValues[field.id] ?? ""), "\" placeholder=\"", escapeHtml(field.placeholder ?? ""), "\">"));
+    markup.push(html("<div class=\"field-hint\">", escapeHtml(field.hint ?? ""), "</div>"));
+    markup.push(html("</div>"));
   }
 
-  return html;
+  return joinMarkup(markup);
 }
 
 /**
@@ -551,19 +558,19 @@ function fieldsStepHtml(state: ProfileWizardState): string {
  * @param state - The wizard's state.
  * @returns The step's markup.
  */
-function reviewStepHtml(state: ProfileWizardState): string {
+function reviewStepHtml(state: ProfileWizardState): Markup {
 
   const { fields, strategies } = registries();
-  const domainList = state.domains.filter((domain) => domain.domain).map((domain) => escapeHtml(domain.domain)).join(", ");
-  const serviceList = state.domains.filter((domain) => domain.service).map((domain) => escapeHtml(domain.service)).join(", ");
-  let html = "<label class=\"wizard-label\">Review</label>";
+  const domainList = joinMarkup(state.domains.filter((domain) => domain.domain).map((domain) => escapeHtml(domain.domain)), ", ");
+  const serviceList = joinMarkup(state.domains.filter((domain) => domain.service).map((domain) => escapeHtml(domain.service)), ", ");
+  const markup: Markup[] = [html("<label class=\"wizard-label\">Review</label>")];
 
-  html += "<table class=\"wizard-review-table\">";
-  html += "<tr><td>Profile</td><td>" + escapeHtml(state.profileName) + "</td></tr>";
-  html += "<tr><td>Extends</td><td>" + escapeHtml(state.baseProfile) + "</td></tr>";
-  html += "<tr><td>Strategy</td><td>" + escapeHtml(state.strategy) + "</td></tr>";
-  html += "<tr><td>Domain(s)</td><td>" + (domainList || "none") + "</td></tr>";
-  html += "<tr><td>Service</td><td>" + (serviceList || "none") + "</td></tr>";
+  markup.push(html("<table class=\"wizard-review-table\">"));
+  markup.push(html("<tr><td>Profile</td><td>", escapeHtml(state.profileName), "</td></tr>"));
+  markup.push(html("<tr><td>Extends</td><td>", escapeHtml(state.baseProfile), "</td></tr>"));
+  markup.push(html("<tr><td>Strategy</td><td>", escapeHtml(state.strategy), "</td></tr>"));
+  markup.push(html("<tr><td>Domain(s)</td><td>", domainList || "none", "</td></tr>"));
+  markup.push(html("<tr><td>Service</td><td>", serviceList || "none", "</td></tr>"));
 
   const strategy = (state.strategy === "none") ? undefined : strategies.find((each) => each.id === state.strategy);
 
@@ -573,10 +580,10 @@ function reviewStepHtml(state: ProfileWizardState): string {
 
     if((field.type === "text") && (typeof value === "string") && value) {
 
-      html += "<tr><td>" + escapeHtml(field.label.replace(CSS_LABEL_SUFFIX, "")) + "</td><td><code>" + escapeHtml(value) + "</code></td></tr>";
+      markup.push(html("<tr><td>", escapeHtml(field.label.replace(CSS_LABEL_SUFFIX, "")), "</td><td><code>", escapeHtml(value), "</code></td></tr>"));
     } else if((field.type === "boolean") && value) {
 
-      html += "<tr><td>" + escapeHtml(field.label) + "</td><td>Yes</td></tr>";
+      markup.push(html("<tr><td>", escapeHtml(field.label), "</td><td>Yes</td></tr>"));
     }
   }
 
@@ -584,7 +591,7 @@ function reviewStepHtml(state: ProfileWizardState): string {
 
   if(flagNames.length > 0) {
 
-    html += "<tr><td>Flags</td><td>" + escapeHtml(flagNames.join(", ")) + "</td></tr>";
+    markup.push(html("<tr><td>Flags</td><td>", escapeHtml(flagNames.join(", ")), "</td></tr>"));
   }
 
   for(const field of fields.filter((each) => each.type === "text")) {
@@ -593,17 +600,17 @@ function reviewStepHtml(state: ProfileWizardState): string {
 
     if(value) {
 
-      html += "<tr><td>" + escapeHtml(field.label.replace(CSS_LABEL_SUFFIX, "")) + "</td><td><code>" + escapeHtml(value) + "</code></td></tr>";
+      markup.push(html("<tr><td>", escapeHtml(field.label.replace(CSS_LABEL_SUFFIX, "")), "</td><td><code>", escapeHtml(value), "</code></td></tr>"));
     }
   }
 
-  html += "</table>";
-  html += "<div class=\"field-group wizard-review-field\">";
-  html += "<label class=\"wizard-label\" for=\"wizard-description\">Description <span class=\"wizard-label-note\">(optional)</span></label>";
-  html += "<textarea class=\"form-input\" id=\"wizard-description\" placeholder=\"Optional description for documentation.\">" + escapeHtml(state.description) +
-    "</textarea>";
+  markup.push(html("</table>"));
+  markup.push(html("<div class=\"field-group wizard-review-field\">"));
+  markup.push(html("<label class=\"wizard-label\" for=\"wizard-description\">Description <span class=\"wizard-label-note\">(optional)</span></label>"));
+  markup.push(html("<textarea class=\"form-input\" id=\"wizard-description\" placeholder=\"Optional description for documentation.\">", escapeHtml(state.description),
+    "</textarea>"));
 
-  return html + "</div>";
+  return html(joinMarkup(markup), "</div>");
 }
 
 /**
@@ -631,46 +638,46 @@ function renderProfileStep(step: number): void {
 
     case 1: {
 
-      content.innerHTML = baseStepHtml(state);
+      placeMarkup(content, baseStepHtml(state));
 
       break;
     }
 
     case 2: {
 
-      content.innerHTML = strategyStepHtml(state);
+      placeMarkup(content, strategyStepHtml(state));
 
       break;
     }
 
     case 3: {
 
-      content.innerHTML = fieldsStepHtml(state);
+      placeMarkup(content, fieldsStepHtml(state));
 
       break;
     }
 
     case 4: {
 
-      content.innerHTML = "<label class=\"wizard-label\">Domain Mapping</label>" +
-        "<div class=\"field-hint\">Map a streaming site domain to this profile.</div>" +
-        state.domains.map((domain, index) => domainRowHtml(domain, index)).join("") +
-        "<button type=\"button\" class=\"btn-link wizard-add-domain\" id=\"wizard-add-domain-btn\" data-click-action=\"" + ACTIONS.addWizardDomain +
-        "\">+ Add another domain</button>";
+      placeMarkup(content, html("<label class=\"wizard-label\">Domain Mapping</label>",
+        "<div class=\"field-hint\">Map a streaming site domain to this profile.</div>",
+        joinMarkup(state.domains.map((domain, index) => domainRowHtml(domain, index))),
+        "<button type=\"button\" class=\"btn-link wizard-add-domain\" id=\"wizard-add-domain-btn\" data-click-action=\"", ACTIONS.addWizardDomain,
+        "\">+ Add another domain</button>"));
 
       break;
     }
 
     case 5: {
 
-      content.innerHTML = reviewStepHtml(state);
+      placeMarkup(content, reviewStepHtml(state));
 
       break;
     }
 
     default: {
 
-      content.innerHTML = "";
+      content.replaceChildren();
     }
   }
 

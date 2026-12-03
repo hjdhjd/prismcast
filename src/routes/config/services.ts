@@ -5,7 +5,7 @@
 import type { DomainConfig, SiteProfile } from "../../types/index.ts";
 import type { Express, Request, Response } from "express";
 import { ICON_ADD, ICON_DELETE, ICON_EDIT, ICON_EXPORT, ICON_IMPORT } from "../icons.ts";
-import { LOG, escapeHtml, evaluateWithAbort, formatError, isPlainObject, readTextField, sanitizeString, sanitizeStringFields,
+import { LOG, escapeHtml, evaluateWithAbort, formatError, html, isPlainObject, joinMarkup, readTextField, sanitizeString, sanitizeStringFields,
   stringifySorted } from "../../utils/index.ts";
 import { PROFILE_EXPORT_BUTTON_ID, PROFILE_EXPORT_DIALOG_ID } from "./services.shared.ts";
 import type { PackImport, ProfileTestEnd,ProfileWizardData, ProfileWrite, SelectorCheck, WizardFieldDescriptor, WizardStrategy } from "./services.shared.ts";
@@ -22,6 +22,7 @@ import { readSignedRecord, signRecord } from "./http/signedRecord.ts";
 import { ACTIONS } from "../clientActions.shared.ts";
 import type { DeletedProfile } from "../../config/userProfiles.ts";
 import { FileStoreRefusalError } from "../../config/persistence.ts";
+import type { Markup } from "../../utils/index.ts";
 import { PROFILE_CATEGORIES } from "../../types/index.ts";
 import type { ProfileInfo } from "../../config/profiles.ts";
 import type { UndoableAnswer } from "./http/envelope.shared.ts";
@@ -72,18 +73,18 @@ function countOf(counts: Record<string, number>, key: string): number {
  * profile and goes with the last.
  * @returns HTML for the toolbar.
  */
-export function generateProfileToolbar(): string {
+export function generateProfileToolbar(): Markup {
 
   const hasProfiles = Object.keys(getUserProfiles()).length > 0;
 
-  return [
-    "<div class=\"profile-toolbar\">",
-    "<button type=\"button\" class=\"btn btn-secondary toolbar-icon-btn\" data-click-action=\"" + ACTIONS.startServiceImport + "\">" + ICON_IMPORT + " Import</button>",
-    "<button type=\"button\" class=\"btn btn-secondary toolbar-icon-btn\" id=\"" + PROFILE_EXPORT_BUTTON_ID + "\" data-click-action=\"" +
-      ACTIONS.startServiceExport + "\"" + (hasProfiles ? "" : " hidden") + ">" + ICON_EXPORT + " Export</button>",
-    "<button type=\"button\" class=\"btn btn-primary toolbar-icon-btn\" data-click-action=\"" + ACTIONS.openWizard + "\">" + ICON_ADD + " New Profile</button>",
-    "</div>"
-  ].join("\n");
+  return joinMarkup([
+    html("<div class=\"profile-toolbar\">"),
+    html("<button type=\"button\" class=\"btn btn-secondary toolbar-icon-btn\" data-click-action=\"", ACTIONS.startServiceImport, "\">", ICON_IMPORT, " Import</button>"),
+    html("<button type=\"button\" class=\"btn btn-secondary toolbar-icon-btn\" id=\"", PROFILE_EXPORT_BUTTON_ID, "\" data-click-action=\"",
+      ACTIONS.startServiceExport, "\"", hasProfiles ? "" : " hidden", ">", ICON_EXPORT, " Export</button>"),
+    html("<button type=\"button\" class=\"btn btn-primary toolbar-icon-btn\" data-click-action=\"", ACTIONS.openWizard, "\">", ICON_ADD, " New Profile</button>"),
+    html("</div>")
+  ], "\n");
 }
 
 /**
@@ -92,19 +93,19 @@ export function generateProfileToolbar(): string {
  * Export, stand in the toolbar generateProfileToolbar renders.
  * @returns HTML content for the Custom Profiles panel.
  */
-export function generateCustomProfilesPanel(): string {
+export function generateCustomProfilesPanel(): Markup {
 
   const userProfiles = getUserProfiles();
   const userDomains = getUserDomains();
-  const lines: string[] = [];
+  const lines: Markup[] = [];
 
   // Panel description.
-  lines.push("<div class=\"settings-panel-description\">");
-  lines.push("<p>Define custom site profiles and domain mappings to add support for streaming services not built into PrismCast.</p>");
-  lines.push("<p class=\"description-hint\">Tip: Use the <strong>Profile Builder</strong> wizard to create new profiles step by step, ");
-  lines.push("or <strong>Import</strong> a pre-made service pack shared by others. User profiles extend builtin profiles and can override ");
-  lines.push("specific behaviors like channel selection strategy or playback controls.</p>");
-  lines.push("</div>");
+  lines.push(html("<div class=\"settings-panel-description\">"));
+  lines.push(html("<p>Define custom site profiles and domain mappings to add support for streaming services not built into PrismCast.</p>"));
+  lines.push(html("<p class=\"description-hint\">Tip: Use the <strong>Profile Builder</strong> wizard to create new profiles step by step, "));
+  lines.push(html("or <strong>Import</strong> a pre-made service pack shared by others. User profiles extend builtin profiles and can override "));
+  lines.push(html("specific behaviors like channel selection strategy or playback controls.</p>"));
+  lines.push(html("</div>"));
 
   const profileKeys = Object.keys(userProfiles).sort();
 
@@ -125,16 +126,16 @@ export function generateCustomProfilesPanel(): string {
   // Empty state when no user services are installed, on a card where a table would stand.
   if(profileKeys.length === 0) {
 
-    lines.push("<div class=\"card profiles-empty\">");
-    lines.push("<div class=\"empty-state\">");
-    lines.push("<p class=\"empty-state-title\">No custom services installed</p>");
-    lines.push("<p class=\"empty-state-text\">Custom services let you add support for streaming sites not built into PrismCast. ");
-    lines.push("Click <strong>New Profile</strong> to create one using the step-by-step wizard, or <strong>Import</strong> a service ");
-    lines.push("pack shared by another user.</p>");
-    lines.push("</div>");
-    lines.push("</div>");
+    lines.push(html("<div class=\"card profiles-empty\">"));
+    lines.push(html("<div class=\"empty-state\">"));
+    lines.push(html("<p class=\"empty-state-title\">No custom services installed</p>"));
+    lines.push(html("<p class=\"empty-state-text\">Custom services let you add support for streaming sites not built into PrismCast. "));
+    lines.push(html("Click <strong>New Profile</strong> to create one using the step-by-step wizard, or <strong>Import</strong> a service "));
+    lines.push(html("pack shared by another user.</p>"));
+    lines.push(html("</div>"));
+    lines.push(html("</div>"));
 
-    return lines.join("\n");
+    return joinMarkup(lines, "\n");
   }
 
   // Build a reverse lookup: profile key -> list of domains mapped to it.
@@ -160,18 +161,18 @@ export function generateCustomProfilesPanel(): string {
 
   // Service table, drawn as the channel table is in a card of the same class, which scrolls it sideways rather than widening the page when its columns are wider.
   // The profile's key reads in the mono stack, its service in the heading color and its base in the muted text.
-  lines.push("<div class=\"channel-table-wrapper profiles-table\">");
-  lines.push("<table class=\"channel-table\">");
-  lines.push("<thead><tr>");
-  lines.push("<th>Profile</th>");
-  lines.push("<th>Service</th>");
-  lines.push("<th>Base</th>");
-  lines.push("<th>Domains</th>");
-  lines.push("<th>Strategy</th>");
-  lines.push("<th>Channels</th>");
-  lines.push("<th class=\"col-actions\">Actions</th>");
-  lines.push("</tr></thead>");
-  lines.push("<tbody>");
+  lines.push(html("<div class=\"channel-table-wrapper profiles-table\">"));
+  lines.push(html("<table class=\"channel-table\">"));
+  lines.push(html("<thead><tr>"));
+  lines.push(html("<th>Profile</th>"));
+  lines.push(html("<th>Service</th>"));
+  lines.push(html("<th>Base</th>"));
+  lines.push(html("<th>Domains</th>"));
+  lines.push(html("<th>Strategy</th>"));
+  lines.push(html("<th>Channels</th>"));
+  lines.push(html("<th class=\"col-actions\">Actions</th>"));
+  lines.push(html("</tr></thead>"));
+  lines.push(html("<tbody>"));
 
   for(const key of profileKeys) {
 
@@ -188,48 +189,48 @@ export function generateCustomProfilesPanel(): string {
 
     // Service name: use the first non-empty service name from domain mappings, or a placeholder if none.
     const serviceName = domains.find((d) => d.service)?.service;
-    const serviceHtml = serviceName ? escapeHtml(serviceName) : "<span class=\"text-muted\">\u2014</span>";
+    const serviceHtml = serviceName ? escapeHtml(serviceName) : html("<span class=\"text-muted\">\u2014</span>");
 
     // Domain list: show each mapped domain, or a placeholder if none.
     const domainHtml = (domains.length > 0) ?
-      domains.map((d) => escapeHtml(d.domain)).join("<br>") :
-      "<span class=\"text-muted\">none</span>";
+      joinMarkup(domains.map((d) => escapeHtml(d.domain)), "<br>") :
+      html("<span class=\"text-muted\">none</span>");
 
-    lines.push("<tr>");
-    lines.push("<td class=\"profile-key\"><strong>" + escapeHtml(key) + "</strong></td>");
-    lines.push("<td class=\"profile-service\">" + serviceHtml + "</td>");
-    lines.push("<td class=\"text-muted\">" + escapeHtml(profile.extends ?? "\u2014") + "</td>");
-    lines.push("<td>" + domainHtml + "</td>");
-    lines.push("<td>" + escapeHtml(strategy) + "</td>");
-    lines.push("<td>" + String(count) + "</td>");
-    lines.push("<td class=\"col-actions\">");
-    lines.push("<div class=\"btn-group\">");
-    lines.push("<button type=\"button\" class=\"btn-icon btn-icon-edit\" title=\"Edit\" aria-label=\"Edit profile " + escapeHtml(key) + "\" " +
-      "data-click-action=\"" + ACTIONS.editUserProfile + "\" data-profile-key=\"" + escapeHtml(key) + "\">" + ICON_EDIT + "</button>");
-    lines.push("<button type=\"button\" class=\"btn-icon btn-icon-delete\" title=\"Delete\" aria-label=\"Delete profile " + escapeHtml(key) + "\" " +
-      "data-click-action=\"" + ACTIONS.deleteUserProfile + "\" data-profile-key=\"" + escapeHtml(key) + "\">" + ICON_DELETE + "</button>");
-    lines.push("</div>");
-    lines.push("</td>");
-    lines.push("</tr>");
+    lines.push(html("<tr>"));
+    lines.push(html("<td class=\"profile-key\"><strong>", escapeHtml(key), "</strong></td>"));
+    lines.push(html("<td class=\"profile-service\">", serviceHtml, "</td>"));
+    lines.push(html("<td class=\"text-muted\">", escapeHtml(profile.extends ?? "\u2014"), "</td>"));
+    lines.push(html("<td>", domainHtml, "</td>"));
+    lines.push(html("<td>", escapeHtml(strategy), "</td>"));
+    lines.push(html("<td>", count, "</td>"));
+    lines.push(html("<td class=\"col-actions\">"));
+    lines.push(html("<div class=\"btn-group\">"));
+    lines.push(html("<button type=\"button\" class=\"btn-icon btn-icon-edit\" title=\"Edit\" aria-label=\"Edit profile ", escapeHtml(key), "\" ",
+      "data-click-action=\"", ACTIONS.editUserProfile, "\" data-profile-key=\"", escapeHtml(key), "\">", ICON_EDIT, "</button>"));
+    lines.push(html("<button type=\"button\" class=\"btn-icon btn-icon-delete\" title=\"Delete\" aria-label=\"Delete profile ", escapeHtml(key), "\" ",
+      "data-click-action=\"", ACTIONS.deleteUserProfile, "\" data-profile-key=\"", escapeHtml(key), "\">", ICON_DELETE, "</button>"));
+    lines.push(html("</div>"));
+    lines.push(html("</td>"));
+    lines.push(html("</tr>"));
   }
 
-  lines.push("</tbody>");
-  lines.push("</table>");
-  lines.push("</div>");
+  lines.push(html("</tbody>"));
+  lines.push(html("</table>"));
+  lines.push(html("</div>"));
 
   // Export modal: profile checklist with select-all and include-channels toggle. The select-all row is hidden by client-side JavaScript when only one profile
   // exists since it would be redundant with the single profile checkbox. Body content is pre-rendered server-side.
-  const exportBody = [
-    "<div id=\"export-select-all-row\" class=\"export-section-header\">",
-    "<label class=\"export-option-label\">",
-    "<input type=\"checkbox\" id=\"export-select-all\" checked data-change-action=\"" + ACTIONS.toggleExportAll + "\"> Select all</label>",
-    "</div>",
-    "<div id=\"export-profile-list\"></div>",
-    "<div class=\"export-divider\"></div>",
-    "<label class=\"export-option-label\">",
-    "<input type=\"checkbox\" id=\"export-include-channels\"> Include channels</label>",
-    "<div class=\"export-hint\">Bundle the channel definitions assigned to these profiles so recipients can import a complete lineup.</div>"
-  ].join("\n");
+  const exportBody = joinMarkup([
+    html("<div id=\"export-select-all-row\" class=\"export-section-header\">"),
+    html("<label class=\"export-option-label\">"),
+    html("<input type=\"checkbox\" id=\"export-select-all\" checked data-change-action=\"", ACTIONS.toggleExportAll, "\"> Select all</label>"),
+    html("</div>"),
+    html("<div id=\"export-profile-list\"></div>"),
+    html("<div class=\"export-divider\"></div>"),
+    html("<label class=\"export-option-label\">"),
+    html("<input type=\"checkbox\" id=\"export-include-channels\"> Include channels</label>"),
+    html("<div class=\"export-hint\">Bundle the channel definitions assigned to these profiles so recipients can import a complete lineup.</div>")
+  ], "\n");
 
   lines.push(generateWizardModal({
 
@@ -243,7 +244,7 @@ export function generateCustomProfilesPanel(): string {
     title: "Export Service Profiles"
   }));
 
-  return lines.join("\n");
+  return joinMarkup(lines, "\n");
 }
 
 /**
@@ -251,7 +252,7 @@ export function generateCustomProfilesPanel(): string {
  * Save), navigation buttons, and the data block of its registries (categories, profiles, strategies, fields) for the page's wizard.
  * @returns HTML string for the wizard modal.
  */
-export function generateProfileWizardModal(): string {
+export function generateProfileWizardModal(): Markup {
 
   // Build the profile data for Step 1 radio buttons. getProfiles() returns both builtin and user-defined profiles; we narrow the set to builtin only below.
   const profiles = getProfiles();

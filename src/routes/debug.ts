@@ -4,11 +4,12 @@
  */
 import { ACTIONS_CLASS, ACTION_APPLY, ACTION_DESELECT_ALL, ACTION_SELECT_ALL, ATTR_ACTION, ATTR_CATEGORY, ATTR_GROUP, ATTR_INDETERMINATE, FORM_ID, FORM_PATTERN_ID,
   LEAF_ID_PREFIX, PANE_CLASS, PATTERN_FIELD_ID, SECTION_ID_PREFIX } from "./debug.shared.ts";
-import { DEBUG_CATEGORIES, LOG, escapeHtml, formatError, getCurrentPattern, initDebugFilter, isCategoryEnabled, readTextField, serializeAttrs } from "../utils/index.ts";
+import { DEBUG_CATEGORIES, LOG, escapeHtml, formatError, getCurrentPattern, html, initDebugFilter, isCategoryEnabled, joinMarkup, readTextField,
+  serializeAttrs } from "../utils/index.ts";
+import type { DebugCategory, Markup } from "../utils/index.ts";
 import type { Express, Request, Response } from "express";
 import { applyConfigurationChange, describeConfigurationOutcome } from "./config/save.ts";
 import { ConfigurationRejectedError } from "../config/index.ts";
-import type { DebugCategory } from "../utils/index.ts";
 import { FileStoreRefusalError } from "../config/persistence.ts";
 import { entryTags } from "./static.ts";
 import { generatePageWrapper } from "./ui.ts";
@@ -130,20 +131,20 @@ function buildCategoryNodes(): readonly CategoryNode[] {
  * @param spec - Row data description.
  * @returns The row HTML.
  */
-function renderRow(spec: RowSpec): string {
+function renderRow(spec: RowSpec): Markup {
 
-  const variantSuffix = (spec.variant === "leaf") ? "" : " debug-row--" + spec.variant;
+  const variantSuffix = (spec.variant === "leaf") ? "" : html(" debug-row--", escapeHtml(spec.variant));
   const escapedId = escapeHtml(spec.inputId);
 
-  return [
+  return joinMarkup([
 
-    "<div class=\"debug-row" + variantSuffix + "\">",
-    "<input type=\"checkbox\" id=\"" + escapedId + "\"" + serializeAttrs(spec.inputAttrs) + ">",
-    "<label for=\"" + escapedId + "\">" + escapeHtml(spec.labelText) + "</label>",
-    "<span class=\"debug-row__desc\">" + escapeHtml(spec.description) + "</span>",
+    html("<div class=\"debug-row", variantSuffix, "\">"),
+    html("<input type=\"checkbox\" id=\"", escapedId, "\"", serializeAttrs(spec.inputAttrs), ">"),
+    html("<label for=\"", escapedId, "\">", escapeHtml(spec.labelText), "</label>"),
+    html("<span class=\"debug-row__desc\">", escapeHtml(spec.description), "</span>"),
     "</div>"
 
-  ].join("\n");
+  ], "\n");
 }
 
 /**
@@ -154,7 +155,7 @@ function renderRow(spec: RowSpec): string {
  * @param someChecked - True when at least one child leaf is currently enabled; combined with !allChecked this surfaces as the checkbox's indeterminate state.
  * @returns The header row HTML.
  */
-function renderHeaderRow(prefix: string, allChecked: boolean, someChecked: boolean): string {
+function renderHeaderRow(prefix: string, allChecked: boolean, someChecked: boolean): Markup {
 
   return renderRow({
 
@@ -179,7 +180,7 @@ function renderHeaderRow(prefix: string, allChecked: boolean, someChecked: boole
  * @param leaf - The leaf category to render.
  * @returns The leaf row HTML.
  */
-function renderLeafRow(prefix: string, leaf: DebugCategory): string {
+function renderLeafRow(prefix: string, leaf: DebugCategory): Markup {
 
   return renderRow({
 
@@ -203,7 +204,7 @@ function renderLeafRow(prefix: string, leaf: DebugCategory): string {
  * @param leaf - The standalone leaf category to render.
  * @returns The standalone row HTML.
  */
-function renderStandaloneRow(leaf: DebugCategory): string {
+function renderStandaloneRow(leaf: DebugCategory): Markup {
 
   return renderRow({
 
@@ -223,19 +224,19 @@ function renderStandaloneRow(leaf: DebugCategory): string {
  * Generates the HTML body content for the debug page.
  * @returns HTML string for the page body.
  */
-function generateDebugBody(): string {
+function generateDebugBody(): Markup {
 
   const currentPattern = getCurrentPattern();
   const nodes = buildCategoryNodes();
-  const parts: string[] = [];
+  const parts: Markup[] = [];
 
-  parts.push("<div class=\"debug-container\">");
+  parts.push(html("<div class=\"debug-container\">"));
 
   // Header.
-  parts.push("<div class=\"debug-header\">");
-  parts.push("<h1>Debug Logging</h1>");
-  parts.push("<p>Select categories to enable debug output. Changes take effect immediately and are saved across restarts.</p>");
-  parts.push("</div>");
+  parts.push(html("<div class=\"debug-header\">"));
+  parts.push(html("<h1>Debug Logging</h1>"));
+  parts.push(html("<p>Select categories to enable debug output. Changes take effect immediately and are saved across restarts.</p>"));
+  parts.push(html("</div>"));
 
   // Environment variable override warning. When PRISMCAST_DEBUG is set, the env var takes precedence at startup. Changes from the UI are still saved to
   // config.json for when the env var is removed.
@@ -243,18 +244,18 @@ function generateDebugBody(): string {
 
   if(debugEnv) {
 
-    parts.push("<div class=\"debug-env-warning warning\">");
-    parts.push("<strong>PRISMCAST_DEBUG environment variable is active:</strong> <code>" + escapeHtml(debugEnv) + "</code><br>");
-    parts.push("Changes below will be saved to config.json but the environment variable takes precedence at startup. ");
-    parts.push("Remove PRISMCAST_DEBUG to use the saved filter.");
-    parts.push("</div>");
+    parts.push(html("<div class=\"debug-env-warning warning\">"));
+    parts.push(html("<strong>PRISMCAST_DEBUG environment variable is active:</strong> <code>", escapeHtml(debugEnv), "</code><br>"));
+    parts.push(html("Changes below will be saved to config.json but the environment variable takes precedence at startup. "));
+    parts.push(html("Remove PRISMCAST_DEBUG to use the saved filter."));
+    parts.push(html("</div>"));
   }
 
   // Current status.
-  parts.push("<div class=\"debug-status card\">");
-  parts.push("<div class=\"debug-status-label\">Current Filter</div>");
-  parts.push(currentPattern ? escapeHtml(currentPattern) : "<em class=\"debug-status-empty\">No debug categories enabled.</em>");
-  parts.push("</div>");
+  parts.push(html("<div class=\"debug-status card\">"));
+  parts.push(html("<div class=\"debug-status-label\">Current Filter</div>"));
+  parts.push(currentPattern ? escapeHtml(currentPattern) : html("<em class=\"debug-status-empty\">No debug categories enabled.</em>"));
+  parts.push(html("</div>"));
 
   // Action buttons. Each entry carries the semantic intent ("primary" vs. the default secondary visual treatment), the action identifier dispatched by the
   // delegated click listener on the ACTIONS_CLASS bar, and the display label. The "primary"-to-class-name mapping lives in exactly one place below, so changing
@@ -266,39 +267,39 @@ function generateDebugBody(): string {
     { action: ACTION_DESELECT_ALL, label: "Deselect All" }
   ];
 
-  parts.push("<div class=\"" + ACTIONS_CLASS + "\">");
+  parts.push(html("<div class=\"", ACTIONS_CLASS, "\">"));
 
   for(const button of actionButtons) {
 
     // Routed through serializeAttrs so the leading-space contract, HTML escaping, and conditional emission live in exactly one place - same shape the row
     // renderer uses below. Keys are listed in the source-name alphabetical order the project's sort-keys rule expects; serializeAttrs emits in insertion
     // order, so the rendered output mirrors that ordering and tests assert on attribute presence rather than positional layout.
-    parts.push("<button" + serializeAttrs({
+    parts.push(html("<button", serializeAttrs({
 
       [ATTR_ACTION]: button.action,
       "class": button.primary ? "btn btn-primary" : "btn btn-secondary",
       type: "button"
-    }) + ">" + escapeHtml(button.label) + "</button>");
+    }), ">", escapeHtml(button.label), "</button>"));
   }
 
-  parts.push("</div>");
+  parts.push(html("</div>"));
 
   // Raw pattern input.
-  parts.push("<div class=\"debug-raw\">");
-  parts.push("<label for=\"" + PATTERN_FIELD_ID + "\">PRISMCAST_DEBUG pattern</label>");
-  parts.push("<input type=\"text\" id=\"" + PATTERN_FIELD_ID + "\" class=\"form-input\" value=\"" + escapeHtml(currentPattern) + "\"");
-  parts.push(" placeholder=\"e.g. *,-streaming:ffmpeg or tuning:hulu,recovery\">");
-  parts.push("<div class=\"debug-raw-hint\">Comma-separated. Use * for all, prefix with - to exclude.</div>");
-  parts.push("</div>");
+  parts.push(html("<div class=\"debug-raw\">"));
+  parts.push(html("<label for=\"", PATTERN_FIELD_ID, "\">PRISMCAST_DEBUG pattern</label>"));
+  parts.push(html("<input type=\"text\" id=\"", PATTERN_FIELD_ID, "\" class=\"form-input\" value=\"", escapeHtml(currentPattern), "\""));
+  parts.push(html(" placeholder=\"e.g. *,-streaming:ffmpeg or tuning:hulu,recovery\">"));
+  parts.push(html("<div class=\"debug-raw-hint\">Comma-separated. Use * for all, prefix with - to exclude.</div>"));
+  parts.push(html("</div>"));
 
   // Category sections. Every top-level CategoryNode produces one ".debug-section" card; sections expand into a header row plus one leaf row per child,
   // standalones into a single row. The renderer is an exhaustive switch over the discriminated union, so adding a new variant means adding a case here and
   // a small builder above - no branch in the HTML emission itself.
-  parts.push("<div class=\"" + PANE_CLASS + "\">");
+  parts.push(html("<div class=\"", PANE_CLASS, "\">"));
 
   for(const node of nodes) {
 
-    parts.push("<section class=\"debug-section card\">");
+    parts.push(html("<section class=\"debug-section card\">"));
 
     switch(node.kind) {
 
@@ -325,19 +326,19 @@ function generateDebugBody(): string {
       }
     }
 
-    parts.push("</section>");
+    parts.push(html("</section>"));
   }
 
-  parts.push("</div>");
+  parts.push(html("</div>"));
 
   // Hidden form for POST submission.
-  parts.push("<form id=\"" + FORM_ID + "\" method=\"POST\" action=\"/debug\" hidden>");
-  parts.push("<input type=\"hidden\" id=\"" + FORM_PATTERN_ID + "\" name=\"pattern\" value=\"\">");
-  parts.push("</form>");
+  parts.push(html("<form id=\"", FORM_ID, "\" method=\"POST\" action=\"/debug\" hidden>"));
+  parts.push(html("<input type=\"hidden\" id=\"", FORM_PATTERN_ID, "\" name=\"pattern\" value=\"\">"));
+  parts.push(html("</form>"));
 
-  parts.push("</div>");
+  parts.push(html("</div>"));
 
-  return parts.join("\n");
+  return joinMarkup(parts, "\n");
 }
 
 // Endpoint Setup.
@@ -351,12 +352,12 @@ export function setupDebugEndpoint(app: Express): void {
   // GET /debug - Renders the debug category management page, which runs the page module the static route serves.
   app.get("/debug", async (_req: Request, res: Response): Promise<void> => {
 
-    const html = generatePageWrapper("Debug Logging", stylesheetAddress("debug"), generateDebugBody(), await entryTags("webui/debug.js"));
+    const markup = generatePageWrapper("Debug Logging", stylesheetAddress("debug"), generateDebugBody(), await entryTags("webui/debug.js"));
 
     // The page revalidates on every load, so a browser never holds a copy naming page module addresses the server has stopped serving.
     res.setHeader("Content-Type", "text/html");
     res.setHeader("Cache-Control", "no-cache");
-    res.send(html);
+    res.send(markup);
   });
 
   // POST /debug - Applies a new debug filter pattern, saves it to config.json through the validated save, and redirects back to the page.

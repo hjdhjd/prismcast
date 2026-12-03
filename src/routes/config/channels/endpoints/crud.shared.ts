@@ -2,13 +2,14 @@
  *
  * crud.shared.ts: The answers of a channel's own routes as they cross the wire, which the routes send and the page reads.
  */
+import type { Markup } from "../../../../utils/markup.shared.ts";
 
 /**
  * What a channel's edit form route answers with: the form the server built for the channel.
  */
 export interface ChannelEditForm {
 
-  readonly editor: string;
+  readonly editor: Markup;
 }
 
 /**

@@ -4,13 +4,14 @@
  * end.
  */
 import type { ProfileTestEnd, SelectorCheck } from "../../routes/config/services.shared.ts";
+import { escapeHtml, html, joinMarkup } from "../../utils/markup.shared.ts";
 import { extractErrorMessage, postJson, readAnswer } from "../kit/answers.ts";
+import { pageElement, placeMarkup } from "../kit/dom.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import type { Markup } from "../../utils/markup.shared.ts";
 import { applyProfilePanel } from "./panel.ts";
-import { escapeHtml } from "../../utils/markup.shared.ts";
 import { generateStatusChip } from "../../routes/components.shared.ts";
 import { modalDialog } from "../kit/modal.ts";
-import { pageElement } from "../kit/dom.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 import { showToast } from "../kit/toast.ts";
 
@@ -73,31 +74,31 @@ export async function checkSelectors(): Promise<void> {
 
     if(!answer.success) {
 
-      results.innerHTML = "<p class=\"selector-check-error\">Check failed.</p>";
+      placeMarkup(results, html("<p class=\"selector-check-error\">Check failed.</p>"));
       results.hidden = false;
 
       return;
     }
 
-    let html = "<table class=\"selector-check-table\">";
+    const markup: Markup[] = [html("<table class=\"selector-check-table\">")];
 
     // A selector that found elements reads as a success chip, and one that found none or is not a selector as an error chip, each saying what the check read.
     for(const [ name, result ] of Object.entries(answer.results)) {
 
       const words = result.valid ? String(result.count) + " element(s)" : "Invalid selector";
 
-      html += "<tr><td>" + escapeHtml(name) + "</td>";
-      html += "<td>" + generateStatusChip({ kind: (result.valid && (result.count > 0)) ? "success" : "error", label: words }) + "</td></tr>";
+      markup.push(html("<tr><td>", escapeHtml(name), "</td>"));
+      markup.push(html("<td>", generateStatusChip({ kind: (result.valid && (result.count > 0)) ? "success" : "error", label: words }), "</td></tr>"));
     }
 
-    html += "</table>";
-    results.innerHTML = html;
+    markup.push(html("</table>"));
+    placeMarkup(results, joinMarkup(markup));
     results.hidden = false;
   } catch(error) {
 
     // eslint-disable-next-line no-console -- The dialog says the check failed, so the console alone carries why.
     console.error("Selector check request failed.", error);
-    results.innerHTML = "<p class=\"selector-check-error\">Check request failed.</p>";
+    placeMarkup(results, html("<p class=\"selector-check-error\">Check request failed.</p>"));
     results.hidden = false;
   }
 }

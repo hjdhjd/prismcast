@@ -3,7 +3,8 @@
  * setup.ts: The Service Setup wizard: the services a user has, ranked in a list and saved, a login to each in turn, and a summary that finishes the setup.
  */
 import { applySavedServiceOrder, queueServicesSave, readSavedServiceOrder } from "../services/saveQueue.ts";
-import { attributeOf, pageElement } from "../kit/dom.ts";
+import { attributeOf, pageElement, placeMarkup } from "../kit/dom.ts";
+import { escapeHtml, html } from "../../utils/markup.shared.ts";
 import { extractErrorMessage, postJson, readAnswer } from "../kit/answers.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { Answer } from "../kit/answers.ts";
@@ -16,7 +17,6 @@ import type { WizardController } from "../kit/wizard.ts";
 import { channelTable } from "../kit/channelTable.ts";
 import { createServiceList } from "../kit/serviceList.ts";
 import { createWizardController } from "../kit/wizard.ts";
-import { escapeHtml } from "../../utils/markup.shared.ts";
 import { formatNewStreamsWarning } from "../../routes/root/loginVocabulary.shared.ts";
 import { modalDialog } from "../kit/modal.ts";
 import { plural } from "../kit/words.ts";
@@ -172,8 +172,8 @@ function renderSetupStep(step: number): void {
 
     case 1: {
 
-      content.innerHTML = "<p class=\"wizard-hint\">Check the streaming services you have and put them in the order you want. PrismCast tunes each channel from the " +
-        "first one that carries it.</p>";
+      placeMarkup(content, html("<p class=\"wizard-hint\">Check the streaming services you have and put them in the order you want. PrismCast tunes each channel ",
+        "from the first one that carries it.</p>"));
 
       break;
     }
@@ -182,27 +182,27 @@ function renderSetupStep(step: number): void {
 
       const { authIndex, selectedServices } = openState();
 
-      content.innerHTML = "<p class=\"wizard-hint\">Log in to each service in the Chrome browser window. PrismCast uses your login session to access live streams.</p>" +
-        "<div class=\"wizard-step-centered\"><p class=\"wizard-step-provider-name\">" + escapeHtml(currentService().label) + "</p>" +
-        "<p class=\"wizard-step-provider-count\">Service " + String(authIndex + 1) + " of " + String(selectedServices.length) + "</p>" +
-        "<button type=\"button\" class=\"btn btn-primary\" data-click-action=\"" + ACTIONS.authStart + "\">Log in</button> " +
-        "<button type=\"button\" class=\"btn btn-secondary\" data-click-action=\"" + ACTIONS.authSkip + "\">Skip</button></div>";
+      placeMarkup(content, html("<p class=\"wizard-hint\">Log in to each service in the Chrome browser window. PrismCast uses your login session to access live ",
+        "streams.</p><div class=\"wizard-step-centered\"><p class=\"wizard-step-provider-name\">", escapeHtml(currentService().label), "</p>",
+        "<p class=\"wizard-step-provider-count\">Service ", authIndex + 1, " of ", selectedServices.length, "</p>",
+        "<button type=\"button\" class=\"btn btn-primary\" data-click-action=\"", ACTIONS.authStart, "\">Log in</button> ",
+        "<button type=\"button\" class=\"btn btn-secondary\" data-click-action=\"", ACTIONS.authSkip, "\">Skip</button></div>"));
 
       break;
     }
 
     case 3: {
 
-      content.innerHTML = "<p class=\"wizard-hint\">Your services are ready. Click Finish to complete setup. You can browse and manage channels anytime using the " +
-        "Browse Service Channels button.</p><div class=\"wizard-step-centered\"><p class=\"wizard-step-summary\">Selected " +
-        plural(openState().selectedServices.length, "service") + ".</p></div>";
+      placeMarkup(content, html("<p class=\"wizard-hint\">Your services are ready. Click Finish to complete setup. You can browse and manage channels anytime using ",
+        "the Browse Service Channels button.</p><div class=\"wizard-step-centered\"><p class=\"wizard-step-summary\">Selected ",
+        escapeHtml(plural(openState().selectedServices.length, "service")), ".</p></div>"));
 
       break;
     }
 
     default: {
 
-      content.innerHTML = "";
+      content.replaceChildren();
     }
   }
 }
@@ -295,10 +295,10 @@ function setupAdvanceAuth(): void {
  */
 function renderSetupAuthWaiting(): void {
 
-  pageElement("#setup-content", HTMLElement).innerHTML = "<div class=\"wizard-spinner\">Finish logging in to " + escapeHtml(currentService().label) +
-    " in the Chrome browser window...</div><div class=\"wizard-step-centered-compact\"><p class=\"wizard-hint\">" + LOGIN_STEP_WARNING + "</p>" +
-    "<button type=\"button\" class=\"btn btn-primary\" data-click-action=\"" + ACTIONS.authDone + "\">Done</button> " +
-    "<button type=\"button\" class=\"btn btn-secondary\" data-click-action=\"" + ACTIONS.authSkip + "\">Skip</button></div>";
+  placeMarkup(pageElement("#setup-content", HTMLElement), html("<div class=\"wizard-spinner\">Finish logging in to ", escapeHtml(currentService().label),
+    " in the Chrome browser window...</div><div class=\"wizard-step-centered-compact\"><p class=\"wizard-hint\">", escapeHtml(LOGIN_STEP_WARNING), "</p>",
+    "<button type=\"button\" class=\"btn btn-primary\" data-click-action=\"", ACTIONS.authDone, "\">Done</button> ",
+    "<button type=\"button\" class=\"btn btn-secondary\" data-click-action=\"", ACTIONS.authSkip, "\">Skip</button></div>"));
   modalDialog.focusContent(pageElement("#setup-modal", HTMLElement));
 }
 

@@ -3,12 +3,13 @@
  * fields.ts: The settings form's fields: each field's check of its value, its mark when it differs from its default and the reset that puts the default back, the
  * fields that grey out with the checkbox they depend on, and the checkbox lists whose hidden input carries the boxes checked.
  */
-import { attributeOf, pageElement } from "../kit/dom.ts";
+import { attributeOf, pageElement, placeMarkup } from "../kit/dom.ts";
 import { dismissToast, showToast } from "../kit/toast.ts";
 import { offerUndo, undoMayFocus } from "../kit/undo.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import { CONFIG_SUBTAB_GROUP } from "../../routes/root/tabGroups.shared.ts";
 import { SAVE_SETTINGS_LABEL } from "../../routes/config/vocabulary.shared.ts";
+import { html } from "../../utils/markup.shared.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 import { setInputValue } from "../kit/controls.ts";
 
@@ -114,7 +115,7 @@ export function updateModifiedIndicator(control: FieldControl): void {
     button.className = "btn-reset";
     button.title = "Reset to default";
     button.setAttribute("aria-label", "Reset to default");
-    button.innerHTML = "&#8635;";
+    placeMarkup(button, html("&#8635;"));
     button.setAttribute("data-click-action", ACTIONS.resetSetting);
     button.setAttribute("data-setting-path", attributeOf(control, "name"));
     column.prepend(button);

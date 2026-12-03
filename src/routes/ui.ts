@@ -4,11 +4,13 @@
  */
 import { ICON_TAB_API, ICON_TAB_CHANNELS, ICON_TAB_CONFIG, ICON_TAB_HELP, ICON_TAB_LOGS, ICON_TAB_OVERVIEW } from "./icons.ts";
 import type { MainTabId, TabEntry } from "./root/tabGroups.shared.ts";
+import { escapeHtml, html } from "../utils/index.ts";
 import { ACTIONS } from "./clientActions.shared.ts";
 import { APPLE_TOUCH_SIZES } from "./assets.ts";
+import type { Markup } from "../utils/index.ts";
 
 // Each main tab's icon by the tab's id, which its button holds ahead of its label and the phone's tab bar alone shows. The table names every main tab.
-const TAB_ICONS: ReadonlyMap<string, string> = new Map(Object.entries({
+const TAB_ICONS: ReadonlyMap<string, Markup> = new Map(Object.entries({
 
   api: ICON_TAB_API,
   channels: ICON_TAB_CHANNELS,
@@ -16,26 +18,27 @@ const TAB_ICONS: ReadonlyMap<string, string> = new Map(Object.entries({
   help: ICON_TAB_HELP,
   logs: ICON_TAB_LOGS,
   overview: ICON_TAB_OVERVIEW
-} satisfies Readonly<Record<MainTabId, string>>));
+} satisfies Readonly<Record<MainTabId, Markup>>));
 
 /**
- * Generates a main tab button HTML element. The category and label are inserted as raw markup without escaping, so each must be a server-controlled constant. The
- * button renders unselected, because the selection lives on the root element: the stylesheet marks the selected button from there, and the page's tabs set its
- * aria-selected and tabindex. Its press runs the main tab switch through the page's action dispatcher. A main tab's button holds its icon ahead of its label,
- * found by the tab's id and hidden from a screen reader, which names the button by its label.
+ * Generates a main tab button HTML element. The category is escaped into the button's attributes, and the label is markup the caller builds, which the button
+ * holds as it stands. The button renders unselected, because the selection lives on the root element: the stylesheet marks the selected button from there, and the
+ * page's tabs set its aria-selected and tabindex. Its press runs the main tab switch through the page's action dispatcher. A main tab's button holds its icon ahead
+ * of its label, found by the tab's id and hidden from a screen reader, which names the button by its label.
  * @param category - The category identifier for the tab.
- * @param label - The display label for the tab.
+ * @param label - The display label for the tab, as markup.
  * @param hasError - Whether to show an error indicator on the tab.
  * @returns HTML string for the tab button.
  */
-export function generateTabButton(category: string, label: string, hasError = false): string {
+export function generateTabButton(category: string, label: Markup, hasError = false): Markup {
 
   const errorClass = hasError ? " has-error" : "";
+  const escapedCategory = escapeHtml(category);
   const icon = TAB_ICONS.get(category);
 
-  return "<button type=\"button\" class=\"tab-btn" + errorClass + "\" data-category=\"" + category +
-    "\" role=\"tab\" aria-selected=\"false\" aria-controls=\"panel-" + category + "\" tabindex=\"-1\" data-click-action=\"" + ACTIONS.switchMainTab + "\">" +
-    ((icon === undefined) ? "" : "<span class=\"tab-icon\" aria-hidden=\"true\">" + icon + "</span>") + label + "</button>";
+  return html("<button type=\"button\" class=\"tab-btn", errorClass, "\" data-category=\"", escapedCategory,
+    "\" role=\"tab\" aria-selected=\"false\" aria-controls=\"panel-", escapedCategory, "\" tabindex=\"-1\" data-click-action=\"", ACTIONS.switchMainTab, "\">",
+    (icon === undefined) ? "" : html("<span class=\"tab-icon\" aria-hidden=\"true\">", icon, "</span>"), label, "</button>");
 }
 
 /**

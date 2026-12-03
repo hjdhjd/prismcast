@@ -2,7 +2,7 @@
  *
  * eslint.config.mjs: Linting configuration for PrismCast.
  */
-import hbPluginUtils from "homebridge-plugin-utils/eslint";
+import hbPluginUtils, { commonRules, webuiRules } from "homebridge-plugin-utils/eslint";
 import { isBuiltin } from "node:module";
 import path from "node:path";
 
@@ -42,10 +42,10 @@ import path from "node:path";
  *
  * - log-format-arguments: a non-debug log line is one sentence with its values in its prose, so every argument an info, warn or error call hands the project
  *   logger after its message is consumed by a format specifier in that message, and the count of those specifiers equals the count of those arguments. An
- *   argument no specifier consumes renders outside the sentence, and a specifier with no argument renders as itself. The rule is syntactic: it reads a message
- *   that is a string literal or a + concatenation of literals and leaves a message of any other shape alone, because the configuration runs no type information
- *   and the call's own text states the convention exactly. It reads LOG and the names a logger is held under (streamLog, log and logger), and never a debug
- *   call, because debug lines are fragments by convention.
+ *   argument no specifier consumes renders outside the sentence, and a specifier with no argument renders as itself. The rule is syntactic, because the
+ *   convention lives in the call's own text, which a type adds nothing to: it reads a message that is a string literal or a + concatenation of literals and
+ *   leaves a message of any other shape alone, whose specifiers no reading of the call can count. It reads LOG and the names a logger is held under (streamLog,
+ *   log and logger), and never a debug call, because debug lines are fragments by convention.
  *
  * - no-window-open: a page opens through openSharedWindowTab, which creates its tab through the capture extension and so gives it no opener. A page that
  *   window.open creates holds a reference to its opener that lets each script the other, so Chrome runs a page and its same-site opener in one renderer, and a
@@ -818,6 +818,26 @@ const browserRunIgnores = ["src/webui/**/*.ts"];
 // The clock-port, config-write-entry and log-format-arguments blocks read this one list.
 const nodeRuntimeIgnores = [ ...testOnlyIgnores, ...browserRunIgnores, "src/capture/extension/**" ];
 
+// A cast or a type predicate to Markup, refused outside the markup helper, the one module that makes a Markup by declaration, so every other module builds markup
+// through the helper's joins and escapes. The selectors read a cast whose written type is Markup by that name, written with as or in angle brackets, and a type
+// predicate naming it; a cast to a type that holds Markup inside another, such as Markup[] or a record of Markup, and a cast through another name for the type
+// are not read.
+const markupCasts = [{
+
+  message: "Build Markup through html(), joinMarkup() or escapeHtml(), because src/utils/markup.shared.ts is the one module that declares a value to be Markup.",
+  selector: ":matches(TSAsExpression, TSTypeAssertion)[typeAnnotation.typeName.name=Markup], TSTypePredicate[typeAnnotation.typeAnnotation.typeName.name=Markup]"
+}];
+
+// A write of markup into the page outside the page's sink module, refused so every placement goes through placeMarkup() or insertMarkup(), whose markup
+// parameter takes Markup: an assignment, = or +=, to a member named innerHTML or outerHTML, dotted or a bracketed literal, and a call of a member named
+// insertAdjacentHTML or setHTMLUnsafe. A read of innerHTML or outerHTML stays open.
+const markupSinks = [{
+
+  message: "Place markup through placeMarkup() or insertMarkup() of src/webui/kit/dom.ts, whose markup parameters take Markup.",
+  selector: "AssignmentExpression[operator=/^[+]?=$/]:matches([left.computed=false][left.property.name=/^(inner|outer)HTML$/], " +
+    "[left.computed=true][left.property.value=/^(inner|outer)HTML$/]), CallExpression[callee.property.name=/^(insertAdjacentHTML|setHTMLUnsafe)$/]"
+}];
+
 export default hbPluginUtils({
 
   allowDefaultProject: ["eslint.config.mjs"],
@@ -838,7 +858,13 @@ export default hbPluginUtils({
    * that runs in Node or in PrismCast's Chrome opens a page through window.open, which would give the page an opener. The block scoped to the browser-shipped
    * files less the test-only list turns off the preset's own-folder import rule, which refuses every .. segment and so every shared file beside its owner, in
    * favor of the webui-imports rule, and the block scoped to the src TypeScript sources less the test-only list enforces that rule, so a page module reaches only
-   * page modules and shared files, a shared file only shared files, and no other file a page module.
+   * page modules and shared files, a shared file only shared files, and no other file a page module. The block scoped to the src TypeScript sources less the
+   * test-only list and the browser-shipped files, and the block scoped to the browser-shipped files less the test-only list, the markup helper and the page's
+   * sink module, each refuse a cast or a type predicate to Markup through no-restricted-syntax, so only the markup helper declares a value to be Markup, and the
+   * second also refuses a write of markup into the page, so every placement goes through the page's sink module, src/webui/kit/dom.ts. The block scoped to the
+   * markup helper alone refuses the write and exempts the helper from the cast ban, and the block scoped to the page's sink module alone refuses the cast and
+   * exempts the module from the sink check, so each browser-shipped file outside the test-only list reads exactly one of these blocks. A block's setting for a
+   * rule replaces an earlier block's, so each carries the entries the preset sets for the files it reaches, at the preset's severity there.
    */
   extraConfigs: [
     {
@@ -945,6 +971,40 @@ export default hbPluginUtils({
       rules: {
 
         "prismcast/webui-imports": "error"
+      }
+    },
+    {
+
+      files: ["src/**/*.ts"],
+      ignores: [ ...testOnlyIgnores, ...browserShipped ],
+      rules: {
+
+        "no-restricted-syntax": [ ...commonRules["no-restricted-syntax"], ...markupCasts ]
+      }
+    },
+    {
+
+      files: browserShipped,
+      ignores: [ ...testOnlyIgnores, "src/utils/markup.shared.ts", "src/webui/kit/dom.ts" ],
+      rules: {
+
+        "no-restricted-syntax": [ ...webuiRules["no-restricted-syntax"], ...markupCasts, ...markupSinks ]
+      }
+    },
+    {
+
+      files: ["src/utils/markup.shared.ts"],
+      rules: {
+
+        "no-restricted-syntax": [ ...webuiRules["no-restricted-syntax"], ...markupSinks ]
+      }
+    },
+    {
+
+      files: ["src/webui/kit/dom.ts"],
+      rules: {
+
+        "no-restricted-syntax": [ ...webuiRules["no-restricted-syntax"], ...markupCasts ]
       }
     }
   ],

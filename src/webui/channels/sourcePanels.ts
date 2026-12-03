@@ -2,7 +2,7 @@
  *
  * sourcePanels.ts: A channel row's Log in and Channel health panels, one panel every row shares, which a row's icon opens.
  */
-import { attributeOf, elementIn } from "../kit/dom.ts";
+import { attributeOf, elementIn, placeMarkup } from "../kit/dom.ts";
 import { extractErrorMessage, readAnswer, thrownMessage } from "../kit/answers.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import { CHANNEL_MENU_IDS } from "../../routes/config/channels/menus.shared.ts";
@@ -83,7 +83,7 @@ export function toggleChannelHealthPanel(button: HTMLElement, event: Event): voi
 
     const health = elementIn(panel, ".source-panel-health", HTMLElement);
 
-    elementIn(panel, ".source-panel-login", HTMLElement).innerHTML = "";
+    elementIn(panel, ".source-panel-login", HTMLElement).replaceChildren();
     health.hidden = false;
     elementIn(panel, ".source-panel-sentence", HTMLElement).textContent = button.getAttribute("title");
     elementIn(health, "button", HTMLButtonElement).setAttribute("data-channel-key", attributeOf(button, "data-channel-key"));
@@ -100,7 +100,7 @@ export function toggleChannelLoginPanel(button: HTMLElement, event: Event): void
   toggleSourcePanel(button, event, "login", (panel, shown) => {
 
     elementIn(panel, ".source-panel-health", HTMLElement).hidden = true;
-    elementIn(panel, ".source-panel-login", HTMLElement).innerHTML = "";
+    elementIn(panel, ".source-panel-login", HTMLElement).replaceChildren();
     void loadLoginPanel(panel, shown);
   });
 }
@@ -127,7 +127,7 @@ async function loadLoginPanel(panel: HTMLElement, shown: ShownSourcePanel): Prom
       return;
     }
 
-    elementIn(panel, ".source-panel-login", HTMLElement).innerHTML = answer.panelHtml;
+    placeMarkup(elementIn(panel, ".source-panel-login", HTMLElement), answer.panelHtml);
     processServiceDisplays();
     focusSourcePanel(panel);
   } catch(error) {

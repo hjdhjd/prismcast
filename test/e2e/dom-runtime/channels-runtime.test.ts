@@ -482,6 +482,24 @@ describe("profiles/wizard: editUserProfile", () => {
       "edit mode renders the profile name input as readonly");
   });
 
+  test("the Flags step shows a stored base holding markup as text", async () => {
+
+    /* A profiles file edited by hand loads with no check of the base a profile extends, so the base can hold markup. The Flags step names the base in its hint,
+     * so the hint must show the stored text as the Review step does, and the page must gain no element from it.
+     */
+    await using ctx = await setupChannelsRuntime();
+
+    await seedProfileWizardEdit(ctx, { domains: [], key: "probeProfile", profile: { extends: "<img src=x id=probe-extends>" } });
+    clickWizardNext(ctx, "wizard-modal");
+    await ctx.flushAsync();
+    clickWizardNext(ctx, "wizard-modal");
+    await ctx.flushAsync();
+
+    assert.match(String(ctx.evaluate("document.querySelector('#wizard-content .field-hint').textContent")), /differs from <img src=x id=probe-extends>\.$/,
+      "the Flags hint names the stored base as text");
+    assert.equal(ctx.evaluate("document.getElementById('probe-extends') === null"), true, "the stored base adds no element to the page");
+  });
+
   test("shows an error toast and does not open the wizard when the GET response carries success:false", async () => {
 
     /* The handler bails when the load fails. We confirm by overriding fetch to return success:false and asserting the wizard stays closed. The toast itself is

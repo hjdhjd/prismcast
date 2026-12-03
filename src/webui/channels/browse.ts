@@ -6,20 +6,21 @@
 import type { AnnotatedChannel, LineupState } from "../../routes/services.shared.ts";
 import type { BrowseGuideUrls, BrowseService } from "../../routes/config/channels/table.shared.ts";
 import { LOGIN_NEEDED, LOGIN_STATUS_HEADER } from "../../routes/services.shared.ts";
-import { attributeOf, pageElement } from "../kit/dom.ts";
+import { attributeOf, pageElement, placeMarkup } from "../kit/dom.ts";
 import { channelDisplayHtml, serviceIconHtml } from "../kit/render.ts";
 import { dismissToast, showToast } from "../kit/toast.ts";
+import { escapeHtml, html, joinMarkup } from "../../utils/markup.shared.ts";
 import { extractErrorMessage, readAnswer, readBody, thrownMessage } from "../kit/answers.ts";
 import { offerUndo, undoMayFocus } from "../kit/undo.ts";
 import { readSavedServiceOrder, showServiceOrderWarning } from "../services/saveQueue.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { BrowseLoginCardUpdate } from "../../routes/root/loginAlert.shared.ts";
 import type { ErrorEnvelope } from "../../routes/config/http/envelope.shared.ts";
+import type { Markup } from "../../utils/markup.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import type { WizardController } from "../kit/wizard.ts";
 import { channelTable } from "../kit/channelTable.ts";
 import { createWizardController } from "../kit/wizard.ts";
-import { escapeHtml } from "../../utils/markup.shared.ts";
 import { generateBadge } from "../../routes/components.shared.ts";
 import { modalDialog } from "../kit/modal.ts";
 import { normalizeChannelName } from "../../utils/channelName.shared.ts";
@@ -80,6 +81,12 @@ interface BrowseEntry {
 
 // The badge a free channel's row carries, the server's own badge, so it is the one every other surface draws.
 const FREE_TIER_BADGE = generateBadge("Free", { variant: "flag" });
+
+// The classes a channel's row draws its logo and name with, and a service's card its icon and name.
+const ROW_LOGO_CLASS = html("browse-channel-logo");
+const ROW_TEXT_CLASS = html("browse-channel-text");
+const CARD_ICON_CLASS = html("provider-icon");
+const CARD_TEXT_CLASS = html("provider-icon-text");
 
 // The services Browse offers and each one's guide page, as the page's data blocks carry them, read as the window starts.
 let browseServices: readonly BrowseService[] = [];
@@ -371,52 +378,53 @@ function channelStateOf(lineup: LineupState | undefined, slug: string): { label:
  * @param slug - The browsed service's slug.
  * @returns The row's markup.
  */
-function channelRowHtml(channel: AnnotatedChannel, slug: string): string {
+function channelRowHtml(channel: AnnotatedChannel, slug: string): Markup {
 
   const lineup = channel.lineup;
   const { label, state } = channelStateOf(lineup, slug);
   // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty display name names nothing, so the discovery's name stands in as for none.
   const channelName = lineup?.displayName || channel.name;
-  let html = "<label class=\"browse-channel-item browse-state-" + state + "\" data-name=\"" + escapeHtml(normalizeChannelName(channelName)) + "\">";
+  const markup: Markup[] = [html("<label class=\"browse-channel-item browse-state-", escapeHtml(state), "\" data-name=\"",
+    escapeHtml(normalizeChannelName(channelName)), "\">")];
 
-  html += "<input type=\"checkbox\" class=\"browse-channel-cb\"";
-  html += " data-name=\"" + escapeHtml(channel.name) + "\"";
-  html += " data-selector=\"" + escapeHtml(channel.channelSelector) + "\"";
-  html += " data-original=\"" + state + "\"";
+  markup.push(html("<input type=\"checkbox\" class=\"browse-channel-cb\""));
+  markup.push(html(" data-name=\"", escapeHtml(channel.name), "\""));
+  markup.push(html(" data-selector=\"", escapeHtml(channel.channelSelector), "\""));
+  markup.push(html(" data-original=\"", escapeHtml(state), "\""));
 
   if(lineup) {
 
-    html += " data-canonical=\"" + escapeHtml(lineup.canonicalKey) + "\" data-has-alternatives=\"" + (lineup.hasAlternatives ? "true" : "false") + "\"";
+    markup.push(html(" data-canonical=\"", escapeHtml(lineup.canonicalKey), "\" data-has-alternatives=\"", lineup.hasAlternatives ? "true" : "false", "\""));
   }
 
   if(channel.stationId) {
 
-    html += " data-station-id=\"" + escapeHtml(channel.stationId) + "\"";
+    markup.push(html(" data-station-id=\"", escapeHtml(channel.stationId), "\""));
   }
 
-  html += ((state === "current") ? " checked" : "") + " data-change-action=\"" + ACTIONS.toggleBrowseChannel + "\">";
-  html += "<span class=\"browse-channel-name\">";
-  html += channelDisplayHtml({ logoClass: "browse-channel-logo", logoUrl: lineup?.logoUrl ?? "", mode: "both", name: channelName, textClass: "browse-channel-text" });
+  markup.push(html((state === "current") ? " checked" : "", " data-change-action=\"", ACTIONS.toggleBrowseChannel, "\">"));
+  markup.push(html("<span class=\"browse-channel-name\">"));
+  markup.push(channelDisplayHtml({ logoClass: ROW_LOGO_CLASS, logoUrl: lineup?.logoUrl ?? "", mode: "both", name: channelName, textClass: ROW_TEXT_CLASS }));
 
   if(channel.affiliate) {
 
-    html += " <span class=\"browse-affiliate\">(" + escapeHtml(channel.affiliate) + ")</span>";
+    markup.push(html(" <span class=\"browse-affiliate\">(", escapeHtml(channel.affiliate), ")</span>"));
   }
 
-  html += "</span>";
-  html += "<span class=\"browse-channel-meta\">";
+  markup.push(html("</span>"));
+  markup.push(html("<span class=\"browse-channel-meta\">"));
 
   if(label) {
 
-    html += "<span class=\"browse-state-label\">" + escapeHtml(label) + "</span>";
+    markup.push(html("<span class=\"browse-state-label\">", escapeHtml(label), "</span>"));
   }
 
   if(channel.tier === "free") {
 
-    html += FREE_TIER_BADGE;
+    markup.push(FREE_TIER_BADGE);
   }
 
-  return html + "</span></label>";
+  return html(joinMarkup(markup), "</span></label>");
 }
 
 /**
@@ -439,23 +447,23 @@ function renderBrowseChannelList(channels: readonly AnnotatedChannel[], label: s
 
   if(channels.length === 0) {
 
-    content.innerHTML = "<div class=\"wizard-empty\"><div class=\"wizard-empty-title\">No channels found.</div>Make sure you are logged in to " + escapeHtml(label) +
-      " in the browser.</div>";
+    placeMarkup(content, html("<div class=\"wizard-empty\"><div class=\"wizard-empty-title\">No channels found.</div>Make sure you are logged in to ",
+      escapeHtml(label), " in the browser.</div>"));
     modalDialog.focusContent(modal);
 
     return;
   }
 
-  content.innerHTML = "<p class=\"wizard-hint\">Check to add this service as a source. Uncheck to turn that source off. Changes take effect when you click Apply.</p>" +
-    "<div class=\"browse-toolbar\"><label class=\"browse-select-all\"><input type=\"checkbox\" id=\"browse-select-all-cb\" data-change-action=\"" +
-    ACTIONS.toggleBrowseSelectAll + "\">Select All</label>" +
-    "<input type=\"text\" class=\"form-input browse-search\" id=\"browse-search\" placeholder=\"Filter channels...\"></div>" +
-    "<div class=\"browse-legend\"><span class=\"browse-legend-item\"><input type=\"checkbox\" disabled> New channel</span>" +
-    "<span class=\"browse-legend-item\"><input type=\"checkbox\" class=\"browse-legend-indeterminate\" disabled> On another service</span>" +
-    "<span class=\"browse-legend-item\"><input type=\"checkbox\" checked disabled> Uses this service</span></div>" +
-    "<div class=\"browse-channel-list\" id=\"browse-channel-list\">" + channels.map((channel) => channelRowHtml(channel, slug)).join("") + "</div>";
+  placeMarkup(content, html("<p class=\"wizard-hint\">Check to add this service as a source. Uncheck to turn that source off. Changes take effect when you click ",
+    "Apply.</p><div class=\"browse-toolbar\"><label class=\"browse-select-all\"><input type=\"checkbox\" id=\"browse-select-all-cb\" data-change-action=\"",
+    ACTIONS.toggleBrowseSelectAll, "\">Select All</label>",
+    "<input type=\"text\" class=\"form-input browse-search\" id=\"browse-search\" placeholder=\"Filter channels...\"></div>",
+    "<div class=\"browse-legend\"><span class=\"browse-legend-item\"><input type=\"checkbox\" disabled> New channel</span>",
+    "<span class=\"browse-legend-item\"><input type=\"checkbox\" class=\"browse-legend-indeterminate\" disabled> On another service</span>",
+    "<span class=\"browse-legend-item\"><input type=\"checkbox\" checked disabled> Uses this service</span></div>",
+    "<div class=\"browse-channel-list\" id=\"browse-channel-list\">", joinMarkup(channels.map((channel) => channelRowHtml(channel, slug))), "</div>"));
 
-  controller.setTitle("Browse Channels <span class=\"browse-header-count\">(" + escapeHtml(label) + " \u2014 " + String(channels.length) + " channels)</span>");
+  controller.setTitle(html("Browse Channels <span class=\"browse-header-count\">(", escapeHtml(label), " \u2014 ", channels.length, " channels)</span>"));
 
   // A box's indeterminate state is a property alone, which no attribute sets, so each switch's box and the legend's take it once they stand in the page.
   for(const box of document.querySelectorAll<HTMLInputElement>(".browse-channel-cb[data-original=\"switch\"], .browse-legend-indeterminate")) {
@@ -481,10 +489,10 @@ function renderBrowseChannelList(channels: readonly AnnotatedChannel[], label: s
 function renderBrowseLoginNeeded(slug: string, label: string): void {
 
   wizard().state.loginCardSlug = slug;
-  pageElement("#browse-content", HTMLElement).innerHTML = "<div class=\"wizard-empty\"><div class=\"wizard-empty-title\">" + escapeHtml(label) +
-    " needs a login.</div><div class=\"wizard-step-centered-compact\"><button type=\"button\" class=\"btn btn-primary\" data-click-action=\"" +
-    ACTIONS.startServiceLogin + "\" data-service=\"" + escapeHtml(slug) + "\">Log in</button> <button type=\"button\" class=\"btn btn-secondary\" " +
-    "data-click-action=\"" + ACTIONS.checkBrowseAgain + "\">Check again</button></div></div>";
+  placeMarkup(pageElement("#browse-content", HTMLElement), html("<div class=\"wizard-empty\"><div class=\"wizard-empty-title\">", escapeHtml(label),
+    " needs a login.</div><div class=\"wizard-step-centered-compact\"><button type=\"button\" class=\"btn btn-primary\" data-click-action=\"",
+    ACTIONS.startServiceLogin, "\" data-service=\"", escapeHtml(slug), "\">Log in</button> <button type=\"button\" class=\"btn btn-secondary\" ",
+    "data-click-action=\"", ACTIONS.checkBrowseAgain, "\">Check again</button></div></div>"));
   modalDialog.focusContent(pageElement("#browse-modal", HTMLElement));
 }
 
@@ -502,7 +510,7 @@ async function loadBrowseChannels(slug: string, label: string, refresh: boolean)
   const content = pageElement("#browse-content", HTMLElement);
 
   wizard().state.loginCardSlug = null;
-  content.innerHTML = "<div class=\"wizard-spinner\">Discovering channels from " + escapeHtml(label) + "...</div>";
+  placeMarkup(content, html("<div class=\"wizard-spinner\">Discovering channels from ", escapeHtml(label), "...</div>"));
 
   try {
 
@@ -539,8 +547,8 @@ async function loadBrowseChannels(slug: string, label: string, refresh: boolean)
     }
 
     wizard().state.loginCardSlug = null;
-    content.innerHTML = "<div class=\"wizard-empty\"><div class=\"wizard-empty-title\">Could not discover channels.</div>" +
-      escapeHtml(thrownMessage(error, "") || ("Check that the browser is running and you are logged in to " + label + ".")) + "</div>";
+    placeMarkup(content, html("<div class=\"wizard-empty\"><div class=\"wizard-empty-title\">Could not discover channels.</div>",
+      escapeHtml(thrownMessage(error, "") || ("Check that the browser is running and you are logged in to " + label + ".")), "</div>"));
   }
 }
 
@@ -565,7 +573,7 @@ export function updateBrowseLoginCard(update: BrowseLoginCardUpdate): void {
 
     case "checking": {
 
-      pageElement("#browse-content", HTMLElement).innerHTML = "<div class=\"wizard-spinner\">" + escapeHtml(update.message) + "</div>";
+      placeMarkup(pageElement("#browse-content", HTMLElement), html("<div class=\"wizard-spinner\">", escapeHtml(update.message), "</div>"));
 
       break;
     }
@@ -603,7 +611,7 @@ function renderBrowseStep(step: number): void {
     controller.hide("browse-back");
   }
 
-  controller.setTitle("Browse Channels");
+  controller.setTitle(html("Browse Channels"));
   controller.hide("browse-add-btn");
 
   if(step !== 1) {
@@ -621,11 +629,11 @@ function renderBrowseStep(step: number): void {
   controller.state.label = null;
   controller.state.loginCardSlug = null;
   // Each card is a button carrying its pick's action, so a key picks it as a press does.
-  content.innerHTML = "<p class=\"wizard-hint\">Select a service to see its available channels.</p><div class=\"wizard-provider-grid\">" +
-    available.map((service) => "<button type=\"button\" class=\"wizard-provider-card\" data-slug=\"" + escapeHtml(service.slug) + "\" data-label=\"" +
-      escapeHtml(service.label) + "\" data-click-action=\"" + ACTIONS.pickBrowseService + "\">" + serviceIconHtml({ domain: service.domain,
-      iconClass: "provider-icon", iconUrl: service.iconUrl ?? "", mode: "both", name: service.label, textClass: "provider-icon-text" }) + "</button>").join("") +
-    "</div>";
+  placeMarkup(content, html("<p class=\"wizard-hint\">Select a service to see its available channels.</p><div class=\"wizard-provider-grid\">",
+    joinMarkup(available.map((service) => html("<button type=\"button\" class=\"wizard-provider-card\" data-slug=\"", escapeHtml(service.slug), "\" data-label=\"",
+      escapeHtml(service.label), "\" data-click-action=\"", ACTIONS.pickBrowseService, "\">", serviceIconHtml({ domain: service.domain, iconClass: CARD_ICON_CLASS,
+        iconUrl: service.iconUrl ?? "", mode: "both", name: service.label, textClass: CARD_TEXT_CLASS }), "</button>"))),
+    "</div>"));
 }
 
 /**

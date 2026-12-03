@@ -10,6 +10,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { generateWizardModal } from "./components.ts";
+import { html } from "../utils/index.ts";
 
 describe("generateWizardModal", () => {
 
@@ -176,15 +177,15 @@ describe("generateWizardModal", () => {
 
   test("inserts pre-filled body content into the content div", () => {
 
-    const html = generateWizardModal({
+    const markup = generateWizardModal({
 
-      body: "<p>preloaded</p>",
+      body: html("<p>preloaded</p>"),
       buttons: [],
       id: "w",
       title: "T"
     });
 
-    assert.match(html, /<div class="wizard-content wizard-content-compact" id="w-content"><p>preloaded<\/p><\/div>/);
+    assert.match(markup, /<div class="wizard-content wizard-content-compact" id="w-content"><p>preloaded<\/p><\/div>/);
   });
 
   test("attaches the close action to the X button when closeAction is provided", () => {
@@ -232,24 +233,24 @@ describe("generateWizardModal", () => {
 
   test("appends data blocks after the modal root", () => {
 
-    const html = generateWizardModal({
+    const markup = generateWizardModal({
 
       buttons: [],
       dataBlocks: [
-        "<script type=\"application/json\" id=\"a\">{}</script>",
-        "<script type=\"application/json\" id=\"b\">[]</script>"
+        html("<script type=\"application/json\" id=\"a\">{}</script>"),
+        html("<script type=\"application/json\" id=\"b\">[]</script>")
       ],
       id: "w",
       title: "T"
     });
 
-    assert.match(html, /<script type="application\/json" id="a">/);
-    assert.match(html, /<script type="application\/json" id="b">/);
+    assert.match(markup, /<script type="application\/json" id="a">/);
+    assert.match(markup, /<script type="application\/json" id="b">/);
 
     // Data blocks come after the closing of the dialog.
-    const modalEnd = html.lastIndexOf("</dialog>");
+    const modalEnd = markup.lastIndexOf("</dialog>");
 
-    assert.ok((modalEnd !== -1) && (modalEnd < html.indexOf("<script type=\"application/json\" id=\"a\">")), "the data blocks should follow the dialog's close");
+    assert.ok((modalEnd !== -1) && (modalEnd < markup.indexOf("<script type=\"application/json\" id=\"a\">")), "the data blocks should follow the dialog's close");
   });
 
   test("respects the width override on the dialog's box", () => {

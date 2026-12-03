@@ -11,6 +11,7 @@ import { extractErrorMessage, readAnswer, thrownMessage } from "../kit/answers.t
 import { saveTagDropdownIfChanged, tagDropdownKey } from "./tagDropdown.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { ChannelPatch } from "../kit/channelTable.ts";
+import type { Markup } from "../../utils/markup.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { QUESTION_IDS } from "../../routes/root/question.shared.ts";
 import type { Question } from "../kit/question.ts";
@@ -57,7 +58,7 @@ interface EditFormLoad {
 /**
  * What a load of an edit form read from its route: the form, or the sentence of why it did not load.
  */
-type EditFormAnswer = { readonly editor: string } | { readonly error: string };
+type EditFormAnswer = { readonly editor: Markup } | { readonly error: string };
 
 /**
  * A press of a submit, as the dispatcher hands it on: its default and the form it submits.

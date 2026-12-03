@@ -10,12 +10,14 @@ import type { RenderedSystemStatus, SourceAttemptStatus, StreamHealthStatus, Str
 import { captureSurfaceReasonLabels, clientTypeLabels, healthLabels, resolutionLabels } from "./labels.ts";
 import type { channelDisplayHtml, processServiceDisplays, serviceIconHtml } from "../kit/render.ts";
 import type { dismissToast, showToast } from "../kit/toast.ts";
+import { escapeHtml, html, joinMarkup } from "../../utils/markup.shared.ts";
 import { formatCaptureRate, formatMegabits } from "../../utils/rates.shared.ts";
 import { generateBadge, generateStatusDot } from "../../routes/components.shared.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import { HEALTH_ATTRIBUTE } from "../../routes/theme.shared.ts";
 import { LOGIN_ALERT_MENU } from "../../routes/root/loginAlert.shared.ts";
 import { MAIN_TAB_GROUP } from "../../routes/root/tabGroups.shared.ts";
+import type { Markup } from "../../utils/markup.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { STREAM_MENU } from "../../routes/root/streamMenu.shared.ts";
 import type { SnapshotEvent } from "../../routes/streams.shared.ts";
@@ -23,7 +25,7 @@ import { TAB_ACTIVATED } from "../kit/tabActivated.ts";
 import type { TabActivated } from "../tabs/tabs.ts";
 import type { copyToClipboard } from "../kit/clipboard.ts";
 import type { dropdowns } from "../kit/dropdowns.ts";
-import { escapeHtml } from "../../utils/markup.shared.ts";
+import { placeMarkup } from "../kit/dom.ts";
 import type { updateBrowseLoginCard } from "../channels/browse.ts";
 import type { updateRestartDialogStatus } from "../system/restart.ts";
 
@@ -126,6 +128,14 @@ export function createInitialState(): ClientState {
 
 // The IPv4 literal shape URL.hostname yields: exactly four dot-separated numeric groups.
 const IPV4_HOST = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+
+// The classes the stream popover and the stream table draw a channel's logo and name with, and the table's source icons a service's icon and name.
+const POPOVER_LOGO_CLASS = html("stream-popover-logo");
+const POPOVER_TEXT_CLASS = html("stream-popover-channel");
+const STREAM_LOGO_CLASS = html("channel-logo");
+const STREAM_TEXT_CLASS = html("channel-text");
+const SOURCE_ICON_CLASS = html("provider-icon-sm");
+const SOURCE_TEXT_CLASS = html("provider-icon-text-sm");
 
 // Pure formatters. Free of DOM and free of state; only depend on their parameters. Tests call them directly with literal inputs.
 
@@ -324,27 +334,27 @@ function getRecoveringLabel(level: number): string {
 }
 
 // Get health badge HTML: the dot naming the stream's health state, which the stylesheet colors for the mode the page shows, and the state's label.
-function getHealthBadge(health: string, level: number): string {
+function getHealthBadge(health: string, level: number): Markup {
 
   const label = (health === "recovering") ? getRecoveringLabel(level) : (healthLabels[health] ?? health);
 
-  return generateStatusDot(health) + " <span class=\"stream-health-label\">" + label + "</span>";
+  return html(generateStatusDot(health), " <span class=\"stream-health-label\">", escapeHtml(label), "</span>");
 }
 
 // Format the per-stream "last issue" line for the detail panel. Returns "None" for streams that have not yet hit a health event; otherwise an "{Issue} at {time}
 // ({status})" form where status is "(recovered)" if currently healthy or "(recovering)" otherwise.
-function formatLastIssue(s: StreamView): string {
+function formatLastIssue(s: StreamView): Markup {
 
   if(!s.lastIssueType || !s.lastIssueTime) {
 
-    return "None";
+    return html("None");
   }
 
   const issueLabel = escapeHtml(s.lastIssueType.charAt(0).toUpperCase() + s.lastIssueType.slice(1));
   const timeStr = formatTime(new Date(s.lastIssueTime).toISOString());
   const status = (s.health === "healthy") ? " (recovered)" : " (recovering)";
 
-  return issueLabel + " at " + timeStr + status;
+  return html(issueLabel, " at ", escapeHtml(timeStr), status);
 }
 
 // Format the per-stream "auto-recovery" line for the detail panel. "N/A" when no attempts have happened; otherwise a count and an optional page-reload tail.
@@ -369,37 +379,37 @@ function formatAutoRecovery(s: StreamView): string {
 }
 
 // Format the client breakdown for the detail row. "None" when the stream has zero clients; otherwise "{count} {type}" entries joined by commas.
-function formatClients(s: StreamView): string {
+function formatClients(s: StreamView): Markup {
 
   if(s.clientCount === 0) {
 
-    return "None";
+    return html("None");
   }
 
-  const parts: string[] = [];
+  const parts: Markup[] = [];
 
   for(const c of s.clients) {
 
-    parts.push(String(c.count) + " " + (clientTypeLabels[c.type] ?? escapeHtml(c.type)));
+    parts.push(html(c.count, " ", escapeHtml(clientTypeLabels[c.type] ?? c.type)));
   }
 
-  return parts.join(", ");
+  return joinMarkup(parts, ", ");
 }
 
 // Health cell HTML: client-count indicator (when clients > 0) followed by the health badge. Shared between the full-table render and the targeted-row update so
 // the two paths always produce identical health cells.
-function renderHealthCellContent(s: StreamView): string {
+function renderHealthCellContent(s: StreamView): Markup {
 
-  let clientIndicator = "";
+  let clientIndicator = html();
 
   if(s.clientCount > 0) {
 
-    const title = String(s.clientCount) + (s.clientCount !== 1 ? " clients" : " client");
+    const title = html(s.clientCount, (s.clientCount !== 1) ? " clients" : " client");
 
-    clientIndicator = "<span class=\"client-count\" title=\"" + title + "\">&#9673; " + String(s.clientCount) + "</span> ";
+    clientIndicator = html("<span class=\"client-count\" title=\"", title, "\">&#9673; ", s.clientCount, "</span> ");
   }
 
-  return clientIndicator + getHealthBadge(s.health, s.escalationLevel ?? 0);
+  return html(clientIndicator, getHealthBadge(s.health, s.escalationLevel ?? 0));
 }
 
 /* Detail panel codec line: "{Codec}{rate}{fps} ({Mode}){suffix}". A capture stream's rate follows its codec after a comma once the status carries its video
@@ -409,29 +419,28 @@ function renderHealthCellContent(s: StreamView): string {
  * carries the page video's own resolution beside the size capture encodes at and why it has that size, so an operator can see a 720p source being captured at
  * 720p because the capture was fitted to it. Hardware-accelerated codecs prefix the lightning bolt; native HLS without a captureCodec fills "Native HLS" instead.
  */
-function renderDetailCodec(s: StreamView): string {
+function renderDetailCodec(s: StreamView): Markup {
 
-  const codec = s.captureCodec ? escapeHtml(s.captureCodec) : "";
-  const rateLabel = (s.captureBitrate && s.captureBitrateMode) ? (", " + formatCaptureRate(s.captureBitrate, s.captureBitrateMode)) : "";
-  const fpsText = s.captureFrameRate ? (String(s.captureFrameRate) + " fps") : "";
-  const fpsTitle = s.sourceFrameRate ? ("The page delivers " + String(s.sourceFrameRate) + " fps.") : "";
-  const fpsLabel = fpsText ? (", " + (fpsTitle ? ("<span title=\"" + fpsTitle + "\">" + fpsText + "</span>") : fpsText)) : "";
-  const codecLabel = s.captureCodec ? (formatCaptureCodecLabel(codec, s.hardwareAccelerated) + rateLabel + fpsLabel) :
+  const rateLabel = (s.captureBitrate && s.captureBitrateMode) ? html(", ", escapeHtml(formatCaptureRate(s.captureBitrate, s.captureBitrateMode))) : "";
+  const fpsText = s.captureFrameRate ? html(s.captureFrameRate, " fps") : "";
+  const fpsTitle = s.sourceFrameRate ? html("The page delivers ", s.sourceFrameRate, " fps.") : "";
+  const fpsLabel = fpsText ? html(", ", fpsTitle ? html("<span title=\"", fpsTitle, "\">", fpsText, "</span>") : fpsText) : "";
+  const codecLabel = s.captureCodec ? html(escapeHtml(formatCaptureCodecLabel(s.captureCodec, s.hardwareAccelerated)), rateLabel, fpsLabel) :
     (s.streamingMode === "native" ? "Native HLS" : "Unknown");
   const modeLabel = s.streamingMode === "native" ? "Native HLS" : "Capture";
 
   // The native and capture suffixes name a resolution the same way, and a size with no standard label reads as its escaped dimensions.
-  const labelFor = (resolution: string): string => resolutionLabels[resolution] ?? escapeHtml(resolution);
+  const labelFor = (resolution: string): Markup => escapeHtml(resolutionLabels[resolution] ?? resolution);
 
-  let qualitySuffix = "";
+  let qualitySuffix = html();
 
   if(s.streamingMode === "native") {
 
-    const qParts: string[] = [];
+    const qParts: Markup[] = [];
 
     if((s.nativeBandwidth ?? 0) > 0) {
 
-      qParts.push(formatMegabits(s.nativeBandwidth ?? 0));
+      qParts.push(escapeHtml(formatMegabits(s.nativeBandwidth ?? 0)));
     }
 
     if(s.nativeResolution) {
@@ -441,7 +450,7 @@ function renderDetailCodec(s: StreamView): string {
 
     if(qParts.length > 0) {
 
-      qualitySuffix = " - " + qParts.join(" ");
+      qualitySuffix = html(" - ", joinMarkup(qParts, " "));
     }
   }
 
@@ -450,21 +459,21 @@ function renderDetailCodec(s: StreamView): string {
   // first reading with real dimensions. A reason with no label falls back to its escaped raw string, as an unlabeled resolution does.
   if((s.streamingMode !== "native") && s.sourceResolution) {
 
-    const reasonLabel = s.captureSurfaceReason ? (captureSurfaceReasonLabels[s.captureSurfaceReason] ?? escapeHtml(s.captureSurfaceReason)) : null;
-    const captureHalf = s.captureResolution ? (", " + labelFor(s.captureResolution) + " capture" + (reasonLabel ? (" (" + reasonLabel + ")") : "")) : "";
+    const reasonLabel = s.captureSurfaceReason ? escapeHtml(captureSurfaceReasonLabels[s.captureSurfaceReason] ?? s.captureSurfaceReason) : null;
+    const captureHalf = s.captureResolution ? html(", ", labelFor(s.captureResolution), " capture", reasonLabel ? html(" (", reasonLabel, ")") : "") : "";
 
-    qualitySuffix = " - " + labelFor(s.sourceResolution) + " source" + captureHalf;
+    qualitySuffix = html(" - ", labelFor(s.sourceResolution), " source", captureHalf);
   }
 
-  return "<strong>Codec:</strong> " + codecLabel + " (" + modeLabel + ")" + qualitySuffix;
+  return html("<strong>Codec:</strong> ", codecLabel, " (", modeLabel, ")", qualitySuffix);
 }
 
 // Detail panel "Started:" line with an optional " &middot; N HLS, M MPEG-TS" client suffix (middot separator, comma-joined list, no parentheses) when clients > 0.
-function renderDetailStarted(s: StreamView): string {
+function renderDetailStarted(s: StreamView): Markup {
 
-  const clientSuffix = s.clientCount > 0 ? " &middot; " + formatClients(s) : "";
+  const clientSuffix = s.clientCount > 0 ? html(" &middot; ", formatClients(s)) : "";
 
-  return "<strong>Started:</strong> " + formatTime(s.startTime) + clientSuffix;
+  return html("<strong>Started:</strong> ", escapeHtml(formatTime(s.startTime)), clientSuffix);
 }
 
 // DOM mutators. Each takes a HandlerContext (and any per-call inputs) and reads/writes ctx.document and ctx.state. Tests call them directly against happy-dom
@@ -479,7 +488,7 @@ interface BrowserHealthView {
   readonly health: StreamHealthStatus;
 
   // The markup the indicator shows after the dot, empty when the dot stands alone.
-  readonly label: string;
+  readonly label: Markup;
 
   // The state's name, which the health panel's state line shows.
   readonly name: string;
@@ -496,7 +505,7 @@ function writeBrowserHealth(view: BrowserHealthView, ctx: HandlerContext): void 
     return;
   }
 
-  healthEl.innerHTML = generateStatusDot(view.health) + view.label;
+  placeMarkup(healthEl, html(generateStatusDot(view.health), view.label));
 
   const stateEl = ctx.document.getElementById("health-popover-state");
 
@@ -527,19 +536,19 @@ function updateSystemStatus(ctx: HandlerContext): void {
 
   if(!ctx.state.systemData.browser.connected) {
 
-    writeBrowserHealth({ health: "error", label: " Browser offline", name: "Browser offline" }, ctx);
+    writeBrowserHealth({ health: "error", label: html(" Browser offline"), name: "Browser offline" }, ctx);
   } else if(ctx.state.systemData.browser.captureImpaired) {
 
     writeBrowserHealth({
 
       health: "recovering",
-      label: " <span title=\"The browser could not start a capture. It is re-checked periodically and relaunches as soon as no stream is active, and new tunes " +
-        "are refused until it can start one.\">Browser relaunch pending</span>",
+      label: html(" <span title=\"The browser could not start a capture. It is re-checked periodically and relaunches as soon as no stream is active, and new tunes ",
+        "are refused until it can start one.\">Browser relaunch pending</span>"),
       name: "Browser relaunch pending"
     }, ctx);
   } else {
 
-    writeBrowserHealth({ health: "healthy", label: "", name: "Ready" }, ctx);
+    writeBrowserHealth({ health: "healthy", label: html(), name: "Ready" }, ctx);
   }
 
   const active = ctx.state.systemData.streams.active;
@@ -563,25 +572,25 @@ function updateSystemStatus(ctx: HandlerContext): void {
 // Build the stream popover content from streamData. Populates the supplied menu element with one row per active stream.
 function buildStreamPopoverContent(menu: Element, ctx: HandlerContext): void {
 
-  let html = "";
+  const markup: Markup[] = [];
   const now = Date.now();
 
   for(const s of Object.values(ctx.state.streamData)) {
 
     const name = streamChannelText(s);
     const dur = Math.floor((now - new Date(s.startTime).getTime()) / 1000);
-    const hwBadge = s.hardwareAccelerated ? (" <span title=\"" + HARDWARE_ACCELERATION_TITLE + "\">" + HARDWARE_ACCELERATION_GLYPH + "</span>") : "";
-    const showSuffix = s.showName ? " <span class=\"stream-popover-show\">" + escapeHtml(s.showName) + "</span>" : "";
+    const hwBadge = s.hardwareAccelerated ? html(" <span title=\"", HARDWARE_ACCELERATION_TITLE, "\">", HARDWARE_ACCELERATION_GLYPH, "</span>") : "";
+    const showSuffix = s.showName ? html(" <span class=\"stream-popover-show\">", escapeHtml(s.showName), "</span>") : "";
 
-    html += "<div class=\"stream-popover-row\">";
-    html += generateStatusDot(s.health);
-    html += ctx.externals.channelDisplayHtml({ logoClass: "stream-popover-logo", logoUrl: s.logoUrl, name, textClass: "stream-popover-channel" });
-    html += hwBadge + showSuffix;
-    html += "<span class=\"stream-popover-duration\">" + formatDuration(dur) + "</span>";
-    html += "</div>";
+    markup.push(html("<div class=\"stream-popover-row\">"));
+    markup.push(generateStatusDot(s.health));
+    markup.push(ctx.externals.channelDisplayHtml({ logoClass: POPOVER_LOGO_CLASS, logoUrl: s.logoUrl, name, textClass: POPOVER_TEXT_CLASS }));
+    markup.push(html(hwBadge, showSuffix));
+    markup.push(html("<span class=\"stream-popover-duration\">", escapeHtml(formatDuration(dur)), "</span>"));
+    markup.push(html("</div>"));
   }
 
-  menu.innerHTML = html;
+  placeMarkup(menu, joinMarkup(markup));
 }
 
 // Refresh an already-open stream popover with current data. No-op if the popover is closed or there are no streams (in which case it auto-closes).
@@ -651,7 +660,7 @@ function renderStreamsTable(ctx: HandlerContext): void {
 
   if(entries.length === 0) {
 
-    tbody.innerHTML = "<tr class=\"empty-row\"><td colspan=\"4\" class=\"empty-state\">No active streams</td></tr>";
+    placeMarkup(tbody, html("<tr class=\"empty-row\"><td colspan=\"4\" class=\"empty-state\">No active streams</td></tr>"));
 
     return;
   }
@@ -663,33 +672,35 @@ function renderStreamsTable(ctx: HandlerContext): void {
   const active = ctx.document.activeElement;
   const focusedStream = (active && tbody.contains(active)) ? active.closest(".stream-row")?.getAttribute("data-stream-id") : null;
 
-  let html = "";
+  const markup: Markup[] = [];
 
   for(const [ id, s ] of entries) {
 
     const isExpanded = ctx.state.expandedStreams[id];
+    const safeId = escapeHtml(id);
     const chevron = isExpanded ? "&#9660;" : "&#9654;";
-    const channelDisplay = ctx.externals.channelDisplayHtml({ logoClass: "channel-logo", logoUrl: s.logoUrl, name: streamChannelText(s), textClass: "channel-text" });
+    const channelDisplay = ctx.externals.channelDisplayHtml({ logoClass: STREAM_LOGO_CLASS, logoUrl: s.logoUrl, name: streamChannelText(s),
+      textClass: STREAM_TEXT_CLASS });
 
     // The row keeps its click for the mouse, and its chevron is a button the keyboard reaches. The button carries no action of its own, so the dispatcher resolves
     // a press on it to the row's action once. It names the details row while that row is rendered.
-    html += "<tr class=\"stream-row\" data-id=\"" + id + "\" data-click-action=\"" + ACTIONS.toggleStreamDetails + "\" data-stream-id=\"" + id + "\" " +
-      HEALTH_ATTRIBUTE + "=\"" + escapeHtml(s.health) + "\">";
-    html += "<td class=\"chevron\"><button type=\"button\" class=\"stream-details-toggle\" aria-expanded=\"" + String(Boolean(isExpanded)) + "\"" +
-      (isExpanded ? " aria-controls=\"stream-details-" + id + "\"" : "") + " aria-label=\"" + escapeHtml("Details for " + streamChannelText(s)) + "\">" + chevron +
-      "</button></td>";
+    markup.push(html("<tr class=\"stream-row\" data-id=\"", safeId, "\" data-click-action=\"", ACTIONS.toggleStreamDetails, "\" data-stream-id=\"", safeId, "\" ",
+      HEALTH_ATTRIBUTE, "=\"", escapeHtml(s.health), "\">"));
+    markup.push(html("<td class=\"chevron\"><button type=\"button\" class=\"stream-details-toggle\" aria-expanded=\"", isExpanded ? "true" : "false", "\"",
+      isExpanded ? html(" aria-controls=\"stream-details-", safeId, "\"") : "", " aria-label=\"", escapeHtml("Details for " + streamChannelText(s)), "\">", chevron,
+      "</button></td>"));
 
-    let nativeBadge = "";
+    let nativeBadge = html();
 
     if(s.streamingMode === "native") {
 
-      nativeBadge = " " + generateBadge("Native", { title: "Native HLS", variant: "flag" });
+      nativeBadge = html(" ", generateBadge("Native", { title: "Native HLS", variant: "flag" }));
     } else if(s.hardwareAccelerated) {
 
-      nativeBadge = " " + generateBadge(formatCaptureCodecLabel(s.captureCodec ?? "", true), { title: HARDWARE_ACCELERATION_TITLE, variant: "flag" });
+      nativeBadge = html(" ", generateBadge(formatCaptureCodecLabel(s.captureCodec ?? "", true), { title: HARDWARE_ACCELERATION_TITLE, variant: "flag" }));
     }
 
-    const durationSpan = "<span class=\"stream-duration\" id=\"duration-" + id + "\">· " + formatDuration(s.duration) + "</span>";
+    const durationSpan = html("<span class=\"stream-duration\" id=\"duration-", safeId, "\">· ", escapeHtml(formatDuration(s.duration)), "</span>");
 
     // A channel stream shows the source it plays from as that service's icon after its duration, the "via" words its hover title and alternative text, and names
     // beneath its channel the source it switched from mid-stream, or else the source it fell back from when the first it tried failed. That line can outrun the
@@ -700,35 +711,35 @@ function renderStreamsTable(ctx: HandlerContext): void {
     const siteLabel = (s.serviceName ?? "") || getDomain(s.url);
     const via = played ? { domain: played.icon.domain, iconUrl: played.icon.iconUrl ?? "", label: played.label } :
       (s.siteIcon?.iconUrl ? { domain: s.siteIcon.domain, iconUrl: s.siteIcon.iconUrl, label: siteLabel } : null);
-    const sourceIcon = via ? ("<span class=\"stream-via\">" + ctx.externals.serviceIconHtml({ domain: via.domain, eager: true, iconClass: "provider-icon-sm",
-      iconUrl: via.iconUrl, label: "via " + via.label, name: via.label, textClass: "provider-icon-text-sm" }) + "</span>") : "";
-    const fallbackLine = fallbackText ? ("<div class=\"stream-fallback\" title=\"" + escapeHtml(fallbackText) + "\">" + escapeHtml(fallbackText) + "</div>") : "";
+    const sourceIcon = via ? html("<span class=\"stream-via\">", ctx.externals.serviceIconHtml({ domain: via.domain, eager: true, iconClass: SOURCE_ICON_CLASS,
+      iconUrl: via.iconUrl, label: "via " + via.label, name: via.label, textClass: SOURCE_TEXT_CLASS }), "</span>") : "";
+    const fallbackLine = fallbackText ? html("<div class=\"stream-fallback\" title=\"", escapeHtml(fallbackText), "\">", escapeHtml(fallbackText), "</div>") : "";
 
-    html += "<td class=\"stream-info\">" + channelDisplay + nativeBadge + " " + durationSpan + sourceIcon + fallbackLine + "</td>";
+    markup.push(html("<td class=\"stream-info\">", channelDisplay, nativeBadge, " ", durationSpan, sourceIcon, fallbackLine, "</td>"));
 
     const showDisplay = escapeHtml(s.showName ?? "");
 
-    html += "<td class=\"stream-show\">" + showDisplay + "</td>";
-    html += "<td class=\"stream-health\">" + renderHealthCellContent(s) + "</td>";
-    html += "</tr>";
+    markup.push(html("<td class=\"stream-show\">", showDisplay, "</td>"));
+    markup.push(html("<td class=\"stream-health\">", renderHealthCellContent(s), "</td>"));
+    markup.push(html("</tr>"));
 
     if(isExpanded) {
 
-      html += "<tr id=\"stream-details-" + id + "\" class=\"stream-details\" data-id=\"" + id + "\">";
-      html += "<td colspan=\"4\">";
-      html += "<div class=\"details-content\">";
-      html += "<div class=\"details-header\">";
+      markup.push(html("<tr id=\"stream-details-", safeId, "\" class=\"stream-details\" data-id=\"", safeId, "\">"));
+      markup.push(html("<td colspan=\"4\">"));
+      markup.push(html("<div class=\"details-content\">"));
+      markup.push(html("<div class=\"details-header\">"));
 
       // The source the stream plays from leads its URL in words, so a screen that cannot hover over the row's source icon still names it once the row opens.
-      html += "<div class=\"details-url\">" + (played ? "<strong>Source:</strong> " + escapeHtml(played.label) + " · " : "") + escapeHtml(s.url) + "</div>";
-      html += "<div class=\"details-started\">" + renderDetailStarted(s) + "</div>";
-      html += "</div>";
-      html += "<div class=\"details-metrics\">";
-      html += "<div class=\"details-codec\">" + renderDetailCodec(s) + "</div>";
-      html += "<div class=\"details-issue\"><strong>Last issue:</strong> " + formatLastIssue(s) + "</div>";
-      html += "<div class=\"details-recovery\"><strong>Recovery:</strong> " + formatAutoRecovery(s) + "</div>";
-      html += "<div class=\"details-memory\"><strong>Memory:</strong> " + formatBytes(s.memoryBytes) + "</div>";
-      html += "</div>";
+      markup.push(html("<div class=\"details-url\">", played ? html("<strong>Source:</strong> ", escapeHtml(played.label), " · ") : "", escapeHtml(s.url), "</div>"));
+      markup.push(html("<div class=\"details-started\">", renderDetailStarted(s), "</div>"));
+      markup.push(html("</div>"));
+      markup.push(html("<div class=\"details-metrics\">"));
+      markup.push(html("<div class=\"details-codec\">", renderDetailCodec(s), "</div>"));
+      markup.push(html("<div class=\"details-issue\"><strong>Last issue:</strong> ", formatLastIssue(s), "</div>"));
+      markup.push(html("<div class=\"details-recovery\"><strong>Recovery:</strong> ", escapeHtml(formatAutoRecovery(s)), "</div>"));
+      markup.push(html("<div class=\"details-memory\"><strong>Memory:</strong> ", escapeHtml(formatBytes(s.memoryBytes)), "</div>"));
+      markup.push(html("</div>"));
 
       // The sources tried, once more than one was: each attempt as it settled, the time with its seconds, the source's icon and label, and the phrase its failure
       // reads or how long the one that played took to tune. A stream that tuned its first source has nothing to list beyond its source icon. The list is the
@@ -738,27 +749,27 @@ function renderStreamsTable(ctx: HandlerContext): void {
 
       if(attempts.length > 1) {
 
-        html += "<div class=\"details-sources\"><strong>Sources tried:</strong>";
+        markup.push(html("<div class=\"details-sources\"><strong>Sources tried:</strong>"));
 
         for(const attempt of attempts) {
 
           const outcome = attempt.phrase ?? ("tuned in " + formatDuration(Math.round((attempt.settledAt - attempt.startedAt) / 1000)));
 
-          html += "<div class=\"details-source\">" + formatTime(new Date(attempt.settledAt).toISOString(), true) + " " +
-            ctx.externals.serviceIconHtml({ domain: attempt.icon.domain, eager: true, iconClass: "provider-icon-sm", iconUrl: attempt.icon.iconUrl ?? "",
-              name: attempt.label, textClass: "provider-icon-text-sm" }) +
-            escapeHtml(attempt.label + " " + outcome + ".") + "</div>";
+          markup.push(html("<div class=\"details-source\">", escapeHtml(formatTime(new Date(attempt.settledAt).toISOString(), true)), " ",
+            ctx.externals.serviceIconHtml({ domain: attempt.icon.domain, eager: true, iconClass: SOURCE_ICON_CLASS, iconUrl: attempt.icon.iconUrl ?? "",
+              name: attempt.label, textClass: SOURCE_TEXT_CLASS }),
+            escapeHtml(attempt.label + " " + outcome + "."), "</div>"));
         }
 
-        html += "</div>";
+        markup.push(html("</div>"));
       }
 
-      html += "</div>";
-      html += "</td></tr>";
+      markup.push(html("</div>"));
+      markup.push(html("</td></tr>"));
     }
   }
 
-  tbody.innerHTML = html;
+  placeMarkup(tbody, joinMarkup(markup));
 
   if(focusedStream) {
 
@@ -786,7 +797,7 @@ function updateStreamRow(s: StreamView, ctx: HandlerContext): void {
 
   if(healthCell) {
 
-    healthCell.innerHTML = renderHealthCellContent(s);
+    placeMarkup(healthCell, renderHealthCellContent(s));
   }
 
   const showCell = row.querySelector(".stream-show");
@@ -806,35 +817,35 @@ function updateStreamRow(s: StreamView, ctx: HandlerContext): void {
 
       if(issueEl) {
 
-        issueEl.innerHTML = "<strong>Last issue:</strong> " + formatLastIssue(s);
+        placeMarkup(issueEl, html("<strong>Last issue:</strong> ", formatLastIssue(s)));
       }
 
       const recoveryEl = detailRow.querySelector(".details-recovery");
 
       if(recoveryEl) {
 
-        recoveryEl.innerHTML = "<strong>Recovery:</strong> " + formatAutoRecovery(s);
+        placeMarkup(recoveryEl, html("<strong>Recovery:</strong> ", escapeHtml(formatAutoRecovery(s))));
       }
 
       const memoryEl = detailRow.querySelector(".details-memory");
 
       if(memoryEl) {
 
-        memoryEl.innerHTML = "<strong>Memory:</strong> " + formatBytes(s.memoryBytes);
+        placeMarkup(memoryEl, html("<strong>Memory:</strong> ", escapeHtml(formatBytes(s.memoryBytes))));
       }
 
       const codecEl = detailRow.querySelector(".details-codec");
 
       if(codecEl) {
 
-        codecEl.innerHTML = renderDetailCodec(s);
+        placeMarkup(codecEl, renderDetailCodec(s));
       }
 
       const startedEl = detailRow.querySelector(".details-started");
 
       if(startedEl) {
 
-        startedEl.innerHTML = renderDetailStarted(s);
+        placeMarkup(startedEl, renderDetailStarted(s));
       }
     }
   }
@@ -900,12 +911,12 @@ function applyLoginAlert(view: LoginAlertView, ctx: HandlerContext): void {
 
   if(menu) {
 
-    menu.innerHTML = view.menu;
+    placeMarkup(menu, view.menu);
   }
 
   if(lines) {
 
-    lines.innerHTML = view.lines;
+    placeMarkup(lines, view.lines);
   }
 
   // Each Services tab row's login button takes its new render, and a button whose render is unchanged stays as it is. The render is parsed before it is
@@ -916,7 +927,7 @@ function applyLoginAlert(view: LoginAlertView, ctx: HandlerContext): void {
     const render = view.serviceLogins[place.getAttribute("data-service-login") ?? ""];
     const parsed = ctx.document.createElement("template");
 
-    parsed.innerHTML = render ?? "";
+    placeMarkup(parsed, render ?? html());
 
     const next = parsed.content.firstElementChild;
 
@@ -1121,7 +1132,7 @@ function reconcileLoginChecks(views: readonly LoginCheckView[], ctx: HandlerCont
 // browser or paused live updates.
 function handleSseError(ctx: HandlerContext): void {
 
-  writeBrowserHealth({ health: "error", label: " Updates paused", name: "Updates paused" }, ctx);
+  writeBrowserHealth({ health: "error", label: html(" Updates paused"), name: "Updates paused" }, ctx);
 }
 
 // The header's controls, each the handler of an action the status display's start-up registers, and its lifecycle helpers, which the start-up calls. The

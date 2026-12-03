@@ -4,9 +4,9 @@
  * refresh button runs.
  */
 import type { Changelog, VersionCheck } from "../../routes/root/version.shared.ts";
-import { elementIn, pageElement } from "../kit/dom.ts";
+import { elementIn, pageElement, placeMarkup } from "../kit/dom.ts";
+import { escapeHtml, html, joinMarkup } from "../../utils/markup.shared.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
-import { escapeHtml } from "../../utils/markup.shared.ts";
 import { modalDialog } from "../kit/modal.ts";
 import { readBody } from "../kit/answers.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
@@ -45,7 +45,7 @@ export async function openChangelogModal(opener?: HTMLElement): Promise<void> {
 
     if(items.length > 0) {
 
-      content.innerHTML = "<ul class=\"changelog-list\">" + items.map((item) => "<li>" + escapeHtml(item) + "</li>").join("") + "</ul>";
+      placeMarkup(content, html("<ul class=\"changelog-list\">", joinMarkup(items.map((item) => html("<li>", escapeHtml(item), "</li>"))), "</ul>"));
       content.hidden = false;
     } else {
 

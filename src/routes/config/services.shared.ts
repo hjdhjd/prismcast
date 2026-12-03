@@ -3,6 +3,7 @@
  * services.shared.ts: The custom profile routes' answers and the profile wizard's registries as they cross the wire, which the routes send and the page reads, and
  * the ids of Export and its dialog, which the server renders and the page shows, hides or opens as those answers land.
  */
+import type { Markup } from "../../utils/markup.shared.ts";
 
 /**
  * The id of Custom Profiles' Export button, which the server renders hidden while the user holds no profile of their own and the page shows or hides as each
@@ -201,9 +202,9 @@ export interface ProfileListing {
  */
 export interface ProfilePanels {
 
-  readonly linkHtml: string;
-  readonly panelHtml: string;
-  readonly servicesPanelHtml: string;
+  readonly linkHtml: Markup;
+  readonly panelHtml: Markup;
+  readonly servicesPanelHtml: Markup;
 }
 
 /**
@@ -247,5 +248,5 @@ export interface SelectorCheck {
  */
 export interface ProfileTestEnd {
 
-  readonly panelHtml: string;
+  readonly panelHtml: Markup;
 }

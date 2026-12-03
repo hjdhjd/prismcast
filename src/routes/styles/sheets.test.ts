@@ -79,7 +79,7 @@ describe("the composed stylesheets", () => {
     const words = new Set(WRITERS.flatMap(({ text }) => text.match(/[\w-]+/g) ?? []));
     const quoted = new Set(WRITERS.flatMap(({ text }) => Array.from(text.matchAll(/"([\w-]+)"/g), ([ , value = "" ]) => value)));
     const families = new Set(WRITERS.flatMap(({ text }) => Array.from(text.matchAll(
-      /(?:(?:class=\\"|"class":\s*"|className\s*=\s*"|classList\.[a-z]+\(\s*")(?:[\w-]+ )*|" )([\w-]+-)"\s*\+/g), ([ , prefix = "" ]) => prefix)));
+      /(?:(?:class=\\"|"class":\s*"|className\s*=\s*"|classList\.[a-z]+\(\s*")(?:[\w-]+ )*|" )([\w-]+-)"\s*[+,]/g), ([ , prefix = "" ]) => prefix)));
     const built = (name: string): boolean => Array.from(families).some((prefix) => name.startsWith(prefix) && quoted.has(name.slice(prefix.length)));
 
     assert.ok((CLASSES.size > 0) && (ATTRIBUTES.size > 0) && (words.size > 0), "precondition: the selectors name classes and attributes, and the source is read");

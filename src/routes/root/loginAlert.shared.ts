@@ -4,6 +4,7 @@
  * what the Browse window's login card hears of a login check, and the id of the badge's menu.
  */
 import type { LoginCheckState } from "../../browser/precaching.shared.ts";
+import type { Markup } from "../../utils/markup.shared.ts";
 
 /**
  * The id of the login alert's menu, which the server renders beside the badge with its rows' Log in closing it, and which the page names on the badge while the
@@ -22,13 +23,13 @@ export interface LoginAlertView {
   readonly badge: string;
 
   // The Overview's lines, one warning per service with its buttons: a Log in, and a Dismiss unless a sign-in record's entry carries a stop.
-  readonly lines: string;
+  readonly lines: Markup;
 
   // The badge menu's rows, one per service with the same buttons as its line.
-  readonly menu: string;
+  readonly menu: Markup;
 
   // Each service's login button for its Services tab row, keyed by the service's tag, which the page writes into the row's place in place of the one it holds.
-  readonly serviceLogins: Readonly<Record<string, string>>;
+  readonly serviceLogins: Readonly<Record<string, Markup>>;
 }
 
 /**

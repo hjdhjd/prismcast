@@ -2,7 +2,8 @@
  *
  * wizard.ts: The controller every stepped wizard modal runs on: its step, its step markers, its navigation with validation, its error and its open and close.
  */
-import { attributeOf, pageElement } from "./dom.ts";
+import { attributeOf, pageElement, placeMarkup } from "./dom.ts";
+import type { Markup } from "../../utils/markup.shared.ts";
 import { modalDialog } from "./modal.ts";
 
 /* Each wizard provides its own rendering and validation, and the controller keeps the step and the highest step visited, draws the step markers, validates before
@@ -80,7 +81,7 @@ export interface WizardController<State extends object> {
   next(): Promise<boolean>;
   open(options?: WizardOpenOptions): void;
   setError(message: string): void;
-  setTitle(html: string): void;
+  setTitle(markup: Markup): void;
   show(id: string): void;
 }
 
@@ -306,7 +307,7 @@ export function createWizardController<State extends object>(options: WizardOpti
       }
     },
 
-    setTitle(html: string): void {
+    setTitle(markup: Markup): void {
 
       if(!options.titleId) {
 
@@ -317,7 +318,7 @@ export function createWizardController<State extends object>(options: WizardOpti
 
       if(title) {
 
-        title.innerHTML = html;
+        placeMarkup(title, markup);
       }
     },
 

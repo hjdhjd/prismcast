@@ -3,6 +3,7 @@
  * envelope.shared.ts: The response envelope of PrismCast's HTTP routes as it crosses the wire, which the routes send and the page reads.
  */
 import type { ChannelTablePatch } from "../channels/table.shared.ts";
+import type { Markup } from "../../../utils/markup.shared.ts";
 import type { TagRegistry } from "../../../config/userChannels.shared.ts";
 
 /**
@@ -42,10 +43,10 @@ export interface ServiceWarning {
 export interface TagBundle {
 
   readonly active: readonly string[];
-  readonly filterContent: string;
-  readonly modalBody: string;
+  readonly filterContent: Markup;
+  readonly modalBody: Markup;
   readonly registry: TagRegistry;
-  readonly rowMenuContent: string;
+  readonly rowMenuContent: Markup;
 }
 
 /**

@@ -2,6 +2,7 @@
  *
  * service.shared.ts: The answers of the Services tab's routes as they cross the wire, which the routes send and the page reads.
  */
+import type { Markup } from "../../../../utils/markup.shared.ts";
 import type { UndoableAnswer } from "../../http/envelope.shared.ts";
 
 /**
@@ -10,8 +11,8 @@ import type { UndoableAnswer } from "../../http/envelope.shared.ts";
  */
 export interface ServiceOrderSave {
 
-  readonly linkHtml: string;
-  readonly panelHtml: string;
+  readonly linkHtml: Markup;
+  readonly panelHtml: Markup;
   readonly services: readonly string[];
 }
 
@@ -20,7 +21,7 @@ export interface ServiceOrderSave {
  */
 export interface LoginPanel {
 
-  readonly panelHtml: string;
+  readonly panelHtml: Markup;
 }
 
 /**
@@ -30,8 +31,8 @@ export interface LoginPanel {
 export interface SourceOrdersReset extends UndoableAnswer {
 
   readonly count: number;
-  readonly linkHtml: string;
-  readonly panelHtml: string;
+  readonly linkHtml: Markup;
+  readonly panelHtml: Markup;
 }
 
 /**
@@ -41,8 +42,8 @@ export interface SourceOrdersReset extends UndoableAnswer {
 export interface SourceOrdersRestore {
 
   readonly count: number;
-  readonly linkHtml: string;
-  readonly panelHtml: string;
+  readonly linkHtml: Markup;
+  readonly panelHtml: Markup;
 }
 
 /**
@@ -51,8 +52,8 @@ export interface SourceOrdersRestore {
 export interface AutomaticRankingSave {
 
   readonly enabled: boolean;
-  readonly linkHtml: string;
-  readonly panelHtml: string;
+  readonly linkHtml: Markup;
+  readonly panelHtml: Markup;
 }
 
 /**
@@ -61,8 +62,8 @@ export interface AutomaticRankingSave {
 export interface ServiceAnchorSave {
 
   readonly anchored: boolean;
-  readonly linkHtml: string;
-  readonly panelHtml: string;
+  readonly linkHtml: Markup;
+  readonly panelHtml: Markup;
 }
 
 /**
@@ -71,7 +72,7 @@ export interface ServiceAnchorSave {
 export interface AutomaticLoginSave {
 
   readonly enabled: boolean;
-  readonly panelHtml: string;
+  readonly panelHtml: Markup;
   readonly service: string;
 }
 
@@ -80,5 +81,5 @@ export interface AutomaticLoginSave {
  */
 export interface ServicesPanelRead {
 
-  readonly panelHtml: string;
+  readonly panelHtml: Markup;
 }

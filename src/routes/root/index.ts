@@ -2,12 +2,13 @@
  *
  * index.ts: Landing page route for PrismCast.
  */
-import { BITS_PER_MEGABIT, checkForUpdates, escapeHtml, getChangelogItems, getPackageVersion, getVersionInfo } from "../../utils/index.ts";
+import { BITS_PER_MEGABIT, checkForUpdates, escapeHtml, getChangelogItems, getPackageVersion, getVersionInfo, html, joinMarkup } from "../../utils/index.ts";
 import type { Changelog, VersionCheck } from "./version.shared.ts";
 import type { Express, Request, Response } from "express";
 import { ICON_THEME_AUTO, ICON_THEME_DARK, ICON_THEME_LIGHT } from "../icons.ts";
 import { LOAD_NOTICE_CLASS, LOAD_PENDING_ATTRIBUTE } from "./loadNotice.shared.ts";
 import { MAIN_TABS, MAIN_TAB_GROUP } from "./tabGroups.shared.ts";
+import type { Markup, VersionInfo } from "../../utils/index.ts";
 import { collectLoginAlerts, renderLoginAlert } from "./loginAlert.ts";
 import { entryTags, moduleTag } from "../static.ts";
 import { generateApiReferenceContent, generateChannelsTabContent, generateConfigContent, generateHelpContent, generateLogsContent,
@@ -24,7 +25,6 @@ import { STREAM_MENU } from "./streamMenu.shared.ts";
 import type { SettingsData } from "./settingsData.shared.ts";
 import type { THEME_CHOICE } from "../theme.shared.ts";
 import { VIDEO_QUALITY_PRESETS } from "../../config/presets.ts";
-import type { VersionInfo } from "../../utils/index.ts";
 import { formatNewStreamsWarning } from "./loginVocabulary.shared.ts";
 import { generateStatusDot } from "../components.shared.ts";
 import { generateUpgradePromptModal } from "../config/channels/servicesPanel.ts";
@@ -46,7 +46,7 @@ import { stylesheetAddress } from "../stylesheet.ts";
 
 // The theme control's choices in the order it steps through them, each with the icon it shows while the page is on that choice and the label that names it. A
 // choice is Auto or one of the modes the theme choice forces.
-const THEME_CONTROL_CHOICES: readonly { readonly choice: "auto" | (typeof THEME_CHOICE.modes)[number]; readonly icon: string; readonly label: string }[] = [
+const THEME_CONTROL_CHOICES: readonly { readonly choice: "auto" | (typeof THEME_CHOICE.modes)[number]; readonly icon: Markup; readonly label: string }[] = [
 
   { choice: "auto", icon: ICON_THEME_AUTO, label: "Theme: Auto" },
   { choice: "light", icon: ICON_THEME_LIGHT, label: "Theme: Light" },
@@ -58,11 +58,11 @@ const THEME_CONTROL_CHOICES: readonly { readonly choice: "auto" | (typeof THEME_
  * stylesheet shows the icon of the choice the page is on, and each icon's label and title name the button by that choice.
  * @returns HTML content for the theme control.
  */
-function generateThemeControlHtml(): string {
+function generateThemeControlHtml(): Markup {
 
-  return "<button type=\"button\" id=\"theme-toggle\" class=\"theme-toggle\" data-click-action=\"" + ACTIONS.cycleTheme + "\">" +
-    THEME_CONTROL_CHOICES.map(({ choice, icon, label }) => "<span class=\"theme-choice theme-choice-" + choice + "\" role=\"img\" aria-label=\"" + label +
-      "\" title=\"" + label + "\">" + icon + "</span>").join("") + "</button>";
+  return html("<button type=\"button\" id=\"theme-toggle\" class=\"theme-toggle\" data-click-action=\"", ACTIONS.cycleTheme, "\">",
+    joinMarkup(THEME_CONTROL_CHOICES.map(({ choice, icon, label }) => html("<span class=\"theme-choice theme-choice-", escapeHtml(choice),
+      "\" role=\"img\" aria-label=\"", escapeHtml(label), "\" title=\"", escapeHtml(label), "\">", icon, "</span>"))), "</button>");
 }
 
 /**
@@ -71,20 +71,20 @@ function generateThemeControlHtml(): string {
  * @param view - The login alert's view, whose badge and menu rows the bar renders.
  * @returns HTML content for the status group.
  */
-function generateHeaderStatusHtml(view: LoginAlertView): string {
+function generateHeaderStatusHtml(view: LoginAlertView): Markup {
 
   // The indicator shows the page's own Connecting state until the status display writes the browser's, a state the stylesheet draws in the dot's muted color.
   const connecting = generateStatusDot("connecting");
 
-  return [
+  return joinMarkup([
     "<div id=\"system-status\" class=\"header-status\">",
 
     // The login alert leads the group. The badge holds the server's text with nothing around it, so the stylesheet hides the alert while the badge is empty and
     // no script toggles its visibility, and it names its menu only while it names a service, as the page keeps it.
     "<div id=\"login-alert\" class=\"dropdown login-alert\">",
-    "<button type=\"button\" id=\"login-alert-badge\" aria-label=\"Services that need login\"" + (view.badge ? " popovertarget=\"" + LOGIN_ALERT_MENU + "\"" : "") +
-      ">" + escapeHtml(view.badge) + "</button>",
-    "<div class=\"dropdown-menu\" id=\"" + LOGIN_ALERT_MENU + "\" popover>" + view.menu + "</div>",
+    html("<button type=\"button\" id=\"login-alert-badge\" aria-label=\"Services that need login\"", view.badge ? html(" popovertarget=\"", LOGIN_ALERT_MENU, "\"") : "",
+      ">", escapeHtml(view.badge), "</button>"),
+    html("<div class=\"dropdown-menu\" id=\"", LOGIN_ALERT_MENU, "\" popover>", view.menu, "</div>"),
     "</div>",
 
     // The browser's health follows it, its indicator a button whose panel explains it: the state the indicator shows, which the status display writes into the
@@ -92,15 +92,15 @@ function generateHeaderStatusHtml(view: LoginAlertView): string {
     // draws that color. The server renders the Connecting state in the indicator and in the state line, and the panel opens on a tap or a click, since a touch
     // screen shows no hover text.
     "<div class=\"dropdown health-popover\">",
-    "<button type=\"button\" id=\"health-popover-toggle\" aria-label=\"PrismCast Chrome browser health\" popovertarget=\"health-popover-menu\">" +
-      "<span id=\"system-health\">" + connecting + " Connecting...</span></button>",
+    html("<button type=\"button\" id=\"health-popover-toggle\" aria-label=\"PrismCast Chrome browser health\" popovertarget=\"health-popover-menu\">",
+      "<span id=\"system-health\">", connecting, " Connecting...</span></button>"),
     "<div class=\"dropdown-menu\" id=\"health-popover-menu\" popover>",
     "<div class=\"health-popover-row health-popover-title\">PrismCast Chrome browser health</div>",
     "<div class=\"health-popover-row\">Current status: <span id=\"health-popover-state\">Connecting</span></div>",
-    "<div class=\"health-popover-row\">" + generateStatusDot("healthy") + "Chrome is connected and ready to capture.</div>",
-    "<div class=\"health-popover-row\">" + generateStatusDot("recovering") + "Chrome could not start a capture, and new tunes are refused until it relaunches.</div>",
-    "<div class=\"health-popover-row\">" + generateStatusDot("error") + "Chrome is offline, or this page's live updates have paused.</div>",
-    "<div class=\"health-popover-row\">" + connecting + "This page is connecting to PrismCast.</div>",
+    html("<div class=\"health-popover-row\">", generateStatusDot("healthy"), "Chrome is connected and ready to capture.</div>"),
+    html("<div class=\"health-popover-row\">", generateStatusDot("recovering"), "Chrome could not start a capture, and new tunes are refused until it relaunches.</div>"),
+    html("<div class=\"health-popover-row\">", generateStatusDot("error"), "Chrome is offline, or this page's live updates have paused.</div>"),
+    html("<div class=\"health-popover-row\">", connecting, "This page is connecting to PrismCast.</div>"),
     "</div>",
     "</div>",
 
@@ -111,12 +111,12 @@ function generateHeaderStatusHtml(view: LoginAlertView): string {
     "<div class=\"header-status-end\">",
     "<div class=\"dropdown stream-popover\">",
     "<button type=\"button\" id=\"stream-count\" aria-label=\"Active streams\">-</button>",
-    "<div class=\"dropdown-menu\" id=\"" + STREAM_MENU + "\" popover></div>",
+    html("<div class=\"dropdown-menu\" id=\"", STREAM_MENU, "\" popover></div>"),
     "</div>",
     generateThemeControlHtml(),
     "</div>",
     "</div>"
-  ].join("\n");
+  ], "\n");
 }
 
 /**
@@ -127,36 +127,36 @@ function generateHeaderStatusHtml(view: LoginAlertView): string {
  * @param versionInfo - The recorded update state to render against.
  * @returns HTML content for the version display.
  */
-export function renderVersionHtml(currentVersion: string, versionInfo: VersionInfo): string {
+export function renderVersionHtml(currentVersion: string, versionInfo: VersionInfo): Markup {
 
   // Refresh icon for manual update check (using Unicode refresh symbol).
-  const refreshIcon = "<button type=\"button\" class=\"version-check\" data-click-action=\"" + ACTIONS.checkForUpdates + "\"" +
-    " title=\"Check for updates\" aria-label=\"Check for updates\">&#8635;</button>";
+  const refreshIcon = html("<button type=\"button\" class=\"version-check\" data-click-action=\"", ACTIONS.checkForUpdates, "\"",
+    " title=\"Check for updates\" aria-label=\"Check for updates\">&#8635;</button>");
 
   if(versionInfo.updateAvailable && versionInfo.latestVersion) {
 
     // Update available - make version area clickable to open changelog modal, with refresh icon. data-click-prevent-default on the <a> tells the dispatcher to call
     // event.preventDefault() before the handler runs, so the href="#" anchor target does not get navigated to.
-    return "<span class=\"version-container\">" +
-      "<a href=\"#\" class=\"version version-update\" data-click-action=\"" + ACTIONS.openChangelogModal + "\" data-click-prevent-default>" +
-      "v" + escapeHtml(currentVersion) + " &rarr; v" + escapeHtml(versionInfo.latestVersion) +
-      "</a>" +
-      refreshIcon +
-      "</span>";
+    return html("<span class=\"version-container\">",
+      "<a href=\"#\" class=\"version version-update\" data-click-action=\"", ACTIONS.openChangelogModal, "\" data-click-prevent-default>",
+      "v", escapeHtml(currentVersion), " &rarr; v", escapeHtml(versionInfo.latestVersion),
+      "</a>",
+      refreshIcon,
+      "</span>");
   }
 
   // No update - show current version (clickable to view changelog) with refresh icon.
-  return "<span class=\"version-container\" id=\"version-display\">" +
-    "<a href=\"#\" class=\"version\" data-click-action=\"" + ACTIONS.openChangelogModal + "\" data-click-prevent-default>v" + escapeHtml(currentVersion) + "</a>" +
-    refreshIcon +
-    "</span>";
+  return html("<span class=\"version-container\" id=\"version-display\">",
+    "<a href=\"#\" class=\"version\" data-click-action=\"", ACTIONS.openChangelogModal, "\" data-click-prevent-default>v", escapeHtml(currentVersion), "</a>",
+    refreshIcon,
+    "</span>");
 }
 
 /**
  * Generates the version display HTML with update indicator if available.
  * @returns HTML content for the version display.
  */
-function generateVersionHtml(): string {
+function generateVersionHtml(): Markup {
 
   const currentVersion = getPackageVersion();
 
@@ -169,12 +169,12 @@ function generateVersionHtml(): string {
  * follows Close.
  * @returns HTML content for the changelog dialog.
  */
-function generateChangelogModal(): string {
+function generateChangelogModal(): Markup {
 
   return generateWizardModal({
 
-    body: [ "<div class=\"changelog-loading\">Loading...</div>", "<div class=\"changelog-content\" hidden></div>",
-      "<p class=\"changelog-error\" hidden>Unable to load changelog.</p>" ].join("\n"),
+    body: joinMarkup([ html("<div class=\"changelog-loading\">Loading...</div>"), html("<div class=\"changelog-content\" hidden></div>"),
+      html("<p class=\"changelog-error\" hidden>Unable to load changelog.</p>") ], "\n"),
     buttons: [
       { href: "https://github.com/hjdhjd/prismcast/releases", label: "View on GitHub", position: "left", variant: "quiet" },
       { action: ACTIONS.closeChangelogModal, label: "Close", position: "right" },
@@ -192,7 +192,7 @@ function generateChangelogModal(): string {
  * the form shows, and the sentence that says the settings marked Restart wait for the next restart.
  * @returns The data block.
  */
-function generateSettingsData(): string {
+function generateSettingsData(): Markup {
 
   const presets = Object.fromEntries(VIDEO_QUALITY_PRESETS.map((preset) => [ preset.id, { frameRate: preset.values["streaming.frameRate"],
     megabits: preset.values["streaming.videoBitsPerSecond"] / BITS_PER_MEGABIT } ]));
@@ -266,15 +266,15 @@ export function setupRootEndpoint(app: Express): void {
 
     // Build the tab bar and the tab panels, each panel opening with its tab's title. The bar names the action its arrow keys run, and each button the action its
     // press runs.
-    const tabBar = [ "<div class=\"tab-bar\" role=\"tablist\" data-keydown-action=\"" + ACTIONS.moveMainTab + "\">",
-      ...MAIN_TABS.map((tab) => generateTabButton(tab.id, tab.label)), "</div>" ].join("\n");
+    const tabBar = joinMarkup([ html("<div class=\"tab-bar\" role=\"tablist\" data-keydown-action=\"", ACTIONS.moveMainTab, "\">"),
+      ...MAIN_TABS.map((tab) => generateTabButton(tab.id, escapeHtml(tab.label))), "</div>" ], "\n");
     const tabPanels = MAIN_TABS.map((tab) => generateTabPanel(tab, tabContent[tab.id])).join("\n");
 
     /* The one bar: the brand, then the version with What's new, the check for updates and the links as one quiet group, then the tab bar, then the status
      * group. On a phone the stylesheet stands the tab bar at the window's foot, another place the drawing lets what shows differ from the keyboard's order, so
      * the tab bar keeps its place here in the markup.
      */
-    const header = [
+    const header = joinMarkup([
       "<header class=\"header\">",
       "<div class=\"brand\"><img src=\"/logo.svg\" alt=\"PrismCast\" class=\"logo\"><span class=\"brand-name\">PrismCast</span></div>",
       "<div class=\"header-links\">",
@@ -286,14 +286,14 @@ export function setupRootEndpoint(app: Express): void {
       tabBar,
       generateHeaderStatusHtml(loginAlert),
       "</header>"
-    ].join("\n");
+    ], "\n");
 
     // Restart dialog HTML. The dialog is closed until the page shows it when a restart is deferred due to active streams. It has no X, and its Escape is its
     // Cancel.
     const restartModal = generateWizardModal({
 
-      body: [ "<p>Configuration saved. <span id=\"restart-stream-count\">0</span> active stream(s) will be interrupted if you restart now.</p>",
-        "<div class=\"restart-modal-status\">Waiting for streams to end...</div>" ].join("\n"),
+      body: joinMarkup([ html("<p>Configuration saved. <span id=\"restart-stream-count\">0</span> active stream(s) will be interrupted if you restart now.</p>"),
+        html("<div class=\"restart-modal-status\">Waiting for streams to end...</div>") ], "\n"),
       buttons: [
         { action: ACTIONS.cancelPendingRestart, escape: true, label: "Cancel", position: "right" },
         { action: ACTIONS.forceRestart, label: "Restart Now", position: "right", variant: "danger" }
@@ -309,14 +309,14 @@ export function setupRootEndpoint(app: Express): void {
     // keeps Escape to itself and closes through Done alone.
     const loginModal = generateWizardModal({
 
-      body: [
-        "<p id=\"login-modal-message\">Finish logging in through the Chrome window on the PrismCast server, then click Done.</p>",
-        "<p>A Chrome window has been opened on the machine running PrismCast. " +
-          "If PrismCast is running on a remote server or headless system, you'll need screen sharing " +
-          "(VNC, Screen Sharing, etc.) to access it. Log in with your TV provider credentials in that window. " +
-          "This login session will automatically close after 15 minutes.</p>",
-        "<p>" + formatNewStreamsWarning(["Done"]) + "</p>"
-      ].join("\n"),
+      body: joinMarkup([
+        html("<p id=\"login-modal-message\">Finish logging in through the Chrome window on the PrismCast server, then click Done.</p>"),
+        html("<p>A Chrome window has been opened on the machine running PrismCast. ",
+          "If PrismCast is running on a remote server or headless system, you'll need screen sharing ",
+          "(VNC, Screen Sharing, etc.) to access it. Log in with your TV provider credentials in that window. ",
+          "This login session will automatically close after 15 minutes.</p>"),
+        html("<p>", escapeHtml(formatNewStreamsWarning(["Done"])), "</p>")
+      ], "\n"),
       buttons: [{ action: ACTIONS.endLogin, label: "Done", position: "right", variant: "primary" }],
       closable: false,
       id: "login-modal",
@@ -327,7 +327,7 @@ export function setupRootEndpoint(app: Express): void {
     // its act's button as it opens. It stands at page level, so a question shows whichever tab asks it. It has no X, and its Escape is its way out.
     const questionModal = generateWizardModal({
 
-      body: "<p id=\"" + QUESTION_IDS.sentence + "\" class=\"services-intro\"></p>",
+      body: html("<p id=\"", QUESTION_IDS.sentence, "\" class=\"services-intro\"></p>"),
       buttons: [
         { action: ACTIONS.declineQuestion, escape: true, id: QUESTION_IDS.wayOut, label: "Cancel", position: "right" },
         { action: ACTIONS.acceptQuestion, id: QUESTION_IDS.act, label: "OK", position: "right", variant: "danger" }
@@ -345,7 +345,7 @@ export function setupRootEndpoint(app: Express): void {
      * shows it: the tab selection removes it once it has recorded the main tab, and a healthy load never paints it, because the entry holds the first paint until
      * it has run.
      */
-    const loadNotice = "<p class=\"" + LOAD_NOTICE_CLASS + "\" hidden>The PrismCast webUI didn't finish loading. Reload the page to try again.</p>";
+    const loadNotice = html("<p class=\"", LOAD_NOTICE_CLASS, "\" hidden>The PrismCast webUI didn't finish loading. Reload the page to try again.</p>");
 
     // The settings data block ends the body. The toast container is a manual popover, which the page shows in the top layer above the dialog it serves.
     const bodyContent = [ header, loadNotice, tabPanels, restartModal, loginModal, questionModal, generateUpgradePromptModal(),
@@ -359,9 +359,9 @@ export function setupRootEndpoint(app: Express): void {
 
     // Build and send the complete page. The page revalidates on every load, so a browser never holds a copy naming page module addresses the server has stopped
     // serving.
-    const html = generatePageWrapper("PrismCast", stylesheetAddress("landing"), bodyContent, headTags);
+    const markup = generatePageWrapper("PrismCast", stylesheetAddress("landing"), bodyContent, headTags);
 
     res.setHeader("Cache-Control", "no-cache");
-    res.send(html);
+    res.send(markup);
   });
 }

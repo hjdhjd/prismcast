@@ -3,7 +3,7 @@
  * sourceRows.ts: The channel editor's Sources tab: its rows, their Settings, their order and switches, a custom source added or a row removed, and every word
  * the tab derives from them.
  */
-import { ancestorOf, attributeOf, elementIn, pageElement } from "../kit/dom.ts";
+import { ancestorOf, attributeOf, elementIn, pageElement, placeMarkup } from "../kit/dom.ts";
 import { announceRowMove, createRowReorder } from "../kit/rowReorder.ts";
 import { generateSourceLines, rankingDetail, sourcesViewWords } from "../../routes/config/channels/editor.shared.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
@@ -186,8 +186,8 @@ export function refreshSourcesView(form: HTMLFormElement): void {
 
       const anchor = elementIn(row, "[name=\"anchor\"]", HTMLInputElement);
 
-      words.innerHTML = generateSourceLines(rankingDetail({ anchored: anchor.checked, band: bandOf(words), failures: Number(words.getAttribute("data-failures")),
-        hours: Number(words.getAttribute("data-hours")), service: serviceAnchored(anchor) }));
+      placeMarkup(words, generateSourceLines(rankingDetail({ anchored: anchor.checked, band: bandOf(words), failures: Number(words.getAttribute("data-failures")),
+        hours: Number(words.getAttribute("data-hours")), service: serviceAnchored(anchor) })));
     }
   }
 

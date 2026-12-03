@@ -2,6 +2,7 @@
  *
  * table.shared.ts: The channel table's patch and the channel updates the status stream carries, which the server builds and the page's channel table applies.
  */
+import type { Markup } from "../../../utils/markup.shared.ts";
 
 /**
  * Channel table state snapshot. Represents the complete set of summary counts for the channel header and scope toggles. Computed server-side as the single
@@ -49,7 +50,7 @@ export interface ChannelTablePatch {
 
   // Affected rows: an update carries the channel's display row HTML, and a remove carries only its key. A patch carries no edit form, because a broadcast
   // reaches every open page alike, and the server builds a channel's form on request when the user opens Edit.
-  rows: ({ action: "remove"; key: string } | { action: "update"; displayRow: string; key: string })[];
+  rows: ({ action: "remove"; key: string } | { action: "update"; displayRow: Markup; key: string })[];
 
   // Scope toggle counts for Quick Actions (all/east/pacific, each with total and enabled).
   scopeCounts: { all: { enabled: number; total: number }; east: { enabled: number; total: number }; pacific: { enabled: number; total: number } };

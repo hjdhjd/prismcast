@@ -22,6 +22,7 @@ import { describe, test } from "node:test";
 import type { WizardModalButton } from "../../../src/routes/components.ts";
 import assert from "node:assert/strict";
 import { generateWizardModal } from "../../../src/routes/components.ts";
+import { html } from "../../../src/utils/index.ts";
 
 /* A minimal-but-realistic 4-step wizard configuration shared across several tests. Tests that need a different shape (single-step dialog, custom button mix)
  * compose their own options object inline rather than mutating this one - mutation across tests would couple them.
@@ -129,9 +130,9 @@ describe("generateWizardModal - shell HTML structure", () => {
      * (the compact variant removes the min-height that stepped wizards need). Header, content, footer continue to render. This asserts the dialog vs. wizard
      * dichotomy at the structural level - the dichotomy is the steps array's presence/absence, with no third option.
      */
-    const html = generateWizardModal({
+    const markup = generateWizardModal({
 
-      body: "<p>Dialog body content</p>",
+      body: html("<p>Dialog body content</p>"),
       buttons: [
         { action: "close-dialog", label: "Cancel", position: "right", variant: "secondary" },
         { action: "save-dialog", label: "Save", position: "right", variant: "primary" }
@@ -142,23 +143,23 @@ describe("generateWizardModal - shell HTML structure", () => {
     });
 
     // Wizard root and basic structure are present.
-    assert.match(html, /<dialog [^>]*id="test-dialog"[^>]*class="wizard-modal"/, "dialog still has the modal root");
-    assert.match(html, /<h3 id="test-dialog-title">Test Dialog<\/h3>/, "dialog has the title");
+    assert.match(markup, /<dialog [^>]*id="test-dialog"[^>]*class="wizard-modal"/, "dialog still has the modal root");
+    assert.match(markup, /<h3 id="test-dialog-title">Test Dialog<\/h3>/, "dialog has the title");
 
     // Step indicator block is absent.
-    assert.doesNotMatch(html, /class="wizard-steps"/, "dialog mode emits no wizard-steps block");
-    assert.doesNotMatch(html, /class="wizard-step-line"/, "dialog mode emits no step-line dividers");
-    assert.doesNotMatch(html, /data-step=/, "dialog mode has no data-step attributes");
+    assert.doesNotMatch(markup, /class="wizard-steps"/, "dialog mode emits no wizard-steps block");
+    assert.doesNotMatch(markup, /class="wizard-step-line"/, "dialog mode emits no step-line dividers");
+    assert.doesNotMatch(markup, /data-step=/, "dialog mode has no data-step attributes");
 
     // Content area uses the compact variant.
-    assert.match(html, /<div class="wizard-content wizard-content-compact" id="test-dialog-content">[\s\S]*<p>Dialog body content<\/p>[\s\S]*<\/div>/,
+    assert.match(markup, /<div class="wizard-content wizard-content-compact" id="test-dialog-content">[\s\S]*<p>Dialog body content<\/p>[\s\S]*<\/div>/,
       "dialog content area uses compact class and contains the pre-filled body");
 
     // Close button carries data-click-action="close-dialog" because closeAction was provided. The dispatcher routes the click to the registered handler;
     // no inline onclick attribute is emitted.
-    assert.match(html, /<button [^>]*class="wizard-close"[^>]*data-click-action="close-dialog"[^>]*>✕<\/button>/,
+    assert.match(markup, /<button [^>]*class="wizard-close"[^>]*data-click-action="close-dialog"[^>]*>✕<\/button>/,
       "non-controller dialog binds the X close via data-click-action carrying the closeAction");
-    assert.doesNotMatch(html, /<button [^>]*class="wizard-close"[^>]*onclick=/,
+    assert.doesNotMatch(markup, /<button [^>]*class="wizard-close"[^>]*onclick=/,
       "X close button must not carry an inline onclick attribute");
   });
 });
@@ -199,10 +200,10 @@ describe("generateWizardModal - the dialog's roles and optional chrome", () => {
 
   test("an empty buttons list omits the footer, so a body carrying its own buttons has no empty bar", () => {
 
-    const html = generateWizardModal({ body: "<form></form>", buttons: [], id: "no-footer", title: "No Footer" });
+    const markup = generateWizardModal({ body: html("<form></form>"), buttons: [], id: "no-footer", title: "No Footer" });
 
-    assert.doesNotMatch(html, /wizard-buttons/, "no footer and no right-side container");
-    assert.match(html, /<div class="wizard-content wizard-content-compact" id="no-footer-content"><form><\/form><\/div>/, "the body still renders");
+    assert.doesNotMatch(markup, /wizard-buttons/, "no footer and no right-side container");
+    assert.match(markup, /<div class="wizard-content wizard-content-compact" id="no-footer-content"><form><\/form><\/div>/, "the body still renders");
     assert.match(generateWizardModal(FOUR_STEP_OPTIONS), /<div class="wizard-buttons">/, "a modal with buttons keeps its footer");
   });
 });

@@ -13,13 +13,14 @@ import type { CaptureCodec, Config, Nullable } from "../../types/index.ts";
 import { ConfigurationRejectedError, getCaptureCodecAllowlist, getConfigurationGap, getDefaults, getLoadedConfiguration, validateInteger,
   validateNumber } from "../../config/index.ts";
 import type { Express, Request, Response } from "express";
-import { LOG, escapeHtml, isPlainObject, isRunningAsService, sanitizeString, serializeAttrs, stringifySorted } from "../../utils/index.ts";
+import { LOG, escapeHtml, html, isPlainObject, isRunningAsService, joinMarkup, sanitizeString, serializeAttrs, stringifySorted } from "../../utils/index.ts";
 import type { PendingMarker, SettingsSave } from "./settings.shared.ts";
 import { REACTIVITY_BADGES, formatSettingCount } from "./vocabulary.ts";
 import { applyConfigurationChange, describeConfigurationOutcome, scheduleRestartExit } from "./save.ts";
 import { getEffectiveCaptureCodec, isCaptureCodecSupported, resolveVideoBitrateMode } from "../../streaming/codec.ts";
 import { readRequestBody, sendErrorResponse, sendFormErrors, sendSuccess, sendValidationError } from "./http/envelope.ts";
 import { ACTIONS } from "../clientActions.shared.ts";
+import type { Markup } from "../../utils/index.ts";
 import { PENDING_PATH_ATTRIBUTE } from "./vocabulary.shared.ts";
 import { VIDEO_QUALITY_PRESETS } from "../../config/presets.ts";
 import { defaultServiceOrder } from "../../config/services.ts";
@@ -446,12 +447,13 @@ interface SettingFieldOptions {
  * @param options - The setting, the saved value the form shows, its default, its environment override, and its pending entry.
  * @returns HTML string for the form field.
  */
-function generateSettingField(options: SettingFieldOptions): string {
+function generateSettingField(options: SettingFieldOptions): Markup {
 
   const { currentValue, defaultValue, disabledReason, envOverride, pending, setting } = options;
 
   const isDisabled = (envOverride !== undefined) || (disabledReason !== undefined);
-  const inputId = setting.path.replaceAll(".", "-");
+  const inputId = escapeHtml(setting.path.replaceAll(".", "-"));
+  const inputName = escapeHtml(setting.path);
   const isModified = !isDisabled && !isEqualToDefault(currentValue, defaultValue);
 
   // Convert values for display.
@@ -478,22 +480,22 @@ function generateSettingField(options: SettingFieldOptions): string {
   const groupClass = isDependencyDisabled ? "form-group depends-disabled" : "form-group";
 
   // Build the opening div with optional data-depends-on attribute for client-side toggle behavior.
-  const dependsAttr = dependsOnId ? " data-depends-on=\"" + dependsOnId + "\"" : "";
+  const dependsAttr = dependsOnId ? html(" data-depends-on=\"", escapeHtml(dependsOnId), "\"") : "";
 
   // A row whose control is a checkbox is a checkbox row, as the channel forms' checkbox rows are, so in a narrow form it keeps its box beside its words.
   const rowClass = isCheckbox ? "form-row form-row-checkbox" : "form-row";
 
-  const lines = [
-    "<div class=\"" + groupClass + "\"" + dependsAttr + ">",
-    "<div class=\"" + rowClass + "\">",
-    "<div class=\"form-text\">",
-    "<label class=\"form-label\" for=\"" + inputId + "\">"
+  const lines: Markup[] = [
+    html("<div class=\"", groupClass, "\"", dependsAttr, ">"),
+    html("<div class=\"", rowClass, "\">"),
+    html("<div class=\"form-text\">"),
+    html("<label class=\"form-label\" for=\"", inputId, "\">")
   ];
 
   // Add modified indicator before label text.
   if(isModified) {
 
-    lines.push("<span class=\"modified-dot\" title=\"Modified from default\"></span>");
+    lines.push(html("<span class=\"modified-dot\" title=\"Modified from default\"></span>"));
   }
 
   lines.push(escapeHtml(setting.label));
@@ -511,62 +513,62 @@ function generateSettingField(options: SettingFieldOptions): string {
     lines.push(generateBadge("ENV", { variant: "env" }));
   }
 
-  lines.push("</label>");
-  lines.push("<div class=\"form-description\">" + escapeHtml(setting.description) + "</div>");
+  lines.push(html("</label>"));
+  lines.push(html("<div class=\"form-description\">", escapeHtml(setting.description), "</div>"));
 
   // Add the lockout provider's notice under a control its provider disabled.
   if(disabledReason) {
 
-    lines.push("<div class=\"form-warning\">" + escapeHtml(disabledReason) + "</div>");
+    lines.push(html("<div class=\"form-warning\">", escapeHtml(disabledReason), "</div>"));
   }
 
   // Add the default value hint, read as the pending markers read a value.
-  lines.push("<div class=\"form-default\">Default: " + escapeHtml(formatSettingValue(defaultValue, setting)) + "</div>");
+  lines.push(html("<div class=\"form-default\">Default: ", escapeHtml(formatSettingValue(defaultValue, setting)), "</div>"));
 
   // Add env var override notice if applicable.
   if(isDisabled && setting.envVar && envOverride) {
 
-    lines.push("<div class=\"form-env\">Overridden by environment variable: <code>" + escapeHtml(setting.envVar) + "=" +
-      escapeHtml(envOverride) + "</code></div>");
+    lines.push(html("<div class=\"form-env\">Overridden by environment variable: <code>", escapeHtml(setting.envVar), "=",
+      escapeHtml(envOverride), "</code></div>"));
   }
 
   // The control's column follows the field's words. A modified field's reset leads it, ahead of the control, as the page's own rewrite of the mark places it.
-  lines.push("</div>");
-  lines.push("<div class=\"form-control\">");
+  lines.push(html("</div>"));
+  lines.push(html("<div class=\"form-control\">"));
 
   if(isModified) {
 
-    lines.push("<button type=\"button\" class=\"btn-reset\" data-click-action=\"" + ACTIONS.resetSetting + "\" data-setting-path=\"" + escapeHtml(setting.path) +
-      "\" title=\"Reset to default\" aria-label=\"Reset to default\">&#8635;</button>");
+    lines.push(html("<button type=\"button\" class=\"btn-reset\" data-click-action=\"", ACTIONS.resetSetting, "\" data-setting-path=\"", escapeHtml(setting.path),
+      "\" title=\"Reset to default\" aria-label=\"Reset to default\">&#8635;</button>"));
   }
 
   // A unit stands inside its field: the control and its unit share one wrapper, which the stylesheet draws as the field's box around the two of them.
   if(displayUnit) {
 
-    lines.push("<span class=\"form-affix\">");
+    lines.push(html("<span class=\"form-affix\">"));
   }
 
   if(hasValidValues) {
 
     // Render as select dropdown.
-    const selectAttrs = [
-      "class=\"form-select" + (isWideField(setting) ? " field-wide" : "") + "\"",
-      "id=\"" + inputId + "\"",
-      "name=\"" + setting.path + "\"",
-      "data-default=\"" + escapeHtml(String(displayDefault ?? "")) + "\""
+    const selectAttrs: Markup[] = [
+      html("class=\"form-select", isWideField(setting) ? " field-wide" : "", "\""),
+      html("id=\"", inputId, "\""),
+      html("name=\"", inputName, "\""),
+      html("data-default=\"", escapeHtml(String(displayDefault ?? "")), "\"")
     ];
 
     if(isDisabled) {
 
-      selectAttrs.push("disabled");
+      selectAttrs.push(html("disabled"));
     }
 
     if(isDependencyDisabled) {
 
-      selectAttrs.push("tabindex=\"-1\"");
+      selectAttrs.push(html("tabindex=\"-1\""));
     }
 
-    lines.push("<select " + selectAttrs.join(" ") + ">");
+    lines.push(html("<select ", joinMarkup(selectAttrs, " "), ">"));
 
     /* The quality preset dropdown reads the preset table directly so each option carries the preset's friendly name rather than its id. Every preset is offered
      * unconditionally: a capture is sized to the resolution its channel delivers, never above whichever preset is chosen, because the surface is emulated rather
@@ -578,7 +580,7 @@ function generateSettingField(options: SettingFieldOptions): string {
 
         const selected = (preset.id === currentValue) ? " selected" : "";
 
-        lines.push("<option value=\"" + escapeHtml(preset.id) + "\"" + selected + ">" + escapeHtml(preset.name) + "</option>");
+        lines.push(html("<option value=\"", escapeHtml(preset.id), "\"", selected, ">", escapeHtml(preset.name), "</option>"));
       }
     } else {
 
@@ -591,11 +593,11 @@ function generateSettingField(options: SettingFieldOptions): string {
           (validValue === currentValue);
         const selected = isSelected ? " selected" : "";
 
-        lines.push("<option value=\"" + escapeHtml(validValue) + "\"" + selected + ">" + escapeHtml(validValue) + "</option>");
+        lines.push(html("<option value=\"", escapeHtml(validValue), "\"", selected, ">", escapeHtml(validValue), "</option>"));
       }
     }
 
-    lines.push("</select>");
+    lines.push(html("</select>"));
   } else if(isCheckbox) {
 
     // Render boolean as a checkbox. A hidden input with value "false" precedes the checkbox so that unchecking submits "false". Without it an unchecked box
@@ -603,33 +605,33 @@ function generateSettingField(options: SettingFieldOptions): string {
     const isChecked = (currentValue === true) || (currentValue === "true");
     const defaultStr = defaultValue ? "true" : "false";
 
-    lines.push("<input type=\"hidden\" name=\"" + setting.path + "\" value=\"false\">");
+    lines.push(html("<input type=\"hidden\" name=\"", inputName, "\" value=\"false\">"));
 
-    const checkboxAttrs = [
-      "class=\"form-checkbox\"",
-      "type=\"checkbox\"",
-      "id=\"" + inputId + "\"",
-      "name=\"" + setting.path + "\"",
-      "value=\"true\"",
-      "data-default=\"" + escapeHtml(defaultStr) + "\""
+    const checkboxAttrs: Markup[] = [
+      html("class=\"form-checkbox\""),
+      html("type=\"checkbox\""),
+      html("id=\"", inputId, "\""),
+      html("name=\"", inputName, "\""),
+      html("value=\"true\""),
+      html("data-default=\"", escapeHtml(defaultStr), "\"")
     ];
 
     if(isChecked) {
 
-      checkboxAttrs.push("checked");
+      checkboxAttrs.push(html("checked"));
     }
 
     if(isDisabled) {
 
-      checkboxAttrs.push("disabled");
+      checkboxAttrs.push(html("disabled"));
     }
 
     if(isDependencyDisabled) {
 
-      checkboxAttrs.push("tabindex=\"-1\"");
+      checkboxAttrs.push(html("tabindex=\"-1\""));
     }
 
-    lines.push("<input " + checkboxAttrs.join(" ") + ">");
+    lines.push(html("<input ", joinMarkup(checkboxAttrs, " "), ">"));
   } else if(setting.type === "checkboxList") {
 
     // Render as a grid of checkboxes backed by a hidden input that holds the JSON array value, each in the control's column, the hidden input first. The
@@ -639,14 +641,14 @@ function generateSettingField(options: SettingFieldOptions): string {
     const hiddenValue = escapeHtml(JSON.stringify(currentArray));
     const hiddenDefault = escapeHtml(JSON.stringify(defaultArray));
 
-    lines.push("<input type=\"hidden\" id=\"" + inputId + "\" name=\"" + setting.path + "\" value=\"" + hiddenValue +
-      "\" data-default=\"" + hiddenDefault + "\" data-checkbox-list>");
+    lines.push(html("<input type=\"hidden\" id=\"", inputId, "\" name=\"", inputName, "\" value=\"", hiddenValue,
+      "\" data-default=\"", hiddenDefault, "\" data-checkbox-list>"));
 
     // Look up the list item provider for this checkboxList setting. The registry is defined at the top of this file.
     const itemProvider = setting.listItemsKey ? LIST_ITEM_PROVIDERS[setting.listItemsKey] : undefined;
     const items = itemProvider ? itemProvider() : [];
 
-    lines.push("<div class=\"checkbox-list-grid\">");
+    lines.push(html("<div class=\"checkbox-list-grid\">"));
 
     for(const item of items) {
 
@@ -655,19 +657,19 @@ function generateSettingField(options: SettingFieldOptions): string {
       const isDisabled = (item.fixed === true) || (item.disabled === true);
       const checked = (item.fixed || currentArray.includes(item.value)) ? " checked" : "";
 
-      lines.push("<label class=\"" + (isDisabled ? "checkbox-list-item checkbox-list-item-disabled" : "checkbox-list-item") + "\">");
-      lines.push("<input type=\"checkbox\" value=\"" + escapeHtml(item.value) + "\"" + checked + (isDisabled ? " disabled" : "") +
-        " data-change-action=\"" + ACTIONS.updateCheckboxList + "\"> " + escapeHtml(item.label));
+      lines.push(html("<label class=\"", isDisabled ? "checkbox-list-item checkbox-list-item-disabled" : "checkbox-list-item", "\">"));
+      lines.push(html("<input type=\"checkbox\" value=\"", escapeHtml(item.value), "\"", checked, isDisabled ? " disabled" : "",
+        " data-change-action=\"", ACTIONS.updateCheckboxList, "\"> ", escapeHtml(item.label)));
 
       if(item.disabled && item.disabledReason) {
 
-        lines.push("<span class=\"checkbox-list-reason\"> - " + escapeHtml(item.disabledReason) + "</span>");
+        lines.push(html("<span class=\"checkbox-list-reason\"> - ", escapeHtml(item.disabledReason), "</span>"));
       }
 
-      lines.push("</label>");
+      lines.push(html("</label>"));
     }
 
-    lines.push("</div>");
+    lines.push(html("</div>"));
   } else {
 
     // Render as input field.
@@ -677,80 +679,80 @@ function generateSettingField(options: SettingFieldOptions): string {
     // (exclusive), use it as the step (e.g., 500ms -> 0.5s step); otherwise the step is 1 whole display unit. A float with no displayDivisor steps by 0.01 so
     // two-decimal values stay reachable, and every other number steps by one display unit. This gives meaningful arrow increments and constrains input to a
     // sensible value grid (e.g., 0.5, 1.0, 1.5, ... for half-second steps).
-    let step = "1";
+    let step = 1;
 
     if(setting.displayDivisor && (setting.min !== undefined)) {
 
       const displayMin = setting.min / setting.displayDivisor;
 
-      step = (displayMin > 0) && (displayMin < 1) ? String(displayMin) : "1";
+      step = (displayMin > 0) && (displayMin < 1) ? displayMin : 1;
     } else if(setting.type === "float") {
 
-      step = "0.01";
+      step = 0.01;
     }
 
-    const inputAttrs = [
-      "class=\"form-input" + (isWideField(setting) ? " field-wide" : "") + "\"",
-      "type=\"" + inputType + "\"",
-      "id=\"" + inputId + "\"",
-      "name=\"" + setting.path + "\"",
-      "data-default=\"" + escapeHtml(String(displayDefault ?? "")) + "\""
+    const inputAttrs: Markup[] = [
+      html("class=\"form-input", isWideField(setting) ? " field-wide" : "", "\""),
+      html("type=\"", inputType, "\""),
+      html("id=\"", inputId, "\""),
+      html("name=\"", inputName, "\""),
+      html("data-default=\"", escapeHtml(String(displayDefault ?? "")), "\"")
     ];
 
     // Add value.
     if(displayValue !== null) {
 
-      inputAttrs.push("value=\"" + escapeHtml(String(displayValue)) + "\"");
+      inputAttrs.push(html("value=\"", escapeHtml(String(displayValue)), "\""));
     }
 
     // Add step for numbers.
     if(inputType === "number") {
 
-      inputAttrs.push("step=\"" + step + "\"");
+      inputAttrs.push(html("step=\"", step, "\""));
     }
 
     // Add min/max if specified (using display values).
     if(displayMin !== undefined) {
 
-      inputAttrs.push("min=\"" + String(displayMin) + "\"");
+      inputAttrs.push(html("min=\"", displayMin, "\""));
     }
 
     if(displayMax !== undefined) {
 
-      inputAttrs.push("max=\"" + String(displayMax) + "\"");
+      inputAttrs.push(html("max=\"", displayMax, "\""));
     }
 
     // Disable when the value is overridden by an environment variable or locked out by its lockout provider.
     if(isDisabled) {
 
-      inputAttrs.push("disabled");
+      inputAttrs.push(html("disabled"));
     }
 
     if(isDependencyDisabled) {
 
-      inputAttrs.push("tabindex=\"-1\"");
+      inputAttrs.push(html("tabindex=\"-1\""));
     }
 
-    lines.push("<input " + inputAttrs.join(" ") + ">");
+    lines.push(html("<input ", joinMarkup(inputAttrs, " "), ">"));
   }
 
   // Add the unit label if present, closing the wrapper it shares with its control.
   if(displayUnit) {
 
-    lines.push("<span class=\"form-unit\">" + escapeHtml(displayUnit) + "</span></span>");
+    lines.push(html("<span class=\"form-unit\">", escapeHtml(displayUnit), "</span></span>"));
   }
 
   // Close the control's column and the row.
-  lines.push("</div>");
-  lines.push("</div>");
+  lines.push(html("</div>"));
+  lines.push(html("</div>"));
 
   // Every field carries one marker slot, holding the server's sentence when the saved value is not the running one and hidden otherwise, so a save's response
   // fills or clears it as text without creating markup.
-  lines.push("<div" + serializeAttrs({ "class": "form-pending" }) + serializeAttrs({ [PENDING_PATH_ATTRIBUTE]: setting.path, hidden: pending === undefined }) +
-    ">" + escapeHtml(pending?.text ?? "") + "</div>");
-  lines.push("</div>");
+  lines.push(html("<div", serializeAttrs({ "class": "form-pending" }), serializeAttrs({ [PENDING_PATH_ATTRIBUTE]: setting.path, hidden: pending === undefined }),
+    ">", escapeHtml(pending?.text ?? ""), "</div>"));
+  lines.push(html("</div>"));
 
-  return lines.join("\n");
+  return joinMarkup(lines, "\n");
 }
 
 /**
@@ -964,7 +966,7 @@ function parseFormValue(setting: SettingMetadata, value: string): Nullable<boole
  * @param context - The environment overrides and the pending view the page render resolved once.
  * @returns One HTML string per field.
  */
-function generateSettingFields(settings: readonly SettingMetadata[], context: SettingsFormContext): string[] {
+function generateSettingFields(settings: readonly SettingMetadata[], context: SettingsFormContext): Markup[] {
 
   const defaults = getDefaults();
 
@@ -988,28 +990,28 @@ function generateSettingFields(settings: readonly SettingMetadata[], context: Se
  * @param context - The environment overrides and the pending view the page render resolved once and shares with every section it draws.
  * @returns HTML string for the Settings tab content.
  */
-export function generateSettingsTabContent(context: SettingsFormContext): string {
+export function generateSettingsTabContent(context: SettingsFormContext): Markup {
 
   const sections = getSettingsTabSections();
   const tabs = getUITabs();
   const settingsTab = tabs.find((t) => t.id === SETTINGS_TAB.id);
-  const lines: string[] = [];
+  const lines: Markup[] = [];
 
   // The panel's lede, its description. The subtab row above the panels holds the one Reset to Defaults for the subtab that shows.
-  lines.push("<p class=\"settings-panel-description\">" + escapeHtml(settingsTab?.description ?? "Configure common options.") + "</p>");
+  lines.push(html("<p class=\"settings-panel-description\">", escapeHtml(settingsTab?.description ?? "Configure common options."), "</p>"));
 
   // Each section under its title, its settings on a card of their own.
   for(const section of sections) {
 
-    lines.push("<div class=\"settings-section\">");
-    lines.push("<h2 class=\"settings-section-header\">" + escapeHtml(section.displayName) + "</h2>");
-    lines.push("<div class=\"settings-card card\">");
+    lines.push(html("<div class=\"settings-section\">"));
+    lines.push(html("<h2 class=\"settings-section-header\">", escapeHtml(section.displayName), "</h2>"));
+    lines.push(html("<div class=\"settings-card card\">"));
     lines.push(...generateSettingFields(section.settings, context));
-    lines.push("</div>");
-    lines.push("</div>");
+    lines.push(html("</div>"));
+    lines.push(html("</div>"));
   }
 
-  return lines.join("\n");
+  return joinMarkup(lines, "\n");
 }
 
 /**
@@ -1018,9 +1020,9 @@ export function generateSettingsTabContent(context: SettingsFormContext): string
  * @param context - The environment overrides and the pending view the page render resolved once and shares with every section it draws.
  * @returns HTML string for the section.
  */
-export function generateCollapsibleSection(section: AdvancedSection, context: SettingsFormContext): string {
+export function generateCollapsibleSection(section: AdvancedSection, context: SettingsFormContext): Markup {
 
-  const lines: string[] = [];
+  const lines: Markup[] = [];
 
   /* A section holding a pending setting is opened on the server, so a pending marker is never hidden behind a collapsed header, and nothing on the client has
    * to remember it. The client's stored section state only ever opens a section, so one opened here stays open on load.
@@ -1028,26 +1030,26 @@ export function generateCollapsibleSection(section: AdvancedSection, context: Se
   const open = section.settings.some((setting) => context.pending.has(setting.path));
 
   // The section is a details element, so the browser opens and closes it by its summary, from the keyboard and for find in page, and states whether it is open.
-  lines.push("<details class=\"advanced-section\" data-section=\"" + escapeHtml(section.id) + "\"" + (open ? " open" : "") + ">");
+  lines.push(html("<details class=\"advanced-section\" data-section=\"", escapeHtml(section.id), "\"", open ? " open" : "", ">"));
 
   // The summary is the header, holding the chevron, which the stylesheet draws, then the title and the count.
-  lines.push("<summary class=\"section-header\">");
-  lines.push("<span class=\"section-chevron\" aria-hidden=\"true\"></span>");
-  lines.push("<span class=\"section-title\">" + escapeHtml(section.displayName) + "</span>");
-  lines.push("<span class=\"section-count\">(" + formatSettingCount(section.settings.length) + ")</span>");
-  lines.push("</summary>");
+  lines.push(html("<summary class=\"section-header\">"));
+  lines.push(html("<span class=\"section-chevron\" aria-hidden=\"true\"></span>"));
+  lines.push(html("<span class=\"section-title\">", escapeHtml(section.displayName), "</span>"));
+  lines.push(html("<span class=\"section-count\">(", escapeHtml(formatSettingCount(section.settings.length)), ")</span>"));
+  lines.push(html("</summary>"));
 
   // Section content, which the browser shows while the section is open.
-  lines.push("<div class=\"section-content\">");
+  lines.push(html("<div class=\"section-content\">"));
 
   // Generate setting fields for this section.
   lines.push(...generateSettingFields(section.settings, context));
 
   // Close section-content, then the section, in reverse order of the opens above.
-  lines.push("</div>");
-  lines.push("</details>");
+  lines.push(html("</div>"));
+  lines.push(html("</details>"));
 
-  return lines.join("\n");
+  return joinMarkup(lines, "\n");
 }
 
 /**
@@ -1055,34 +1057,34 @@ export function generateCollapsibleSection(section: AdvancedSection, context: Se
  * @param context - The environment overrides and the pending view the page render resolved once and shares with every section it draws.
  * @returns HTML string for the Advanced tab content.
  */
-export function generateAdvancedTabContent(context: SettingsFormContext): string {
+export function generateAdvancedTabContent(context: SettingsFormContext): Markup {
 
   const sections = getAdvancedSections();
   const tabs = getUITabs();
   const advancedTab = tabs.find((t) => t.id === ADVANCED_TAB.id);
-  const lines: string[] = [];
+  const lines: Markup[] = [];
 
   // The panel's lede, its description, then every collapsible section on one card.
-  lines.push("<p class=\"settings-panel-description\">" + escapeHtml(advancedTab?.description ?? "Expert tuning options.") + "</p>");
-  lines.push("<div class=\"advanced-sections card\">");
+  lines.push(html("<p class=\"settings-panel-description\">", escapeHtml(advancedTab?.description ?? "Expert tuning options."), "</p>"));
+  lines.push(html("<div class=\"advanced-sections card\">"));
 
   for(const section of sections) {
 
     lines.push(generateCollapsibleSection(section, context));
   }
 
-  lines.push("</div>");
+  lines.push(html("</div>"));
 
-  return lines.join("\n");
+  return joinMarkup(lines, "\n");
 }
 
 /**
  * Generates the config path display for settings.
  * @returns HTML string with config path.
  */
-export function generateSettingsFormFooter(): string {
+export function generateSettingsFormFooter(): Markup {
 
-  return "<div class=\"config-path\">Configuration file: <code>" + escapeHtml(getConfigFilePath()) + "</code></div>";
+  return html("<div class=\"config-path\">Configuration file: <code>", escapeHtml(getConfigFilePath()), "</code></div>");
 }
 
 /**
