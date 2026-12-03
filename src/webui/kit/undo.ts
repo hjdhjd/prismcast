@@ -6,6 +6,7 @@ import { failureOutcomes, postJson, requestAnswer } from "./answers.ts";
 import type { FailureOutcomes } from "./answers.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import type { SuccessEnvelope } from "../../routes/config/http/envelope.shared.ts";
+import { TOAST_EXIT_CLASS } from "../../routes/components.shared.ts";
 import type { ToastType } from "./toast.ts";
 import { showToast } from "./toast.ts";
 
@@ -64,7 +65,7 @@ export function offerUndo(message: string, { focus, restore, type }: UndoOffer):
 
   const toast = showToast(message, { action: { label: "Undo", onclick: (): void => {
 
-    if(toast?.classList.contains("toast-exit")) {
+    if(toast?.classList.contains(TOAST_EXIT_CLASS)) {
 
       return;
     }

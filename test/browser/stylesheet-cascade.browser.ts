@@ -7,10 +7,10 @@
  *
  * The walk ranks two declarations of one property as the cascade does: importance first, then the cascade layer, then specificity, then the order the sheets
  * write them in. A later layer outranks an earlier one and a rule outside every layer outranks them all, and an important declaration takes the reverse, the
- * earlier layer winning. A media, container or supports rule is a condition rather than a rank, so a rule written under one applies only where it holds, and a
- * rule under a subset of another's conditions applies whenever that one does. The walk reads every layer block and layer statement, media, container and supports
- * rule, passes over the rules that hold no style rule, a keyframes rule and a position-try rule among them, and refuses any other rule holding rules, so a sheet
- * that grows a kind of rule the walk has not been taught fails the rows rather than going unjudged.
+ * earlier layer winning. A media, container, supports or starting-style rule is a condition rather than a rank, so a rule written under one applies only where
+ * it holds, and a rule under a subset of another's conditions applies whenever that one does. The walk reads every layer block and layer statement, media,
+ * container, supports and starting-style rule, passes over the rules that hold no style rule, a keyframes rule and a position-try rule among them, and refuses any
+ * other rule holding rules, so a sheet that grows a kind of rule the walk has not been taught fails the rows rather than going unjudged.
  *
  * These limits bound what a green row means. Chrome expands a shorthand into its longhands, so a shorthand is judged as its longhands, and a longhand that a
  * shorthand reading a custom property sets has no value of its own until the page computes it, so it is judged by the shorthand's own text. A rule that matches
@@ -519,6 +519,15 @@ function judgeDocument(watch: readonly WatchedRule[]): { declarations: JudgedDec
           const grouping = rule as CSSConditionRule;
 
           walk(grouping.cssRules, layer, [ ...conditions, kind.replace(/^CSS|Rule$/g, "").toLowerCase() + ":" + grouping.conditionText ]);
+
+          continue;
+        }
+
+        // A starting-style rule's rules apply only as an element takes its first style, so they are a condition as a media rule's are, one that carries no text
+        // of its own.
+        case "CSSStartingStyleRule": {
+
+          walk((rule as CSSStartingStyleRule).cssRules, layer, [ ...conditions, "starting-style" ]);
 
           continue;
         }

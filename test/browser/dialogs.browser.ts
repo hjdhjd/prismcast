@@ -2,12 +2,15 @@
  *
  * dialogs.browser.ts: The page's modal dialogs in the installed Google Chrome. The rows hold what the DOM tier's stand-in leaves to the browser: what Chrome
  * renders of a closed and an open dialog and of a closed popover, the Escape a dialog takes or keeps, the first focus the page places over the browser's own,
- * the page behind a dialog held still and out of reach, a first visit's wizard waiting in its tab, the toast host's box, a toast drawn above a menu opened before
- * it, the glyph each kind of toast draws on the one surface and the spinner a toast for work under way draws, a dismissed toast leaving under a reduced-motion
- * preference, the touch tooltip above a dialog, a ranked row laid out for the narrow Services prompt on a wide window, and the Undo a toast offers taking a
- * trusted press, above a dialog and on the page.
+ * the page behind a dialog held still and out of reach, a dialog's entrance fade and the stillness of a dialog the stack shows again only to keep its order, a
+ * first visit's wizard waiting in its tab, the toast host's box, a toast drawn above a menu opened before it, the glyph each kind of toast draws on the one
+ * surface and the spinner a toast for work under way draws, a toast showing and leaving with no motion under a reduced-motion preference, the one its X closes
+ * gone within its dismissal, a toast's slide in and out and its leave once that ends, one the host carries into a dialog entering once, the touch tooltip above a
+ * dialog, a ranked row laid out for the narrow Services prompt on a wide window, and the Undo a toast offers taking a trusted press, above a dialog and on the
+ * page.
  * Each row presses through Chrome's own keyboard and pointer and reads the page as it stands.
  */
+import type * as ModalModule from "../../src/webui/kit/modal.ts";
 import type * as ProfileTestModule from "../../src/webui/profiles/test.ts";
 import type * as ToastModule from "../../src/webui/kit/toast.ts";
 import { PHONE, emulateTouch, openChannelEditor, openRow, pageModule, reachableControls, resolveInPage, settleFrames, useChrome } from "./browser.helpers.ts";
@@ -15,8 +18,14 @@ import { describe, test } from "node:test";
 import { ACTIONS } from "../../src/routes/clientActions.shared.ts";
 import type { BrowserRow } from "./browser.helpers.ts";
 import { CONFIG } from "../../src/config/index.ts";
+import { DIALOG_FADE_MS } from "../../src/routes/styles/dialogs.ts";
+import type { JSHandle } from "puppeteer-core";
 import { MAIN_TAB_GROUP } from "../../src/routes/root/tabGroups.shared.ts";
+import type { Nullable } from "../../src/types/common.shared.ts";
 import { QUESTION_IDS } from "../../src/routes/root/question.shared.ts";
+import { ROW_SLIDE_EASING } from "../../src/routes/root/rowLanding.shared.ts";
+import { TOAST_EXIT_CLASS } from "../../src/routes/components.shared.ts";
+import { TOAST_SLIDE_MS } from "../../src/routes/styles/toasts.ts";
 import assert from "node:assert/strict";
 import { postJson } from "../helpers/integration.helpers.ts";
 import { setServiceOrder } from "../../src/config/services.ts";
@@ -36,7 +45,7 @@ const VERSION_LINK = ".version-container a.version";
 // The Overview's tab, whose System card holds the version link.
 const OVERVIEW_TAB = ".tab-btn[data-category=\"overview\"]";
 
-// How long the toast that expires stands, and how long a row waits for a toast to leave the page, well past that time and past an exit shortened to an instant.
+// How long the toast that expires stands, and how long a row waits for a toast to leave the page, well past that time and past a toast's slide out.
 const TOAST_EXPIRES_MS = 1000;
 const TOAST_LEAVE_MS = 3000;
 
@@ -84,9 +93,11 @@ async function openManageTags(row: BrowserRow): Promise<void> {
 }
 
 /**
- * Reads whether Chrome draws an element on top at its center: the topmost node there, pointer events aside, is the element or inside it. The read sets pointer
- * events aside because the page's hit test passes over an element that takes no press, and over every element a modal dialog leaves inert, as it does a popover
- * standing outside it, which still draws above it from the top layer.
+ * Reads whether Chrome draws an element on top at its center, whatever takes a press there: the topmost node there, pointer events aside, is the element or
+ * inside it. The read sets pointer events aside because the page's hit test passes over an element that takes no press, and over every element a modal dialog
+ * leaves inert, as it does a popover standing outside it, which still draws above it from the top layer. It reads no dialog's own place: the stack places the
+ * toast host, a popover whose backdrop covers the window and draws nothing, in the served dialog and above it in the top layer, so the topmost node at a served
+ * dialog's center is that backdrop, and a row reads where a dialog stands through the page's own hit test, where a press lands.
  * @param row - The row.
  * @param selector - The element.
  * @returns Whether it draws on top.
@@ -151,6 +162,160 @@ async function readDialog(row: BrowserRow, id: string): Promise<{ firstControl: 
       open: dialog?.open ?? false
     };
   }, id, controls, contentControls);
+}
+
+/**
+ * One CSS transition Chrome ran, as the recorder keeps it: the pseudo-element it ran on, null for the element itself, the property it moved, its length in
+ * milliseconds and its curve as the target's computed transition-timing-function reads it.
+ */
+interface RecordedTransition {
+
+  readonly curve: string;
+  readonly length: number;
+  readonly property: string;
+  readonly pseudo: Nullable<string>;
+}
+
+/**
+ * The recorder's state on the page: the transitions it kept, each with its target element, and the number of the recording that runs, which a newer recording
+ * moves so the one before it stops.
+ */
+interface TransitionRecorder {
+
+  harnessRecording?: number;
+  harnessTransitions: (RecordedTransition & { readonly target: Nullable<Element> })[];
+}
+
+// The entrance a dialog the stack shows makes: an opacity fade of the sheet's length on the row slide's curve, the dialog's own and its backdrop's.
+const ENTRANCE_FADE: readonly RecordedTransition[] = [ { curve: ROW_SLIDE_EASING, length: DIALOG_FADE_MS, property: "opacity", pseudo: null },
+  { curve: ROW_SLIDE_EASING, length: DIALOG_FADE_MS, property: "opacity", pseudo: "::backdrop" } ];
+
+/**
+ * Starts recording the CSS transitions Chrome runs on the row's page, from before the act a row reads, replacing any recording before it. At each animation
+ * frame the recorder reads the document's animations and keeps each transition it meets once, with its target element itself, so a row compares the element it
+ * means with each entry's, as a toast carries no id. The curve is read off the target's computed style while the transition runs, at the place its property
+ * holds in the target's list of transitions. The record keeps no geometry, so it holds neither the edge a toast slides from nor how far it slides.
+ * @param row - The row, its page loaded.
+ */
+async function recordTransitions(row: BrowserRow): Promise<void> {
+
+  await row.page.evaluate(() => {
+
+    const recorder = window as unknown as TransitionRecorder;
+    const recording = (recorder.harnessRecording ?? 0) + 1;
+    const kept = new Set<Animation>();
+
+    recorder.harnessRecording = recording;
+    recorder.harnessTransitions = [];
+
+    const sample = (): void => {
+
+      if(recorder.harnessRecording !== recording) {
+
+        return;
+      }
+
+      for(const animation of document.getAnimations()) {
+
+        if(!(animation instanceof CSSTransition) || !(animation.effect instanceof KeyframeEffect) || kept.has(animation)) {
+
+          continue;
+        }
+
+        kept.add(animation);
+
+        const { pseudoElement, target } = animation.effect;
+        const style = target ? getComputedStyle(target, pseudoElement) : null;
+        const properties = style?.transitionProperty.split(", ") ?? [];
+        const curves = style?.transitionTimingFunction.match(/[a-z-]+(?:\([^)]*\))?/g) ?? [];
+        const place = properties.includes(animation.transitionProperty) ? properties.indexOf(animation.transitionProperty) : properties.indexOf("all");
+
+        recorder.harnessTransitions.push({ curve: (place === -1) ? "" : (curves[place % curves.length] ?? ""), length: Number(animation.effect.getTiming().duration),
+          property: animation.transitionProperty, pseudo: pseudoElement, target });
+      }
+
+      requestAnimationFrame(sample);
+    };
+
+    sample();
+  });
+}
+
+/**
+ * Reads the transitions the recording kept for one element, its pseudo-elements' among them, ordered by the pseudo-element and the property.
+ * @param row - The row.
+ * @param target - The element, by its selector or its handle.
+ * @returns The transitions.
+ */
+async function transitionsOf(row: BrowserRow, target: JSHandle<Nullable<HTMLElement>> | string): Promise<RecordedTransition[]> {
+
+  return row.page.evaluate((element) => {
+
+    const meant = (typeof element === "string") ? document.querySelector(element) : element;
+
+    return (window as unknown as TransitionRecorder).harnessTransitions.filter((entry) => entry.target === meant)
+      .map(({ curve, length, property, pseudo }) => ({ curve, length, property, pseudo }))
+      .toSorted((left, right) => ((left.pseudo ?? "") + " " + left.property).localeCompare((right.pseudo ?? "") + " " + right.property));
+  }, target);
+}
+
+/**
+ * Waits until no transition runs on an element or its pseudo-elements, so a row reads the record once the motion has ended.
+ * @param row - The row.
+ * @param target - The element, by its selector or its handle.
+ */
+async function waitForStill(row: BrowserRow, target: JSHandle<Nullable<HTMLElement>> | string): Promise<void> {
+
+  await row.page.waitForFunction((element) => {
+
+    const meant = (typeof element === "string") ? document.querySelector(element) : element;
+
+    return !document.getAnimations().some((animation) => (animation instanceof CSSTransition) && (animation.effect instanceof KeyframeEffect) &&
+      (animation.effect.target === meant));
+  }, {}, target);
+}
+
+/**
+ * Reads whether a toast stands on the page and runs a motion of its own, read at once after an act.
+ * @param row - The row.
+ * @param toast - The toast.
+ * @returns The reading.
+ */
+async function readToast(row: BrowserRow, toast: JSHandle<Nullable<HTMLElement>>): Promise<{ connected: boolean; moving: boolean }> {
+
+  return row.page.evaluate((each) => ({ connected: each?.isConnected ?? false, moving: (each?.getAnimations().length ?? 0) > 0 }), toast);
+}
+
+/**
+ * Waits for a toast to leave the page, for as long as TOAST_LEAVE_MS.
+ * @param row - The row.
+ * @param toast - The toast.
+ * @returns Whether it left within the wait.
+ */
+async function toastLeaves(row: BrowserRow, toast: JSHandle<Nullable<HTMLElement>>): Promise<boolean> {
+
+  return row.page.waitForFunction((each) => !(each?.isConnected ?? false), { timeout: TOAST_LEAVE_MS }, toast).then(() => true, () => false);
+}
+
+/**
+ * Presses a toast's close through Chrome's own pointer.
+ * @param toast - The toast.
+ */
+async function pressToastClose(toast: JSHandle<Nullable<HTMLElement>>): Promise<void> {
+
+  await using close = await toast.evaluateHandle((each) => {
+
+    const button = each?.querySelector<HTMLElement>(".toast-close");
+
+    if(!button) {
+
+      throw new Error("The toast holds no close button.");
+    }
+
+    return button;
+  });
+
+  await close.click();
 }
 
 describe("the page's dialogs in Chrome", () => {
@@ -478,6 +643,87 @@ describe("the page's dialogs in Chrome", () => {
     assert.equal((await readDialog(row, "changelog-modal")).firstControl, true, "What's new's first focus is its first control");
   });
 
+  test("a dialog the stack shows fades in on its opacity alone for the sheet's length, its backdrop with it, and fades the same under a reduced-motion preference",
+    async () => {
+
+      await using row = await openRow(chrome());
+
+      // Opens Manage Tags by its presses under a motion preference and reads what moved on the dialog and its backdrop once the motion has ended, then closes it.
+      const openUnder = async (preference: string): Promise<RecordedTransition[]> => {
+
+        await row.page.emulateMediaFeatures([{ name: "prefers-reduced-motion", value: preference }]);
+        await recordTransitions(row);
+        await openManageTags(row);
+        await waitForStill(row, "#tag-manager-modal");
+
+        const moved = await transitionsOf(row, "#tag-manager-modal");
+
+        await row.page.keyboard.press("Escape");
+        await waitForDialog(row, "tag-manager-modal", false);
+
+        return moved;
+      };
+
+      await row.load("/#channels");
+
+      const unset = await openUnder("no-preference");
+      const reduced = await openUnder("reduce");
+
+      assert.deepEqual({ reduced, unset }, { reduced: ENTRANCE_FADE, unset: ENTRANCE_FADE }, "the dialog and its backdrop each fade in on their opacity alone, " +
+        "for the sheet's length on the row slide's curve, with no preference and under a reduced-motion one");
+    });
+
+  test("a dialog shown again beneath one that stayed open fades in, and the dialog above it, closed and shown again to keep their order, does not", async () => {
+
+    await using row = await openRow(chrome());
+
+    // The dialogs the page shows modal, in the page's order, whether the Channels subtab shows, and the dialog holding the element the page's own hit test answers
+    // at the login box's center, where a press there lands.
+    const read = async (): Promise<{ channels: boolean; open: string[]; top: Nullable<string> }> => row.page.evaluate(() => {
+
+      const box = document.getElementById("login-modal")?.getBoundingClientRect();
+
+      return { channels: document.getElementById("channels-subtab-channels")?.checkVisibility() ?? false,
+        open: Array.from(document.querySelectorAll("dialog:modal"), (dialog) => dialog.id),
+        top: box ? (document.elementFromPoint(box.left + (box.width / 2), box.top + (box.height / 2))?.closest("dialog")?.id ?? null) : null };
+    });
+
+    await row.load("/#channels/services");
+    await row.page.click(".channels-subtab-btn[data-channels-subtab=\"channels\"]");
+    await row.page.click("#manage-channels-btn");
+    await row.page.click("[data-click-action=\"" + ACTIONS.openBrowseModal + "\"]");
+    await waitForDialog(row, "browse-modal");
+
+    await using modal = await pageModule<typeof ModalModule>(row, "webui/kit/modal.js");
+
+    // The Service Login box opens above Browse through the page's own stack, standing for the press on Browse's login card.
+    await row.page.evaluate((module) => {
+
+      module.modalDialog.open(document.getElementById("login-modal") as HTMLDialogElement);
+    }, modal);
+    await waitForDialog(row, "login-modal");
+    await waitForStill(row, "#login-modal");
+
+    assert.deepEqual(await read(), { channels: true, open: [ "browse-modal", "login-modal" ], top: "login-modal" }, "precondition: the login box stands over Browse");
+
+    await row.page.goBack();
+    await waitForDialog(row, "browse-modal", false);
+
+    assert.deepEqual(await read(), { channels: false, open: ["login-modal"], top: "login-modal" }, "precondition: Back shows the Services subtab, Browse closing " +
+      "with its subtab and the page-level box staying open");
+
+    await recordTransitions(row);
+    await row.page.goForward();
+    await waitForDialog(row, "browse-modal");
+    await waitForStill(row, "#browse-modal");
+    await waitForStill(row, "#login-modal");
+
+    assert.deepEqual({ ...await read(), box: await transitionsOf(row, "#login-modal"), browse: await transitionsOf(row, "#browse-modal") },
+      { box: [], browse: ENTRANCE_FADE, channels: true, open: [ "browse-modal", "login-modal" ], top: "login-modal" },
+      "Forward shows Browse again beneath the box with its fade and its backdrop's, and the box, closed and shown again to keep the order, stays still and " +
+      "modal on top");
+  });
+
   test("after a failed selector check, Profile Test's sentence saying so computes the error text's color, as it does when the check's request fails", async () => {
 
     /* The test's start and its check are answered here as the server's routes answer them, since the server's own open a Chrome window for the profile: the start
@@ -580,8 +826,9 @@ describe("the page's dialogs in Chrome", () => {
     await row.page.click("#quick-actions-menu .scope-toggle[data-scope=\"all\"]");
     await row.page.waitForFunction(() => Array.from(document.querySelectorAll("#toast-container .toast")).some((toast) => toast.getAnimations().length === 0));
 
-    assert.deepEqual(await row.page.evaluate(() => ({ menu: document.getElementById("quick-actions-menu")?.matches(":popover-open") ?? false,
-      toast: document.querySelector("#toast-container .toast:not(.toast-exit)") !== null })), { menu: true, toast: true }, "the menu is still open as the toast shows");
+    assert.deepEqual(await row.page.evaluate((exit) => ({ menu: document.getElementById("quick-actions-menu")?.matches(":popover-open") ?? false,
+      toast: document.querySelector("#toast-container .toast:not(." + exit + ")") !== null }), TOAST_EXIT_CLASS), { menu: true, toast: true },
+    "the menu is still open as the toast shows");
 
     // The menu is drawn across the whole window, which moves nothing in the top layer, so the toast draws above it only where the layer stands the toast above it.
     const menuBox = await row.page.$eval("#quick-actions-menu", (menu) => {
@@ -598,7 +845,7 @@ describe("the page's dialogs in Chrome", () => {
 
     await row.page.click("#toast-container .toast .toast-close");
 
-    assert.equal(await row.page.evaluate(() => document.querySelector("#toast-container .toast:not(.toast-exit)") === null), true,
+    assert.equal(await row.page.evaluate((exit) => document.querySelector("#toast-container .toast:not(." + exit + ")") === null, TOAST_EXIT_CLASS), true,
       "a trusted press on its close button dismisses it");
   });
 
@@ -662,7 +909,8 @@ describe("the page's dialogs in Chrome", () => {
       ring: await resolve("border-top-color", "--interactive-primary") }, "none" ], "the toast for work under way draws the spinner in the glyph's place, and no mark");
   });
 
-  test("under a reduced-motion preference a toast closed by its X and one that expires each leave the page", async () => {
+  test("under a reduced-motion preference a toast closed by its X and one that expires each show and leave with no motion, the closed one gone within its " +
+    "dismissal", async () => {
 
     await using row = await openRow(chrome());
 
@@ -671,26 +919,103 @@ describe("the page's dialogs in Chrome", () => {
 
     await using toasts = await pageModule<typeof ToastModule>(row, "webui/kit/toast.js");
 
-    // A toast that stays until it is closed, and one that expires a moment after it shows, its close pressed once every entrance has ended.
-    await row.page.evaluate((module, expires) => {
+    // Under the preference a toast draws no motion as it shows or as it leaves, so the record, running from before the toasts show, holds no transition for any
+    // toast. One toast stays until it is closed and the other expires a moment after it shows, each read once nothing moves on it.
+    await recordTransitions(row);
 
-      module.showToast("Closed by its X.", { duration: 0 });
-      module.showToast("Expires.", { duration: expires });
-    }, toasts, TOAST_EXPIRES_MS);
-    await row.page.waitForFunction(() => Array.from(document.querySelectorAll("#toast-container .toast")).every((toast) => toast.getAnimations().length === 0));
+    await using closed = await row.page.evaluateHandle((module) => module.showToast("Closed by its X.", { duration: 0 }), toasts);
+    await using expiring = await row.page.evaluateHandle((module, expires) => module.showToast("Expires.", { duration: expires }), toasts, TOAST_EXPIRES_MS);
+
+    await waitForStill(row, closed);
+    await waitForStill(row, expiring);
 
     assert.deepEqual(await row.page.evaluate(() => ({ reduced: matchMedia("(prefers-reduced-motion: reduce)").matches,
       shown: Array.from(document.querySelectorAll("#toast-container .toast"), (toast) => toast.firstChild?.nodeValue) })),
     { reduced: true, shown: [ "Closed by its X.", "Expires." ] }, "precondition: the page reads the preference, and the toasts show");
+    assert.deepEqual({ closed: await transitionsOf(row, closed), expiring: await transitionsOf(row, expiring) }, { closed: [], expiring: [] },
+      "each toast shows with no motion");
 
-    await row.page.click("#toast-container .toast .toast-close");
+    // A toast drawing no motion leaves the page within its dismissal, so the one its X closes is gone at once after the press, and the other goes as its time runs
+    // out, well inside the wait.
+    await pressToastClose(closed);
 
-    // Whether a toast leaves the page within the wait, which its exit, shortened to an instant, and the other's timer each take well inside.
-    const left = async (message: string): Promise<boolean> => row.page.waitForFunction((text) => !Array.from(document.querySelectorAll("#toast-container .toast"),
-      (toast) => toast.firstChild?.nodeValue).includes(text), { timeout: TOAST_LEAVE_MS }, message).then(() => true, () => false);
+    const pressed = await readToast(row, closed);
+    const expired = await toastLeaves(row, expiring);
 
-    assert.deepEqual({ closed: await left("Closed by its X."), expired: await left("Expires.") }, { closed: true, expired: true },
-      "each toast leaves the page, the one its X closed and the one whose time ran out");
+    assert.deepEqual({ expired, moved: { closed: await transitionsOf(row, closed), expiring: await transitionsOf(row, expiring) }, pressed },
+      { expired: true, moved: { closed: [], expiring: [] }, pressed: { connected: false, moving: false } },
+      "the toast its X closed is gone at once after the press and the one whose time ran out leaves within the wait, each with no motion");
+  });
+
+  test("a toast slides in and out on transitions of the sheet's length and leaves the page once they end, a toast for work under way among them, and a toast " +
+    "standing as the host moves into a dialog enters once", async () => {
+
+    await using row = await openRow(chrome());
+
+    // A toast's slide as the record holds it, its opacity and its transform, each of the sheet's length on the curve named.
+    const slide = (curve: string): RecordedTransition[] => [ "opacity", "transform" ].map((property) => ({ curve, length: TOAST_SLIDE_MS, property, pseudo: null }));
+
+    await row.page.emulateMediaFeatures([{ name: "prefers-reduced-motion", value: "no-preference" }]);
+    await row.load("/#channels");
+
+    await using toasts = await pageModule<typeof ToastModule>(row, "webui/kit/toast.js");
+
+    await recordTransitions(row);
+
+    await using plain = await row.page.evaluateHandle((module) => module.showToast("A toast.", { duration: 0 }), toasts);
+    await using busy = await row.page.evaluateHandle((module) => module.showToast("Checking...", { busy: true, duration: 0 }), toasts);
+
+    await waitForStill(row, plain);
+    await waitForStill(row, busy);
+
+    assert.deepEqual({ busy: await transitionsOf(row, busy), plain: await transitionsOf(row, plain) }, { busy: slide("ease-out"), plain: slide("ease-out") },
+      "each toast slides in on its opacity and its transform for the sheet's length, easing out, the busy one among them");
+
+    // The plain toast leaves by a trusted press on its close and the busy one by its caller's dismissal, each read at once and once its slide has ended.
+    await recordTransitions(row);
+    await pressToastClose(plain);
+
+    const pressed = await readToast(row, plain);
+
+    await row.page.evaluate((module, toast) => {
+
+      if(toast) {
+
+        module.dismissToast(toast);
+      }
+    }, toasts, busy);
+
+    const dismissed = await readToast(row, busy);
+    const left = { busy: await toastLeaves(row, busy), plain: await toastLeaves(row, plain) };
+
+    assert.deepEqual({ dismissed, exits: { busy: await transitionsOf(row, busy), plain: await transitionsOf(row, plain) }, left, pressed }, {
+
+      dismissed: { connected: true, moving: true },
+      exits: { busy: slide("ease-in"), plain: slide("ease-in") },
+      left: { busy: true, plain: true },
+      pressed: { connected: true, moving: true }
+    }, "each toast slides out easing in for the sheet's length, on the page while it slides and gone once that ends, the busy one among them");
+
+    // A toast standing as Manage Tags opens is carried into it with the host, then closed by a trusted press on its close inside the dialog.
+    await using standing = await row.page.evaluateHandle((module) => module.showToast("Standing.", { duration: 0 }), toasts);
+
+    await waitForStill(row, standing);
+    await recordTransitions(row);
+    await openManageTags(row);
+    await waitForStill(row, "#tag-manager-modal");
+    await waitForStill(row, standing);
+
+    assert.deepEqual({ held: await row.page.evaluate((toast) => toast?.closest("dialog")?.id ?? null, standing), moved: await transitionsOf(row, standing) },
+      { held: "tag-manager-modal", moved: [] }, "the toast the host carries into Manage Tags enters no second time");
+
+    await recordTransitions(row);
+    await pressToastClose(standing);
+
+    const carriedPressed = await readToast(row, standing);
+
+    assert.deepEqual({ left: await toastLeaves(row, standing), moved: await transitionsOf(row, standing), pressed: carriedPressed }, { left: true,
+      moved: slide("ease-in"), pressed: { connected: true, moving: true } }, "the carried toast still slides out easing in for the sheet's length, on the page while " +
+      "it slides and gone once that ends");
   });
 
   test("the touch tooltip shows above an open dialog, the row emulating a touch device", async () => {

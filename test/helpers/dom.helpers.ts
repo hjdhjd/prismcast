@@ -55,6 +55,9 @@
  *   - window.setInterval and window.clearInterval, through a recorder that keeps each interval under its own handle in window.harnessIntervals and drops it at
  *     its clear, because an armed interval never lets happy-dom's settle finish and the status display arms two at every load. A row that stubs either later
  *     still gets its stub, because the page reads its timer functions from window at call time.
+ *   - A dismissed toast's own motion, which happy-dom draws none of, so a toast carrying the leaving mark lists one held motion until a row settles it, as a
+ *     browser keeps a dismissed toast on the page while its exit runs. Without it the tier, which fires every timer at its first flush, would remove every timed
+ *     toast at that flush, and no row could read a toast a person meets within its time.
  *   - reportError, which happy-dom lacks and the entry hands a start-up's throw to. A reported error rejects the setup as that error itself, and a row that
  *     watches a report and the start-ups after it plants its own reportError, since its plants run after the doubles.
  *
@@ -69,9 +72,10 @@
  */
 import type { BootedApp, DisposableIntegrationContext } from "./integration.helpers.ts";
 import type { Document, HTMLOptionElement } from "happy-dom";
+import { Element, Window } from "happy-dom";
 import { bootApp, createIntegrationContext, initializePersistence } from "./integration.helpers.ts";
 import type { ModuleNamespace } from "./modules.helpers.ts";
-import { Window } from "happy-dom";
+import { TOAST_EXIT_CLASS } from "../../src/routes/components.shared.ts";
 import assert from "node:assert/strict";
 import { checkPageTestCatalogRows } from "./catalog.helpers.ts";
 import { createModuleLoader } from "./modules.helpers.ts";
@@ -136,6 +140,117 @@ const INTERVAL_RECORDER = [
   "  window.clearInterval = (handle) => { window.harnessIntervals.delete(handle); };",
   "})();"
 ].join("\n");
+
+/**
+ * One dismissed toast's held motion: the animation its getAnimations lists, the resolve and the reject its finished promise settles by, and whether a row has
+ * settled it.
+ */
+interface HeldMotion {
+
+  readonly animation: { readonly finished: Promise<unknown>; playState: "finished" | "idle" | "running" };
+  readonly reject: (reason: unknown) => void;
+  readonly resolve: (value: unknown) => void;
+  settled: boolean;
+}
+
+/**
+ * A page's dismissed toasts' motion: its window, whether a toast that takes the leaving class takes a held motion, and each leaving toast's motion.
+ */
+interface ToastMotions {
+
+  held: boolean;
+  readonly motions: WeakMap<Element, HeldMotion>;
+  readonly window: Window;
+}
+
+// Each landing page's toast motion, by its document.
+const toastMotions = new WeakMap<Document, ToastMotions>();
+
+// Whether this process has patched happy-dom's getAnimations, which sits on the prototype every window of the process shares.
+let toastMotionPatched = false;
+
+/**
+ * Reads a leaving toast's held motion, which it takes the first time it is read on a page holding a dismissed toast's motion, in that page's own realm.
+ * @param element - The element.
+ * @returns The motion, or undefined for an element that holds none.
+ */
+function heldMotionOf(element: Element): HeldMotion | undefined {
+
+  const page = toastMotions.get(element.ownerDocument);
+  const existing = page?.motions.get(element);
+
+  if(!page || existing || !page.held || !element.matches(".toast." + TOAST_EXIT_CLASS)) {
+
+    return existing;
+  }
+
+  const { promise, reject, resolve } = page.window.Promise.withResolvers<unknown>();
+  const motion: HeldMotion = { animation: { finished: promise, playState: "running" }, reject, resolve, settled: false };
+
+  // A browser marks a canceled animation's rejected finish as handled, so a cancel no caller waits on raises no unhandled rejection in this tier as well.
+  promise.catch(() => undefined);
+  page.motions.set(element, motion);
+
+  return motion;
+}
+
+/**
+ * Plants the stand-in for a dismissed toast's own motion on a landing page, which happy-dom lacks: its getAnimations lists only what animate() made, so the kit
+ * would find no motion on a dismissed toast and remove it within the dismissal, where a browser keeps the toast on the page while its exit runs. A toast carrying
+ * the leaving class lists one motion of its own after what happy-dom's method lists, the same object at every read, held until a row settles it through
+ * window.harnessSettleToastMotion(toast, outcome): "finish" resolves its finished promise, and "cancel" rejects it with an AbortError, as a browser's Animation
+ * does, so a leave that waits on every motion through Promise.all strands its toast here as it would in a browser. A settled motion is listed no more. The
+ * motion is held rather than playing, because the tier fires every timer at its first flush and happy-dom ends a playing animation on a timer. Setting
+ * window.harnessToastMotionHeld to false lists no motion for a toast that has none yet, as a page under a reduced-motion preference draws none, and the kit then
+ * removes that toast within its dismissal. The patch is made once for the process and acts only for an element of a page the stand-in holds state for, as the
+ * top layer stand-in's are, so no page's motion reaches another's.
+ * @param window - The page's window.
+ */
+function installToastMotion(window: Window): void {
+
+  if(!toastMotionPatched) {
+
+    const listed = Reflect.get(Element.prototype, "getAnimations") as (...options: unknown[]) => unknown[];
+
+    toastMotionPatched = true;
+    Object.defineProperty(Element.prototype, "getAnimations", { configurable: true, value: function(this: Element, ...options: unknown[]): unknown[] {
+
+      const own = Reflect.apply(listed, this, options);
+      const motion = heldMotionOf(this);
+
+      return (motion && !motion.settled) ? [ ...own, motion.animation ] : own;
+    }, writable: true });
+  }
+
+  const page: ToastMotions = { held: true, motions: new WeakMap(), window };
+
+  toastMotions.set(window.document, page);
+  Object.defineProperties(window, {
+
+    harnessSettleToastMotion: { configurable: true, value: (toast: Element, outcome: "cancel" | "finish"): void => {
+
+      const motion = heldMotionOf(toast);
+
+      if(!motion || motion.settled) {
+
+        throw new Error("The toast holds no motion to settle.");
+      }
+
+      motion.settled = true;
+      motion.animation.playState = (outcome === "finish") ? "finished" : "idle";
+
+      if(outcome === "finish") {
+
+        motion.resolve(motion.animation);
+
+        return;
+      }
+
+      motion.reject(new window.DOMException("The animation was canceled.", "AbortError"));
+    } },
+    harnessToastMotionHeld: { configurable: true, get: (): boolean => page.held, set: (held: boolean): void => { page.held = held; } }
+  });
+}
 
 /**
  * Options for createDomTestContext. All fields optional; defaults reflect the most common case, the landing page.
@@ -532,6 +647,7 @@ export async function openLandingPage(options?: LandingPageOptions): Promise<Dis
 
   page.evaluate(EVENT_SOURCE_STUB);
   page.evaluate(INTERVAL_RECORDER);
+  installToastMotion(page.window);
 
   Object.assign(page.window, { reportError: (error: unknown): void => { reported.push(error); } });
 

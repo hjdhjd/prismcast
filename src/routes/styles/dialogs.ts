@@ -1,9 +1,10 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * dialogs.ts: The rules of the components layer for the one shell every dialog of the page is drawn in: its box, its head with the title and the X, its content,
- * its error and its foot.
+ * dialogs.ts: The rules of the components layer for the one shell every dialog of the page is drawn in: its box and its entrance, its head with the title and the
+ * X, its content, its error and its foot.
  */
-import { DIALOG_SIZES, DIALOG_SIZE_ATTRIBUTE } from "../components.shared.ts";
+import { DIALOG_ENTRANCE_CLASS, DIALOG_SIZES, DIALOG_SIZE_ATTRIBUTE } from "../components.shared.ts";
+import { ROW_SLIDE_EASING, ROW_SLIDE_MS } from "../root/rowLanding.shared.ts";
 import { MEDIA } from "./widths.ts";
 
 /* A dialog element is its own box on the floating surface at the dialog radius, ringed by the hairline over the lift's shadow, and its backdrop dims and softens
@@ -37,6 +38,11 @@ export const DIALOG_CONTENT_END = 20;
 export const NARROW_DIALOG_WIDTH = "480px";
 
 /**
+ * How long a dialog's entrance fade lasts, in milliseconds: the row slide's length, so the page keeps one short motion length.
+ */
+export const DIALOG_FADE_MS = ROW_SLIDE_MS;
+
+/**
  * Generates the rules of the dialog shell.
  * @returns CSS rules as a string.
  */
@@ -48,6 +54,16 @@ export function generateDialogStyles(): string {
       "box-shadow: 0 0 0 1px var(--border-hairline), 0 24px 80px var(--shadow-lift); }",
     "dialog::backdrop { background: var(--surface-backdrop); backdrop-filter: blur(2px); }",
     ":root:has(dialog:modal) { overflow: hidden; }",
+
+    /* A dialog the stack shows as an entrance fades in on its opacity alone, its backdrop with it, from a starting style the open dialog takes as it enters the
+     * top layer, over the row slide's length and along its curve, a strong ease-out that shows most of the dialog within the first third of that time. Nothing
+     * rises or scales, and no leave is drawn, since Safari takes a closing dialog off the screen at once. The fade adds no time to what a person does, because
+     * the dialog takes its first focus and its first press as it opens, and a dialog the stack shows again only to keep its order carries no mark and stays
+     * still. The guard for reduced motion leaves the fade standing, since it moves nothing.
+     */
+    "dialog." + DIALOG_ENTRANCE_CLASS + " { transition: opacity " + String(DIALOG_FADE_MS) + "ms " + ROW_SLIDE_EASING + "; }",
+    "dialog." + DIALOG_ENTRANCE_CLASS + "::backdrop { transition: opacity " + String(DIALOG_FADE_MS) + "ms " + ROW_SLIDE_EASING + "; }",
+    "@starting-style { dialog." + DIALOG_ENTRANCE_CLASS + "[open] { opacity: 0; } dialog." + DIALOG_ENTRANCE_CLASS + "[open]::backdrop { opacity: 0; } }",
     ".wizard-modal { box-sizing: border-box; width: " + DEFAULT_WIDTH + "; max-width: calc(100vw - 48px); max-height: calc(100dvh - 48px); " +
       "flex-direction: column; overflow: hidden; container-type: inline-size; }",
     ...Object.entries(DIALOG_SIZES).map(([ size, width ]) => ".wizard-modal[" + DIALOG_SIZE_ATTRIBUTE + "=\"" + size + "\"] { width: " + width + "; }"),

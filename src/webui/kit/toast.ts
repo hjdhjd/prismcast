@@ -3,8 +3,8 @@
  * toast.ts: The page's toast notifications, shown in the one toast container, announced to a screen reader and dismissed by their own close button, their timer
  * or their caller, and the container's place above the dialog the page serves and the menus opened over it.
  */
+import { TOAST_BUSY_CLASS, TOAST_EXIT_CLASS, TOAST_SHOWN_CLASS } from "../../routes/components.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
-import { TOAST_BUSY_CLASS } from "../../routes/components.shared.ts";
 import { announce } from "./announce.ts";
 
 /* The toast container is the toast host: one manual popover, so it stands in the browser's top layer, above the page. A modal dialog shown after it would stand
@@ -76,12 +76,12 @@ function showHostIn(host: HTMLElement, container: HTMLElement): void {
 
   for(const toast of Array.from(host.children)) {
 
-    if(toast.classList.contains("toast-exit")) {
+    if(toast.classList.contains(TOAST_EXIT_CLASS)) {
 
       toast.remove();
     } else {
 
-      toast.classList.add("toast-shown");
+      toast.classList.add(TOAST_SHOWN_CLASS);
     }
   }
 
@@ -138,22 +138,44 @@ export function releaseToastHost(dialog: HTMLDialogElement): void {
 }
 
 /**
- * Dismisses a toast with its slide-out animation. A toast already leaving, by its close button or its timer, is left as it is, so a caller holding a toast the user
- * has closed can still dismiss it.
+ * Removes a leaving toast once every motion it listed as it took its leaving mark has settled. A canceled motion settles as a finished one does, so one motion's
+ * rejected finish keeps no toast on the page.
+ * @param toast - The toast.
+ * @param motion - The toast's own animations.
+ */
+async function removeOnceSettled(toast: HTMLElement, motion: readonly Animation[]): Promise<void> {
+
+  await Promise.allSettled(motion.map(async (animation) => animation.finished));
+  toast.remove();
+}
+
+/**
+ * Dismisses a toast: it takes the leaving mark, which slides it out, and leaves the page once its own motion settles, finished or canceled, or within the call
+ * when it runs none, as under a reduced-motion preference or before it has drawn. The toast's own animations are read once the mark is set, which updates its
+ * style first, and the spinner turning on its ::before is no animation of the toast's own, so it holds nothing up. The page waits on no animation event, so a
+ * toast whose exit never runs still leaves. A toast already leaving, by its close button or its timer, is left as it is, so a caller holding a toast the user has
+ * closed can still dismiss it.
  * @param toast - The toast.
  */
 export function dismissToast(toast: HTMLElement): void {
 
-  if(toast.classList.contains("toast-exit")) {
+  if(toast.classList.contains(TOAST_EXIT_CLASS)) {
 
     return;
   }
 
-  toast.classList.add("toast-exit");
-  toast.addEventListener("animationend", () => {
+  toast.classList.add(TOAST_EXIT_CLASS);
+
+  const motion = toast.getAnimations();
+
+  if(motion.length === 0) {
 
     toast.remove();
-  });
+
+    return;
+  }
+
+  void removeOnceSettled(toast, motion);
 }
 
 /* A toast is heard once, through the page's announcer on the toast as it shows, and is no live region, so nothing else speaks it. The words are its message and, for

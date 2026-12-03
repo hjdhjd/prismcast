@@ -17,6 +17,7 @@ const { answerQuestion, appendFormField, dialogOpen, drivePolls, failStatusStart
   saveResponse, sendThrough, setStreamCount, settled, streamCountScript, stubReloadAndPoll } = await import("./config-runtime.helpers.ts");
 const { openLandingPage } = await import("../../../helpers/dom.helpers.ts");
 const { QUESTION_IDS } = await import("../../../../src/routes/root/question.shared.ts");
+const { TOAST_EXIT_CLASS } = await import("../../../../src/routes/components.shared.ts");
 
 /**
  * Presses Escape where the focus stands, as a key reaches the page.
@@ -30,14 +31,15 @@ function pressEscape(ctx: DisposableDomTestContext): boolean {
 }
 
 /**
- * Reads every toast the host holds as its message and whether a dismissal marked it leaving, which the synthetic DOM never ends, since it plays no animation.
+ * Reads every toast the host holds as its message and whether a dismissal marked it leaving, which the tier holds on the page, since it holds a dismissed toast's
+ * motion until a row settles it.
  * @param ctx - The DOM test context.
  * @returns Each toast's message and whether it is leaving, in the order shown.
  */
 function readToastExits(ctx: DisposableDomTestContext): { leaving: boolean; text: string }[] {
 
-  return ctx.evaluateJson("Array.from(document.querySelectorAll('#toast-container .toast'), (toast) => ({ leaving: toast.classList.contains('toast-exit'), " +
-    "text: toast.firstChild.textContent }))") as { leaving: boolean; text: string }[];
+  return ctx.evaluateJson("Array.from(document.querySelectorAll('#toast-container .toast'), (toast) => ({ leaving: toast.classList.contains('" +
+    TOAST_EXIT_CLASS + "'), text: toast.firstChild.textContent }))") as { leaving: boolean; text: string }[];
 }
 
 describe("system/changelog: openChangelogModal and closeChangelogModal", () => {

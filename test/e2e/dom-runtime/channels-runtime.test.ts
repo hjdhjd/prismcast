@@ -44,7 +44,7 @@ const { UNKNOWN_SERVICE_MESSAGE } = await import("../../../src/routes/config/cha
 const { checkThrowingSetupClosesPage, openLandingPage } = await import("../../helpers/dom.helpers.ts");
 const { answerQuestion, dialogOpen, hiddenOf, holdUndoDismissal, readAnnouncements, readQuestion, routeFetch, showChannelsTab } =
   await import("./config-runtime/config-runtime.helpers.ts");
-const { generateBadge } = await import("../../../src/routes/components.shared.ts");
+const { TOAST_EXIT_CLASS, generateBadge } = await import("../../../src/routes/components.shared.ts");
 const { escapeHtml } = await import("../../../src/utils/markup.shared.ts");
 const { renderLoginCheck } = await import("../../../src/routes/root/loginAlert.ts");
 
@@ -2556,8 +2556,8 @@ describe("channels/browse: Browse's words, counts and Select All", () => {
 
   // Reads whether the toast offering Undo stands, and leaving whether it is on its way out.
   const undoToast = (ctx: DisposableDomTestContext): string => ctx.evaluate("(() => { const action = Array.from(document.querySelectorAll(" +
-    "'#toast-container .toast-action')).at(-1); return action ? (action.closest('.toast').classList.contains('toast-exit') ? 'leaving' : 'standing') : " +
-    "'none'; })()") as string;
+    "'#toast-container .toast-action')).at(-1); return action ? (action.closest('.toast').classList.contains('" + TOAST_EXIT_CLASS + "') ? 'leaving' : " +
+    "'standing') : 'none'; })()") as string;
   const sentEntries = (ctx: DisposableDomTestContext): { action: string; canonicalKey: string }[] => {
 
     const [call] = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];

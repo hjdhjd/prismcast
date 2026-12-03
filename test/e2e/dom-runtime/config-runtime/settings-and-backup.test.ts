@@ -18,6 +18,7 @@ const { answerQuestion, appendFormField, dialogOpen, holdUndoDismissal, installF
   setStreamCount, settled, stubReloadAndPoll } = await import("./config-runtime.helpers.ts");
 const { PLAYLIST_HINT } = await import("../../../../src/routes/config/channels/http/playlistHint.shared.ts");
 const { QUESTION_IDS } = await import("../../../../src/routes/root/question.shared.ts");
+const { TOAST_EXIT_CLASS } = await import("../../../../src/routes/components.shared.ts");
 const { RESTART_SETTINGS_SENTENCE } = await import("../../../../src/routes/config/vocabulary.ts");
 const { openLandingPage } = await import("../../../helpers/dom.helpers.ts");
 const { generateCollapsibleSection } = await import("../../../../src/routes/config/settings.ts");
@@ -270,8 +271,8 @@ describe("settings/fields: resetAllToDefaults / resetTabToDefaults", () => {
     holdUndoDismissal(ctx);
     ctx.evaluate("window.harnessExports.resetAllToDefaults()");
 
-    const undoLeaving = (): boolean => ctx.evaluate("document.querySelector('#toast-container .toast-action').closest('.toast').classList.contains('toast-exit')") as
-      boolean;
+    const undoLeaving = (): boolean => ctx.evaluate("document.querySelector('#toast-container .toast-action').closest('.toast').classList.contains('" +
+      TOAST_EXIT_CLASS + "')") as boolean;
 
     assert.equal(undoLeaving(), false, "precondition: the reset's toast stands");
 

@@ -3,12 +3,19 @@
  * components.shared.ts: The badge builder and its styles, which the server's markup and the page's stream table draw a badge through, the status chip builder
  * and its kinds, which the server's markup and the page's Profile Test draw a chip through and the stylesheet colors each kind from, the status dot builder,
  * which the server's health indicator, the status display and the log viewer draw a dot through, the attribute that names a dialog's Escape control, which the
- * server's markup writes and the page's dialog stack reads, the sizes a dialog names, which the server's dialog shell writes and the stylesheet reads, and the
- * class a toast standing for work under way carries, which the page's toast writes and the stylesheet reads.
+ * server's markup writes and the page's dialog stack reads, the class that marks a dialog's entrance, which the page's dialog stack writes and the stylesheet
+ * reads, the sizes a dialog names, which the server's dialog shell writes and the stylesheet reads, and the classes a toast carries for work under way, for its
+ * leave and for a move of the toast host that carried it, which the page's toast writes and the stylesheet reads.
  */
 import { escapeHtml, html, serializeAttrs } from "../utils/markup.shared.ts";
 import { HEALTH_ATTRIBUTE } from "./theme.shared.ts";
 import type { Markup } from "../utils/markup.shared.ts";
+
+/**
+ * The class the dialog stack gives a dialog it shows as an entrance, one that was not showing, so the stylesheet fades it in. A dialog the stack closes and shows
+ * again only to keep its order goes without, since it never left the screen.
+ */
+export const DIALOG_ENTRANCE_CLASS = "dialog-entrance";
 
 /**
  * The attribute that marks the control a dialog's Escape presses: the shell's X, or the button of a dialog with no X that says what Escape means. A dialog that
@@ -41,6 +48,16 @@ export type DialogSize = keyof typeof DIALOG_SIZES;
  * The class a toast standing for work under way carries beside its kind's, so the stylesheet draws the spinner in place of its kind's glyph.
  */
 export const TOAST_BUSY_CLASS = "toast-busy";
+
+/**
+ * The class a dismissed toast carries while it leaves, so the stylesheet slides it out, and a second dismissal or an Undo's second press reads it as leaving.
+ */
+export const TOAST_EXIT_CLASS = "toast-exit";
+
+/**
+ * The class a toast standing as the toast host moves takes, so the stylesheet keeps it in place with no second entrance.
+ */
+export const TOAST_SHOWN_CLASS = "toast-shown";
 
 /**
  * The badge styles. Every badge the page draws takes one of these styles, and each variant's stylesheet rule and its color tokens derive from this tuple, so a

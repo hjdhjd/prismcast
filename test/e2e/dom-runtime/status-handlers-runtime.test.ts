@@ -47,7 +47,7 @@ const labels = await import("../../../src/webui/status/labels.ts");
 const { renderLoginAlert, renderLoginCheck } = await import("../../../src/routes/root/loginAlert.ts");
 const { escapeHtml, html } = await import("../../../src/utils/markup.shared.ts");
 const { createDomTestContext } = await import("../../helpers/dom.helpers.ts");
-const { generateBadge } = await import("../../../src/routes/components.shared.ts");
+const { TOAST_EXIT_CLASS, generateBadge } = await import("../../../src/routes/components.shared.ts");
 
 // The bits-per-second a native stream reports in the rows that assert how the codec detail line renders a native bitrate.
 const NATIVE_BANDWIDTH = 5000000;
@@ -2550,7 +2550,7 @@ describe("status/handlers: handleSnapshot (SSE handler)", () => {
 
   test("leaves a Checking the user closed closed while its check runs", () => {
 
-    /* The pop-up's close button dismisses it through the kit's dismissToast, which marks it leaving and removes it once its animation ends, and the client
+    /* The pop-up's close button dismisses it through the kit's dismissToast, which marks it leaving and removes it once its motion settles, and the client
      * keeps its hold until the service's next view. The row marks the held pop-up as that dismissal does, so a reconcile that read the pop-ups on screen rather
      * than the client's holds would show it again.
      */
@@ -2560,7 +2560,7 @@ describe("status/handlers: handleSnapshot (SSE handler)", () => {
       const harness = makeHandlerContext(asDomDocument(ctx));
 
       handlers.handleLoginCheck(FIOS_CHECKING, harness.ctx);
-      harness.ctx.state.loginCheckToasts.get("fios")?.classList.add("toast-exit");
+      harness.ctx.state.loginCheckToasts.get("fios")?.classList.add(TOAST_EXIT_CLASS);
       handlers.handleSnapshot({ loginChecks: [FIOS_CHECKING], streams: [], system: SYSTEM }, harness.ctx);
 
       assert.equal(shownToasts(harness).length, 1, "the closed pop-up is not shown again");
@@ -2570,9 +2570,9 @@ describe("status/handlers: handleSnapshot (SSE handler)", () => {
 
   test("tells the Browse window's login card that a held check the snapshot does not list has ended when the user closed its Checking", () => {
 
-    /* Closing the pop-up marks it leaving through the kit's dismissToast, and the client keeps its hold, so the reconcile still finds the check whose verdict
-     * never reached the page. The row marks the held pop-up as that dismissal does, so a reconcile that told the card only of the pop-ups still on screen would
-     * leave the card on the check's Checking.
+    /* Closing the pop-up marks it leaving through the kit's dismissToast, which removes it once its motion settles, and the client keeps its hold, so the
+     * reconcile still finds the check whose verdict never reached the page. The row marks the held pop-up as that dismissal does, so a reconcile that told the
+     * card only of the pop-ups still on screen would leave the card on the check's Checking.
      */
     return (async (): Promise<void> => {
 
@@ -2580,9 +2580,9 @@ describe("status/handlers: handleSnapshot (SSE handler)", () => {
       const harness = makeHandlerContext(asDomDocument(ctx));
 
       handlers.handleLoginCheck(FIOS_CHECKING, harness.ctx);
-      harness.ctx.state.loginCheckToasts.get("fios")?.classList.add("toast-exit");
+      harness.ctx.state.loginCheckToasts.get("fios")?.classList.add(TOAST_EXIT_CLASS);
 
-      assert.equal(harness.ctx.state.loginCheckToasts.get("fios")?.classList.contains("toast-exit"), true, "precondition: the held Checking is closed");
+      assert.equal(harness.ctx.state.loginCheckToasts.get("fios")?.classList.contains(TOAST_EXIT_CLASS), true, "precondition: the held Checking is closed");
 
       handlers.handleSnapshot({ loginChecks: [], streams: [], system: SYSTEM }, harness.ctx);
 

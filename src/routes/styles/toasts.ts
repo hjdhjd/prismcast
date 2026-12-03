@@ -3,8 +3,8 @@
  * toasts.ts: The rules of the components layer for the toast host and its toasts: the one surface every kind draws on, the glyph that tells a toast's kind,
  * the spinner a toast standing for work under way draws in the glyph's place, the action and the close, and a toast's entrance and exit.
  */
+import { TOAST_BUSY_CLASS, TOAST_EXIT_CLASS, TOAST_SHOWN_CLASS } from "../components.shared.ts";
 import { MEDIA } from "./widths.ts";
-import { TOAST_BUSY_CLASS } from "../components.shared.ts";
 
 /* Every kind of toast draws on the floating surface a menu draws on, and tells its kind by the glyph at its start alone. The sheet draws the glyph from the kind's
  * class, so the message stays the toast's first node: the toast's ::before is the glyph's disc, in the tint of the kind's color, and its ::after is the mark,
@@ -18,6 +18,14 @@ const GLYPH_DISC = 24;
 
 // The spinner a toast standing for work under way draws in the disc's place, centered in the room the disc would take.
 const SPINNER = 15;
+
+/**
+ * How long a toast takes to slide in from the window's edge, and to slide out, in milliseconds.
+ */
+export const TOAST_SLIDE_MS = 300;
+
+// The slide's length as the transitions write it.
+const SLIDE = String(TOAST_SLIDE_MS) + "ms";
 
 /**
  * A stroke across a mark's box at an angle, through the box's center and out to its corners.
@@ -78,7 +86,8 @@ export function generateToastStyles(): string {
     ".toast { position: relative; display: flex; align-items: center; gap: 10px; box-sizing: border-box; min-width: 280px; max-width: 440px; " +
       "padding: 9px 9px 9px " + String(GLYPH_START) + "px; border-radius: var(--radius-xl); background: var(--surface-overlay); " +
       "box-shadow: 0 0 0 1px var(--border-hairline), 0 2px 6px var(--shadow-float-near), 0 12px 40px var(--shadow-float-far); color: var(--text-primary); " +
-      "font-size: var(--type-control); line-height: 1.4; white-space: pre-line; pointer-events: auto; animation: toastIn 0.3s ease-out; }",
+      "font-size: var(--type-control); line-height: 1.4; white-space: pre-line; pointer-events: auto; transition: transform " + SLIDE + " ease-out, opacity " + SLIDE +
+      " ease-out; }",
     MEDIA.phone + " { .toast-container { left: 20px; } .toast { min-width: 0; } }",
     ".toast > button:first-of-type { margin-left: auto; }",
     ".toast-action { flex: none; }",
@@ -96,13 +105,13 @@ export function generateToastStyles(): string {
       "background: none; animation: spin 0.8s linear infinite; }",
     ".toast." + TOAST_BUSY_CLASS + "::after { content: none; }",
 
-    /* A toast slides in from the window's edge and a dismissed one slides out, and a toast the host's move carried keeps its place with no second entrance. The
-     * page removes a dismissed toast on the end of its exit, so the exit is an animation under every motion preference: the state layer's guard for reduced
-     * motion shortens it to an instant, and the toast still leaves.
+    /* A toast slides in from the window's edge with its fade, from a starting style it takes as it first draws, and a dismissed one slides out the same way, its
+     * leaving mark setting that form with transitions easing in. A toast the host's move carried keeps its place with no second entrance, since the move draws it
+     * anew from its starting style, and the leaving rule follows that rule, so a carried toast still slides out. The page removes a dismissed toast once its own
+     * motion settles, and at once when it runs none, as under the state layer's guard for reduced motion, so no toast waits on a motion that never runs.
      */
-    ".toast.toast-shown { animation: none; }",
-    ".toast.toast-exit { animation: toastOut 0.3s ease-in forwards; }",
-    "@keyframes toastIn { from { transform: translateX(120%); opacity: 0; } to { transform: translateX(0); opacity: 1; } }",
-    "@keyframes toastOut { from { transform: translateX(0); opacity: 1; } to { transform: translateX(120%); opacity: 0; } }"
+    "@starting-style { .toast { transform: translateX(120%); opacity: 0; } }",
+    ".toast." + TOAST_SHOWN_CLASS + " { transition: none; }",
+    ".toast." + TOAST_EXIT_CLASS + " { transform: translateX(120%); opacity: 0; transition: transform " + SLIDE + " ease-in, opacity " + SLIDE + " ease-in; }"
   ].join("\n");
 }

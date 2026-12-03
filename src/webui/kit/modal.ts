@@ -4,9 +4,9 @@
  * the keys and the toast host.
  */
 import { CHANNELS_SUBTAB_GROUP, MAIN_TAB_GROUP } from "../../routes/root/tabGroups.shared.ts";
+import { DIALOG_ENTRANCE_CLASS, DIALOG_ESCAPE_ATTRIBUTE } from "../../routes/components.shared.ts";
 import { findCounterpart, tabStops } from "./focus.ts";
 import { placeToastHost, releaseToastHost } from "./toast.ts";
-import { DIALOG_ESCAPE_ATTRIBUTE } from "../../routes/components.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { TAB_ACTIVATED } from "./tabActivated.ts";
 import { dropdowns } from "./dropdowns.ts";
@@ -152,6 +152,10 @@ function focusFirst(dialog: HTMLDialogElement): void {
  * event a menu's hook hears. The served dialog that was served before and showed again only to keep that order gets back the focus it held, read before its
  * close. Any other dialog shown here takes its first focus, and a dialog served again with no show of its own, as the one beneath a closed dialog is, keeps a
  * focus it holds. The fallback belongs to the dialog that was served, so a change of the served dialog forgets it before the first focus moves.
+ *
+ * Each show here is marked at the one showModal() call: a dialog that was not showing takes the entrance class, which the stylesheet fades in, and one that was
+ * showing as the pass began, closed and shown again only to keep the order, loses it, since it never left the screen and a fade would flash it. Which dialogs
+ * were showing is read before any of them closes.
  */
 function reconcile(before: Nullable<HTMLDialogElement>): void {
 
@@ -174,6 +178,7 @@ function reconcile(before: Nullable<HTMLDialogElement>): void {
 
   const from = shown.findIndex((entry) => !entry.dialog.open);
   const reshown = (from === -1) ? [] : shown.slice(from);
+  const showing = reshown.filter((entry) => entry.dialog.open);
 
   for(const entry of reshown.toReversed()) {
 
@@ -187,6 +192,7 @@ function reconcile(before: Nullable<HTMLDialogElement>): void {
 
   for(const entry of reshown) {
 
+    entry.dialog.classList.toggle(DIALOG_ENTRANCE_CLASS, !showing.includes(entry));
     entry.dialog.showModal();
   }
 

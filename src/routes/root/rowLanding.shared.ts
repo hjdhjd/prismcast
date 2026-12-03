@@ -4,10 +4,11 @@
  * long it lasts, which the server's stylesheet, the page's reorder control and its row locator read.
  */
 
-// How long a row takes to slide into a place, read by the stylesheet's slide transition and the reorder control's glide.
+// How long a row takes to slide into a place, read by the stylesheet's slide transition, the reorder control's glide and the stylesheet's fade of a dialog's
+// entrance, which takes the slide's length.
 export const ROW_SLIDE_MS = 180;
 
-// The curve a row slides along, read by those same readers.
+// The curve a row slides along, read by those same readers, the dialog's entrance fade among them.
 export const ROW_SLIDE_EASING = "cubic-bezier(0.2, 0.8, 0.2, 1)";
 
 // The shadow a lifted row casts: one geometry, in the theme's lift shade, which a dark surface takes stronger. The stylesheet's lift rule reads it, and a glide

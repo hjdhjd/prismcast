@@ -32,7 +32,7 @@ import { usePageTestCatalog } from "../../helpers/catalog.helpers.ts";
 usePageTestCatalog();
 
 const { ACTIONS } = await import("../../../src/routes/clientActions.shared.ts");
-const { DIALOG_ESCAPE_ATTRIBUTE } = await import("../../../src/routes/components.shared.ts");
+const { DIALOG_ENTRANCE_CLASS, DIALOG_ESCAPE_ATTRIBUTE, TOAST_EXIT_CLASS, TOAST_SHOWN_CLASS } = await import("../../../src/routes/components.shared.ts");
 const { dialogOpen, hiddenOf } = await import("./config-runtime/config-runtime.helpers.ts");
 const { QUESTION_IDS } = await import("../../../src/routes/root/question.shared.ts");
 const { readTopLayer } = await import("../../../src/testing.helpers.ts");
@@ -227,7 +227,7 @@ describe("kit/toast: showToast", () => {
         return { menu: ctx.evaluate("document.getElementById('rt-menu').matches(':popover-open')") as boolean,
           moves: ctx.evaluate("(() => { const moves = window.harnessHostMoves; window.harnessHostMoves = 0; return moves; })()") as number,
           toasts: ctx.evaluateJson("Array.from(document.querySelectorAll('#toast-container .toast'), (toast) => [ toast.firstChild.textContent, " +
-            "toast.classList.contains('toast-shown') ])") as [ string, boolean ][], top: readTopLayer(ctx.document).elements.at(-1) === host };
+            "toast.classList.contains('" + TOAST_SHOWN_CLASS + "') ])") as [ string, boolean ][], top: readTopLayer(ctx.document).elements.at(-1) === host };
       };
       const show = (message: string): void => {
 
@@ -299,7 +299,7 @@ describe("kit/toast: showToast", () => {
 
     assert.equal(ctx.evaluate("document.activeElement === " + undo), true, "an offer allowed the focus gives it to Undo");
 
-    // The synthetic DOM plays no animation, so the first press leaves its toast on the page, leaving, for the second press to meet.
+    // The tier holds the exit the first press starts, so its toast stays on the page, leaving, for the second press to meet.
     ctx.evaluate(undo + ".click(); " + undo + ".click();");
 
     assert.equal(ctx.evaluate("window.harnessRestores"), 1, "the restore runs once");
@@ -332,31 +332,57 @@ describe("kit/toast: showToast", () => {
       "type: 'info' }) === null"), true, "with no container there is no toast to answer");
   });
 
-  test("window.dismissToast dismisses the toast it is handed, and leaves a toast its close button already dismissed as it is", async () => {
+  test("window.dismissToast dismisses the toast it is handed, which leaves the page once its motion settles", async () => {
 
-    /* dismissToast marks a toast leaving and removes it at its animation's end, which the synthetic DOM never fires, so the mark is what a row reads. A toast its
-     * close button already dismissed is left as it is: a second dismissal adds no second listener for the animation's end, which a counting addEventListener
-     * on the toast reads.
-     */
+    // dismissToast marks a toast leaving and removes it once its own motion settles, which the tier holds until the row settles it, so the row reads the toast
+    // leaving on the page and then gone.
     await using ctx = await openLandingPage();
+
+    const held = (): { connected: boolean; leaving: boolean } => ctx.evaluateJson("({ connected: window.harnessHeld.isConnected, " +
+      "leaving: window.harnessHeld.classList.contains('" + TOAST_EXIT_CLASS + "') })") as { connected: boolean; leaving: boolean };
 
     ctx.evaluate("window.harnessHeld = window.harnessExports.showToast('Held', { duration: 0, type: 'info' }); window.harnessExports.dismissToast(window.harnessHeld);");
 
-    assert.equal(ctx.evaluate("window.harnessHeld.classList.contains('toast-exit')"), true, "the handed toast is marked leaving");
+    assert.deepEqual(held(), { connected: true, leaving: true }, "the handed toast is marked leaving, on the page while its motion runs");
 
-    ctx.evaluate(
-      "window.harnessClosed = window.harnessExports.showToast('Closed', { duration: 0, type: 'info' });" +
-      "window.harnessEnds = 0;" +
-      "const add = window.harnessClosed.addEventListener.bind(window.harnessClosed);" +
-      "window.harnessClosed.addEventListener = (type, listener) => { if(type === 'animationend') { window.harnessEnds++; } add(type, listener); };" +
-      "window.harnessClosed.querySelector('.toast-close').click();"
-    );
+    ctx.evaluate("window.harnessSettleToastMotion(window.harnessHeld, 'finish');");
+    await ctx.flushAsync();
 
-    assert.equal(ctx.evaluate("window.harnessEnds"), 1, "the close button dismisses the toast");
+    assert.equal(held().connected, false, "and it leaves the page once its motion settles");
+  });
 
-    ctx.evaluate("window.harnessExports.dismissToast(window.harnessClosed)");
+  test("a dismissed toast leaves the page once its own motion has finished or been canceled, and at once when none runs", async () => {
 
-    assert.equal(ctx.evaluate("window.harnessEnds"), 1, "a second dismissal leaves the toast as it is");
+    /* The tier holds a dismissed toast's motion until the row settles it, so the toast whose motion the row finishes and the one whose motion it cancels are
+     * each read on the page, leaving, before the settle, and gone once the page settles after it. A canceled motion rejects its finish, as a browser's does, and
+     * strands no toast. The last is dismissed with the hold off, as a page drawing no motion dismisses it, and is gone right after its dismissal, within the call.
+     */
+    await using ctx = await openLandingPage();
+
+    // Whether each toast the row holds stands on the page and carries the leaving mark.
+    const read = (): Record<string, { connected: boolean; leaving: boolean }> => ctx.evaluateJson("Object.fromEntries(Object.entries(window.harnessToasts)" +
+      ".map(([ name, toast ]) => [ name, { connected: toast.isConnected, leaving: toast.classList.contains('" + TOAST_EXIT_CLASS + "') } ]))") as
+      Record<string, { connected: boolean; leaving: boolean }>;
+
+    ctx.evaluate("window.harnessToasts = Object.fromEntries([ 'canceled', 'finished', 'still' ].map((name) => [ name, window.harnessExports.showToast(name, " +
+      "{ duration: 0 }) ])); window.harnessExports.dismissToast(window.harnessToasts.finished); window.harnessExports.dismissToast(window.harnessToasts.canceled);");
+
+    const leaving = read();
+
+    ctx.evaluate("window.harnessSettleToastMotion(window.harnessToasts.finished, 'finish'); window.harnessSettleToastMotion(window.harnessToasts.canceled, 'cancel');");
+    await ctx.flushAsync();
+
+    const settled = read();
+
+    ctx.evaluate("window.harnessToastMotionHeld = false; window.harnessExports.dismissToast(window.harnessToasts.still); window.harnessStillAfter = " +
+      "window.harnessToasts.still.isConnected;");
+
+    assert.deepEqual({ leaving, settled, still: ctx.evaluate("window.harnessStillAfter") }, {
+
+      leaving: { canceled: { connected: true, leaving: true }, finished: { connected: true, leaving: true }, still: { connected: true, leaving: false } },
+      settled: { canceled: { connected: false, leaving: true }, finished: { connected: false, leaving: true }, still: { connected: true, leaving: false } },
+      still: false
+    }, "a dismissed toast stays while its motion runs and leaves once it finishes or is canceled, and a toast with no motion leaves within its dismissal");
   });
 });
 
@@ -1904,6 +1930,34 @@ describe("kit/modal: modalDialog", () => {
     assert.equal(press(ctx, "key: 'Escape'"), false, "the box holds the keys, its Escape reaching no X beneath it");
   });
 
+  test("a dialog's show marks its entrance, and a dialog closed and shown again only to keep the stack's order carries no mark, while the one returning beneath " +
+    "it does", async () => {
+
+    await using ctx = await openLandingPage();
+
+    // Whether Browse and the login box each carry the entrance mark the stylesheet fades a dialog in by.
+    const marks = (): { box: boolean; browse: boolean } => ({ box: ctx.document.getElementById("login-modal")?.classList.contains(DIALOG_ENTRANCE_CLASS) ?? false,
+      browse: ctx.document.getElementById("browse-modal")?.classList.contains(DIALOG_ENTRANCE_CLASS) ?? false });
+
+    showSubtab(ctx, "channels");
+    ctx.evaluate("document.getElementById('browse-content').innerHTML = '<button id=\"card-login\" type=\"button\">Log in</button>';");
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('browse-modal'));");
+
+    const opened = marks();
+
+    ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('login-modal'), { opener: document.getElementById('card-login') });");
+
+    const above = marks();
+
+    showSubtab(ctx, "custom-profiles");
+    showSubtab(ctx, "channels");
+
+    assert.deepEqual(layerDialogs(ctx), [ "browse-modal", "login-modal" ], "precondition: Browse returns beneath the box");
+    assert.deepEqual({ above, opened, returned: marks() }, { above: { box: true, browse: true }, opened: { box: false, browse: true },
+      returned: { box: false, browse: true } }, "each open marks its dialog's entrance, and on the return Browse is marked while the box, which never left the " +
+      "screen, is not");
+  });
+
   test("a question shows only while the dialog that asked it does, above it, and closes before it", async () => {
 
     await using ctx = await openLandingPage();
@@ -1995,7 +2049,8 @@ describe("kit/modal: modalDialog", () => {
 
       assert.deepEqual(host(), { holder: "m1", open: true, top: true }, "the served dialog holds the host as its last child, shown above it");
       assert.deepEqual(ctx.evaluateJson("Array.from(document.querySelectorAll('#toast-container .toast'), (toast) => [ toast.firstChild.textContent, " +
-        "toast.classList.contains('toast-shown') ])"), [[ "Standing", true ]], "the standing toast moves with no second entrance, and the leaving one goes");
+        "toast.classList.contains('" + TOAST_SHOWN_CLASS + "') ])"), [[ "Standing", true ]], "the standing toast moves with no second entrance, and the leaving one " +
+        "goes");
 
       ctx.evaluate("window.harnessExports.modalDialog.open(document.getElementById('m2'));");
 

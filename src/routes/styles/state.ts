@@ -3,6 +3,7 @@
  * state.ts: The rules of the state layer, the last of the stylesheet's layers.
  */
 import { LOAD_NOTICE_CLASS, LOAD_PENDING_ATTRIBUTE } from "../root/loadNotice.shared.ts";
+import { DIALOG_ENTRANCE_CLASS } from "../components.shared.ts";
 import { MAIN_TAB_GROUP } from "../root/tabGroups.shared.ts";
 import { ROW_LOCATED_CLASS } from "../root/rowLanding.shared.ts";
 
@@ -30,12 +31,13 @@ export function generateStateLayer({ loadNotice = false }: { readonly loadNotice
     ...(loadNotice ? [":root:not([" + MAIN_TAB_GROUP.attribute + "]):not([" + LOAD_PENDING_ATTRIBUTE + "]) ." + LOAD_NOTICE_CLASS +
       " { display: block; padding: 25px; }"] : []),
 
-    /* Under a reduced-motion preference every animation runs once and at once and every transition jumps to its end, so what the page ends on an animation's end,
-     * a toast leaving it among them, still ends. A located row keeps its highlight's own length, because the highlight under this preference is an outline held
-     * still, which moves nothing, and the row locator takes it off at its end. The row's exemption keeps to its animation, so in a list whose rows slide aside
-     * for a held row it jumps with the rows around it.
+    /* Under a reduced-motion preference every animation runs once and at once and every transition jumps to its end, so what the page ends on an animation's end
+     * still ends. A located row keeps its highlight's own length, because the highlight under this preference is an outline held still, which moves nothing, and
+     * the row locator takes it off at its end. The row's exemption keeps to its animation, so in a list whose rows slide aside for a held row it jumps with the
+     * rows around it. A dialog's entrance keeps its fade for every person, because a fade moves nothing, so the transition line passes over the dialog carrying
+     * the entrance mark alone, and its backdrop, which no selector of the guard reaches, fades with it.
      */
     "@media (prefers-reduced-motion: reduce) { :not(." + ROW_LOCATED_CLASS + "), ::before, ::after { animation-duration: 0.01ms; animation-iteration-count: 1; } " +
-      "*, ::before, ::after { transition-duration: 0s; } }"
+      ":not(dialog." + DIALOG_ENTRANCE_CLASS + "), ::before, ::after { transition-duration: 0s; } }"
   ].join("\n");
 }

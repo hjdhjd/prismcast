@@ -28,7 +28,9 @@
  *     assertion to flip post-fix.
  *     Do NOT fix the production module in these suites - fixes are a separate authorized arc.
  */
+import { Element, HTMLElement } from "happy-dom";
 import type { DisposableDomTestContext } from "../../../helpers/dom.helpers.ts";
+import type { Document } from "happy-dom";
 import { ORDER_SETTLE_MS } from "../../../../src/webui/services/saveQueue.ts";
 import { QUESTION_IDS } from "../../../../src/routes/root/question.shared.ts";
 import type { SettingsSaveData } from "../../../../src/routes/config/settings.ts";
@@ -693,16 +695,234 @@ export async function resetAllWithService(service: string | undefined): Promise<
 }
 
 /**
+ * A glide a row has started under installHoldRig, standing at its first keyframe until something cancels it.
+ */
+interface RigGlide {
+
+  readonly cancel: () => void;
+  readonly keyframes: readonly { readonly transform?: string }[];
+  readonly row: Element;
+  running: boolean;
+  readonly timing: unknown;
+}
+
+/**
+ * A rigged page's window as the rig's prototype stand-ins read it at each call: the glides its rows have started, which readGlides lists, and the hook a row hears
+ * each start through, which a row may replace.
+ */
+interface HoldRigWindow {
+
+  readonly harnessGlides: RigGlide[];
+  readonly harnessOnGlide: (row: Element) => void;
+}
+
+/**
+ * A box as the rig answers getBoundingClientRect, its top, its height and its bottom.
+ */
+interface RigBox {
+
+  readonly bottom: number;
+  readonly height: number;
+  readonly top: number;
+}
+
+// Each page the hold rig stands in for, by its document, with its window, whose harness members the prototype stand-ins read.
+const holdRigPages = new WeakMap<Document, HoldRigWindow>();
+
+// Whether this process has patched happy-dom's prototypes for the hold rig, which every window of the process shares.
+let holdRigPatched = false;
+
+// The height a transform's translateY draws an element down, or none for a transform holding none.
+function shiftOf(transform: string | undefined): number {
+
+  return Number(/translateY\((-?[0-9.]+)px\)/.exec(transform ?? "")?.[1] ?? 0);
+}
+
+// The scroll of everything that holds an element.
+function scrollOf(element: Element): number {
+
+  let scroll = 0;
+
+  for(let node = element.parentElement; node; node = node.parentElement) {
+
+    scroll += node.scrollTop;
+  }
+
+  return scroll;
+}
+
+// A list's rows that stand shown.
+function shownRows(list: Element): HTMLElement[] {
+
+  return Array.from(list.children as Iterable<HTMLElement>).filter((row) => !row.classList.contains("source-row-removed"));
+}
+
+// A list row's height: what its data-harness-height says, else 200 while the row's Settings stand open, and 40 otherwise.
+function heightOf(row: HTMLElement): number {
+
+  return Number(row.dataset["harnessHeight"] ?? (row.classList.contains("source-row-expanded") ? 200 : 40));
+}
+
+// A list's height, the sum of its shown rows'.
+function listHeight(list: Element): number {
+
+  return shownRows(list).reduce((total, row) => total + heightOf(row), 0);
+}
+
+// Whether an element is a list whose rows a hold moves.
+function isList(element: Element): boolean {
+
+  return element.matches(".service-list-ranked, .source-rows");
+}
+
+// The rigged page's window an element belongs to, or undefined for an element of a page the rig holds no state for.
+function rigOf(element: Element): HoldRigWindow | undefined {
+
+  return holdRigPages.get(element.ownerDocument);
+}
+
+// The running glides a row has started on its rigged page.
+function glidesOf(page: HoldRigWindow, element: Element): RigGlide[] {
+
+  return page.harnessGlides.filter((glide) => glide.running && (glide.row === element));
+}
+
+// An element's box on a rigged page: a list around its rows, a list row by its place among its shown siblings, and anything else from 0 to 800.
+function rigBoxOf(page: HoldRigWindow, element: Element): RigBox | undefined {
+
+  if(isList(element)) {
+
+    const height = listHeight(element) + 2;
+    const top = 99 - scrollOf(element);
+
+    return { bottom: top + height, height, top };
+  }
+
+  if(!element.matches(".service-row, .source-row")) {
+
+    return { bottom: 800, height: 800, top: 0 };
+  }
+
+  let top = 100 - scrollOf(element);
+
+  for(const sibling of element.parentElement ? shownRows(element.parentElement) : []) {
+
+    const height = heightOf(sibling);
+
+    if(sibling === element) {
+
+      const drawn = top + shiftOf(sibling.style.transform) + glidesOf(page, element).reduce((sum, glide) => sum + shiftOf(glide.keyframes[0]?.transform), 0);
+
+      return { bottom: drawn + height, height, top: drawn };
+    }
+
+    top += height;
+  }
+
+  return undefined;
+}
+
+// Reads the getter happy-dom defines for a property on a prototype it owns, so a stand-in answers through it for a page the rig holds no state for.
+function ownGetter(prototype: object, name: string): () => unknown {
+
+  const getter = Reflect.getOwnPropertyDescriptor(prototype, name)?.get;
+
+  if(!getter) {
+
+    throw new Error("The synthetic DOM defines no " + name + " accessor where the hold rig stands in for it.");
+  }
+
+  return getter;
+}
+
+/**
+ * Patches happy-dom's prototypes for the hold rig, once for the process. Every window of the process shares those prototypes, so each stand-in acts only for an
+ * element of a page the rig holds state for and answers through what it replaces for any other, as the toast motion's and the top layer's stand-ins do, and no
+ * page meets another's rig, whichever rows ran before it.
+ */
+function patchHoldRig(): void {
+
+  if(holdRigPatched) {
+
+    return;
+  }
+
+  holdRigPatched = true;
+
+  const animate = Reflect.get(Element.prototype, "animate") as (...args: unknown[]) => unknown;
+  const box = Reflect.get(Element.prototype, "getBoundingClientRect") as () => unknown;
+  const clientHeight = ownGetter(HTMLElement.prototype, "clientHeight");
+  const clientTop = ownGetter(HTMLElement.prototype, "clientTop");
+  const listed = Reflect.get(Element.prototype, "getAnimations") as (...options: unknown[]) => unknown[];
+
+  Object.defineProperties(Element.prototype, {
+
+    animate: { configurable: true, value: function(this: Element, ...args: unknown[]): unknown {
+
+      const page = rigOf(this);
+
+      if(!page) {
+
+        return Reflect.apply(animate, this, args);
+      }
+
+      const [ keyframes, timing ] = args;
+      const glide: RigGlide = { cancel: (): void => { glide.running = false; }, keyframes: keyframes as RigGlide["keyframes"], row: this, running: true, timing };
+
+      page.harnessOnGlide(this);
+      page.harnessGlides.push(glide);
+
+      return glide;
+    }, writable: true },
+
+    // A rigged page's glides follow what the method it stands in for lists, so a dismissed toast's held motion still stands under the rig.
+    getAnimations: { configurable: true, value: function(this: Element, ...options: unknown[]): unknown[] {
+
+      const own = Reflect.apply(listed, this, options);
+      const page = rigOf(this);
+
+      return page ? [ ...own, ...glidesOf(page, this) ] : own;
+    }, writable: true },
+
+    getBoundingClientRect: { configurable: true, value: function(this: Element): unknown {
+
+      const page = rigOf(this);
+
+      return page ? rigBoxOf(page, this) : Reflect.apply(box, this, []);
+    }, writable: true }
+  });
+
+  // A list reads the sum of its rows as its height, inside a 1-pixel border, as a real list has.
+  Object.defineProperties(HTMLElement.prototype, {
+
+    clientHeight: { configurable: true, get(this: HTMLElement): unknown {
+
+      return rigOf(this) ? (isList(this) ? listHeight(this) : 0) : Reflect.apply(clientHeight, this, []);
+    } },
+
+    clientTop: { configurable: true, get(this: HTMLElement): unknown {
+
+      return rigOf(this) ? (isList(this) ? 1 : 0) : Reflect.apply(clientTop, this, []);
+    } }
+  });
+}
+
+/**
  * Stands in for what the synthetic DOM does not compute, for a row that holds a list row by its grip. Every tab panel shows, because a hold reads whether its row is
  * shown. Each list row reads a rect by its place among its shown siblings, 40 tall from 100 down, 200 with its Settings open, or what its data-harness-height says, less
  * the scroll of whatever holds it and plus what its inline transform and any running glide draw. A list reads the same way around its rows, with their sum its
  * clientHeight and a 1-pixel border around them, as a real list has, and anything else, whatever scrolls among it, reads from 0 to 800. A glide stands at its first
- * keyframe until something cancels it and is recorded for readGlides, window.harnessOnGlide hears each one as it starts, and window.harnessReducedMotion answers the
+ * keyframe until something cancels it and is recorded for readGlides, an element's animations list its running glides after what the page's own method lists,
+ * so a dismissed toast's held motion still stands under the rig, window.harnessOnGlide hears each glide as it starts, and window.harnessReducedMotion answers the
  * preference. The frames are the row's to run, through window.harnessRunFrame, so a held row's loop neither outlasts the row nor races it, and
- * window.harnessPendingFrames reads what a hold has left waiting.
+ * window.harnessPendingFrames reads what a hold has left waiting. The window's members are the page's own, and the geometry and the glides are stand-ins on the
+ * prototypes every window of the process shares, patched once for the process and acting only for a page the rig is installed on, so a page with no rig meets
+ * the synthetic DOM's own answers whichever rows ran before it.
  * @param ctx - The page.
  */
 export function installHoldRig(ctx: DisposableDomTestContext): void {
+
+  patchHoldRig();
 
   ctx.evaluate("(() => { const frames = new Map(); let nextFrame = 1;" +
     " document.head.insertAdjacentHTML('beforeend', '<style>.tab-panel, .channels-subtab-panel { display: block; }</style>');" +
@@ -714,39 +934,9 @@ export function installHoldRig(ctx: DisposableDomTestContext): void {
     " window.harnessOnGlide = () => {};" +
     " window.harnessReducedMotion = false;" +
     " const matchMedia = window.matchMedia.bind(window);" +
-    " window.matchMedia = (query) => query.includes('prefers-reduced-motion') ? { matches: window.harnessReducedMotion } : matchMedia(query);" +
-    " Element.prototype.animate = function(keyframes, timing) {" +
-    "   window.harnessOnGlide(this);" +
-    "   const glide = { cancel() { glide.running = false; }, keyframes, row: this, running: true, timing };" +
-    "   window.harnessGlides.push(glide);" +
-    "   return glide;" +
-    " };" +
-    " Element.prototype.getAnimations = function() { return window.harnessGlides.filter((glide) => glide.running && (glide.row === this)); };" +
-    " const shiftOf = (transform) => Number(/translateY\\((-?[0-9.]+)px\\)/.exec(transform)?.[1] ?? 0);" +
-    " const scrollOf = (element) => {" +
-    "   let scroll = 0;" +
-    "   for(let node = element.parentElement; node; node = node.parentElement) scroll += node.scrollTop;" +
-    "   return scroll;" +
-    " };" +
-    " const shownRows = (list) => Array.from(list.children).filter((row) => !row.classList.contains('source-row-removed'));" +
-    " const heightOf = (row) => Number(row.dataset.harnessHeight ?? (row.classList.contains('source-row-expanded') ? 200 : 40));" +
-    " const listHeight = (list) => shownRows(list).reduce((total, row) => total + heightOf(row), 0);" +
-    " const isList = (element) => element.matches('.service-list-ranked, .source-rows');" +
-    " Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get() { return isList(this) ? listHeight(this) : 0; } });" +
-    " Object.defineProperty(HTMLElement.prototype, 'clientTop', { configurable: true, get() { return isList(this) ? 1 : 0; } });" +
-    " Element.prototype.getBoundingClientRect = function() {" +
-    "   if(isList(this)) { const height = listHeight(this) + 2; const top = 99 - scrollOf(this); return { bottom: top + height, height, top }; }" +
-    "   if(!this.matches('.service-row, .source-row')) return { bottom: 800, height: 800, top: 0 };" +
-    "   let top = 100 - scrollOf(this);" +
-    "   for(const sibling of shownRows(this.parentElement)) {" +
-    "     const height = heightOf(sibling);" +
-    "     if(sibling === this) {" +
-    "       const drawn = top + shiftOf(this.style.transform) + this.getAnimations().reduce((sum, glide) => sum + shiftOf(glide.keyframes[0].transform), 0);" +
-    "       return { bottom: drawn + height, height, top: drawn };" +
-    "     }" +
-    "     top += height;" +
-    "   }" +
-    " }; })();");
+    " window.matchMedia = (query) => query.includes('prefers-reduced-motion') ? { matches: window.harnessReducedMotion } : matchMedia(query); })();");
+
+  holdRigPages.set(ctx.document, ctx.window as unknown as HoldRigWindow);
 }
 
 /**

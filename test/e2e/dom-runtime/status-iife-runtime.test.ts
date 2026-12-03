@@ -20,7 +20,7 @@ usePageTestCatalog();
 const { ACTIONS } = await import("../../../src/routes/clientActions.shared.ts");
 const { renderLoginAlert, renderLoginCheck } = await import("../../../src/routes/root/loginAlert.ts");
 const { checkThrowingSetupClosesPage, openLandingPage } = await import("../../helpers/dom.helpers.ts");
-const { generateBadge } = await import("../../../src/routes/components.shared.ts");
+const { TOAST_EXIT_CLASS, generateBadge } = await import("../../../src/routes/components.shared.ts");
 
 /**
  * Builds a stream's status payload as a JSON literal for embedding in an evaluate() expression. Only the fields the render path reads are populated; the count
@@ -380,7 +380,8 @@ describe("status/stream: the login check event", () => {
   function toastsOn(ctx: DisposableDomTestContext): { leaving: boolean; text: string }[] {
 
     return ctx.evaluateJson("Array.from(document.querySelectorAll('#toast-container .toast'))" +
-      ".map((toast) => ({ leaving: toast.classList.contains('toast-exit'), text: toast.firstChild.textContent }))") as { leaving: boolean; text: string }[];
+      ".map((toast) => ({ leaving: toast.classList.contains('" + TOAST_EXIT_CLASS + "'), text: toast.firstChild.textContent }))") as
+      { leaving: boolean; text: string }[];
   }
 
   test("a loginCheck event shows Checking through the shared toast owner, and the check's result dismisses it and shows in its place", async () => {
