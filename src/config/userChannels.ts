@@ -10,9 +10,10 @@ import { CUSTOM_SOURCE_TOKEN, PREDEFINED_SUFFIX, applyServiceOrder, buildService
   setChannelSources, shortestFirst, wouldBeCustomSource } from "./services.ts";
 import type { Channel, ChannelDelta, ChannelListingEntry, ChannelMap, ChannelSortField, ChannelSourceChoice, CustomizableField, Nullable, ResolvedChannel,
   ResolvedChannelMap, SortDirection, StoredChannel, StoredChannelMap } from "../types/index.ts";
-import { LOG, containsNonPrintable, extractDomain, isPlainObject, ownEntry, sanitizeString, tellObserver } from "../utils/index.ts";
+import { LOG, containsNonPrintable, extractDomain, hasWebScheme, isPlainObject, ownEntry, sanitizeString, tellObserver } from "../utils/index.ts";
 import type { Migration, MigrationNote, ValidationIssue } from "./persistence.ts";
 import { PREDEFINED_CHANNELS, PREDEFINED_TAGS, getCatalogVariantKeys } from "../channels/index.ts";
+import { compareTags, splitTagField } from "./userChannels.shared.ts";
 import { pickBindingFields, pickIdentity, pickIdentityFields, tuningOf } from "./channelIdentity.ts";
 import type { ProcessFieldPath } from "./userConfig.ts";
 import type { ProcessWriteResult } from "./index.ts";
@@ -22,6 +23,7 @@ import { createFileStore } from "./persistence.ts";
 import { getChannelsFilePath } from "./paths.ts";
 import { isDeepStrictEqual } from "node:util";
 import { migrateStoredProfileName } from "./sites.ts";
+import { plural } from "../utils/words.shared.ts";
 
 /* PrismCast allows users to define custom channels in channels.json inside the data directory. These user channels are merged with the predefined channels,
  * with user channels taking precedence when there are key conflicts. This allows users to:
@@ -397,19 +399,20 @@ function parseChannelsFile(raw: string): ChannelsFileData {
       Object.assign(channelSources, parseChannelSources(value));
     } else if(key === "tagRegistry") {
 
-      // Extract tag registry with defensive validation. String array fields (tags, deletedTags) drop non-string elements silently.
+      // Extract tag registry with defensive validation. String array fields (tags, deletedTags) drop non-string elements silently, and each reads in the one
+      // tag order sortTags stores every registry write in, so a later write that passes the registry through stores it as it was.
       if(isPlainObject(value)) {
 
         const rawRegistry = value;
 
         if(Array.isArray(rawRegistry["tags"])) {
 
-          tagRegistry.tags = rawRegistry["tags"].filter((t): t is string => typeof t === "string").sort();
+          tagRegistry.tags = sortTags(rawRegistry["tags"].filter((t): t is string => typeof t === "string"));
         }
 
         if(Array.isArray(rawRegistry["deletedTags"])) {
 
-          tagRegistry.deletedTags = rawRegistry["deletedTags"].filter((t): t is string => typeof t === "string").sort();
+          tagRegistry.deletedTags = sortTags(rawRegistry["deletedTags"].filter((t): t is string => typeof t === "string"));
         }
       }
     } else if(isPlainObject(value)) {
@@ -448,9 +451,9 @@ function parseChannelsFile(raw: string): ChannelsFileData {
   return { channelSources, channels, legacySelections, migrationsApplied, schemaVersion, tagRegistry };
 }
 
-/* Array-valued ChannelDelta fields whose equality requires canonical case-insensitive ordering before structural comparison via isDeepStrictEqual. The set
+/* Array-valued ChannelDelta fields whose equality requires both sides sorted in the one tag order before structural comparison via isDeepStrictEqual. The set
  * declares which array fields have unordered-set semantics rather than order-significant lists; equality for these fields runs both sides through sortTags so
- * authoring-order or case differences do not defeat the match. The set holds every array field with unordered-set semantics, and any such field belongs in it.
+ * authoring-order differences do not defeat the match. The set holds every array field with unordered-set semantics, and any such field belongs in it.
  * The `satisfies` constraint keeps the list in sync with ChannelDelta's actual keys at compile time - renaming or removing a field forces this tuple to be updated.
  */
 const CANONICAL_SORTED_ARRAY_FIELDS = new Set<keyof ChannelDelta>(
@@ -1260,8 +1263,8 @@ const channelsMigrations: Record<number, Migration<ChannelsFileData>> = {
 
       if(resetCount > 0) {
 
-        notes.push({ level: "warn", message: "The upgrade to channel sources reset the service choice of " + String(resetCount) +
-          ((resetCount === 1) ? " channel" : " channels") + ". Set your service order on the Services tab." });
+        notes.push({ level: "warn", message: "The upgrade to channel sources reset the service choice of " + plural(resetCount, "channel") +
+          ". Set your service order on the Services tab." });
       }
     },
     description: "Reset every channel's service selection to the new source order"
@@ -3342,7 +3345,7 @@ function tagVocabulary(registry: Readonly<TagRegistry>): string[] {
     }
   }
 
-  return [...seen.values()].toSorted((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+  return sortTags(seen.values());
 }
 
 /**
@@ -4094,7 +4097,7 @@ export function validateChannelUrl(url: string): string | undefined {
     const parsed = new URL(url);
 
     // Only allow http and https protocols.
-    if((parsed.protocol !== "http:") && (parsed.protocol !== "https:")) {
+    if(!hasWebScheme(parsed.protocol)) {
 
       return "URL must use http or https protocol.";
     }
@@ -4393,16 +4396,16 @@ export function validateImportedChannels(data: unknown, isKnownProfile: (name: s
 }
 
 /**
- * Sorts tags case-insensitively using locale-aware comparison. This is the single source of truth for tag ordering. Every write path (parseTagInput, PATCH
- * handlers, computePredefinedDelta, transformChannelTags, setTagRegistry) routes through this so stored tag arrays share one canonical ordering. The channels
- * normalizer depends on that ordering guarantee - it uses sortTags on both sides when comparing a delta's tags against a predefined's tags, making the
- * isDeepStrictEqual comparison canonical regardless of how either side was originally populated.
+ * Sorts tags in the one tag order, compareTags's English collation, which the page's channel editor writes its tags field in too. This is the server's one sort of
+ * tags. Every write path (parseTagInput, PATCH handlers, computePredefinedDelta, transformChannelTags, setTagRegistry) and the vocabulary route through this so
+ * stored tag arrays share one canonical ordering. The channels normalizer depends on that ordering guarantee - it uses sortTags on both sides when comparing a
+ * delta's tags against a predefined's tags, making the isDeepStrictEqual comparison canonical regardless of how either side was originally populated.
  * @param tags - Any iterable of tag strings (array, Set, generator). Not mutated.
- * @returns A new array with the same elements in canonical case-insensitive order.
+ * @returns A new array with the same elements in the one tag order.
  */
 export function sortTags(tags: Iterable<string>): string[] {
 
-  return Array.from(tags).toSorted((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+  return Array.from(tags).toSorted(compareTags);
 }
 
 /**
@@ -4419,7 +4422,7 @@ export function normalizeTags(tags: Iterable<string>): string[] {
 }
 
 /**
- * Parses a comma-separated tag input string into a normalized tag array through normalizeTags.
+ * Parses a comma-separated tag input string into a normalized tag array: the field read as splitTagField reads the channel form's tags field, then normalizeTags.
  * @param raw - The channel form's comma-separated tag input, read by POST and PUT on /config/channels. An empty or whitespace-only string returns an empty array.
  * @returns Sorted, case-sensitively-deduplicated array of sanitized tag strings.
  */
@@ -4430,7 +4433,7 @@ export function parseTagInput(raw: string): string[] {
     return [];
   }
 
-  return normalizeTags(raw.split(","));
+  return normalizeTags(splitTagField(raw));
 }
 
 /* Test-only export barrel. The helpers below are intentionally file-private for production code - the resolver, normalizer, and migration classifier are

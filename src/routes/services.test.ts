@@ -35,6 +35,7 @@ import { makeSignIn } from "../providers/index.helpers.ts";
 import os from "node:os";
 import path from "node:path";
 import { providerNeedsLogin } from "../browser/channelSelection.ts";
+import { serviceChannelsPath } from "./services.shared.ts";
 import { setupServicesEndpoint } from "./services.ts";
 
 function makeServer(deps?: ServiceDiscoveryDeps): Promise<{ port: number; server: Server }> {
@@ -83,7 +84,7 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (unknown slug)", 
 
     // Negative test: the handler calls getProviderBySlug() and returns 404 with a descriptive error before any browser interaction. This lets the test exercise
     // the route registration and validation pass-through without a real Chrome browser running.
-    const res = await fetch(urlFor("/services/totally-not-a-real-service-x9z2/channels"));
+    const res = await fetch(urlFor(serviceChannelsPath("totally-not-a-real-service-x9z2")));
 
     assert.equal(res.status, 404);
   });
@@ -91,7 +92,7 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (unknown slug)", 
   test("response body for an unknown slug states the rule a service must meet", async () => {
 
     // The refusal states the rule the slug broke in one sentence and repeats nothing the request sent, so the slug is absent from it.
-    const res = await fetch(urlFor("/services/madeUpSlug/channels"));
+    const res = await fetch(urlFor(serviceChannelsPath("madeUpSlug")));
     const body = await res.json() as { error: string };
 
     assert.equal(body.error, "The service must be one PrismCast can discover channels from.");
@@ -99,7 +100,7 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (unknown slug)", 
 
   test("emits Content-Type application/json for the 404 response", async () => {
 
-    const res = await fetch(urlFor("/services/bogus/channels"));
+    const res = await fetch(urlFor(serviceChannelsPath("bogus")));
 
     assert.match(res.headers.get("content-type") ?? "", /application\/json/);
     await res.json();
@@ -130,7 +131,7 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (refresh/lineup q
 
     // Boundary: the slug check is the first thing the handler does. The refresh=true branch runs only when a known provider is found, so unknown+refresh still
     // produces a 404 with the standard error.
-    const res = await fetch(urlFor("/services/totally-not-a-real-service-x9z2/channels?refresh=true"));
+    const res = await fetch(urlFor(serviceChannelsPath("totally-not-a-real-service-x9z2", { refresh: true })));
 
     assert.equal(res.status, 404);
     await res.json();
@@ -138,7 +139,7 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (refresh/lineup q
 
   test("lineup=true with unknown slug still returns 404", async () => {
 
-    const res = await fetch(urlFor("/services/totally-not-a-real-service-x9z2/channels?lineup=true"));
+    const res = await fetch(urlFor(serviceChannelsPath("totally-not-a-real-service-x9z2", { lineup: true })));
 
     assert.equal(res.status, 404);
     await res.json();
@@ -171,17 +172,17 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (a refresh whose 
    * @param walk - What the stub guide-page session does with the walk.
    * @param held - The lineup the stub provider's cache holds, or null.
    * @param overrides - The held-page check, the notice and the precaching collaborators a row drives itself, in place of the real ones.
-   * @param options - Whether a walk that found channels read the whole lineup, and the request's query in place of the refresh. A request with a query of its own finds
-   *   nothing at its first cache check, the one that sends it to the walk, and the lineup at any later one.
+   * @param options - Whether a walk that found channels read the whole lineup, and whether the request asks for the refresh, which it does unless the row says
+   *   otherwise. A request without the refresh finds nothing at its first cache check, the one that sends it to the walk, and the lineup at any later one.
    * @returns The response's status, its refresh header, and its parsed body.
    */
   async function refreshWith(walk: () => Promise<DiscoveredChannel[]>, held: Nullable<DiscoveredChannel[]>,
     overrides: Partial<Pick<ServiceDiscoveryDeps, "awaitBackgroundPageNotice" | "isBackgroundPageHeld" | "joinBackgroundRead" | "precachingDeps">> = {},
-    { complete = true, query = "?refresh=true" }: { complete?: boolean; query?: string } = {}): Promise<{ body: unknown; header: Nullable<string>; status: number }> {
+    { complete = true, refresh = true }: { complete?: boolean; refresh?: boolean } = {}): Promise<{ body: unknown; header: Nullable<string>; status: number }> {
 
     let checks = 0;
 
-    const stub = { getCachedChannels: (): Nullable<DiscoveredChannel[]> => (((query === "?refresh=true") || (checks++ > 0)) ? held : null), label: "Stub Refresh",
+    const stub = { getCachedChannels: (): Nullable<DiscoveredChannel[]> => ((refresh || (checks++ > 0)) ? held : null), label: "Stub Refresh",
       slug: "stub-refresh", strategy: {} };
     const provider = { ...stub, signIn: makeSignIn(stub) } as unknown as ProviderModule;
     const created = await makeServer({
@@ -212,7 +213,7 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (a refresh whose 
 
     try {
 
-      const res = await fetch("http://127.0.0.1:" + String(created.port) + "/services/stub-refresh/channels" + query);
+      const res = await fetch("http://127.0.0.1:" + String(created.port) + serviceChannelsPath("stub-refresh", { refresh }));
 
       return { body: await res.json(), header: res.headers.get("x-prismcast-refresh"), status: res.status };
     } finally {
@@ -256,7 +257,7 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (a refresh whose 
 
   test("a request without refresh=true answers what its walk read, short of the whole lineup or not", async () => {
 
-    assert.deepEqual(await refreshWith(async () => WALKED, HELD, {}, { complete: false, query: "" }), { body: WALKED, header: null, status: 200 },
+    assert.deepEqual(await refreshWith(async () => WALKED, HELD, {}, { complete: false, refresh: false }), { body: WALKED, header: null, status: 200 },
       "the held lineup answers a refresh alone");
   });
 
@@ -440,7 +441,7 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (a service that n
    *   server's close.
    */
   async function loginServer(row: LoginRow): Promise<{ close: () => Promise<void>; reattempted: () => number; recorded: () => number;
-    request: (query?: string) => Promise<LoginAnswer>; secondCheck: Promise<void>; walkStarted: Promise<void>; walks: () => number; }> {
+    request: (options?: { readonly refresh?: boolean }) => Promise<LoginAnswer>; secondCheck: Promise<void>; walkStarted: Promise<void>; walks: () => number; }> {
 
     // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
     const secondCheck = Promise.withResolvers<void>();
@@ -501,9 +502,9 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (a service that n
       close: async (): Promise<void> => closeServer(created.server),
       reattempted: (): number => reattempted,
       recorded: (): number => recorded,
-      request: async (query = ""): Promise<LoginAnswer> => {
+      request: async (options?: { readonly refresh?: boolean }): Promise<LoginAnswer> => {
 
-        const res = await fetch("http://127.0.0.1:" + String(created.port) + "/services/stub-login/channels" + query);
+        const res = await fetch("http://127.0.0.1:" + String(created.port) + serviceChannelsPath("stub-login", options));
 
         return { body: await res.json(), login: res.headers.get("x-prismcast-login"), refresh: res.headers.get("x-prismcast-refresh"), status: res.status };
       },
@@ -575,7 +576,7 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (a service that n
 
     try {
 
-      assert.deepEqual(await server.request("?refresh=true"), { body: [], login: "needed", refresh: null, status: 200 },
+      assert.deepEqual(await server.request({ refresh: true }), { body: [], login: "needed", refresh: null, status: 200 },
         "the walk's empty list, marked from the read's verdict");
       assert.equal(server.walks(), 1, "the flag never answers a refresh, which walked the guide once");
       assert.equal(server.recorded(), 1, "and recorded its read");
@@ -591,7 +592,7 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (a service that n
 
     try {
 
-      assert.deepEqual(await server.request("?refresh=true"), { body: HELD, login: "needed", refresh: "incomplete", status: 200 },
+      assert.deepEqual(await server.request({ refresh: true }), { body: HELD, login: "needed", refresh: "incomplete", status: 200 },
         "the held lineup, marked incomplete and as needing a login");
     } finally {
 
@@ -740,7 +741,7 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (lineup annotatio
    */
   async function fetchLineup(slug: string): Promise<LineupEntry[]> {
 
-    const res = await fetch("http://127.0.0.1:" + String(lineupPort) + "/services/" + slug + "/channels?lineup=true");
+    const res = await fetch("http://127.0.0.1:" + String(lineupPort) + serviceChannelsPath(slug, { lineup: true }));
     const body = await res.json() as LineupEntry[];
 
     assert.equal(res.status, 200);

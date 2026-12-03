@@ -247,10 +247,10 @@ describe("terminateStream", () => {
 
   test("reports the stream's lifetime in the termination summary, measured against the clock it is handed", (t: TestContext) => {
 
-    // The summary's duration is the only place the entry's start instant is read, so the row drives it directly: an entry started 65 seconds before the clock's
-    // reading has to log "1m 5s". The bound logger is intercepted at withStreamId, which is where terminateStream obtains it.
+    // The summary's duration counts from the entry's monotonic start to the clock's monotonic reading, so the row drives it directly: an entry started 65 seconds
+    // before the clock's readings has to log "1m 5s". The bound logger is intercepted at withStreamId, which is where terminateStream obtains it.
     const log = capturingLog();
-    const entry = makeRegistryEntry({ startTime: BASE - 65000 });
+    const entry = makeRegistryEntry({ startMonotonic: BASE - 65000, startTime: BASE - 65000 });
 
     t.mock.method(LOG, "withStreamId", log.logger.withStreamId);
 
@@ -260,6 +260,23 @@ describe("terminateStream", () => {
     const messages = log.lines().filter(({ level }) => level === "info").map(({ message }) => message);
 
     assert.equal(messages[0], "Stream ended after 1m 5s (test).", "the summary measures the entry's start against the supplied clock");
+  });
+
+  test("reports the stream's lifetime on the monotonic clock in the termination summary after a step of the wall clock", (t: TestContext) => {
+
+    // A wall clock stepped forward an hour during the stream leaves its wall start an hour and 65 seconds before the clock's reading, while its monotonic start
+    // stands 65 seconds back, the time the stream ran.
+    const log = capturingLog();
+    const entry = makeRegistryEntry({ startMonotonic: BASE - 65000, startTime: BASE - 3665000 });
+
+    t.mock.method(LOG, "withStreamId", log.logger.withStreamId);
+
+    registerStream(entry);
+    terminateStream(entry.id, entry.channelName ?? "", "test", new TestClock(BASE));
+
+    const messages = log.lines().filter(({ level }) => level === "info").map(({ message }) => message);
+
+    assert.equal(messages[0], "Stream ended after 1m 5s (test).", "the summary counts the monotonic clock, which the step left alone");
   });
 
   test("carries the resolution ladder's sentence on the end line of a stream whose only recoveries were the ladder's", (t: TestContext) => {
@@ -275,7 +292,7 @@ describe("terminateStream", () => {
 
     const monitor: NonNullable<StreamRegistryEntry["monitor"]> = { deliveryWindowOpen: (): boolean => false, dispose, getMetrics: () => metrics,
       holdReadyTab: (): Disposable => ({ [Symbol.dispose]: (): void => undefined }), [Symbol.dispose]: dispose };
-    const entry = makeRegistryEntry({ monitor, startTime: BASE - 65000 });
+    const entry = makeRegistryEntry({ monitor, startMonotonic: BASE - 65000, startTime: BASE - 65000 });
 
     t.mock.method(LOG, "withStreamId", log.logger.withStreamId);
 
@@ -295,7 +312,7 @@ describe("terminateStream", () => {
     const log = capturingLog();
     const captureSession = makeCaptureSession({ videoRate: { configuredFps: 30, deliveredFps: 29 } });
     const entry = makeRegistryEntry({ identity: { ...makePendingCaptureIdentity(), captureSession }, settings: makeStreamSettings({ frameRate: 60 }),
-      startTime: BASE - 65000 });
+      startMonotonic: BASE - 65000, startTime: BASE - 65000 });
 
     t.mock.method(LOG, "withStreamId", log.logger.withStreamId);
 
@@ -314,7 +331,7 @@ describe("terminateStream", () => {
     const log = capturingLog();
     const captureSession = makeCaptureSession({ videoRate: { configuredFps: 60, deliveredFps: 60 } });
     const entry = makeRegistryEntry({ identity: { ...makePendingCaptureIdentity(), captureSession }, settings: makeStreamSettings({ frameRate: 60 }),
-      startTime: BASE - 65000 });
+      startMonotonic: BASE - 65000, startTime: BASE - 65000 });
 
     t.mock.method(LOG, "withStreamId", log.logger.withStreamId);
 
@@ -333,7 +350,7 @@ describe("terminateStream", () => {
     const log = capturingLog();
     const { segmenter } = makeSegmenter({ averageKeyframeIntervalMs: 2000, keyframeCount: 3, maxKeyframeIntervalMs: 2000, minKeyframeIntervalMs: 2000 });
     const entry = makeRegistryEntry({ identity: { ...makePendingCaptureIdentity(), captureSession: makeCaptureSession({ segmenter }) },
-      startTime: BASE - 65000 });
+      startMonotonic: BASE - 65000, startTime: BASE - 65000 });
 
     t.mock.method(LOG, "withStreamId", log.logger.withStreamId);
 

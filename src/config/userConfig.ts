@@ -3,16 +3,16 @@
  * userConfig.ts: User configuration file management for PrismCast.
  */
 import { ADVANCED_TAB, SETTINGS_TAB } from "./uiTabs.shared.ts";
+import { BYTES_PER_MEGABYTE, LOG, assertNever, generateDeviceId, isPlainObject, ownEntry, sanitizeString, validateDeviceId } from "../utils/index.ts";
 import { CAPTURE_BASELINE_CODEC, HTTP_LOG_LEVELS, PAGE_WAIT_LIMIT_MS, RECOGNIZED_CODECS, VIDEO_BITRATE_MODES } from "../types/index.ts";
 import type { Config, Nullable, ProcessFieldReactivity, ReactivityClass, ServicesUpgradeState } from "../types/index.ts";
 import { DEFAULT_PRESET, getValidPresetIds } from "./presets.ts";
-import { LOG, assertNever, generateDeviceId, isPlainObject, ownEntry, sanitizeString, validateDeviceId } from "../utils/index.ts";
 import type { Migration, MigrationNote } from "./persistence.ts";
+import { getNestedValue, sameSettingValue, setNestedValue } from "./userConfig.shared.ts";
 import type { CliOverrides } from "./index.ts";
 import type { SettingsTabId } from "./uiTabs.shared.ts";
 import { createFileStore } from "./persistence.ts";
 import { getConfigFilePath } from "./paths.ts";
-import { isDeepStrictEqual } from "node:util";
 
 /* PrismCast stores user configuration in config.json inside the data directory (default: ~/.prismcast). This file allows users to customize settings without using
  * environment variables or CLI flags. The configuration system uses a layered approach with the following priority (highest to lowest):
@@ -257,7 +257,7 @@ export const CONFIG_METADATA: Record<string, SettingMetadata[]> = {
     {
 
       description: "Maximum log file size in bytes. When exceeded, the file is trimmed to at most half this size, keeping the most recent complete lines.",
-      displayDivisor: 1048576,
+      displayDivisor: BYTES_PER_MEGABYTE,
       displayPrecision: 1,
       displayUnit: "MB",
       envVar: "LOG_MAX_SIZE",
@@ -1888,50 +1888,10 @@ export function getEnvOverrideValue(settingPath: string): Nullable<boolean | num
   return (override.kind === "value") ? override.value : undefined;
 }
 
-/**
- * Gets a value from a nested object using a dot-separated path.
- * @param obj - The object to read from.
- * @param settingPath - Dot-separated path (e.g., "browser.viewport.width").
- * @returns The value at the path, or undefined if not found.
+/* A setting path's nested read and write live in userConfig.shared.ts, so the settings form nests the settings it posts by the store's own rule. The server's
+ * readers of the configuration take them from this module, as they take every other rule of the store.
  */
-export function getNestedValue(obj: unknown, settingPath: string): unknown {
-
-  const parts = settingPath.split(".");
-  let current: unknown = obj;
-
-  for(const part of parts) {
-
-    if((current === null) || (current === undefined) || (typeof current !== "object")) {
-
-      return undefined;
-    }
-
-    current = (current as Record<string, unknown>)[part];
-  }
-
-  return current;
-}
-
-/**
- * Sets a value in a nested object using a dot-separated path, creating intermediate objects as needed.
- * @param obj - The object to modify.
- * @param settingPath - Dot-separated path (e.g., "browser.viewport.width").
- * @param value - The value to set.
- */
-export function setNestedValue(obj: Record<string, unknown>, settingPath: string, value: unknown): void {
-
-  const parts = settingPath.split(".");
-  let current = obj;
-
-  for(const part of parts.slice(0, -1)) {
-
-    current[part] ??= {};
-
-    current = current[part] as Record<string, unknown>;
-  }
-
-  current[parts.at(-1) ?? ""] = value;
-}
+export { getNestedValue, setNestedValue };
 
 /**
  * Merges user configuration with defaults, environment overrides, and CLI overrides to produce the final configuration.
@@ -2387,7 +2347,7 @@ export function isEqualToDefault(value: unknown, defaultValue: unknown): boolean
 
   if(Array.isArray(defaultValue)) {
 
-    return !hasDefaultShape(value, defaultValue) || isDeepStrictEqual((value as unknown[]).toSorted(), defaultValue.toSorted());
+    return !hasDefaultShape(value, defaultValue) || sameSettingValue(value, defaultValue);
   }
 
   // Handle null/undefined cases.
@@ -2401,10 +2361,7 @@ export function isEqualToDefault(value: unknown, defaultValue: unknown): boolean
     return false;
   }
 
-  const primitive: string | number | boolean = value as string | number | boolean;
-  const defaultPrimitive: string | number | boolean = defaultValue as string | number | boolean;
-
-  return String(primitive) === String(defaultPrimitive);
+  return sameSettingValue(value, defaultValue);
 }
 
 // The fields the process writes.

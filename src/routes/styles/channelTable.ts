@@ -6,13 +6,15 @@
  */
 import { ADD_FORM_MEASURE, ADD_FORM_SIDE_PADDING, PROFILE_REFERENCE_SIDE_PADDING } from "./channelForms.ts";
 import { BAR_ONE_LINE_HEIGHT, BAR_SCROLL_ROOM } from "./bar.ts";
-import { CHANNELS_SUBTAB_GROUP, MAIN_TAB_GROUP } from "../root/tabGroups.shared.ts";
-import { LEDE_WIDTH, PANEL_BLOCK_INSET, PANEL_GUTTER, PHONE_PANEL_GUTTER, selectedTabSelector } from "./frame.ts";
+import { CHANNELS_SUBTAB_GROUP, MAIN_TAB_GROUP, panelIdOf } from "../root/tabGroups.shared.ts";
+import { LEDE_WIDTH, PANEL_BLOCK_INSET, PANEL_GUTTER, PHONE_PANEL_GUTTER, selectedPanelSelector, selectsTab } from "./frame.ts";
 import { LINE_HEIGHT, NO_TEXT_SELECTION } from "./base.ts";
+import { SERVICE_ICON_CLASSES, SERVICE_ICON_TILE_CLASS } from "../components.shared.ts";
 import { BAR_HEIGHT_PROPERTY } from "../config/vocabulary.shared.ts";
 import { ICON_BUTTON_SIZE } from "./buttons.ts";
 import { MEDIA } from "./widths.ts";
 import { OPTIONAL_COLUMNS } from "../config/index.ts";
+import { SHOW_DISABLED } from "../config/channels/menus.shared.ts";
 
 // The block padding of the heading row's cells and of a row's cells, which the rules below declare.
 const HEADING_PADDING = "11px";
@@ -35,9 +37,9 @@ const HEADING_LINE = "0 1px 0 var(--border-hairline)";
 
 // The root while it selects the Channels tab and its Channels subtab, the one view that shows the channel table, then the tab's panel and the subtab's section,
 // each named through its group's prefix, and the table's card and the cap before it, which stand in the section.
-const TABLE_ROOT = ":root[" + MAIN_TAB_GROUP.attribute + "=\"channels\"][" + CHANNELS_SUBTAB_GROUP.attribute + "=\"channels\"]";
-const TAB_PANEL = "#" + MAIN_TAB_GROUP.panelPrefix + "channels";
-const TABLE_SECTION = "#" + CHANNELS_SUBTAB_GROUP.panelPrefix + "channels > .section";
+const TABLE_ROOT = ":root" + selectsTab(MAIN_TAB_GROUP, "channels") + selectsTab(CHANNELS_SUBTAB_GROUP, "channels");
+const TAB_PANEL = "#" + panelIdOf(MAIN_TAB_GROUP, "channels");
+const TABLE_SECTION = "#" + panelIdOf(CHANNELS_SUBTAB_GROUP, "channels") + " > .section";
 const TABLE_CARD = TABLE_SECTION + " > .channel-table-wrapper";
 const TABLE_CAP = TABLE_SECTION + " > .channel-table-cap";
 
@@ -105,8 +107,8 @@ function gutterRules(gutter: string): string[] {
 export function generateChannelTableStyles(): string {
 
   // The summary and the toolbar stand for the Channels subtab alone, so each steps aside while the group's root attribute selects another subtab.
-  const onChannels = (selector: string): string => ":root[" + CHANNELS_SUBTAB_GROUP.attribute + "=\"channels\"] " + selector;
-  const offChannels = (selector: string): string => ":root:not([" + CHANNELS_SUBTAB_GROUP.attribute + "=\"channels\"]) " + selector;
+  const onChannels = (selector: string): string => ":root" + selectsTab(CHANNELS_SUBTAB_GROUP, "channels") + " " + selector;
+  const offChannels = (selector: string): string => ":root:not(" + selectsTab(CHANNELS_SUBTAB_GROUP, "channels") + ") " + selector;
 
   // The channel table's card, the cap before it, and the top its heading row and the cap stick at, the bar's measured height, its one line before the measure.
   const card = onTable(TABLE_CARD);
@@ -123,8 +125,8 @@ export function generateChannelTableStyles(): string {
   return [
 
     // The Channels tab's subtab panels, the selected subtab's panel following the group's root attribute.
-    ".channels-subtab-panel { display: none; }",
-    selectedTabSelector(CHANNELS_SUBTAB_GROUP, (id) => "#" + CHANNELS_SUBTAB_GROUP.panelPrefix + id) + " { display: block; }",
+    "." + CHANNELS_SUBTAB_GROUP.panelClass + " { display: none; }",
+    selectedPanelSelector(CHANNELS_SUBTAB_GROUP) + " { display: block; }",
 
     // The channel summary stands beneath the tab's title, in the secondary text at the body step, and the title gives up the room it leaves beneath itself for it.
     ".channel-summary { margin: 0 " + PANEL_BLOCK_INSET + " 20px; color: var(--text-secondary); font-size: var(--type-body); }",
@@ -145,7 +147,7 @@ export function generateChannelTableStyles(): string {
     // A run of service icons, the Services link's and a Sources cell's after its first source, its gap smaller than its container's so the run reads as one
     // group. Inside the link alone the icons draw at the size of the link's own icon, and a generic icon there takes the link's text color.
     ".services-link-icons, .sources-cell-icons { display: inline-flex; align-items: center; gap: 4px; }",
-    ".services-link-icons .provider-icon-tile, .services-link-icons .provider-icon { height: 14px; width: 14px; }",
+    ".services-link-icons ." + SERVICE_ICON_TILE_CLASS + ", .services-link-icons ." + SERVICE_ICON_CLASSES.regular.icon + " { height: 14px; width: 14px; }",
     ".btn .provider-generic-icon { color: inherit; }",
 
     /* A table stands in its card, its rows on the card's surface with no stripe, running on the hairline. Every cell holds its content on one line, so no cell
@@ -237,7 +239,8 @@ export function generateChannelTableStyles(): string {
     ".channel-table tr.channel-unavailable.channel-disabled > td:not(.col-actions) { opacity: 0.45; }",
     ".channel-table tr.channel-sources-off > td:not(.col-actions) { opacity: 0.6; }",
     ".channel-table tr.channel-sources-off.channel-disabled > td:not(.col-actions) { opacity: 0.45; }",
-    ".channel-table.hide-disabled tr.channel-disabled, .channel-table.hide-disabled tr.channel-unavailable, .channel-table tr.tag-filtered { display: none; }",
+    ".channel-table." + SHOW_DISABLED.hidingClass + " tr.channel-disabled, .channel-table." + SHOW_DISABLED.hidingClass + " tr.channel-unavailable, " +
+      ".channel-table tr.tag-filtered { display: none; }",
 
     // An optional column the person turned off in Table options is not drawn, its header and its cells alike.
     OPTIONAL_COLUMNS.map((col) => ".channel-table.hide-" + col.cssClass + " ." + col.cssClass).join(", ") + " { display: none; }",

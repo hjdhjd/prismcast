@@ -2,7 +2,9 @@
  *
  * index.ts: Landing page route for PrismCast.
  */
+import { ACTIONS, actionAttribute } from "../clientActions.shared.ts";
 import { BITS_PER_MEGABIT, checkForUpdates, escapeHtml, getChangelogItems, getPackageVersion, getVersionInfo, html, joinMarkup } from "../../utils/index.ts";
+import { CHANGELOG_DIALOG_IDS, LOGIN_DIALOG_ID } from "./dialogs.shared.ts";
 import type { Changelog, VersionCheck } from "./version.shared.ts";
 import type { Express, Request, Response } from "express";
 import { ICON_THEME_AUTO, ICON_THEME_DARK, ICON_THEME_LIGHT } from "../icons.ts";
@@ -10,12 +12,12 @@ import { LOAD_NOTICE_CLASS, LOAD_PENDING_ATTRIBUTE } from "./loadNotice.shared.t
 import { MAIN_TABS, MAIN_TAB_GROUP } from "./tabGroups.shared.ts";
 import { MAIN_TAB_BAR, generatePageWrapper, generateTabBar, generateTabPanel } from "../ui.ts";
 import { OVERVIEW_PLACES, PAGE_STATES, renderBarChips, renderHealthLine } from "./overview.shared.ts";
+import { PAGE_ENTRIES, entryTags, moduleTag } from "../static.ts";
+import { TOAST_HOST_ID, generateStatusDot } from "../components.shared.ts";
 import { collectLoginAlerts, renderLoginAlert } from "./loginAlert.ts";
-import { entryTags, moduleTag } from "../static.ts";
 import { generateChannelsTabContent, generateConfigContent, generateLogsContent } from "./content.ts";
 import { generateDataBlock, generateWizardModal, menuAttributes } from "../components.ts";
 import { readOwedUpgrade, readUpdateOnOffer, refreshOverviewFacts } from "./overviewFacts.ts";
-import { ACTIONS } from "../clientActions.shared.ts";
 import { LOGIN_ALERT_MENU } from "./loginAlert.shared.ts";
 import type { LoginAlertView } from "./loginAlert.shared.ts";
 import { MINIMUM_BROWSERS } from "./minimumBrowsers.ts";
@@ -23,16 +25,18 @@ import type { MainTabId } from "./tabGroups.shared.ts";
 import type { Markup } from "../../utils/index.ts";
 import type { OverviewFacts } from "./overviewFacts.shared.ts";
 import { QUESTION_IDS } from "./question.shared.ts";
+import { RESTART_DIALOG_IDS } from "./restartDialog.shared.ts";
 import { RESTART_OPENINGS } from "../config/vocabulary.shared.ts";
 import { RESTART_SETTINGS_SENTENCE } from "../config/vocabulary.ts";
+import { SETTINGS_DATA } from "./settingsData.shared.ts";
 import { STREAM_MENU } from "./streamMenu.shared.ts";
 import type { SettingsData } from "./settingsData.shared.ts";
-import type { THEME_CHOICE } from "../theme.shared.ts";
+import { THEME_CHOICE } from "../theme.shared.ts";
+import type { ThemeMode } from "../theme.shared.ts";
 import { VIDEO_QUALITY_PRESETS } from "../../config/presets.ts";
 import { formatNewStreamsWarning } from "./loginVocabulary.shared.ts";
 import { generateHelpContent } from "./help/index.ts";
 import { generateOverviewContent } from "./overview.ts";
-import { generateStatusDot } from "../components.shared.ts";
 import { generateUpgradePromptModal } from "../config/channels/servicesPanel.ts";
 import { readSystemStatus } from "../streams.ts";
 import { resolveBaseUrl } from "../playlist.ts";
@@ -48,14 +52,16 @@ import { stylesheetAddress } from "../stylesheet.ts";
  * 5. Help - the one home of the documentation, in short pieces with search, the API Reference its last section
  */
 
-// The theme control's choices in the order it steps through them, each with the icon it shows while the page is on that choice and the label that names it. A
-// choice is Auto or one of the modes the theme choice forces.
-const THEME_CONTROL_CHOICES: readonly { readonly choice: "auto" | (typeof THEME_CHOICE.modes)[number]; readonly icon: Markup; readonly label: string }[] = [
+// The theme control's choices, Auto and each mode the theme choice forces, each with the icon it shows while the page is on that choice and the label that names it.
+const THEME_CONTROL_CHOICES: Readonly<Record<"auto" | ThemeMode, { readonly icon: Markup; readonly label: string }>> = {
 
-  { choice: "auto", icon: ICON_THEME_AUTO, label: "Theme: Auto" },
-  { choice: "light", icon: ICON_THEME_LIGHT, label: "Theme: Light" },
-  { choice: "dark", icon: ICON_THEME_DARK, label: "Theme: Dark" }
-];
+  auto: { icon: ICON_THEME_AUTO, label: "Theme: Auto" },
+  dark: { icon: ICON_THEME_DARK, label: "Theme: Dark" },
+  light: { icon: ICON_THEME_LIGHT, label: "Theme: Light" }
+};
+
+// The order the theme control steps through its choices, Auto first and then each mode in the theme choice's own order, as the page's step reads it.
+const THEME_CONTROL_ORDER = [ "auto", ...THEME_CHOICE.modes ] as const;
 
 /**
  * Generates the theme control that ends the bar's status group: one button that steps through Auto, Light and Dark, holding an icon for each choice. The
@@ -64,9 +70,14 @@ const THEME_CONTROL_CHOICES: readonly { readonly choice: "auto" | (typeof THEME_
  */
 function generateThemeControlHtml(): Markup {
 
-  return html("<button type=\"button\" id=\"theme-toggle\" class=\"theme-toggle\" data-click-action=\"", ACTIONS.cycleTheme, "\">",
-    joinMarkup(THEME_CONTROL_CHOICES.map(({ choice, icon, label }) => html("<span class=\"theme-choice theme-choice-", escapeHtml(choice),
-      "\" role=\"img\" aria-label=\"", escapeHtml(label), "\" title=\"", escapeHtml(label), "\">", icon, "</span>"))), "</button>");
+  return html("<button type=\"button\" id=\"theme-toggle\" class=\"theme-toggle\" ", actionAttribute("click", ACTIONS.cycleTheme), ">",
+    joinMarkup(THEME_CONTROL_ORDER.map((choice) => {
+
+      const { icon, label } = THEME_CONTROL_CHOICES[choice];
+
+      return html("<span class=\"theme-choice theme-choice-", escapeHtml(choice), "\" role=\"img\" aria-label=\"", escapeHtml(label), "\" title=\"",
+        escapeHtml(label), "\">", icon, "</span>");
+    })), "</button>");
 }
 
 /**
@@ -154,10 +165,10 @@ function generateChangelogModal(): Markup {
     buttons: [
       { href: "https://github.com/hjdhjd/prismcast/releases", label: "View on GitHub", position: "left", variant: "quiet" },
       { action: ACTIONS.closeChangelogModal, label: "Close", position: "right" },
-      { action: ACTIONS.startUpgrade, id: "changelog-upgrade-btn", label: "Upgrade", position: "right", variant: "success", visible: false }
+      { action: ACTIONS.startUpgrade, id: CHANGELOG_DIALOG_IDS.upgrade, label: "Upgrade", position: "right", variant: "success", visible: false }
     ],
     closeAction: ACTIONS.closeChangelogModal,
-    id: "changelog-modal",
+    id: CHANGELOG_DIALOG_IDS.dialog,
     title: "What's new",
     titleClass: "changelog-title"
   });
@@ -174,7 +185,7 @@ function generateSettingsData(): Markup {
     megabits: preset.values["streaming.videoBitsPerSecond"] / BITS_PER_MEGABIT } ]));
   const data: SettingsData = { presets, restartSentence: RESTART_SETTINGS_SENTENCE };
 
-  return generateDataBlock("settings-data", data);
+  return generateDataBlock(SETTINGS_DATA, data);
 }
 
 /**
@@ -266,7 +277,7 @@ export function setupRootEndpoint(app: Express): void {
     const restartModal = generateWizardModal({
 
       body: joinMarkup([
-        html("<p><span id=\"restart-opening\">", escapeHtml(RESTART_OPENINGS.saved), "</span> <span id=\"restart-stream-count\">0</span> ",
+        html("<p><span id=\"", RESTART_DIALOG_IDS.opening, "\">", escapeHtml(RESTART_OPENINGS.saved), "</span> <span id=\"", RESTART_DIALOG_IDS.count, "\">0</span> ",
           "active stream(s) will be interrupted if you restart now.</p>"),
         html("<div class=\"restart-modal-status\">Waiting for streams to end...</div>") ], "\n"),
       buttons: [
@@ -274,7 +285,7 @@ export function setupRootEndpoint(app: Express): void {
         { action: ACTIONS.forceRestart, label: "Restart Now", position: "right", variant: "danger" }
       ],
       closable: false,
-      id: "restart-dialog",
+      id: RESTART_DIALOG_IDS.dialog,
       size: "small",
       title: "Restart Required"
     });
@@ -294,7 +305,7 @@ export function setupRootEndpoint(app: Express): void {
       ], "\n"),
       buttons: [{ action: ACTIONS.endLogin, label: "Done", position: "right", variant: "primary" }],
       closable: false,
-      id: "login-modal",
+      id: LOGIN_DIALOG_ID,
       title: "Service Login"
     });
 
@@ -325,13 +336,13 @@ export function setupRootEndpoint(app: Express): void {
 
     // The settings data block ends the body. The toast container is a manual popover, which the page shows in the top layer above the dialog it serves.
     const bodyContent = joinMarkup([ header, loadNotice, tabPanels, restartModal, loginModal, questionModal, generateUpgradePromptModal(),
-      generateChangelogModal(), "<div id=\"toast-container\" class=\"toast-container\" popover=\"manual\"></div>", generateSettingsData() ], "\n");
+      generateChangelogModal(), html("<div id=\"", TOAST_HOST_ID, "\" class=\"toast-container\" popover=\"manual\"></div>"), generateSettingsData() ], "\n");
 
     /* The head names the load guard ahead of the entry. The guard reloads the page once when the entry fails to run, and its tag names the attributes it reads and
      * writes on the root element, the main tab selection and its pending attribute, each from the one declaration the stylesheet's rule reads too.
      */
-    const headTags = joinMarkup([ await moduleTag("webui/loadGuard.js", { "data-pending-attribute": LOAD_PENDING_ATTRIBUTE,
-      "data-ready-attribute": MAIN_TAB_GROUP.attribute }), await entryTags("webui/landing.js") ], "\n");
+    const headTags = joinMarkup([ await moduleTag(PAGE_ENTRIES.loadGuard, { "data-pending-attribute": LOAD_PENDING_ATTRIBUTE,
+      "data-ready-attribute": MAIN_TAB_GROUP.attribute }), await entryTags(PAGE_ENTRIES.landing) ], "\n");
 
     // Build and send the complete page. The page revalidates on every load, so a browser never holds a copy naming page module addresses the server has stopped
     // serving.

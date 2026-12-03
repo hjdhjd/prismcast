@@ -7,8 +7,8 @@ import type { DeliveredSizeEvent, RecoveryMetrics, TabReplacementResult } from "
 import type { FMP4SegmenterOptions, SegmenterContinuity } from "./fmp4Segmenter.ts";
 import type { FixableEnding, MonitorCallbacks, StreamEndKind } from "./monitor.ts";
 import type { HLSState, SetupFailureStatus, SourceAttempt, StreamRegistryEntry } from "./registry.ts";
-import { LOG, extractDomain, formatCaptureRate, formatError, formatMegabits, formatResolution, formatResolutionLabel, getAbortController, getAbortSignal, ownEntry,
-  readTextField, registerAbortController, runWithStreamContext, sendTextError, startTimer, withEvaluateBound } from "../utils/index.ts";
+import { LOG, extractDomain, formatCaptureRate, formatError, formatResolution, formatResolutionLabel, formatVariantQuality, getAbortController, getAbortSignal,
+  ownEntry, readTextField, registerAbortController, runWithStreamContext, sendTextError, startTimer, streamPath, withEvaluateBound } from "../utils/index.ts";
 import type { Nullable, PixelSize, ResolvedChannel, ResolvedSiteProfile, SignInSubject } from "../types/index.ts";
 import type { Request, Response } from "express";
 import type { ResumeData, ResumePosition } from "./hlsResume.ts";
@@ -22,7 +22,8 @@ import { captureCodecName, getCaptureCodecString, getEffectiveCaptureCodec, reso
 import { choosePrerollVariant, commitPrerollBoundary, drainPrerollEncodes, ensureLearnedPrerollVariants, generatePrerollPlaylist, hasAnyPrerollVariant,
   prerollKeyFor, prerollRevealLimit } from "./preroll.ts";
 import { clearSourceFailure, noteStreamEnded, noteStreamEstablished, recordSourceFailure, recordStreamLimit } from "../config/demotion.ts";
-import { createInitialStreamStatus, emitStreamAdded, emitStreamHealthChanged, getStreamStatus, projectSiteIcon, projectSourceAttempts } from "./statusEmitter.ts";
+import { createInitialStreamStatus, emitStreamAdded, emitStreamHealthChanged, getStreamStatus, projectSiteIcon, projectSourceAttempts,
+  streamDurationAt } from "./statusEmitter.ts";
 import { deleteResumeData, getResumePosition, logStreamResume, peekResumeData } from "./hlsResume.ts";
 import { emitCurrentSystemStatus, getCaptureImpairment, isGracefulShutdown, isLoginModeActive, unregisterManagedPage } from "../browser/index.ts";
 import { getAllChannels, isPredefinedChannelDisabled, resolveChannelLogo } from "../config/userChannels.ts";
@@ -796,7 +797,7 @@ export async function handlePlayStream(req: Request, res: Response): Promise<voi
 
   if(streamId !== undefined) {
 
-    res.redirect(302, "/hls/" + channelName + "/stream.m3u8");
+    res.redirect(302, streamPath("hls", channelName));
 
     return;
   }
@@ -853,7 +854,7 @@ export async function handlePlayStream(req: Request, res: Response): Promise<voi
     return;
   }
 
-  res.redirect(302, "/hls/" + channelName + "/stream.m3u8");
+  res.redirect(302, streamPath("hls", channelName));
 }
 
 // Response Helpers.
@@ -971,9 +972,9 @@ function sendSegment(data: Buffer, segmentName: string, res: Response): void {
 // Stream Lifecycle.
 
 /**
- * Formats the native HLS quality string for the "Streaming..." log line. Combines codec, bandwidth (in the form formatMegabits gives a rate), and resolution (as
- * standard label like "1080p") into a compact suffix. Returns an empty string when no values are available, or a comma-prefixed string like
- * ", H264 12.1 Mbps 1080p" for inclusion in the log.
+ * Formats the native HLS quality string for the "Streaming..." log line: the codec, then the variant's bandwidth and resolution label as formatVariantQuality
+ * words them for the log and the stream detail alike, into a compact suffix. Returns an empty string when no values are available, or a comma-prefixed string
+ * like ", H264 12.1 Mbps 1080p" for inclusion in the log.
  *
  * Exported for unit-test coverage of the suffix, which startNativeProxy() composes for a native stream only behind a real browser.
  * @param bandwidth - Declared bandwidth in bits per second from the manifest. Zero when absent.
@@ -983,22 +984,7 @@ function sendSegment(data: Buffer, segmentName: string, res: Response): void {
  */
 export function formatNativeQuality(bandwidth: number, codec: Nullable<string>, resolution: Nullable<string>): string {
 
-  const parts: string[] = [];
-
-  if(codec) {
-
-    parts.push(codec);
-  }
-
-  if(bandwidth > 0) {
-
-    parts.push(formatMegabits(bandwidth));
-  }
-
-  if(resolution) {
-
-    parts.push(formatResolutionLabel(resolution));
-  }
+  const parts = [ codec ?? "", formatVariantQuality({ bandwidth, resolution }) ].filter((part) => part.length > 0);
 
   if(parts.length === 0) {
 
@@ -1655,7 +1641,7 @@ export async function initializeStream(options: InitializeStreamOptions,
   const streamIdStr = generateStreamId(sources ? channelName : undefined, firstTuneUrl(options));
 
   // Register a pending entry in the stream registry. This allows concurrent requests for the same channel to find the stream immediately.
-  const entry = createPendingEntry({ ...options, hls: createHLSState(), numericStreamId, streamIdStr });
+  const entry = createPendingEntry({ ...options, clock: deps.clock, hls: createHLSState(), numericStreamId, streamIdStr });
 
   try {
 
@@ -1822,6 +1808,9 @@ type CreatePendingEntryOptions = StreamTarget & {
   // Client IP address for Channels DVR API integration.
   clientAddress?: Nullable<string>;
 
+  // The clock the entry's wall-clock start and its monotonic start are read from, the system clock when absent.
+  clock?: Clock;
+
   // Whether the request or the pretune that started the stream turned fallback off.
   fallbackOff?: boolean;
 
@@ -1851,15 +1840,18 @@ type CreatePendingEntryOptions = StreamTarget & {
  * Exported for unit-test coverage of the decision for a stream with no channel, an ad-hoc URL stream, which no exported registration path reaches without a
  * browser. Production callers reach this only through registerPendingStream() and initializeStream().
  * @param options - Pending entry options.
- * @returns The registered entry, the one carrier of the stream's ids, settings, surface, codec, bitrate mode, and start instant down to its setup.
+ * @param options.clock - The clock the entry's starts are read from, the system clock when absent.
+ * @returns The registered entry, the one carrier of the stream's ids, settings, surface, codec, bitrate mode, and starts down to its setup.
  */
-export function createPendingEntry(options: CreatePendingEntryOptions): StreamRegistryEntry {
+export function createPendingEntry({ clock = systemClock, ...options }: CreatePendingEntryOptions): StreamRegistryEntry {
 
   const { channelName, hls, numericStreamId, streamIdStr } = options;
   const first = options.sources?.[0];
 
-  // The registration instant, read once so the one instant stamps both the access time and the entry's start.
-  const now = systemClock.now();
+  // The registration instant, read once so the one instant stamps both the access time and the entry's wall-clock start, and beside it the clock's monotonic
+  // reading, the start every running time counts from.
+  const now = clock.now();
+  const startMonotonic = clock.monotonic();
   const settings = snapshotStreamSettings(CONFIG);
 
   /* The stream's capture surface is fitted beneath the preset its settings name to the size the source its tune reaches first has delivered, held to that
@@ -1902,6 +1894,7 @@ export function createPendingEntry(options: CreatePendingEntryOptions): StreamRe
     probeIdentity: null,
     settings,
     sourceAttempts: [],
+    startMonotonic,
     startTime: now,
     streamIdStr,
     surface,
@@ -3071,7 +3064,7 @@ function launchTuneAttempt({ launch, limit, metrics, onCaptureAcquired, owner, s
 
   const { deps, onSourceFailed, onSourceRecovered, onSourceStruggling, options } = owner;
   const { channelName, channelSelector, clickSelector, clickToPlay, entry, profileOverride } = options;
-  const { bitrateMode, codecString, id: numericStreamId, settings, startTime, streamIdStr, surface } = entry;
+  const { bitrateMode, codecString, id: numericStreamId, settings, startMonotonic, startTime, streamIdStr, surface } = entry;
   const attempt = beginTuneAttempt(options, source, deps.clock.now(), deps, launch);
   const { channel } = attempt;
 
@@ -3080,7 +3073,7 @@ function launchTuneAttempt({ launch, limit, metrics, onCaptureAcquired, owner, s
   const providerLinkWall = (attempt.tuned?.channelWebsite === true) && (attempt.tuned.subject.kind === "site");
 
   // Setup takes the entry's ids, so the health monitor and tab replacement handler reference the stream the registry holds, the attempt's signal, and the entry's
-  // settings, surface, codec and start instant, so the stream's captures and monitor read the values the stream registered with whichever attempt plays. Pass
+  // settings, surface, codec and starts, so the stream's captures and monitor read the values the stream registered with whichever attempt plays. Pass
   // channelName and the source's key only for a channel: setup writes a resolved selector back to that source's stored record, and an ad-hoc stream has none.
   const running = deps.setupStream(
     {
@@ -3107,6 +3100,7 @@ function launchTuneAttempt({ launch, limit, metrics, onCaptureAcquired, owner, s
       settings,
       signal: attempt.signal,
       sourceKey: attempt.sourceKey,
+      startMonotonic,
       startTime,
       streamId: streamIdStr,
       surface,
@@ -4110,12 +4104,15 @@ async function runFailoverWalk(owner: SourceOwner, failover: StreamFailover, pha
 }
 
 /**
- * Emits a switched stream's status at once: the status its last monitor reported, with every fact the switch moved read afresh off the entry and the candidate's
- * setup, so the stream's row shows the source it plays before the candidate's monitor first reports.
- * @param stream - The switched stream's registry entry.
- * @param setup - What the candidate's setup produced.
+ * Emits a switched stream's status at once: the status its last monitor reported, with its running time counted at the switch and every fact the switch moved
+ * read afresh off the entry and the candidate's setup, so the stream's row shows the source it plays before the candidate's monitor first reports.
+ * @param options - The switch's facts.
+ * @param options.nowMonotonic - The switch's monotonic reading, from the clock the switch is handed, which the running time counts to.
+ * @param options.setup - What the candidate's setup produced.
+ * @param options.stream - The switched stream's registry entry.
  */
-function emitSwitchedStatus(stream: StreamRegistryEntry, setup: StreamSetupResult): void {
+function emitSwitchedStatus({ nowMonotonic, setup, stream }: { readonly nowMonotonic: number; readonly setup: StreamSetupResult;
+  readonly stream: StreamRegistryEntry; }): void {
 
   const status = getStreamStatus(stream.id);
 
@@ -4127,9 +4124,9 @@ function emitSwitchedStatus(stream: StreamRegistryEntry, setup: StreamSetupResul
   const encoder = isCaptureIdentity(stream) ? (stream.identity.captureSession?.encoder ?? null) : null;
 
   emitStreamHealthChanged({ ...status, captureBitrate: stream.settings.videoBitsPerSecond, captureBitrateMode: encoder?.bitrateMode ?? null,
-    captureCodec: stream.identity.captureCodec, hardwareAccelerated: encoder?.hardware ?? false, nativeBandwidth: 0, nativeResolution: null,
-    serviceName: setup.serviceName, siteIcon: projectSiteIcon(setup.url), sourceAttempts: projectSourceAttempts(stream.sourceAttempts), streamingMode: "capture",
-    url: setup.url });
+    captureCodec: stream.identity.captureCodec, duration: streamDurationAt(stream.startMonotonic, nowMonotonic), hardwareAccelerated: encoder?.hardware ?? false,
+    nativeBandwidth: 0, nativeResolution: null, serviceName: setup.serviceName, siteIcon: projectSiteIcon(setup.url),
+    sourceAttempts: projectSourceAttempts(stream.sourceAttempts), streamingMode: "capture", url: setup.url });
 }
 
 // The phrase that follows the label of a source the stream moves off when a tab of the channel's next source brought video first while the source's tab
@@ -4225,7 +4222,7 @@ function switchStreamSource({ attempt, candidate, ending, failover, owner, setup
   LOG.warn("Switching to %s for %s mid-stream: %s %s.", labelTuneSource(candidate.channel, candidate.key), displayName,
     labelTuneSource(playing.source.channel, playing.source.key), phrase);
 
-  emitSwitchedStatus(stream, setup);
+  emitSwitchedStatus({ nowMonotonic: deps.clock.monotonic(), setup, stream });
   void emitCurrentSystemStatus();
 }
 
@@ -4385,6 +4382,7 @@ export async function completeStreamSetup(options: CompleteStreamSetupOptions, d
         captureBitrateMode: (streamingMode === "capture") ? (resolvedEncoder?.bitrateMode ?? null) : null,
         captureCodec: streamCodec,
         channelName: channel?.name ?? null,
+        duration: streamDurationAt(options.entry.startMonotonic, deps.clock.monotonic()),
         hardwareAccelerated: captureHwAccel,
         logoUrl: resolveChannelLogo(channelName) ?? "",
         numericStreamId,

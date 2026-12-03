@@ -30,6 +30,7 @@ import express from "express";
 import { makeRegistryEntry } from "../../../src/streaming/registry.helpers.ts";
 import { setConfigurationWriteObserver } from "../../../src/config/index.ts";
 import { setupStreamsEndpoint } from "../../../src/routes/streams.ts";
+import { systemClock } from "homebridge-plugin-utils";
 
 interface StreamRow {
 
@@ -143,9 +144,10 @@ describe("GET /streams - populated projection", () => {
     await initializePersistence(ctx);
 
     const { urlFor } = await bootApp(ctx);
-    // Seed the entry sixty-five seconds in the past so the row's duration and ISO start both carry a value the epoch math has to have got right, rather than the
-    // zero a fresh entry would report either way.
-    const entry = makeRegistryEntry({ channelName: "abc", startTime: Date.now() - 65000, url: "https://origin.test/abc.m3u8" });
+    // Seed the entry sixty-five seconds in the past on the system clock's wall time and its monotonic reading alike, so the row's duration and ISO start each
+    // carry a value the math has to have got right, rather than the zero a fresh entry would report either way.
+    const entry = makeRegistryEntry({ channelName: "abc", startMonotonic: systemClock.monotonic() - 65000, startTime: Date.now() - 65000,
+      url: "https://origin.test/abc.m3u8" });
 
     registerStream(entry);
 

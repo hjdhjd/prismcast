@@ -1,12 +1,36 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * editor.shared.ts: The words the channel editor's Sources tab derives from its rows, and the markup of the lines beneath a source's name, which the server renders
- * and the page rewrites as the rows change.
+ * editor.shared.ts: The channel editor's tabs, the words its Sources tab derives from its rows, the markup of the lines beneath a source's name, and the marks the
+ * Sources tab's view carries, which the server renders and the page reads and rewrites as the rows change, and the words a channel with no available sources
+ * shows, which the server's channel table and the page's Browse read too and Help's guide to a channel's sources quotes.
  */
+import type { TabBarNames, TabGroup } from "../../root/tabGroups.shared.ts";
 import { escapeHtml, html, joinMarkup } from "../../../utils/markup.shared.ts";
 import type { Markup } from "../../../utils/markup.shared.ts";
 import type { Nullable } from "../../../types/common.shared.ts";
 import type { SourceBand } from "../../../config/health.shared.ts";
+import { plural } from "../../../utils/words.shared.ts";
+
+/**
+ * The channel editor's tabs: their ids in the order the bar shows them and the names its tab bar's markup carries, which the server's editor writes and the
+ * stylesheet and the page's editor read, the attribute the form records the tab it shows in, by which the stylesheet shows that tab's panel and the page reads
+ * the tab back, and the prefix that opens each tab's id, which the server's editor hands its tab bar and the page's Sources rows read the Sources tab's id by.
+ */
+export const EDITOR_TABS = {
+
+  attribute: "data-editor-tab",
+  buttonAttribute: "data-editor-tab",
+  buttonClass: "channel-editor-tab",
+  ids: [ "details", "sources" ],
+  panelClass: "channel-editor-panel",
+  panelPrefix: "edit-panel-",
+  tabPrefix: "edit-tab-"
+} as const satisfies Pick<TabGroup, "attribute" | "ids"> & TabBarNames & { readonly tabPrefix: string };
+
+/**
+ * A tab of the channel editor.
+ */
+export type EditorTab = (typeof EDITOR_TABS.ids)[number];
 
 /**
  * The mark of a line beneath a source's name, the meaning its sentence carries: up for a line saying the ranking placed the source above another, down for one
@@ -31,6 +55,17 @@ export interface SourceLine {
  * The attribute a line names its mark by, which the stylesheet draws the mark from.
  */
 export const SOURCE_LINE_MARK_ATTRIBUTE = "data-mark";
+
+/**
+ * The marks the Sources tab's view carries: the class a row takes while its switch is off, and the attribute the list takes while automatic ranking is off for a
+ * channel with a list saved, by which the stylesheet dims the anchor toggles, since an anchor then moves nothing. The server's render writes each, and the page's
+ * refresh toggles each by the same rule as the rows change.
+ */
+export const SOURCES_VIEW_MARKS = {
+
+  rankingOff: "data-ranking-off",
+  rowOff: "source-row-off"
+} as const;
 
 /**
  * Renders the lines beneath a source's name, each an element of its own carrying its mark, in the order given. The server renders a row's lines with this function
@@ -71,7 +106,7 @@ export function rankingDetail({ anchored, band, failures, hours, service }: { re
       const failed = "Failed its last " + String(failures) + " tries.";
 
       return anchored ? [ { mark: "down", text: failed }, ...anchor ] : [{ mark: "down", text: failed + " Automatic ranking tries it after the others for up to " +
-        ((hours === 1) ? "1 more hour" : String(hours) + " more hours") + "." }];
+        plural(hours, "more hour") + "." }];
     }
 
     case "healthy": {
@@ -85,6 +120,23 @@ export function rankingDetail({ anchored, band, failures, hours, service }: { re
     }
   }
 }
+
+/**
+ * The label a channel with no source a tune could try shows in the Sources tab's Details summary, the channel table's Sources cell and Browse's switch state.
+ * The Services panel's example line keeps words of its own, because it names another state, no visible channel to show.
+ */
+export const NO_SOURCES_LABEL = "No available sources";
+
+/**
+ * The sentence that says why a channel has no source a tune could try when none of its services is on the list, which its Sources tab's Next Tune Tries and its
+ * health icon show.
+ */
+export const NO_SOURCES_SENTENCE = "None of this channel's services is on your list, so it has no available sources.";
+
+/**
+ * The sentence the Sources tab's Next Tune Tries shows when the channel's every source is switched off, which Help's guide to a channel's sources quotes.
+ */
+export const SOURCES_OFF_SENTENCE = "Nothing. Every source is off, so this channel has no available sources and leaves your playlist.";
 
 /**
  * Words what the Sources tab derives from its rows. The server renders them with the form and the page rewrites them as the rows change, so both read this one function.
@@ -112,8 +164,7 @@ export function sourcesViewWords({ following, labels, ranked, rowCount }: { read
   }
 
   // With no row at all every source sits on a service the list leaves out, and the switches cannot be why nothing is left.
-  const nextTune = (rowCount > 0) ? "Nothing. Every source is off, so this channel has no available sources and leaves your playlist." :
-    "None of this channel's services is on your list, so it has no available sources.";
+  const nextTune = (rowCount > 0) ? SOURCES_OFF_SENTENCE : NO_SOURCES_SENTENCE;
 
-  return { ...words, nextTune, summary: "No available sources" };
+  return { ...words, nextTune, summary: NO_SOURCES_LABEL };
 }

@@ -4,8 +4,9 @@
  */
 import type { DomainConfig, ProfilesValidationResult, SiteProfile, UserProfilesFile, UserProfilesLoadResult } from "../types/index.ts";
 import { INTRODUCED_PROFILE_NAMES, currentProfileName, getBuiltinProfile, isProviderProfile, migrateStoredProfileName } from "./sites.ts";
-import { LOG, containsNonPrintable, isPlainObject, ownEntry, tellObserver } from "../utils/index.ts";
+import { LOG, containsNonPrintable, hasWebScheme, isPlainObject, ownEntry, tellObserver } from "../utils/index.ts";
 import type { Migration, MigrationNote } from "./persistence.ts";
+import { PROFILE_KEY_MAX_LENGTH, PROFILE_KEY_PATTERN } from "./userProfiles.shared.ts";
 import { exceedsPageWaitLimit, formatDisplayQuantity, formatDisplayValue, getSettingByPath } from "./userConfig.ts";
 import { ConfigurationRejectedError } from "./index.ts";
 import { DOMAIN_CONFIG } from "../providers/index.ts";
@@ -715,14 +716,14 @@ export function validateProfileKey(key: string, isNew: boolean): string | undefi
 
   // Check format: must start with a letter, then letters, digits, and hyphens. Must not end with a hyphen. Profile keys follow camelCase convention but we also
   // allow hyphens for user profiles.
-  if(!/^[a-zA-Z]([a-zA-Z0-9-]*[a-zA-Z0-9])?$/.test(key)) {
+  if(!PROFILE_KEY_PATTERN.test(key)) {
 
     return "Profile key must start with a letter, contain only letters, numbers, and hyphens, and not end with a hyphen.";
   }
 
-  if(key.length > 50) {
+  if(key.length > PROFILE_KEY_MAX_LENGTH) {
 
-    return "Profile key must be 50 characters or less.";
+    return "Profile key must be " + String(PROFILE_KEY_MAX_LENGTH) + " characters or less.";
   }
 
   /* Builtin profile keys are reserved, checked through getBuiltinProfile() so that every source counts - the general table, the provider table, and the profiles
@@ -861,7 +862,7 @@ export function validateDomain(domain: string, config: DomainConfig, isKnownProf
   }
 
   // iconUrl must be an http or https address if specified, because the page draws it as an image source.
-  if((config.iconUrl !== undefined) && ((typeof config.iconUrl !== "string") || ![ "http:", "https:" ].includes(URL.parse(config.iconUrl)?.protocol ?? ""))) {
+  if((config.iconUrl !== undefined) && ((typeof config.iconUrl !== "string") || !hasWebScheme(URL.parse(config.iconUrl)?.protocol ?? ""))) {
 
     errors.push("Domain '" + domain + "': iconUrl must be an http or https address.");
   }
@@ -897,7 +898,7 @@ export function validateDomain(domain: string, config: DomainConfig, isKnownProf
 
         const parsed = new URL(config.loginUrl);
 
-        if((parsed.protocol !== "http:") && (parsed.protocol !== "https:")) {
+        if(!hasWebScheme(parsed.protocol)) {
 
           errors.push("Domain '" + domain + "': loginUrl must use http or https protocol.");
         }

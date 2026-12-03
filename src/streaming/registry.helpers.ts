@@ -27,6 +27,7 @@ import { generateStreamId } from "./setup.ts";
 import { getCaptureCodecString } from "./codec.ts";
 import { getPresetViewport } from "../config/presets.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
+import { systemClock } from "homebridge-plugin-utils";
 
 /**
  * Compile-time-complete enumeration of every key in StreamRegistryEntry. Pair with assertSameShape in registry.helpers.test.ts to catch drift in either
@@ -58,6 +59,7 @@ export const STREAM_REGISTRY_ENTRY_KEYS = declareKeysOf<StreamRegistryEntry>()([
   "probeIdentity",
   "settings",
   "sourceAttempts",
+  "startMonotonic",
   "startTime",
   "streamIdStr",
   "surface",
@@ -142,6 +144,7 @@ export function makeRegistryEntry(overrides: Partial<StreamRegistryEntry> = {}):
     probeIdentity: null,
     settings,
     sourceAttempts: [],
+    startMonotonic: systemClock.monotonic(),
     startTime: Date.now(),
     streamIdStr,
     surface: { ...viewport, reason: "preset" },

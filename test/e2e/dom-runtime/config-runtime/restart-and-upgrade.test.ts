@@ -42,6 +42,20 @@ function readToastExits(ctx: DisposableDomTestContext): { leaving: boolean; text
     TOAST_EXIT_CLASS + "'), text: toast.firstChild.textContent }))") as { leaving: boolean; text: string }[];
 }
 
+/**
+ * Runs out every time limit the page has asked for, the restart wait's among them, and lets what each run-out starts settle.
+ * @param ctx - The DOM test context.
+ * @returns The delay each limit run out was asked for, in the order the page asked.
+ */
+async function runOutLimits(ctx: DisposableDomTestContext): Promise<number[]> {
+
+  const limits = ctx.runTimeLimits();
+
+  await ctx.flushAsync();
+
+  return limits;
+}
+
 describe("system/changelog: openChangelogModal and closeChangelogModal", () => {
 
   test("openChangelogModal shows the modal and fetches /version/changelog, populating the title and content", async () => {
@@ -596,6 +610,7 @@ describe("system/upgrade: startUpgrade", () => {
 
     await drivePolls(ctx, 30);
 
+    assert.deepEqual(await runOutLimits(ctx), [30000], "precondition: the wait's time limit runs out");
     assert.deepEqual(readToastExits(ctx), [ upgrading, { leaving: true, text: "Restarting server..." },
       { leaving: false, text: "Server did not restart within 30 seconds. Please check the server manually." } ],
     "the wait's give-up dismisses the Upgrading toast and its own as its sentence shows");
@@ -769,9 +784,9 @@ describe("system/restart: every restart path settles the way its opener would", 
     { act: "window.harnessExports.forceRestart()", route: { throws: true }, sentence: "Failed to restart: The request failed.",
       title: "a forced restart meeting a throw" },
     { act: streamCountScript(0) + " window.harnessExports.updateRestartDialogStatus()", route: { throws: true },
-      sentence: "Failed to trigger restart: The request failed. Please restart manually.", title: "the auto-restart at zero streams meeting a throw" },
+      sentence: "Failed to restart: The request failed. Please restart manually.", title: "the auto-restart at zero streams meeting a throw" },
     { act: streamCountScript(0) + " window.harnessExports.updateRestartDialogStatus()", route: refused,
-      sentence: "Failed to trigger restart: Cannot restart: not running as a service. Please restart manually.",
+      sentence: "Failed to restart: Cannot restart: not running as a service. Please restart manually.",
       title: "the auto-restart at zero streams meeting a refused answer" }
   ] as const;
 
@@ -799,20 +814,19 @@ describe("system/restart: every restart path settles the way its opener would", 
       });
     }
 
-    test("a restart wait that times out after " + (flow === "import" ? "an import" : "a save") + " settles on the thirtieth failed poll", async () => {
+    test("a restart wait that times out after " + (flow === "import" ? "an import" : "a save") + " settles as its time limit runs out", async () => {
 
       await using ctx = await openLandingPage();
 
       stubReloadAndPoll(ctx);
       routeFetch(ctx, { ["/config" + (flow === "import" ? "/import" : "")]: { body: saveResponse({ willRestart: true }) }, "/health": { throws: true } });
       await sendThrough(ctx, flow);
-      await drivePolls(ctx, 29);
+      await drivePolls(ctx, 31);
 
       const restarting = { text: "Restarting server...", type: "info" };
 
-      assert.deepEqual(settled(ctx), { reloads: 0, stored: null, toasts: [restarting] }, "nothing settles before the thirtieth poll");
-
-      await drivePolls(ctx, 1);
+      assert.deepEqual(settled(ctx), { reloads: 0, stored: null, toasts: [restarting] }, "no number of failed polls settles the wait");
+      assert.deepEqual(await runOutLimits(ctx), [30000], "the wait asked for its one time limit");
 
       const sentence = "Server did not restart within 30 seconds. Please check the server manually.";
 
@@ -824,8 +838,8 @@ describe("system/restart: every restart path settles the way its opener would", 
   test("Restart Now and the restart at zero streams, each taken by the server, start the restart wait under its Restarting toast", async () => {
 
     // A save's dialog holds the restart over running streams, and each page starts it one way: Restart Now on one, the last stream's end on the other. The
-    // wait's poll is the row's to run, so each page reads what the restart's start leaves.
-    const restart = async (act: string): Promise<ReturnType<typeof settled>> => {
+    // wait's poll is the row's to run, so each page reads what the restart's start leaves, and whether it armed the wait's poll.
+    const restart = async (act: string): Promise<ReturnType<typeof settled> & { armed: boolean }> => {
 
       await using ctx = await openLandingPage();
 
@@ -840,16 +854,16 @@ describe("system/restart: every restart path settles the way its opener would", 
       ctx.evaluate(act);
       await ctx.flushAsync();
 
-      return settled(ctx);
+      return { ...settled(ctx), armed: ctx.evaluate("window.harnessPoll !== null") as boolean };
     };
-    const waiting = { reloads: 0, stored: null, toasts: [{ text: "Restarting server...", type: "info" }] };
+    const waiting = { armed: true, reloads: 0, stored: null, toasts: [{ text: "Restarting server...", type: "info" }] };
 
     assert.deepEqual({ forced: await restart("window.harnessExports.forceRestart()"),
       zero: await restart(streamCountScript(0) + " window.harnessExports.updateRestartDialogStatus()") }, { forced: waiting, zero: waiting },
-    "each restart the server takes starts the wait, its Restarting toast showing alone, with no reload and nothing stored");
+    "each restart the server takes starts the wait, its poll armed and its Restarting toast showing alone, with no reload and nothing stored");
   });
 
-  test("an upgrade's restart wait that times out toasts in place on the thirtieth failed poll", async () => {
+  test("an upgrade's restart wait that times out toasts in place as its time limit runs out", async () => {
 
     await using ctx = await openLandingPage();
 
@@ -858,13 +872,12 @@ describe("system/restart: every restart path settles the way its opener would", 
     routeFetch(ctx, { "/health": { throws: true }, "/upgrade": { body: { success: true, willRestart: true } }, "/upgrade/info": { body: { upgradeable: true } } });
     ctx.evaluate("window.harnessExports.startUpgrade()");
     await ctx.flushAsync();
-    await drivePolls(ctx, 29);
+    await drivePolls(ctx, 31);
 
     const sentence = "Server did not restart within 30 seconds. Please check the server manually.";
 
-    assert.equal(settled(ctx).toasts.some((toast) => toast.type === "error"), false, "no error toast before the thirtieth poll");
-
-    await drivePolls(ctx, 1);
+    assert.equal(settled(ctx).toasts.some((toast) => toast.type === "error"), false, "no error toast before the time limit runs out");
+    assert.deepEqual(await runOutLimits(ctx), [30000], "the wait asked for its one time limit");
 
     const after = settled(ctx);
 
@@ -873,25 +886,23 @@ describe("system/restart: every restart path settles the way its opener would", 
     assert.equal(after.reloads, 0, "no reload is requested");
   });
 
-  test("a server answering /health unhealthy ends the restart wait at its thirtieth try with the did-not-restart sentence", async () => {
+  test("a server answering /health unhealthy keeps the restart wait polling until its time limit ends it with the did-not-restart sentence", async () => {
 
-    // A server that is up but unhealthy answers each poll rather than refusing it, and each of those answers is one of the wait's tries.
+    // A server that is up but unhealthy answers each poll rather than refusing it, and the wait polls on through those answers until its time limit runs out.
     await using ctx = await openLandingPage();
 
     stubReloadAndPoll(ctx);
     routeFetch(ctx, { "/config": { body: saveResponse({ willRestart: true }) }, "/health": { ok: false } });
     await sendThrough(ctx, "save");
-    await drivePolls(ctx, 29);
+    await drivePolls(ctx, 31);
 
     const restarting = { text: "Restarting server...", type: "info" };
 
-    assert.deepEqual(settled(ctx), { reloads: 0, stored: null, toasts: [restarting] }, "nothing settles before the thirtieth try");
-
-    await drivePolls(ctx, 1);
-
+    assert.deepEqual(settled(ctx), { reloads: 0, stored: null, toasts: [restarting] }, "no number of unhealthy answers settles the wait");
+    assert.deepEqual(await runOutLimits(ctx), [30000], "the wait asked for its one time limit");
     assert.deepEqual(settled(ctx), { reloads: 0, stored: null,
       toasts: [ restarting, { text: "Server did not restart within 30 seconds. Please check the server manually.", type: "error" } ] },
-    "the thirtieth unhealthy answer ends the wait with the did-not-restart sentence");
+    "the time limit's run-out ends the wait with the did-not-restart sentence");
   });
 
   test("a restart wait started while another polls dismisses that wait's Restarting toast, and a wait that gives up dismisses its own as its sentence shows",
@@ -911,7 +922,73 @@ describe("system/restart: every restart path settles the way its opener would", 
 
       await drivePolls(ctx, 30);
 
+      assert.deepEqual(await runOutLimits(ctx), [ 30000, 30000 ], "precondition: each wait asked for its own time limit, and each runs out");
       assert.deepEqual(readToastExits(ctx), [ { leaving: true, text: restarting }, { leaving: true, text: restarting },
-        { leaving: false, text: "Server did not restart within 30 seconds. Please check the server manually." } ], "the give-up dismisses the wait's toast");
+        { leaving: false, text: "Server did not restart within 30 seconds. Please check the server manually." } ],
+      "the give-up dismisses the wait's toast, and the first wait's limit gives nothing up");
     });
+
+  test("a /health request still waiting on its answer holds the restart wait's next poll until that answer settles", async () => {
+
+    // Each /health request waits until the row settles it, and the row counts the requests the wait sends as it runs the wait's ticks by hand.
+    await using ctx = await openLandingPage();
+
+    stubReloadAndPoll(ctx);
+    ctx.evaluate("window.harnessHealth = []; window.fetch = () => { const answer = Promise.withResolvers(); window.harnessHealth.push(answer); " +
+      "return answer.promise; }; window.harnessExports.waitForServerRestart(window.harnessExports.settleInPlace);");
+
+    const tick = async (): Promise<number> => {
+
+      ctx.evaluate("window.harnessPoll();");
+      await ctx.flushAsync();
+
+      return ctx.evaluate("window.harnessHealth.length") as number;
+    };
+
+    const sent = [ await tick(), await tick() ];
+
+    ctx.evaluate("window.harnessHealth[0].reject(new Error('The request failed.'));");
+    await ctx.flushAsync();
+    sent.push(await tick());
+
+    assert.deepEqual(sent, [ 1, 1, 2 ], "a tick while a request waits sends none, and the first tick after its answer sends the next");
+  });
+
+  test("a /health request that never answers holds no give-up back: the wait's time limit ends the wait and aborts the request", async () => {
+
+    // The /health request answers nothing and rejects only once its signal aborts, recording the abort, as a request to a server that never replies does.
+    await using ctx = await openLandingPage();
+
+    stubReloadAndPoll(ctx);
+    ctx.evaluate("window.harnessAborted = []; window.fetch = (url, options) => { const answer = Promise.withResolvers(); " +
+      "options?.signal?.addEventListener('abort', () => { window.harnessAborted.push(url); answer.reject(options.signal.reason); }); return answer.promise; }; " +
+      "window.harnessExports.waitForServerRestart(window.harnessExports.settleInPlace);");
+    await drivePolls(ctx, 1);
+
+    const restarting = "Restarting server...";
+
+    assert.deepEqual(readToastExits(ctx), [{ leaving: false, text: restarting }], "precondition: the wait holds on while its request is out");
+    assert.deepEqual(await runOutLimits(ctx), [30000], "the wait's time limit runs out");
+    assert.deepEqual(readToastExits(ctx), [ { leaving: true, text: restarting },
+      { leaving: false, text: "Server did not restart within 30 seconds. Please check the server manually." } ],
+    "its run-out dismisses the Restarting toast and shows the did-not-restart sentence once");
+    assert.deepEqual(ctx.evaluateJson("window.harnessAborted"), ["/health"], "and aborts the request still out");
+  });
+
+  test("a server back at the first poll reloads the page carrying its success, and the wait's time limit running out after it settles nothing", async () => {
+
+    await using ctx = await openLandingPage();
+
+    stubReloadAndPoll(ctx);
+    routeFetch(ctx, { "/health": {} });
+    ctx.evaluate("window.harnessExports.waitForServerRestart(window.harnessExports.settleInPlace);");
+    await drivePolls(ctx, 1);
+
+    const back = settled(ctx);
+
+    assert.deepEqual({ reloads: back.reloads, stored: back.stored }, { reloads: 1, stored: { message: "Server restarted.", type: "success" } },
+      "precondition: the server back reloads the page carrying its success");
+    assert.deepEqual(await runOutLimits(ctx), [30000], "the wait's time limit runs out after it");
+    assert.deepEqual(settled(ctx), back, "and settles nothing more");
+  });
 });

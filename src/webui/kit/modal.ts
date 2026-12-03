@@ -3,13 +3,15 @@
  * modal.ts: The page's modal dialogs, one stack of the dialogs its callers opened, each shown modal while its panel shows, the served one holding the first focus,
  * the keys and the toast host.
  */
-import { CHANNELS_SUBTAB_GROUP, MAIN_TAB_GROUP } from "../../routes/root/tabGroups.shared.ts";
-import { DIALOG_ENTRANCE_CLASS, DIALOG_ESCAPE_ATTRIBUTE } from "../../routes/components.shared.ts";
+import { CHANNELS_SUBTAB_GROUP, MAIN_TAB_GROUP, panelIdOf } from "../../routes/root/tabGroups.shared.ts";
+import { DIALOG_CONTENT_CLASS, DIALOG_ENTRANCE_CLASS, DIALOG_ESCAPE_ATTRIBUTE } from "../../routes/components.shared.ts";
 import { findCounterpart, tabStops } from "./focus.ts";
 import { placeToastHost, releaseToastHost } from "./toast.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { TAB_ACTIVATED } from "./tabActivated.ts";
+import type { TabBarGroup } from "../../routes/root/tabGroups.shared.ts";
 import { dropdowns } from "./dropdowns.ts";
+import { selectedTab } from "./selectedTab.ts";
 
 /* The stack holds each dialog a caller opened with the control its close gives the focus back to and the place that control stood in, for a question a dialog
  * asks, that dialog, and what runs as the entry leaves the stack, by its close or with its section, so a question settles however it goes. The caller passes
@@ -68,16 +70,19 @@ function servedDialog(): Nullable<HTMLDialogElement> {
   return stack.findLast((entry) => entry.dialog.open)?.dialog ?? null;
 }
 
-// A dialog is rendered while it stands on the page and no inactive tab panel or channels subtab panel holds it. A group the page has recorded no selection for, as
-// after a tab selection that threw, has every panel inactive.
+// The selector of a group's panels that do not show: every panel of the group but the selected tab's. A group the page has recorded no selection for, as after a tab
+// selection that threw, has every panel inactive.
+function inactivePanels(group: TabBarGroup): string {
+
+  const tab = selectedTab(group);
+
+  return "." + group.panelClass + ((tab === null) ? "" : ":not(#" + panelIdOf(group, tab) + ")");
+}
+
+// A dialog is rendered while it stands on the page and no inactive tab panel or channels subtab panel holds it.
 function rendered(dialog: HTMLDialogElement): boolean {
 
-  const tab = document.documentElement.getAttribute(MAIN_TAB_GROUP.attribute);
-  const subtab = document.documentElement.getAttribute(CHANNELS_SUBTAB_GROUP.attribute);
-  const inactive = [ ".tab-panel" + ((tab === null) ? "" : ":not(#" + MAIN_TAB_GROUP.panelPrefix + tab + ")"),
-    ".channels-subtab-panel" + ((subtab === null) ? "" : ":not(#" + CHANNELS_SUBTAB_GROUP.panelPrefix + subtab + ")") ];
-
-  return dialog.isConnected && !dialog.closest(inactive.join(", "));
+  return dialog.isConnected && !dialog.closest([ MAIN_TAB_GROUP, CHANNELS_SUBTAB_GROUP ].map(inactivePanels).join(", "));
 }
 
 // An entry's dialog shows while it is rendered and, for a question, while the dialog that asked it shows as well.
@@ -128,12 +133,18 @@ function drop(dialog: HTMLDialogElement): void {
   entry?.onLeave?.();
 }
 
+// Whether a control stands in a dialog's content, where the dialog's first focus goes before any control of its head or its foot.
+function inContent(stop: Element): boolean {
+
+  return stop.closest("." + DIALOG_CONTENT_CLASS) !== null;
+}
+
 // Give a shown dialog its first focus by the stack's choice, whatever the browser's show focused: the first control in its content, or with none there its first
 // control, which is kept as the dialog's fallback so that content drawing after the show can take the focus from it.
 function focusFirst(dialog: HTMLDialogElement): void {
 
   const stops = tabStops(dialog);
-  const first = stops.find((stop) => stop.closest(".wizard-content"));
+  const first = stops.find(inContent);
 
   if(first) {
 
@@ -300,8 +311,7 @@ function focusContent(dialog: Nullable<HTMLElement>): void {
     }
   }
 
-  const inContent = stops.find((stop) => stop.closest(".wizard-content"));
-  const target = inContent ?? (onFallback ? null : stops.find((stop) => stop.classList.contains("btn-primary")));
+  const target = stops.find(inContent) ?? (onFallback ? null : stops.find((stop) => stop.classList.contains("btn-primary")));
 
   if(!target) {
 

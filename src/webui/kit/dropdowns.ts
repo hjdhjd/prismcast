@@ -3,10 +3,10 @@
  * dropdowns.ts: The page's menus, each an auto popover its button invokes: what each feature runs before its menu shows or hides, the button a row menu stands
  * beside, the first focus and the focus back, closing every menu, and the keys the open menu reads.
  */
+import { focusOnNothing, isShortcutKey, pressedByKey, tabStops } from "./focus.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { attributeOf } from "./dom.ts";
 import { noteMenuOpened } from "./toast.ts";
-import { tabStops } from "./focus.ts";
 
 /* Every menu is an auto popover with an id, which its button invokes through popovertarget, so the browser shows it, closes it on a press outside it and as
  * another opens, and the stylesheet places it beside its button through CSS anchor positioning. The kit holds what the browser leaves to the page.
@@ -328,8 +328,8 @@ function onToggle(event: Event): void {
  * Reads the keys of the open menu, in the capture phase so they reach the menu before any control's own listener.
  *
  * Escape, unless an input method is composing or something already handled it, is marked handled, so a dialog's Escape and the browser's own close leave it alone,
- * runs the menu's cancel and hides the menu: the hide hands back a focus the menu held, and a focus on the page's body, where a Safari press leaves it, goes to the
- * menu's opener too. Tab on the menu's last stop or Shift+Tab on its first hides it the same way, its cancel aside, so the focus goes back to the opener rather
+ * runs the menu's cancel and hides the menu: the hide hands back a focus the menu held, and a focus on nothing, as focusOnNothing reads it, goes to the menu's
+ * opener too. Tab on the menu's last stop or Shift+Tab on its first hides it the same way, its cancel aside, so the focus goes back to the opener rather
  * than on past a menu left open behind it.
  *
  * Down, Up, Home, End, Page Down, Page Up and Space are read while the focus is in the menu, on its opener's control or on the page's body, with no Alt, Control
@@ -364,12 +364,12 @@ function onMenuKeydown(event: KeyboardEvent): void {
 
     event.preventDefault();
 
-    const onBody = document.activeElement === document.body;
+    const onNothing = focusOnNothing();
 
     menuHooks.get(menu.id)?.cancel?.();
     menu.hidePopover();
 
-    const opener = onBody ? openerControl(menu) : null;
+    const opener = onNothing ? openerControl(menu) : null;
 
     if(opener?.isConnected) {
 
@@ -381,7 +381,7 @@ function onMenuKeydown(event: KeyboardEvent): void {
 
   if([ " ", "ArrowDown", "ArrowUp", "End", "Home", "PageDown", "PageUp" ].includes(event.key)) {
 
-    if(event.altKey || event.ctrlKey || event.metaKey || event.isComposing || event.defaultPrevented) {
+    if(isShortcutKey(event) || event.isComposing || event.defaultPrevented) {
 
       return;
     }
@@ -438,7 +438,7 @@ function onMenuKeydown(event: KeyboardEvent): void {
 
       case "End": {
 
-        stops[last]?.focus();
+        stops.at(-1)?.focus();
 
         break;
       }
@@ -480,10 +480,10 @@ export function startDropdowns(signal: AbortSignal): void {
   document.addEventListener("beforetoggle", onBeforeToggle, { capture: true, signal });
   document.addEventListener("toggle", onToggle, { capture: true, signal });
 
-  // A key's press on a button is a click whose detail reads 0, which a pointer's never does.
+  // A key's press on a button is the click the kit reads as a key's, which a pointer's never is.
   document.addEventListener("click", (event) => {
 
-    keyPress = ((event.target instanceof Element) && (event.detail === 0)) ? event.target : null;
+    keyPress = ((event.target instanceof Element) && pressedByKey(event)) ? event.target : null;
   }, { capture: true, signal });
 
   document.addEventListener("keydown", onMenuKeydown, { capture: true, signal });

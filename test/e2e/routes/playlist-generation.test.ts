@@ -10,7 +10,7 @@
  * for users. This suite stresses the cross-layer composition.
  */
 import { afterEach, describe, test } from "node:test";
-import { bootApp, createIntegrationContext, initializePersistence } from "../../helpers/integration.helpers.ts";
+import { bootApp, createIntegrationContext, initializePersistence, writePersistedJson } from "../../helpers/integration.helpers.ts";
 import { mutateChannels, promoteSource } from "../../../src/config/userChannels.ts";
 import assert from "node:assert/strict";
 import { setServiceOrder } from "../../../src/config/services.ts";
@@ -183,6 +183,58 @@ describe("GET /playlist - integration with mutated state", () => {
 
     assert.ok(abcLine, "the abc EXTINF line should be present");
     assert.match(abcLine, /channel-number="7"/, "the user-set channelNumber 7 should surface in the EXTINF line");
+  });
+
+  test("a tag holding a space filters the playlist as the hint encodes it: its channel listed by the tag and left out by the tag's exclusion", async () => {
+
+    /* The playlist address hint encodes a tag's space, which the query parser decodes back, so the route matches the tag as the registry holds it. The exclusion
+     * is read by its status and its channels as well as by the tagged one's absence, so a filter the route refuses never reads as a channel left out.
+     */
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const { urlFor } = await bootApp(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channels["abc"] = { tags: ["Synthetic Tag"] };
+      data.tagRegistry = { deletedTags: [], tags: ["Synthetic Tag"] };
+    });
+
+    const playlistFor = async (query: string): Promise<{ keys: string[]; status: number }> => {
+
+      const response = await fetch(urlFor("/playlist" + query));
+      const body = await response.text();
+
+      return { keys: Array.from(body.matchAll(/\/hls\/([^/]+)\/stream\.m3u8/g), (match) => match[1] ?? ""), status: response.status };
+    };
+
+    const included = await playlistFor("?tag=Synthetic%20Tag");
+    const excluded = await playlistFor("?tag=-Synthetic%20Tag");
+
+    assert.equal(included.status, 200, "the tag's filter answers a playlist");
+    assert.deepEqual(included.keys, ["abc"], "which lists the tagged channel alone");
+    assert.equal(excluded.status, 200, "the tag's exclusion answers a playlist");
+    assert.ok((excluded.keys.length > 0) && !excluded.keys.includes("abc"), "which lists the other channels and leaves the tagged one out");
+  });
+
+  test("a channel whose stored key holds a space lists its channel-id and its stream URL with the key as stored", async () => {
+
+    /* The channels file takes a key as stored, whatever its form, and the playlist writes it into the channel's stream URL byte for byte, as it writes the
+     * channel-id, so the address Channels DVR holds for the channel names the key exactly as the file does.
+     */
+    await using ctx = await createIntegrationContext();
+
+    await writePersistedJson(ctx, "channels.json", { "a b": { name: "Synthetic Spaced", url: "https://www.example.test/live" }, schemaVersion: 6 });
+    await initializePersistence(ctx);
+
+    const { urlFor } = await bootApp(ctx);
+    const body = await (await fetch(urlFor("/playlist"))).text();
+    const entry = Array.from(body.matchAll(/channel-id="([^"]+)".*\n([^\n]+)/g), (match) => ({ id: match[1] ?? "", url: match[2] ?? "" }))
+      .find(({ id }) => id === "a b");
+
+    assert.equal(entry?.url, urlFor("/hls/a b/stream.m3u8"), "the stream URL names the key as stored");
   });
 
   test("the playlist URL prefix uses the request-derived host (not a hardcoded value)", async () => {

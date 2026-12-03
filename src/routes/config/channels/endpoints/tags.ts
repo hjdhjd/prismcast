@@ -9,10 +9,12 @@
 import type { Express, Request, Response } from "express";
 import { LOG, readTextField } from "../../../../utils/index.ts";
 import { TAG_NAME_MAX_LENGTH, TAG_NAME_PATTERN } from "../../../../config/userChannels.shared.ts";
+import type { TagBody, TagRenameBody } from "./tags.shared.ts";
 import { getActiveTagVocabulary, getPredefinedChannel, getTagRegistry, isInVocabulary, setTagRegistry, tagsMatch,
   transformChannelTags } from "../../../../config/userChannels.ts";
 import { readRequestBody, sendConflictError, sendNotFoundError, sendSuccess, sendValidationError } from "../../http/envelope.ts";
 import { PREDEFINED_TAGS } from "../../../../channels/index.ts";
+import type { UntrustedBody } from "../../../../types/common.shared.ts";
 import { channelsPrevious } from "../../http/signedRecord.ts";
 import { route } from "../http/handler.ts";
 
@@ -67,7 +69,7 @@ export function registerTagRoutes(app: Express): void {
   // should be restored, not re-created).
   app.post("/config/tags", route("create tag", async (req: Request, res: Response) => {
 
-    const body = readRequestBody<{ tag?: string }>(req, res);
+    const body = readRequestBody<UntrustedBody<TagBody>>(req, res);
 
     if(!body) {
 
@@ -168,7 +170,7 @@ export function registerTagRoutes(app: Express): void {
   // restores the tag on predefined channels whose definition includes it.
   app.post("/config/tags/restore", route("restore tag", async (req: Request, res: Response) => {
 
-    const body = readRequestBody<{ tag?: string }>(req, res);
+    const body = readRequestBody<UntrustedBody<TagBody>>(req, res);
 
     if(!body) {
 
@@ -222,7 +224,7 @@ export function registerTagRoutes(app: Express): void {
   // channel update through transformChannelTags. Case-only renames are allowed (the identity is shared).
   app.post("/config/tags/rename", route("rename tag", async (req: Request, res: Response) => {
 
-    const body = readRequestBody<{ newTag?: string; oldTag?: string }>(req, res);
+    const body = readRequestBody<UntrustedBody<TagRenameBody>>(req, res);
 
     if(!body) {
 

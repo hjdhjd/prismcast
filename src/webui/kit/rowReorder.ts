@@ -2,7 +2,7 @@
  *
  * rowReorder.ts: The one reorder control, for every surface that ranks rows: the service lists and the channel editor's source rows.
  */
-import { ROW_SLIDE_EASING, ROW_SLIDE_MS, readRowLanding } from "../../routes/root/rowLanding.shared.ts";
+import { LIST_SLIDING_CLASS, ROW_LIFTED_CLASS, ROW_SLIDE_EASING, ROW_SLIDE_MS, readRowLanding } from "../../routes/root/rowLanding.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { announce } from "./announce.ts";
 import { elementIn } from "./dom.ts";
@@ -174,11 +174,11 @@ function readRowTops(rows: readonly Element[]): Map<Element, number> {
  */
 function readRowLift(row: Element): Keyframe {
 
-  row.classList.add("service-row-lifted");
+  row.classList.add(ROW_LIFTED_CLASS);
 
   const { backgroundColor, boxShadow, zIndex } = window.getComputedStyle(row);
 
-  row.classList.remove("service-row-lifted");
+  row.classList.remove(ROW_LIFTED_CLASS);
 
   return { backgroundColor, boxShadow, zIndex };
 }
@@ -303,8 +303,8 @@ export function createRowReorder(root: HTMLElement, { onHold, onMove, rowsOf, si
       grip.releasePointerCapture(pointerId);
     }
 
-    list.classList.remove("service-list-sliding");
-    row.classList.remove("service-row-lifted");
+    list.classList.remove(LIST_SLIDING_CLASS);
+    row.classList.remove(ROW_LIFTED_CLASS);
 
     for(const each of rows) {
 
@@ -429,8 +429,8 @@ export function createRowReorder(root: HTMLElement, { onHold, onMove, rowsOf, si
     held = hold;
     grip.setPointerCapture(event.pointerId);
     grip.focus({ preventScroll: true });
-    row.classList.add("service-row-lifted");
-    list.classList.add("service-list-sliding");
+    row.classList.add(ROW_LIFTED_CLASS);
+    list.classList.add(LIST_SLIDING_CLASS);
 
     // A browser sends a move with no button as the button lifts, just before the release, so the release still lands the row. Only when none follows within a few
     // frames, which the frame loop counts, has the release gone missing.

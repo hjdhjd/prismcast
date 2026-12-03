@@ -29,12 +29,12 @@
  *     Do NOT fix the production module in these suites - fixes are a separate authorized arc.
  */
 import { Element, HTMLElement } from "happy-dom";
+import { ACTION_TOAST_MS } from "../../../../src/webui/kit/toast.ts";
 import type { DisposableDomTestContext } from "../../../helpers/dom.helpers.ts";
 import type { Document } from "happy-dom";
 import { ORDER_SETTLE_MS } from "../../../../src/webui/services/saveQueue.ts";
 import { QUESTION_IDS } from "../../../../src/routes/root/question.shared.ts";
 import type { SettingsSaveData } from "../../../../src/routes/config/settings.ts";
-import { UNDO_TOAST_MS } from "../../../../src/webui/kit/undo.ts";
 import assert from "node:assert/strict";
 import { openLandingPage } from "../../../helpers/dom.helpers.ts";
 import { postJson } from "../../../helpers/integration.helpers.ts";
@@ -135,6 +135,30 @@ export function installFetchSpy(ctx: DisposableDomTestContext, responseBody: Rec
     "  return Promise.resolve({ ok: true, json: () => Promise.resolve(" + JSON.stringify(responseBody) + ") }); " +
     "};"
   );
+}
+
+/**
+ * Installs the page-failure recorder, which hears every error the page reports from here on: each error event the window raises, as its error or else its
+ * message, and with consoleErrors on, each console.error line, its arguments joined. A row whose page writes a console line by design leaves the console capture
+ * out: a pack file the import refuses writes why to the console beside its toast, so the pack rows hear only the window's errors.
+ * @param ctx - The page.
+ * @param options - What the recorder hears.
+ * @param options.consoleErrors - Whether console.error lines are recorded, as they are by default.
+ */
+export function recordPageFailures(ctx: DisposableDomTestContext, { consoleErrors = true }: { readonly consoleErrors?: boolean } = {}): void {
+
+  ctx.evaluate("window.harnessFailures = []; window.addEventListener('error', (event) => { window.harnessFailures.push(String(event.error ?? event.message)); });" +
+    (consoleErrors ? " console.error = (...args) => { window.harnessFailures.push(args.map(String).join(' ')); };" : ""));
+}
+
+/**
+ * Reads every failure the page-failure recorder has heard since recordPageFailures installed it.
+ * @param ctx - The page, with the recorder installed.
+ * @returns The failures, in the order the page reported them.
+ */
+export function readPageFailures(ctx: DisposableDomTestContext): string[] {
+
+  return ctx.evaluateJson("window.harnessFailures") as string[];
 }
 
 /**
@@ -592,15 +616,15 @@ export function settled(ctx: DisposableDomTestContext): SettledPage {
 }
 
 /**
- * Holds the dismissal of each toast offering Undo that the page shows from here on, so a row presses an Undo as a person does within its time: the tier fires every
- * timer at its first flush, and an Undo runs nothing on a toast already leaving. The timer is still armed, with its delay, so a spy on the page's timers reads it,
- * and every other timer, another toast's dismissal among them, runs as before.
+ * Holds the dismissal of each toast offering an action, an Undo or an Add, that the page shows from here on, so a row presses the action as a person does within
+ * its time: the tier fires every timer at its first flush, and a toast runs no action it offers once it is leaving. The timer is still armed, with its delay, so a
+ * spy on the page's timers reads it, and every other timer, another toast's dismissal among them, runs as before.
  * @param ctx - The DOM context.
  */
-export function holdUndoDismissal(ctx: DisposableDomTestContext): void {
+export function holdActionDismissal(ctx: DisposableDomTestContext): void {
 
-  ctx.evaluate("(() => { const arm = window.setTimeout; window.setTimeout = (callback, delay, ...rest) => arm(((delay === " + String(UNDO_TOAST_MS) + ") && " +
-    "(document.querySelector('#toast-container .toast:last-child .toast-action')?.textContent === 'Undo')) ? () => undefined : callback, delay, ...rest); })();");
+  ctx.evaluate("(() => { const arm = window.setTimeout; window.setTimeout = (callback, delay, ...rest) => arm(((delay === " + String(ACTION_TOAST_MS) + ") && " +
+    "(document.querySelector('#toast-container .toast:last-child .toast-action') !== null)) ? () => undefined : callback, delay, ...rest); })();");
 }
 
 /**

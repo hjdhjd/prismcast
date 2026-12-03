@@ -4,14 +4,14 @@
  * unless Escape closes it.
  */
 import { ancestorOf, attributeOf } from "../kit/dom.ts";
-import { patchChannel, trackRowSave } from "./inlineEdit.ts";
+import { joinTagList, splitTagList } from "../../config/userChannels.shared.ts";
+import { saveRowCells, trackRowSave } from "./inlineEdit.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import { CHANNEL_MENU_IDS } from "../../routes/config/channels/menus.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { channelTable } from "../kit/channelTable.ts";
 import { dropdowns } from "../kit/dropdowns.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
-import { requestAnswer } from "../kit/answers.ts";
 
 /* One menu serves every row: a press on a row's tags cell, whose button fills the cell, draws the boxes from the cell's data-tags attribute and names that button
  * as the menu's, and the hook that runs before the menu hides, on every close, saves the change it holds. Escape cancels, as it does in a table cell and in a
@@ -32,6 +32,12 @@ const TAGS_BUTTON = ".col-tags .editable-cell-button";
 
 // The menu's open state, null while it is closed.
 let activeTagDropdown: Nullable<OpenTagDropdown> = null;
+
+// The key a tag list compares by, its tags sorted and joined, so lists holding the same tags in any order compare equal.
+function tagKey(tags: readonly string[]): string {
+
+  return joinTagList(tags.toSorted());
+}
 
 /**
  * Reads the channel the open menu edits.
@@ -60,7 +66,7 @@ export async function saveTagDropdownIfChanged(): Promise<void> {
   const { key, original } = activeTagDropdown;
   const tags = Array.from(menu.querySelectorAll<HTMLInputElement>(".inline-tag-checkbox"), (box) => box.checked ? attributeOf(box, "data-tag") : null)
     .filter((tag) => tag !== null);
-  const newValue = tags.toSorted().join(",");
+  const newValue = tagKey(tags);
 
   // The open state goes before the request, so a second open of this or another cell's menu is not blocked by the save in flight.
   activeTagDropdown = null;
@@ -72,12 +78,7 @@ export async function saveTagDropdownIfChanged(): Promise<void> {
 
   await trackRowSave(key, async () => {
 
-    const answer = await requestAnswer(async () => patchChannel(key, { tags }), { failure: "Failed to update tags" });
-
-    if(answer) {
-
-      channelTable.applyPatch(answer.patch);
-    }
+    await saveRowCells(key, { body: { tags }, failure: "Failed to update tags" });
   });
 }
 
@@ -103,7 +104,7 @@ export function toggleInlineTagDropdown(button: HTMLElement, event: Event): void
 
     draw: () => {
 
-      const currentTags = (cell.getAttribute("data-tags") ?? "").split(",").filter((tag) => tag.length > 0);
+      const currentTags = splitTagList(cell.getAttribute("data-tags"));
       const tagSet = new Set(currentTags);
 
       for(const box of menu.querySelectorAll<HTMLInputElement>(".inline-tag-checkbox")) {
@@ -111,7 +112,7 @@ export function toggleInlineTagDropdown(button: HTMLElement, event: Event): void
         box.checked = tagSet.has(attributeOf(box, "data-tag"));
       }
 
-      activeTagDropdown = { key, original: currentTags.toSorted().join(",") };
+      activeTagDropdown = { key, original: tagKey(currentTags) };
     },
     here: activeTagDropdown?.key === key,
     menu,

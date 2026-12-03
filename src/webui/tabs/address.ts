@@ -1,11 +1,11 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * address.ts: The landing page's address: the one reading of the view an address shows, which the tab selection, the address listener and the link handler
- * share, and the addresses the tabs, the subtab bars and the row step compose.
+ * share. The addresses the page writes are composed in tabGroups.shared.ts, beside the groups they name, so the server's links compose them alike.
  */
-import type { SubtabGroup, TabGroup } from "../../routes/root/tabGroups.shared.ts";
+import { TAB_GROUPS, panelIdOf } from "../../routes/root/tabGroups.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
-import { TAB_GROUPS } from "../../routes/root/tabGroups.shared.ts";
+import type { TabGroup } from "../../routes/root/tabGroups.shared.ts";
 
 /**
  * What the page's address names: a main tab in its first part, that tab's subtab in its second, and a Services tab row in its third, which only the login alert's
@@ -84,7 +84,7 @@ export function readAddress(groups: readonly TabGroup[], hash: string, findEleme
 
   return { element, row: null, tabs: new Map(groups.flatMap((group) => {
 
-    const id = group.ids.find((each) => findElement(group.panelPrefix + each)?.contains(element) ?? false);
+    const id = group.ids.find((each) => findElement(panelIdOf(group, each))?.contains(element) ?? false);
 
     return (id === undefined) ? [] : [[ group.attribute, id ] as const];
   })) };
@@ -98,26 +98,4 @@ export function readAddress(groups: readonly TabGroup[], hash: string, findEleme
 export function readPageAddress(hash: string): AddressView {
 
   return readAddress(TAB_GROUPS, hash, (id) => document.getElementById(id));
-}
-
-/**
- * Composes the address of a tab and, when one is named, its subtab.
- * @param tab - The tab's id.
- * @param subtab - The subtab's id, or null for the tab alone.
- * @returns The address's hash, its "#" included.
- */
-export function addressOf(tab: string, subtab: Nullable<string>): string {
-
-  return "#" + tab + ((subtab === null) ? "" : "/" + subtab);
-}
-
-/**
- * Composes the address of a subtab from its group: the group's main tab and the subtab, so the address names the whole view the subtab shows ("#channels/channels").
- * @param group - The subtab's group.
- * @param subtab - The subtab's id.
- * @returns The address's hash, its "#" included.
- */
-export function subtabAddressOf(group: SubtabGroup, subtab: string): string {
-
-  return addressOf(group.parent, subtab);
 }

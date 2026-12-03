@@ -1,16 +1,18 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * eventStream.ts: The page's reading of the server's event streams: an event's data read as its wire type, the check that reconnects a stream gone quiet, and
- * a stream's close as the page is left with its reopen as the browser restores the page.
+ * eventStream.ts: The page's reading of the server's event streams: the listening that stamps each event's arrival, the heartbeat's among them, an event's data
+ * read as its wire type, the check that reconnects a stream gone quiet by that stamp, and a stream's close as the page is left with its reopen as the browser
+ * restores the page.
  */
+import { HEARTBEAT_EVENT, HEARTBEAT_INTERVAL_MS } from "../../routes/sse.shared.ts";
 
 /* A stream the server stops writing to without closing it, through a network that drops the connection silently or a server that restarted, leaves the
- * browser's EventSource waiting with no error to reconnect on, so each stream the page holds is checked for its last event. The window is 1.5 times the
- * server's 30-second heartbeat (HEARTBEAT_INTERVAL_MS in routes/sse.ts), so a heartbeat that arrives late still lands inside it and a quiet stream does not
- * reconnect. Slowing the heartbeat past this window makes every quiet stream reconnect forever, so the window and the heartbeat change together. The check runs
- * once a window, so a dead stream is found within about two windows.
+ * browser's EventSource waiting with no error to reconnect on, so each stream the page holds is checked for its last event. The window is half again the
+ * server's heartbeat interval, so a heartbeat that arrives late still lands inside it and a quiet stream does not reconnect. A window shorter than the heartbeat
+ * would make every quiet stream reconnect forever, which is why the window is derived from the heartbeat rather than set beside it. The check runs once a
+ * window, so a dead stream is found within about two windows.
  */
-const STALENESS_WINDOW_MS = 45000;
+const STALENESS_WINDOW_MS = HEARTBEAT_INTERVAL_MS * 1.5;
 
 /**
  * What a staleness check reads and what it runs.
@@ -37,6 +39,36 @@ export interface PageLeaveOptions {
 
   // The page's signal, which owns the listeners.
   readonly signal: AbortSignal;
+}
+
+/**
+ * Adds an event type a stream sends with its handler, the event stamping its arrival before the handler runs. A stream whose event types are a union of names
+ * narrows Type to that union, so a name it does not send fails the build.
+ */
+export type StampedListen<Type extends string = string> = (type: Type, handle: (event: MessageEvent<string>) => void) => void;
+
+/**
+ * Starts listening to a stream: every event the stream delivers stamps the time it arrived, in the milliseconds Date.now reads, before its handler runs, so the
+ * stamp a staleness check reads is the time of the stream's last event. The heartbeat is listened to here, carrying the stamp alone, and the listen returned
+ * adds each other event the stream sends with its handler.
+ * @param source - The stream.
+ * @param stamp - Records the time an event arrived.
+ * @returns The listen for each other event type the stream sends.
+ */
+export function listenStamped(source: EventSource, stamp: (time: number) => void): StampedListen {
+
+  const listen = (type: string, handle?: (event: MessageEvent<string>) => void): void => {
+
+    source.addEventListener(type, (event: MessageEvent<string>) => {
+
+      stamp(Date.now());
+      handle?.(event);
+    });
+  };
+
+  listen(HEARTBEAT_EVENT);
+
+  return listen;
 }
 
 /**

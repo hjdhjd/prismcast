@@ -2,6 +2,7 @@
  *
  * locate.ts: The location of a Services tab row an address names, which the login alert's link to a service's automatic login switch reaches.
  */
+import { SERVICE_CONTROL, serviceControlSelector } from "../../routes/config/channels/servicesPanel.shared.ts";
 import { serviceRowOf, servicesSection } from "./saveQueue.ts";
 import { ROW_LOCATED_CLASS } from "../../routes/root/rowLanding.shared.ts";
 import { modalDialog } from "../kit/modal.ts";
@@ -19,7 +20,7 @@ import { registerRowLocator } from "../tabs/tabs.ts";
 export function showServiceRow(tag: string): void {
 
   const row = serviceRowOf(servicesSection(), tag);
-  const control = row?.querySelector<HTMLElement>("[data-service-control=\"login\"]");
+  const control = row?.querySelector<HTMLElement>(serviceControlSelector(SERVICE_CONTROL.marks.login));
 
   if(!row || !control) {
 

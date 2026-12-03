@@ -2,10 +2,10 @@
  *
  * stop.ts: Stop stream, the control on each stream's row of the Overview: the question it asks first and the stop it sends.
  */
-import { failureOutcomes, readAnswer, requestAnswer } from "../kit/answers.ts";
+import { agreeing, plural } from "../../utils/words.shared.ts";
+import { failureOutcomes, requestAnswer, sendBodiless } from "../kit/answers.ts";
 import type { ErrorAnswer } from "../kit/answers.ts";
 import { askQuestion } from "../kit/question.ts";
-import { plural } from "../../utils/words.shared.ts";
 
 // The status the streams route answers a stop with when the stream it names has already ended.
 const STREAM_GONE_STATUS = 404;
@@ -37,7 +37,7 @@ export interface StopTarget {
  */
 export async function stopStream({ clients, id, name, opener }: StopTarget): Promise<void> {
 
-  const watching = (clients > 0) ? (plural(clients, "client") + ((clients === 1) ? " is" : " are") + " watching. ") : "";
+  const watching = (clients > 0) ? (plural(clients, "client") + " " + agreeing(clients, "is", "are") + " watching. ") : "";
   const stop = await askQuestion({ act: "Stop Stream", opener, sentence: watching + "Stopping the stream ends any recording that uses it, and there is no Undo.",
     title: "Stop " + name + "?", variant: "danger", wayOut: "Cancel" }).answer;
 
@@ -55,5 +55,5 @@ export async function stopStream({ clients, id, name, opener }: StopTarget): Pro
     }
   };
 
-  await requestAnswer(async () => readAnswer(await fetch("/streams/" + encodeURIComponent(id), { method: "DELETE" })), { failure, refuse });
+  await requestAnswer(async () => sendBodiless("DELETE", "/streams/" + encodeURIComponent(id)), { failure, refuse });
 }

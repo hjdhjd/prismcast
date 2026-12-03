@@ -2,14 +2,17 @@
  *
  * setup.ts: The Service Setup wizard: the services a user has, ranked in a list and saved, a login to each in turn, and a summary that finishes the setup.
  */
-import { applySavedServiceOrder, queueServicesSave, readSavedServiceOrder } from "../services/saveQueue.ts";
-import { attributeOf, pageElement, placeMarkup } from "../kit/dom.ts";
+import { ACTIONS, actionAttribute } from "../../routes/clientActions.shared.ts";
+import { LIST_SAVE_FAILURE, applySavedServiceOrder, postServiceOrder, queueServicesSave, readSavedServiceOrder } from "../services/saveQueue.ts";
+import { endLoginMode, requestLoginMode } from "../system/login.ts";
 import { escapeHtml, html } from "../../utils/markup.shared.ts";
-import { extractErrorMessage, failureSentence, postJson, readAnswer, requestAnswer, requestOutcome, showPersistenceWarning, thrownMessage } from "../kit/answers.ts";
-import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import { extractErrorMessage, failedRequestSentence, requestOutcome, sendBodiless, showPersistenceWarning } from "../kit/answers.ts";
+import { pageElement, placeMarkup } from "../kit/dom.ts";
 import type { Answer } from "../kit/answers.ts";
 import { CHANNEL_WEBSITE_TAG } from "../../config/services.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
+import { SETUP_DIALOG_IDS } from "../../routes/config/channels/menus.shared.ts";
+import { SETUP_SERVICES_DATA } from "../../routes/config/channels/table.shared.ts";
 import type { ServiceList } from "../kit/serviceList.ts";
 import type { ServiceOrderSave } from "../../routes/config/channels/endpoints/service.shared.ts";
 import type { SetupService } from "../../routes/config/channels/table.shared.ts";
@@ -18,12 +21,12 @@ import type { WizardController } from "../kit/wizard.ts";
 import { channelTable } from "../kit/channelTable.ts";
 import { createServiceList } from "../kit/serviceList.ts";
 import { createWizardController } from "../kit/wizard.ts";
-import { endLoginMode } from "../system/login.ts";
 import { formatNewStreamsWarning } from "../../routes/root/loginVocabulary.shared.ts";
 import { modalDialog } from "../kit/modal.ts";
 import { plural } from "../../utils/words.shared.ts";
 import { readPageData } from "../kit/pageData.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
+import { setupOwed } from "../services/prompt.ts";
 
 /* The wizard's list saves nothing until its first step's Next, which saves the whole list through the Services tab's save queue, behind any list the Services tab
  * still holds, so that list never lands after this one. An open a user asks for shows the saved list, so running the wizard again shows the list in its order and
@@ -143,10 +146,11 @@ function currentService(): { label: string; service: SetupService | undefined; s
 function renderSetupStep(step: number): void {
 
   const controller = wizard();
-  const content = pageElement("#setup-content", HTMLElement);
+  const content = pageElement("#" + SETUP_DIALOG_IDS.content, HTMLElement);
   const last = controller.getStepCount();
+  const { back, finish, next, skip } = SETUP_DIALOG_IDS;
 
-  for(const [ id, shown ] of [ [ "setup-back", step > 1 ], [ "setup-next", step < last ], [ "setup-skip", step < last ], [ "setup-finish", step === last ] ] as const) {
+  for(const [ id, shown ] of [ [ back, step > 1 ], [ next, step < last ], [ skip, step < last ], [ finish, step === last ] ] as const) {
 
     if(shown) {
 
@@ -176,8 +180,8 @@ function renderSetupStep(step: number): void {
       placeMarkup(content, html("<p class=\"wizard-hint\">Log in to each service in the Chrome browser window. PrismCast uses your login session to access live ",
         "streams.</p><div class=\"wizard-step-centered\"><p class=\"wizard-step-provider-name\">", escapeHtml(currentService().label), "</p>",
         "<p class=\"wizard-step-provider-count\">Service ", authIndex + 1, " of ", selectedServices.length, "</p>",
-        "<button type=\"button\" class=\"btn btn-primary\" data-click-action=\"", ACTIONS.authStart, "\">Log in</button> ",
-        "<button type=\"button\" class=\"btn btn-secondary\" data-click-action=\"", ACTIONS.authSkip, "\">Skip</button></div>"));
+        "<button type=\"button\" class=\"btn btn-primary\" ", actionAttribute("click", ACTIONS.authStart), ">Log in</button> ",
+        "<button type=\"button\" class=\"btn btn-secondary\" ", actionAttribute("click", ACTIONS.authSkip), ">Skip</button></div>"));
 
       break;
     }
@@ -231,9 +235,7 @@ async function validateSetupStep(step: number): Promise<string> {
 
     fail: (error) => {
 
-      // eslint-disable-next-line no-console -- The wizard says why the save failed, so the console alone carries the whole error.
-      console.error("Service list save failed.", error);
-      reason = failureSentence("Failed to save your services", thrownMessage(error));
+      reason = failedRequestSentence(LIST_SAVE_FAILURE, error);
     },
 
     // The step's save is the service list's save, so one that lands shows its list in the link, the rows and the Services tab, and applies the counts it answers
@@ -243,10 +245,10 @@ async function validateSetupStep(step: number): Promise<string> {
       showPersistenceWarning(answer);
       applySavedServiceOrder(answer);
     },
-    post: async (options) => postJson<ServiceOrderSave>("/config/service-order", { services }, options),
+    post: async (options) => postServiceOrder(services, options),
     refuse: (answer) => {
 
-      reason = extractErrorMessage(answer, "Failed to save your services.");
+      reason = extractErrorMessage(answer, LIST_SAVE_FAILURE + ".");
     },
     savesList: true
   });
@@ -273,7 +275,7 @@ function setupAdvanceAuth(): void {
   }
 
   renderSetupStep(controller.getStep());
-  modalDialog.focusContent(pageElement("#setup-modal", HTMLElement));
+  modalDialog.focusContent(pageElement("#" + SETUP_DIALOG_IDS.dialog, HTMLElement));
 }
 
 /**
@@ -282,16 +284,17 @@ function setupAdvanceAuth(): void {
  */
 function renderSetupAuthWaiting(): void {
 
-  placeMarkup(pageElement("#setup-content", HTMLElement), html("<div class=\"wizard-spinner\">Finish logging in to ", escapeHtml(currentService().label),
-    " in the Chrome browser window...</div><div class=\"wizard-step-centered-compact\"><p class=\"wizard-hint\">", escapeHtml(LOGIN_STEP_WARNING), "</p>",
-    "<button type=\"button\" class=\"btn btn-primary\" data-click-action=\"", ACTIONS.authDone, "\">Done</button> ",
-    "<button type=\"button\" class=\"btn btn-secondary\" data-click-action=\"", ACTIONS.authSkip, "\">Skip</button></div>"));
-  modalDialog.focusContent(pageElement("#setup-modal", HTMLElement));
+  placeMarkup(pageElement("#" + SETUP_DIALOG_IDS.content, HTMLElement), html("<div class=\"wizard-spinner\">Finish logging in to ",
+    escapeHtml(currentService().label), " in the Chrome browser window...</div><div class=\"wizard-step-centered-compact\"><p class=\"wizard-hint\">",
+    escapeHtml(LOGIN_STEP_WARNING), "</p>", "<button type=\"button\" class=\"btn btn-primary\" ", actionAttribute("click", ACTIONS.authDone), ">Done</button> ",
+    "<button type=\"button\" class=\"btn btn-secondary\" ", actionAttribute("click", ACTIONS.authSkip), ">Skip</button></div>"));
+  modalDialog.focusContent(pageElement("#" + SETUP_DIALOG_IDS.dialog, HTMLElement));
 }
 
 /**
  * Starts the login to the service the login step shows: the browser opens, and the step waits. The request names the service alone, because the server chooses the
- * page each service's login opens, and a service with no domain is skipped without one.
+ * page each service's login opens, and a service with no domain is skipped without one. The request is the login client's, with its words, and the step starts
+ * no status poll, because its own Done and Skip end the session.
  */
 async function setupAuthService(): Promise<void> {
 
@@ -304,7 +307,7 @@ async function setupAuthService(): Promise<void> {
     return;
   }
 
-  if(await requestAnswer(async () => postJson("/auth/login", { service: slug }), { failure: "Could not start login" })) {
+  if(await requestLoginMode({ service: slug })) {
 
     renderSetupAuthWaiting();
   }
@@ -316,7 +319,7 @@ async function setupAuthService(): Promise<void> {
  */
 async function markSetupCompleted(): Promise<Answer> {
 
-  return readAnswer(await fetch("/config/channels/setup-completed", { headers: { "Content-Type": "application/json" }, method: "POST" }));
+  return sendBodiless("POST", "/config/channels/setup-completed");
 }
 
 /**
@@ -410,8 +413,8 @@ export async function finishSetup(): Promise<void> {
  */
 export function startSetupWizard(signal: AbortSignal): void {
 
-  setupServices = readPageData<readonly SetupService[]>("setup-services-data");
-  setupList = createServiceList(pageElement("#setup-service-list", HTMLElement), { onChange: () => {
+  setupServices = readPageData(SETUP_SERVICES_DATA);
+  setupList = createServiceList(pageElement("#" + SETUP_DIALOG_IDS.list, HTMLElement), { onChange: () => {
 
     // The list saves nothing as it changes, because its first step's Next saves it whole.
   }, signal });
@@ -421,8 +424,8 @@ export function startSetupWizard(signal: AbortSignal): void {
   // answer, so the wizard moves on at once and a request that does not go through says why in a toast.
   setupWizard = createWizardController<SetupState>({
 
-    errorId: "setup-error",
-    modalId: "setup-modal",
+    errorId: SETUP_DIALOG_IDS.error,
+    modalId: SETUP_DIALOG_IDS.dialog,
     onClose: () => {
 
       if(wizard().getStep() === 2) {
@@ -433,8 +436,8 @@ export function startSetupWizard(signal: AbortSignal): void {
     onRender: renderSetupStep,
     onValidate: validateSetupStep,
     signal,
-    stepsId: "setup-steps",
-    titleId: "setup-title"
+    stepsId: SETUP_DIALOG_IDS.steps,
+    titleId: SETUP_DIALOG_IDS.title
   });
 
   registerAction(ACTIONS.authDone, () => {
@@ -469,7 +472,7 @@ export function startSetupWizard(signal: AbortSignal): void {
     void skipSetup();
   });
 
-  if(attributeOf(pageElement("#setup-modal", HTMLElement), "data-setup-completed") === "false") {
+  if(setupOwed()) {
 
     openWithList(setupOffered);
   }

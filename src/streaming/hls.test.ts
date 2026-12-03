@@ -543,6 +543,31 @@ describe("createPendingEntry: the codec string", () => {
   });
 });
 
+describe("createPendingEntry: the stream's starts", () => {
+
+  test("reads the entry's wall-clock start and its monotonic start each from the clock it is handed", () => {
+
+    // A clock whose wall time stepped back an hour after it started, so its readings stand an hour apart and a start read from the wrong one shows.
+    const clock = new TestClock(1700000000000);
+
+    clock.advance(-3600000);
+
+    const entry = createPendingEntry({ channelName: "pending-starts-test", clock, hls: createHLSState(), numericStreamId: getNextStreamId(),
+      streamIdStr: "pending-starts", url: "https://adhoc.example/live" });
+
+    try {
+
+      assert.equal(clock.monotonic() - clock.now(), 3600000, "precondition: the clock's readings stand an hour apart");
+      assert.equal(entry.startTime, clock.now(), "the wall-clock start is the clock's now()");
+      assert.equal(entry.startMonotonic, clock.monotonic(), "and the monotonic start its monotonic()");
+    } finally {
+
+      unregisterStream(entry.id);
+      deleteChannelStreamId(entry.info.storeKey);
+    }
+  });
+});
+
 describe("createPendingEntry: the bitrate mode", () => {
 
   test("decides the bitrate mode once at registration, the resolver's answer for the stream's saved mode and codec", () => {

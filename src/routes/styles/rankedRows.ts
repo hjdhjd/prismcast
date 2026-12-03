@@ -4,8 +4,9 @@
  * Setup and Set Your Service Order hold, its rows and how a held row lifts and its neighbors slide, and the grip, the rank and the anchor toggle a channel's
  * source rows share with it.
  */
+import { LIST_SLIDING_CLASS, ROW_LIFTED_CLASS, ROW_LIFT_SHADOW, ROW_SLIDE_EASING, ROW_SLIDE_MS } from "../root/rowLanding.shared.ts";
 import { NO_TEXT_SELECTION, SCREEN_READER_ONLY } from "./base.ts";
-import { ROW_LIFT_SHADOW, ROW_SLIDE_EASING, ROW_SLIDE_MS } from "../root/rowLanding.shared.ts";
+import { SERVICE_DISPLAY, SERVICE_ICON_CLASSES, SERVICE_ICON_TILE_CLASS } from "../components.shared.ts";
 import { MEDIA } from "./widths.ts";
 
 /**
@@ -73,12 +74,14 @@ export function generateRankedRowStyles(): string {
      */
     ".service-label { display: flex; flex-direction: column; min-width: 0; color: var(--text-heading); font-size: var(--type-row); font-weight: 600; " +
       "line-height: 1.3; cursor: pointer; }",
-    ".service-name, .service-name .provider-display { display: flex; align-items: center; gap: 12px; min-width: 0; }",
-    ".service-name:not(:has(:is(.provider-icon, .provider-icon-tile, .provider-generic-icon):not([hidden]))) { padding-left: " + NAME_INSET + "; }",
-    ".service-name :is(.provider-icon, .provider-icon-tile, .provider-generic-icon) { flex: none; box-sizing: border-box; width: 32px; height: 32px; " +
-      "border: none; border-radius: var(--radius-lg); background-color: var(--surface-sunken); }",
-    ".service-name .provider-icon { object-fit: contain; }",
-    ".service-name :is(.provider-icon-tile, .provider-generic-icon) { display: grid; place-items: center; color: var(--text-secondary); font-size: var(--type-mark); }",
+    ".service-name, .service-name ." + SERVICE_DISPLAY.className + " { display: flex; align-items: center; gap: 12px; min-width: 0; }",
+    ".service-name:not(:has(:is(." + SERVICE_ICON_CLASSES.regular.icon + ", ." + SERVICE_ICON_TILE_CLASS + ", .provider-generic-icon):not([hidden]))) { padding-left: " +
+      NAME_INSET + "; }",
+    ".service-name :is(." + SERVICE_ICON_CLASSES.regular.icon + ", ." + SERVICE_ICON_TILE_CLASS + ", .provider-generic-icon) { flex: none; box-sizing: border-box; " +
+      "width: 32px; height: 32px; border: none; border-radius: var(--radius-lg); background-color: var(--surface-sunken); }",
+    ".service-name ." + SERVICE_ICON_CLASSES.regular.icon + " { object-fit: contain; }",
+    ".service-name :is(." + SERVICE_ICON_TILE_CLASS + ", .provider-generic-icon) { display: grid; place-items: center; color: var(--text-secondary); " +
+      "font-size: var(--type-mark); }",
     ".service-note { color: var(--text-secondary); font-size: var(--type-control); font-weight: 400; }",
     ".service-label > .service-note { margin-top: 2px; padding-left: " + NAME_INSET + "; }",
     ".service-count { color: var(--text-secondary); font-size: var(--type-control); white-space: nowrap; }",
@@ -89,7 +92,7 @@ export function generateRankedRowStyles(): string {
     ".service-grip { display: flex; flex: none; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: none; " +
       "border-radius: var(--radius-sm); background: none; color: var(--text-tertiary); cursor: grab; touch-action: none; " + NO_TEXT_SELECTION + " }",
     ".service-grip:hover { background: var(--surface-quiet); }",
-    ".service-row-lifted .service-grip { cursor: grabbing; }",
+    "." + ROW_LIFTED_CLASS + " .service-grip { cursor: grabbing; }",
     ".service-rank { flex: none; min-width: 16px; color: var(--text-muted); font-size: var(--type-control); font-weight: 600; font-variant-numeric: tabular-nums; " +
       "text-align: center; }",
 
@@ -114,8 +117,9 @@ export function generateRankedRowStyles(): string {
      * while the list holds its class for the hold, a slide the state layer's guard takes away under a reduced-motion preference, the rows still taking their places.
      */
     ".service-list-ranked .service-row:hover { background: var(--surface-hover); }",
-    ".service-list-ranked .service-row.service-row-lifted { background: var(--surface-elevated); box-shadow: " + ROW_LIFT_SHADOW + "; z-index: 1; }",
-    ".service-list-ranked.service-list-sliding > :not(.service-row-lifted) { transition: transform " + String(ROW_SLIDE_MS) + "ms " + ROW_SLIDE_EASING + "; }",
+    ".service-list-ranked .service-row." + ROW_LIFTED_CLASS + " { background: var(--surface-elevated); box-shadow: " + ROW_LIFT_SHADOW + "; z-index: 1; }",
+    ".service-list-ranked." + LIST_SLIDING_CLASS + " > :not(." + ROW_LIFTED_CLASS + ") { transition: transform " + String(ROW_SLIDE_MS) + "ms " + ROW_SLIDE_EASING +
+      "; }",
 
     // In a narrow list a row's channel count stands under the service's name, where the name starts, and the row keeps less room at its end.
     "@container " + SERVICE_LIST_CONTAINER + " (max-width: " + NARROW_LIST_WIDTH + ") { .service-row { padding-right: 12px; } .service-row > .service-count " +

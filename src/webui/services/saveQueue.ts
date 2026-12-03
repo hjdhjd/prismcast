@@ -3,27 +3,32 @@
  * saveQueue.ts: The Services tab's save queue and what it keeps: the one queue every write placing the Services panel goes through, the list a change settles
  * before it saves, the record of the service list and the panel the server last accepted, and the placing of that panel.
  */
-import type { Answer, ErrorAnswer, PostOptions, RequestSteps } from "../kit/answers.ts";
+import type { Answer, RequestSteps, SendOptions } from "../kit/answers.ts";
+import { CHANNELS_SUBTAB_GROUP, panelIdOf } from "../../routes/root/tabGroups.shared.ts";
+import { LOGIN_NOTE_OPEN_CLASS, SERVICE_CONTROL, leaveNoticeLabel, serviceControlSelector } from "../../routes/config/channels/servicesPanel.shared.ts";
+import { SESSION_STORAGE, safeStorageSetJson, safeStorageTakeJson } from "../kit/storage.ts";
 import type { ServiceList, ServiceListChange } from "../kit/serviceList.ts";
 import type { ServiceOrderSave, ServicesPanelRead } from "../../routes/config/channels/endpoints/service.shared.ts";
-import type { ServiceWarning, SuccessEnvelope } from "../../routes/config/http/envelope.shared.ts";
 import { ancestorOf, attributeOf, elementIn, pageElement, placeMarkup } from "../kit/dom.ts";
-import { failureOutcomes, postJson, readAnswer, showPersistenceWarning } from "../kit/answers.ts";
+import { failureOutcomes, postJson, sendBodiless, showPersistenceWarning } from "../kit/answers.ts";
+import { findCounterpart, isDisabled } from "../kit/focus.ts";
 import { html, markupOf } from "../../utils/markup.shared.ts";
-import { safeStorageGet, safeStorageRemove, safeStorageSet } from "../kit/storage.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
-import { CHANNELS_SUBTAB_GROUP } from "../../routes/root/tabGroups.shared.ts";
-import type { ChannelTablePatch } from "../../routes/config/channels/table.shared.ts";
 import type { ChannelTagSet } from "../../routes/config/channels/servicesPanel.shared.ts";
 import type { Markup } from "../../utils/markup.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { PLAYLIST_HINT } from "../../routes/config/channels/http/playlistHint.shared.ts";
+import type { RestoreLanding } from "../kit/undo.ts";
+import { SERVICE_DISPLAY } from "../../routes/components.shared.ts";
+import type { SuccessEnvelope } from "../../routes/config/http/envelope.shared.ts";
+import { announce } from "../kit/announce.ts";
 import { channelTable } from "../kit/channelTable.ts";
 import { createServiceList } from "../kit/serviceList.ts";
 import { glideRows } from "../kit/rowReorder.ts";
-import { leaveNoticeLabel } from "../../routes/config/channels/servicesPanel.shared.ts";
 import { processServiceDisplays } from "../kit/render.ts";
+import { readJsonAttribute } from "../kit/pageData.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
+import { restoreOutcomes } from "../kit/undo.ts";
 import { setDisclosure } from "../kit/controls.ts";
 import { showToast } from "../kit/toast.ts";
 
@@ -62,7 +67,7 @@ import { showToast } from "../kit/toast.ts";
 export interface ServicesSave<Fields extends object> extends RequestSteps<Fields, void> {
 
   // Sends the request with the options of its turn.
-  readonly post: (options: PostOptions) => Promise<Answer<Fields>>;
+  readonly post: (options: SendOptions) => Promise<Answer<Fields>>;
 
   // Whether the write saves the service list itself, so the queue sends a list the tab still holds first, as none when absent.
   readonly savesList?: boolean;
@@ -72,13 +77,7 @@ export interface ServicesSave<Fields extends object> extends RequestSteps<Fields
  * What a landed write hands the Services tab: the list it wrote, which becomes the record, the panel and its link, and the patch of the rows the write moved, each
  * absent where the write carries none.
  */
-export interface SavedOrderLanding {
-
-  readonly linkHtml?: Markup;
-  readonly panelHtml?: Markup;
-  readonly patch?: ChannelTablePatch;
-  readonly services?: readonly string[];
-}
+export type SavedOrderLanding = Partial<ServiceOrderSave> & Pick<SuccessEnvelope, "patch">;
 
 /**
  * A kind of change to the service list: a box checked or unchecked, a row moved, or the first save of a list, Save My Order's.
@@ -135,7 +134,7 @@ interface Answered {
 interface QueuedBase {
 
   // What a request that fails does.
-  readonly fail: (error: unknown) => void;
+  readonly fail: RequestSteps<object, void>["fail"];
 
   // Whether a request that fails reads the Services panel afresh in place of the put-back, as a control's does.
   readonly readsPanelOnFailure?: boolean;
@@ -147,7 +146,7 @@ interface QueuedBase {
   readonly savesList?: boolean;
 
   // Sends the request with the options of its turn and reads its answer into what the answer does.
-  readonly send: (options: PostOptions) => Promise<Answered>;
+  readonly send: (options: SendOptions) => Promise<Answered>;
 }
 
 /**
@@ -238,9 +237,14 @@ export const ORDER_SAVE_TOASTS: Readonly<Record<OrderChange, string>> = {
 // The kinds of change, strongest first, so a run of saves says what its strongest change asks of the user.
 const CHANGE_STRENGTH: readonly OrderChange[] = [ "first", "check", "move" ];
 
+/**
+ * The words a save of the service list that does not go through opens its sentence with, on every surface the list saves from.
+ */
+export const LIST_SAVE_FAILURE = "Failed to save your services";
+
 // What a list save that does not go through says: its refusal, and its failed request, its own or that of a list the queue discarded behind an earlier one, a
 // settling list among them.
-const ORDER_SAVE_FAILURE = failureOutcomes("Failed to save your services");
+const ORDER_SAVE_FAILURE = failureOutcomes(LIST_SAVE_FAILURE);
 
 /**
  * How long the Services tab's list stands unchanged before it saves.
@@ -355,8 +359,8 @@ export function readSavedServiceOrder(): string[] {
  */
 function readPanelOrder(section: HTMLElement): readonly string[] {
 
-  // The server writes the panel's list as a JSON array of service tags, so the parsed attribute is read as that list here alone.
-  return JSON.parse(attributeOf(elementIn(section, "[data-service-order]", HTMLElement), "data-service-order")) as readonly string[];
+  // The server writes the panel's list as a JSON array of service tags.
+  return readJsonAttribute<readonly string[]>(elementIn(section, "[data-service-order]", HTMLElement), "data-service-order");
 }
 
 /**
@@ -372,6 +376,17 @@ export function serviceRowOf(root: ParentNode, tag: string): HTMLElement | undef
 }
 
 /**
+ * Reads the tag of the service whose row an element stands in, the inverse of serviceRowOf.
+ * @param element - A control or note inside a service row.
+ * @returns The service's tag.
+ * @throws An Error when the element stands in no service row, or the row carries no tag.
+ */
+export function serviceTagOf(element: Element): string {
+
+  return attributeOf(ancestorOf(element, ".service-row", HTMLElement), "data-tag");
+}
+
+/**
  * Reads a service row's icon element and what it was drawn from, the row's service and name with the element's domain and icon address, so a placed panel can tell
  * a row that would draw the same icon again. An image that gave up on every address reads apart from one a new row would draw, so that row draws its own and tries
  * the addresses again.
@@ -380,29 +395,42 @@ export function serviceRowOf(root: ParentNode, tag: string): HTMLElement | undef
  */
 function iconOf(row: HTMLElement): { readonly icon: HTMLElement; readonly key: string } {
 
-  const icon = elementIn(row, ".provider-display", HTMLElement);
+  const { attributes, className } = SERVICE_DISPLAY;
+  const icon = elementIn(row, "." + className, HTMLElement);
   const gaveUp = icon.querySelector("img")?.hidden === true;
-  const drawnFrom = [ attributeOf(row, "data-tag"), attributeOf(row, "data-name"), icon.getAttribute("data-domain"), icon.getAttribute("data-icon-url") ];
+  const drawnFrom = [ attributeOf(row, "data-tag"), attributeOf(row, "data-name"), icon.getAttribute(attributes.domain), icon.getAttribute(attributes.iconUrl) ];
 
   return { icon, key: JSON.stringify([ ...drawnFrom, gaveUp ]) };
 }
 
 /**
  * Recounts a leave notice for a list: the sentence of what the list would leave out, from the channels the notice carries, and the notice hidden when the sentence
- * is empty.
+ * is empty. A sentence other than the one the person last heard is spoken once to a screen reader through the page's announcer, and a recount that leaves that
+ * sentence as it was, or empties it, says nothing.
  * @param root - The node the notice stands in, the Services panel or the upgrade prompt.
  * @param services - The list.
+ * @param heard - The sentence the person last heard, the notice's own text by default. A placed panel carries the sentence the server rendered for its own order,
+ * which the person never heard over an arrangement no save has carried, so its placing passes the sentence the notice showed before it.
  */
-export function recountLeaveNotice(root: ParentNode, services: readonly string[]): void {
+export function recountLeaveNotice(root: ParentNode, services: readonly string[],
+  heard: Nullable<string> = elementIn(root, ".service-leave-text", HTMLElement).textContent): void {
 
   const notice = elementIn(root, ".service-leave-notice", HTMLElement);
+  const text = elementIn(notice, ".service-leave-text", HTMLElement);
 
-  // The server writes the notice's channels as a JSON array of tag sets, so the parsed attribute is read as that list here alone.
-  const sets = JSON.parse(attributeOf(notice, "data-channel-tag-sets")) as readonly ChannelTagSet[];
+  // The server writes the notice's channels as a JSON array of tag sets.
+  const sets = readJsonAttribute<readonly ChannelTagSet[]>(notice, "data-channel-tag-sets");
   const label = leaveNoticeLabel({ chosen: savedOrder().length > 0, services, sets });
+  const changed = (label !== "") && (label !== heard);
 
   notice.hidden = (label === "");
-  elementIn(notice, ".service-leave-text", HTMLElement).textContent = label;
+  text.textContent = label;
+
+  // The notice shows before it speaks, so a screen reader reads the words against a notice on the page.
+  if(changed) {
+
+    announce(notice, { words: label });
+  }
 }
 
 /* Place a panel the server rendered and keep the focus on the control it was on: the same control of the same service, with a grip whose row has left the ranked
@@ -416,10 +444,10 @@ export function recountLeaveNotice(root: ParentNode, services: readonly string[]
  * accepted one as it drains, or the hold's end does.
  *
  * While no list is saved, a panel that itself carries none lands around the ticks and the order the user has made: the new rows take the arrangement the rows held
- * before the focus and the glide read them, and the notice recounts for it. A reset, an Undo or a profile write therefore brings what it changed and leaves an
- * arrangement only Save My Order can save, however its panel comes to be placed, at its landing, at a hold's end or after a save that failed. Rows the user has not
- * touched take the panel's own arrangement, which follows the logins the server has recorded since, and a panel carrying a list ends the unsaved arrangement,
- * because the server then holds the list to show.
+ * before the focus and the glide read them, and the notice recounts for it against the sentence it showed before the panel landed, so a sentence the person has
+ * heard is not spoken again. A reset, an Undo or a profile write therefore brings what it changed and leaves an arrangement only Save My Order can save, however its
+ * panel comes to be placed, at its landing, at a hold's end or after a save that failed. Rows the user has not touched take the panel's own arrangement, which
+ * follows the logins the server has recorded since, and a panel carrying a list ends the unsaved arrangement, because the server then holds the list to show.
  *
  * A panel carries the own-order count of its own render, which a panel a hold kept, or one put back after a failed save, can carry behind a count the page has
  * applied since, so the channel table writes the newest count over it as it lands.
@@ -450,12 +478,13 @@ function placeServicesPanel(markup: Markup): void {
   const kept = hasUnsavedArrangement ? list.order() : null;
   const active = section.contains(document.activeElement) ? document.activeElement : null;
   const tag = active?.closest(".service-row")?.getAttribute("data-tag");
-  const control = active?.getAttribute("data-service-control");
+  const control = active?.getAttribute(SERVICE_CONTROL.attribute);
   const id = active?.id;
   const tops = new Map(Array.from(section.querySelectorAll<HTMLElement>(".service-row"), (old) => [ attributeOf(old, "data-tag"), old.getBoundingClientRect().top ]));
   const icons = new Map(Array.from(section.querySelectorAll<HTMLElement>(".service-row"), iconOf).map(({ icon, key }) => [ key, icon ]));
   const logins = new Map(Array.from(section.querySelectorAll("[data-service-login]"), (place) => [ attributeOf(place, "data-service-login"), place ]));
-  const openNotes = Array.from(section.querySelectorAll(".service-login-expanded"), (login) => attributeOf(ancestorOf(login, ".service-row", HTMLElement), "data-tag"));
+  const openNotes = Array.from(section.querySelectorAll("." + LOGIN_NOTE_OPEN_CLASS), serviceTagOf);
+  const heard = section.querySelector(".service-leave-text")?.textContent ?? null;
 
   placeMarkup(section, markup);
 
@@ -471,7 +500,7 @@ function placeServicesPanel(markup: Markup): void {
   if(kept && hasUnsavedArrangement) {
 
     list.show(kept);
-    recountLeaveNotice(section, list.order());
+    recountLeaveNotice(section, list.order(), heard);
   }
 
   for(const open of openNotes) {
@@ -480,7 +509,7 @@ function placeServicesPanel(markup: Markup): void {
 
     if(login) {
 
-      setDisclosure(login, { button: elementIn(login, "[aria-controls]", HTMLElement), open: true, openClass: "service-login-expanded" });
+      setDisclosure(login, { button: elementIn(login, "[aria-controls]", HTMLElement), open: true, openClass: LOGIN_NOTE_OPEN_CLASS });
     }
   }
 
@@ -510,26 +539,19 @@ function placeServicesPanel(markup: Markup): void {
 
   const row = rows.find((next) => attributeOf(next, "data-tag") === tag);
 
+  // A focused control that carries its row's mark goes to its counterpart in its row's new copy, by the kit's rule. A control carrying no mark, such as a risk
+  // line's link, and a counterpart the new panel disables or hides fall to the panel's own order: the row's box, the element of the same id, then the first
+  // enabled row control, because a hidden control takes no focus and the focus would fall to the page's body. The default focus scrolls the control into view.
   if(active) {
 
-    const controls = [ ...[ control, "box" ].map((name) => row?.querySelector<HTMLElement>("[data-service-control=\"" + String(name) + "\"]")),
-      id ? document.getElementById(id) : null ];
+    const counterpart = control ? findCounterpart(active, { mark: SERVICE_CONTROL.attribute, within: row ? [row] : [] }) : null;
+    const controls = [ counterpart, row?.querySelector<HTMLElement>(serviceControlSelector(SERVICE_CONTROL.marks.box)), id ? document.getElementById(id) : null ];
     const first = section.querySelector<HTMLElement>(".service-row button:not(:disabled), .service-row input:not(:disabled)");
 
-    (controls.find((next) => next && !isDisabled(next)) ?? first)?.focus();
+    (controls.find((next) => next && !isDisabled(next) && next.checkVisibility()) ?? first)?.focus();
   }
 
   glideRows({ moved: row, rows, topOf: (next) => tops.get(attributeOf(next, "data-tag")) });
-}
-
-/**
- * Reads whether a control of the panel is disabled, as its disabled property reads.
- * @param control - The control.
- * @returns Whether it is disabled.
- */
-function isDisabled(control: HTMLElement): boolean {
-
-  return ("disabled" in control) && (control.disabled === true);
 }
 
 // Place the accepted panel a hold kept waiting, and draw its icons. Whatever still holds it keeps it waiting, for that hold's end or that save's landing to place.
@@ -636,8 +658,7 @@ function resolveLanding(entry: QueuedSave): void {
  * @param refuse - What the refusal does.
  * @returns What the answer does.
  */
-function answeredWith<Fields extends object>(answer: Answer<Fields>, land: (answer: Fields & SuccessEnvelope) => void,
-  refuse: (answer: ErrorAnswer) => void): Answered {
+function answeredWith<Fields extends object>(answer: Answer<Fields>, land: RequestSteps<Fields, void>["land"], refuse: RequestSteps<Fields, void>["refuse"]): Answered {
 
   return (answer.success) ? { apply: (): void => { land(answer); }, landed: true } : { apply: (): void => { refuse(answer); }, landed: false };
 }
@@ -674,6 +695,18 @@ async function queueSave(entry: QueuedSave): Promise<void> {
 export async function queueServicesSave<Fields extends object>(save: ServicesSave<Fields>): Promise<void> {
 
   return queueSave({ fail: save.fail, savesList: save.savesList, send: async (options) => answeredWith(await save.post(options), save.land, save.refuse) });
+}
+
+/**
+ * Posts an Undo's record back to the restore route of its act through the save queue, as the act itself went, and lands an answer as restoreOutcomes does: the
+ * queued twin of the kit's postRestore, for an act whose answer placed the Services panel.
+ * @param route - The restore route.
+ * @param previous - The signed record the act's answer carried, posted back unread.
+ * @param landing - How the restore lands.
+ */
+export function queueServicesRestore<Fields extends object>(route: string, previous: string, landing: RestoreLanding<Fields>): void {
+
+  void queueServicesSave<Fields>({ ...restoreOutcomes(landing), post: async (options) => postJson<Fields>(route, { previous }, options) });
 }
 
 // Send the next waiting save once the one out has settled.
@@ -758,7 +791,7 @@ function endSavesBehind(entry: QueuedSave, outcome: SaveOutcome): void {
   });
   resolveLanding(entry);
 
-  const reason = new Error("An earlier save failed.");
+  const reason = new Error("An earlier save failed.", ("error" in outcome) ? { cause: outcome.error } : undefined);
   const spoken = new Set([entry.kind]);
 
   for(const behind of discarded) {
@@ -831,7 +864,7 @@ function panelRead(restores: ReadonlySet<() => void>): PanelRead {
         applyOutcome(restore);
       }
     },
-    send: async (options) => answeredWith(await readAnswer<ServicesPanelRead>(await fetch("/config/services-panel", options)), applySavedServiceOrder, saysNothing)
+    send: async (options) => answeredWith(await sendBodiless<ServicesPanelRead>("GET", "/config/services-panel", options), applySavedServiceOrder, saysNothing)
   };
 }
 
@@ -919,7 +952,7 @@ function saveServiceOrder(services: readonly string[], changes: Iterable<OrderCh
  * @param options - How the request goes out.
  * @returns The route's answer.
  */
-export async function postServiceOrder(services: readonly string[], options: PostOptions): Promise<Answer<ServiceOrderSave>> {
+export async function postServiceOrder(services: readonly string[], options: SendOptions): Promise<Answer<ServiceOrderSave>> {
 
   return postJson<ServiceOrderSave>("/config/service-order", { services }, options);
 }
@@ -1020,17 +1053,24 @@ export function createImmediateSave<Fields extends SavedOrderLanding>({ body, fa
 }
 
 /**
- * Shows a toast warning when a save leaves a channel on a service off the list, with a one-click action that adds it, so the add form and Browse Channels warn
- * through the same toast.
- * @param warning - The service the save left off the list.
+ * Shows the warning a landed answer carries when its save leaves a channel on a service off the list, as a toast with a one-click action that adds it. Every
+ * landing that may carry the warning shows it here, as showPersistenceWarning shows its own, so the channel editor and Browse Channels warn through the same toast.
+ * @param answer - The landed answer.
  */
-export function showServiceOrderWarning(warning: ServiceWarning): void {
+export function showServiceOrderWarning(answer: SuccessEnvelope): void {
+
+  const warning = answer.serviceWarning;
+
+  if(!warning) {
+
+    return;
+  }
 
   showToast(warning.serviceLabel + " is not on your list, so PrismCast does not use it for this channel until you add it.", { action: { label: "Add " +
     warning.serviceLabel, onclick: (): void => {
 
     addServiceToOrder(warning.serviceTag);
-  } }, duration: 10000, type: "warning" });
+  } }, type: "warning" });
 }
 
 // Add a service to the end of the list the rows show and save it, as checking its box does, so a move still settling is not lost. The warning toast's action calls
@@ -1059,7 +1099,7 @@ function flushOnPagehide(event: PageTransitionEvent): void {
 
   const waitingList = waitingListSave();
   const services = settlingOrder?.services ?? waitingList?.services;
-  const sendList = async (options: PostOptions): Promise<unknown> => services ? postServiceOrder(services, options) : undefined;
+  const sendList = async (options: SendOptions): Promise<unknown> => services ? postServiceOrder(services, options) : undefined;
   const sent = waitingSaves;
   const posts = sent.map((entry) => (entry === waitingList) ? sendList : entry.send);
 
@@ -1089,29 +1129,19 @@ function flushOnPagehide(event: PageTransitionEvent): void {
   const changes = [ ...(settlingOrder?.changes ?? []), ...listSaves.flatMap((entry) => Array.from(entry.changes)) ];
 
   // Storage the browser refuses leaves the next page nothing to save, as a closed tab does.
-  safeStorageSet(UNSENT_ORDER_KEY, JSON.stringify({ at: Date.now(), changes, services } satisfies UnsentOrder), { area: "session" });
+  safeStorageSetJson(UNSENT_ORDER_KEY, { at: Date.now(), changes, services } satisfies UnsentOrder, SESSION_STORAGE);
 }
 
 // Save the list a page going left unsent, when it is recent and differs from the list this page shows.
 function saveUnsentOrder(): void {
 
-  const stored = safeStorageGet(UNSENT_ORDER_KEY, { area: "session" });
+  // The page going writes the entry as an unsent order, and an entry that does not parse leaves the list as this page shows it, as storage the browser refuses does.
+  const left = safeStorageTakeJson<Nullable<UnsentOrder>>(UNSENT_ORDER_KEY, null, SESSION_STORAGE);
+  const isRecent = left && ((Date.now() - left.at) <= UNSENT_ORDER_MS);
 
-  safeStorageRemove(UNSENT_ORDER_KEY, { area: "session" });
+  if(isRecent && (JSON.stringify(left.services) !== JSON.stringify(savedOrder()))) {
 
-  try {
-
-    // The page going writes the entry as an unsent order, so the parsed entry is read as that shape here alone.
-    const left = JSON.parse(stored ?? "null") as Nullable<UnsentOrder>;
-    const isRecent = left && ((Date.now() - left.at) <= UNSENT_ORDER_MS);
-
-    if(isRecent && (JSON.stringify(left.services) !== JSON.stringify(savedOrder()))) {
-
-      saveServiceOrder(left.services, left.changes);
-    }
-  } catch {
-
-    // An entry that does not parse leaves the list as this page shows it, as storage the browser refuses does.
+    saveServiceOrder(left.services, left.changes);
   }
 }
 
@@ -1128,7 +1158,7 @@ function saveUnsentOrder(): void {
  */
 export function startServicesTab(signal: AbortSignal): void {
 
-  const section = pageElement("#" + CHANNELS_SUBTAB_GROUP.panelPrefix + "services .section", HTMLElement);
+  const section = pageElement("#" + panelIdOf(CHANNELS_SUBTAB_GROUP, "services") + " .section", HTMLElement);
 
   savedServiceOrder = readPanelOrder(section);
   acceptedServicesPanel = markupOf(section);

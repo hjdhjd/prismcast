@@ -14,8 +14,8 @@ import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
 usePageTestCatalog();
 
-const { SERVICE_BOXES, answerListSaves, dialogOpen, excludeFromHdhr, failHeld, holdRequests, installFetchSpy, installSettleRig, openEditForm, releaseHeld, routeFetch,
-  rowHdhrRendered, runSettle, settled, showChannelsTab } = await import("./config-runtime.helpers.ts");
+const { SERVICE_BOXES, answerListSaves, dialogOpen, excludeFromHdhr, failHeld, holdActionDismissal, holdRequests, installFetchSpy, installSettleRig, openEditForm,
+  releaseHeld, routeFetch, rowHdhrRendered, runSettle, settled, showChannelsTab } = await import("./config-runtime.helpers.ts");
 const { ACTIONS } = await import("../../../../src/routes/clientActions.shared.ts");
 const { UNKNOWN_SERVICE_MESSAGE } = await import("../../../../src/routes/config/channels/endpoints/service.ts");
 const { checkThrowingSetupClosesPage, openLandingPage } = await import("../../../helpers/dom.helpers.ts");
@@ -371,6 +371,7 @@ describe("services/saveQueue: the service list's saves through the Services tab"
         "Promise.resolve({ ok: true, json: () => Promise.resolve({ message: 'Added.', serviceWarning: { serviceLabel: 'Warned Service', serviceTag: " +
         JSON.stringify(warned) + " }, success: true }) }) : real(url, opts); })();");
       ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<form id=\"harness-add-form\"><input name=\"name\" value=\"Warned\"></form>');");
+      holdActionDismissal(ctx);
       ctx.evaluate("window.harnessExports.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('harness-add-form') }, 'add');");
       await ctx.flushAsync();
 
@@ -426,7 +427,7 @@ describe("services/saveQueue: the service list's saves through the Services tab"
     routeFetch(ctx, { "/config/service-order": { body: { patch: { counts: PATCH_COUNTS }, success: true } } });
     answerListSaves(ctx);
     recordPatchFilters(ctx);
-    ctx.evaluate("window.harnessExports.showServiceOrderWarning({ serviceLabel: 'Enabled Service', serviceTag: " + JSON.stringify(enabled) + " });");
+    ctx.evaluate("window.harnessExports.showServiceOrderWarning({ serviceWarning: { serviceLabel: 'Enabled Service', serviceTag: " + JSON.stringify(enabled) + " } });");
     ctx.evaluate(WARNING_ACTION + ".click();");
     await ctx.flushAsync();
 
@@ -532,7 +533,7 @@ describe("services/saveQueue: the service list's saves through the Services tab"
 
       installFetchSpy(ctx, { success: true });
       answerListSaves(ctx);
-      ctx.evaluate("window.harnessExports.showServiceOrderWarning({ serviceLabel: 'Warned Service', serviceTag: " + JSON.stringify(tag) + " });");
+      ctx.evaluate("window.harnessExports.showServiceOrderWarning({ serviceWarning: { serviceLabel: 'Warned Service', serviceTag: " + JSON.stringify(tag) + " } });");
       ctx.evaluate(WARNING_ACTION + ".click();");
       await ctx.flushAsync();
 
@@ -901,6 +902,7 @@ describe("channels/browse: Browse Channels and the service warning", () => {
 
     assert.deepEqual(ctx.evaluateJson("window.harnessExports.readSavedServiceOrder()"), [ "direct", kept ], "precondition: the tab's save landed");
 
+    holdActionDismissal(ctx);
     await applyBrowseChannel(ctx, { message: "Added.", serviceWarning: { serviceLabel: "Warned Service", serviceTag: warned }, success: true });
 
     const [apply] = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
@@ -919,6 +921,27 @@ describe("channels/browse: Browse Channels and the service warning", () => {
 });
 
 describe("system/login: the login client", () => {
+
+  /* A planted fetch for the status poll's rows: /auth/login and /auth/done answer success, and each /auth/status request is recorded with its signal and held,
+   * rejecting with its signal's reason once the signal aborts, as a request to a server that never replies does. The page's console.warn records the name of
+   * the error each call carries.
+   */
+  const HELD_STATUS = "window.harnessStatus = []; window.harnessWarned = []; console.warn = (message, error) => { window.harnessWarned.push(error?.name ?? null); }; " +
+    "window.fetch = (url, options) => { if(url !== '/auth/status') { return Promise.resolve({ json: () => Promise.resolve({ success: true }), ok: true }); } " +
+    "const answer = Promise.withResolvers(); window.harnessStatus.push({ answer, signal: options?.signal }); " +
+    "options?.signal?.addEventListener('abort', () => { answer.reject(options.signal.reason); }); return answer.promise; };";
+
+  // The handles the interval recorder holds armed.
+  const armedPolls = (ctx: DisposableDomTestContext): number[] => ctx.evaluateJson("Array.from(window.harnessIntervals.keys())") as number[];
+
+  // Runs one tick of the poll the handle names, as its interval would, and reads how many status requests the page has sent.
+  const tickPoll = async (ctx: DisposableDomTestContext, handle: number | undefined): Promise<number> => {
+
+    ctx.evaluate("window.harnessIntervals.get(" + String(handle) + ")?.callback()");
+    await ctx.flushAsync();
+
+    return ctx.evaluate("window.harnessStatus.length") as number;
+  };
 
   test("startForUrl POSTs /auth/login with the URL and shows the login-modal on success", async () => {
 
@@ -1134,6 +1157,73 @@ describe("system/login: the login client", () => {
     assert.equal(ctx.evaluate("document.querySelectorAll('#toast-container .toast:not([data-harness-before])').length"), 0, "the poll adds no toast");
     assert.deepEqual(armed(), before, "and the poll stopped itself");
   });
+
+  test("a status request that never answers fails at its time limit, logged once a run, and the next tick sends another, whose inactive answer closes the box",
+    async () => {
+
+      await using ctx = await openLandingPage();
+
+      const before = armedPolls(ctx);
+
+      ctx.evaluate(HELD_STATUS);
+      ctx.evaluate("window.harnessExports.login.startForService('fios')");
+      await ctx.flushAsync();
+
+      const [poll] = armedPolls(ctx).filter((handle) => !before.includes(handle));
+
+      assert.deepEqual([ await tickPoll(ctx, poll), await tickPoll(ctx, poll) ], [ 1, 1 ], "a tick while the request is out sends none");
+      assert.deepEqual(ctx.runTimeLimits(), [5000], "the request went with its five-second limit");
+      await ctx.flushAsync();
+      assert.deepEqual(ctx.evaluateJson("window.harnessWarned"), ["TimeoutError"], "its run-out logs as a failure, carrying the limit's error");
+      assert.equal(await tickPoll(ctx, poll), 2, "and the next tick sends the next request");
+      assert.deepEqual(ctx.runTimeLimits(), [5000], "which goes with a limit of its own");
+      await ctx.flushAsync();
+      assert.deepEqual(ctx.evaluateJson("window.harnessWarned"), ["TimeoutError"], "a second run-out in the same run of failures logs nothing more");
+      assert.equal(await tickPoll(ctx, poll), 3, "precondition: the next tick sends a third request");
+
+      ctx.evaluate("window.harnessStatus[2].answer.resolve({ json: () => Promise.resolve({ active: false }), ok: true });");
+      await ctx.flushAsync();
+
+      assert.equal(dialogOpen(ctx, "login-modal"), false, "its inactive answer hides the login-modal");
+      assert.deepEqual(armedPolls(ctx), before, "and stops the poll");
+    });
+
+  test("a stop aborts the status request still out, so its late inactive answer neither stops a new start's poll nor hides its box, and logs nothing",
+    async () => {
+
+      await using ctx = await openLandingPage();
+
+      const before = armedPolls(ctx);
+
+      ctx.evaluate(HELD_STATUS);
+      ctx.evaluate("window.harnessExports.login.startForService('fios')");
+      await ctx.flushAsync();
+
+      const [first] = armedPolls(ctx).filter((handle) => !before.includes(handle));
+
+      assert.equal(await tickPoll(ctx, first), 1, "precondition: a tick sends a request, which stays out");
+
+      ctx.evaluate("window.harnessExports.login.end()");
+      await ctx.flushAsync();
+
+      assert.equal(ctx.evaluate("window.harnessStatus[0].signal?.aborted === true"), true, "Done aborts the request still out");
+
+      const afterEnd = armedPolls(ctx);
+
+      ctx.evaluate("window.harnessExports.login.startForService('fios')");
+      await ctx.flushAsync();
+
+      const [second] = armedPolls(ctx).filter((handle) => !afterEnd.includes(handle));
+
+      assert.equal(await tickPoll(ctx, second), 2, "precondition: the new start's poll sends its own request");
+
+      ctx.evaluate("window.harnessStatus[0].answer.resolve({ json: () => Promise.resolve({ active: false }), ok: true });");
+      await ctx.flushAsync();
+
+      assert.equal(dialogOpen(ctx, "login-modal"), true, "the first request's late inactive answer leaves the new start's box open");
+      assert.equal(armedPolls(ctx).includes(second ?? -1), true, "and its poll armed");
+      assert.deepEqual(ctx.evaluateJson("window.harnessWarned"), [], "and the stop logs nothing");
+    });
 
   test("each registered login action reaches its namespace method through the dispatcher", async () => {
 

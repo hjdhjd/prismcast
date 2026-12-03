@@ -1,6 +1,7 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * envelope.shared.ts: The response envelope of PrismCast's HTTP routes as it crosses the wire, which the routes send and the page reads.
+ * envelope.shared.ts: The response envelope of PrismCast's HTTP routes as it crosses the wire, and the statuses that tell a conflict and a server failure apart,
+ * which the routes send and the page reads.
  */
 import type { ChannelTablePatch } from "../channels/table.shared.ts";
 import type { Markup } from "../../../utils/markup.shared.ts";
@@ -22,10 +23,29 @@ export interface ErrorPayload {
 }
 
 /**
- * Body shape accepted by sendError. Either a rich error payload (with optional extensions) for top-level errors, or a field-keyed `errors` map (for form
- * submissions that report multiple field errors at once). Every error response envelope.ts produces takes one of these shapes.
+ * A form submission's refusal: a sentence for each field it refuses, keyed by the form's input names, each a complete sentence naming its own field.
  */
-export type ErrorBody = ErrorPayload | { errors: Record<string, string> };
+export interface FormRefusal {
+
+  readonly errors: Readonly<Record<string, string>>;
+}
+
+/**
+ * Body shape accepted by sendError. Either a rich error payload (with optional extensions) for top-level errors, or a form refusal's field-keyed `errors` map
+ * (for form submissions that report multiple field errors at once). Every error response envelope.ts produces takes one of these shapes.
+ */
+export type ErrorBody = ErrorPayload | FormRefusal;
+
+/**
+ * The status a route answers a conflict with: a request the server's present state refuses, as an act already under way.
+ */
+export const CONFLICT_STATUS = 409;
+
+/**
+ * The status a route answers a failure of its own with, an exception it met, whose sentence the route composes whole. The page reads this status and any above
+ * it as such a failure, so it shows the sentence as it came.
+ */
+export const SERVER_FAILURE_STATUS = 500;
 
 /**
  * The warning a save answers beside its success when it leaves a channel on a service off the list, which the page shows as a toast with an Add action.

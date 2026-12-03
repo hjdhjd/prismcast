@@ -3,17 +3,18 @@
  * form.ts: The settings form's save: the settings it posts, the field errors a refusal names, and the pending markers, the saved values and the restart a landed
  * save brings.
  */
-import { PENDING_KIND_ATTRIBUTE, PENDING_PATH_ATTRIBUTE } from "../../routes/config/vocabulary.shared.ts";
+import { PENDING_KIND_ATTRIBUTE, PENDING_PATH_ATTRIBUTE, SETTINGS_IDS } from "../../routes/config/vocabulary.shared.ts";
 import type { PendingMarker, SettingsSave } from "../../routes/config/settings.shared.ts";
-import { ancestorOf, attributeOf, pageElement } from "../kit/dom.ts";
-import { clearFieldRefusal, dismissFormUndos, markFieldError, markSettingsSaved, unsavedSettings } from "./fields.ts";
-import { failureOutcomes, readAnswer, requestAnswer } from "../kit/answers.ts";
+import { ancestorOf, attributeOf } from "../kit/dom.ts";
+import { clearFieldRefusal, dismissFormUndos, markFieldError, markSettingsSaved, settingsForm, unsavedSettings } from "./fields.ts";
+import { failureOutcomes, fieldSentencesOf, postJson, requestAnswer } from "../kit/answers.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { ConfigurationOutcome } from "../system/outcome.ts";
-import type { FailureSentences } from "../kit/answers.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { applyConfigurationOutcome } from "../system/outcome.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
+import { setNestedValue } from "../../config/userConfig.shared.ts";
+import { settingFieldId } from "../../routes/config/settings.shared.ts";
 import { settleInPlace } from "../system/restart.ts";
 import { showToast } from "../kit/toast.ts";
 
@@ -37,7 +38,7 @@ interface SettingsTree {
 // Clears what a refusal left on every field of the form, its mark and its sentence, as a save goes out.
 function clearFieldErrors(): void {
 
-  for(const field of pageElement("#settings-form", HTMLFormElement).querySelectorAll("input, select")) {
+  for(const field of settingsForm().querySelectorAll("input, select")) {
 
     clearFieldRefusal(field);
   }
@@ -45,13 +46,13 @@ function clearFieldErrors(): void {
 
 /* Marks each field a refusal names and places its sentence under it, in place of a sentence an earlier refusal left there, so the answers of saves sent close
  * together leave one. A screen reader hears the sentence with its field, which names it as its description by an id taken from the field's own. A path names
- * its field by its id, the path's dots written as hyphens, and a path that names no field on the page places nothing.
+ * its field by the id the server renders it under, and a path that names no field on the page places nothing.
  */
 function displayFieldErrors(errors: Readonly<Record<string, string>>): void {
 
   for(const [ path, sentence ] of Object.entries(errors)) {
 
-    const control = document.getElementById(path.replaceAll(".", "-"));
+    const control = document.getElementById(settingFieldId(path));
 
     if(control) {
 
@@ -63,7 +64,7 @@ function displayFieldErrors(errors: Readonly<Record<string, string>>): void {
       message.id = control.id + "-error";
       message.textContent = sentence;
       control.setAttribute("aria-describedby", message.id);
-      ancestorOf(control, ".form-group", HTMLElement).appendChild(message);
+      ancestorOf(control, ".form-group", HTMLElement).append(message);
     }
   }
 }
@@ -90,25 +91,14 @@ function renderPendingSettings(pending: readonly PendingMarker[]): void {
   }
 }
 
-// Nests settings by their dot-separated paths, as the server reads them.
+// Nests settings by their dot-separated paths, through the store's own nesting, so the body has the shape the server reads.
 function nestSettings(settings: ReadonlyMap<string, string>): SettingsTree {
 
   const tree: SettingsTree = {};
 
   for(const [ path, value ] of settings) {
 
-    const parts = path.split(".");
-    const leaf = parts.pop() ?? path;
-    let branch = tree;
-
-    for(const part of parts) {
-
-      const next = branch[part];
-
-      branch = (typeof next === "object") ? next : (branch[part] = {});
-    }
-
-    branch[leaf] = value;
+    setNestedValue(tree, path, value);
   }
 
   return tree;
@@ -119,23 +109,22 @@ function nestSettings(settings: ReadonlyMap<string, string>): SettingsTree {
 async function postSettings(settings: SettingsTree): Promise<Nullable<ConfigurationOutcome>> {
 
   const failure = "Failed to save settings";
-  const saveButton = document.getElementById("save-btn");
+  const saveButton = document.getElementById(SETTINGS_IDS.save);
 
   saveButton?.classList.add("loading");
 
-  const answer = await requestAnswer<SettingsSave>(async () => readAnswer(await fetch("/config", { body: JSON.stringify(settings),
-    headers: { "Accept": "application/json", "Content-Type": "application/json" }, method: "POST" })), { failure, refuse: (refusal) => {
+  const answer = await requestAnswer<SettingsSave>(async () => postJson<SettingsSave>("/config", settings), { failure, refuse: (refusal) => {
 
-    const sentences: FailureSentences = refusal;
+    const errors = fieldSentencesOf(refusal);
 
-    if(!sentences.errors) {
+    if(!errors) {
 
       failureOutcomes(failure).refuse(refusal);
 
       return;
     }
 
-    displayFieldErrors(sentences.errors);
+    displayFieldErrors(errors);
     showToast("Please correct the errors below.", { type: "error" });
   } });
 

@@ -3,15 +3,18 @@
  * channelTable.ts: The channel table's one home on the page: every insert, removal, filter, sort and update of its rows, the order of the server's renders, and the
  * one editor shell its rows open in.
  */
-import { ancestorOf, attributeOf, elementIn, pageElement, placeMarkup } from "./dom.ts";
+import { ACTIONS, ACTION_ATTRIBUTES } from "../../routes/clientActions.shared.ts";
+import type { BulkCount, ChannelTablePatch } from "../../routes/config/channels/table.shared.ts";
+import { CHANNEL_EDITOR_IDS, TAG_FILTER_TOGGLE } from "../../routes/config/channels/menus.shared.ts";
+import { CHANNEL_ROW_ID_PREFIX, SCOPE_COUNT_UNIT, bulkCountText, channelRowId, editFormId, userCountText } from "../../routes/config/channels/table.shared.ts";
+import type { Nullable, SortDirection } from "../../types/common.shared.ts";
+import { ancestorOf, attributeOf, elementById, elementIn, pageElement, placeMarkup } from "./dom.ts";
 import { channelDisplayHtml, processServiceDisplays } from "./render.ts";
-import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import { compareChannels, sortMarks } from "../../config/channelSort.shared.ts";
+import { drawCheckboxState, setDisclosure } from "./controls.ts";
 import { BAR_HEIGHT_PROPERTY } from "../../routes/config/vocabulary.shared.ts";
 import type { ChannelSortEntry } from "../../config/channelSort.shared.ts";
-import type { ChannelTablePatch } from "../../routes/config/channels/table.shared.ts";
 import type { Markup } from "../../utils/markup.shared.ts";
-import type { Nullable } from "../../types/common.shared.ts";
-import { compareChannels } from "../../config/channelSort.shared.ts";
 import { dropdowns } from "./dropdowns.ts";
 import { html } from "../../utils/markup.shared.ts";
 import { keepHeightProperty } from "./heightProperty.ts";
@@ -19,15 +22,16 @@ import { modalDialog } from "./modal.ts";
 import { ownOrderLabel } from "../../routes/config/channels/servicesPanel.shared.ts";
 import { persistDisplayPrefs } from "./displayPrefs.ts";
 import { registerAction } from "./actionRegistry.ts";
-import { setDisclosure } from "./controls.ts";
 import { showToast } from "./toast.ts";
+import { splitTagList } from "../../config/userChannels.shared.ts";
 import { tabStops } from "./focus.ts";
+import { triggerOf } from "./actions.ts";
 
 /* Every function that changes the table's rows is a method of one object, the methods calling each other through this, and every feature calls channelTable's
  * methods, channelTable.applyPatch and channelTable.sort among them. The table's state and the helpers its methods share are this module's own, so nothing outside
  * the module reaches them and the call graph stays inside it.
  *
- * The page carries display rows only. A channel's edit form is the server's, fetched when the user opens Edit: placeEditForm puts it in the one #channel-editor shell
+ * The page carries display rows only. A channel's edit form is the server's, fetched when the user opens Edit: placeEditForm puts it in the one editor shell
  * and opens that dialog, the shell's data-channel-key naming the channel it holds, and removeEditForm takes it away as the editor closes, so a shell holding a form
  * is always an open editor. The display row stays shown behind the dialog.
  *
@@ -84,14 +88,35 @@ interface FocusCarry {
 }
 
 /**
+ * The order the table's rows stand in: the field they sort by and the direction its values order in.
+ */
+export interface SortOrder {
+
+  readonly direction: SortDirection;
+  readonly field: string;
+}
+
+/**
+ * The tag filter's state: its boxes, and the tags of the checked and the unchecked boxes, each in the order the menu holds them.
+ */
+export interface TagFilterState {
+
+  readonly boxes: readonly HTMLInputElement[];
+  readonly checked: readonly string[];
+  readonly unchecked: readonly string[];
+}
+
+/**
  * The channel table.
  */
 export interface ChannelTable {
 
   applyPatch(patch: ChannelPatch | undefined): void;
   applyTagColumnFilter(): void;
+  displayRow(key: string): Nullable<HTMLElement>;
   drawBulkToggle(box: HTMLInputElement): void;
   drawOwnOrders(): void;
+  editorForm(key: string): Nullable<HTMLFormElement>;
   editorKey(): Nullable<string>;
   editorState(key: string): EditorState;
   focusRowControl(key: string, selector: string): void;
@@ -109,6 +134,8 @@ export interface ChannelTable {
   showProfileReferenceAt(hint: Element): void;
   shownRowControl(key: string, selector: string): Nullable<HTMLElement>;
   sort(field: string): void;
+  sortOrder(): SortOrder;
+  tagFilterState(): TagFilterState;
 }
 
 /* Each open edit form's serialization as it opened, which editorState compares the form against and the channel editor reads to tell what a save changed. The
@@ -200,19 +227,30 @@ let profileReferenceHome: Nullable<Comment> = null;
 export const PROFILE_REFERENCE_EXPANDED = "profile-reference-expanded";
 
 // A link that shows the profile reference panel, which names the panel.
-const PROFILE_REFERENCE_LINK = "[aria-controls=\"profile-reference\"]";
+const PROFILE_REFERENCE_LINK = "[aria-controls=\"" + CHANNEL_EDITOR_IDS.profileReference + "\"]";
+
+// The table's channel rows, each a display row the server rendered.
+const CHANNEL_ROWS = "tr[id^=\"" + CHANNEL_ROW_ID_PREFIX + "\"]";
 
 // The classes processLogos draws a row's logo and name with.
 const ROW_LOGO_CLASS = html("channel-table-logo");
 const ROW_TEXT_CLASS = html("channel-table-text");
 
-// The action a press on a control inside a row's cell dispatches, read as the dispatcher reads a press: the nearest element at or above the control carrying a
-// click or change action, inside the cell, or null with none there.
+// The action a control inside a row's cell runs, read by the dispatcher's own trigger reading: its click's trigger inside the cell, else its change's, or null
+// with neither there.
 function actionOf(control: Element, cell: Element): Nullable<string> {
 
-  const trigger = control.closest("[data-click-action], [data-change-action]");
+  for(const type of [ "click", "change" ] as const) {
 
-  return (trigger && cell.contains(trigger)) ? (trigger.getAttribute("data-click-action") ?? trigger.getAttribute("data-change-action")) : null;
+    const trigger = triggerOf(control, type);
+
+    if(trigger && cell.contains(trigger)) {
+
+      return attributeOf(trigger, ACTION_ATTRIBUTES[type]);
+    }
+  }
+
+  return null;
 }
 
 // Apply the entry held for a row, with the logo stamped while it waited, under the same order as an arrival, so the row's record moves to the entry's render. The
@@ -294,10 +332,16 @@ function applyRow(row: PatchRow, render: Render | undefined): void {
   }
 }
 
+// A channel's display row, null while the table holds none for it.
+function displayRowOf(key: string): Nullable<HTMLElement> {
+
+  return document.getElementById(channelRowId(key));
+}
+
 // The form the shell holds for a channel, null when it holds another channel's or none.
 function editorForm(key: string): Nullable<HTMLFormElement> {
 
-  const form = (channelTable.editorKey() === key) ? document.getElementById("edit-channel-form-" + key) : null;
+  const form = (channelTable.editorKey() === key) ? document.getElementById(editFormId(key)) : null;
 
   return (form instanceof HTMLFormElement) ? form : null;
 }
@@ -310,7 +354,7 @@ function editorForm(key: string): Nullable<HTMLFormElement> {
  */
 function focusInRows(key: string, controlOf: (row: Element) => Nullable<HTMLElement>, follow = true): void {
 
-  const row = document.getElementById("display-row-" + key);
+  const row = displayRowOf(key);
 
   if(!row?.parentElement) {
 
@@ -368,7 +412,15 @@ function readSortEntry(row: Element, field: string): ChannelSortEntry {
 
   const value = getSortValue(row, field);
 
-  return { key: row.id.slice("display-row-".length), name: (field === "name") ? value : getSortValue(row, "name"), value };
+  return { key: row.id.slice(CHANNEL_ROW_ID_PREFIX.length), name: (field === "name") ? value : getSortValue(row, "name"), value };
+}
+
+/* Read the order the table's rows stand in from the field and direction the table carries, which the server renders on every channel table from the saved sort and
+ * the page's sort writes, so neither is ever absent. The direction narrows as the order compares it, descending unless the table names ascending.
+ */
+function sortOrderOf(table: Element): SortOrder {
+
+  return { direction: (attributeOf(table, "data-sort-dir") === "asc") ? "asc" : "desc", field: attributeOf(table, "data-sort-field") };
 }
 
 /* Show the profile reference beside a link, or close it where it stands with none, the one writer of its state. The link it stands open beside reads expanded and
@@ -376,7 +428,7 @@ function readSortEntry(row: Element, field: string): ChannelSortEntry {
  */
 function setProfileReference(link: Nullable<Element>): void {
 
-  const reference = pageElement("#profile-reference", HTMLElement);
+  const reference = pageElement("#" + CHANNEL_EDITOR_IDS.profileReference, HTMLElement);
 
   for(const other of document.querySelectorAll(PROFILE_REFERENCE_LINK)) {
 
@@ -401,7 +453,7 @@ function sendProfileReferenceHome(): void {
   }
 
   setProfileReference(null);
-  profileReferenceHome.replaceWith(pageElement("#profile-reference", HTMLElement));
+  profileReferenceHome.replaceWith(pageElement("#" + CHANNEL_EDITOR_IDS.profileReference, HTMLElement));
   profileReferenceHome = null;
 }
 
@@ -494,7 +546,7 @@ export const channelTable: ChannelTable = {
 
       for(const [ id, value ] of [ [ "disabled-count", String(counts.disabled) ], [ "enabled-count", String(counts.enabled) ],
         [ "predefined-count", String(counts.predefined) ], [ "total-count", String(counts.total) ],
-        [ "user-count", (counts.user > 0) ? ", " + String(counts.user) + " user" : "" ] ] as const) {
+        [ "user-count", userCountText(counts.user) ] ] as const) {
 
         const element = document.getElementById(id);
 
@@ -509,14 +561,13 @@ export const channelTable: ChannelTable = {
     }
 
     // Draws a bulk toggle's count from the server's numbers, its numbers and its text, then its box from the count, each where the page holds it.
-    const drawCount = ({ box, count, enabled, suffix = "", total }: { readonly box: Nullable<Element>; readonly count: Nullable<Element>; readonly enabled: number;
-      readonly suffix?: string; readonly total: number; }): void => {
+    const drawCount = ({ box, count, enabled, total, unit }: BulkCount & { readonly box: Nullable<Element>; readonly count: Nullable<Element> }): void => {
 
       if(count) {
 
         count.setAttribute("data-enabled", String(enabled));
         count.setAttribute("data-total", String(total));
-        count.textContent = String(enabled) + " of " + String(total) + suffix;
+        count.textContent = bulkCountText({ enabled, total, unit });
       }
 
       if(box instanceof HTMLInputElement) {
@@ -531,8 +582,8 @@ export const channelTable: ChannelTable = {
       for(const [ scope, scopeCounts ] of Object.entries(patch.scopeCounts)) {
 
         drawCount({ box: document.querySelector(".scope-toggle[data-scope=\"" + scope + "\"]"),
-          count: document.querySelector(".quick-action-count[data-scope=\"" + scope + "\"]"), enabled: scopeCounts.enabled, suffix: " enabled",
-          total: scopeCounts.total });
+          count: document.querySelector(".quick-action-count[data-scope=\"" + scope + "\"]"), enabled: scopeCounts.enabled, total: scopeCounts.total,
+          unit: SCOPE_COUNT_UNIT });
       }
     }
 
@@ -543,13 +594,17 @@ export const channelTable: ChannelTable = {
         total: patch.hdhrCounts.total });
     }
 
-    // Apply the tag bulk toggles' counts from the server's values.
+    // Apply the tag bulk toggles' counts from the server's values. A tag's box and count are found by comparing their tag with it rather than by building a
+    // selector from it, so a tag can match its own toggle or none.
     if(countsApply && patch.tagCounts) {
+
+      const tagBoxes = Array.from(document.querySelectorAll(".tag-bulk-toggle"));
+      const tagCountSpans = Array.from(document.querySelectorAll("[data-tag-count]"));
 
       for(const [ tagName, tagCounts ] of Object.entries(patch.tagCounts)) {
 
-        drawCount({ box: document.querySelector(".tag-bulk-toggle[data-tag=\"" + tagName + "\"]"), count: document.querySelector("[data-tag-count=\"" + tagName + "\"]"),
-          enabled: tagCounts.count, total: tagCounts.total });
+        drawCount({ box: tagBoxes.find((box) => box.getAttribute("data-tag") === tagName) ?? null,
+          count: tagCountSpans.find((count) => count.getAttribute("data-tag-count") === tagName) ?? null, enabled: tagCounts.count, total: tagCounts.total });
       }
     }
 
@@ -564,7 +619,7 @@ export const channelTable: ChannelTable = {
         held.logo = logoUrl;
       }
 
-      document.getElementById("display-row-" + key)?.querySelector(".channel-name-cell")?.parentElement?.setAttribute("data-logo", logoUrl);
+      displayRowOf(key)?.querySelector(".channel-name-cell")?.parentElement?.setAttribute("data-logo", logoUrl);
     }
 
     // The post-update: the tag column filter applied again, the Sources cells' icons drawn and any new logos rendered. Inserted rows arrive without the filter's
@@ -608,19 +663,10 @@ export const channelTable: ChannelTable = {
   // which a patch from another page can carry, counts as checked, as every box starts, so a row holding it stays shown until a reload draws its box.
   applyTagColumnFilter(): void {
 
-    const uncheckedTags = new Set<string>();
-
-    for(const checkbox of document.querySelectorAll(".tag-filter-checkbox")) {
-
-      if((checkbox instanceof HTMLInputElement) && !checkbox.checked) {
-
-        uncheckedTags.add(attributeOf(checkbox, "data-tag"));
-      }
-    }
-
+    const uncheckedTags = new Set(this.tagFilterState().unchecked);
     const allChecked = uncheckedTags.size === 0;
 
-    for(const row of document.querySelectorAll("tr[id^=\"display-row-\"]")) {
+    for(const row of document.querySelectorAll(CHANNEL_ROWS)) {
 
       if(allChecked) {
 
@@ -629,10 +675,7 @@ export const channelTable: ChannelTable = {
         continue;
       }
 
-      const tags = row.getAttribute("data-channel-tags");
-      const channelTags = tags ? tags.split(",") : [];
-
-      row.classList.toggle("tag-filtered", channelTags.every((channelTag) => uncheckedTags.has(channelTag)));
+      row.classList.toggle("tag-filtered", splitTagList(row.getAttribute("data-channel-tags")).every((channelTag) => uncheckedTags.has(channelTag)));
     }
 
     // The playlist hint shows while the filter is on, so a user can press it to see the playlist address the filter names.
@@ -644,12 +687,19 @@ export const channelTable: ChannelTable = {
     }
 
     // The toggle names what a press does: Show All while a tag is unchecked, Show None while every tag is checked.
-    const toggle = document.getElementById("tag-filter-toggle");
+    const toggle = document.getElementById(TAG_FILTER_TOGGLE.id);
 
     if(toggle) {
 
-      toggle.textContent = allChecked ? "Show None" : "Show All";
+      toggle.textContent = allChecked ? TAG_FILTER_TOGGLE.showNone : TAG_FILTER_TOGGLE.showAll;
     }
+  },
+
+  // A channel's display row, null while the table holds none for it, which every feature reads a row through. An update rebuilds a row as a new element, so each
+  // read finds the row anew.
+  displayRow(key: string): Nullable<HTMLElement> {
+
+    return displayRowOf(key);
   },
 
   /* Draw a Quick Actions toggle's box from the numbers its row's count carries: checked when every channel of a nonzero total counts, and partial when some do. The
@@ -659,11 +709,8 @@ export const channelTable: ChannelTable = {
   drawBulkToggle(box: HTMLInputElement): void {
 
     const count = elementIn(ancestorOf(box, "label", HTMLLabelElement), ".quick-action-count", HTMLElement);
-    const enabled = Number(attributeOf(count, "data-enabled"));
-    const total = Number(attributeOf(count, "data-total"));
 
-    box.checked = (total > 0) && (enabled === total);
-    box.indeterminate = (enabled > 0) && (enabled < total);
+    drawCheckboxState(box, { enabled: Number(attributeOf(count, "data-enabled")), total: Number(attributeOf(count, "data-total")) });
   },
 
   /* Write the Services tab's count card and the link's note from the newest counts the page has applied, each gone at zero, since any write can change how many
@@ -697,10 +744,16 @@ export const channelTable: ChannelTable = {
     }
   },
 
+  // The form the editor shell holds for a channel, null when it holds another channel's or none, which every feature reads a channel's edit form through.
+  editorForm(key: string): Nullable<HTMLFormElement> {
+
+    return editorForm(key);
+  },
+
   // The channel whose form the editor shell holds, null when it holds none. One shell serves every channel, so every read of an open editor compares this key.
   editorKey(): Nullable<string> {
 
-    return document.getElementById("channel-editor")?.getAttribute("data-channel-key") ?? null;
+    return document.getElementById(CHANNEL_EDITOR_IDS.shell)?.getAttribute("data-channel-key") ?? null;
   },
 
   // The state of a row's editors, which decides what an update for the row does and whether an edit form that lands for the row is placed. The cell editor counts
@@ -755,7 +808,7 @@ export const channelTable: ChannelTable = {
       return;
     }
 
-    const old = document.getElementById("display-row-" + key);
+    const old = displayRowOf(key);
     const cells = old ? Array.from(old.children) : [];
     const held = document.activeElement;
     const cell = cells.find((each) => each.contains(held));
@@ -781,13 +834,10 @@ export const channelTable: ChannelTable = {
       throw new Error("The display row for " + key + " holds no row.");
     }
 
-    // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty attribute names no field, so it falls back as an absent one does.
-    const sortField = table.getAttribute("data-sort-field") || "name";
-    // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty attribute names no direction, so it falls back as an absent one does.
-    const sortDir = ((table.getAttribute("data-sort-dir") || "asc") === "asc") ? "asc" : "desc";
-    const entry = readSortEntry(newDisplayRow, sortField);
-    const rows = Array.from(tbody.querySelectorAll("tr[id^=\"display-row-\"]"));
-    const next = rows.find((row) => compareChannels(entry, readSortEntry(row, sortField), sortDir) < 0) ?? null;
+    const { direction, field } = sortOrderOf(table);
+    const entry = readSortEntry(newDisplayRow, field);
+    const rows = Array.from(tbody.querySelectorAll(CHANNEL_ROWS));
+    const next = rows.find((row) => compareChannels(entry, readSortEntry(row, field), direction) < 0) ?? null;
 
     tbody.insertBefore(newDisplayRow, next);
     this.processLogos();
@@ -797,17 +847,17 @@ export const channelTable: ChannelTable = {
   // open changes nothing, because the dialog is already open.
   placeEditForm(key: string, markup: Markup): void {
 
-    const shell = document.getElementById("channel-editor");
+    const shell = document.getElementById(CHANNEL_EDITOR_IDS.shell);
 
-    if(!(shell instanceof HTMLDialogElement) || !document.getElementById("display-row-" + key) || !markup) {
+    if(!(shell instanceof HTMLDialogElement) || !displayRowOf(key) || !markup) {
 
       return;
     }
 
     sendProfileReferenceHome();
-    placeMarkup(pageElement("#channel-editor-content", HTMLElement), markup);
+    placeMarkup(pageElement("#" + CHANNEL_EDITOR_IDS.content, HTMLElement), markup);
     shell.setAttribute("data-channel-key", key);
-    pageElement("#channel-editor-title", HTMLElement).textContent = attributeOf(pageElement("#edit-channel-form-" + key, HTMLElement), "data-editor-title");
+    pageElement("#" + CHANNEL_EDITOR_IDS.title, HTMLElement).textContent = attributeOf(elementById(editFormId(key), HTMLElement), "data-editor-title");
     modalDialog.open(shell);
   },
 
@@ -844,7 +894,7 @@ export const channelTable: ChannelTable = {
   // would show, and while every tag checkbox is checked a rebuilt row is already right, so it does not run.
   refilter(): void {
 
-    if(document.querySelector(".tag-filter-checkbox:not(:checked)")) {
+    if(this.tagFilterState().unchecked.length > 0) {
 
       this.applyTagColumnFilter();
     }
@@ -853,7 +903,7 @@ export const channelTable: ChannelTable = {
   // Send the reference home when a node about to leave the page holds it, so the page keeps its one panel.
   releaseProfileReference(node: Node): void {
 
-    if(node.contains(document.getElementById("profile-reference"))) {
+    if(node.contains(document.getElementById(CHANNEL_EDITOR_IDS.profileReference))) {
 
       sendProfileReferenceHome();
     }
@@ -880,10 +930,10 @@ export const channelTable: ChannelTable = {
       return;
     }
 
-    const shell = pageElement("#channel-editor", HTMLDialogElement);
+    const shell = pageElement("#" + CHANNEL_EDITOR_IDS.shell, HTMLDialogElement);
 
     sendProfileReferenceHome();
-    pageElement("#channel-editor-content", HTMLElement).replaceChildren();
+    pageElement("#" + CHANNEL_EDITOR_IDS.content, HTMLElement).replaceChildren();
     shell.removeAttribute("data-channel-key");
     modalDialog.close(shell);
   },
@@ -892,7 +942,7 @@ export const channelTable: ChannelTable = {
   // channel back.
   removeRow(key: string): void {
 
-    document.getElementById("display-row-" + key)?.remove();
+    displayRowOf(key)?.remove();
 
     if(this.editorKey() !== key) {
 
@@ -907,7 +957,7 @@ export const channelTable: ChannelTable = {
   // a row's control that a rebuild can replace goes through here.
   rowControl(key: string, selector: string): Nullable<HTMLElement> {
 
-    const control = document.getElementById("display-row-" + key)?.querySelector(selector);
+    const control = displayRowOf(key)?.querySelector(selector);
 
     return (control instanceof HTMLElement) ? control : null;
   },
@@ -922,7 +972,7 @@ export const channelTable: ChannelTable = {
   // Show the profile reference beside a link in the editor, because the page behind the dialog is out of reach, leaving a mark where it stands.
   showProfileReferenceAt(hint: Element): void {
 
-    const reference = pageElement("#profile-reference", HTMLElement);
+    const reference = pageElement("#" + CHANNEL_EDITOR_IDS.profileReference, HTMLElement);
 
     if(!profileReferenceHome) {
 
@@ -955,38 +1005,32 @@ export const channelTable: ChannelTable = {
       return;
     }
 
-    const currentField = table.getAttribute("data-sort-field");
-    // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty attribute names no direction, so it falls back as an absent one does.
-    const currentDir = table.getAttribute("data-sort-dir") || "asc";
-    const dir = (field === currentField) ? ((currentDir === "asc") ? "desc" : "asc") : "asc";
+    const current = sortOrderOf(table);
+    const dir = (field === current.field) ? ((current.direction === "asc") ? "desc" : "asc") : "asc";
 
     table.setAttribute("data-sort-field", field);
     table.setAttribute("data-sort-dir", dir);
 
     const tbody = elementIn(table, "tbody", HTMLElement);
-    const entries = Array.from(tbody.querySelectorAll("tr[id^=\"display-row-\"]"), (displayRow) => ({ displayRow, sortEntry: readSortEntry(displayRow, field) }));
+    const entries = Array.from(tbody.querySelectorAll(CHANNEL_ROWS), (displayRow) => ({ displayRow, sortEntry: readSortEntry(displayRow, field) }));
 
     // Rows order as the server's render orders them, each read once, through the channel order's one comparison: the sort values in the direction, then the
     // names and the keys ascending whatever the direction, so each group reads alphabetically and rows that tie on value and name stand in key order, under one
     // English collation.
     entries.sort((a, b) => compareChannels(a.sortEntry, b.sortEntry, dir));
-
-    for(const entry of entries) {
-
-      tbody.appendChild(entry.displayRow);
-    }
+    tbody.append(...entries.map((entry) => entry.displayRow));
 
     // Each header's sort state: the sorted header's arrow and aria-sort, and neither on any other. The label and its button are never written, so a header's
     // focused button keeps its focus through the sort it pressed.
     for(const header of table.querySelectorAll("th.sortable")) {
 
-      const sorted = attributeOf(header, "data-sort-field") === field;
+      const marks = (attributeOf(header, "data-sort-field") === field) ? sortMarks(dir) : null;
 
-      elementIn(header, ".sort-arrow", HTMLElement).textContent = sorted ? ((dir === "asc") ? " ▲" : " ▼") : "";
+      elementIn(header, ".sort-arrow", HTMLElement).textContent = marks ? " " + marks.arrow : "";
 
-      if(sorted) {
+      if(marks) {
 
-        header.setAttribute("aria-sort", (dir === "asc") ? "ascending" : "descending");
+        header.setAttribute("aria-sort", marks.ariaSort);
       } else {
 
         header.removeAttribute("aria-sort");
@@ -994,6 +1038,27 @@ export const channelTable: ChannelTable = {
     }
 
     void persistDisplayPrefs({ sortDirection: dir, sortField: field });
+  },
+
+  // The order the table's rows stand in, which the Quick Actions auto-number sends so it numbers channels in the order the user sees them.
+  sortOrder(): SortOrder {
+
+    return sortOrderOf(pageElement(".channel-table", HTMLElement));
+  },
+
+  // The tag filter's state, read anew from its boxes, which the filter, its toggle and the playlist address it names each read it through.
+  tagFilterState(): TagFilterState {
+
+    const boxes = Array.from(document.querySelectorAll(".tag-filter-checkbox")).filter((box) => box instanceof HTMLInputElement);
+    const checked: string[] = [];
+    const unchecked: string[] = [];
+
+    for(const box of boxes) {
+
+      (box.checked ? checked : unchecked).push(attributeOf(box, "data-tag"));
+    }
+
+    return { boxes, checked, unchecked };
   }
 };
 

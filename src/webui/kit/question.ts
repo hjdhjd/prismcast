@@ -1,8 +1,12 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * question.ts: The page's one question dialog, which asks before an act that cannot be undone and answers a promise.
+ * question.ts: The page's one question dialog, which asks before an act that cannot be undone and answers a promise, and the sentence its Discard Changes? says
+ * about unsaved edits to something saved.
  */
+import { DIALOG_CLOSE_CLASS, buttonClass } from "../../routes/components.shared.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import type { ButtonVariant } from "../../routes/components.shared.ts";
+import type { DialogOpenOptions } from "./modal.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { QUESTION_IDS } from "../../routes/root/question.shared.ts";
 import { modalDialog } from "./modal.ts";
@@ -19,18 +23,12 @@ import { registerAction } from "./actionRegistry.ts";
  */
 
 /**
- * What a question asks.
+ * What a question asks, with the control its close gives the focus back to and the dialog that asks it, as the dialog stack opens any dialog.
  */
-export interface QuestionOptions {
+export interface QuestionOptions extends Pick<DialogOpenOptions, "opener" | "owner"> {
 
   // The act's own word, its button's label.
   readonly act: string;
-
-  // The control the question's close gives the focus back to, none when absent.
-  readonly opener?: Nullable<HTMLElement>;
-
-  // The dialog that asks the question, which it shows only with and closes with, none for a question of the page's own.
-  readonly owner?: HTMLDialogElement;
 
   // The one sentence the dialog is described by.
   readonly sentence: string;
@@ -38,8 +36,8 @@ export interface QuestionOptions {
   // The question, the dialog's title.
   readonly title: string;
 
-  // The look of the act's button, which names its class: btn-danger or btn-success.
-  readonly variant: "danger" | "success";
+  // The look of the act's button, which names its class.
+  readonly variant: Extract<ButtonVariant, "danger" | "success">;
 
   // The way out's label.
   readonly wayOut: string;
@@ -96,7 +94,7 @@ export function askQuestion({ act, opener, owner, sentence, title, variant, wayO
   pageElement("#" + QUESTION_IDS.sentence, HTMLElement).textContent = sentence;
   pageElement("#" + QUESTION_IDS.wayOut, HTMLElement).textContent = wayOut;
   pageElement("#" + QUESTION_IDS.act, HTMLElement).textContent = act;
-  pageElement("#" + QUESTION_IDS.act, HTMLElement).className = "btn btn-" + variant;
+  pageElement("#" + QUESTION_IDS.act, HTMLElement).className = buttonClass(variant);
   pending = ownSettle;
   modalDialog.open(questionDialog(), { onLeave: () => { ownSettle(false); }, opener, owner });
   pageElement("#" + QUESTION_IDS.wayOut, HTMLElement).focus();
@@ -115,6 +113,16 @@ export function askQuestion({ act, opener, owner, sentence, title, variant, wayO
 }
 
 /**
+ * Reads the sentence Discard Changes? says about edits to something saved, which every editor that asks it over a saved thing words alike.
+ * @param name - What the edits change, as the editor names it.
+ * @returns The sentence.
+ */
+export function unsavedChangesSentence(name: string): string {
+
+  return "Your changes to " + name + " have not been saved.";
+}
+
+/**
  * Asks Discard Changes? over a dialog holding work its close would lose, as the dialog's own question, so it shows only while the dialog does. It starts on Keep
  * Editing, so a second stray key still loses nothing, and its close gives the focus back to what held it in the dialog, or with nothing there, as a Safari click on
  * the X leaves it, to the dialog's X.
@@ -126,8 +134,9 @@ export function askDiscardChanges(dialog: HTMLDialogElement, sentence: string): 
 
   const active = document.activeElement;
 
-  return askQuestion({ act: "Discard", opener: ((active instanceof HTMLElement) && dialog.contains(active)) ? active : dialog.querySelector<HTMLElement>(".wizard-close"),
-    owner: dialog, sentence, title: "Discard Changes?", variant: "danger", wayOut: "Keep Editing" });
+  return askQuestion({ act: "Discard",
+    opener: ((active instanceof HTMLElement) && dialog.contains(active)) ? active : dialog.querySelector<HTMLElement>("." + DIALOG_CLOSE_CLASS), owner: dialog,
+    sentence, title: "Discard Changes?", variant: "danger", wayOut: "Keep Editing" });
 }
 
 /**

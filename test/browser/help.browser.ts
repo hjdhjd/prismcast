@@ -2,9 +2,10 @@
  *
  * help.browser.ts: Help in the installed Google Chrome: a piece's address opens Help at that piece with its entry marked in Help's list, Help's tab returns to
  * the piece Help last showed while a load at Help opens its home, a piece's way back showing at a desktop's width and opening the home, a word typed into Help's
- * search narrows the list to the pieces that hold it, and a hint's link elsewhere in the interface opens the piece it names.
+ * search narrows the list to the pieces that hold it, whichever apostrophe it is spelled with, and a hint's link elsewhere in the interface opens the piece it
+ * names.
  */
-import { HELP_PIECE_GROUP, MAIN_TAB_GROUP } from "../../src/routes/root/tabGroups.shared.ts";
+import { HELP_PIECE_GROUP, MAIN_TAB_GROUP, panelIdOf } from "../../src/routes/root/tabGroups.shared.ts";
 import { describe, test } from "node:test";
 import { openRow, settleFrames, useChrome } from "./browser.helpers.ts";
 import type { BrowserRow } from "./browser.helpers.ts";
@@ -64,6 +65,23 @@ async function readSearch(row: BrowserRow): Promise<{ noMatch: boolean; shown: s
       .map((entry) => entry.getAttribute("data-help-piece") ?? "") }));
 }
 
+/**
+ * Replaces Help's search with a query, as a paste does, and reads what the search leaves showing.
+ * @param row - The row.
+ * @param query - The query.
+ * @returns The pieces whose entries show, in the list's order, and whether the line saying nothing matches shows.
+ */
+async function searchFor(row: BrowserRow, query: string): Promise<{ noMatch: boolean; shown: string[] }> {
+
+  await row.page.$eval("#help-search", (input, value) => {
+
+    (input as HTMLInputElement).value = value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }, query);
+
+  return readSearch(row);
+}
+
 describe("Help in Chrome", () => {
 
   test("a piece's address opens Help at that piece, its entry marked in Help's list", async () => {
@@ -80,7 +98,7 @@ describe("Help in Chrome", () => {
     async () => {
 
       await using row = await openRow(chrome());
-      const back = "#" + HELP_PIECE_GROUP.panelPrefix + "add-to-plex .help-back";
+      const back = "#" + panelIdOf(HELP_PIECE_GROUP, "add-to-plex") + " .help-back";
       const home = { hash: "#help/home", marked: "", tab: "help", title: "", view: "home" };
       const piece = { hash: "#help/add-to-plex", marked: "add-to-plex", tab: "help", title: "Add PrismCast to Plex", view: "add-to-plex" };
 
@@ -132,16 +150,23 @@ describe("Help in Chrome", () => {
 
     assert.deepEqual(await readSearch(row), { noMatch: true, shown: [] }, "a word no piece holds leaves no entry and says nothing matches");
 
-    await row.page.$eval("#help-search", (input) => {
-
-      (input as HTMLInputElement).value = "";
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-
-    const cleared = await readSearch(row);
+    const cleared = await searchFor(row, "");
 
     assert.deepEqual({ hidden: await row.page.$$eval(".help-topic", (each) => each.filter((entry) => (entry as HTMLElement).hidden).length),
       noMatch: cleared.noMatch }, { hidden: 0, noMatch: false }, "an empty search hides no entry of the " + String(entries));
+  });
+
+  test("a word typed with either curly apostrophe finds the pieces its straight spelling finds", async () => {
+
+    await using row = await openRow(chrome());
+
+    await row.load("/#help/home");
+
+    const straight = await searchFor(row, "doesn't");
+
+    assert.ok(straight.shown.length > 0, "the straight spelling finds a piece");
+    assert.deepEqual(await searchFor(row, "doesn\u2018t"), straight, "a left single quote finds the pieces the straight apostrophe finds");
+    assert.deepEqual(await searchFor(row, "doesn\u2019t"), straight, "a right single quote finds the pieces the straight apostrophe finds");
   });
 
   test("a hint's link elsewhere in the interface opens the piece it names", async () => {

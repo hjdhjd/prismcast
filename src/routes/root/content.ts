@@ -2,34 +2,24 @@
  *
  * content.ts: Tab content HTML generators for the PrismCast landing page.
  */
-import { CHANNELS_SUBTABS, CHANNELS_SUBTAB_GROUP, CONFIG_SUBTABS, CONFIG_SUBTAB_GROUP, MAIN_TABS, helpAddress } from "./tabGroups.shared.ts";
+import { ACTIONS, PREVENT_DEFAULT_ATTRIBUTES, actionAttribute } from "../clientActions.shared.ts";
+import { CHANNELS_SUBTABS, CHANNELS_SUBTAB_GROUP, CONFIG_SUBTABS, CONFIG_SUBTAB_GROUP, helpAddress, subtabBarName } from "./tabGroups.shared.ts";
 import { REACTIVITY_BADGES, RESTART_TIMING } from "../config/vocabulary.ts";
+import { SAVE_SETTINGS_LABEL, SETTINGS_IDS } from "../config/vocabulary.shared.ts";
 import { collectPendingSettings, generateAdvancedTabContent, generateChannelSummary, generateChannelToolbar, generateChannelsPanel, generateCustomProfilesPanel,
   generateProfileToolbar, generateProfileWizardModal, generateServicesPanel, generateSettingsFormFooter, generateSettingsTabContent } from "../config/index.ts";
 import { escapeHtml, html, joinMarkup } from "../../utils/index.ts";
 import { generateTabBar, generateTabPanel, tabsOf } from "../ui.ts";
-import { ACTIONS } from "../clientActions.shared.ts";
 import { LOG_LEVEL_FILTERS } from "../logs.shared.ts";
 import type { Markup } from "../../utils/index.ts";
-import { SAVE_SETTINGS_LABEL } from "../config/vocabulary.shared.ts";
-import type { SubtabGroup } from "./tabGroups.shared.ts";
+import { PROFILE_DIALOG_IDS } from "../config/services.shared.ts";
 import type { TabBarDescription } from "../ui.ts";
 import { generateWizardModal } from "../components.ts";
 import { getEnvOverrides } from "../../config/userConfig.ts";
 
-/**
- * Reads a subtab bar's name: the label of the main tab it stands under.
- * @param group - The bar's group.
- * @returns The name.
- */
-function subtabBarName(group: SubtabGroup): string {
-
-  return MAIN_TABS.find(({ id }) => id === group.parent)?.label ?? group.parent;
-}
-
-/* The subtab bars, each named by the main tab it stands under, the Channels bar's classes scoped so they never meet the Settings bar's. Each renders its buttons
- * unselected, because the root element carries the selection, the stylesheet marking the selected button from it and the subtab switch marking it for assistive
- * technology and the keyboard. A press and the bar's keys reach the bar's switch through the action dispatcher.
+/* The subtab bars, each named by the main tab it stands under and carrying the names of its group. Each renders its buttons unselected, because the root element
+ * carries the selection, the stylesheet marking the selected button from it and the subtab switch marking it for assistive technology and the keyboard. A press
+ * and the bar's keys reach the bar's switch through the action dispatcher.
  */
 const CHANNELS_SUBTAB_BAR: TabBarDescription = {
 
@@ -37,11 +27,8 @@ const CHANNELS_SUBTAB_BAR: TabBarDescription = {
   clickAction: ACTIONS.switchChannelsSubtab,
   keydownAction: ACTIONS.moveChannelsSubtab,
   name: subtabBarName(CHANNELS_SUBTAB_GROUP),
-  panelClass: "channels-subtab-panel",
-  panelPrefix: CHANNELS_SUBTAB_GROUP.panelPrefix,
+  names: CHANNELS_SUBTAB_GROUP,
   selected: null,
-  tabAttribute: "data-channels-subtab",
-  tabClass: "channels-subtab-btn",
   tabPrefix: "channels-tab-",
   tabs: tabsOf(CHANNELS_SUBTABS)
 };
@@ -52,11 +39,8 @@ const CONFIG_SUBTAB_BAR: TabBarDescription = {
   clickAction: ACTIONS.switchConfigSubtab,
   keydownAction: ACTIONS.moveConfigSubtab,
   name: subtabBarName(CONFIG_SUBTAB_GROUP),
-  panelClass: "subtab-panel",
-  panelPrefix: CONFIG_SUBTAB_GROUP.panelPrefix,
+  names: CONFIG_SUBTAB_GROUP,
   selected: null,
-  tabAttribute: "data-subtab",
-  tabClass: "subtab-btn",
   tabPrefix: "config-tab-",
   tabs: tabsOf(CONFIG_SUBTABS)
 };
@@ -91,9 +75,9 @@ function generateBackupPanel(): Markup {
     "<h3>Import Settings</h3>",
     html("<p>Import a previously saved settings file. ", escapeHtml(importNote), "</p>"),
     "<div class=\"backup-acts\">",
-    html("<button type=\"button\" class=\"btn btn-tinted\" data-click-action=\"", ACTIONS.exportConfig, "\">Download Settings</button>"),
-    html("<button type=\"button\" class=\"btn btn-secondary\" data-click-action=\"", ACTIONS.triggerSettingsImport, "\">Import Settings</button>"),
-    html("<input type=\"file\" id=\"import-settings-file\" accept=\".json\" data-change-action=\"", ACTIONS.importConfig, "\" hidden>"),
+    html("<button type=\"button\" class=\"btn btn-tinted\" ", actionAttribute("click", ACTIONS.exportConfig), ">Download Settings</button>"),
+    html("<button type=\"button\" class=\"btn btn-secondary\" ", actionAttribute("click", ACTIONS.triggerSettingsImport), ">Import Settings</button>"),
+    html("<input type=\"file\" id=\"", SETTINGS_IDS.backup.settingsPicker, "\" accept=\".json\" ", actionAttribute("change", ACTIONS.importConfig), " hidden>"),
     "</div>",
     "</div>",
 
@@ -107,9 +91,9 @@ function generateBackupPanel(): Markup {
     "<p>Import channel definitions from a previously saved file. This will <strong>replace all existing user channels</strong>, and their source orders when the file ",
     "holds them.</p>",
     "<div class=\"backup-acts\">",
-    html("<button type=\"button\" class=\"btn btn-tinted\" data-click-action=\"", ACTIONS.exportChannels, "\">Download Channels</button>"),
-    html("<button type=\"button\" class=\"btn btn-secondary\" data-click-action=\"", ACTIONS.triggerChannelsImport, "\">Import Channels</button>"),
-    html("<input type=\"file\" id=\"import-channels-file\" accept=\".json\" data-change-action=\"", ACTIONS.importChannels, "\" hidden>"),
+    html("<button type=\"button\" class=\"btn btn-tinted\" ", actionAttribute("click", ACTIONS.exportChannels), ">Download Channels</button>"),
+    html("<button type=\"button\" class=\"btn btn-secondary\" ", actionAttribute("click", ACTIONS.triggerChannelsImport), ">Import Channels</button>"),
+    html("<input type=\"file\" id=\"", SETTINGS_IDS.backup.channelsPicker, "\" accept=\".json\" ", actionAttribute("change", ACTIONS.importChannels), " hidden>"),
     "</div>",
     "</div>",
     "</div>"
@@ -154,11 +138,12 @@ export function generateChannelsTabContent(): Markup {
 
       body: joinMarkup([
         html("<p id=\"test-modal-status\">A Chrome window has been opened on the PrismCast server. Navigate to the site and verify that your profile works.</p>"),
-        html("<button type=\"button\" class=\"btn btn-tinted\" id=\"test-check-btn\" data-click-action=\"", ACTIONS.checkSelectors, "\">Check Selectors</button>"),
-        html("<div id=\"test-selector-results\" hidden></div>") ], "\n"),
+        html("<button type=\"button\" class=\"btn btn-tinted\" id=\"", PROFILE_DIALOG_IDS.test.check, "\" ", actionAttribute("click", ACTIONS.checkSelectors),
+          ">Check Selectors</button>"),
+        html("<div id=\"", PROFILE_DIALOG_IDS.test.results, "\" hidden></div>") ], "\n"),
       buttons: [{ action: ACTIONS.endProfileTest, label: "Done", position: "right", variant: "primary" }],
       closable: false,
-      id: "test-modal",
+      id: PROFILE_DIALOG_IDS.test.dialog,
       title: "Profile Test"
     })
   ], "\n");
@@ -181,10 +166,10 @@ export function generateLogsContent(): Markup {
     "<span id=\"log-level-label\" class=\"log-level-label\">Level:</span>",
     "<div id=\"log-level\" class=\"log-level-choices\" role=\"radiogroup\" aria-labelledby=\"log-level-label\">",
     ...choices.map(({ label, level }) => html("<label class=\"log-level-choice\"><input type=\"radio\" class=\"log-level-radio\" name=\"log-level\" value=\"",
-      escapeHtml(level), "\"", (level === "") ? " checked" : "", " data-change-action=\"", ACTIONS.logLevelChange, "\">", escapeHtml(label), "</label>")),
+      escapeHtml(level), "\"", (level === "") ? " checked" : "", " ", actionAttribute("change", ACTIONS.logLevelChange), ">", escapeHtml(label), "</label>")),
     "</div>",
     "</div>",
-    html("<button class=\"btn btn-secondary\" data-click-action=\"", ACTIONS.reloadLogs, "\">Reload History</button>"),
+    html("<button class=\"btn btn-secondary\" ", actionAttribute("click", ACTIONS.reloadLogs), ">Reload History</button>"),
     "<span id=\"sse-status\" class=\"log-stream-state\"></span>",
     "</div>",
     "<div id=\"log-container\" class=\"log-viewer\">",
@@ -212,7 +197,8 @@ export function generateConfigContent(): Markup {
    */
   lines.push(html("<div class=\"subtab-row\">"));
   lines.push(generateTabBar(CONFIG_SUBTAB_BAR));
-  lines.push(html("<button type=\"button\" class=\"btn btn-secondary subtab-reset\" data-click-action=\"", ACTIONS.resetTabToDefaults, "\">Reset to Defaults</button>"));
+  lines.push(html("<button type=\"button\" class=\"btn btn-secondary subtab-reset\" ", actionAttribute("click", ACTIONS.resetTabToDefaults),
+    ">Reset to Defaults</button>"));
   lines.push(html("</div>"));
 
   // Environment variable warning if applicable, under the subtab row on every subtab.
@@ -226,7 +212,8 @@ export function generateConfigContent(): Markup {
   }
 
   // Start the settings form (wraps the settings and advanced subtabs, not backup).
-  lines.push(html("<form id=\"settings-form\" class=\"settings-form\" data-submit-action=\"", ACTIONS.submitSettingsForm, "\" data-submit-prevent-default>"));
+  lines.push(html("<form id=\"", SETTINGS_IDS.form, "\" class=\"settings-form\" ", actionAttribute("submit", ACTIONS.submitSettingsForm), " ",
+    PREVENT_DEFAULT_ATTRIBUTES.submit, ">"));
 
   // General subtab panel with non-collapsible section headers. Each subtab panel's id is its group's prefix and its subtab's id, as every show rule reads it.
   lines.push(generateTabPanel(CONFIG_SUBTAB_BAR, "settings", generateSettingsTabContent(context)));
@@ -238,12 +225,12 @@ export function generateConfigContent(): Markup {
    * Changes, which the page shows while any does, then Reset All to Defaults and Save last. The bar stands inside the form, so Save submits it, and the
    * stylesheet hides it on the Backup subtab. The Save label is the same in every mode, because each field's badge carries when a save of it takes effect.
    */
-  lines.push(html("<div id=\"settings-buttons\" class=\"save-bar\">"));
-  lines.push(html("<span id=\"unsaved-count\" class=\"save-bar-count\" hidden></span>"));
-  lines.push(html("<button type=\"button\" class=\"btn btn-quiet\" id=\"discard-btn\" data-click-action=\"", ACTIONS.discardSettingsChanges,
-    "\" hidden>Discard Changes</button>"));
-  lines.push(html("<button type=\"button\" class=\"btn btn-secondary\" data-click-action=\"", ACTIONS.resetAllToDefaults, "\">Reset All to Defaults</button>"));
-  lines.push(html("<button type=\"submit\" class=\"btn btn-primary\" id=\"save-btn\">", escapeHtml(SAVE_SETTINGS_LABEL), "</button>"));
+  lines.push(html("<div id=\"", SETTINGS_IDS.buttons, "\" class=\"save-bar\">"));
+  lines.push(html("<span id=\"", SETTINGS_IDS.unsavedCount, "\" class=\"save-bar-count\" hidden></span>"));
+  lines.push(html("<button type=\"button\" class=\"btn btn-quiet\" id=\"", SETTINGS_IDS.discard, "\" ", actionAttribute("click", ACTIONS.discardSettingsChanges),
+    " hidden>Discard Changes</button>"));
+  lines.push(html("<button type=\"button\" class=\"btn btn-secondary\" ", actionAttribute("click", ACTIONS.resetAllToDefaults), ">Reset All to Defaults</button>"));
+  lines.push(html("<button type=\"submit\" class=\"btn btn-primary\" id=\"", SETTINGS_IDS.save, "\">", escapeHtml(SAVE_SETTINGS_LABEL), "</button>"));
   lines.push(html("</div>"));
 
   lines.push(html("</form>"));

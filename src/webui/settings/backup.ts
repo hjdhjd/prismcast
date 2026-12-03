@@ -3,26 +3,30 @@
  * backup.ts: The exports and imports of the settings and the channels, and the import of an M3U playlist's channels, each import read from the file its picker
  * chose.
  */
-import { failureOutcomes, postJson, readAnswer, requestAnswer } from "../kit/answers.ts";
-import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import { ACTIONS, ACTION_ATTRIBUTES } from "../../routes/clientActions.shared.ts";
+import { failureOutcomes, landedMessage, postJson, readBareAnswer, requestAnswer } from "../kit/answers.ts";
+import type { BareAnswer } from "../kit/answers.ts";
+import { CHANNELS_EXPORT_FILE_NAME } from "../../routes/config/channels/endpoints/importExport.shared.ts";
 import type { ConfigurationOutcome } from "../system/outcome.ts";
 import type { M3uImport } from "../../routes/config/channels/endpoints/importExport.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { PLAYLIST_HINT } from "../../routes/config/channels/http/playlistHint.shared.ts";
+import { SETTINGS_EXPORT_FILE_NAME } from "../../routes/config/settings.shared.ts";
+import { SETTINGS_IDS } from "../../routes/config/vocabulary.shared.ts";
 import type { SettingsSave } from "../../routes/config/settings.shared.ts";
 import type { UndoableAnswer } from "../../routes/config/http/envelope.shared.ts";
 import { applyConfigurationOutcome } from "../system/outcome.ts";
 import { askQuestion } from "../kit/question.ts";
 import { channelTable } from "../kit/channelTable.ts";
 import { forgetUnsavedEdits } from "./fields.ts";
-import { offerChannelsUndo } from "../channels/tags.ts";
+import { landChannelsUndo } from "../channels/tags.ts";
 import { pageElement } from "../kit/dom.ts";
+import { plural } from "../../utils/words.shared.ts";
 import { readPickedFile } from "../kit/pickedFile.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 import { settingsData } from "./data.ts";
 import { showToast } from "../kit/toast.ts";
 import { showToastAfterReload } from "../system/pendingToast.ts";
-import { undoMayFocus } from "../kit/undo.ts";
 
 /* Each import reads its file through the kit's picked-file reader, which hands the file's text to the import, says why with the import's words when the file
  * cannot be read, and clears the picker however the read and the import end, so choosing the same file again starts another import. A configuration import
@@ -35,24 +39,15 @@ import { undoMayFocus } from "../kit/undo.ts";
 const M3U_ERRORS_LISTED = 5;
 
 // Downloads what a route answers as a file of the name given. A refusal and a request that fails each say why with the export's words, and nothing downloads. The
-// file answers with no envelope, so the response's status tells it from the envelope's error, which reads with never for its fields.
+// file answers with no envelope, so it reads through readBareAnswer.
 async function download(url: string, filename: string, failure: string): Promise<void> {
 
   const outcomes = failureOutcomes(failure);
-  let file: Blob;
+  let read: BareAnswer<Blob>;
 
   try {
 
-    const response = await fetch(url);
-
-    if(!response.ok) {
-
-      outcomes.refuse(await readAnswer<never>(response));
-
-      return;
-    }
-
-    file = await response.blob();
+    read = await readBareAnswer(await fetch(url), async (response) => response.blob());
   } catch(error) {
 
     outcomes.fail(error);
@@ -60,7 +55,14 @@ async function download(url: string, filename: string, failure: string): Promise
     return;
   }
 
-  const address = window.URL.createObjectURL(file);
+  if("refusal" in read) {
+
+    outcomes.refuse(read.refusal);
+
+    return;
+  }
+
+  const address = window.URL.createObjectURL(read.body);
   const anchor = document.createElement("a");
 
   anchor.href = address;
@@ -76,7 +78,7 @@ async function download(url: string, filename: string, failure: string): Promise
  */
 export async function exportConfig(): Promise<void> {
 
-  await download("/config/export", "prismcast-config.json", "Failed to download settings");
+  await download("/config/export", SETTINGS_EXPORT_FILE_NAME, "Failed to download settings");
 }
 
 /**
@@ -84,7 +86,7 @@ export async function exportConfig(): Promise<void> {
  */
 export async function exportChannels(): Promise<void> {
 
-  await download("/config/channels/export", "prismcast-channels.json", "Failed to download channels");
+  await download("/config/channels/export", CHANNELS_EXPORT_FILE_NAME, "Failed to download channels");
 }
 
 // Reads an import's file as JSON, the value held in a box because a file can hold null, and a file that is no JSON says why in a toast with the import's words, as
@@ -116,8 +118,7 @@ async function postConfiguration(text: string, failure: string): Promise<Nullabl
     return null;
   }
 
-  return requestAnswer<SettingsSave>(async () => readAnswer(await fetch("/config/import", { body: JSON.stringify(file.parsed),
-    headers: { "Content-Type": "application/json" }, method: "POST" })), { failure });
+  return requestAnswer<SettingsSave>(async () => postJson<SettingsSave>("/config/import", file.parsed), { failure });
 }
 
 /**
@@ -174,8 +175,7 @@ export async function importChannels(picker: HTMLInputElement): Promise<void> {
         return;
       }
 
-      // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty message is no message, so it falls through as an absent one does.
-      showToast((answer.message || "Channels imported successfully.") + PLAYLIST_HINT, { type: "success" });
+      showToast(landedMessage(answer, "Channels imported successfully.") + PLAYLIST_HINT, { type: "success" });
 
       if(answer.patch) {
 
@@ -188,21 +188,21 @@ export async function importChannels(picker: HTMLInputElement): Promise<void> {
 // Writes an M3U import's toast: what it did with the playlist's channels, then the first of its errors with a count of the rest.
 function describeM3uImport(outcome: M3uImport): string {
 
-  let message = "M3U Import Complete\n\n✓ " + String(outcome.imported) + " channel(s) imported\n";
+  let message = "M3U Import Complete\n\n✓ " + plural(outcome.imported, "channel") + " imported\n";
 
   if(outcome.replaced > 0) {
 
-    message += "↻ " + String(outcome.replaced) + " channel(s) replaced\n";
+    message += "↻ " + plural(outcome.replaced, "channel") + " replaced\n";
   }
 
   if(outcome.skipped > 0) {
 
-    message += "○ " + String(outcome.skipped) + " duplicate(s) skipped\n";
+    message += "○ " + plural(outcome.skipped, "duplicate") + " skipped\n";
   }
 
   if(outcome.errors.length > 0) {
 
-    message += "\n! " + String(outcome.errors.length) + " error(s):\n";
+    message += "\n! " + plural(outcome.errors.length, "error") + ":\n";
 
     for(const error of outcome.errors.slice(0, M3U_ERRORS_LISTED)) {
 
@@ -222,7 +222,7 @@ function describeM3uImport(outcome: M3uImport): string {
 // takes the focus back as the menu closes. The menu is found from the import's own control, so the page copies no menu id of the server's.
 function inM3uImportMenu(element: Element): boolean {
 
-  const menu = document.querySelector("[data-click-action=\"" + ACTIONS.triggerM3uImport + "\"]")?.closest("[popover]");
+  const menu = document.querySelector("[" + ACTION_ATTRIBUTES.click + "=\"" + ACTIONS.triggerM3uImport + "\"]")?.closest("[popover]");
 
   if(!menu) {
 
@@ -241,7 +241,7 @@ function inM3uImportMenu(element: Element): boolean {
 export async function importM3U(picker: HTMLInputElement): Promise<void> {
 
   const failure = "Failed to import M3U";
-  const replaceBox = document.getElementById("m3u-replace-duplicates");
+  const replaceBox = document.getElementById(SETTINGS_IDS.backup.m3uReplaceDuplicates);
   const conflictMode = ((replaceBox instanceof HTMLInputElement) && replaceBox.checked) ? "replace" : "skip";
 
   await readPickedFile(picker, {
@@ -256,15 +256,8 @@ export async function importM3U(picker: HTMLInputElement): Promise<void> {
         return;
       }
 
-      const focus = undoMayFocus(inM3uImportMenu);
-
-      if(answer.patch) {
-
-        channelTable.applyPatch(answer.patch);
-      }
-
-      offerChannelsUndo(describeM3uImport(answer) + (((answer.imported > 0) || (answer.replaced > 0)) ? PLAYLIST_HINT : ""), { focus, previous: answer.previous,
-        type: "success", words: "M3U playlist import undone." });
+      landChannelsUndo(answer, { message: () => describeM3uImport(answer) + (((answer.imported > 0) || (answer.replaced > 0)) ? PLAYLIST_HINT : ""),
+        pressed: inM3uImportMenu, type: "success", words: "M3U playlist import undone." });
     }
   });
 }
@@ -310,16 +303,16 @@ export function startBackup(): void {
 
   registerAction(ACTIONS.triggerChannelsImport, () => {
 
-    pageElement("#import-channels-file", HTMLInputElement).click();
+    pageElement("#" + SETTINGS_IDS.backup.channelsPicker, HTMLInputElement).click();
   });
 
   registerAction(ACTIONS.triggerM3uImport, () => {
 
-    pageElement("#import-m3u-file", HTMLInputElement).click();
+    pageElement("#" + SETTINGS_IDS.backup.m3uPicker, HTMLInputElement).click();
   });
 
   registerAction(ACTIONS.triggerSettingsImport, () => {
 
-    pageElement("#import-settings-file", HTMLInputElement).click();
+    pageElement("#" + SETTINGS_IDS.backup.settingsPicker, HTMLInputElement).click();
   });
 }

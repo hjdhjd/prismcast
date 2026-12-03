@@ -683,7 +683,8 @@ describe("the page's menus in Chrome", () => {
     await using render = await pageModule<typeof RenderModule>(row, "webui/kit/render.js");
     await using reader = await boxReader(row);
     const stream = { ...createInitialStreamStatus({ channelName: "An Example Sports Network With A Long Regional Name East", numericStreamId: 1, serviceName: "",
-      startTime: Date.now(), url: "https://example.test/long-names" }), showName: "An Example Show Whose Title Runs Long Enough To Pass A Narrow Window's Width" };
+      startTime: Date.now(), url: "https://example.test/long-names" }), heardAt: Date.now(),
+    showName: "An Example Show Whose Title Runs Long Enough To Pass A Narrow Window's Width" };
 
     const { box, open } = await row.page.evaluate((module, kit, read, view, menuId) => {
 

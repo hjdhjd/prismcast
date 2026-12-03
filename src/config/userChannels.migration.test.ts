@@ -220,14 +220,14 @@ describe("regression: redundant predefined override collapses to nothing", () =>
 
 describe("collectLegacyVariantStamps: post-isDeepStrictEqual array semantics", () => {
 
-  /* Tag-array equality is structural and order-independent: collectLegacyVariantStamps wraps both sides through sortTags (case-insensitive canonical order)
+  /* Tag-array equality is structural and order-independent: collectLegacyVariantStamps wraps both sides through sortTags (the one tag order)
    * before isDeepStrictEqual at the comparison site. These tests assert the cases where authoring-order or case-only differences must (or must not) be treated as
    * shape-compatible for the migration's stamp decision.
    */
 
   test("stamps when stored tags differ only in authoring order from the canonical's tags", () => {
 
-    /* The stored variant supplies tags equal to the canonical's (abc's ["Local"]). sortTags wraps both sides in case-insensitive canonical order before the
+    /* The stored variant supplies tags equal to the canonical's (abc's ["Local"]). sortTags wraps both sides in the one tag order before the
      * deep-equal check, so tags matching the canonical are shape-compatible and the classifier stamps. Order-independence across a reordered multi-element
      * array is exercised separately in userChannels.normalization.test.ts.
      */
@@ -245,10 +245,10 @@ describe("collectLegacyVariantStamps: post-isDeepStrictEqual array semantics", (
     assert.deepEqual(collectLegacyVariantStamps(channels), ["abc-hulu"], "stored tags equal to canonical tags is shape-compatible");
   });
 
-  test("stamps when stored tags differ in case but are otherwise identical (case-insensitive sort)", () => {
+  test("does not stamp when stored tags differ in case alone, which the one tag order sorts alike and the deep-equal check tells apart", () => {
 
-    /* sortTags uses locale-aware case-insensitive comparison. If the legacy stored entry capitalized differently than the canonical (e.g., "local" vs "Local"),
-     * the sort canonicalizes both to identical orderings, but isDeepStrictEqual is case-sensitive on the final element values. The classifier should NOT stamp
+    /* sortTags orders both sides in the one tag order, the English collation's. If the legacy stored entry capitalized differently than the canonical (e.g.,
+     * "local" vs "Local"), the sort places both alike, but isDeepStrictEqual is case-sensitive on the final element values. The classifier should NOT stamp
      * here - the stored value is genuinely different from the canonical's, even if the sort order matches.
      */
     const channels: StoredChannelMap = {

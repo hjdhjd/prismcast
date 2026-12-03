@@ -12,14 +12,13 @@ import { UNSAVED_CHANGE_WARNING, readRequestBody, sendSuccess, sendValidationErr
 import { enablePredefinedChannels, isHeldChannel, isPredefinedChannel, mutateChannels, removeUserChannel, validateChannelKey,
   validateChannelUrl } from "../../../../config/userChannels.ts";
 import { findServiceEntries, findServiceEntry, getResolvedChannel, hasAlternativeService, resolveServiceTag } from "../../../../config/services.ts";
+import { MODIFY_ACTIONS } from "./browse.shared.ts";
 import { PREDEFINED_CHANNELS } from "../../../../channels/index.ts";
 import type { ResolvedChannel } from "../../../../types/index.ts";
 import type { UserChannel } from "../../../../config/userChannels.ts";
 import { buildServiceOrderWarning } from "../http/serviceWarning.ts";
+import { plural } from "../../../../utils/words.shared.ts";
 import { route } from "../http/handler.ts";
-
-// The actions a browse batch entry carries. An entry with no action is an add.
-const MODIFY_ACTIONS = [ "add", "enable", "remove", "switch" ] as const;
 
 // One entry of a browse batch as the client's JSON carries it. Each field reads as unknown: the route reads each text field through readTextField and compares the
 // action as sent.
@@ -433,7 +432,7 @@ export function registerBrowseRoutes(app: Express): void {
     const { persisted } = await enablePredefinedChannels(keysToEnable);
 
     const enabled = keysToEnable.length;
-    const channelCount = (count: number): string => String(count) + " channel" + ((count === 1) ? "" : "s") + ".";
+    const channelCount = (count: number): string => plural(count, "channel") + ".";
     const parts: string[] = [];
 
     if(added > 0) {

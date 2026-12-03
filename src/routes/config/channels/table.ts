@@ -2,16 +2,23 @@
  *
  * table.ts: Channel table rendering for the PrismCast configuration interface.
  */
+import { ACTIONS, ACTION_ATTRIBUTES, PREVENT_DEFAULT_ATTRIBUTES, actionAttribute } from "../../clientActions.shared.ts";
+import { BROWSE_DIALOG_IDS, CHANNEL_ACT_ATTRIBUTE, CHANNEL_EDITOR_IDS, CHANNEL_MENU_IDS, PREDEFINED_SCOPES, QUICK_ACTION_IDS, SETUP_COMPLETED_FLAG, SETUP_DIALOG_IDS,
+  SHOW_DISABLED, TAG_FILTER_TOGGLE, TAG_MANAGER_IDS } from "./menus.shared.ts";
+import { BROWSE_GUIDE_URLS_DATA, BROWSE_SERVICES_DATA, CHANNEL_SELECTOR_DATA, SCOPE_COUNT_UNIT, SETUP_SERVICES_DATA, bulkCountText, channelRowId,
+  userCountText } from "./table.shared.ts";
 import type { BrowseGuideUrls, BrowseService, ChannelSelectorData, ChannelTableCounts, ChannelTablePatch, SelectorSuggestion, SetupService } from "./table.shared.ts";
-import { CHANNEL_ACT_ATTRIBUTE, CHANNEL_MENU_IDS } from "./menus.shared.ts";
 import { CHANNEL_KEY_PATTERN, getActiveTagVocabulary, getChannelEffectiveTags, getChannelListing,
   getChannelsParseErrorMessage, getEffectiveHdhrEnabled, getPredefinedScopeCounts, getTagRegistry, getUserChannelsFilePath, hasChannelsParseError,
   isPredefinedChannel, isPredefinedChannelDisabled, isUserChannel, isVisibleChannel, resolveChannelLogo, tagsMatch } from "../../../config/userChannels.ts";
 import type { ChannelAvailability, ServiceMeta } from "../../../config/services.ts";
 import type { ChannelListingEntry, ChannelSortField, Nullable, ResolvedChannel } from "../../../types/index.ts";
+import { DEFAULT_VALUE_ATTRIBUTE, SETTINGS_IDS } from "../vocabulary.shared.ts";
 import { ICON_ADD, ICON_BOLT, ICON_BROWSE, ICON_COLUMNS, ICON_COPY, ICON_DELETE, ICON_DISABLE, ICON_EDIT, ICON_ENABLE, ICON_EXPORT, ICON_FILTER, ICON_HEALTH,
   ICON_IMPORT, ICON_LINK, ICON_LOGIN, ICON_MANAGE, ICON_MORE, ICON_REVERT, ICON_SETUP, ICON_TAG, ICON_TRANSFER } from "../../icons.ts";
-import { TAG_NAME_MAX_LENGTH, TAG_NAME_PATTERN } from "../../../config/userChannels.shared.ts";
+import { MODIFIED_DOT_CLASS, RESET_BUTTON_CLASS, checkboxState, generateBadge } from "../../components.shared.ts";
+import { NO_SOURCES_LABEL, NO_SOURCES_SENTENCE } from "./editor.shared.ts";
+import { TAG_NAME_MAX_LENGTH, TAG_NAME_PATTERN, joinTagList, splitTagField } from "../../../config/userChannels.shared.ts";
 import { categorizeProfiles, getProfileForChannel, getProfiles } from "../../../config/profiles.ts";
 import { countOwnOrders, getAllServiceTags, getChannelAvailability, getChannelServiceLabel, getChannelSource, getPredefinedDomainMap, getServiceMeta,
   getServiceTagForChannel, getSourceLabel, hasOwnOrder, listChannelSources, readTuneWalk, resolvePredefinedVariant, resolveSourceIcon,
@@ -21,16 +28,17 @@ import { escapeHtml, formatTimeAgo, html, joinMarkup, serializeAttrs } from "../
 import { generateDataBlock, generateWizardModal, loginStateClass, menuAttributes, menuHideAttributes, serviceDisplaySpan } from "../../components.ts";
 import { getCachedProviderChannels, getProviderDomainMap, getProviderGuideUrls, getProviderModuleInfo } from "../../../browser/channelSelection.ts";
 import { getChannelSortKey, getSourcesSortKey, sortChannels } from "../../../config/channelSort.ts";
-import { ACTIONS } from "../../clientActions.shared.ts";
+import type { ActionName } from "../../clientActions.shared.ts";
 import { CHANNEL_WEBSITE_TAG } from "../../../config/services.shared.ts";
 import { CONFIG } from "../../../config/index.ts";
 import type { Markup } from "../../../utils/index.ts";
 import { PREDEFINED_CHANNELS } from "../../../channels/index.ts";
 import { PROFILE_CATEGORIES } from "../../../types/index.ts";
+import type { PredefinedScope } from "./menus.shared.ts";
 import type { ProfileInfo } from "../../../config/profiles.ts";
-import { generateBadge } from "../../components.shared.ts";
 import { randomUUID } from "node:crypto";
 import { readChannelTune } from "../../../config/health.ts";
+import { sortMarks } from "../../../config/channelSort.shared.ts";
 
 // Optional column definitions for the channels table. These columns can be shown or hidden by the user via the column picker. The order here determines the
 // column order in the table, slotted between Sources and Actions. Every optional column is sortable, so each field is one of the server's sort fields.
@@ -70,6 +78,25 @@ const CHANNEL_ACT_ITEMS: readonly { readonly act: string; readonly action: strin
 /* These helper functions generate HTML for channel form fields. They are used by both the add and edit forms to reduce code duplication and ensure consistent
  * styling and behavior.
  */
+
+/* A channel form's changed field shows the dot and the reset button a settings field does, by the same classes, in words of its own: a channel's field departs
+ * from its predefined default rather than a setting's, and its reset is the channel editor's own action, which names the field by its id. Every channel field
+ * draws its marks and writes its default through these, so the fields of one form cannot mark a change differently.
+ */
+const CHANNEL_MODIFIED_DOT = html("<span class=\"", MODIFIED_DOT_CLASS, "\" title=\"Modified from predefined default\"></span>");
+
+// The reset button of a changed channel field, its press reaching resetChannelField through the action dispatcher.
+function channelResetButton(escapedId: Markup): Markup {
+
+  return html("<button type=\"button\" class=\"", RESET_BUTTON_CLASS, "\" title=\"Reset to predefined default\" aria-label=\"Reset to predefined default\" ",
+    actionAttribute("click", ACTIONS.resetChannelField), " data-field-id=\"", escapedId, "\">&#8635;</button>");
+}
+
+// The attribute that carries a channel field's default for its reset, written only for a field whose default is known.
+function channelDefaultAttribute(value: string | undefined): Markup {
+
+  return (value !== undefined) ? html(" ", DEFAULT_VALUE_ATTRIBUTE, "=\"", escapeHtml(value), "\"") : html();
+}
 
 /**
  * Options for generating a text input field.
@@ -134,10 +161,9 @@ export function generateTextField(id: string, name: string, label: string, value
   // Modification tracking is driven by storage provenance (isCustomized), not value comparison. A field is customized iff the user has explicitly set it on
   // the canonical or active variant stored entry - that is the single source of truth, supplied by getChannelCustomizations in the storage layer.
   const isModified = options.isCustomized === true;
-  const modifiedDot = isModified ? "<span class=\"modified-dot\" title=\"Modified from predefined default\"></span>" : "";
-  const defaultAttr = (options.defaultValue !== undefined) ? html(" data-default=\"", escapeHtml(options.defaultValue), "\"") : "";
-  const resetBtn = isModified ? html("<button type=\"button\" class=\"btn-reset\" title=\"Reset to predefined default\" aria-label=\"Reset to predefined default\" ",
-    "data-click-action=\"", ACTIONS.resetChannelField, "\" data-field-id=\"", escapedId, "\">&#8635;</button>") : "";
+  const modifiedDot = isModified ? CHANNEL_MODIFIED_DOT : "";
+  const defaultAttr = channelDefaultAttribute(options.defaultValue);
+  const resetBtn = isModified ? channelResetButton(escapedId) : "";
 
   // The modified dot is the label's first child in every channel-form row, as the settings form places it, so it keeps its size beside a field that shrinks.
   lines.push(html("<div class=\"form-row\">"));
@@ -202,10 +228,9 @@ export function generateProfileDropdown(id: string, selectedProfile: string, pro
 
   // Modification tracking is driven by storage provenance (isCustomized), not value comparison. Symmetric with generateTextField.
   const isModified = isCustomized === true;
-  const modifiedDot = isModified ? "<span class=\"modified-dot\" title=\"Modified from predefined default\"></span>" : "";
-  const defaultAttr = (defaultProfile !== undefined) ? html(" data-default=\"", escapeHtml(defaultProfile), "\"") : "";
-  const resetBtn = isModified ? html("<button type=\"button\" class=\"btn-reset\" title=\"Reset to predefined default\" aria-label=\"Reset to predefined default\" ",
-    "data-click-action=\"", ACTIONS.resetChannelField, "\" data-field-id=\"", escapedId, "\">&#8635;</button>") : "";
+  const modifiedDot = isModified ? CHANNEL_MODIFIED_DOT : "";
+  const defaultAttr = channelDefaultAttribute(defaultProfile);
+  const resetBtn = isModified ? channelResetButton(escapedId) : "";
 
   // Helper to generate option elements for a profile.
   const renderOption = (profile: ProfileInfo): Markup => {
@@ -253,8 +278,8 @@ export function generateProfileDropdown(id: string, selectedProfile: string, pro
     lines.push(html("<div class=\"hint\">Autodetect uses predefined profiles for known sites. If the video doesn't play or doesn't fill the picture, ",
       "try experimenting with different profiles. "));
     // The link names the one profile reference panel and says whether that panel stands open beside it.
-    lines.push(html("<a href=\"#\" data-click-action=\"", ACTIONS.toggleProfileReference, "\" data-click-prevent-default aria-expanded=\"false\" ",
-      "aria-controls=\"profile-reference\">View profile reference</a></div>"));
+    lines.push(html("<a href=\"#\" ", actionAttribute("click", ACTIONS.toggleProfileReference), " ", PREVENT_DEFAULT_ATTRIBUTES.click, " aria-expanded=\"false\" ",
+      "aria-controls=\"", CHANNEL_EDITOR_IDS.profileReference, "\">View profile reference</a></div>"));
   }
 
   return lines;
@@ -269,10 +294,10 @@ export function generateProfileDropdown(id: string, selectedProfile: string, pro
 function generateProfileReference(profiles: ProfileInfo[]): Markup {
 
   return joinMarkup([
-    html("<div id=\"profile-reference\" class=\"profile-reference\">"),
+    html("<div id=\"", CHANNEL_EDITOR_IDS.profileReference, "\" class=\"profile-reference\">"),
     html("<div class=\"profile-reference-header\">"),
     html("<h3>Profile Reference</h3>"),
-    html("<button type=\"button\" class=\"profile-reference-close\" aria-label=\"Close\" data-click-action=\"", ACTIONS.toggleProfileReference, "\">\u2715</button>"),
+    html("<button type=\"button\" class=\"profile-reference-close\" aria-label=\"Close\" ", actionAttribute("click", ACTIONS.toggleProfileReference), ">\u2715</button>"),
     html("</div>"),
     html("<p class=\"reference-intro\">Profiles configure how PrismCast interacts with different video players. Autodetect uses predefined ",
       "profiles for known sites. If the video doesn't play or doesn't fill the picture, use this reference to experiment with different profiles.</p>"),
@@ -523,14 +548,14 @@ export function generateChannelFieldGroups(idPrefix: string, options: AdvancedFi
   // Tags field: checkbox grid of the active tag vocabulary. Checked tags are collected into a hidden input as a comma-separated value on form submission.
   // This prevents users from entering tag names that don't exist in the managed vocabulary.
   const vocabulary = getActiveTagVocabulary();
-  const currentTags = tagsValue ? tagsValue.split(",").map((t) => t.trim()).filter((t) => t.length > 0) : [];
+  const currentTags = splitTagField(tagsValue);
 
   if(vocabulary.length > 0) {
 
     // Tags are an identity field stored on the canonical entry. Customization is presence in the canonical-stored entry, surfaced via customizedFields.
     const tagsModified = customized?.has("tags") === true;
-    const tagsModifiedDot = tagsModified ? "<span class=\"modified-dot\" title=\"Modified from predefined default\"></span>" : "";
-    const tagsDefaultAttr = (defs?.tags !== undefined) ? html(" data-default=\"", escapeHtml(defs.tags), "\"") : "";
+    const tagsModifiedDot = tagsModified ? CHANNEL_MODIFIED_DOT : "";
+    const tagsDefaultAttr = channelDefaultAttribute(defs?.tags);
 
     lineup.push(html("<div class=\"form-row\">"));
     lineup.push(html("<label>", tagsModifiedDot, "Tags</label>"));
@@ -543,7 +568,7 @@ export function generateChannelFieldGroups(idPrefix: string, options: AdvancedFi
 
       lineup.push(html("<label class=\"tag-checkbox-label\">",
         "<input type=\"checkbox\" class=\"tag-checkbox\" data-tag=\"", escapeHtml(tag), "\"", checked,
-        " data-change-action=\"", ACTIONS.updateTagsHidden, "\">", generateBadge(tag, { variant: "tag" }), "</label>"));
+        " ", actionAttribute("change", ACTIONS.updateTagsHidden), ">", generateBadge(tag, { variant: "tag" }), "</label>"));
     }
 
     lineup.push(html("</div>"));
@@ -562,8 +587,8 @@ export function generateChannelFieldGroups(idPrefix: string, options: AdvancedFi
   // Customization is presence in stored deltas (identity field, lives on canonical entry); surfaced via customizedFields. The default value (when present)
   // arrives pre-stringified as "true" or "false" from resetValueFor -> getEffectiveHdhrEnabled, so its escape into the data-default attribute writes it as it stands.
   const hdhrModified = customized?.has("hdhrEnabled") === true;
-  const hdhrModifiedDot = hdhrModified ? "<span class=\"modified-dot\" title=\"Modified from predefined default\"></span>" : "";
-  const hdhrDefaultAttr = (defs?.hdhrEnabled !== undefined) ? html(" data-default=\"", escapeHtml(defs.hdhrEnabled), "\"") : "";
+  const hdhrModifiedDot = hdhrModified ? CHANNEL_MODIFIED_DOT : "";
+  const hdhrDefaultAttr = channelDefaultAttribute(defs?.hdhrEnabled);
   const hdhrHint = showHints ? "When unchecked, this channel is hidden from the HDHomeRun lineup and not available in Plex." : undefined;
 
   // A checkbox row sets its box ahead of the label naming it.
@@ -584,8 +609,8 @@ export function generateChannelFieldGroups(idPrefix: string, options: AdvancedFi
   // Customization is presence in stored deltas (identity field, lives on canonical entry); surfaced via customizedFields. The default value arrives
   // pre-stringified from resetValueFor, which yields the empty string for a field no predefined source declares - and the empty string unchecks the box.
   const forceCaptureModified = customized?.has("forceCapture") === true;
-  const forceCaptureModifiedDot = forceCaptureModified ? "<span class=\"modified-dot\" title=\"Modified from predefined default\"></span>" : "";
-  const forceCaptureDefaultAttr = (defs?.forceCapture !== undefined) ? html(" data-default=\"", escapeHtml(defs.forceCapture), "\"") : "";
+  const forceCaptureModifiedDot = forceCaptureModified ? CHANNEL_MODIFIED_DOT : "";
+  const forceCaptureDefaultAttr = channelDefaultAttribute(defs?.forceCapture);
   const forceCaptureHint = showHints ?
     "When checked, this channel always uses screen capture, skipping native HLS streaming. Useful for sites whose native stream misbehaves." :
     undefined;
@@ -725,7 +750,7 @@ function buildChannelSelectorData(): ChannelSelectorData {
 /**
  * Generates the tag column filter dropdown content. This is the single source of truth for the filter checkbox list - used for both the initial header render
  * and for incremental updates after tag CRUD operations. The dropdown shell (button, dropdown-menu wrapper) is rendered by the header generator; this function
- * provides only the inner content (checkbox labels + "Show All" item), or with no tag the empty state Manage Tags says the same with.
+ * provides only the inner content (checkbox labels + "Show None" item), or with no tag the empty state Manage Tags says the same with.
  * @returns HTML string for the filter dropdown content.
  */
 export function generateTagFilterContent(): Markup {
@@ -742,13 +767,13 @@ export function generateTagFilterContent(): Markup {
   for(const tag of vocabulary) {
 
     lines.push(html("<label class=\"provider-option\">",
-      "<input type=\"checkbox\" class=\"tag-filter-checkbox\" data-tag=\"", escapeHtml(tag), "\" checked data-change-action=\"",
-      ACTIONS.applyTagColumnFilter, "\"> ", escapeHtml(tag), "</label>"));
+      "<input type=\"checkbox\" class=\"tag-filter-checkbox\" data-tag=\"", escapeHtml(tag), "\" checked ",
+      actionAttribute("change", ACTIONS.applyTagColumnFilter), "> ", escapeHtml(tag), "</label>"));
   }
 
   lines.push(html("<div class=\"dropdown-divider\"></div>"));
-  lines.push(html("<button type=\"button\" class=\"dropdown-item\" id=\"tag-filter-toggle\" data-click-action=\"", ACTIONS.toggleTagColumnFilter,
-    "\">Show None</button>"));
+  lines.push(html("<button type=\"button\" class=\"dropdown-item\" id=\"", TAG_FILTER_TOGGLE.id, "\" ", actionAttribute("click", ACTIONS.toggleTagColumnFilter), ">",
+    TAG_FILTER_TOGGLE.showNone, "</button>"));
 
   return joinMarkup(lines);
 }
@@ -782,8 +807,9 @@ export function generateTagManagerBody(): Markup {
 
     tagListItems.push(html("<div class=\"tag-manager-item\" data-tag=\"", escapeHtml(tag), "\">",
       generateBadge(tag, { action: ACTIONS.startTagRename, className: "tag-editable", dataAttributes: { "tag-name": tag }, title: "Click to rename", variant: "tag" }),
-      "<button type=\"button\" class=\"btn-icon btn-icon-delete\" title=\"Delete tag\" data-click-action=\"",
-      ACTIONS.deleteTag, "\" data-tag-name=\"", escapeHtml(tag), "\" aria-label=\"Delete tag ", escapeHtml(tag), "\">", ICON_DELETE, "</button></div>"));
+      "<button type=\"button\" class=\"btn-icon btn-icon-delete\" title=\"Delete tag\" ",
+      actionAttribute("click", ACTIONS.deleteTag), " data-tag-name=\"", escapeHtml(tag), "\" aria-label=\"Delete tag ", escapeHtml(tag), "\">", ICON_DELETE,
+      "</button></div>"));
   }
 
   // Deleted predefined tags section - show restore option for tags the user has deleted.
@@ -793,7 +819,7 @@ export function generateTagManagerBody(): Markup {
 
     deletedItems.push(html("<div class=\"tag-manager-item tag-deleted\" data-tag=\"", escapeHtml(tag), "\">",
       generateBadge(tag, { variant: "tag" }), " <span class=\"tag-annotation\">(deleted)</span>",
-      "<button type=\"button\" class=\"btn-icon\" title=\"Restore tag\" data-click-action=\"", ACTIONS.restoreTag, "\" data-tag-name=\"", escapeHtml(tag),
+      "<button type=\"button\" class=\"btn-icon\" title=\"Restore tag\" ", actionAttribute("click", ACTIONS.restoreTag), " data-tag-name=\"", escapeHtml(tag),
       "\" aria-label=\"Restore tag ", escapeHtml(tag), "\">", ICON_REVERT, "</button></div>"));
   }
 
@@ -801,11 +827,11 @@ export function generateTagManagerBody(): Markup {
     "<p class=\"wizard-hint\">Create and manage the tag vocabulary. Tags can be assigned to channels via the channel table ",
     "for playlist filtering and organization.</p>",
     "<div class=\"tag-manager-add\">",
-    "<input type=\"text\" id=\"tag-manager-input\" placeholder=\"New tag name\" maxlength=\"", TAG_NAME_MAX_LENGTH, "\" ",
-    "pattern=\"", TAG_NAME_PATTERN, "\" data-keydown-action=\"", ACTIONS.createTagOnEnter, "\" class=\"form-input\">",
-    "<button type=\"button\" class=\"btn btn-tinted\" data-click-action=\"", ACTIONS.createTag, "\">Add</button>",
+    "<input type=\"text\" id=\"", TAG_MANAGER_IDS.input, "\" placeholder=\"New tag name\" maxlength=\"", TAG_NAME_MAX_LENGTH, "\" ",
+    "pattern=\"", TAG_NAME_PATTERN, "\" ", actionAttribute("keydown", ACTIONS.createTagOnEnter), " class=\"form-input\">",
+    "<button type=\"button\" class=\"btn btn-tinted\" ", actionAttribute("click", ACTIONS.createTag), ">Add</button>",
     "</div>",
-    "<div id=\"tag-manager-error\" class=\"wizard-error\" hidden></div>",
+    "<div id=\"", TAG_MANAGER_IDS.error, "\" class=\"wizard-error\" hidden></div>",
     "<div id=\"tag-manager-list\" class=\"tag-manager-list\">",
     (tagListItems.length > 0) ? joinMarkup(tagListItems) : TAG_VOCABULARY_EMPTY,
     "</div>",
@@ -827,7 +853,8 @@ function generateTagManagementModal(): Markup {
       { action: ACTIONS.closeTagManager, label: "Done", position: "right", variant: "primary" }
     ],
     closeAction: ACTIONS.closeTagManager,
-    id: "tag-manager-modal",
+    contentId: TAG_MANAGER_IDS.content,
+    id: TAG_MANAGER_IDS.modal,
     title: "Manage Tags"
   });
 }
@@ -847,19 +874,19 @@ function generateBrowseModal(): Markup {
   return generateWizardModal({
 
     buttons: [
-      { id: "browse-back", label: "Back", position: "left", role: "back", visible: false },
+      { id: BROWSE_DIALOG_IDS.back, label: "Back", position: "left", role: "back", visible: false },
       { label: "Cancel", position: "right", role: "close" },
-      { action: ACTIONS.submitBrowseChannels, id: "browse-add-btn", label: "Apply", position: "right", variant: "primary", visible: false }
+      { action: ACTIONS.submitBrowseChannels, id: BROWSE_DIALOG_IDS.apply, label: "Apply", position: "right", variant: "primary", visible: false }
     ],
-    contentId: "browse-content",
-    dataBlocks: [ generateDataBlock("browse-services-data", providers), generateDataBlock("browse-guide-urls-data", guideUrls) ],
+    contentId: BROWSE_DIALOG_IDS.content,
+    dataBlocks: [ generateDataBlock(BROWSE_SERVICES_DATA, providers), generateDataBlock(BROWSE_GUIDE_URLS_DATA, guideUrls) ],
     description: "Choose which of a service's channels PrismCast may use. A check adds the service as a source for that channel. Unchecking turns that source off, and " +
       "deletes a channel you added on only this service.",
-    id: "browse-modal",
+    id: BROWSE_DIALOG_IDS.dialog,
     size: "wide",
     steps: [ "Service", "Channels" ],
     title: "Browse Channels",
-    titleId: "browse-title"
+    titleId: BROWSE_DIALOG_IDS.title
   });
 }
 
@@ -877,24 +904,24 @@ function generateSetupWizardModal(): Markup {
 
   return generateWizardModal({
 
-    body: html("<div id=\"setup-content\"></div><div id=\"setup-service-list\">", generateServiceList({ idPrefix: "setup", order: offeredServiceOrder() }),
-      "</div>"),
+    body: html("<div id=\"", SETUP_DIALOG_IDS.content, "\"></div><div id=\"", SETUP_DIALOG_IDS.list, "\">", generateServiceList({ idPrefix: "setup",
+      order: offeredServiceOrder() }), "</div>"),
     buttons: [
-      { id: "setup-back", label: "Back", position: "left", role: "back", visible: false },
-      { action: ACTIONS.skipSetup, id: "setup-skip", label: "Skip Setup", position: "right" },
-      { id: "setup-next", label: "Next", position: "right", role: "next", variant: "primary" },
-      { action: ACTIONS.finishSetup, id: "setup-finish", label: "Finish", position: "right", variant: "primary", visible: false }
+      { id: SETUP_DIALOG_IDS.back, label: "Back", position: "left", role: "back", visible: false },
+      { action: ACTIONS.skipSetup, id: SETUP_DIALOG_IDS.skip, label: "Skip Setup", position: "right" },
+      { id: SETUP_DIALOG_IDS.next, label: "Next", position: "right", role: "next", variant: "primary" },
+      { action: ACTIONS.finishSetup, id: SETUP_DIALOG_IDS.finish, label: "Finish", position: "right", variant: "primary", visible: false }
     ],
     contentId: "setup-body",
-    dataAttributes: { "setup-completed": CONFIG.channels.setupCompleted ? "true" : "false" },
-    dataBlocks: [generateDataBlock("setup-services-data", tags)],
+    dataAttributes: { [SETUP_COMPLETED_FLAG]: CONFIG.channels.setupCompleted ? "true" : "false" },
+    dataBlocks: [generateDataBlock(SETUP_SERVICES_DATA, tags)],
     description: "Set up your streaming services: rank the services you have, log in, and choose your channels.",
-    errorId: "setup-error",
-    id: "setup-modal",
+    errorId: SETUP_DIALOG_IDS.error,
+    id: SETUP_DIALOG_IDS.dialog,
     steps: [ "Services", "Log in", "Channels" ],
-    stepsId: "setup-steps",
+    stepsId: SETUP_DIALOG_IDS.steps,
     title: "Service Setup",
-    titleId: "setup-title"
+    titleId: SETUP_DIALOG_IDS.title
   });
 }
 
@@ -987,7 +1014,7 @@ export function channelHealthSentence({ availability, record }: { readonly avail
 
     case "unlisted": {
 
-      return "None of this channel's services is on your list, so it has no available sources.";
+      return NO_SOURCES_SENTENCE;
     }
 
     case "available": {
@@ -1017,11 +1044,11 @@ export function channelHealthSentence({ availability, record }: { readonly avail
  * @param options.value - The value, HTML-escaped, empty for an empty cell.
  * @returns The button's HTML.
  */
-function generateCellButton({ action, content, field, name, value }: { readonly action?: string; readonly content: Markup; readonly field: string;
+function generateCellButton({ action, content, field, name, value }: { readonly action?: ActionName; readonly content: Markup; readonly field: string;
   readonly name: Markup; readonly value: Markup; }): Markup {
 
   return html("<button type=\"button\" class=\"editable-cell-button\" aria-label=\"", escapeHtml(field), " for ", name, ": ", value || "none", "\"",
-    (action === undefined) ? "" : html(" data-click-action=\"", escapeHtml(action), "\" aria-expanded=\"false\""), ">", content, "</button>");
+    (action === undefined) ? "" : html(" ", actionAttribute("click", action), " aria-expanded=\"false\""), ">", content, "</button>");
 }
 
 /**
@@ -1055,7 +1082,7 @@ function generateSourcesCell({ channel, key, ranked, safeName, serviceMeta, walk
     parts.push(serviceDisplaySpan(first.label, icon.domain, icon.iconUrl));
   } else {
 
-    parts.push(html("<em class=\"no-provider-label\">No available sources</em>"));
+    parts.push(html("<em class=\"no-provider-label\">", escapeHtml(NO_SOURCES_LABEL), "</em>"));
   }
 
   // Every source after the first shows as its service's icon alone, read as the first source's is, in walk order behind a joiner the button's label leaves unspoken.
@@ -1084,8 +1111,8 @@ function generateSourcesCell({ channel, key, ranked, safeName, serviceMeta, walk
     parts.push(generateBadge("Ranked automatically", { variant: "tag" }));
   }
 
-  return html("<button type=\"button\" class=\"sources-cell\" aria-label=\"Sources for ", safeName, ": ", accessibleSources, "\" data-click-action=\"",
-    ACTIONS.openChannelSources, "\" data-channel-key=\"", escapeHtml(key), "\">", joinMarkup(parts), "</button>");
+  return html("<button type=\"button\" class=\"sources-cell\" aria-label=\"Sources for ", safeName, ": ", accessibleSources, "\" ",
+    actionAttribute("click", ACTIONS.openChannelSources), " data-channel-key=\"", escapeHtml(key), "\">", joinMarkup(parts), "</button>");
 }
 
 /**
@@ -1154,14 +1181,15 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry,
   const rowTitleAttr = isOverride ? " title=\"Customized from predefined defaults\"" : "";
 
   // The effective tags feed the row data attribute (tag column filter) and the Tags column cell rendering below.
-  const channelTagsAttr = (effectiveTags.length > 0) ? html(" data-channel-tags=\"", escapeHtml(effectiveTags.join(",")), "\"") : "";
+  const tagList = escapeHtml(joinTagList(effectiveTags));
+  const channelTagsAttr = (effectiveTags.length > 0) ? html(" data-channel-tags=\"", tagList, "\"") : "";
 
   // The row's cells stand in the order of the header's columns, the name first and the key beside it, because the page reads a cell's sort value by its header's
   // place.
   const channelLogoUrl = resolveChannelLogo(key) ?? "";
   const logoAttr = channelLogoUrl ? html(" data-logo=\"", escapeHtml(channelLogoUrl), "\"") : "";
 
-  displayLines.push(html("<tr id=\"display-row-", escapedKey, "\"", rowClassAttr, rowTitleAttr, channelTagsAttr, ">"));
+  displayLines.push(html("<tr id=\"", escapeHtml(channelRowId(key)), "\"", rowClassAttr, rowTitleAttr, channelTagsAttr, ">"));
   displayLines.push(html("<td data-sort-value=\"", escapeHtml(getChannelSortKey(channel, key, "name")), "\"", logoAttr,
     "><span class=\"channel-name-cell\">", safeName, "</span></td>"));
   displayLines.push(html("<td class=\"ch-key\" data-sort-value=\"", escapeHtml(getChannelSortKey(channel, key, "key")), "\">", escapedKey, "</td>"));
@@ -1178,7 +1206,7 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry,
   const stationId = channel.stationId ? escapeHtml(channel.stationId) : html();
 
   displayLines.push(html("<td class=\"col-chnum editable-cell\" data-sort-value=\"", escapeHtml(getChannelSortKey(channel, key, "channelNumber")),
-    "\" data-field=\"channelNumber\" data-key=\"", escapedKey, "\" data-value=\"", channelNumber, "\" data-click-action=\"", ACTIONS.startInlineEdit, "\">",
+    "\" data-field=\"channelNumber\" data-key=\"", escapedKey, "\" data-value=\"", channelNumber, "\" ", actionAttribute("click", ACTIONS.startInlineEdit), ">",
     generateCellButton({ content: channelNumber || html("<span class=\"text-muted\">&ndash;</span>"), field: "Channel number", name: safeName,
       value: channelNumber }),
     "</td>"));
@@ -1188,10 +1216,10 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry,
 
   displayLines.push(html("<td class=\"col-hdhr\" data-sort-value=\"", escapeHtml(getChannelSortKey(channel, key, "hdhrEnabled")),
     "\"><input type=\"checkbox\" data-key=\"", escapedKey, "\"", hdhrCheckedAttr,
-    " data-change-action=\"", ACTIONS.toggleHdhr, "\" title=\"Include in HDHomeRun/Plex lineup\"></td>"));
+    " ", actionAttribute("change", ACTIONS.toggleHdhr), " title=\"Include in HDHomeRun/Plex lineup\"></td>"));
 
   displayLines.push(html("<td class=\"col-stationid editable-cell\" data-sort-value=\"", escapeHtml(getChannelSortKey(channel, key, "stationId")),
-    "\" data-field=\"stationId\" data-key=\"", escapedKey, "\" data-value=\"", stationId, "\" data-click-action=\"", ACTIONS.startInlineEdit, "\">",
+    "\" data-field=\"stationId\" data-key=\"", escapedKey, "\" data-value=\"", stationId, "\" ", actionAttribute("click", ACTIONS.startInlineEdit), ">",
     generateCellButton({ content: stationId || html("<span class=\"text-muted\">&ndash;</span>"), field: "Station ID", name: safeName, value: stationId }), "</td>"));
 
   // Profile column: show explicit profile as-is, or the auto-resolved friendly name with "(auto)" suffix in muted style.
@@ -1226,7 +1254,7 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry,
     html("<span class=\"text-muted\">&ndash;</span>");
 
   displayLines.push(html("<td class=\"col-tags editable-cell\" data-sort-value=\"", escapeHtml(getChannelSortKey(channel, key, "tags")),
-    "\" data-key=\"", escapedKey, "\" data-tags=\"", escapeHtml(effectiveTags.join(",")), "\">", generateCellButton({ action: ACTIONS.toggleInlineTagDropdown,
+    "\" data-key=\"", escapedKey, "\" data-tags=\"", tagList, "\">", generateCellButton({ action: ACTIONS.toggleInlineTagDropdown,
       content: tagsHtml, field: "Tags", name: safeName, value: joinMarkup(effectiveTags.map((tag) => escapeHtml(tag)), ", ") }), "</td>"));
 
   // The actions column with its icon buttons, in the order they read: Login, Last tune, Edit, then More, which opens the menu every row shares for the
@@ -1255,8 +1283,8 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry,
     const loginTitle = "Click to log in to this channel's sources." + ((login.status === "untracked") ? "" : " " + loginLabel + loginState);
 
     displayLines.push(html("<button type=\"button\" class=\"btn-icon btn-icon-login", loginColorClass, "\" title=\"", escapeHtml(loginTitle),
-      "\" aria-label=\"Login status for ", safeName, "\" aria-haspopup=\"dialog\" aria-expanded=\"false\" data-click-action=\"", ACTIONS.toggleChannelLoginPanel,
-      "\" data-channel-key=\"", escapedKey, "\">", ICON_LOGIN, "</button>"));
+      "\" aria-label=\"Login status for ", safeName, "\" aria-haspopup=\"dialog\" aria-expanded=\"false\" ", actionAttribute("click", ACTIONS.toggleChannelLoginPanel),
+      " data-channel-key=\"", escapedKey, "\">", ICON_LOGIN, "</button>"));
   } else {
 
     displayLines.push(html("<span class=\"btn-icon-placeholder\"></span>"));
@@ -1270,8 +1298,8 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry,
     const healthTitle = channelHealthSentence({ availability, record });
 
     displayLines.push(html("<button type=\"button\" class=\"btn-icon btn-icon-health", healthColorClass, "\" title=\"", escapeHtml(healthTitle),
-      "\" aria-label=\"Health for ", safeName, "\" aria-haspopup=\"dialog\" aria-expanded=\"false\" data-click-action=\"", ACTIONS.toggleChannelHealthPanel,
-      "\" data-channel-key=\"", escapedKey, "\">", ICON_HEALTH, "</button>"));
+      "\" aria-label=\"Health for ", safeName, "\" aria-haspopup=\"dialog\" aria-expanded=\"false\" ", actionAttribute("click", ACTIONS.toggleChannelHealthPanel),
+      " data-channel-key=\"", escapedKey, "\">", ICON_HEALTH, "</button>"));
   } else {
 
     displayLines.push(html("<span class=\"btn-icon-placeholder\"></span>"));
@@ -1279,7 +1307,7 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry,
 
   // Edit, for every channel.
   displayLines.push(html("<button type=\"button\" class=\"btn-icon btn-icon-edit\" title=\"Edit\" aria-label=\"Edit ", safeName, "\" ",
-    "data-click-action=\"", ACTIONS.showEditForm, "\" data-channel-key=\"", escapedKey, "\">", ICON_EDIT, "</button>"));
+    actionAttribute("click", ACTIONS.showEditForm), " data-channel-key=\"", escapedKey, "\">", ICON_EDIT, "</button>"));
 
   /* More, for every channel, which opens the menu every row shares: its copy pair, then the act the channel takes. A predefined channel takes Disable or Enable
    * whatever its customizations, since its state and its overrides are independent concerns, and one of the user's own takes Delete. The button carries the
@@ -1289,7 +1317,7 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry,
   const act = isPredefined ? (isDisabled ? "enable" : "disable") : "delete";
 
   displayLines.push(html("<button type=\"button\" class=\"btn-icon btn-icon-more\" title=\"More\" aria-label=\"More actions for ", safeName, "\" ",
-    "aria-expanded=\"false\" data-click-action=\"", ACTIONS.toggleMoreMenu, "\" data-channel-key=\"", escapedKey, "\" ", CHANNEL_ACT_ATTRIBUTE, "=\"", act, "\">",
+    "aria-expanded=\"false\" ", actionAttribute("click", ACTIONS.toggleMoreMenu), " data-channel-key=\"", escapedKey, "\" ", CHANNEL_ACT_ATTRIBUTE, "=\"", act, "\">",
     ICON_MORE, "</button>"));
 
   displayLines.push(html("</div>"));
@@ -1502,9 +1530,9 @@ function generateBulkToggleRow({ action, box, count, enabled, label, total, unit
   readonly count: Readonly<Record<string, string>>; readonly enabled: number; readonly label: string; readonly total: number; readonly unit?: string; }): Markup {
 
   return html("<label class=\"provider-option\"><input type=\"checkbox\"",
-    serializeAttrs({ ...box, checked: (total > 0) && (enabled === total), "data-change-action": action }), "> ", escapeHtml(label),
-    "<span class=\"quick-action-count\"", serializeAttrs({ ...count, "data-enabled": String(enabled), "data-total": String(total) }), ">", enabled, " of ",
-    total, escapeHtml(unit), "</span></label>");
+    serializeAttrs({ ...box, checked: checkboxState({ enabled, total }).checked, [ACTION_ATTRIBUTES.change]: action }), "> ", escapeHtml(label),
+    "<span class=\"quick-action-count\"", serializeAttrs({ ...count, "data-enabled": String(enabled), "data-total": String(total) }), ">",
+    escapeHtml(bulkCountText({ enabled, total, unit })), "</span></label>");
 }
 
 /**
@@ -1516,10 +1544,9 @@ function generateBulkToggleRow({ action, box, count, enabled, label, total, unit
 export function generateChannelSummary(): Markup {
 
   const { counts } = buildChannelTableState();
-  const userPortion = (counts.user > 0) ? html(", ", counts.user, " user") : "";
 
   return html("<div class=\"channel-summary\"><span id=\"total-count\">", counts.total, "</span> channels ",
-    "(<span id=\"predefined-count\">", counts.predefined, "</span> predefined<span id=\"user-count\">", userPortion, "</span>) &middot; ",
+    "(<span id=\"predefined-count\">", counts.predefined, "</span> predefined<span id=\"user-count\">", escapeHtml(userCountText(counts.user)), "</span>) &middot; ",
     "<span id=\"enabled-count\">", counts.enabled, "</span> enabled &middot; ",
     "<span id=\"disabled-count\">", counts.disabled, "</span> disabled</div>");
 }
@@ -1556,39 +1583,40 @@ export function generateChannelToolbar(): Markup {
   // Compute initial toggle counts for predefined channel scopes. The server is the single source of truth - the client renders what we return here.
   const scopeCounts = getPredefinedScopeCounts();
 
-  // One toggle row per predefined scope, whose box's change runs bulkTogglePredefined for its scope toward the state the press left the box in. The box shows
-  // the direction that press asked for while its request runs, a further press on it being ignored, and is drawn from its count again once the request settles.
-  const scopes: { count: number; label: string; scope: string; total: number }[] = [
-    { count: scopeCounts.all.enabled, label: "All Predefined", scope: "all", total: scopeCounts.all.total },
-    { count: scopeCounts.east.enabled, label: "East Variants", scope: "east", total: scopeCounts.east.total },
-    { count: scopeCounts.pacific.enabled, label: "Pacific Variants", scope: "pacific", total: scopeCounts.pacific.total }
-  ];
+  // One toggle row per predefined scope, in the menu's order the scope table keeps and under the name it gives, whose box's change runs bulkTogglePredefined for
+  // its scope toward the state the press left the box in. The box shows the direction that press asked for while its request runs, a further press on it being
+  // ignored, and is drawn from its count again once the request settles.
+  for(const scope of Object.keys(PREDEFINED_SCOPES) as PredefinedScope[]) {
 
-  for(const s of scopes) {
+    const { enabled, total } = scopeCounts[scope];
 
-    lines.push(generateBulkToggleRow({ action: ACTIONS.bulkTogglePredefined, box: { "class": "scope-toggle", "data-scope": s.scope }, count: { "data-scope": s.scope },
-      enabled: s.count, label: s.label, total: s.total, unit: " enabled" }));
+    lines.push(generateBulkToggleRow({ action: ACTIONS.bulkTogglePredefined, box: { "class": "scope-toggle", "data-scope": scope }, count: { "data-scope": scope },
+      enabled, label: PREDEFINED_SCOPES[scope], total, unit: SCOPE_COUNT_UNIT }));
   }
 
-  // Divider before column-gated quick actions. Hidden when neither the channel number nor HDHR column is visible.
-  lines.push(html("<div class=\"dropdown-divider\" id=\"quick-action-divider\"",
-    serializeAttrs({ hidden: !visibleCols.has("channelNumber") && !visibleCols.has("hdhrEnabled") }), "></div>"));
+  // The opening of a Quick Actions section an optional column gates, hidden while its column is.
+  const gatedSection = (field: keyof typeof QUICK_ACTION_IDS.sections): Markup => html("<div id=\"", QUICK_ACTION_IDS.sections[field], "\"",
+    serializeAttrs({ hidden: !visibleCols.has(field) }), ">");
+
+  // Divider before column-gated quick actions. Hidden when no column a section is gated on is visible.
+  lines.push(html("<div class=\"dropdown-divider\" id=\"", QUICK_ACTION_IDS.divider, "\"",
+    serializeAttrs({ hidden: !Object.keys(QUICK_ACTION_IDS.sections).some((field) => visibleCols.has(field)) }), "></div>"));
 
   // Auto-number channels - assign sequential channel numbers to visible channels in current sort order. Visible when the channel number column is shown.
-  lines.push(html("<div id=\"quick-action-autonumber\"", serializeAttrs({ hidden: !visibleCols.has("channelNumber") }), ">"));
+  lines.push(gatedSection("channelNumber"));
   lines.push(html("<div class=\"quick-action-row\">"));
   lines.push(html("<span>Auto-number from:</span>"));
   lines.push(html("<input type=\"number\" id=\"auto-number-start\" class=\"auto-number-input\" value=\"1\" min=\"0\" max=\"99999\" ",
     "placeholder=\"Clear\">"));
-  lines.push(html("<button type=\"button\" class=\"btn btn-sm btn-secondary\" data-click-action=\"", ACTIONS.autoNumberChannels,
-    "\" ", menuHideAttributes("quick-actions-menu"), ">Apply</button>"));
+  lines.push(html("<button type=\"button\" class=\"btn btn-sm btn-secondary\" ", actionAttribute("click", ACTIONS.autoNumberChannels),
+    " ", menuHideAttributes("quick-actions-menu"), ">Apply</button>"));
   lines.push(html("</div>"));
   lines.push(html("</div>"));
 
   // HDHR bulk toggle - tri-state checkbox to enable/disable all channels for the HDHomeRun lineup. Visible when the HDHR column is shown.
   const hdhrCounts = getHdhrCounts(listing);
 
-  lines.push(html("<div id=\"quick-action-hdhr\"", serializeAttrs({ hidden: !visibleCols.has("hdhrEnabled") }), ">"));
+  lines.push(gatedSection("hdhrEnabled"));
   lines.push(generateBulkToggleRow({ action: ACTIONS.bulkToggleHdhr, box: { id: "hdhr-bulk-toggle" }, count: { id: "hdhr-bulk-count" }, enabled: hdhrCounts.enabled,
     label: "Include all in HDHR/Plex", total: hdhrCounts.total }));
   lines.push(html("</div>"));
@@ -1625,8 +1653,8 @@ export function generateChannelToolbar(): Markup {
       }
     }
 
-    lines.push(html("<div class=\"dropdown-divider\" id=\"quick-action-tags-divider\"", tagsHidden, "></div>"));
-    lines.push(html("<div id=\"quick-action-tags\"", tagsHidden, ">"));
+    lines.push(html("<div class=\"dropdown-divider\" id=\"", QUICK_ACTION_IDS.tags.divider, "\"", tagsHidden, "></div>"));
+    lines.push(html("<div id=\"", QUICK_ACTION_IDS.tags.section, "\"", tagsHidden, ">"));
     lines.push(html("<div class=\"quick-action-section-label\">Tag Channels</div>"));
 
     for(const tag of tagsVocabulary) {
@@ -1646,18 +1674,19 @@ export function generateChannelToolbar(): Markup {
   lines.push(html("<button type=\"button\" class=\"btn btn-secondary toolbar-icon-btn\" id=\"import-export-btn\" title=\"Import or export channel data\" ",
     "popovertarget=\"import-export-menu\">", ICON_TRANSFER, " Import / Export", chevron, "</button>"));
   lines.push(html("<div class=\"dropdown-menu\" id=\"import-export-menu\" ", menuAttributes("import-export-btn"), ">"));
-  lines.push(html("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" data-click-action=\"", ACTIONS.triggerChannelsImport, "\" ",
+  lines.push(html("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" ", actionAttribute("click", ACTIONS.triggerChannelsImport), " ",
     menuHideAttributes("import-export-menu"), ">", ICON_IMPORT, " Import Channels</button>"));
-  lines.push(html("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" data-click-action=\"", ACTIONS.triggerM3uImport, "\" ",
+  lines.push(html("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" ", actionAttribute("click", ACTIONS.triggerM3uImport), " ",
     menuHideAttributes("import-export-menu"), ">", ICON_IMPORT, " Import M3U Playlist</button>"));
-  lines.push(html("<label class=\"dropdown-option\"><input type=\"checkbox\" id=\"m3u-replace-duplicates\"> Replace duplicates on M3U import</label>"));
+  lines.push(html("<label class=\"dropdown-option\"><input type=\"checkbox\" id=\"", SETTINGS_IDS.backup.m3uReplaceDuplicates,
+    "\"> Replace duplicates on M3U import</label>"));
   lines.push(html("<div class=\"dropdown-divider\"></div>"));
-  lines.push(html("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" data-click-action=\"", ACTIONS.exportChannels, "\" ",
+  lines.push(html("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" ", actionAttribute("click", ACTIONS.exportChannels), " ",
     menuHideAttributes("import-export-menu"), ">", ICON_EXPORT, " Download Channels</button>"));
   lines.push(html("</div>"));
   lines.push(html("</div>"));
   // The file input the M3U import presses on the person's behalf, hidden, as Backup's import inputs are.
-  lines.push(html("<input type=\"file\" id=\"import-m3u-file\" accept=\".m3u,.m3u8\" data-change-action=\"", ACTIONS.importM3u, "\" hidden>"));
+  lines.push(html("<input type=\"file\" id=\"", SETTINGS_IDS.backup.m3uPicker, "\" accept=\".m3u,.m3u8\" ", actionAttribute("change", ACTIONS.importM3u), " hidden>"));
 
   // Manage Channels dropdown - primary channel creation and setup actions.
   lines.push(html("<div class=\"dropdown\">"));
@@ -1665,13 +1694,13 @@ export function generateChannelToolbar(): Markup {
     "popovertarget=\"manage-channels-menu\">", ICON_MANAGE, " Manage Channels", chevron, "</button>"));
   lines.push(html("<div class=\"dropdown-menu\" id=\"manage-channels-menu\" ", menuAttributes("manage-channels-btn"), ">"));
   // The menus' items draw their icons in the one quiet color the stylesheet gives every menu icon.
-  lines.push(html("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" data-click-action=\"", ACTIONS.showAddChannelForm, "\" ",
+  lines.push(html("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" ", actionAttribute("click", ACTIONS.showAddChannelForm), " ",
     menuHideAttributes("manage-channels-menu"), ">", ICON_ADD, " Add Channel</button>"));
-  lines.push(html("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" data-click-action=\"", ACTIONS.openBrowseModal, "\" ",
+  lines.push(html("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" ", actionAttribute("click", ACTIONS.openBrowseModal), " ",
     menuHideAttributes("manage-channels-menu"), ">", ICON_BROWSE, " Browse Service Channels</button>"));
-  lines.push(html("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" data-click-action=\"", ACTIONS.openTagManager, "\" ",
+  lines.push(html("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" ", actionAttribute("click", ACTIONS.openTagManager), " ",
     menuHideAttributes("manage-channels-menu"), ">", ICON_TAG, " Manage Tags</button>"));
-  lines.push(html("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" data-click-action=\"", ACTIONS.openSetupWizard, "\" ",
+  lines.push(html("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" ", actionAttribute("click", ACTIONS.openSetupWizard), " ",
     menuHideAttributes("manage-channels-menu"), ">", ICON_SETUP, " Service Setup</button>"));
   lines.push(html("</div>"));
   lines.push(html("</div>"));
@@ -1722,8 +1751,8 @@ export function generateChannelsPanel(): Markup {
   // The add form, a card hidden until Add Channel shows it.
   lines.push(html("<div id=\"add-channel-form\" class=\"channel-form card\" hidden>"));
   lines.push(html("<h3>Add New Channel</h3>"));
-  lines.push(html("<form id=\"add-channel-form-el\" data-submit-action=\"", ACTIONS.submitChannelFormAdd, "\" data-submit-prevent-default data-keydown-action=\"",
-    ACTIONS.closeChannelFormOnEscape, "\">"));
+  lines.push(html("<form id=\"add-channel-form-el\" ", actionAttribute("submit", ACTIONS.submitChannelFormAdd), " ", PREVENT_DEFAULT_ATTRIBUTES.submit, " ",
+    actionAttribute("keydown", ACTIONS.closeChannelFormOnEscape), ">"));
   lines.push(html("<input type=\"hidden\" name=\"action\" value=\"add\">"));
 
   // Service pills. Clicking a service auto-fills the URL field, which triggers the existing URL-change infrastructure (datalist population, profile
@@ -1745,7 +1774,7 @@ export function generateChannelsPanel(): Markup {
     const pillUrl = addFormGuideUrls[tagInfo.tag] ?? (tagInfo.domain ? "https://" + tagInfo.domain + "/" : "");
 
     lines.push(html("<button type=\"button\" class=\"provider-pill\" data-slug=\"", escapeHtml(tagInfo.tag), "\" data-url=\"", escapeHtml(pillUrl),
-      "\" data-click-action=\"", ACTIONS.selectServicePill, "\">", serviceDisplaySpan(tagInfo.displayName, tagInfo.domain, tagInfo.iconUrl), "</button>"));
+      "\" ", actionAttribute("click", ACTIONS.selectServicePill), ">", serviceDisplaySpan(tagInfo.displayName, tagInfo.domain, tagInfo.iconUrl), "</button>"));
   }
 
   lines.push(html("</div>"));
@@ -1792,7 +1821,7 @@ export function generateChannelsPanel(): Markup {
 
   // Form buttons, the way out ahead of the act, as a dialog's foot sets them.
   lines.push(html("<div class=\"form-buttons\">"));
-  lines.push(html("<button type=\"button\" class=\"btn btn-secondary\" data-click-action=\"", ACTIONS.hideAddChannelForm, "\">Cancel</button>"));
+  lines.push(html("<button type=\"button\" class=\"btn btn-secondary\" ", actionAttribute("click", ACTIONS.hideAddChannelForm), ">Cancel</button>"));
   lines.push(html("<button type=\"submit\" class=\"btn btn-primary\">Add Channel</button>"));
   lines.push(html("</div>"));
 
@@ -1807,7 +1836,7 @@ export function generateChannelsPanel(): Markup {
   // Channels table. Disabled predefined channels are hidden by default and revealed via the "Show disabled" toggle. Table classes dynamically include hide-col-*
   // for each hidden optional column.
   const visibleCols = new Set(CONFIG.channels.visibleColumns);
-  const tableClasses = [ html("channel-table"), html("hide-disabled") ];
+  const tableClasses = [ html("channel-table"), html(SHOW_DISABLED.hidingClass) ];
 
   for(const col of OPTIONAL_COLUMNS) {
 
@@ -1853,12 +1882,15 @@ export function generateChannelsPanel(): Markup {
   for(const hdr of sortableHeaders) {
 
     const field = escapeHtml(hdr.field);
-    const isActive = (sortField === hdr.field);
-    const sortAttr = isActive ? html(" aria-sort=\"", (sortDir === "asc") ? "ascending" : "descending", "\"") : "";
-    const arrow = isActive ? ((sortDir === "asc") ? " &#9650;" : " &#9660;") : "";
+    const marks = (sortField === hdr.field) ? sortMarks(sortDir) : null;
+    const sortAttr = marks ? html(" aria-sort=\"", marks.ariaSort, "\"") : "";
+
+    // The arrow is written as its numeric character reference, so the header's markup stays ASCII. Its type holds glyphs of the basic plane alone, each one code
+    // unit, so its first code unit is its code point.
+    const arrow = marks ? html(" &#", marks.arrow.charCodeAt(0), ";") : "";
 
     lines.push(html("<th class=\"", escapeHtml(hdr.cssClass), " sortable\" data-sort-field=\"", field,
-      "\" data-click-action=\"", ACTIONS.channelTableSort, "\" data-field=\"", field, "\"", sortAttr, ">"));
+      "\" ", actionAttribute("click", ACTIONS.channelTableSort), " data-field=\"", field, "\"", sortAttr, ">"));
     lines.push(html("<button type=\"button\" class=\"sort-label\">", escapeHtml(hdr.label), "<span class=\"sort-arrow\" aria-hidden=\"true\">", arrow,
       "</span></button>"));
 
@@ -1887,8 +1919,8 @@ export function generateChannelsPanel(): Markup {
   lines.push(html("<button type=\"button\" class=\"btn-icon btn-col-picker\" id=\"column-picker-btn\" title=\"Table options\" aria-label=\"Table options\" ",
     "popovertarget=\"column-picker-menu\">", ICON_COLUMNS, "</button>"));
   lines.push(html("<div class=\"dropdown-menu column-picker-menu\" id=\"column-picker-menu\" ", menuAttributes("column-picker-btn"), ">"));
-  lines.push(html("<label class=\"provider-option\"><input type=\"checkbox\" id=\"show-disabled-toggle\" data-change-action=\"", ACTIONS.toggleDisabledVisibility,
-    "\"> Show disabled channels</label>"));
+  lines.push(html("<label class=\"provider-option\"><input type=\"checkbox\" id=\"", SHOW_DISABLED.box, "\" ",
+    actionAttribute("change", ACTIONS.toggleDisabledVisibility), "> Show disabled channels</label>"));
   lines.push(html("<div class=\"dropdown-divider\"></div>"));
 
   for(const col of OPTIONAL_COLUMNS) {
@@ -1896,7 +1928,7 @@ export function generateChannelsPanel(): Markup {
     const checked = visibleCols.has(col.field) ? " checked" : "";
 
     lines.push(html("<label class=\"provider-option\"><input type=\"checkbox\" data-col-class=\"", escapeHtml(col.cssClass), "\" data-col-field=\"",
-      escapeHtml(col.field), "\" data-change-action=\"", ACTIONS.toggleColumn, "\"", checked, "> ", escapeHtml(col.label), "</label>"));
+      escapeHtml(col.field), "\" ", actionAttribute("change", ACTIONS.toggleColumn), checked, "> ", escapeHtml(col.label), "</label>"));
   }
 
   lines.push(html("</div>"));
@@ -1925,7 +1957,7 @@ export function generateChannelsPanel(): Markup {
 
   // Embed channel selector data for datalist population. The page uses this to offer known selector suggestions when the URL matches a multi-channel site
   // like Disney+ or USA Network.
-  lines.push(generateDataBlock("channel-selector-data", buildChannelSelectorData()));
+  lines.push(generateDataBlock(CHANNEL_SELECTOR_DATA, buildChannelSelectorData()));
 
   // Browse Channels modal. The shell is server-rendered using wizard modal CSS classes. The content area (service picker, channel list) is rendered
   // client-side after fetching discovered channels from the services endpoint.
@@ -1939,7 +1971,8 @@ export function generateChannelsPanel(): Markup {
   lines.push(generateTagManagementModal());
 
   // The one channel editor. It stays empty until the server's form lands for the channel a user opens, and the form carries its own footer because Save submits it.
-  lines.push(generateWizardModal({ buttons: [], closeAction: ACTIONS.closeChannelEditor, id: "channel-editor", size: "wide", title: "Edit Channel" }));
+  lines.push(generateWizardModal({ buttons: [], closeAction: ACTIONS.closeChannelEditor, contentId: CHANNEL_EDITOR_IDS.content, id: CHANNEL_EDITOR_IDS.shell,
+    size: "wide", title: "Edit Channel", titleId: CHANNEL_EDITOR_IDS.title }));
 
   // The menus every row shares, each rendered once here beside the others, outside every row, so a patch that rebuilds a row leaves an open one open: the Log in
   // and Channel health panels, the inline tag menu, whose boxes the page checks from the pressed cell's data-tags attribute, and the More menu, whose items act on
@@ -1953,7 +1986,7 @@ export function generateChannelsPanel(): Markup {
 
   for(const [ protocol, label ] of [ [ "hls", "Copy HLS URL" ], [ "mpegts", "Copy MPEG-TS URL" ] ] as const) {
 
-    lines.push(html("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" data-click-action=\"", ACTIONS.copyStreamUrl, "\" data-protocol=\"",
+    lines.push(html("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" ", actionAttribute("click", ACTIONS.copyStreamUrl), " data-protocol=\"",
       escapeHtml(protocol), "\" ", menuHideAttributes(CHANNEL_MENU_IDS.more), ">", ICON_COPY, " ", escapeHtml(label), "</button>"));
   }
 
@@ -1962,7 +1995,7 @@ export function generateChannelsPanel(): Markup {
   for(const { act, action, danger, enabled, icon, label } of CHANNEL_ACT_ITEMS) {
 
     lines.push(html("<button type=\"button\" class=\"dropdown-item dropdown-item-icon", danger ? " dropdown-item-danger" : "", "\"",
-      serializeAttrs({ [CHANNEL_ACT_ATTRIBUTE]: act, "data-click-action": action, "data-enabled": enabled, hidden: true }), " ",
+      serializeAttrs({ [CHANNEL_ACT_ATTRIBUTE]: act, [ACTION_ATTRIBUTES.click]: action, "data-enabled": enabled, hidden: true }), " ",
       menuHideAttributes(CHANNEL_MENU_IDS.more), ">", icon, " ", escapeHtml(label), "</button>"));
   }
 

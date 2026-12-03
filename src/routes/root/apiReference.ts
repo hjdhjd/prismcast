@@ -3,11 +3,12 @@
  * apiReference.ts: The API Reference as data: one table of the documented routes, each group's heading, index line and introduction, the example after the
  * last group, the list of the routes the reference leaves out, and the renderer that composes the reference's blocks, the pieces of Help's API section, from them.
  */
+import { BYTES_PER_MEGABYTE, escapeHtml, html, joinMarkup } from "../../utils/index.ts";
 import { DEFAULT_LOG_ENTRIES, MAX_LOG_ENTRIES } from "../logs.ts";
-import { escapeHtml, html, joinMarkup } from "../../utils/index.ts";
 import type { HelpPiecesOf } from "./help/outline.shared.ts";
 import type { Markup } from "../../utils/index.ts";
 import type { Nullable } from "../../types/index.ts";
+import { PLAYLIST_FILTER } from "../playlist.shared.ts";
 import { REACTIVITY_BADGES } from "../config/vocabulary.ts";
 import { REQUEST_BODY_LIMIT_BYTES } from "../requestPipeline.ts";
 import { getProviderModuleInfo } from "../../browser/channelSelection.ts";
@@ -96,13 +97,14 @@ export function apiRoutes(): readonly ApiRoute[] {
       "Optional query parameters: ",
       "<code>?service=</code> keeps the channels whose first source in your order is one of these services, ahead of any source PrismCast tries last because it ",
       "cannot play right now. On its own, it does not change which service a tune uses. ",
-      "Examples: <code>?service=yttv</code>, <code>?service=yttv,sling</code>, <code>?service=-hulu</code>. ",
+      "Examples: <code>?service=yttv</code>, <code>?service=yttv", PLAYLIST_FILTER.separator, "sling</code>, <code>?service=", PLAYLIST_FILTER.excludeMark,
+      "hulu</code>. ",
       "<code>?fallback=off</code> tunes each listed channel from the first source in your order alone, with no fallback to another source, so a channel whose first ",
       "source cannot play fails at once with the reason. The playlist lists the same channels with or without it. ",
       "<code>?sort=</code> overrides sort field (<code>name</code>, <code>key</code>, <code>channelNumber</code>, <code>service</code>,",
       "<code>profile</code>, <code>stationId</code>, <code>channelSelector</code>). ",
       "<code>?direction=</code> overrides sort direction (<code>asc</code> or <code>desc</code>). ",
-      "<code>?tag=</code> keeps the channels with any of the listed tags, or leaves them out when each starts with <code>-</code>. ",
+      "<code>?tag=</code> keeps the channels with any of the listed tags, or leaves them out when each starts with <code>", PLAYLIST_FILTER.excludeMark, "</code>. ",
       "All parameters are optional and can be combined."), group: "api-playlist", linked: true, method: "GET", path: "/playlist" },
 
     // Channels.
@@ -367,7 +369,7 @@ export function generateApiReferenceBlocks(): ApiReferenceBlock[] {
 
     "<div class=\"section\">",
     html("<p>PrismCast provides a RESTful HTTP API for streaming, management, and diagnostics. Request bodies are JSON of up to ",
-      REQUEST_BODY_LIMIT_BYTES / (1024 * 1024), " MB, and a route that reads a body refuses a request without one with status 400.</p>"),
+      REQUEST_BODY_LIMIT_BYTES / BYTES_PER_MEGABYTE, " MB, and a route that reads a body refuses a request without one with status 400.</p>"),
     "<div class=\"api-index\">",
     ...API_GROUPS.map((group) => joinMarkup([
 

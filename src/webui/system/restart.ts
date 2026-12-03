@@ -4,30 +4,35 @@
  * the Overview's Restart, and the wait for the server to come back.
  */
 import { dismissToast, showToast } from "../kit/toast.ts";
-import { failureSentence, readAnswer, refusalSentence, requestAnswer, requestOutcome, thrownMessage } from "../kit/answers.ts";
+import { failedRequestSentence, refusalSentence, requestAnswer, requestOutcome, sendBodiless } from "../kit/answers.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { Answer } from "../kit/answers.ts";
+import type { DialogOpenOptions } from "../kit/modal.ts";
 import type { Nullable } from "../../types/common.shared.ts";
+import { RESTART_DIALOG_IDS } from "../../routes/root/restartDialog.shared.ts";
 import { RESTART_OPENINGS } from "../../routes/config/vocabulary.shared.ts";
-import type { ToastType } from "../kit/toast.ts";
+import type { ToastType } from "../../routes/components.shared.ts";
 import { askQuestion } from "../kit/question.ts";
 import { modalDialog } from "../kit/modal.ts";
 import { pageElement } from "../kit/dom.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 import { settingsData } from "../settings/data.ts";
 import { showToastAfterReload } from "./pendingToast.ts";
+import { startPolling } from "./poll.ts";
 
 /* A restart settles through its opener's step: a save's, an upgrade's and the Overview's in place, an import's by a reload carrying its toast, because an import
  * can change every field, the grey-outs and the channel table at once. The dialog's pending restart, which is the opener's settle step while the dialog is open
  * and null otherwise, and the restart wait are state of their own, since they can stand at once. The dialog's cancel, its forced restart and the automatic
  * restart at zero streams each end the pending restart before acting, so every way the dialog ends settles as its opener would. The wait holds its Restarting
- * toast, which stays until it is closed, and every end of the wait dismisses it: the server back, the give-up, and a wait that takes its place.
+ * toast, which stays until it is closed, and gives up once RESTART_WAIT_MS has passed since it started, through a time limit of the platform's that no health
+ * request moves. Every end of the wait, the server back, the give-up and a wait that takes its place, dismisses the toast, removes the give-up and aborts a
+ * health request still waiting on its answer, which then settles nothing.
  *
  * The stream count is the status display's, which the dialog and the upgrade read through the reader the status display registers here as its start-up ends,
  * because the status display stands above them. Its read throws by name until the status display has started and its status stream's next snapshot has
  * landed, a lost status stream marking the count unknown again, so an unknown count never reads as zero: zero is the count that starts a deferred restart, and
  * the throw leaves the restart waiting in its dialog, for the user's own answer or for a snapshot that shows no stream. The Overview's Restart and the upgrade
- * each ask first through that throw, in a question that names no number and opens on the one sentence they share.
+ * each ask first through that throw, in one question that names no number and opens on the one sentence they share.
  */
 
 /**
@@ -35,25 +40,27 @@ import { showToastAfterReload } from "./pendingToast.ts";
  */
 export type RestartSettle = (message: string, type: ToastType) => void;
 
-// How many polls the restart wait makes before it gives up, one a second.
-const RESTART_WAIT_TRIES = 30;
+// How long the restart wait runs before it gives up, in milliseconds, which its give-up sentence states in seconds.
+const RESTART_WAIT_MS = 30000;
 
 // How often the restart wait polls the server's health, in milliseconds.
 const RESTART_POLL_MS = 1000;
 
+// The words a failed or refused restart request opens with, whichever restart the page sent it for.
+const RESTART_FAILURE = "Failed to restart";
+
+// The sentence a question asked while the stream count is unknown opens with, ahead of what the act it asks about would interrupt.
+const UNKNOWN_STREAM_COUNT_OPENING = "The active stream count is unavailable.";
+
 // The settle step of the restart the dialog holds, or null while the dialog is closed.
 let pendingRestart: Nullable<RestartSettle> = null;
 
-// The restart wait: its poll and the Restarting toast it holds, or null while no wait runs.
-let restartWait: Nullable<{ readonly poll: number; readonly toast: Nullable<HTMLElement> }> = null;
+// The restart wait: the controller whose abort ends its give-up and its health request, the step that stops its poll and the Restarting toast it holds, or null
+// while no wait runs.
+let restartWait: Nullable<{ readonly controller: AbortController; readonly stopPolling: () => void; readonly toast: Nullable<HTMLElement> }> = null;
 
 // The reader of the status display's stream count, or null until the page registers it.
 let streamCountReader: Nullable<() => number> = null;
-
-/**
- * The sentence a question asked while the stream count is unknown opens with, ahead of what the act it asks about would interrupt.
- */
-export const UNKNOWN_STREAM_COUNT_OPENING = "The active stream count is unavailable.";
 
 /**
  * Registers the reader of the status display's stream count.
@@ -101,12 +108,12 @@ function endPendingRestart(): Nullable<RestartSettle> {
   }
 
   pendingRestart = null;
-  modalDialog.close(pageElement("#restart-dialog", HTMLDialogElement));
+  modalDialog.close(pageElement("#" + RESTART_DIALOG_IDS.dialog, HTMLDialogElement));
 
   return settle;
 }
 
-// Ends the restart wait: stops its poll and dismisses its toast.
+// Ends the restart wait: stops its poll, aborts its controller, which removes its give-up and aborts a health request still out, and dismisses its toast.
 function endRestartWait(): void {
 
   if(restartWait === null) {
@@ -114,7 +121,8 @@ function endRestartWait(): void {
     return;
   }
 
-  window.clearInterval(restartWait.poll);
+  restartWait.stopPolling();
+  restartWait.controller.abort();
 
   if(restartWait.toast) {
 
@@ -125,49 +133,48 @@ function endRestartWait(): void {
 }
 
 /**
- * Waits for the server to come back by polling its health once a second, then reloads the page carrying a toast that says so. A wait that gives up dismisses its
- * Restarting toast and settles through its opener's step, and a wait started while another polls replaces it, that wait's toast dismissed.
+ * Waits for the server to come back by polling its health every RESTART_POLL_MS, one request at a time, then reloads the page carrying a toast that says so. The
+ * wait gives up once RESTART_WAIT_MS has passed since it started, however long a health request takes: it dismisses its Restarting toast, aborts the request
+ * still out and settles through its opener's step. Each request carries the wait's own signal, so whichever way the wait ends, a request still out settles
+ * nothing, and a wait started while another runs replaces it, that wait's toast dismissed and its give-up removed.
  * @param settle - The opener's settle step.
  */
 export function waitForServerRestart(settle: RestartSettle): void {
 
-  let attempts = 0;
-
   endRestartWait();
+
+  const controller = new AbortController();
 
   const poll = async (): Promise<void> => {
 
-    attempts++;
+    let healthy = false;
 
+    // Only the health request is tried, so a throw ending the wait reaches the console as itself rather than as a server still down.
     try {
 
-      const response = await fetch("/health");
-
-      if(response.ok) {
-
-        endRestartWait();
-        showToastAfterReload("Server restarted.", "success");
-
-        return;
-      }
+      healthy = (await fetch("/health", { signal: controller.signal })).ok;
     } catch {
 
-      // A request that throws is a server still down, and it counts as a try below as an unhealthy answer does.
+      // A request that throws is a server still down, and so is one the wait's end aborted.
     }
 
-    if(attempts >= RESTART_WAIT_TRIES) {
+    if(healthy) {
 
       endRestartWait();
-      settle("Server did not restart within 30 seconds. Please check the server manually.", "error");
+      showToastAfterReload("Server restarted.", "success");
     }
   };
 
-  const toast = showToast("Restarting server...", { busy: true, duration: 0, type: "info" });
+  // The give-up listens for the limit's run-out under the wait's own signal, so every end of the wait removes it as it aborts the request still out.
+  AbortSignal.timeout(RESTART_WAIT_MS).addEventListener("abort", () => {
 
-  restartWait = { poll: window.setInterval(() => {
+    endRestartWait();
+    settle("Server did not restart within " + String(RESTART_WAIT_MS / 1000) + " seconds. Please check the server manually.", "error");
+  }, { once: true, signal: controller.signal });
 
-    void poll();
-  }, RESTART_POLL_MS), toast };
+  const toast = showToast("Restarting server...", { busy: true, type: "info" });
+
+  restartWait = { controller, stopPolling: startPolling(poll, RESTART_POLL_MS), toast };
 }
 
 // Settles the dialog's restart when it did not start: the sentence saying why, then the advice to restart by hand, the first sentence closed where it ends open.
@@ -182,22 +189,18 @@ function settleUnstartedRestart(settle: RestartSettle, sentence: string): void {
  */
 async function requestRestart(): Promise<Answer> {
 
-  return readAnswer(await fetch("/config/restart-now", { method: "POST" }));
+  return sendBodiless("POST", "/config/restart-now");
 }
 
 // Starts the restart the dialog held once the last stream has ended. A refused request settles as a failed one does, each saying why, so the user learns the
 // restart did not happen.
 async function triggerRestart(settle: RestartSettle): Promise<void> {
 
-  const failure = "Failed to trigger restart";
-
   await requestOutcome(requestRestart, {
 
     fail: (error) => {
 
-      // eslint-disable-next-line no-console -- The settle step says why the restart did not start, so the console alone carries the whole error.
-      console.error("Restart request failed.", error);
-      settleUnstartedRestart(settle, failureSentence(failure, thrownMessage(error)));
+      settleUnstartedRestart(settle, failedRequestSentence(RESTART_FAILURE, error));
     },
     land: () => {
 
@@ -205,7 +208,7 @@ async function triggerRestart(settle: RestartSettle): Promise<void> {
     },
     refuse: (answer) => {
 
-      settleUnstartedRestart(settle, refusalSentence(failure, answer));
+      settleUnstartedRestart(settle, refusalSentence(RESTART_FAILURE, answer));
     }
   });
 }
@@ -220,7 +223,7 @@ export function updateRestartDialogStatus(): void {
 
   const count = readStreamCount();
 
-  pageElement("#restart-stream-count", HTMLElement).textContent = String(count);
+  pageElement("#" + RESTART_DIALOG_IDS.count, HTMLElement).textContent = String(count);
 
   if(count !== 0) {
 
@@ -236,12 +239,10 @@ export function updateRestartDialogStatus(): void {
 }
 
 /**
- * How the restart dialog opens: the sentence it opens with and the control its close gives the focus back to.
+ * How the restart dialog opens: the sentence it opens with and the control its close gives the focus back to, none for a save or an import that has finished,
+ * which leaves no control to return to.
  */
-export interface PendingRestartOptions {
-
-  // The control the dialog's close gives the focus back to, none for a save or an import that has finished, which leaves no control to return to.
-  readonly opener?: Nullable<HTMLElement>;
+export interface PendingRestartOptions extends Pick<DialogOpenOptions, "opener"> {
 
   // The sentence the dialog opens with, which says why the restart waits: a save's, that the save landed, when absent.
   readonly opening?: string;
@@ -258,36 +259,62 @@ export function showPendingRestartDialog(streamCount: number, settle: RestartSet
   { opener = null, opening = RESTART_OPENINGS.saved }: PendingRestartOptions = {}): void {
 
   pendingRestart = settle;
-  pageElement("#restart-opening", HTMLElement).textContent = opening;
-  pageElement("#restart-stream-count", HTMLElement).textContent = String(streamCount);
-  modalDialog.open(pageElement("#restart-dialog", HTMLDialogElement), { opener });
+  pageElement("#" + RESTART_DIALOG_IDS.opening, HTMLElement).textContent = opening;
+  pageElement("#" + RESTART_DIALOG_IDS.count, HTMLElement).textContent = String(streamCount);
+  modalDialog.open(pageElement("#" + RESTART_DIALOG_IDS.dialog, HTMLDialogElement), { opener });
   updateRestartDialogStatus();
+}
+
+/**
+ * Asks whether an act that would interrupt running streams goes ahead, in the one question the Overview's Restart and the upgrade ask: titled for the act, with
+ * the act's button and Cancel as its way out.
+ * @param act - The act's name, such as "Restart", which titles the question and labels its act's button.
+ * @param sentence - The question's sentence.
+ * @param opener - The control the question's close gives the focus back to, none when absent.
+ * @returns Whether the user agreed.
+ */
+export async function askToInterrupt(act: string, sentence: string, opener: Nullable<HTMLElement>): Promise<boolean> {
+
+  return askQuestion({ act, opener, sentence, title: act + " PrismCast?", variant: "success", wayOut: "Cancel" }).answer;
+}
+
+/**
+ * Reads how many streams are running ahead of an act that would interrupt them, asking first while the count is unknown. That question names no number and opens
+ * on UNKNOWN_STREAM_COUNT_OPENING, because an unknown count never reads as zero, and its yes reads as a count of zero, so the act goes ahead as with no stream.
+ * @param options - The act and the control its question gives the focus back to.
+ * @param options.act - The act's name, such as "Restart".
+ * @param options.gerund - The act's gerund, such as "Restarting", which the question's sentence says would interrupt the streams.
+ * @param options.opener - The control the question's close gives the focus back to, none when absent.
+ * @returns The stream count, zero when the count is unknown and the user agrees, or null when the user declines.
+ */
+export async function streamCountOrAsk({ act, gerund, opener }: { readonly act: string; readonly gerund: string;
+  readonly opener: Nullable<HTMLElement>;
+}): Promise<Nullable<number>> {
+
+  try {
+
+    return readStreamCount();
+  } catch {
+
+    return (await askToInterrupt(act, UNKNOWN_STREAM_COUNT_OPENING + " " + gerund + " will interrupt any streams that are running.", opener)) ? 0 : null;
+  }
 }
 
 /**
  * Restarts PrismCast from the Overview's Restart, which shows where PrismCast runs as a service and saved settings wait on a restart. With a stream running it
  * opens Restart Required, whose opening says those settings wait on a restart, so the restart waits for the last stream to end or for Restart Now; with none it
  * restarts at once and waits for the server to come back. A refused or failed request says why in one toast. The stream count throws by name while it is unknown,
- * before the status display has started or its status stream's next snapshot has landed, so a press then asks first, in the upgrade question's look and naming
- * no number, as an unknown count never reads as zero, and an answer of Restart restarts at once as a count of zero does.
+ * before the status display has started or its status stream's next snapshot has landed, so a press then asks first through streamCountOrAsk, naming no number,
+ * as an unknown count never reads as zero, and an answer of Restart restarts at once as a count of zero does.
  * @param opener - The Restart pressed, which the dialog's close and the question's give the focus back to.
  */
 export async function restartFromOverview(opener: HTMLElement): Promise<void> {
 
-  let count: number;
+  const count = await streamCountOrAsk({ act: "Restart", gerund: "Restarting", opener });
 
-  try {
+  if(count === null) {
 
-    count = readStreamCount();
-  } catch {
-
-    if(!(await askQuestion({ act: "Restart", opener, sentence: UNKNOWN_STREAM_COUNT_OPENING + " Restarting will interrupt any streams that are running.",
-      title: "Restart PrismCast?", variant: "success", wayOut: "Cancel" }).answer)) {
-
-      return;
-    }
-
-    count = 0;
+    return;
   }
 
   if(count > 0) {
@@ -297,7 +324,7 @@ export async function restartFromOverview(opener: HTMLElement): Promise<void> {
     return;
   }
 
-  const answer = await requestAnswer(requestRestart, { failure: "Failed to restart" });
+  const answer = await requestAnswer(requestRestart, { failure: RESTART_FAILURE });
 
   if(answer) {
 
@@ -330,15 +357,11 @@ export async function forceRestart(): Promise<void> {
     return;
   }
 
-  const failure = "Failed to restart";
-
   await requestOutcome(requestRestart, {
 
     fail: (error) => {
 
-      // eslint-disable-next-line no-console -- The settle step says why the restart failed, so the console alone carries the whole error.
-      console.error("Forced restart request failed.", error);
-      settle(failureSentence(failure, thrownMessage(error)), "error");
+      settle(failedRequestSentence(RESTART_FAILURE, error), "error");
     },
     land: () => {
 
@@ -346,7 +369,7 @@ export async function forceRestart(): Promise<void> {
     },
     refuse: (answer) => {
 
-      settle(refusalSentence(failure, answer), "error");
+      settle(refusalSentence(RESTART_FAILURE, answer), "error");
     }
   });
 }

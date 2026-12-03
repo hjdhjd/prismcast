@@ -3,11 +3,11 @@
  * streams.ts: Stream management routes for PrismCast.
  */
 import type { Express, Request, Response } from "express";
-import type { StreamHealthStatus, SystemStatus } from "../streaming/statusEmitter.shared.ts";
+import type { StreamHealthStatus, StreamStatus, SystemStatus } from "../streaming/statusEmitter.shared.ts";
 import { collectLoginChecks, refreshLoginAlert } from "./root/loginAlert.ts";
 import { emitCurrentSystemStatus, readProcessStatus } from "../browser/index.ts";
 import { getAllStreams, getStream, getStreamCount, getStreamMemoryUsage } from "../streaming/registry.ts";
-import { getStatusSnapshot, getStreamStatus, subscribeToStatus } from "../streaming/statusEmitter.ts";
+import { getStatusSnapshot, getStreamStatus, streamDurationAt, subscribeToStatus } from "../streaming/statusEmitter.ts";
 import { sendNotFoundError, sendSuccess, sendValidationError } from "./config/http/envelope.ts";
 import { CONFIG } from "../config/index.ts";
 import type { ClientTypeCount } from "../streaming/clients.shared.ts";
@@ -38,10 +38,27 @@ export function readSystemStatus(): SystemStatus {
 }
 
 /**
+ * Reads the stream statuses a page opens on: each status the emitter holds, its running time counted at the connect from its stream's monotonic start, since a
+ * stored status carries the count of its last send. A status whose stream has left the registry keeps its stored count, which production never meets, because a
+ * stream's end removes its entry and its status in one frame. The stored statuses are left as they are.
+ * @param nowMonotonic - The connect's monotonic reading, in milliseconds.
+ * @returns The statuses.
+ */
+function readStreamStatuses(nowMonotonic: number): StreamStatus[] {
+
+  return getStatusSnapshot().streams.map((status) => {
+
+    const entry = getStream(status.id);
+
+    return entry ? { ...status, duration: streamDurationAt(entry.startMonotonic, nowMonotonic) } : status;
+  });
+}
+
+/**
  * Configures the stream management endpoints: listing, termination, and real-time status.
  * @param app - The Express application.
- * @param clock - The clock the stream listing reads its instant from and the status stream's heartbeat arms on. The route aggregator omits it and takes the
- *   system clock.
+ * @param clock - The clock the stream listing and the snapshot read their monotonic reading from and the status stream's heartbeat arms on. The route
+ *   aggregator omits it and takes the system clock.
  */
 export function setupStreamsEndpoint(app: Express, clock: Clock = systemClock): void {
 
@@ -54,7 +71,7 @@ export function setupStreamsEndpoint(app: Express, clock: Clock = systemClock): 
 
   app.get("/streams", (_req: Request, res: Response): void => {
 
-    const now = clock.now();
+    const nowMonotonic = clock.monotonic();
 
     const streams: {
       channel: Nullable<string>;
@@ -81,7 +98,7 @@ export function setupStreamsEndpoint(app: Express, clock: Clock = systemClock): 
         channel: streamInfo.channelName,
         clientCount: status?.clientCount ?? 0,
         clients: status?.clients ?? [],
-        duration: Math.round((now - streamInfo.startTime) / 1000),
+        duration: streamDurationAt(streamInfo.startMonotonic, nowMonotonic),
         escalationLevel: status?.escalationLevel ?? 0,
         health: status?.health ?? "healthy",
         id: streamInfo.id,
@@ -147,10 +164,10 @@ export function setupStreamsEndpoint(app: Express, clock: Clock = systemClock): 
      * from their own refresh, which keeps what it sends as what the open pages hold, so the view a login renders after a verified sign-in's silent lapse
      * differs from it and reaches every page. Each refresh runs ahead of this page's subscription, so a change it finds reaches the pages already open while
      * this page receives it once, in the snapshot. The system status carries the process's uptime and memory as they stand at the connect rather than as the
-     * dedupe last let them through.
+     * dedupe last let them through, and each stream its running time as it stands at the connect.
      */
-    sse.sendEvent("snapshot", { ...getStatusSnapshot(), channelPatch: buildSnapshotChannelPatch(), loginAlert: refreshLoginAlert(),
-      loginChecks: collectLoginChecks(), overviewFacts: refreshOverviewFacts(), system: readSystemStatus() } satisfies SnapshotEvent);
+    sse.sendEvent("snapshot", { channelPatch: buildSnapshotChannelPatch(), loginAlert: refreshLoginAlert(), loginChecks: collectLoginChecks(),
+      overviewFacts: refreshOverviewFacts(), streams: readStreamStatuses(clock.monotonic()), system: readSystemStatus() } satisfies SnapshotEvent);
 
     // Subscribe to status events and forward them to the client; the heartbeat is owned by installSseStream.
     const unsubscribe = subscribeToStatus((eventType, data) => { sse.sendEvent(eventType, data); });

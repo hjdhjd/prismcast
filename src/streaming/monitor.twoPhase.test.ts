@@ -273,6 +273,7 @@ const streamInfo = (numericStreamId: number, clock: TestClock, settings: StreamS
   numericStreamId,
   serviceName: "two-phase-test",
   settings,
+  startMonotonic: clock.monotonic(),
   startTime: clock.now()
 });
 

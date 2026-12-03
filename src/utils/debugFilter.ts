@@ -2,6 +2,8 @@
  *
  * debugFilter.ts: Category-based debug log filtering for PrismCast.
  */
+import { parseDebugPattern, patternEnablesCategory } from "./debugFilter.shared.ts";
+import type { ParsedDebugPattern } from "./debugFilter.shared.ts";
 
 /* The debug filter provides category-based control over debug log output, inspired by the `debug` npm package. Categories use colon-separated namespaces
  * (e.g., "tuning:hulu", "recovery:tab") and the PRISMCAST_DEBUG environment variable accepts comma-separated patterns with wildcard and exclusion support.
@@ -15,93 +17,25 @@
  *   PRISMCAST_DEBUG=tuning:hulu          Only Hulu tuning messages.
  *   PRISMCAST_DEBUG=recovery             All recovery sub-categories (recovery:tab, recovery:nav, etc.).
  *   PRISMCAST_DEBUG=*,-streaming:ffmpeg,-streaming:segmenter  Everything except FFmpeg and segmenter messages.
+ *
+ * The grammar and the match live in debugFilter.shared.ts, which the /debug page reads too, so the boxes a typed pattern checks there are the categories this
+ * filter enables. This module holds the filter the process applies and the canonical form a pattern is stored in.
  */
 
 // Whether any filter pattern is configured at all, an exclude-only pattern that enables no category included. Fast-path check avoids category string work when
 // no pattern is configured.
 let anyEnabled = false;
 
-// Whether wildcard (*) was specified - all categories pass unless explicitly excluded.
-let wildcardEnabled = false;
-
-// Categories to include (exact or prefix match). Reassigned wholesale by initDebugFilter from a freshly parsed pattern, so it is a let rather than a const.
-let includeSet = new Set<string>();
-
-// Categories to exclude (exact or prefix match). Takes priority over includes and wildcard. Reassigned wholesale by initDebugFilter.
-let excludeSet = new Set<string>();
-
-/**
- * Checks whether a category matches any pattern in the given set. A pattern matches if it equals the category exactly or if the category starts with the pattern
- * followed by a colon (prefix match for sub-categories).
- * @param category - The category to check.
- * @param patterns - The set of patterns to match against.
- * @returns True if the category matches any pattern.
- */
-function matchesAny(category: string, patterns: Set<string>): boolean {
-
-  if(patterns.has(category)) {
-
-    return true;
-  }
-
-  for(const pattern of patterns) {
-
-    if(category.startsWith(pattern + ":")) {
-
-      return true;
-    }
-  }
-
-  return false;
-}
-
-/**
- * The structured form of a parsed filter pattern: the wildcard flag plus the include and exclude category sets. Shared by the runtime filter (initDebugFilter
- * stores it as module state) and the pure canonicalizer (canonicalizeDebugPattern), so the parse and the re-emission live in one place each.
- */
-interface ParsedPattern {
-
-  readonly excludes: Set<string>;
-  readonly includes: Set<string>;
-  readonly wildcard: boolean;
-}
-
-/**
- * Parses a comma-separated pattern string into its structured form. Pure: it allocates fresh sets and never touches module state, so it is safe to call for
- * canonicalization independently of applying the filter. Whitespace around commas is trimmed and empty tokens are dropped; duplicate tokens collapse via the sets.
- * @param pattern - Comma-separated list of category patterns (e.g., "tuning:hulu,recovery,-streaming:ffmpeg").
- * @returns The parsed wildcard flag and include/exclude sets.
- */
-function parsePattern(pattern: string): ParsedPattern {
-
-  const excludes = new Set<string>();
-  const includes = new Set<string>();
-  let wildcard = false;
-
-  for(const part of pattern.split(",").map((p) => p.trim()).filter((p) => p.length > 0)) {
-
-    if(part === "*") {
-
-      wildcard = true;
-    } else if(part.startsWith("-")) {
-
-      excludes.add(part.substring(1));
-    } else {
-
-      includes.add(part);
-    }
-  }
-
-  return { excludes, includes, wildcard };
-}
+// The parsed pattern the filter applies. Replaced wholesale by initDebugFilter from a freshly parsed pattern, so it is a let rather than a const.
+let activeFilter: ParsedDebugPattern = parseDebugPattern("");
 
 /**
  * Re-emits a parsed pattern as its canonical string form: wildcard first, then excludes (prefixed with "-"), then includes, comma-joined. Pure inverse of
- * parsePattern, shared by getCurrentPattern (formatting module state) and canonicalizeDebugPattern (formatting a freshly parsed pattern).
+ * parseDebugPattern, shared by getCurrentPattern (formatting module state) and canonicalizeDebugPattern (formatting a freshly parsed pattern).
  * @param parsed - The parsed pattern to format.
  * @returns The canonical comma-separated pattern string ("" when nothing is configured).
  */
-function formatPattern(parsed: ParsedPattern): string {
+function formatPattern(parsed: ParsedDebugPattern): string {
 
   const parts: string[] = [];
 
@@ -129,12 +63,8 @@ function formatPattern(parsed: ParsedPattern): string {
  */
 export function initDebugFilter(pattern: string): void {
 
-  const parsed = parsePattern(pattern);
-
-  includeSet = parsed.includes;
-  excludeSet = parsed.excludes;
-  wildcardEnabled = parsed.wildcard;
-  anyEnabled = parsed.wildcard || (parsed.includes.size > 0) || (parsed.excludes.size > 0);
+  activeFilter = parseDebugPattern(pattern);
+  anyEnabled = activeFilter.wildcard || (activeFilter.includes.size > 0) || (activeFilter.excludes.size > 0);
 }
 
 /**
@@ -145,7 +75,7 @@ export function initDebugFilter(pattern: string): void {
  */
 export function canonicalizeDebugPattern(pattern: string): string {
 
-  return formatPattern(parsePattern(pattern));
+  return formatPattern(parseDebugPattern(pattern));
 }
 
 /**
@@ -160,18 +90,7 @@ export function isCategoryEnabled(category: string): boolean {
     return false;
   }
 
-  // Excludes always win, even over wildcard.
-  if(matchesAny(category, excludeSet)) {
-
-    return false;
-  }
-
-  if(wildcardEnabled) {
-
-    return true;
-  }
-
-  return matchesAny(category, includeSet);
+  return patternEnablesCategory(activeFilter, category);
 }
 
 /**
@@ -195,7 +114,7 @@ export function getCurrentPattern(): string {
     return "";
   }
 
-  return formatPattern({ excludes: excludeSet, includes: includeSet, wildcard: wildcardEnabled });
+  return formatPattern(activeFilter);
 }
 
 // Debug Category Registry.

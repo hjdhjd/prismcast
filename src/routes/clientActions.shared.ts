@@ -1,7 +1,10 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * clientActions.shared.ts: Typed identifiers for the project-wide client-side action dispatcher, which the server's markup and the page's code read.
+ * clientActions.shared.ts: Typed identifiers for the project-wide client-side action dispatcher, and the attributes that carry them for each event it routes
+ * with the writer of an action's attribute, which the server's markup and the page's code read.
  */
+import type { Markup } from "../utils/markup.shared.ts";
+import { html } from "../utils/markup.shared.ts";
 
 /* This module is the single source of truth for client-side action names. The values are the kebab-case identifiers the dispatcher in webui/kit/actions.ts
  * routes events against (data-<event>-action="name", registerAction(ACTIONS.<key>, handler)); the keys are camelCase identifiers callers use to reference them
@@ -20,8 +23,8 @@
  * Conventions for adding a new action:
  *   1. Choose a kebab-case identifier that names the action's intent (verb-object), not the function it calls. Examples: "save-profile", "open-tag-manager".
  *   2. Add a camelCase key here whose string value is that identifier. Keep the list alphabetical by key.
- *   3. Reference ACTIONS.<key> in the renderer's data-<event>-action emission AND in the registerAction call of the start-up of the feature that owns the
- *      action. Never re-type the string.
+ *   3. Reference ACTIONS.<key> in the markup's actionAttribute(<event>, ACTIONS.<key>) AND in the registerAction call of the start-up of the feature that owns
+ *      the action. Never re-type the string.
  */
 export const ACTIONS = {
 
@@ -89,6 +92,7 @@ export const ACTIONS = {
   openTagManager: "open-tag-manager",
   openWizard: "open-wizard",
   pickBrowseService: "pick-browse-service",
+  previewServicePack: "preview-service-pack",
   reloadLogs: "reload-logs",
   removeSourceRow: "remove-source-row",
   resetAllToDefaults: "reset-all-to-defaults",
@@ -160,3 +164,49 @@ export const ACTIONS = {
  * plain string rather than this union; adopting ActionName on those fields is a tightening this type makes available, not a guarantee those fields enforce.
  */
 export type ActionName = (typeof ACTIONS)[keyof typeof ACTIONS];
+
+/**
+ * The events the dispatcher routes, in the order it starts listening for them.
+ */
+export const DISPATCHED_EVENTS = [ "click", "change", "keydown", "submit" ] as const;
+
+/**
+ * An event the dispatcher routes.
+ */
+export type DispatchedEvent = (typeof DISPATCHED_EVENTS)[number];
+
+/**
+ * The attribute that names a trigger's action for each event the dispatcher routes, data-<event>-action, which the server's markup and the page's code write and
+ * the dispatcher reads to find the trigger an event reaches.
+ */
+export const ACTION_ATTRIBUTES = {
+
+  change: "data-change-action",
+  click: "data-click-action",
+  keydown: "data-keydown-action",
+  submit: "data-submit-action"
+} as const satisfies Record<DispatchedEvent, string>;
+
+/**
+ * The attribute that prevents the default of each event the dispatcher routes, data-<event>-prevent-default, for that event alone, which the markup writes on the
+ * element or an ancestor of it and the dispatcher reads before any element-level listener hears the event.
+ */
+export const PREVENT_DEFAULT_ATTRIBUTES = {
+
+  change: "data-change-prevent-default",
+  click: "data-click-prevent-default",
+  keydown: "data-keydown-prevent-default",
+  submit: "data-submit-prevent-default"
+} as const satisfies Record<DispatchedEvent, string>;
+
+/**
+ * Writes the attribute that names a trigger's action for an event, with its quoted value, for an opening tag the markup spells out. Every action id is a
+ * kebab-case word the source spells out, so the value needs no escape.
+ * @param event - The event the trigger answers.
+ * @param action - The action the event runs.
+ * @returns The attribute, data-<event>-action="<action>".
+ */
+export function actionAttribute(event: DispatchedEvent, action: ActionName): Markup {
+
+  return html(ACTION_ATTRIBUTES[event], "=\"", action, "\"");
+}

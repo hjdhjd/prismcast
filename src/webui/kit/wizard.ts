@@ -3,16 +3,20 @@
  * wizard.ts: The controller every stepped wizard modal runs on: its step, its step markers, its navigation with validation, its error and its open and close,
  * and the one writer of the error sentence a dialog shows on the shell's error line.
  */
+import { DIALOG_CLOSE_CLASS, WIZARD_ROLE_ATTRIBUTE, WIZARD_STEP_ATTRIBUTE, WIZARD_STEP_CLASS, wizardStepsId } from "../../routes/components.shared.ts";
 import { attributeOf, pageElement, placeMarkup } from "./dom.ts";
+import type { DialogOpenOptions } from "./modal.ts";
 import type { Markup } from "../../utils/markup.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
+import type { WizardRole } from "../../routes/components.shared.ts";
 import { announce } from "./announce.ts";
 import { askDiscardChanges } from "./question.ts";
 import { modalDialog } from "./modal.ts";
+import { ownEntry } from "../../utils/plainObject.shared.ts";
 
 /* Each wizard provides its own rendering and validation, and the controller keeps the step and the highest step visited, draws the step markers, validates before
  * it advances, shows and speaks the step's error, and opens and closes the modal. The wizard's step count is not configured: the controller reads it, each time it
- * needs one, from the .wizard-step markers generateWizardModal rendered from the wizard's steps into the steps container, and a modal that renders no steps has
+ * needs one, from the step markers generateWizardModal rendered from the wizard's steps into the steps container, and a modal that renders no steps has
  * none. The controller answers the count to its wizard too, so a wizard names its last step by the steps the server rendered.
  *
  * A step marker's press is its onclick property, set at each render, because the marker stays on the page while its step changes and a listener added at each
@@ -56,7 +60,7 @@ export interface WizardOptions {
   // The page's signal, which owns the Back, Next and close buttons' listeners.
   readonly signal: AbortSignal;
 
-  // The steps container's id, the modal's id with -steps when absent.
+  // The steps container's id, the one wizardStepsId reads from the modal's id when absent, as the shell renders it.
   readonly stepsId?: string;
 
   // The title's id, for a wizard that changes its title.
@@ -70,10 +74,9 @@ export interface WizardOptions {
 /**
  * How a wizard opens: the step it opens at, the highest step it counts as visited, the control its close gives the focus back to, and its title.
  */
-export interface WizardOpenOptions {
+export interface WizardOpenOptions extends Pick<DialogOpenOptions, "opener"> {
 
   readonly highestStep?: number;
-  readonly opener?: HTMLElement;
   readonly step?: number;
   readonly title?: string;
 }
@@ -100,9 +103,9 @@ export interface WizardController<State extends object> {
 }
 
 /**
- * Writes a dialog's error sentence on its error line, the wizard shell's line a wizard, Set Your Service Order and Tag Manager each show their refusal on. The
- * sentence becomes the line's text, an empty one hides the line, and any other shows it and is then spoken on the line at high priority, so a person who cannot
- * see the dialog hears why it went no further. A clearing says nothing.
+ * Writes a dialog's error sentence on its error line, the line a dialog shows its refusal or its failure on. The sentence becomes the line's text, an empty one
+ * hides the line, and any other shows it and is then spoken on the line at high priority, so a person who cannot see the dialog hears why it went no further.
+ * A clearing says nothing.
  * @param line - The error line.
  * @param sentence - The sentence, or the empty string to clear the line.
  */
@@ -129,10 +132,10 @@ export function createWizardController<State extends object>(options: WizardOpti
   let highestStep = 1;
 
   const modal = pageElement("#" + options.modalId, HTMLDialogElement);
-  const stepsContainerId = options.stepsId ?? (options.modalId + "-steps");
+  const stepsContainerId = options.stepsId ?? wizardStepsId(options.modalId);
 
   // The step markers the modal renders, none when it has no steps container.
-  const renderedSteps = (): HTMLButtonElement[] => Array.from(document.getElementById(stepsContainerId)?.querySelectorAll(".wizard-step") ?? [])
+  const renderedSteps = (): HTMLButtonElement[] => Array.from(document.getElementById(stepsContainerId)?.querySelectorAll("." + WIZARD_STEP_CLASS) ?? [])
     .filter((step) => step instanceof HTMLButtonElement);
 
   /* Draw the step markers: each marker's classes, and its press as a property set at each render. Each marker is a button, disabled unless it is clickable, so the
@@ -142,28 +145,19 @@ export function createWizardController<State extends object>(options: WizardOpti
 
     for(const step of renderedSteps()) {
 
-      const stepNum = parseInt(attributeOf(step, "data-step"), 10);
+      const stepNum = Number.parseInt(attributeOf(step, WIZARD_STEP_ATTRIBUTE), 10);
       const clickable = (stepNum !== currentStep) && (stepNum <= highestStep);
 
-      step.classList.remove("active", "completed", "clickable");
-
-      if(stepNum < currentStep) {
-
-        step.classList.add("completed");
-      }
+      step.classList.toggle("active", stepNum === currentStep);
+      step.classList.toggle("clickable", clickable);
+      step.classList.toggle("completed", stepNum < currentStep);
 
       if(stepNum === currentStep) {
 
-        step.classList.add("active");
         step.setAttribute("aria-current", "step");
       } else {
 
         step.removeAttribute("aria-current");
-      }
-
-      if(clickable) {
-
-        step.classList.add("clickable");
       }
 
       step.disabled = !clickable;
@@ -372,42 +366,36 @@ export function createWizardController<State extends object>(options: WizardOpti
     state: {}
   };
 
-  // The Back, Next and close buttons, each tagged with its role, and the X, each wired once to the controller, which the modal's markup cannot name.
-  for(const button of modal.querySelectorAll("[data-wizard-role]")) {
+  // What a press of each navigation role runs. Every role the shell's buttons can carry is a key here, so a role the shell gains does not compile until the
+  // controller runs something for it.
+  const presses: Readonly<Record<WizardRole, () => void>> = {
 
-    const role = attributeOf(button, "data-wizard-role");
+    back: (): void => {
 
-    button.addEventListener("click", () => {
+      controller.back();
+    },
 
-      switch(role) {
+    close: (): void => {
 
-        case "back": {
+      controller.close();
+    },
 
-          controller.back();
+    next: (): void => {
 
-          break;
-        }
+      void controller.next();
+    }
+  };
 
-        case "close": {
+  // The Back, Next and close buttons, each tagged with its role, wired once to the controller, which the modal's markup cannot name. A button naming no role
+  // the controller runs takes no press.
+  for(const button of modal.querySelectorAll("[" + WIZARD_ROLE_ATTRIBUTE + "]")) {
 
-          controller.close();
+    const press = ownEntry(presses, attributeOf(button, WIZARD_ROLE_ATTRIBUTE));
 
-          break;
-        }
+    if(press) {
 
-        case "next": {
-
-          void controller.next();
-
-          break;
-        }
-
-        default: {
-
-          break;
-        }
-      }
-    }, { signal: options.signal });
+      button.addEventListener("click", press, { signal: options.signal });
+    }
   }
 
   // Close the wizard from its X, at once while it holds nothing its close would lose, and on Discard alone while it does.
@@ -421,7 +409,7 @@ export function createWizardController<State extends object>(options: WizardOpti
     }
   };
 
-  modal.querySelector(".wizard-close")?.addEventListener("click", () => {
+  modal.querySelector("." + DIALOG_CLOSE_CLASS)?.addEventListener("click", () => {
 
     void closeFromX();
   }, { signal: options.signal });

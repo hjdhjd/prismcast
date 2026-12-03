@@ -208,9 +208,10 @@ function makeHealthyDeps(clock: TestClock): MonitorDeps {
  * @param numericStreamId - The numeric stream id the status and registry lookups use.
  * @param clock - The clock this row drives. The monitor arms its tick on it and reads every instant from it, so the row's advances are the whole timeline.
  * @param options - The collaborators an assertion substitutes: the callbacks the monitor hands off to (an ending stub, a delivered-size recorder, an answer to a
- *                  page navigation's limit screen, a tab-replacement handler), the browser-boundary deps, the site profile, the stream's settings, and the video's
- *                  context. Each is optional and defaults to an ending that does nothing, no recorder, no answer, no handler, the unmarked-browser reads over the
- *                  row's clock, the minimal profile, the default settings, and the page itself as the context.
+ *                  page navigation's limit screen, a tab-replacement handler), the browser-boundary deps, the site profile, the stream's settings, its monotonic
+ *                  and wall-clock starts, and the video's context. Each is optional and defaults to an ending that does nothing, no recorder, no answer, no
+ *                  handler, the unmarked-browser reads over the row's clock, the minimal profile, the default settings, the clock's readings as the monitor
+ *                  starts, and the page itself as the context.
  * @returns The monitor handle.
  */
 function startMonitor(page: ReturnType<typeof makeFakePage>["page"], streamId: string, numericStreamId: number, clock: TestClock, options: {
@@ -223,6 +224,8 @@ function startMonitor(page: ReturnType<typeof makeFakePage>["page"], streamId: s
   profile?: ResolvedSiteProfile;
   replacementClosesFirst?: boolean;
   settings?: StreamSettings;
+  startMonotonic?: number;
+  startTime?: number;
 } = {}): MonitorHandle {
 
   return monitorPlaybackHealth(page, options.context ?? page, options.profile ?? makeProfile(), "https://monitor.test/watch", streamId, {
@@ -231,7 +234,8 @@ function startMonitor(page: ReturnType<typeof makeFakePage>["page"], streamId: s
     numericStreamId,
     serviceName: "monitor-test",
     settings: options.settings ?? makeStreamSettings(),
-    startTime: clock.now()
+    startMonotonic: options.startMonotonic ?? clock.monotonic(),
+    startTime: options.startTime ?? clock.now()
   }, {
 
     onDeliveredSize: options.onDeliveredSize,
@@ -5433,4 +5437,99 @@ describe("monitorPlaybackHealth: the stream page's metrics", () => {
 
     assert.deepEqual(lines, [], "a read the stop overtook reports nothing");
   });
+});
+
+describe("monitorPlaybackHealth: the running time a status counts through a step of the wall clock", () => {
+
+  // An hour, the size of the wall clock's step, and the 65 seconds the stream has run on the monotonic clock.
+  const HOUR_MS = 3600000;
+  const RUN_MS = 65000;
+
+  /* Each form places the stream's wall start against the clock's now() at the first tick, which comes one monitor interval after the monitor starts: a forward
+   * step of the wall clock leaves the wall start an hour and 65 seconds back, and a backward step leaves it an hour less 65 seconds ahead, while the monotonic
+   * start stands 65 seconds back in each.
+   */
+  const FORMS = [ [ "forward", -(HOUR_MS + RUN_MS) ], [ "backward", HOUR_MS - RUN_MS ] ] as const;
+
+  /**
+   * Starts a monitor on the registered stream with the form's starts, runs its first tick, and reads the running time that tick's status carries.
+   * @param options - The row's clock and page, the stream's ids, and the form's wall offset.
+   * @param options.clock - The row's clock.
+   * @param options.fake - The Page double the monitor reads.
+   * @param options.numericStreamId - The registered stream's id.
+   * @param options.streamId - The stream's string id.
+   * @param options.wallOffsetMs - Where the wall start stands from the clock's now() at the first tick.
+   * @returns The duration the first tick's status carries.
+   */
+  async function firstTickDuration({ clock, fake, numericStreamId, streamId, wallOffsetMs }: { clock: TestClock; fake: ReturnType<typeof makeFakePage>;
+    numericStreamId: number; streamId: string; wallOffsetMs: number; }): Promise<number | undefined> {
+
+    const collector = collectStreamStatuses(numericStreamId);
+    const handle = startMonitor(fake.page, streamId, numericStreamId, clock, { startMonotonic: clock.monotonic() + MONITOR_INTERVAL - RUN_MS,
+      startTime: clock.now() + MONITOR_INTERVAL + wallOffsetMs });
+
+    try {
+
+      await advance(clock, MONITOR_INTERVAL);
+      fake.evaluations[0]?.resolve(readableState(1));
+      await flushMicrotasks();
+
+      assert.equal(collector.statuses.length, 1, "precondition: the first tick emitted one status");
+
+      return collector.statuses[0]?.duration;
+    } finally {
+
+      handle.dispose();
+      collector[Symbol.dispose]();
+    }
+  }
+
+  for(const [ index, [ form, wallOffsetMs ] ] of FORMS.entries()) {
+
+    test("a capture stream's status counts 65 seconds after a " + form + " step of the wall clock", async () => {
+
+      const clock = new TestClock();
+      const numericStreamId = 9851 + index;
+
+      registerStream(makeRegistryEntry({ id: numericStreamId }));
+
+      try {
+
+        assert.equal(await firstTickDuration({ clock, fake: makeFakePage({ clock }), numericStreamId, streamId: "running-time-capture-" + form, wallOffsetMs }), 65,
+          "the status counts the monotonic clock, which the step left alone");
+      } finally {
+
+        unregisterStream(numericStreamId);
+      }
+    });
+
+    test("a native stream's status counts 65 seconds after a " + form + " step of the wall clock", async () => {
+
+      // The relay double delivers a fresh segment on every read, so each tick reads the relay healthy and emits its status.
+      const clock = new TestClock();
+      const numericStreamId = 9853 + index;
+
+      let segmentIndex = 0;
+
+      const nativeProxy = {
+
+        getConsecutiveErrors: (): number => 0,
+        getLastSegmentTime: (): number => clock.now(),
+        getSegmentIndex: (): number => ++segmentIndex,
+        getTargetDuration: (): number => 2,
+        hasErrored: (): boolean => false
+      } as unknown as NativeProxy;
+
+      registerStream({ ...makeRegistryEntry({ id: numericStreamId }), identity: makeNativeIdentity({ nativeProxy }) });
+
+      try {
+
+        assert.equal(await firstTickDuration({ clock, fake: makeFakePage({ clock }), numericStreamId, streamId: "running-time-native-" + form, wallOffsetMs }), 65,
+          "the status counts the monotonic clock, which the step left alone");
+      } finally {
+
+        unregisterStream(numericStreamId);
+      }
+    });
+  }
 });

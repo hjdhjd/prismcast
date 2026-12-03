@@ -2396,6 +2396,20 @@ describe("automatic ranking", () => {
     assert.equal(declaredReads - off, Object.keys(SOURCES).length, "one more read per source");
   });
 
+  test("with ranking off the walk reads each source's declared limit once, so each source's demotion is read once per walk", () => {
+
+    setServiceOrder([ "direct", "hulu", "yttv", "sling", "directv" ]);
+    relay("rank-hulu");
+    relay("rank-yttv", { size: SIZE_720 });
+    capture("rank-sling", SIZE_720);
+
+    CONFIG.channels.automaticRanking = false;
+    declaredReads = 0;
+    readTuneWalk(CHANNEL_KEY);
+
+    assert.equal(declaredReads, Object.keys(SOURCES).length, "one read per source");
+  });
+
   test("the head of the walk moves under ranking while first stays the user's head", () => {
 
     compare([ "rank-hulu", "rank-yttv" ]);
@@ -2517,6 +2531,29 @@ describe("automatic ranking", () => {
 
       assert.deepEqual(readTuneWalk(CHANNEL_KEY), { first: "rank-hulu", ranked: true, walk: USER_ORDER });
       assert.equal(declaredReads, off, "no source's inputs were read");
+    });
+
+    test("a ranked walk with no anchor stored for the channel and none on the Services tab reads no source's anchor", () => {
+
+      // The Services tab's list counts each read of a service's anchor, which a source's anchor falls through to when the channel stores none for it.
+      const anchoredServices: string[] = [];
+      let anchorReads = 0;
+
+      anchoredServices.includes = (): boolean => {
+
+        anchorReads++;
+
+        return false;
+      };
+      CONFIG.channels.anchoredServices = anchoredServices;
+
+      assert.deepEqual(readTuneWalk(CHANNEL_KEY), { first: "rank-hulu", ranked: true, walk: RANKED });
+      assert.equal(anchorReads, 0, "no source's anchor was read");
+
+      anchor({});
+      readTuneWalk(CHANNEL_KEY);
+
+      assert.equal(anchorReads, USER_ORDER.length, "and with the channel's anchors stored, each source's anchor reads the list");
     });
 
     test("an anchored source that probably cannot play still goes after the rest, the try-last split applying after the placement", () => {

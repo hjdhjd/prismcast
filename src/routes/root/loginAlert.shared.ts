@@ -5,6 +5,7 @@
  */
 import type { LoginCheckState } from "../../browser/precaching.shared.ts";
 import type { Markup } from "../../utils/markup.shared.ts";
+import type { ToastType } from "../components.shared.ts";
 
 /**
  * The id of the login alert's menu, which the server renders beside the badge with its rows' Log in closing it, and which the page names on the badge while the
@@ -50,8 +51,8 @@ export interface LoginCheckView {
   // Checking once the check has started, and then the check's verdict.
   readonly state: LoginCheckState;
 
-  // The pop-up's kind, which sets how it looks and how long it shows.
-  readonly type: "info" | "success" | "warning";
+  // The pop-up's kind, which sets how it looks and how long it shows. A check's verdict is never an error.
+  readonly type: Exclude<ToastType, "error">;
 }
 
 /**

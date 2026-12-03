@@ -6,10 +6,13 @@
  * listing, and the save, delete, import, export and test routes up to a pre-I/O validation branch, directly via the Express stub. A final group stands up a
  * profile store on a temporary data directory, where the save route runs through its write (mutateProfiles) and the Custom Profiles panel renders what the
  * store holds. The other continuations past those branches remain untested here: the disk-mutating ones (deleteUserProfile, importServicePack), the export's
- * (exportServicePack) and the test route's browser one (startLoginMode). The test check and test done routes have no row here, so their continuations (the
- * selector evaluate on getLoginPage's page, and endLoginMode) are untested too.
+ * (exportServicePack) and the test route's browser one (startLoginMode). The test check route's row starts login mode on a stub browser set in through
+ * setLoginDeps and reads the selectors its evaluate hands getLoginPage's page. The test done route has no row here, so its continuation (endLoginMode) is
+ * untested too.
  */
+import type { Browser, Page } from "puppeteer-core";
 import { afterEach, beforeEach, describe, test } from "node:test";
+import { clearLoginState, setLoginDeps, startLoginMode } from "../../browser/login.ts";
 import { generateCustomProfilesPanel, generateProfileToolbar, generateProfileWizardModal, setupProfileRoutes } from "./services.ts";
 import { initializeUserProfiles, mutateProfiles, validateProfile } from "../../config/userProfiles.ts";
 import { makeExpressStub, makeReqRes } from "../express.helpers.ts";
@@ -480,6 +483,19 @@ describe("setupProfileRoutes - validation handlers (invoked via Express stub)", 
     assert.deepEqual(result.body, { error: URL_REQUIRED_MESSAGE, success: false });
   });
 
+  test("POST /config/profiles/test - refuses an address naming a scheme other than the web's, answering 400 with the protocol sentence", async () => {
+
+    // The page sends an address that names its own scheme as typed, so the URL validator refuses it here, before the route opens a browser tab.
+    const { app, invoke } = makeExpressStub();
+
+    setupProfileRoutes(app as never);
+
+    const result = await invoke("post", "/config/profiles/test", { body: { url: "ftp://example.com" } });
+
+    assert.equal(result.statusCode, 400);
+    assert.deepEqual(result.body, { error: "URL must use http or https protocol.", success: false });
+  });
+
   test("a text field that is not text reads as empty, answering the route's required sentence with 400", async () => {
 
     // The save's key, the test's URL and the export's profile list are each read as text, so a value of another type reaches no string method.
@@ -614,6 +630,62 @@ describe("setupProfileRoutes - validation handlers (invoked via Express stub)", 
     assert.equal((result.body as { success: boolean }).success, true);
     assert.ok(Array.isArray((result.body as { profiles: unknown[] }).profiles), "profiles is an array");
     assert.equal(typeof (result.body as { domains: unknown }).domains, "object", "domains is an object");
+  });
+});
+
+describe("setupProfileRoutes - the selector check against the login page", () => {
+
+  test("POST /config/profiles/test/check - checks each selector as the profile save stores it, and a value that is no string as posted", async () => {
+
+    /* Login mode starts on a stub browser whose page records what each evaluate is handed and counts one element for every selector, so the row reads the
+     * selectors the route hands the page. The text selectors carry what the save's sweep removes, an invisible character and padding, and the number reaches
+     * the page as the sweep leaves it.
+     */
+    const handed: unknown[] = [];
+    const page = {
+
+      close: async (): Promise<void> => undefined,
+      evaluate: async (_check: unknown, selectors: Record<string, unknown>): Promise<Record<string, number>> => {
+
+        handed.push(selectors);
+
+        return Object.fromEntries(Object.keys(selectors).map((name) => [ name, 1 ]));
+      },
+      goto: async (): Promise<null> => null,
+      isClosed: (): boolean => false,
+      off: (): void => undefined,
+      on: (): void => undefined
+    } as unknown as Page;
+
+    setLoginDeps({
+
+      getBrowserInstance: (): Browser => ({ connected: true, newPage: async (): Promise<Page> => page }) as unknown as Browser,
+      openLoginPage: async (): Promise<Page> => page,
+      prepareLoginPage: async (): Promise<void> => undefined,
+      restartBrowserIfImpairedAndIdle: async (): Promise<void> => undefined,
+      syncWindowVisibility: async (): Promise<void> => undefined
+    });
+
+    try {
+
+      assert.deepEqual(await startLoginMode("https://example.test/live"), { success: true }, "precondition: login mode starts on the stub page");
+
+      const { app, invoke } = makeExpressStub();
+
+      setupProfileRoutes(app as never);
+
+      const result = await invoke("post", "/config/profiles/test/check", { body: { selectors: { dismissSelector: 5, matchSelector: ".cell\u200B",
+        playSelector: "  .play  " } } });
+
+      assert.deepEqual(handed, [{ dismissSelector: 5, matchSelector: ".cell", playSelector: ".play" }],
+        "the page is handed each text selector as the save stores it and the number as posted");
+      assert.equal(result.statusCode, 200, "the check answers");
+      assert.deepEqual(result.body, { results: { dismissSelector: { count: 1, valid: true }, matchSelector: { count: 1, valid: true },
+        playSelector: { count: 1, valid: true } }, success: true }, "with a success carrying each selector's count");
+    } finally {
+
+      clearLoginState();
+    }
   });
 });
 

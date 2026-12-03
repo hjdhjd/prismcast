@@ -8,10 +8,11 @@ import { FALLBACK_OPTION_REFUSAL, readFallbackOff } from "../streaming/hls.ts";
 import { VALID_SORT_FIELDS, isChannelSortField, sortChannels } from "../config/channelSort.ts";
 import { getActiveTagVocabulary, getAllChannels, getChannelEffectiveTags, tagsMatch } from "../config/userChannels.ts";
 import { getAllServiceTags, getFirstSource, getServiceTagForChannel, getSourceListTag } from "../config/services.ts";
+import { readTextField, streamPath } from "../utils/index.ts";
 import { CONFIG } from "../config/index.ts";
+import { PLAYLIST_FILTER } from "./playlist.shared.ts";
 import { escapeM3uAttribute } from "../utils/m3u.ts";
 import { getProfileForChannel } from "../config/profiles.ts";
-import { readTextField } from "../utils/index.ts";
 import { sendValidationError } from "./config/http/envelope.ts";
 
 /* The playlist endpoint generates an M3U playlist in Channels DVR format. The playlist includes all available channels (both video player and static capture) with
@@ -31,8 +32,9 @@ interface IncludeExcludeFilter {
 }
 
 /**
- * Parses and validates an include/exclude filter query parameter. The parameter is a comma-separated list of values with optional `-` prefix for exclusion mode.
- * All values must be either include (no prefix) or exclude (`-` prefix) - mixing is not allowed. Values are case-insensitive and validated against a known set.
+ * Parses and validates an include/exclude filter query parameter. The parameter is a comma-separated list of values with optional `-` prefix for exclusion mode,
+ * the separator and the mark read from PLAYLIST_FILTER, the syntax the page's playlist address hint composes by. All values must be either include (no prefix)
+ * or exclude (`-` prefix) - mixing is not allowed. Values are case-insensitive and validated against a known set.
  * @param param - The raw query parameter string (e.g., "sports,news" or "-kids").
  * @param entityName - Human-readable name for error messages (e.g., "service tag", "tag").
  * @param knownValues - Array of valid values to validate against.
@@ -42,7 +44,7 @@ interface IncludeExcludeFilter {
 function parseIncludeExcludeFilter(param: string, entityName: string, knownValues: string[],
   unknownError: string): { error: string; validTags: string[] } | { filter: IncludeExcludeFilter } {
 
-  const tokens = param.split(",").map((t) => t.trim().toLowerCase()).filter((t) => t.length > 0);
+  const tokens = param.split(PLAYLIST_FILTER.separator).map((t) => t.trim().toLowerCase()).filter((t) => t.length > 0);
 
   if(tokens.length === 0) {
 
@@ -55,9 +57,9 @@ function parseIncludeExcludeFilter(param: string, entityName: string, knownValue
 
   for(const token of tokens) {
 
-    if(token.startsWith("-")) {
+    if(token.startsWith(PLAYLIST_FILTER.excludeMark)) {
 
-      excludeTokens.push(token.slice(1));
+      excludeTokens.push(token.slice(PLAYLIST_FILTER.excludeMark.length));
     } else {
 
       includeTokens.push(token);
@@ -214,7 +216,7 @@ export function generatePlaylistContent(baseUrl: string, { direction, fallbackOf
     // We use the channel key as the channel-id and the guide title, falling back to the channel name and then to the channel key, for display. HLS URLs are used
     // for Channels DVR compatibility. With fallback off, each URL carries the option, so a tune of the channel tries its first source alone.
     const displayName = channel.guideTitle ?? channel.name ?? name;
-    const streamUrl = baseUrl + "/hls/" + name + "/stream.m3u8" + (fallbackOff ? "?fallback=off" : "");
+    const streamUrl = baseUrl + streamPath("hls", name) + (fallbackOff ? "?fallback=off" : "");
 
     // Build the EXTINF line with required channel-id attribute and tvg-name for the friendly display name. Include channel-number when the user has specified one,
     // tvc-guide-stationid for Gracenote guide data when a stationId is defined, tvg-shift for EPG time offset, tvg-logo for custom channel logos, and group-title

@@ -3,39 +3,43 @@
  * editor.ts: The channel editor: the form the server builds for a channel, opened in the one editor shell and loaded again on its row's new render, its tabs, its
  * close and the question a changed form asks first, and the saves that submit it or revert the channel.
  */
+import { ACTIONS, ACTION_ATTRIBUTES } from "../../routes/clientActions.shared.ts";
 import type { ChannelEditForm, ChannelSave } from "../../routes/config/channels/endpoints/crud.shared.ts";
+import { MODIFIED_DOT_CLASS, RESET_BUTTON_CLASS } from "../../routes/components.shared.ts";
 import { ancestorOf, attributeOf, elementIn, pageElement } from "../kit/dom.ts";
+import { askDiscardChanges, unsavedChangesSentence } from "../kit/question.ts";
+import { channelRestoredWords, landChannelsUndo } from "./tags.ts";
+import { channelRoute, erroredControlName, isSourceFieldName, sourceFieldName } from "../../routes/config/channels/endpoints/crud.shared.ts";
 import { channelTable, editFormBaseline, registerEditFormLoader } from "../kit/channelTable.ts";
-import { expandedSourceRows, formOf, refreshSourcesView, setSourceSettings, sourceRowsOf, suggestForSourceRow } from "./sourceRows.ts";
-import { failureOutcomes, failureSentence, readAnswer, refusalSentence, requestAnswer, requestOutcome, thrownMessage } from "../kit/answers.ts";
+import { compareTags, joinTagField } from "../../config/userChannels.shared.ts";
+import { expandedSourceRows, formOf, refreshSourcesView, serviceAnchored, setSourceSettings, sourceRowsOf, suggestForSourceRow } from "./sourceRows.ts";
+import { failedRequestSentence, failureOutcomes, fieldSentencesOf, landedMessage, refusalSentence, requestAnswer, requestOutcome, sendBodiless,
+  sendJson } from "../kit/answers.ts";
 import { markTabs, stepTabBar } from "../kit/subtabs.ts";
 import { saveTagDropdownIfChanged, tagDropdownKey } from "./tagDropdown.ts";
-import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import { CHANNEL_EDITOR_IDS } from "../../routes/config/channels/menus.shared.ts";
 import type { ChannelPatch } from "../kit/channelTable.ts";
+import { EDITOR_TABS } from "../../routes/config/channels/editor.shared.ts";
+import type { EditorTab } from "../../routes/config/channels/editor.shared.ts";
 import { FOOT_HEIGHT_PROPERTY } from "../../routes/config/vocabulary.shared.ts";
 import type { Markup } from "../../utils/markup.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { QUESTION_IDS } from "../../routes/root/question.shared.ts";
 import type { Question } from "../kit/question.ts";
-import type { TabBar } from "../kit/subtabs.ts";
+import type { TabGroup } from "../../routes/root/tabGroups.shared.ts";
 import type { UndoableAnswer } from "../../routes/config/http/envelope.shared.ts";
-import { askDiscardChanges } from "../kit/question.ts";
 import { dropdowns } from "../kit/dropdowns.ts";
+import { focusOnNothing } from "../kit/focus.ts";
 import { hideAddForm } from "./addForm.ts";
 import { keepHeightProperty } from "../kit/heightProperty.ts";
-import { offerChannelsUndo } from "./tags.ts";
+import { panelIdOf } from "../../routes/root/tabGroups.shared.ts";
+import { pressedAction } from "../kit/undo.ts";
 import { processServiceDisplays } from "../kit/render.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
+import { resetToDefault } from "../kit/controls.ts";
 import { rowSavesOf } from "./inlineEdit.ts";
-import { setInputValue } from "../kit/controls.ts";
 import { showServiceOrderWarning } from "../services/saveQueue.ts";
 import { showToast } from "../kit/toast.ts";
-import { undoMayFocus } from "../kit/undo.ts";
-
-/**
- * A tab of the channel editor.
- */
-export type EditorTab = "details" | "sources";
 
 /**
  * The part of an open edit form that its values do not carry: its tab, its open Settings, its scroll, and the id of the control inside it holding the focus, empty
@@ -84,12 +88,9 @@ const missedUpdates = new WeakSet<HTMLFormElement>();
 // The selector, inside its row, of the control that opened the editor, which finds that control as the editor closes. A selector stands in for the element because
 // an update can rebuild the row while the dialog is open. The tab a first open asks for names it: Sources opens from the row's Sources cell, whichever control asked,
 // because the health panel's own Open Sources is hidden by then.
-const EDIT_BUTTON = "[data-click-action=\"" + ACTIONS.showEditForm + "\"]";
+const EDIT_BUTTON = "[" + ACTION_ATTRIBUTES.click + "=\"" + ACTIONS.showEditForm + "\"]";
 const EDITOR_OPENERS: Readonly<Record<EditorTab, string>> = { details: EDIT_BUTTON, sources: ".sources-cell" };
 let editorOpener = EDIT_BUTTON;
-
-// The editor's tabs, which a switch marks inside its form.
-const EDITOR_TAB_BAR: TabBar = { buttonAttribute: "data-editor-tab", buttonSelector: "[role=\"tab\"]" };
 
 // The Discard Changes question the editor last asked, which a refused save closes, as the editor's own question, and null before any.
 let discardQuestion: Nullable<Question> = null;
@@ -119,15 +120,21 @@ function formKey(form: HTMLFormElement): string {
 }
 
 /**
- * Reads a channel's edit form the shell holds.
+ * Reads the form the editor shell holds for a channel whose editor is open, as it is once its form is placed and while a question asks over it.
  * @param key - The channel's key.
- * @returns The form, or null while the shell holds none for the channel.
+ * @returns The form.
+ * @throws An Error when the shell holds no form for the channel.
  */
-function editFormOf(key: string): Nullable<HTMLFormElement> {
+function openEditForm(key: string): HTMLFormElement {
 
-  const form = document.getElementById("edit-channel-form-" + key);
+  const form = channelTable.editorForm(key);
 
-  return (form instanceof HTMLFormElement) ? form : null;
+  if(!form) {
+
+    throw new Error("The channel editor holds no form for " + key + " where it reads one.");
+  }
+
+  return form;
 }
 
 /* Open a channel's edit form, or load an open untouched form again on its row's new render. The server builds the form, so the open fetches it, and the dialog opens
@@ -206,7 +213,7 @@ async function loadEditForm(key: string, load: EditFormLoad): Promise<void> {
       await Promise.all(saves);
     }
 
-    const displayRow = document.getElementById("display-row-" + key);
+    const displayRow = channelTable.displayRow(key);
 
     if((editFormLoads.get(key) !== load) || !displayRow) {
 
@@ -221,7 +228,7 @@ async function loadEditForm(key: string, load: EditFormLoad): Promise<void> {
       return;
     }
 
-    const current = document.getElementById("display-row-" + key);
+    const current = channelTable.displayRow(key);
 
     if(!current) {
 
@@ -284,7 +291,7 @@ async function loadEditForm(key: string, load: EditFormLoad): Promise<void> {
 
     channelTable.placeEditForm(key, answer.editor);
     channelTable.recordEditForm(key);
-    settleEditForm(pageElement("#edit-channel-form-" + key, HTMLFormElement), isFirstOpen ? { ...view, tab: load.tab } : view, isFirstOpen);
+    settleEditForm(openEditForm(key), isFirstOpen ? { ...view, tab: load.tab } : view, isFirstOpen);
 
     return;
   }
@@ -299,16 +306,9 @@ async function fetchEditForm(key: string): Promise<EditFormAnswer> {
 
   const failure = "Failed to load the channel editor";
 
-  return requestOutcome<ChannelEditForm, EditFormAnswer>(async () => readAnswer(await fetch("/config/channels/" + encodeURIComponent(key) + "/edit-form",
-    { headers: { "Accept": "application/json" } })), {
+  return requestOutcome<ChannelEditForm, EditFormAnswer>(async () => sendBodiless("GET", channelRoute(key, "edit-form")), {
 
-    fail: (error) => {
-
-      // eslint-disable-next-line no-console -- The toast says the editor did not load, so the console alone carries what failed.
-      console.error("Channel edit form request failed.", error);
-
-      return { error: failureSentence(failure, thrownMessage(error)) };
-    },
+    fail: (error) => ({ error: failedRequestSentence(failure, error) }),
     land: (answer) => ({ editor: answer.editor }),
     refuse: (answer) => ({ error: refusalSentence(failure, answer) })
   });
@@ -323,7 +323,7 @@ async function fetchEditForm(key: string): Promise<EditFormAnswer> {
  */
 function settleEditForm(form: HTMLFormElement, view: EditFormView, isFirstOpen: boolean): void {
 
-  const content = pageElement("#channel-editor-content", HTMLElement);
+  const content = pageElement("#" + CHANNEL_EDITOR_IDS.content, HTMLElement);
 
   setEditorTab(form, view.tab);
 
@@ -351,9 +351,11 @@ function settleEditForm(form: HTMLFormElement, view: EditFormView, isFirstOpen: 
       return;
     }
 
-    if(control.name.startsWith("url:")) {
+    const row = control.closest(".source-row");
 
-      suggestForSourceRow(ancestorOf(control, ".source-row", HTMLElement));
+    if(row && (control.name === sourceFieldName({ field: "url", sourceKey: attributeOf(row, "data-source-key") }))) {
+
+      suggestForSourceRow(row);
     } else if(control.name === "automaticRanking") {
 
       refreshSourcesView(form);
@@ -365,15 +367,19 @@ function settleEditForm(form: HTMLFormElement, view: EditFormView, isFirstOpen: 
     document.getElementById(view.focusedId)?.focus();
   } else if(isFirstOpen) {
 
-    form.querySelector<HTMLElement>("#edit-panel-" + view.tab + " input:not([type=\"hidden\"]), #edit-panel-" + view.tab + " select")?.focus();
+    // A view carries its tab as the form records it, read at runtime, so the panel is composed from the editor's panels as any runtime id is.
+    const panels: Pick<TabGroup, "panelPrefix"> = EDITOR_TABS;
+    const panel = "#" + panelIdOf(panels, view.tab);
+
+    form.querySelector<HTMLElement>(panel + " input:not([type=\"hidden\"]), " + panel + " select")?.focus();
   }
 }
 
 // Show one of the editor's tabs. The form's one attribute decides which panel and footer buttons the stylesheet shows, and the kit's marking marks the tabs.
 function setEditorTab(form: HTMLFormElement, tab: string): void {
 
-  form.setAttribute("data-editor-tab", tab);
-  markTabs(EDITOR_TAB_BAR, tab, form);
+  form.setAttribute(EDITOR_TABS.attribute, tab);
+  markTabs(EDITOR_TABS, tab, form);
 }
 
 // A tab, its bar's keys or the Sources summary shows its tab and leaves the focus on that tab, because the summary it may have pressed goes out of sight.
@@ -381,14 +387,16 @@ function switchEditorTab(control: Element): void {
 
   const form = formOf(control);
 
-  setEditorTab(form, attributeOf(control, EDITOR_TAB_BAR.buttonAttribute));
-  elementIn(form, "[role=\"tab\"][aria-selected=\"true\"]", HTMLElement).focus();
+  setEditorTab(form, attributeOf(control, EDITOR_TABS.buttonAttribute));
+  elementIn(form, "." + EDITOR_TABS.buttonClass + "[aria-selected=\"true\"]", HTMLElement).focus();
 }
 
 // Show a control the form needs the user at: its tab, its row's Settings and then the control itself.
 function revealEditorControl(form: HTMLFormElement, control: HTMLElement): void {
 
-  setEditorTab(form, control.closest("#edit-panel-sources") ? "sources" : "details");
+  const tab: EditorTab = control.closest("#" + panelIdOf(EDITOR_TABS, "sources")) ? "sources" : "details";
+
+  setEditorTab(form, tab);
 
   const row = control.closest(".source-row");
 
@@ -400,15 +408,10 @@ function revealEditorControl(form: HTMLFormElement, control: HTMLElement): void 
   control.focus();
 }
 
-// Reveal the control of the first error a save's answer names, each keyed by the field or by <sourceKey>.<field>, which is the name:key the control posts under.
+// Reveal the control of the first error a save's answer names, each keyed by the field or by a source's field, read back as the name the control posts under.
 function revealFirstError(form: HTMLFormElement, errors: object): void {
 
-  const names = new Set(Object.keys(errors).map((field) => {
-
-    const dot = field.lastIndexOf(".");
-
-    return (dot === -1) ? field : field.slice(dot + 1) + ":" + field.slice(0, dot);
-  }));
+  const names = new Set(Object.keys(errors).map(erroredControlName));
   const control = Array.from(form.elements).find((element): element is HTMLElement => (element instanceof HTMLElement) && names.has(element.getAttribute("name") ?? ""));
 
   if(control) {
@@ -432,18 +435,22 @@ function readEditorBody(form: HTMLFormElement): Record<string, unknown> {
 
   for(const [ name, value ] of formData.entries()) {
 
-    if(!name.includes(":") && !SOURCE_FIELDS.includes(name)) {
+    if(!isSourceFieldName(name) && !SOURCE_FIELDS.includes(name)) {
 
       data[name] = value;
     }
   }
 
   const order = formData.getAll("order").map(String);
-  const offOf = (keys: readonly string[], on: readonly string[]): string[] => keys.filter((sourceKey) => !on.includes(sourceKey)).toSorted();
+  const offOf = (keys: readonly string[], on: readonly string[]): string[] => Array.from(new Set(keys).difference(new Set(on))).toSorted();
   const off = offOf(order, formData.getAll("on").map(String));
 
-  data["sources"] = order.filter((sourceKey) => formData.has("url:" + sourceKey)).map((sourceKey) => ({ channelSelector: formData.get("channelSelector:" + sourceKey),
-    key: sourceKey, profile: formData.get("profile:" + sourceKey), url: formData.get("url:" + sourceKey) }));
+  const sourceField = (field: string, sourceKey: string): Nullable<FormDataEntryValue> => formData.get(sourceFieldName({ field, sourceKey }));
+
+  const listed = order.filter((sourceKey) => formData.has(sourceFieldName({ field: "url", sourceKey })));
+
+  data["sources"] = listed.map((sourceKey) => ({ channelSelector: sourceField("channelSelector", sourceKey), key: sourceKey, profile: sourceField("profile",
+    sourceKey), url: sourceField("url", sourceKey) }));
 
   if(order.join() !== opened.getAll("order").join()) {
 
@@ -457,7 +464,7 @@ function readEditorBody(form: HTMLFormElement): Record<string, unknown> {
 
   const toggles = Array.from(form.querySelectorAll<HTMLInputElement>("[name=\"anchor\"]:not(:disabled)"));
   const anchorsOf = (anchored: readonly string[]): Record<string, boolean> => Object.fromEntries(toggles.filter((toggle) => anchored.includes(toggle.value) !==
-    (toggle.getAttribute("data-service-anchored") === "true")).map((toggle) => [ toggle.value, anchored.includes(toggle.value) ]));
+    serviceAnchored(toggle)).map((toggle) => [ toggle.value, anchored.includes(toggle.value) ]));
   const anchors = anchorsOf(formData.getAll("anchor").map(String));
 
   if(JSON.stringify(anchors) !== JSON.stringify(anchorsOf(opened.getAll("anchor")))) {
@@ -488,7 +495,7 @@ function readEditorBody(form: HTMLFormElement): Record<string, unknown> {
 // Mark a channel's open edit form as one that missed an update.
 function markMissedUpdate(key: string): void {
 
-  const form = editFormOf(key);
+  const form = channelTable.editorForm(key);
 
   if(form) {
 
@@ -501,15 +508,16 @@ function markMissedUpdate(key: string): void {
  * save or revert that closed it. A load in flight for the row is dropped, so its answer places no form, and marked closed first, so a save waiting on it sends
  * nothing, even once a new Edit has opened the form again under a load of its own. A dialog holding the focus gives it to the control that opened the editor through
  * channelTable.focusRowControl, last because the held update and the patch each rebuild the display row, so the page follows the control and a rebuilt row the
- * stylesheet hides hands it to its nearest shown neighbor's. A focus on the page's body counts as the dialog's, because a click on a button focuses nothing in some
- * browsers, as does one on the Discard Changes question above it, which closes with it, and a focus on a control outside the dialog stays there.
+ * stylesheet hides hands it to its nearest shown neighbor's. A focus on nothing, as focusOnNothing reads it, counts as the dialog's, because a click on a button
+ * focuses nothing in some browsers, as does one on the Discard Changes question above it, which closes with it, and a focus on a control outside the dialog stays
+ * there.
  * @param key - The channel's key.
  * @param patch - The patch of the save or revert that closed it, none for a close with nothing to apply.
  */
 export function hideEditForm(key: string, patch?: ChannelPatch): void {
 
-  const active = document.activeElement;
-  const focused = (channelTable.editorKey() === key) && ((active === document.body) || Boolean(active?.closest("#channel-editor, #" + QUESTION_IDS.dialog)));
+  const focused = (channelTable.editorKey() === key) &&
+    (focusOnNothing() || Boolean(document.activeElement?.closest("#" + CHANNEL_EDITOR_IDS.shell + ", #" + QUESTION_IDS.dialog)));
   const load = editFormLoads.get(key);
 
   channelTable.removeEditForm(key);
@@ -537,9 +545,9 @@ export function hideEditForm(key: string, patch?: ChannelPatch): void {
  */
 async function discardAsked(key: string): Promise<boolean> {
 
-  const name = attributeOf(pageElement("#edit-channel-form-" + key, HTMLFormElement), "data-channel-name");
+  const name = attributeOf(openEditForm(key), "data-channel-name");
 
-  discardQuestion = askDiscardChanges(pageElement("#channel-editor", HTMLDialogElement), "Your changes to " + name + " have not been saved.");
+  discardQuestion = askDiscardChanges(pageElement("#" + CHANNEL_EDITOR_IDS.shell, HTMLDialogElement), unsavedChangesSentence(name));
 
   return (await discardQuestion.answer) && (channelTable.editorKey() === key);
 }
@@ -571,17 +579,18 @@ export async function closeChannelEditor(): Promise<void> {
  */
 export function readEditFormView(key: string): EditFormView {
 
-  const form = editFormOf(key);
+  const form = channelTable.editorForm(key);
   const focused = document.activeElement;
 
   return { expanded: form ? expandedSourceRows(form) : [], focusedId: (focused && form?.contains(focused)) ? focused.id : "",
-    scroll: form ? pageElement("#channel-editor-content", HTMLElement).scrollTop : 0, tab: form?.getAttribute("data-editor-tab") ?? "details" };
+    scroll: form ? pageElement("#" + CHANNEL_EDITOR_IDS.content, HTMLElement).scrollTop : 0,
+    tab: form?.getAttribute(EDITOR_TABS.attribute) ?? ("details" satisfies EditorTab) };
 }
 
 /**
- * Resets a field of a channel's edit form to its predefined default: the default its data-default attribute carries is set, the modified treatment goes (the dot
- * and the reset button), and input and change events go out, so what follows a field, the tag boxes' hidden field among them, follows it as the settings form's
- * reset does.
+ * Resets a field of a channel's edit form to its predefined default as the kit's resetToDefault does, so what follows a field, the tag boxes' hidden field among
+ * them, follows it as it follows the settings form's reset, then takes the modified treatment off the field's row, the dot and the reset button, which no listener
+ * of the form draws again.
  * @param inputId - The field's id.
  */
 export function resetChannelField(inputId: string): void {
@@ -593,25 +602,18 @@ export function resetChannelField(inputId: string): void {
     return;
   }
 
-  const defaultValue = input.getAttribute("data-default");
-
-  if(defaultValue === null) {
+  if(!resetToDefault(input)) {
 
     return;
   }
-
-  setInputValue(input, defaultValue);
 
   const row = input.closest(".form-row");
 
   if(row) {
 
-    row.querySelector(".modified-dot")?.remove();
-    row.querySelector(".btn-reset")?.remove();
+    row.querySelector("." + MODIFIED_DOT_CLASS)?.remove();
+    row.querySelector("." + RESET_BUTTON_CLASS)?.remove();
   }
-
-  input.dispatchEvent(new Event("input", { bubbles: true }));
-  input.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
 /* Submit a channel's form, an add or an edit. An edit made while its row's form loads again on a new render waits for that load, whatever it settles to, and then
@@ -641,7 +643,7 @@ export async function submitChannelForm(event: SubmitPress, action: "add" | "edi
   if(action === "edit") {
 
     const key = formKey(form);
-    const marked = editFormOf(key);
+    const marked = channelTable.editorForm(key);
 
     if(marked && missedUpdates.has(marked) && (channelTable.editorState(key) === "untouched")) {
 
@@ -654,7 +656,7 @@ export async function submitChannelForm(event: SubmitPress, action: "add" | "edi
 
       await Promise.allSettled([load.done]);
 
-      const reloaded = editFormOf(key);
+      const reloaded = channelTable.editorForm(key);
 
       if(load.closed || !reloaded) {
 
@@ -687,19 +689,18 @@ export async function submitChannelForm(event: SubmitPress, action: "add" | "edi
   }
 
   const failure = "Failed to save channel";
-  const url = (action === "add") ? "/config/channels" : ("/config/channels/" + encodeURIComponent(formKey(form)));
-  const request = { body: JSON.stringify(data), headers: { "Accept": "application/json", "Content-Type": "application/json" },
-    method: (action === "add") ? "POST" : "PUT" };
+  const url = (action === "add") ? "/config/channels" : channelRoute(formKey(form));
+  const method = (action === "add") ? "POST" : "PUT";
 
   // A refusal says why in its toast, and an edit's refusal naming fields shows the first of them on its tab as well.
-  const answer = await requestAnswer<ChannelSave>(async () => readAnswer(await fetch(url, request)), { failure, refuse: (refusal) => {
+  const answer = await requestAnswer<ChannelSave>(async () => sendJson(method, url, data), { failure, refuse: (refusal) => {
 
     failureOutcomes(failure).refuse(refusal);
 
     // A save refused while the discard question stands closes the question first, so the focus the error takes is never beneath an overlay.
-    const errors = ("errors" in refusal) ? refusal.errors : undefined;
+    const errors = fieldSentencesOf(refusal);
 
-    if((action === "edit") && (typeof errors === "object") && (errors !== null) && form.isConnected) {
+    if((action === "edit") && (errors !== null) && form.isConnected) {
 
       discardQuestion?.close();
       revealFirstError(form, errors);
@@ -711,7 +712,7 @@ export async function submitChannelForm(event: SubmitPress, action: "add" | "edi
     return;
   }
 
-  showToast(answer.message ?? "", { type: "success" });
+  showToast(landedMessage(answer, ""), { type: "success" });
 
   if(action === "edit") {
 
@@ -722,10 +723,7 @@ export async function submitChannelForm(event: SubmitPress, action: "add" | "edi
     hideAddForm();
   }
 
-  if(answer.serviceWarning) {
-
-    showServiceOrderWarning(answer.serviceWarning);
-  }
+  showServiceOrderWarning(answer);
 }
 
 /**
@@ -741,22 +739,23 @@ export async function revertChannel(key: string): Promise<void> {
     return;
   }
 
-  const answer = await requestAnswer<ChannelSave & UndoableAnswer>(async () => readAnswer(await fetch("/config/channels/" + encodeURIComponent(key) + "/revert",
-    { headers: { "Content-Type": "application/json" }, method: "POST" })), { failure: "Failed to revert channel" });
+  const answer = await requestAnswer<ChannelSave & UndoableAnswer>(async () => sendBodiless("POST", channelRoute(key, "revert")),
+    { failure: "Failed to revert channel" });
 
   if(!answer) {
 
     return;
   }
 
-  const focus = undoMayFocus((element) => element.getAttribute("data-click-action") === ACTIONS.revertChannel);
+  landChannelsUndo(answer, { message: () => landedMessage(answer, ""), place: (): void => {
 
-  hideEditForm(key, answer.patch);
-  offerChannelsUndo(answer.message ?? "", { focus, previous: answer.previous, type: "success", words: "Channel '" + key + "' restored." });
+    hideEditForm(key, answer.patch);
+  }, pressed: pressedAction(ACTIONS.revertChannel), type: "success", words: channelRestoredWords(key) });
 }
 
 /**
- * Collects the edit form's checked tag boxes into its hidden tags field, which the form submits, as any tag box changes.
+ * Collects the edit form's checked tag boxes into its hidden tags field, which the form submits, as any tag box changes. The tags take the one tag order and the
+ * field's one join, the server's own, so a box turned off and on again writes back the string the server rendered for tags it stored in that order.
  * @param formRow - The form row the tag boxes stand in.
  */
 export function updateTagsHidden(formRow: Element): void {
@@ -766,7 +765,7 @@ export function updateTagsHidden(formRow: Element): void {
 
   if(hidden) {
 
-    hidden.value = tags.toSorted().join(", ");
+    hidden.value = joinTagField(tags.toSorted(compareTags));
   }
 }
 

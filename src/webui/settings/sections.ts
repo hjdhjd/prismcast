@@ -3,8 +3,9 @@
  * sections.ts: The Advanced subtab's collapsible sections, each a details element its summary opens and closes, with the open state a person chose kept in the
  * browser's storage.
  */
-import { attributeOf, pageElement } from "../kit/dom.ts";
-import { safeStorageGet, safeStorageSet } from "../kit/storage.ts";
+import { safeStorageGetJson, safeStorageSetJson } from "../kit/storage.ts";
+import { attributeOf } from "../kit/dom.ts";
+import { settingsForm } from "./fields.ts";
 
 // The storage key the sections' open state is kept under, one boolean a section id.
 const SECTIONS_KEY = "prismcast-advanced-sections";
@@ -19,24 +20,7 @@ const knownOpen = new Map<string, boolean>();
 // before it writes and the start-up reads alone.
 function readSectionState(): Record<string, boolean> {
 
-  const stored = safeStorageGet(SECTIONS_KEY);
-
-  if(!stored) {
-
-    return {};
-  }
-
-  try {
-
-    // The page keeps the state itself, as booleans by section id, so what it reads back is read as that shape.
-    return JSON.parse(stored) as Record<string, boolean>;
-  } catch(error) {
-
-    // eslint-disable-next-line no-console -- The sections open as the server rendered them, so the console alone says the kept state could not be read.
-    console.warn("Advanced section state failed to parse.", error);
-
-    return {};
-  }
+  return safeStorageGetJson<Record<string, boolean>>(SECTIONS_KEY, {});
 }
 
 // Keep the state a person's toggle left a section in, beside every other section's, unless the section stands as the page already knew it.
@@ -54,7 +38,7 @@ function storeToggle(section: HTMLDetailsElement): void {
   const state = readSectionState();
 
   state[sectionId] = section.open;
-  safeStorageSet(SECTIONS_KEY, JSON.stringify(state));
+  safeStorageSetJson(SECTIONS_KEY, state);
 }
 
 /**
@@ -64,7 +48,7 @@ function storeToggle(section: HTMLDetailsElement): void {
  */
 export function startSettingsSections(signal: AbortSignal): void {
 
-  const form = pageElement("#settings-form", HTMLFormElement);
+  const form = settingsForm();
 
   // A toggle does not bubble, so the form hears each section's in its capture phase.
   form.addEventListener("toggle", (event) => {

@@ -13,6 +13,7 @@ import { describeVariantRefusal, getDefinedChannelKeys, getUserChannels, mutateC
   validateChannelName, validateChannelProfile, validateChannelUrl, validateImportedChannels } from "../../../../config/userChannels.ts";
 import { hasProfilesParseError, isKnownProfile } from "../../../../config/userProfiles.ts";
 import { readRequestBody, sendSuccess, sendValidationError } from "../../http/envelope.ts";
+import { CHANNELS_EXPORT_FILE_NAME } from "./importExport.shared.ts";
 import type { M3uImport } from "./importExport.shared.ts";
 import type { UndoableAnswer } from "../../http/envelope.shared.ts";
 import type { UserChannel } from "../../../../config/userChannels.ts";
@@ -20,6 +21,7 @@ import { buildChannelTablePatch } from "../table.ts";
 import { channelsPrevious } from "../../http/signedRecord.ts";
 import { currentProfileName } from "../../../../config/sites.ts";
 import { getChannelSources } from "../../../../config/services.ts";
+import { plural } from "../../../../utils/words.shared.ts";
 import { route } from "../http/handler.ts";
 
 type ConflictMode = "replace" | "skip";
@@ -55,7 +57,7 @@ export function registerImportExportRoutes(app: Express): void {
     }
 
     res.setHeader("Content-Type", "application/json");
-    res.setHeader("Content-Disposition", "attachment; filename=\"prismcast-channels.json\"");
+    res.setHeader("Content-Disposition", "attachment; filename=\"" + CHANNELS_EXPORT_FILE_NAME + "\"");
     const channelSources = getChannelSources();
     const importable = Object.fromEntries(Object.entries(resolved).filter(([ key, { canonicalKey } ]) => (canonicalKey === undefined) ||
       !describeVariantRefusal(key, canonicalKey, resolved)));
@@ -139,9 +141,9 @@ export function registerImportExportRoutes(app: Express): void {
     // A bulk JSON import replaces every user channel, so the patch covers both key sets: the rows that stood before the replacement and the listing after it.
     const allKeys = Array.from(previousKeys.union(getDefinedChannelKeys()));
 
-    const channelWords = (count: number): string => String(count) + " channel" + ((count === 1) ? "" : "s");
     const orderCount = Object.keys(importedSources ?? {}).length;
-    const message = "Imported " + channelWords(channelCount) + ((orderCount > 0) ? " and the source orders of " + channelWords(orderCount) + "." : " successfully.");
+    const message = "Imported " + plural(channelCount, "channel") + ((orderCount > 0) ? " and the source orders of " + plural(orderCount, "channel") + "." :
+      " successfully.");
 
     sendSuccess(res, { affectedKeys: allKeys, message });
   }));

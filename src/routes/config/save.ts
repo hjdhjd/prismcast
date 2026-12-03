@@ -4,6 +4,7 @@
  */
 import { LOG, isRunningAsService } from "../../utils/index.ts";
 import { NEXT_STREAM_SCOPE, REACTIVITY_BADGES } from "./vocabulary.ts";
+import { agreeing, plural } from "../../utils/words.shared.ts";
 import type { ApplyResult } from "../../config/reactivity.ts";
 import type { Nullable } from "../../types/index.ts";
 import type { ResponseExitDeps } from "../responseExit.ts";
@@ -181,7 +182,7 @@ export function describeConfigurationOutcome(result: ApplyConfigurationResult): 
 
     const firstReason = rejected[0]?.reason ?? "The reason was not reported.";
 
-    return "Settings saved, but " + String(rejected.length) + " change" + ((rejected.length === 1) ? " was" : "s were") + " rejected: " + firstReason;
+    return "Settings saved, but " + plural(rejected.length, "change") + agreeing(rejected.length, " was", " were") + " rejected: " + firstReason;
   }
 
   const sentences = ["Settings saved."];
@@ -194,7 +195,7 @@ export function describeConfigurationOutcome(result: ApplyConfigurationResult): 
   // The next-stream sentence agrees its verb with the count, since its subject is the count phrase itself.
   if(nextStream.length > 0) {
 
-    sentences.push(formatSettingCount(nextStream.length) + " " + ((nextStream.length === 1) ? "applies" : "apply") + " to " + NEXT_STREAM_SCOPE + ".");
+    sentences.push(formatSettingCount(nextStream.length) + " " + agreeing(nextStream.length, "applies", "apply") + " to " + NEXT_STREAM_SCOPE + ".");
   }
 
   return sentences.join(" ");

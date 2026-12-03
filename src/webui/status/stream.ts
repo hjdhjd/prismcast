@@ -7,7 +7,7 @@
 import type { LoginAlertView, LoginCheckView } from "../../routes/root/loginAlert.shared.ts";
 import type { StatusEventType, StreamRemoval, StreamStatus, SystemStatus } from "../../streaming/statusEmitter.shared.ts";
 import { applyGetStartedHidden, hideGetStarted } from "./overview.ts";
-import { armStalenessCheck, closeWhileLeft, readStreamEvent } from "../kit/eventStream.ts";
+import { armStalenessCheck, closeWhileLeft, listenStamped, readStreamEvent } from "../kit/eventStream.ts";
 import { buildStreamPopoverContent, copyOverviewAddress, createInitialState, handleChannelUpdate, handleLoginAlert, handleLoginCheck, handleOverviewFacts,
   handleSnapshot, handleSseError, handleStreamAdded, handleStreamHealthChanged, handleStreamRemoved, handleSystemStatusChanged, handleVisibilityChange,
   initIPadTooltips, streamChannelText, toggleStreamDetails, updateDurations } from "./handlers.ts";
@@ -21,6 +21,7 @@ import type { Nullable } from "../../types/common.shared.ts";
 import type { OverviewFacts } from "../../routes/root/overviewFacts.shared.ts";
 import { STREAM_MENU } from "../../routes/root/streamMenu.shared.ts";
 import type { SnapshotEvent } from "../../routes/streams.shared.ts";
+import type { StampedListen } from "../kit/eventStream.ts";
 import { announce } from "../kit/announce.ts";
 import { attributeOf } from "../kit/dom.ts";
 import { channelTable } from "../kit/channelTable.ts";
@@ -63,16 +64,11 @@ function connect(ctx: HandlerContext): void {
   ctx.state.lastStatusEventTime = Date.now();
   ctx.state.streamsKnown = false;
 
-  const listen = (type: "heartbeat" | StatusEventType, handle?: (event: MessageEvent<string>) => void): void => {
+  const listen: StampedListen<StatusEventType> = listenStamped(stream, (time) => {
 
-    stream.addEventListener(type, (event: MessageEvent<string>) => {
+    ctx.state.lastStatusEventTime = time;
+  });
 
-      ctx.state.lastStatusEventTime = Date.now();
-      handle?.(event);
-    });
-  };
-
-  listen("heartbeat");
   listen("snapshot", (event) => {
 
     handleSnapshot(readStreamEvent<SnapshotEvent>(event), ctx);

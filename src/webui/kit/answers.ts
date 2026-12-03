@@ -1,27 +1,25 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * answers.ts: The page's one JSON post to a route, its one reading of a route's body and of a route's answer, and of the sentence an answer that failed carries
- * or a request that failed rejected with, its one try of a request with a step for each way it ends, its one request that says why it did not go through, which
- * answers through that try, and its one warning of a write the settings file did not take.
+ * answers.ts: The page's one send of a request to a route, with a JSON body or with none, its one reading of a route's body and of a route's answer, an answer
+ * whose success is no envelope among them, of the message a landed answer carries, of a refusal's field sentences and of the sentence an answer that failed
+ * carries or a request that failed rejected with, its one try of a request with a step for each way it ends, its one request that says why it did not go
+ * through, which answers through that try, and its one warning of a write the settings file did not take.
  */
-import type { ErrorEnvelope, SuccessEnvelope } from "../../routes/config/http/envelope.shared.ts";
+import type { ErrorEnvelope, ErrorPayload, FormRefusal, SuccessEnvelope } from "../../routes/config/http/envelope.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
+import { SERVER_FAILURE_STATUS } from "../../routes/config/http/envelope.shared.ts";
 import { showToast } from "./toast.ts";
 
 /**
- * The fields a failed answer carries its sentences in: a form's sentences keyed by the form's input names, or one sentence as its error or its message.
+ * The fields a failed answer carries its sentences in, each typed as the envelope declares it: a form refusal's sentences keyed by the form's input names, or
+ * one sentence as its error, or as its message, the member a success carries its sentence in.
  */
-export interface FailureSentences {
-
-  readonly error?: string;
-  readonly errors?: Readonly<Record<string, string>>;
-  readonly message?: string;
-}
+export type FailureSentences = Partial<FormRefusal & Pick<ErrorPayload, "error"> & Pick<SuccessEnvelope, "message">>;
 
 /**
- * How a JSON post's request goes out.
+ * How a request goes out.
  */
-export interface PostOptions {
+export interface SendOptions {
 
   // Whether the request outlives the page, for a save sent as the page goes.
   readonly keepalive?: boolean;
@@ -42,14 +40,6 @@ export type ErrorAnswer = ErrorEnvelope & { readonly status: number };
 export type Answer<Fields extends object = object> = ErrorAnswer | (Fields & SuccessEnvelope);
 
 /**
- * The status a route answers a conflict with: a request the server's present state refuses, as an act already under way.
- */
-export const CONFLICT_STATUS = 409;
-
-// The lowest status a route answers a server failure with, an exception it met, whose sentence the route composed whole.
-const SERVER_FAILURE_STATUS = 500;
-
-/**
  * Reads a route's JSON body as the wire type a shared file beside the route declares for it, the one reading of a fetched body every typed reader goes through.
  * @param response - The route's response.
  * @returns The body.
@@ -62,12 +52,12 @@ export async function readBody<Body>(response: Response): Promise<Body> {
 
 /**
  * Reads a route's answer. A route answers through the response envelope, so its body is one of the envelope's shapes, a success or an error told apart by its
- * success flag, the success carrying the route's own fields and the error the response's status. A read whose success is no envelope, a file or bare data,
- * checks the response's status first and reads one that is not ok here with never for its fields, an answer that can only be the error.
+ * success flag, the success carrying the route's own fields and the error the response's status. Every request sendJson and sendBodiless send is read here, and
+ * a read whose success is no envelope, a file or bare data, goes through readBareAnswer, which reads a response that is not ok here.
  * @param response - The route's response.
  * @returns The answer.
  */
-export async function readAnswer<Fields extends object = object>(response: Response): Promise<Answer<Fields>> {
+async function readAnswer<Fields extends object = object>(response: Response): Promise<Answer<Fields>> {
 
   const body = await readBody<ErrorEnvelope | (Fields & SuccessEnvelope)>(response);
 
@@ -75,16 +65,88 @@ export async function readAnswer<Fields extends object = object>(response: Respo
 }
 
 /**
- * Posts a body to a route as JSON and reads its answer, whatever the response's status, because a route that refuses a change answers why through the envelope
- * as a success does. A request that never answers, or an answer that is no JSON, rejects.
+ * A route's answer whose success is no envelope: what the success's reader read from it, a file or bare data, or the envelope's error a route answers in its place.
+ */
+export type BareAnswer<Body> = { readonly body: Body } | { readonly refusal: ErrorAnswer };
+
+/**
+ * Reads the answer of a route whose success is no envelope, a file or bare data, which carries no success flag to tell it from the envelope's error. The response's
+ * status tells the two apart instead: an ok response is the success, read by the reader given, and any other is the envelope's error, read with never for its
+ * fields, an answer that can only be the error. A body that cannot be read, an error answer that is no JSON among them, rejects.
+ * @param response - The route's response.
+ * @param readBodyOf - Reads an ok response's body.
+ * @returns What the success's reader read, or the refusal.
+ */
+export async function readBareAnswer<Body>(response: Response, readBodyOf: (response: Response) => Promise<Body>): Promise<BareAnswer<Body>> {
+
+  return response.ok ? { body: await readBodyOf(response) } : { refusal: await readAnswer<never>(response) };
+}
+
+/**
+ * Sends a body to a route as JSON by the method given and reads its answer, whatever the response's status, because a route that refuses a change answers why
+ * through the envelope as a success does. A request that never answers, or an answer that is no JSON, rejects. Every JSON body the page sends goes out here.
+ * @param method - The request's method.
  * @param url - The route.
  * @param body - The body, serialized as JSON.
  * @param options - How the request goes out, a plain request when absent.
  * @returns The answer.
  */
-export async function postJson<Fields extends object = object>(url: string, body: unknown, options: PostOptions = {}): Promise<Answer<Fields>> {
+export async function sendJson<Fields extends object = object>(method: "PATCH" | "POST" | "PUT", url: string, body: unknown,
+  options: SendOptions = {}): Promise<Answer<Fields>> {
 
-  return await readAnswer<Fields>(await fetch(url, { body: JSON.stringify(body), headers: { "Content-Type": "application/json" }, method: "POST", ...options }));
+  return await readAnswer<Fields>(await fetch(url, { body: JSON.stringify(body), headers: { "Content-Type": "application/json" }, method, ...options }));
+}
+
+/**
+ * Posts a body to a route as JSON and reads its answer, as sendJson sends it.
+ * @param url - The route.
+ * @param body - The body, serialized as JSON.
+ * @param options - How the request goes out, a plain request when absent.
+ * @returns The answer.
+ */
+export async function postJson<Fields extends object = object>(url: string, body: unknown, options: SendOptions = {}): Promise<Answer<Fields>> {
+
+  return sendJson<Fields>("POST", url, body, options);
+}
+
+/**
+ * Sends a request with no body to a route by the method given and reads its answer as sendJson reads one. It sends no header, because a request with no body
+ * has no content type to name and no route reads any other header. A request that never answers, or an answer that is no JSON, rejects. A request the page
+ * sends to a route that answers through the envelope with nothing to send goes out here, unless it reads the answer's fields whatever the answer, as the
+ * version check does.
+ * @param method - The request's method.
+ * @param url - The route.
+ * @param options - How the request goes out, a plain request when absent.
+ * @returns The answer.
+ */
+export async function sendBodiless<Fields extends object = object>(method: "DELETE" | "GET" | "POST", url: string,
+  options: SendOptions = {}): Promise<Answer<Fields>> {
+
+  return await readAnswer<Fields>(await fetch(url, { method, ...options }));
+}
+
+/**
+ * Reads the message a landed answer carries for its toast or its settle line, or the act's own words when it carries none. An empty message is no message, so
+ * it falls back as an absent one does. Every landing that shows a route's message reads it here.
+ * @param answer - The landed answer.
+ * @param fallback - The act's own words, empty for a landing that has none of its own.
+ * @returns The message.
+ */
+export function landedMessage(answer: Pick<SuccessEnvelope, "message">, fallback: string): string {
+
+  // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty message is no message, so the fallback stands in as it does for an absent one.
+  return answer.message || fallback;
+}
+
+/**
+ * Reads the sentences a form refusal carries for its fields, keyed by the form's input names, the one reading of a refusal's field-keyed member. A refusal that
+ * names no field answers none, so its caller says why in the refusal's one sentence instead.
+ * @param answer - The failed answer.
+ * @returns The field sentences, or null for a refusal that names no field.
+ */
+export function fieldSentencesOf(answer: FailureSentences): Nullable<FormRefusal["errors"]> {
+
+  return answer.errors ?? null;
 }
 
 /**
@@ -97,7 +159,7 @@ export async function postJson<Fields extends object = object>(url: string, body
  */
 export function extractErrorMessage(response: Nullable<FailureSentences>, fallback: string): string {
 
-  const messages = Object.values(response?.errors ?? {});
+  const messages = Object.values((response ? fieldSentencesOf(response) : null) ?? {});
 
   if(messages.length > 0) {
 
@@ -127,7 +189,7 @@ export function thrownMessage(error: unknown, fallback?: string): string {
  * @param reason - The reason, empty when none was given.
  * @returns The sentence.
  */
-export function failureSentence(failure: string, reason: string): string {
+function failureSentence(failure: string, reason: string): string {
 
   if(reason === "") {
 
@@ -135,6 +197,22 @@ export function failureSentence(failure: string, reason: string): string {
   }
 
   return failure + ": " + reason;
+}
+
+/**
+ * Composes the sentence a failed request shows for an act, as failureSentence composes it from the sentence the request rejected with, and writes the act's words
+ * and the whole error to the console, because the sentence carries only the error's message. Every failed request the page says why for goes through here,
+ * whichever surface its sentence shows on: a toast, a dialog's own line or a settle step.
+ * @param failure - The act's words, as "Failed to delete tag".
+ * @param error - What the request rejected with.
+ * @returns The sentence.
+ */
+export function failedRequestSentence(failure: string, error: unknown): string {
+
+  // eslint-disable-next-line no-console -- The sentence says why the request failed, so the console alone carries the whole error.
+  console.error(failure + ".", error);
+
+  return failureSentence(failure, thrownMessage(error));
 }
 
 /**
@@ -174,7 +252,7 @@ export type FailureOutcomes = Pick<RequestSteps<object, void>, "fail" | "refuse"
 
 /**
  * Answers each way a request does not go through with the act's words: a refusal and a failed request each show one error toast, the sentence refusalSentence
- * and failureSentence compose, and a failed request's whole error goes to the console beside it.
+ * and failedRequestSentence compose, and a failed request's whole error goes to the console beside it.
  * @param failure - The act's words, as "Failed to delete tag".
  * @returns The ways out.
  */
@@ -184,9 +262,7 @@ export function failureOutcomes(failure: string): FailureOutcomes {
 
     fail: (error): void => {
 
-      // eslint-disable-next-line no-console -- The toast says why the request failed, so the console alone carries the whole error.
-      console.error(failure + ".", error);
-      showToast(failureSentence(failure, thrownMessage(error)), { type: "error" });
+      showToast(failedRequestSentence(failure, error), { type: "error" });
     },
     refuse: (answer): void => {
 
@@ -215,7 +291,7 @@ export interface RequestOptions {
  * console as itself rather than as a toast saying that a request which landed failed. The route's own fields are named on the call and never inferred from the
  * request, because an answer that adds no fields of its own reads as the bare success envelope, which inference cannot tell apart from the error envelope's
  * members.
- * @param send - Sends the request and reads its answer: a JSON post through postJson, or another method's answer through readAnswer.
+ * @param send - Sends the request and reads its answer: a JSON body through sendJson or postJson, or a request with no body through sendBodiless.
  * @param options - The act's words, and the refusal's own handler where the site shows a refusal itself.
  * @returns The landed answer, or null for a refusal or a failed request.
  */
@@ -247,7 +323,7 @@ export async function requestAnswer<Fields extends object = object>(send: () => 
  * on a surface of its own, a silence, or a value its caller reads. A site that takes the page's own failure toast goes through requestAnswer. Only the request is
  * tried, so a throw in a step reaches the console as itself. The route's own fields are named on the call, as requestAnswer names them, and a site whose steps
  * answer nothing names no outcome.
- * @param send - Sends the request and reads its answer: a JSON post through postJson, or another method's answer through readAnswer.
+ * @param send - Sends the request and reads its answer: a JSON body through sendJson or postJson, or a request with no body through sendBodiless.
  * @param steps - What each way the request ends does.
  * @returns What the step for the way it ended answers.
  */

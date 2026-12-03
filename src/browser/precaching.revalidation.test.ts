@@ -64,6 +64,7 @@ import os from "node:os";
 import path from "node:path";
 import { providerNeedsLogin } from "./channelSelection.ts";
 import { readSignInPage } from "./signInState.ts";
+import { serviceChannelsPath } from "../routes/services.shared.ts";
 import { setupServicesEndpoint } from "../routes/services.ts";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
 
@@ -2728,7 +2729,7 @@ describe("the deferred discovery re-attempt", () => {
 
       await listening.promise;
 
-      const url = "http://127.0.0.1:" + String((server.address() as AddressInfo).port) + "/services/order-aborted/channels";
+      const url = "http://127.0.0.1:" + String((server.address() as AddressInfo).port) + serviceChannelsPath("order-aborted");
 
       try {
 
@@ -3629,7 +3630,7 @@ describe("the deferred discovery re-attempt", () => {
 
         await listening.promise;
 
-        const url = "http://127.0.0.1:" + String((server.address() as AddressInfo).port) + "/services/req-route/channels";
+        const url = "http://127.0.0.1:" + String((server.address() as AddressInfo).port) + serviceChannelsPath("req-route");
 
         try {
 

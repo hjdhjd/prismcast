@@ -3,6 +3,7 @@
  * buttons.ts: The rules of the components layer for buttons: the button looks, a button holding an icon beside its label, the round icon button in each of
  * its kinds, a row of icon buttons with the tooltip a touch screen shows over one, and the button drawn as link text.
  */
+import { DIALOG_CLOSE_CLASS, RESET_BUTTON_CLASS } from "../components.shared.ts";
 
 /* A button draws in one of a few looks, each a class beside btn: the primary look a solid accent fill, the plain look the quiet fill, the danger look a solid red,
  * the tinted look the accent's tint and the quiet look its accent text alone. The secondary class draws as the plain look and the success class as the primary
@@ -11,7 +12,7 @@
  */
 
 // Every kind of round icon button: a row's icon buttons, a field's reset, a dialog's X and the Profile Reference panel's, a toast's close and the theme control.
-const ROUND_BUTTONS = [ ".btn-icon", ".btn-reset", ".wizard-close", ".profile-reference-close", ".toast-close", ".theme-toggle" ];
+const ROUND_BUTTONS = [ ".btn-icon", "." + RESET_BUTTON_CLASS, "." + DIALOG_CLOSE_CLASS, ".profile-reference-close", ".toast-close", ".theme-toggle" ];
 
 /**
  * The size of a row's icon button, and of the space one holds in a row of them, which the channel table's figures for its rows read too.
@@ -58,16 +59,16 @@ export function generateButtonStyles(): string {
     ROUND_BUTTONS.join(", ") + " { display: inline-grid; place-items: center; padding: 0; border: none; border-radius: 50%; background: none; " +
       "color: var(--text-secondary); cursor: pointer; }",
     ROUND_BUTTONS.map((kind) => kind + ":hover").join(", ") + " { background: var(--surface-quiet); }",
-    ".wizard-close, .profile-reference-close, .toast-close { font-family: inherit; font-weight: inherit; }",
-    ".btn-reset, .wizard-close, .profile-reference-close, .toast-close { flex: none; font-size: var(--type-body); line-height: 1; }",
+    "." + DIALOG_CLOSE_CLASS + ", .profile-reference-close, .toast-close { font-family: inherit; font-weight: inherit; }",
+    "." + RESET_BUTTON_CLASS + ", ." + DIALOG_CLOSE_CLASS + ", .profile-reference-close, .toast-close { flex: none; font-size: var(--type-body); line-height: 1; }",
     ".btn-icon, .theme-toggle { transition: color 0.15s, background-color 0.15s; }",
-    ".btn-reset { transition: background-color 0.15s; }",
+    "." + RESET_BUTTON_CLASS + " { transition: background-color 0.15s; }",
     ".toast-close { width: 26px; height: 26px; }",
     ".btn-icon { width: " + ICON_BUTTON_SIZE + "; height: " + ICON_BUTTON_SIZE + "; }",
-    ".btn-reset { width: 30px; height: 30px; margin: 0; }",
-    ".wizard-close, .profile-reference-close, .theme-toggle { width: 32px; height: 32px; }",
-    ".wizard-close:hover, .profile-reference-close:hover, .toast-close:hover, .theme-toggle:hover { color: var(--text-primary); }",
-    ".btn-reset:hover { color: var(--interactive-primary); }",
+    "." + RESET_BUTTON_CLASS + " { width: 30px; height: 30px; margin: 0; }",
+    "." + DIALOG_CLOSE_CLASS + ", .profile-reference-close, .theme-toggle { width: 32px; height: 32px; }",
+    "." + DIALOG_CLOSE_CLASS + ":hover, .profile-reference-close:hover, .toast-close:hover, .theme-toggle:hover { color: var(--text-primary); }",
+    "." + RESET_BUTTON_CLASS + ":hover { color: var(--interactive-primary); }",
 
     // A row of icon buttons, a channel's acts or a service's, set close together on one line.
     ".btn-group { display: flex; gap: 6px; }",

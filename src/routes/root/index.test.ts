@@ -12,6 +12,7 @@ import { after, before, describe, test } from "node:test";
 import { clearSignInNeedsLogin, markSignInNeedsLogin } from "../../config/health.ts";
 import { ACTIONS } from "../clientActions.shared.ts";
 import type { AddressInfo } from "node:net";
+import { PAGE_ENTRIES } from "../static.ts";
 import { QUESTION_IDS } from "./question.shared.ts";
 import { SHEETS } from "../styles/sheets.ts";
 import type { Server } from "node:http";
@@ -477,7 +478,7 @@ describe("setupRootEndpoint", () => {
      * word is misspelled or out of scope for the dispatcher. The page is read while a provider's sign-in needs login, so the login alert menu's rows are among
      * those read.
      */
-    const body = [ await fetchPageWithLoginAlert(), ...(await readPageModules([ "webui/loadGuard.ts", "webui/landing.ts" ])).values() ].join("\n");
+    const body = [ await fetchPageWithLoginAlert(), ...(await readPageModules([ PAGE_ENTRIES.loadGuard, PAGE_ENTRIES.landing ])).values() ].join("\n");
 
     const SUPPORTED_EVENTS = new Set([ "change", "click", "keydown", "submit" ]);
     const attrRegex = /data-([a-z]+)-(action|prevent-default)\b/g;

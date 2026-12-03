@@ -3,13 +3,16 @@
  * addForm.ts: The add channel form: its open and close, the service pills that fill its address, its advanced fields, the hints its address raises, the station ID
  * its selector fills, and the profile reference it and the channel editor show.
  */
+import { ACTIONS, PREVENT_DEFAULT_ATTRIBUTES, actionAttribute } from "../../routes/clientActions.shared.ts";
 import { PROFILE_REFERENCE_EXPANDED, channelTable } from "../kit/channelTable.ts";
+import { agreeing, plural } from "../../utils/words.shared.ts";
 import { elementIn, pageElement, placeMarkup } from "../kit/dom.ts";
 import { escapeHtml, html, joinMarkup } from "../../utils/markup.shared.ts";
-import { selectorData, updateSelectorSuggestions } from "./suggestions.ts";
-import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import { lookupAddressSelectors, parseTypedAddress, selectorData, updateSelectorSuggestions } from "./suggestions.ts";
+import { pressedByKey, tabStops } from "../kit/focus.ts";
+import { CHANNEL_EDITOR_IDS } from "../../routes/config/channels/menus.shared.ts";
+import { domainOfHostname } from "../../utils/domain.shared.ts";
 import { ownEntry } from "../../utils/plainObject.shared.ts";
-import { plural } from "../../utils/words.shared.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 
 /**
@@ -61,9 +64,8 @@ export function selectServicePill(button: HTMLElement): void {
 }
 
 /**
- * Shows the add form as the Manage Channels menu's Add Channel does. A key's choice, a press whose detail reads 0, gives the form's first control that is neither
- * hidden nor disabled the focus, scrolling the form into view, and lands after the item's close has given the focus to the Manage Channels button. A mouse's choice
- * moves no focus.
+ * Shows the add form as the Manage Channels menu's Add Channel does. A key's choice, a press whose detail reads 0, gives the form's first tab stop the focus,
+ * scrolling the form into view, and lands after the item's close has given the focus to the Manage Channels button. A mouse's choice moves no focus.
  * @param event - The press.
  */
 function showAddChannelForm(event: Event): void {
@@ -72,13 +74,12 @@ function showAddChannelForm(event: Event): void {
 
   addForm.hidden = false;
 
-  if(!("detail" in event) || (event.detail !== 0)) {
+  if(!pressedByKey(event)) {
 
     return;
   }
 
-  Array.from(elementIn(addForm, "form", HTMLFormElement).elements).find((control): control is HTMLElement => (control instanceof HTMLElement) &&
-    (!("type" in control) || (control.type !== "hidden")) && !(("disabled" in control) && (control.disabled === true)))?.focus({ preventScroll: false });
+  tabStops(elementIn(addForm, "form", HTMLFormElement))[0]?.focus({ preventScroll: false });
 }
 
 // Hide the add form as its Cancel and its Escape do, leaving what it holds for its next open. A form that held the focus gives it to the Manage Channels button,
@@ -131,14 +132,14 @@ export function hideAddForm(): void {
  */
 export function toggleProfileReference(control: Element): void {
 
-  const reference = document.getElementById("profile-reference");
+  const reference = document.getElementById(CHANNEL_EDITOR_IDS.profileReference);
 
   if(!reference) {
 
     return;
   }
 
-  const hint = control.closest("#channel-editor .hint");
+  const hint = control.closest("#" + CHANNEL_EDITOR_IDS.shell + " .hint");
   const isOpen = reference.classList.contains(PROFILE_REFERENCE_EXPANDED);
 
   if(hint && !(isOpen && (hint.nextElementSibling === reference))) {
@@ -154,7 +155,8 @@ export function toggleProfileReference(control: Element): void {
 /* Follow the address the user types: the selector suggestions it names, the active pill deselected once the address reads other than its, which means the user has
  * overridden the fill, with the profile enabled again since an address the user enters may need a custom profile, and the predefined channels on the address's
  * site named in a hint with the way to Browse them, which extends the form's other readings of its address, the selector suggestions and the station ID's fill,
- * with what PrismCast already offers there.
+ * with what PrismCast already offers there. The hint parses the address by the rule the suggestions parse it by, so an address typed without its scheme names the
+ * channels as one typed with it does.
  */
 function followAddress(urlInput: HTMLInputElement): void {
 
@@ -181,7 +183,7 @@ function followAddress(urlInput: HTMLInputElement): void {
     return;
   }
 
-  const parsed = URL.parse(urlInput.value);
+  const parsed = parseTypedAddress(urlInput.value);
 
   if(!parsed) {
 
@@ -190,9 +192,7 @@ function followAddress(urlInput: HTMLInputElement): void {
     return;
   }
 
-  const parts = parsed.hostname.split(".");
-  const conciseDomain = (parts.length > 2) ? parts.slice(-2).join(".") : parsed.hostname;
-  const matches = ownEntry(selectorData().predefinedByDomain, conciseDomain);
+  const matches = ownEntry(selectorData().predefinedByDomain, domainOfHostname(parsed.hostname));
 
   if(!matches || (matches.length === 0)) {
 
@@ -203,13 +203,15 @@ function followAddress(urlInput: HTMLInputElement): void {
 
   const names = matches.map((match) => html("<strong>", escapeHtml(match.name), "</strong> (", escapeHtml(plural(match.serviceCount, "source")), ")"));
 
-  placeMarkup(predefinedHint, html(joinMarkup(names, ", "), " available as ", (matches.length === 1) ? "a predefined channel" : "predefined channels",
-    ". <a href=\"#\" data-click-action=\"", ACTIONS.openBrowseModal, "\" data-click-prevent-default>Browse predefined channels</a>"));
+  placeMarkup(predefinedHint, html(joinMarkup(names, ", "), " available as ", escapeHtml(agreeing(matches.length, "a predefined channel", "predefined channels")),
+    ". <a href=\"#\" ", actionAttribute("click", ACTIONS.openBrowseModal), " ", PREVENT_DEFAULT_ATTRIBUTES.click, ">Browse predefined channels</a>"));
   predefinedHint.hidden = false;
 }
 
-/* Fill the station ID when the channel selector matches a known entry carrying one, from the same selector data the suggestions read. The data-auto attribute marks
- * a value the fill wrote, and an edit of the user's clears it, so the fill never overwrites what the user entered.
+/* Fill the station ID when the channel selector matches an entry carrying one, among the entries the suggestions list for the address, found by their one lookup,
+ * so the fill answers every address the suggestions accept. The data-auto attribute marks a value the fill wrote, and an edit of the user's clears it, so the fill
+ * never overwrites what the user entered. An address that is empty, does not parse or names no entries leaves the field as it stands, so a fill made for an
+ * earlier address stays until an address with entries names no match.
  */
 function fillStationId(selectorInput: HTMLInputElement, stationInput: HTMLInputElement): void {
 
@@ -225,14 +227,7 @@ function fillStationId(selectorInput: HTMLInputElement, stationInput: HTMLInputE
     return;
   }
 
-  const parsed = URL.parse(urlInput.value);
-
-  if(!parsed) {
-
-    return;
-  }
-
-  const entries = ownEntry(selectorData().channelSelectorsByDomain, parsed.hostname);
+  const entries = lookupAddressSelectors(urlInput.value)?.entries;
 
   if(!entries) {
 

@@ -1,15 +1,16 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * format.test.ts: Unit tests for the formatting primitives and the URL readers in format.ts, the latter covering domain and pathname extraction and the
- * resolution of a relative URL against a base. The module's exports are pure functions plus two clock-readers (formatTimestamp, formatTimeAgo).
+ * format.test.ts: Unit tests for the formatting primitives and the URL readers in format.ts, the latter covering pathname extraction and the resolution of a
+ * relative URL against a base. The module's exports are pure functions plus the clock-readers formatTimestamp and formatTimeAgo.
  * stringifySorted is the SSOT for sorted-key JSON serialization across all persisted and exported files; an unverified change here would alter on-disk file
  * shape without warning, so it earns the heaviest boundary coverage.
  */
-import { capitalize, domainOfHostname, extractDomain, extractPathname, formatDuration, formatProseDuration, formatResolution, formatResolutionLabel, formatTimeAgo,
-  formatTimestamp, resolveUrl, stringifySorted } from "./format.ts";
+import { capitalize, extractPathname, formatDuration, formatProseDuration, formatResolution, formatResolutionLabel, formatTimeAgo, formatTimestamp, resolveUrl,
+  stringifySorted } from "./format.ts";
 import { describe, test } from "node:test";
-import { formatCaptureRate, formatMegabits } from "./rates.shared.ts";
+import { formatCaptureRate, formatMegabits, formatMegabytes } from "./rates.shared.ts";
 import assert from "node:assert/strict";
+import { formatDuration as sharedFormatDuration } from "./words.shared.ts";
 
 // The reference instant every row in this file measures from, so a row's expected timestamps read as offsets rather than absolute epochs.
 const BASE_TIME_MS = 1700000000000;
@@ -119,6 +120,17 @@ describe("formatDuration", () => {
     // passing pre-converted seconds get an exact pass-through (whereas ms input rounds to whole seconds).
     assert.equal(formatDuration(0.4, "s"), "0.4s", "fractional seconds survive without rounding");
     assert.equal(formatDuration(120, "s"), "2m", "exact-minute boundary in s unit");
+  });
+
+  test("words a running time '2m' in the command-line listing and '2m 0s' on the page, both from the one shared function", () => {
+
+    // The server's callers read formatDuration through this module and the status display reads it from the shared word file, so both are one function, and
+    // the page's form is its option.
+    assert.equal(formatDuration, sharedFormatDuration, "this module's formatDuration is the shared one");
+    assert.equal(formatDuration(120, "s"), "2m", "the command-line listing drops the zero seconds");
+    assert.equal(formatDuration(120, "s", { keepZeroPart: true }), "2m 0s", "the page keeps them");
+    assert.equal(formatDuration(3600, "s"), "1h", "the command-line listing drops the zero minutes");
+    assert.equal(formatDuration(3600, "s", { keepZeroPart: true }), "1h 0m", "the page keeps them");
   });
 });
 
@@ -293,6 +305,15 @@ describe("formatMegabits", () => {
   });
 });
 
+describe("formatMegabytes", () => {
+
+  test("answers a byte count in binary megabytes to a tenth, the decimal kept on a whole figure, a space before the unit", () => {
+
+    assert.equal(formatMegabytes(512 * 1048576), "512.0 MB");
+    assert.equal(formatMegabytes(1572864), "1.5 MB");
+  });
+});
+
 describe("formatCaptureRate", () => {
 
   test("names a constant rate as CBR after the rate in the form formatMegabits gives it", () => {
@@ -303,83 +324,6 @@ describe("formatCaptureRate", () => {
   test("names a variable rate as VBR, a rate that is not whole keeping its decimal", () => {
 
     assert.equal(formatCaptureRate(12500000, "variable"), "12.5 Mbps VBR");
-  });
-});
-
-describe("extractDomain", () => {
-
-  test("returns the last two hostname segments for a multi-part hostname", () => {
-
-    assert.equal(extractDomain("https://watch.foodnetwork.com/live"), "foodnetwork.com");
-    assert.equal(extractDomain("https://www.hulu.com/dashboard"), "hulu.com");
-  });
-
-  test("returns the hostname unchanged when it has exactly two parts", () => {
-
-    assert.equal(extractDomain("https://hulu.com/live"), "hulu.com");
-  });
-
-  test("returns the hostname unchanged for a single-part hostname like localhost", () => {
-
-    assert.equal(extractDomain("http://localhost:5589"), "localhost");
-  });
-
-  test("returns the original URL when parsing fails", () => {
-
-    // Boundary: malformed URL falls into the catch and returns the input verbatim.
-    assert.equal(extractDomain("not a url"), "not a url");
-  });
-
-  test("returns the original URL for an empty string (also unparseable)", () => {
-
-    assert.equal(extractDomain(""), "");
-  });
-
-  test("strips arbitrarily deep subdomains down to the last two segments", () => {
-
-    assert.equal(extractDomain("https://a.b.c.d.example.com/path"), "example.com", "deep subdomains collapse to last two");
-  });
-
-  test("returns an IPv4 host whole, port and path notwithstanding", () => {
-
-    /* Detector: without the isIP check the last-two-parts rule renders "10.0.1.50" as "1.50", which names nothing. The URL carries a port and a path because
-     * URL.hostname strips both, and this row is what proves the check reads the bare hostname rather than the authority.
-     */
-    assert.equal(extractDomain("http://10.0.1.50:5589/hls/nbc/stream.m3u8"), "10.0.1.50");
-    assert.equal(extractDomain("http://192.168.1.1/"), "192.168.1.1", "a four-part private address is not shortened either");
-  });
-
-  test("returns a bracketed IPv6 host whole", () => {
-
-    // Parity: URL.hostname returns an IPv6 literal bracketed and with no dots, so the part-count rule already returned it unchanged. This row asserts the isIP
-    // check did not disturb that.
-    assert.equal(extractDomain("http://[2001:db8::1]:5589/hls/nbc/stream.m3u8"), "[2001:db8::1]");
-  });
-});
-
-describe("domainOfHostname", () => {
-
-  /* A caller that has parsed an address reads its domain from the hostname, so each case hands the rule a hostname as URL.hostname reads one and holds its answer
-   * to the domain written out: a deep host its last two portions, a host of two portions or one as it stands, and an IP literal whole, the dotted-quad form and
-   * the bracketed IPv6 form alike.
-   */
-  test("answers a hostname's last two portions, a host of two portions or fewer as it stands, and an IP literal whole", () => {
-
-    const cases: readonly (readonly [ string, string ])[] = [
-
-      [ "watch.foodnetwork.com", "foodnetwork.com" ],
-      [ "a.b.c.d.example.com", "example.com" ],
-      [ "hulu.com", "hulu.com" ],
-      [ "localhost", "localhost" ],
-      [ "10.0.1.50", "10.0.1.50" ],
-      [ "192.168.1.1", "192.168.1.1" ],
-      [ "[2001:db8::1]", "[2001:db8::1]" ]
-    ];
-
-    for(const [ hostname, domain ] of cases) {
-
-      assert.equal(domainOfHostname(hostname), domain, hostname + " answers " + domain);
-    }
   });
 });
 

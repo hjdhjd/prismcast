@@ -13,7 +13,7 @@ import type * as QuestionModule from "../../src/webui/kit/question.ts";
 import type * as RenderModule from "../../src/webui/kit/render.ts";
 import type * as ToastModule from "../../src/webui/kit/toast.ts";
 import type { AnnotatedChannel, LineupState } from "../../src/routes/services.shared.ts";
-import { CHANNELS_SUBTAB_GROUP, HELP_PIECE_GROUP, MAIN_TABS } from "../../src/routes/root/tabGroups.shared.ts";
+import { CHANNELS_SUBTAB_GROUP, HELP_PIECE_GROUP, MAIN_TABS, panelIdOf } from "../../src/routes/root/tabGroups.shared.ts";
 import type { JSHandle, Protocol } from "puppeteer-core";
 import { PHONE, openChannelEditor, openRow, pageModule, resolveInPage, settleFrames, showEveryColumn, useChrome } from "./browser.helpers.ts";
 import { describe, test } from "node:test";
@@ -105,7 +105,7 @@ const SURFACES = ".tab-panel, .subtab-panel, .channels-subtab-panel, dialog, [po
 const FRAMES = ".tab-panel > .tab-title, dialog > .wizard-header, dialog > .wizard-buttons";
 
 // The channel table's card, which scrolls nothing, the page panning its table where it is wider than the window.
-const PANNED_CARD = "#" + CHANNELS_SUBTAB_GROUP.panelPrefix + "channels > .section > .channel-table-wrapper";
+const PANNED_CARD = "#" + panelIdOf(CHANNELS_SUBTAB_GROUP, "channels") + " > .section > .channel-table-wrapper";
 
 // The id of each surface a reading of the suite has read, gathered across its rows for the last row, which holds every surface the page holds to a reading.
 const READ_SURFACES = new Set<string>();
@@ -544,7 +544,8 @@ describe("the page at a phone's width in Chrome", () => {
       await using handlers = await pageModule<typeof HandlersModule>(row, "webui/status/handlers.js");
       await using render = await pageModule<typeof RenderModule>(row, "webui/kit/render.js");
       const stream = { ...createInitialStreamStatus({ channelName: "A Channel Whose Name Runs Past The Width Of A Phone", numericStreamId: 1, serviceName: "",
-        startTime: Date.now(), url: "https://example.test/measure" }), showName: "A Show Whose Name Runs Past The Width Of A Phone And Then Some" };
+        startTime: Date.now(), url: "https://example.test/measure" }), heardAt: Date.now(),
+      showName: "A Show Whose Name Runs Past The Width Of A Phone And Then Some" };
 
       findings.push(...await row.page.evaluate((module, kit, view, read) => {
 
@@ -1364,13 +1365,14 @@ describe("the page at a phone's width in Chrome", () => {
     const streams = [
       { ...createInitialStreamStatus({ captureCodec: "hevc", channelName: "Measure Channel", hardwareAccelerated: true, numericStreamId: 1, serviceName: "Hulu",
         startTime: now - 4320000, url: "https://www.hulu.com/live" }), clientCount: 2, clients: [ { count: 1, type: "hls" }, { count: 1, type: "mpegts" } ],
-      duration: 4320, showName: "A Show", sourceAttempts: [attempt("Hulu", "hulu.com", null)] },
+      duration: 4320, heardAt: now, showName: "A Show", sourceAttempts: [attempt("Hulu", "hulu.com", null)] },
       { ...createInitialStreamStatus({ channelName: "Native Channel", numericStreamId: 2, serviceName: "Channel Website", startTime: now - 1440000,
         streamingMode: "native", url: "https://example.test/native" }), clientCount: 1, clients: [{ count: 1, type: "hls" }], duration: 1440, health: "buffering",
-      showName: "Another Show", sourceAttempts: [ attempt("Sling TV", "sling.com", "asked for a login", true), attempt("Channel Website", "example.test", null) ] },
+      heardAt: now, showName: "Another Show", sourceAttempts: [ attempt("Sling TV", "sling.com", "asked for a login", true),
+        attempt("Channel Website", "example.test", null) ] },
       { ...createInitialStreamStatus({ captureCodec: "h264", channelName: LONG_CHANNEL, numericStreamId: 3, serviceName: "", startTime: now - 200000,
         url: "https://example.test/an/address/that/runs/past/the/width/of/a/phone" }), clientCount: 1, clients: [{ count: 1, type: "mpegts" }], duration: 200,
-      escalationLevel: 1, health: "recovering",
+      escalationLevel: 1, health: "recovering", heardAt: now,
       showName: "A Show Whose Name Runs Past The Width Of A Phone And Then Some" }
     ];
 
@@ -1429,7 +1431,7 @@ describe("the page at a phone's width in Chrome", () => {
         window.scrollTo(0, 0);
       }, "#help/" + piece);
 
-      const view = "#" + HELP_PIECE_GROUP.panelPrefix + piece;
+      const view = "#" + panelIdOf(HELP_PIECE_GROUP, piece);
       const findings = await measure(row, measured, { clearOfTabBar: false, selectors: [view] });
 
       sideways.push(...findings.filter((finding) => [ "div.table-scroll ", "pre " ].some((box) => finding.startsWith(box)) && finding.endsWith(" scrolls sideways.")));

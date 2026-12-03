@@ -196,6 +196,36 @@ describe("the prompt's answers", () => {
     });
   });
 
+  test("a check that changes the notice's sentence speaks it once on the notice, and a recount that keeps the sentence or empties it says nothing", async () => {
+
+    await withPrompt(LIST, async (ctx) => {
+
+      const notice = "#" + PROMPT + " .service-leave-notice";
+      const sentence = "If you save this list, 2 of your channels leave your playlist and lineup, because they are only on services you unchecked.";
+
+      // What has been spoken on the prompt's leave notice, in order.
+      const spoken = (): { priority: string; words: string }[] => readAnnouncements(ctx, { key: "class", selector: notice })
+        .filter(({ on }) => on === "service-leave-notice").map(({ priority, words }) => ({ priority, words }));
+
+      ctx.evaluate("document.querySelector('" + notice + "').setAttribute('data-channel-tag-sets', '" + JSON.stringify([{ count: 2, tags: ["hulu"] }]) + "');");
+      ctx.evaluate("document.querySelector('#" + PROMPT + " .service-row[data-tag=\"hulu\"] [data-service-control=\"box\"]').click();");
+
+      const changed = spoken();
+
+      ctx.evaluate("document.querySelector('#" + PROMPT + " .service-row[data-tag=\"cox\"] [data-service-control=\"box\"]').click();");
+
+      assert.equal(ctx.document.querySelector(notice)?.textContent, sentence, "precondition: the second check leaves the sentence as it was");
+      assert.deepEqual({ after: spoken(), changed }, { after: [{ priority: "normal", words: sentence }], changed: [{ priority: "normal", words: sentence }] },
+        "the new sentence is spoken once at normal priority, and the recount that leaves it says nothing");
+
+      ctx.evaluate("document.querySelector('#" + PROMPT + " .service-row[data-tag=\"hulu\"] [data-service-control=\"box\"]').click();");
+
+      assert.deepEqual({ hidden: ctx.evaluate("document.querySelector('" + notice + "').hidden"), text: ctx.document.querySelector(notice)?.textContent },
+        { hidden: true, text: "" }, "precondition: checking Hulu back empties the sentence and hides the notice");
+      assert.deepEqual(spoken(), [{ priority: "normal", words: sentence }], "the recount that empties the sentence says nothing");
+    });
+  });
+
   test("Save My Order posts the rows in their order, closes the prompt, and lands as a list save does", async () => {
 
     await withPrompt(LIST, async (ctx) => {

@@ -1,17 +1,19 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * inlineEdit.ts: The channel table's edits in a row's own cells: the channel number and station ID cell editor and the HDHomeRun box, with the record of the saves
- * each row has in flight.
+ * inlineEdit.ts: The channel table's edits in a row's own cells: the channel number and station ID cell editor and the HDHomeRun box, with the one save of a row's
+ * cells they and the inline tag menu make and the record of the saves each row has in flight.
  */
 import { attributeOf, placeMarkup } from "../kit/dom.ts";
-import { readAnswer, requestAnswer } from "../kit/answers.ts";
+import { requestAnswer, sendJson } from "../kit/answers.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { Answer } from "../kit/answers.ts";
 import type { ChannelSave } from "../../routes/config/channels/endpoints/crud.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
+import { channelRoute } from "../../routes/config/channels/endpoints/crud.shared.ts";
 import { channelTable } from "../kit/channelTable.ts";
 import { markupOf } from "../../utils/markup.shared.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
+import { startEditInPlace } from "./editInPlace.ts";
 
 /* The saves in flight per channel key, the cell editor's and the inline tag dropdown's. Each is tracked as the promise of its request together with what follows it,
  * the patch it applies and the cell editor's close. The channel editor awaits its row's saves before it opens, so the editor opens on the rows they render rather
@@ -56,33 +58,46 @@ export function rowSavesOf(key: string): Nullable<ReadonlySet<Promise<void>>> {
   return rowSaves.get(key) ?? null;
 }
 
-/**
- * Sends a partial update of a channel's record from its row: its cell editor's, its HDHomeRun box's and the inline tag menu's.
- * @param key - The channel's key.
- * @param body - The fields the update changes.
- * @returns The answer.
- */
-export async function patchChannel(key: string, body: Readonly<Record<string, unknown>>): Promise<Answer<ChannelSave>> {
+// Send a partial update of a channel's record from its row, the request every save of a row's own cells makes through saveRowCells.
+async function patchChannel(key: string, body: Readonly<Record<string, unknown>>): Promise<Answer<ChannelSave>> {
 
-  return readAnswer<ChannelSave>(await fetch("/config/channels/" + encodeURIComponent(key), {
-
-    body: JSON.stringify(body),
-    headers: { "Accept": "application/json", "Content-Type": "application/json" },
-    method: "PATCH"
-  }));
+  return sendJson<ChannelSave>("PATCH", channelRoute(key), body);
 }
 
 /**
- * Edits a channel number or station ID cell in place. A press on the cell, or on its button, replaces its content with an input, a number input for the channel
- * number and a text input for the station ID. Enter or blur sends the channel's record a typed partial update, the channel number parsed as an integer and an empty
- * station ID or channel number sent as null to clear the field. Escape cancels and restores the original value, and marks the editor saving first, so a blur the
- * input's removal fires saves nothing. The cell's data attributes carry the field name, channel key, and current value so one handler serves the channel number and
- * station ID cells alike. Every way the input closes - Escape, an unchanged value, a failed save and a saved one after its patch applies - goes through closeCell,
- * which restores the cell and releases the update its row held while the input was open, so a saved value lands in the release's one rebuild. An input holding the
- * focus as it closes, as Enter and Escape leave it, hands the focus to the cell's button in the row the release leaves, and a blur, which moved the focus on purpose,
- * leaves it where it went.
- *
- * The input's keydown and blur listeners live and end with the input, which the close takes away, and close over its saving mark.
+ * Saves a partial update of a channel's record from its row's own cells, the one save the cell editor, the inline tag menu and the HDHomeRun box each make: it
+ * sends the update, a failure shown in the caller's words, and applies the answer's patch once the save lands. The cell editor and the tag menu run it as their
+ * row's save in flight, through trackRowSave, and the HDHomeRun box outside it.
+ * @param key - The channel's key.
+ * @param options - The update and the words a failure opens with.
+ * @param options.body - The fields the update changes.
+ * @param options.failure - The words a failed save's toast opens with.
+ * @returns Whether the save landed.
+ */
+export async function saveRowCells(key: string, { body, failure }: { readonly body: Readonly<Record<string, unknown>>; readonly failure: string }): Promise<boolean> {
+
+  const answer = await requestAnswer(async () => patchChannel(key, body), { failure });
+
+  if(!answer) {
+
+    return false;
+  }
+
+  channelTable.applyPatch(answer.patch);
+
+  return true;
+}
+
+/**
+ * Edits a channel number or station ID cell in place through the edit-in-place controller. A press on the cell, or on its button, replaces its content with an
+ * input of class inline-edit, by which the channel table holds the row's updates while the edit stands: a number input for the channel number and a text input
+ * for the station ID. A press inside the open input reaches the cell's action again, because the cell carries it, so a cell already holding an editor keeps it
+ * and its typed value. Enter or blur sends the channel's record a typed partial update, the channel number parsed as an integer and an empty station ID or
+ * channel number sent as null to clear the field. Escape cancels and restores the original value. The cell's data attributes carry the field name, channel
+ * key, and current value so one handler serves the channel number and station ID cells alike. Every way the input closes - Escape, an unchanged value, a failed
+ * save and a saved one after its patch applies - goes through closeCell, which restores the cell and releases the update its row held while the input was open,
+ * so a saved value lands in the release's one rebuild, and a save's own close runs inside its tracking. An input holding the focus as it closes, as Enter and
+ * Escape leave it, hands the focus to the cell's button in the row the release leaves, and a blur, which moved the focus on purpose, leaves it where it went.
  * @param td - The cell.
  */
 export function startInlineEdit(td: HTMLElement): void {
@@ -94,23 +109,13 @@ export function startInlineEdit(td: HTMLElement): void {
 
   const field = attributeOf(td, "data-field");
   const key = attributeOf(td, "data-key");
-  const value = td.getAttribute("data-value") ?? "";
   const original = markupOf(td);
   const input = document.createElement("input");
 
   input.type = (field === "channelNumber") ? "number" : "text";
   input.className = "inline-edit";
-  input.value = value;
-  td.replaceChildren();
-  td.appendChild(input);
-  input.focus();
-  input.select();
 
-  let saving = false;
-
-  const closeCell = (): void => {
-
-    const focused = td.contains(document.activeElement);
+  const closeCell = (focused: boolean): void => {
 
     placeMarkup(td, original);
     channelTable.releaseRow(key);
@@ -121,69 +126,36 @@ export function startInlineEdit(td: HTMLElement): void {
     }
   };
 
-  const save = async (): Promise<void> => {
+  startEditInPlace(input, {
 
-    if(saving) {
+    close: closeCell,
+    open: (opened) => {
 
-      return;
-    }
+      td.replaceChildren(opened);
+    },
+    preventEscape: false,
+    send: async (typed, close) => {
 
-    saving = true;
+      const body: Record<string, Nullable<number | string>> = {};
 
-    const newValue = input.value.trim();
+      if(field === "channelNumber") {
 
-    if(newValue === value) {
+        body["channelNumber"] = typed ? Number.parseInt(typed, 10) : null;
+      } else if(field === "stationId") {
 
-      closeCell();
+        body["stationId"] = typed || null;
+      } else {
 
-      return;
-    }
-
-    const body: Record<string, Nullable<number | string>> = {};
-
-    if(field === "channelNumber") {
-
-      body["channelNumber"] = newValue ? Number.parseInt(newValue, 10) : null;
-    } else if(field === "stationId") {
-
-      body["stationId"] = newValue || null;
-    } else {
-
-      body[field] = newValue;
-    }
-
-    await trackRowSave(key, async () => {
-
-      const answer = await requestAnswer(async () => patchChannel(key, body), { failure: "Failed to save" });
-
-      if(answer) {
-
-        channelTable.applyPatch(answer.patch);
+        body[field] = typed;
       }
 
-      closeCell();
-    });
-  };
+      await trackRowSave(key, async () => {
 
-  input.addEventListener("keydown", (event) => {
-
-    if(event.key === "Enter") {
-
-      event.preventDefault();
-      void save();
-    } else if(event.key === "Escape") {
-
-      saving = true;
-      closeCell();
-    }
-  });
-
-  input.addEventListener("blur", () => {
-
-    if(!saving) {
-
-      void save();
-    }
+        await saveRowCells(key, { body, failure: "Failed to save" });
+        close();
+      });
+    },
+    value: td.getAttribute("data-value") ?? ""
   });
 }
 
@@ -196,12 +168,7 @@ export function startInlineEdit(td: HTMLElement): void {
  */
 export async function toggleHdhr(checkbox: HTMLInputElement): Promise<void> {
 
-  const key = attributeOf(checkbox, "data-key");
-  const answer = await requestAnswer(async () => patchChannel(key, { hdhrEnabled: checkbox.checked }), { failure: "Failed to update HDHR setting" });
-
-  if(answer) {
-
-    channelTable.applyPatch(answer.patch);
+  if(await saveRowCells(attributeOf(checkbox, "data-key"), { body: { hdhrEnabled: checkbox.checked }, failure: "Failed to update HDHR setting" })) {
 
     return;
   }

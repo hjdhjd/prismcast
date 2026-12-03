@@ -6,22 +6,24 @@
  * place as a hidden order input and its switch as a box valued by the source's key, and a save reads the whole form. Every panel stays in the document, so what the user
  * types on one tab is there when the other saves.
  */
+import { ACTIONS, PREVENT_DEFAULT_ATTRIBUTES, actionAttribute } from "../../clientActions.shared.ts";
 import type { ChannelListingEntry, Nullable } from "../../../types/index.ts";
 import type { DemotionReason, RankInputs, RankKey, ServiceMeta, SourceRow } from "../../../config/services.ts";
+import { EDITOR_TABS, SOURCES_VIEW_MARKS, generateSourceLines, rankingDetail, sourcesViewWords } from "./editor.shared.ts";
+import type { EditorTab, SourceLine } from "./editor.shared.ts";
 import { HELD_NONE_MS, RECENT_FAILURE_MS } from "../../../config/demotion.ts";
 import { NEW_CUSTOM_SOURCE, compareRankedSources, getChannelAvailability, getChannelServiceLabel, getChannelSource, getDefaultSourceRows,
   getDemotionReasons, getRecentFailurePhrase, getResolvedChannel, getServiceMeta, getServiceOrder, getSourceLabel, getSourceRows, getStreamLimitReading,
   getUnlistedSources, hasOwnOrder, hasPredefinedSuffix, isAutomaticRanking, isServiceAnchored, isSourceAnchored, listChannelSources, readRankedInputs, readTuneWalk,
   resolveSourceIcon } from "../../../config/services.ts";
+import type { TabBarDescription, TabMarkup } from "../../ui.ts";
 import { channelHealthSentence, formField, generateChannelFieldGroups, generateChannelSelectorField, generateProfileDropdown, generateTextField,
   readChannelRecord, resolveChannelRowInputs } from "./table.ts";
 import { escapeHtml, html, joinMarkup } from "../../../utils/index.ts";
 import { formatResolution, formatResolutionLabel, formatTimeAgo } from "../../../utils/format.ts";
 import { generateAnchorToggle, generateRowGrip, generateSelect, serviceDisplaySpan } from "../../components.ts";
-import { generateSourceLines, rankingDetail, sourcesViewWords } from "./editor.shared.ts";
 import { generateTabBar, generateTabPanel } from "../../ui.ts";
 import { getChannelCustomizations, getEffectiveHdhrEnabled, hasChannelOverrides, isPredefinedChannel, isRemovableSource } from "../../../config/userChannels.ts";
-import { ACTIONS } from "../../clientActions.shared.ts";
 import { CONFIG } from "../../../config/index.ts";
 import type { ChannelCustomizations } from "../../../config/userChannels.ts";
 import type { CustomizableField } from "../../../types/channels.ts";
@@ -30,14 +32,15 @@ import type { Markup } from "../../../utils/index.ts";
 import type { ProfileInfo } from "../../../config/profiles.ts";
 import type { SourceBand } from "../../../config/health.shared.ts";
 import type { SourceDelivery } from "../../../config/health.ts";
-import type { SourceLine } from "./editor.shared.ts";
 import type { SourceLogin } from "./servicesPanel.ts";
 import type { StatusChip } from "../../components.shared.ts";
-import type { TabBarDescription } from "../../ui.ts";
 import { describeSourceLogin } from "./servicesPanel.ts";
+import { editFormId } from "./table.shared.ts";
 import { formatMegabits } from "../../../utils/rates.shared.ts";
 import { generateStatusChip } from "../../components.shared.ts";
+import { joinTagField } from "../../../config/userChannels.shared.ts";
 import { readSourceBand } from "../../../config/health.ts";
+import { sourceFieldName } from "./endpoints/crud.shared.ts";
 
 // A list of source names in the page's sentences, with no comma before the last.
 const SOURCE_NAME_LIST = new Intl.ListFormat("en-GB", { type: "conjunction" });
@@ -128,8 +131,8 @@ interface RowAnchor {
 }
 
 /**
- * Reads a customized field's reset value as the form embeds it. Array values (tags) are joined with ", " to match the comma-separated form representation, a primitive is
- * stringified, and an absent value is the empty string, which clears the field.
+ * Reads a customized field's reset value as the form embeds it. Array values (tags) are joined by the tags field's one join, the form's comma-separated
+ * representation, a primitive is stringified, and an absent value is the empty string, which clears the field.
  * @param customizations - The channel's customization map.
  * @param field - The field.
  * @returns The value for the input's data-default attribute, or undefined when the field is not customized, which skips the modified treatment.
@@ -147,7 +150,7 @@ function resetValueOf(customizations: ChannelCustomizations["customizations"] | 
 
   if(Array.isArray(value)) {
 
-    return value.join(", ");
+    return joinTagField(value);
   }
 
   return ((typeof value === "string") || (typeof value === "number") || (typeof value === "boolean")) ? String(value) : "";
@@ -369,7 +372,7 @@ function generateSourceSettings({ canonicalKey, isOriginal, isUserAdded, profile
   // The fields stand in the channel forms' grid: the address across its width, then the profile beside the channel selector.
   return joinMarkup([
     html("<div class=\"form-grid\">"),
-    ...formField(generateTextField("edit-url-" + source.key, "url:" + source.key, "Stream URL", channel?.url ?? "", {
+    ...formField(generateTextField("edit-url-" + source.key, sourceFieldName({ field: "url", sourceKey: source.key }), "Stream URL", channel?.url ?? "", {
 
       ...fieldOptions("url"),
       hint: html("The URL of the streaming page to capture."),
@@ -380,18 +383,18 @@ function generateSourceSettings({ canonicalKey, isOriginal, isUserAdded, profile
 
       defaultProfile: resetValueOf(customizations, "profile"),
       disabled: isOriginal,
-      fieldName: "profile:" + source.key,
+      fieldName: sourceFieldName({ field: "profile", sourceKey: source.key }),
       isCustomized: customizations?.has("profile") === true,
       showHint: !isOriginal
     })),
     ...formField(generateChannelSelectorField("edit-" + source.key, channel?.channelSelector ?? "", {
 
       ...fieldOptions("channelSelector"),
-      fieldName: "channelSelector:" + source.key
+      fieldName: sourceFieldName({ field: "channelSelector", sourceKey: source.key })
     })),
     html("</div>"),
-    ...(isUserAdded ? [html("<button type=\"button\" class=\"btn btn-quiet source-remove\" data-click-action=\"", ACTIONS.removeSourceRow,
-      "\">Remove Source</button>")] : [])
+    ...(isUserAdded ? [html("<button type=\"button\" class=\"btn btn-quiet source-remove\" ", actionAttribute("click", ACTIONS.removeSourceRow),
+      ">Remove Source</button>")] : [])
   ], "\n");
 }
 
@@ -445,17 +448,17 @@ function generateSourceRow({ anchor, canonicalKey, channelName, defaultRank, has
   const settingsId = html("edit-settings-", safeKey);
 
   return joinMarkup([
-    html("<li class=\"source-row", source.off ? " source-row-off" : "", "\" data-source-key=\"", safeKey, "\" data-default-rank=\"", defaultRank,
+    html("<li class=\"source-row", source.off ? html(" ", SOURCES_VIEW_MARKS.rowOff) : "", "\" data-source-key=\"", safeKey, "\" data-default-rank=\"", defaultRank,
       "\" data-label=\"", safeLabel, "\"", ranking ? html(" data-ranked-tier=\"", ranking.tier, "\"") : "", (reasons.length > 0) ? " data-demoted" : "", ">"),
     html("<input type=\"hidden\" name=\"order\" value=\"", safeKey, "\">"),
 
     // The removal a press of Remove Source enables, so the form's own serialization sees it. A row not yet saved has nothing to remove, and the page takes the row away.
     ...((isUserAdded && (source.key !== NEW_CUSTOM_SOURCE.key)) ? [html("<input type=\"hidden\" name=\"remove\" value=\"", safeKey, "\" disabled>")] : []),
     html("<div class=\"source-row-main\">"),
-    generateRowGrip(source.label),
+    generateRowGrip({ name: source.label }),
     html("<span class=\"service-rank\">", rank, "</span>"),
     html("<input type=\"checkbox\" class=\"service-box\" name=\"on\" value=\"", safeKey, "\" aria-label=\"Use ", safeLabel, " for ", escapeHtml(channelName), "\"",
-      source.off ? "" : " checked", " data-change-action=\"", ACTIONS.toggleSource, "\">"),
+      source.off ? "" : " checked", " ", actionAttribute("change", ACTIONS.toggleSource), ">"),
     html("<div class=\"source-row-text\"><div class=\"source-row-name\">"),
     serviceDisplaySpan(source.label, icon.domain, icon.iconUrl, true),
     ...((chip.label === source.label) ? [] : [generateStatusChip(chip)]),
@@ -465,7 +468,7 @@ function generateSourceRow({ anchor, canonicalKey, channelName, defaultRank, has
     ...(anchor ? [generateAnchorToggle({ action: ACTIONS.toggleSource, anchored: anchor.anchored,
       attributes: { "data-service-anchored": String(anchor.service), name: "anchor", value: source.key }, name: source.label })] : []),
     html("<button type=\"button\" class=\"btn-icon btn-icon-edit source-settings-toggle\" title=\"Settings\" aria-label=\"Settings for ", safeLabel,
-      "\" aria-expanded=\"false\" aria-controls=\"", settingsId, "\" data-click-action=\"", ACTIONS.toggleSourceSettings, "\">", ICON_EDIT, "</button>"),
+      "\" aria-expanded=\"false\" aria-controls=\"", settingsId, "\" ", actionAttribute("click", ACTIONS.toggleSourceSettings), ">", ICON_EDIT, "</button>"),
     html("</div>"),
     html("<div class=\"source-settings\" id=\"", settingsId, "\">"),
     generateSourceSettings({ canonicalKey, isOriginal, isUserAdded, profiles, source }),
@@ -587,24 +590,27 @@ export function generateChannelEditor(key: string, profiles: readonly ProfileInf
     hdhrEnabled: getEffectiveHdhrEnabled(channel),
     logoUrlValue: channel.logoUrl ?? "",
     stationIdValue: channel.stationId ?? "",
-    tagsValue: effectiveTags.join(", ")
+    tagsValue: joinTagField(effectiveTags)
   });
 
-  // The tabs, Details selected as the form renders. Each tab holds its label as bare text, which the page writes again as the rows change the Sources tab's.
+  // The tabs, in the order the editor's tab ids list them, Details selected as the form renders. Each tab holds its label as bare text, which the page writes again
+  // as the rows change the Sources tab's.
+  const openTab: EditorTab = "details";
+  const tabEntries: Readonly<Record<EditorTab, Omit<TabMarkup, "id">>> = {
+
+    details: { label: html("Details"), panelClass: "channel-editor-panel-details" },
+    sources: { label: escapeHtml(words.tab), panelClass: "channel-editor-panel-sources" }
+  };
   const tabs: TabBarDescription = {
 
     className: "channel-editor-tabs",
     clickAction: ACTIONS.switchEditorTab,
     keydownAction: ACTIONS.moveEditorTab,
     name: "Channel editor",
-    panelClass: "channel-editor-panel",
-    panelPrefix: "edit-panel-",
-    selected: "details",
-    tabAttribute: "data-editor-tab",
-    tabClass: "channel-editor-tab",
-    tabPrefix: "edit-tab-",
-    tabs: [ { id: "details", label: html("Details"), panelClass: "channel-editor-panel-details" },
-      { id: "sources", label: escapeHtml(words.tab), panelClass: "channel-editor-panel-sources" } ]
+    names: EDITOR_TABS,
+    selected: openTab,
+    tabPrefix: EDITOR_TABS.tabPrefix,
+    tabs: EDITOR_TABS.ids.map((id) => ({ id, ...tabEntries[id] }))
   };
 
   return joinMarkup([
@@ -612,18 +618,19 @@ export function generateChannelEditor(key: string, profiles: readonly ProfileInf
 
     // The form carries what the shell around it shows and asks, and what the page reads as it derives the Sources tab from its rows, the Services tab's switch
     // among it, which a channel following it ranks by.
-    html("<form id=\"edit-channel-form-", escapedKey, "\" class=\"channel-editor-form\" novalidate data-submit-action=\"", ACTIONS.submitChannelFormEdit,
-      "\" data-submit-prevent-default data-channel-name=\"", safeName, "\" data-editor-title=\"Edit ", safeName, "\" data-editor-tab=\"details\" data-has-list=\"",
-      hasList ? "true" : "false", "\" data-holds-hidden-choice=\"", holdsHiddenChoice ? "true" : "false", "\" data-global-ranking=\"",
-      CONFIG.channels.automaticRanking ? "true" : "false", "\">"),
+    html("<form id=\"", escapeHtml(editFormId(key)), "\" class=\"channel-editor-form\" novalidate ", actionAttribute("submit", ACTIONS.submitChannelFormEdit),
+      " ", PREVENT_DEFAULT_ATTRIBUTES.submit, " data-channel-name=\"", safeName, "\" data-editor-title=\"Edit ", safeName, "\" ", EDITOR_TABS.attribute,
+      "=\"", openTab, "\" data-has-list=\"", hasList ? "true" : "false", "\" data-holds-hidden-choice=\"", holdsHiddenChoice ? "true" : "false",
+      "\" data-global-ranking=\"", CONFIG.channels.automaticRanking ? "true" : "false", "\">"),
     html("<input type=\"hidden\" name=\"action\" value=\"edit\">"),
     html("<input type=\"hidden\" name=\"key\" value=\"", escapedKey, "\">"),
     html("<input type=\"hidden\" name=\"reset\" value=\"\">"),
     html("<p class=\"channel-editor-status\"><span class=\"channel-editor-key\">Key: ", escapedKey, "</span> <span>", escapeHtml(healthSentence), "</span></p>"),
     generateTabBar(tabs),
 
-    generateTabPanel(tabs, "details", joinMarkup([
-      html("<button type=\"button\" class=\"sources-summary\" data-editor-tab=\"sources\" data-click-action=\"", ACTIONS.switchEditorTab, "\">",
+    generateTabPanel(tabs, "details" satisfies EditorTab, joinMarkup([
+      html("<button type=\"button\" class=\"sources-summary\" ", EDITOR_TABS.buttonAttribute, "=\"", "sources" satisfies EditorTab, "\" ",
+        actionAttribute("click", ACTIONS.switchEditorTab), ">",
         "<span class=\"sources-summary-text\"><span class=\"sources-summary-title\">Sources</span><span class=\"sources-summary-walk\">", escapeHtml(words.summary),
         "</span></span><span class=\"sources-summary-action\">Manage Sources</span></button>"),
       html("<div class=\"form-grid\">"),
@@ -642,7 +649,7 @@ export function generateChannelEditor(key: string, profiles: readonly ProfileInf
       ...identityFields.lineup
     ], "\n")),
 
-    generateTabPanel(tabs, "sources", joinMarkup([
+    generateTabPanel(tabs, "sources" satisfies EditorTab, joinMarkup([
       html("<p class=\"source-mode\">", escapeHtml(words.mode), "</p>"),
 
       // The channel's own automatic-ranking choice, which a saved list alone gives sources to order. The option that follows the Services tab names what its switch
@@ -658,12 +665,12 @@ export function generateChannelEditor(key: string, profiles: readonly ProfileInf
           { label: "Off for this channel", selected: choice?.automaticRanking === false, value: "false" }
         ]
       })] : []),
-      html("<ol class=\"source-rows\"", (hasList && !isAutomaticRanking(key)) ? " data-ranking-off" : "", ">"),
+      html("<ol class=\"source-rows\"", (hasList && !isAutomaticRanking(key)) ? html(" ", SOURCES_VIEW_MARKS.rankingOff) : "", ">"),
       ...rows.map((source, index) => generateSourceRow({ anchor: anchors.get(source.key), canonicalKey: key, channelName: name,
         defaultRank: defaultRanks.get(source.key) ?? index, hasList, profiles, rank: index + 1, ranking: rankings.get(source.key), serviceMeta, source })),
       html("</ol>"),
       ...(canAddCustom ? [
-        html("<button type=\"button\" class=\"btn btn-secondary source-add-custom\" data-click-action=\"", ACTIONS.addCustomSource, "\">Add Custom Source</button>"),
+        html("<button type=\"button\" class=\"btn btn-secondary source-add-custom\" ", actionAttribute("click", ACTIONS.addCustomSource), ">Add Custom Source</button>"),
 
         // The server composes the row a press adds, so the page holds no row markup of its own, and a template's content stays out of the form's serialization until
         // placed. A custom source not yet saved has no service to follow, so its toggle reads released.
@@ -678,12 +685,13 @@ export function generateChannelEditor(key: string, profiles: readonly ProfileInf
     ], "\n")),
 
     html("<div class=\"form-buttons\">"),
-    html("<button type=\"button\" class=\"btn btn-quiet channel-editor-sources-only\" data-click-action=\"", ACTIONS.resetSourceRows, "\"",
+    html("<button type=\"button\" class=\"btn btn-quiet channel-editor-sources-only\" ", actionAttribute("click", ACTIONS.resetSourceRows),
       hasOwnOrder(choice) ? "" : " disabled", ">Reset to Service Order</button>"),
-    ...(hasChannelOverrides(key) ? [html("<button type=\"button\" class=\"btn btn-quiet btn-revert channel-editor-details-only\" data-click-action=\"",
-      ACTIONS.revertChannel, "\" data-channel-key=\"", escapedKey, "\">Revert to Defaults</button>")] : []),
+    ...(hasChannelOverrides(key) ? [html("<button type=\"button\" class=\"btn btn-quiet btn-revert channel-editor-details-only\" ",
+      actionAttribute("click", ACTIONS.revertChannel), " data-channel-key=\"", escapedKey, "\">Revert to Defaults</button>")] : []),
     html("<span class=\"form-buttons-end\">"),
-    html("<button type=\"button\" class=\"btn btn-secondary\" data-click-action=\"", ACTIONS.hideEditForm, "\" data-channel-key=\"", escapedKey, "\">Cancel</button>"),
+    html("<button type=\"button\" class=\"btn btn-secondary\" ", actionAttribute("click", ACTIONS.hideEditForm), " data-channel-key=\"", escapedKey,
+      "\">Cancel</button>"),
     html("<button type=\"submit\" class=\"btn btn-primary\">Save Changes</button>"),
     html("</span>"),
     html("</div>"),

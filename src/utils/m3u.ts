@@ -2,6 +2,7 @@
  *
  * m3u.ts: M3U playlist parsing utilities for PrismCast.
  */
+import { hasWebScheme, namedScheme } from "./webUrl.shared.ts";
 import type { Nullable } from "../types/index.ts";
 
 /* This module provides utilities for parsing M3U playlist files and extracting channel information. The parser handles extended M3U format with #EXTINF tags and extracts
@@ -212,8 +213,8 @@ export function parseM3U(content: string): M3UParseResult {
       continue;
     }
 
-    // Parse URL line (must follow an #EXTINF).
-    if(line.startsWith("http://") || line.startsWith("https://")) {
+    // Parse URL line (must follow an #EXTINF): one naming a web scheme, in any case, as the channel validator reads one.
+    if(hasWebScheme(namedScheme(line) ?? "")) {
 
       if(!pendingExtinf) {
 

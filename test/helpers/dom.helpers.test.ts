@@ -25,8 +25,12 @@ const { LOAD_PENDING_ATTRIBUTE } = await import("../../src/routes/root/loadNotic
 const { MAIN_TAB_GROUP } = await import("../../src/routes/root/tabGroups.shared.ts");
 const { THEME_CHOICE } = await import("../../src/routes/theme.shared.ts");
 
-// The writes a stand-in for the page's storage module exports beside its read, each doing nothing, since the page's modules import every one.
-const STORAGE_WRITES = "export function safeStorageSet() {}\nexport function safeStorageRemove() {}\n";
+/* What a stand-in for the page's storage module exports beside its string read, since the page's modules import every one: the session area's options, each write
+ * doing nothing, and each other read answering as a storage that holds nothing does.
+ */
+const STORAGE_WRITES = "export const SESSION_STORAGE = { area: \"session\" };\nexport function safeStorageSet() {}\nexport function safeStorageRemove() {}\n" +
+  "export function safeStorageSetJson() {}\nexport function safeStorageSetFlag() {}\nexport function safeStorageGetFlag() { return false; }\n" +
+  "export function safeStorageGetJson(key, fallback) { return fallback; }\nexport function safeStorageTakeJson(key, fallback) { return fallback; }\n";
 
 // A stand-in for the page's storage module that also exports a name the theme module exports, a value of its own under it.
 const DOUBLE_EXPORT = "export function safeStorageGet(key) { try { return localStorage.getItem(key); } catch { return null; } }\n" + STORAGE_WRITES +

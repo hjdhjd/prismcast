@@ -53,6 +53,10 @@ const DEFAULT_STATIC_ROOT = fileURLToPath(new URL("..", import.meta.url));
 // keeps what it fetched for as long as it likes.
 export const IMMUTABLE = "public, max-age=31536000, immutable";
 
+// Every module a page names in its head, each by its path under the compiled tree: the landing page's load guard and entry, and the debug page's entry. The
+// routes that write the pages' heads name their modules through it, and the rows that judge the browser's code read from it the modules each page loads.
+export const PAGE_ENTRIES = { debug: "webui/debug.js", landing: "webui/landing.js", loadGuard: "webui/loadGuard.js" } as const;
+
 // The separator the token's hash writes between a file's path, its byte length and its bytes, which no path or decimal length holds.
 const NUL = "\0";
 

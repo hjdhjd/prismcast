@@ -4,14 +4,15 @@
  * with the note a login switch opens. Each shows its own new state, so a save that lands says nothing more.
  */
 import type { AutomaticLoginSave, AutomaticRankingSave, ServiceAnchorSave } from "../../routes/config/channels/endpoints/service.shared.ts";
-import { ancestorOf, attributeOf, elementIn, placeMarkup } from "../kit/dom.ts";
-import { createImmediateSave, readAcceptedServicesPanel, serviceRowOf, servicesSection } from "./saveQueue.ts";
+import { LOGIN_NOTE_OPEN_CLASS, SERVICE_CONTROL, serviceControlSelector } from "../../routes/config/channels/servicesPanel.shared.ts";
+import { ancestorOf, attributeOf, elementIn, parseMarkup } from "../kit/dom.ts";
+import { createImmediateSave, readAcceptedServicesPanel, serviceRowOf, serviceTagOf, servicesSection } from "./saveQueue.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 import { setDisclosure } from "../kit/controls.ts";
 
 // The selector of a service row's automatic login switch.
-const LOGIN_SWITCH = "[data-service-control=\"login\"]";
+const LOGIN_SWITCH = serviceControlSelector(SERVICE_CONTROL.marks.login);
 
 // The automatic-ranking switch. A refusal leaves the box to the panel the queue puts back, which holds the choice the server last answered with, whatever the change
 // refused asked for, and a failed request to the panel the queue reads afresh, which holds the choice the server holds.
@@ -67,13 +68,11 @@ function loginLabel(service: string): string {
 // Set every automatic login switch box to the state the panel last accepted holds for it.
 function restoreLoginSwitches(): void {
 
-  const accepted = document.createElement("template");
-
-  placeMarkup(accepted, readAcceptedServicesPanel());
+  const accepted = parseMarkup(document, readAcceptedServicesPanel());
 
   for(const box of servicesSection().querySelectorAll<HTMLInputElement>(LOGIN_SWITCH)) {
 
-    const held = serviceRowOf(accepted.content, attributeOf(ancestorOf(box, ".service-row", HTMLElement), "data-tag"))?.querySelector(LOGIN_SWITCH);
+    const held = serviceRowOf(accepted, serviceTagOf(box))?.querySelector(LOGIN_SWITCH);
 
     if(held) {
 
@@ -92,7 +91,7 @@ export function startImmediateSaves(): void {
 
     if(target instanceof HTMLInputElement) {
 
-      loginSave.save(attributeOf(ancestorOf(target, ".service-row", HTMLElement), "data-tag"), target.checked);
+      loginSave.save(serviceTagOf(target), target.checked);
     }
   });
 
@@ -108,7 +107,7 @@ export function startImmediateSaves(): void {
 
     if(target instanceof HTMLInputElement) {
 
-      anchorSave.save(attributeOf(ancestorOf(target, ".service-row", HTMLElement), "data-tag"), target.checked);
+      anchorSave.save(serviceTagOf(target), target.checked);
     }
   });
 
@@ -116,6 +115,6 @@ export function startImmediateSaves(): void {
 
     const login = ancestorOf(target, ".service-login", HTMLElement);
 
-    setDisclosure(login, { button: target, open: !login.classList.contains("service-login-expanded"), openClass: "service-login-expanded" });
+    setDisclosure(login, { button: target, open: !login.classList.contains(LOGIN_NOTE_OPEN_CLASS), openClass: LOGIN_NOTE_OPEN_CLASS });
   });
 }

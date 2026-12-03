@@ -3,11 +3,12 @@
  * sourcePanels.ts: A channel row's Log in and Channel health panels, one panel every row shares, which a row's icon opens.
  */
 import { attributeOf, elementIn, placeMarkup } from "../kit/dom.ts";
-import { failureOutcomes, readAnswer, requestOutcome } from "../kit/answers.ts";
+import { failureOutcomes, requestOutcome, sendBodiless } from "../kit/answers.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import { CHANNEL_MENU_IDS } from "../../routes/config/channels/menus.shared.ts";
 import type { LoginPanel } from "../../routes/config/channels/endpoints/service.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
+import { channelRoute } from "../../routes/config/channels/endpoints/crud.shared.ts";
 import { channelTable } from "../kit/channelTable.ts";
 import { dropdowns } from "../kit/dropdowns.ts";
 import { processServiceDisplays } from "../kit/render.ts";
@@ -119,7 +120,7 @@ async function loadLoginPanel(panel: HTMLElement, shown: ShownSourcePanel): Prom
     }
   };
 
-  await requestOutcome<LoginPanel>(async () => readAnswer(await fetch("/config/channels/" + encodeURIComponent(shown.key) + "/login-panel")), {
+  await requestOutcome<LoginPanel>(async () => sendBodiless("GET", channelRoute(shown.key, "login-panel")), {
 
     fail: whileShown((error) => {
 

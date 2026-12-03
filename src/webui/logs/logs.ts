@@ -2,21 +2,23 @@
  *
  * logs.ts: The Logs tab's log viewer, which draws the log's recent history and streams each entry PrismCast writes while the tab shows.
  */
-import { armStalenessCheck, closeWhileLeft, readStreamEvent } from "../kit/eventStream.ts";
+import { LOG_LEVEL_FILTERS, LOG_VIEWER_ENTRIES } from "../../routes/logs.shared.ts";
+import type { LogLevelFilter, LogsResponse } from "../../routes/logs.shared.ts";
+import { TAB_ACTIVATED, activatedTab } from "../kit/tabActivated.ts";
+import { armStalenessCheck, closeWhileLeft, listenStamped, readStreamEvent } from "../kit/eventStream.ts";
 import { escapeHtml, html, joinMarkup } from "../../utils/markup.shared.ts";
 import { insertMarkup, pageElement, placeMarkup } from "../kit/dom.ts";
 import { readBody, thrownMessage } from "../kit/answers.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
-import { LOG_VIEWER_ENTRIES } from "../../routes/logs.shared.ts";
 import type { LogEntry } from "../../utils/logEmitter.shared.ts";
-import type { LogsResponse } from "../../routes/logs.shared.ts";
 import { MAIN_TAB_GROUP } from "../../routes/root/tabGroups.shared.ts";
+import type { MainTabId } from "../../routes/root/tabGroups.shared.ts";
 import type { Markup } from "../../utils/markup.shared.ts";
+import type { Nullable } from "../../types/common.shared.ts";
 import type { StreamHealthStatus } from "../../streaming/statusEmitter.shared.ts";
-import { TAB_ACTIVATED } from "../kit/tabActivated.ts";
-import { activatedTab } from "../tabs/tabs.ts";
 import { generateStatusDot } from "../../routes/components.shared.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
+import { selectedTab } from "../kit/selectedTab.ts";
 
 /* The viewer connects to the log stream when its tab shows and disconnects when another tab does, so a page that never opens Logs holds no stream and no check
  * of one. It disconnects as the page is left too, so a page the browser keeps in its back-forward cache holds no connection, and connects again as the browser
@@ -28,6 +30,9 @@ import { registerAction } from "../kit/actionRegistry.ts";
  * PrismCast may log to the console rather than to a file, which the logs route answers as its mode. Console mode is a fact of its own, read from each history
  * load: while it holds, the viewer shows its notice and draws no streamed entry.
  */
+
+// The main tab the viewer stands on, whose showing connects its stream.
+const LOGS_TAB: MainTabId = "logs";
 
 /**
  * The log viewer's elements, each of which the server renders on the Logs tab.
@@ -83,13 +88,15 @@ function writeStreamState(view: LogView, health: StreamHealthStatus, label: Mark
 }
 
 /**
- * Reads the level the filter names: the checked radio's value, empty for All.
+ * Reads the level the filter names: the checked radio's value narrowed to the levels the logs route filters on, so All, whose value names no level, reads as null.
  * @param view - The log viewer.
- * @returns The level.
+ * @returns The level, or null for All.
  */
-function chosenLevel(view: LogView): string {
+function chosenLevel(view: LogView): Nullable<LogLevelFilter> {
 
-  return view.levels.find((radio) => radio.checked)?.value ?? "";
+  const value = view.levels.find((radio) => radio.checked)?.value;
+
+  return LOG_LEVEL_FILTERS.find(({ level }) => level === value)?.level ?? null;
 }
 
 /**
@@ -124,7 +131,14 @@ async function loadLogs(view: LogView): Promise<void> {
 
   try {
 
-    const answer = await readBody<LogsResponse>(await fetch("/logs?lines=" + String(LOG_VIEWER_ENTRIES) + ((level === "") ? "" : "&level=" + level), { signal }));
+    const query = new URLSearchParams({ lines: String(LOG_VIEWER_ENTRIES) });
+
+    if(level !== null) {
+
+      query.set("level", level);
+    }
+
+    const answer = await readBody<LogsResponse>(await fetch("/logs?" + query.toString(), { signal }));
 
     if(signal.aborted) {
 
@@ -171,7 +185,7 @@ function appendLogEntry(view: LogView, entry: LogEntry): void {
 
   const level = chosenLevel(view);
 
-  if(consoleMode || ((level !== "") && (entry.level !== level))) {
+  if(consoleMode || ((level !== null) && (entry.level !== level))) {
 
     return;
   }
@@ -215,16 +229,11 @@ function connect(view: LogView): void {
   lastEventTime = Date.now();
   writeStreamState(view, "buffering", html("Connecting..."));
 
-  const listen = (type: string, handler?: (event: MessageEvent<string>) => void): void => {
+  const listen = listenStamped(source, (time) => {
 
-    source.addEventListener(type, (event: MessageEvent<string>) => {
+    lastEventTime = time;
+  });
 
-      lastEventTime = Date.now();
-      handler?.(event);
-    });
-  };
-
-  listen("heartbeat");
   listen("message", (event) => {
 
     try {
@@ -293,7 +302,7 @@ export function startLogViewer(signal: AbortSignal): void {
 
   document.addEventListener(TAB_ACTIVATED, (event) => {
 
-    if(activatedTab(event) === "logs") {
+    if(activatedTab(event) === LOGS_TAB) {
 
       connect(view);
 
@@ -311,7 +320,7 @@ export function startLogViewer(signal: AbortSignal): void {
     },
     reopen: () => {
 
-      if((document.documentElement.getAttribute(MAIN_TAB_GROUP.attribute) === "logs") && (connection.state === "disconnected")) {
+      if((selectedTab(MAIN_TAB_GROUP) === LOGS_TAB) && (connection.state === "disconnected")) {
 
         connect(view);
       }

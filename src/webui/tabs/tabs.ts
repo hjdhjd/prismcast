@@ -3,18 +3,17 @@
  * tabs.ts: The landing page's main tab bar: the switch its buttons, its keys and the address run, the address it writes, the tab it announces, the
  * followed links within the page it takes from the browser, and the row step that locates the Services tab row an address names.
  */
-import { MAIN_TAB_GROUP, TAB_GROUPS } from "../../routes/root/tabGroups.shared.ts";
-import type { SubtabSwitch, TabBar } from "../kit/subtabs.ts";
-import { addressOf, parseAddress, readPageAddress } from "./address.ts";
-import { markTabs, stepTabBar } from "../kit/subtabs.ts";
+import { CHANNELS_SUBTAB_GROUP, MAIN_TAB_GROUP, TAB_GROUPS, addressOf } from "../../routes/root/tabGroups.shared.ts";
 import { openAddress, writeAddress } from "../kit/history.ts";
+import { parseAddress, readPageAddress } from "./address.ts";
+import { registerTabBarActions, selectTab } from "../kit/subtabs.ts";
+import { requireSelectedTab, selectedTab } from "../kit/selectedTab.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { AddressView } from "./address.ts";
+import type { ChannelsSubtabId } from "../../routes/root/tabGroups.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
-import { TAB_ACTIVATED } from "../kit/tabActivated.ts";
-import { attributeOf } from "../kit/dom.ts";
-import { registerAction } from "../kit/actionRegistry.ts";
-import { safeStorageSet } from "../kit/storage.ts";
+import type { SubtabSwitch } from "../kit/subtabs.ts";
+import { announceTabActivated } from "../kit/tabActivated.ts";
 
 /* The main tab's selection is the root element's attribute, which the entry's tab selection records before the first paint and each switch here records after,
  * so the stylesheet shows the selected panel from the first frame and nothing resolves the selection again. A switch marks the buttons for assistive technology
@@ -44,14 +43,6 @@ import { safeStorageSet } from "../kit/storage.ts";
  */
 
 /**
- * What a tabactivated event carries: the main tab it shows.
- */
-export interface TabActivated {
-
-  readonly category: string;
-}
-
-/**
  * How a main tab switch runs.
  */
 export interface MainTabSwitchOptions {
@@ -61,12 +52,8 @@ export interface MainTabSwitchOptions {
   readonly write?: "none" | "push";
 }
 
-// The main tab bar, which its switch marks.
-const MAIN_TAB_BAR: TabBar = {
-
-  buttonAttribute: "data-category",
-  buttonSelector: ".tab-btn"
-};
+// The Channels subtab an address names a row of past it, the Services tab's.
+const ROW_SUBTAB: ChannelsSubtabId = "services";
 
 // Each subtab bar's switch, by the main tab the bar stands under, as each bar's feature registers it.
 const subtabSwitches = new Map<string, SubtabSwitch>();
@@ -94,26 +81,17 @@ export function registerRowLocator(locate: (tag: string) => void): void {
 }
 
 /**
- * Reads the tab a tabactivated event shows.
- * @param event - The event.
- * @returns The tab's id.
- */
-export function activatedTab(event: Event): string {
-
-  // A tab switch dispatches tabactivated as a CustomEvent carrying the tab it shows, so its detail is read as that shape here and nowhere else.
-  return (event as CustomEvent<TabActivated>).detail.category;
-}
-
-/**
- * Composes the address of the whole view a main tab shows: the tab, and the subtab its subtab bar shows where a subtab group stands under it.
+ * Composes the address of the whole view a main tab shows: the tab, and the subtab its subtab bar shows where a subtab group stands under it, with a row past them
+ * where one is named.
  * @param tab - The main tab's id.
+ * @param row - The row's tag, or null for none.
  * @returns The address's hash, its "#" included.
  */
-function viewAddressOf(tab: string): string {
+function viewAddressOf(tab: string, row: Nullable<string> = null): string {
 
   const group = TAB_GROUPS.find((each) => each.parent === tab);
 
-  return addressOf(tab, group ? document.documentElement.getAttribute(group.attribute) : null);
+  return addressOf(tab, group ? selectedTab(group) : null, row);
 }
 
 /**
@@ -124,9 +102,7 @@ function viewAddressOf(tab: string): string {
  */
 export function switchMainTab(tab: string, { write = "push" }: MainTabSwitchOptions = {}): void {
 
-  document.documentElement.setAttribute(MAIN_TAB_GROUP.attribute, tab);
-  markTabs(MAIN_TAB_BAR, tab);
-  safeStorageSet(MAIN_TAB_GROUP.storageKey, tab);
+  selectTab(MAIN_TAB_GROUP, tab);
 
   // A switch to another tab shows the subtab that tab's bar already shows, so the address names that subtab beside the tab.
   if(write === "push") {
@@ -134,7 +110,7 @@ export function switchMainTab(tab: string, { write = "push" }: MainTabSwitchOpti
     openAddress(viewAddressOf(tab));
   }
 
-  document.dispatchEvent(new CustomEvent<TabActivated>(TAB_ACTIVATED, { detail: { category: tab } }));
+  announceTabActivated(document, tab);
 }
 
 /**
@@ -146,7 +122,7 @@ export function showAddressedRow(): void {
 
   const address = parseAddress(window.location.hash);
 
-  if((address.tab !== "channels") || (address.subtab !== "services") || (address.row === null)) {
+  if((address.tab !== CHANNELS_SUBTAB_GROUP.parent) || (address.subtab !== ROW_SUBTAB) || (address.row === null)) {
 
     return;
   }
@@ -177,9 +153,7 @@ function namesView(view: AddressView): boolean {
  */
 function wholeAddressOf(view: AddressView): string {
 
-  const whole = viewAddressOf(attributeOf(document.documentElement, MAIN_TAB_GROUP.attribute));
-
-  return (view.row === null) ? whole : (whole + "/" + view.row);
+  return viewAddressOf(requireSelectedTab(MAIN_TAB_GROUP), view.row);
 }
 
 /**
@@ -242,7 +216,13 @@ function followLink(event: MouseEvent): void {
     return;
   }
 
-  const url = new URL(link.href);
+  const url = URL.parse(link.href);
+
+  if(!url) {
+
+    return;
+  }
+
   const view = ((url.origin === window.location.origin) && (url.pathname === window.location.pathname) && (url.search === window.location.search) &&
     (url.hash !== "")) ? readPageAddress(url.hash) : null;
 
@@ -275,17 +255,9 @@ function followLink(event: MouseEvent): void {
  */
 export function startTabs(signal: AbortSignal): void {
 
-  registerAction(ACTIONS.moveMainTab, (target, event) => {
+  registerTabBarActions(MAIN_TAB_GROUP, { move: ACTIONS.moveMainTab, press: ACTIONS.switchMainTab }, (tab) => {
 
-    stepTabBar(target, event, (tab) => {
-
-      switchMainTab(attributeOf(tab, MAIN_TAB_BAR.buttonAttribute));
-    });
-  });
-
-  registerAction(ACTIONS.switchMainTab, (target) => {
-
-    switchMainTab(attributeOf(target, MAIN_TAB_BAR.buttonAttribute));
+    switchMainTab(tab);
   });
 
   window.addEventListener("popstate", () => {
@@ -306,6 +278,6 @@ export function startTabs(signal: AbortSignal): void {
 
   const view = readPageAddress(window.location.hash);
 
-  switchMainTab(attributeOf(document.documentElement, MAIN_TAB_GROUP.attribute), { write: "none" });
+  switchMainTab(requireSelectedTab(MAIN_TAB_GROUP), { write: "none" });
   settleAddress(view);
 }

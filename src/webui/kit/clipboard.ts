@@ -33,7 +33,7 @@ export async function copyToClipboard(text: string, successMessage: string): Pro
 
   textarea.value = text;
   textarea.className = "clipboard-buffer";
-  document.body.appendChild(textarea);
+  document.body.append(textarea);
   textarea.select();
 
   try {

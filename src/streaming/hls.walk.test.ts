@@ -598,6 +598,14 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
     "so the stream's first status lists each attempt's record, by its label, its icon and what it did");
   });
 
+  test("the stream's first status carries the seconds the stream has run as its setup finishes, counted on the walk's clock", async () => {
+
+    // The registration reads the stream's monotonic start from the walk's clock, which the attempt that plays moves 5 seconds on before its setup returns.
+    const { streamId } = await tune([{ answer: "play", during: (): void => { clock.advance(5000); } }]);
+
+    assert.equal(getStreamStatus(streamId ?? 0)?.duration, 5, "the first status counts the 5 seconds the stream has run on the walk's clock");
+  });
+
   test("every attempt is handed one owner hand-off, which ends the stream on an ending no source fixes with its reason and one status, and writes nothing once it " +
     "has", async (t) => {
 
@@ -2200,6 +2208,22 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
       assert.equal(entry.failover.phase.kind, "idle", "and waits on no walk");
     });
 
+    test("the switched stream's status carries the seconds the stream has run at the switch, counted on the walk's clock", async (t) => {
+
+      // The registration reads the stream's monotonic start from the walk's clock, and the stream plays 5 seconds on it before its source gives up.
+      t.mock.method(LOG, "warn", () => undefined);
+
+      const entry = await tuneStream(makeSwitchDeps([]));
+
+      assert.equal(getStreamStatus(entry.id)?.duration, 0, "precondition: the first status counts no time");
+
+      clock.advance(5000);
+      await giveUp("tabStayedStuck");
+
+      assert.equal(findPlayedAttempt(entry)?.key, "abc-hulu", "precondition: the stream moved to Hulu");
+      assert.equal(getStreamStatus(entry.id)?.duration, 5, "the switch's status counts the 5 seconds the stream has run on the walk's clock");
+    });
+
     test("a switch records no delivery for the source it moves to, and the source it left keeps the one its establishment recorded", async (t) => {
 
       t.mock.method(LOG, "warn", () => undefined);
@@ -2764,8 +2788,8 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
         const fake = makeFakePage({ clock });
         const page = Object.assign(fake.page, { close: async (): Promise<void> => { fake.setClosed(true); } });
         const monitor = monitorPlaybackHealth(page, page, makeProfile(), options.url, options.streamId, { channelName: "ABC", metrics: options.metrics,
-          numericStreamId: options.numericStreamId, serviceName: "Stub", settings: options.settings, startTime: options.startTime },
-        { onSourceFailed, onTabReplacement: async (): Promise<null> => null }, makeMonitorDeps());
+          numericStreamId: options.numericStreamId, serviceName: "Stub", settings: options.settings, startMonotonic: options.startMonotonic,
+          startTime: options.startTime }, { onSourceFailed, onTabReplacement: async (): Promise<null> => null }, makeMonitorDeps());
 
         t.after(() => { monitor.dispose(); });
 
@@ -3448,9 +3472,9 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
           } });
           const page = Object.assign(fake.page, { close: async (): Promise<void> => { fake.setClosed(true); } });
           const monitor = monitorPlaybackHealth(page, page, makeProfile(), options.url, options.streamId, { channelName: "ABC", metrics: options.metrics,
-            numericStreamId: options.numericStreamId, serviceName: "Stub", settings: options.settings, startTime: options.startTime }, { onSourceFailed,
-            onSourceRecovered: options.onSourceRecovered, onSourceStruggling: options.onSourceStruggling, onTabReplacement: async (): Promise<null> => null },
-          makeMonitorDeps());
+            numericStreamId: options.numericStreamId, serviceName: "Stub", settings: options.settings, startMonotonic: options.startMonotonic,
+            startTime: options.startTime }, { onSourceFailed, onSourceRecovered: options.onSourceRecovered, onSourceStruggling: options.onSourceStruggling,
+            onTabReplacement: async (): Promise<null> => null }, makeMonitorDeps());
 
           t.after(() => { monitor.dispose(); });
 

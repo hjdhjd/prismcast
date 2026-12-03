@@ -1,14 +1,15 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * labels.ts: The status display's words for a stream: each health state's label, each client type's name, and the words for a capture surface's reason and a
- * resolution.
+ * labels.ts: The status display's words for a stream: each health state's label, each client type's name, and the words for a capture surface's reason.
  */
 import { CAPTURE_SURFACE_REASON_LABELS } from "../../config/captureSurface.shared.ts";
-import { RESOLUTION_LABELS } from "../../utils/rates.shared.ts";
+import type { ClientType } from "../../streaming/clients.shared.ts";
+import type { StreamHealthStatus } from "../../streaming/statusEmitter.shared.ts";
 
 /* Each table is keyed by a string the status stream carries, and the display indexes it with a fallback for a key it holds no entry for, so each is read as a
- * string record. The tables the shared rate and capture files own are read from them, so the page and the server name a capture surface's reason and a resolution
- * in the same words.
+ * string record. A table the page writes itself is checked against the shared union its keys come from, so a state or a client type the server sends with no
+ * words here fails the build. The table the shared capture file owns is read from it, so the page and the server name a capture surface's reason in the same
+ * words.
  */
 
 /**
@@ -20,7 +21,7 @@ export const healthLabels: Readonly<Record<string, string>> = {
   error: "Error",
   healthy: "Healthy",
   stalled: "Stalled"
-};
+} satisfies Record<Exclude<StreamHealthStatus, "recovering">, string>;
 
 /**
  * The words for each reason a capture surface has its size, as the "Streaming..." log puts them.
@@ -34,9 +35,4 @@ export const clientTypeLabels: Readonly<Record<string, string>> = {
 
   hls: "HLS",
   mpegts: "MPEG-TS"
-};
-
-/**
- * The name of each standard resolution, so a resolution reads under the same name everywhere it is shown.
- */
-export const resolutionLabels: Readonly<Record<string, string>> = RESOLUTION_LABELS;
+} satisfies Record<ClientType, string>;

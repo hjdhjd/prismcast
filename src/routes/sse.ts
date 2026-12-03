@@ -3,12 +3,10 @@
  * sse.ts: Shared Server-Sent Events transport setup. Each SSE endpoint installs the same headers, heartbeat cadence, and close-cleanup; this helper owns
  * that boilerplate so endpoints describe only what to subscribe to and what payloads to push.
  */
+import { HEARTBEAT_EVENT, HEARTBEAT_INTERVAL_MS } from "./sse.shared.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Response } from "express";
 import { systemClock } from "homebridge-plugin-utils";
-
-// Heartbeat cadence in milliseconds. Sent as a named heartbeat event to keep the connection alive through proxies and let clients detect staleness.
-const HEARTBEAT_INTERVAL_MS = 30000;
 
 /**
  * SSE transport handle returned by installSseStream. Callers use sendEvent to push events with JSON payloads (eventType=null for an unnamed data event), and
@@ -41,7 +39,7 @@ export function installSseStream(res: Response, clock: Clock = systemClock): Sse
   // Send a named heartbeat event every HEARTBEAT_INTERVAL_MS to keep the connection alive through proxies and allow clients to detect staleness.
   const heartbeat = clock.schedule(() => {
 
-    res.write("event: heartbeat\ndata: \n\n");
+    res.write("event: " + HEARTBEAT_EVENT + "\ndata: \n\n");
   }, HEARTBEAT_INTERVAL_MS, { repeat: true });
 
   return {

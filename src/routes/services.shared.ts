@@ -1,7 +1,7 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * services.shared.ts: The channel discovery route's answer and the header it marks a service that needs a login with, which the route writes and the page's channel
- * browser reads.
+ * services.shared.ts: The channel discovery route's address, its answer and the header it marks a service that needs a login with, which the route writes and the
+ * page's channel browser reads.
  */
 import type { DiscoveredChannel } from "../types/selection.shared.ts";
 
@@ -11,6 +11,21 @@ import type { DiscoveredChannel } from "../types/selection.shared.ts";
 // the Browse window reads them to offer the login.
 export const LOGIN_STATUS_HEADER = "X-PrismCast-Login";
 export const LOGIN_NEEDED = "needed";
+
+/**
+ * Composes the discovery route's address for a service, the one address every read of a service's channels the page makes goes to.
+ * @param slug - The service's slug.
+ * @param options - What the read asks for.
+ * @param options.lineup - Whether each channel carries its lineup state, as the Browse window reads it, none when absent.
+ * @param options.refresh - Whether the server reads the guide again whatever it holds, none when absent.
+ * @returns The address.
+ */
+export function serviceChannelsPath(slug: string, { lineup = false, refresh = false }: { readonly lineup?: boolean; readonly refresh?: boolean } = {}): string {
+
+  const query = [ ...(lineup ? ["lineup=true"] : []), ...(refresh ? ["refresh=true"] : []) ];
+
+  return "/services/" + encodeURIComponent(slug) + "/channels" + ((query.length > 0) ? "?" + query.join("&") : "");
+}
 
 /**
  * Lineup state for a discovered channel that matches an existing channel in the user's lineup. Attached to each discovered channel by the annotation step

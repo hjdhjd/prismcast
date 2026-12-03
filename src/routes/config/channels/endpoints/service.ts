@@ -17,6 +17,7 @@ import type { Express, Request, Response } from "express";
 import { LOG, ownEntry, readTextField } from "../../../../utils/index.ts";
 import { NotFoundRefusalError, UNSAVED_CHANGE_WARNING, readRequestBody, sendErrorResponse, sendNotFoundError, sendSuccess,
   sendValidationError } from "../../http/envelope.ts";
+import { agreeing, plural } from "../../../../utils/words.shared.ts";
 import { applySourceOrder, getChannelListing, getUserChannels, isHeldChannel, mutateChannels, mutateChannelsRecorded,
   restoreChannelsWrite } from "../../../../config/userChannels.ts";
 import { automaticLoginLabel, generateLoginPanel, generateServicesLink, generateServicesPanel } from "../servicesPanel.ts";
@@ -24,12 +25,12 @@ import { channelsPrevious, readSignedRecord } from "../../http/signedRecord.ts";
 import { choiceNames, getAllServiceTags, getCanonicalKey, getChannelAvailability, getChannelSource, getResolvedChannel, getServiceMeta, getServiceOrder,
   hasOwnOrder, listChannelSources, mutateAutomaticLoginService, mutateAutomaticRanking, mutateServiceAnchor, mutateServiceOrder, offersAutomaticLogin,
   readTuneWalk } from "../../../../config/services.ts";
-import { CHANNEL_WEBSITE_TAG } from "../../../../config/services.shared.ts";
 import type { ChannelSourceChoice } from "../../../../types/index.ts";
 import type { ChannelsWriteRecord } from "../../../../config/userChannels.ts";
 import { PLAYLIST_HINT } from "../http/playlistHint.shared.ts";
 import { buildChannelTablePatch } from "../table.ts";
 import { isDeepStrictEqual } from "node:util";
+import { rankChannelWebsite } from "../../../../config/services.shared.ts";
 import { route } from "../http/handler.ts";
 
 // The sentence the service order endpoint refuses a service with when it is neither one PrismCast offers nor one the saved list already names.
@@ -100,9 +101,8 @@ const readRowWalks = (): RowWalks => new Map(getChannelListing().map((entry) => 
 const movedRowKeys = (before: RowWalks): string[] => Array.from(before).filter(([ key, shown ]) => !isDeepStrictEqual(readRowWalk(key), shown)).map(([key]) => key);
 
 // The singular and plural of the count a whole-table order write answers with, so one channel reads as a sentence about one channel.
-const followingMessage = (count: number): string => (count === 1) ? "1 channel now follows your service order." :
-  String(count) + " channels now follow your service order.";
-const ownOrderMessage = (count: number): string => (count === 1) ? "1 channel has its own order again." : String(count) + " channels have their own order again.";
+const followingMessage = (count: number): string => plural(count, "channel") + agreeing(count, " now follows", " now follow") + " your service order.";
+const ownOrderMessage = (count: number): string => plural(count, "channel") + agreeing(count, " has its own order again.", " have their own order again.");
 
 /**
  * Registers the channel source and service order endpoints on the Express application.
@@ -303,7 +303,7 @@ export function registerServiceRoutes(app: Express): void {
     }
 
     // Channel Website is always on a chosen list, and an empty body is the list a user has not chosen.
-    const tags = ((given.length === 0) || given.includes(CHANNEL_WEBSITE_TAG)) ? given : [ CHANNEL_WEBSITE_TAG, ...given ];
+    const tags = (given.length === 0) ? given : rankChannelWebsite(given);
     const before = readRowWalks();
     const { persisted } = await mutateServiceOrder(tags);
 

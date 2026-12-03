@@ -148,7 +148,7 @@ async function tuneToFailure(t: TestContext, target: { channel: ResolvedChannel;
 
   const options: StreamSetupOptions = { bitrateMode: "variable", channel: target.channel, channelName: target.channelName,
     codecString: "avc1.64002A", numericStreamId: 9431, probeIdentity: { key: "source-key-case", stamp: "source-key-stamp" }, settings: makeStreamSettings(),
-    signal: stream.controller.signal, sourceKey: target.sourceKey, startTime: 1700000000000, streamId: "source-key-case", surface: SURFACE,
+    signal: stream.controller.signal, sourceKey: target.sourceKey, startMonotonic: 0, startTime: 1700000000000, streamId: "source-key-case", surface: SURFACE,
     url: target.channel.url };
 
   let failure: unknown;
@@ -465,7 +465,8 @@ describe("setupStream - the source a tune reaches", () => {
 
       await assert.rejects(setupStream({ bitrateMode: "variable", channel, channelName: "mine", codecString: "avc1.64002A", numericStreamId: 9432,
         probeIdentity: { key: "link-wall-case", stamp: "link-wall-stamp" }, providerLinkWall, settings: makeStreamSettings(), signal: stream.controller.signal,
-        startTime: 1700000000000, streamId: "link-wall-case", surface: SURFACE, url }, (): void => { /* No circuit break here. */ }, makeDeps(url, answerLinkPage)),
+        startMonotonic: 0, startTime: 1700000000000, streamId: "link-wall-case", surface: SURFACE, url }, (): void => { /* No circuit break here. */ },
+      makeDeps(url, answerLinkPage)),
       StreamSetupError, "the tune ends in a setup failure");
     };
 
@@ -544,7 +545,7 @@ describe("setupStream - the source a tune reaches", () => {
 
       await assert.rejects(setupStream({ bitrateMode: "variable", channel, channelName: "mine", codecString: "avc1.64002A", numericStreamId: 9433,
         probeIdentity: { key: "link-reading-case", stamp: "link-reading-stamp" }, providerLinkWall, settings: makeStreamSettings(), signal: stream.controller.signal,
-        startTime: 1700000000000, streamId: "link-reading-case", surface: SURFACE, url }, (): void => { /* No circuit break here. */ }, {
+        startMonotonic: 0, startTime: 1700000000000, streamId: "link-reading-case", surface: SURFACE, url }, (): void => { /* No circuit break here. */ }, {
 
         ...deps,
         acquireCaptureStream: async (...args: Parameters<typeof acquire>): Promise<CaptureStream> => {

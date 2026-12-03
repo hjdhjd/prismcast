@@ -3,24 +3,27 @@
  * loginAlert.ts: The login alert and the login check's pop-ups for PrismCast: the enabled services and the listed sites whose login lapsed, and where each check
  * of a login stands, rendered on the server for the status stream and the page.
  */
+import { ACTIONS, ACTION_ATTRIBUTES } from "../clientActions.shared.ts";
+import { CHANNELS_SUBTAB_GROUP, subtabAddressOf } from "./tabGroups.shared.ts";
 import { LOGIN_STATE_WORDS, loginStateClass, menuHideAttributes, serviceDisplaySpan } from "../components.ts";
 import type { LoginAlertView, LoginCheckView } from "./loginAlert.shared.ts";
 import type { LoginAttemptStop, TvEverywhereLoginStop } from "../../config/health.ts";
 import type { Nullable, ServiceAsk, SignInSubject } from "../../types/index.ts";
 import { SIGN_INS, TV_PROVIDERS, getSignIn, getSignInName } from "../../providers/index.ts";
+import { agreeing, plural } from "../../utils/words.shared.ts";
 import { assertNever, escapeHtml, html, joinMarkup, serializeAttrs } from "../../utils/index.ts";
 import { emitLoginAlert, emitLoginCheck } from "../../streaming/statusEmitter.ts";
 import { getAllServiceTags, getServiceDisplayName, isAutomaticLoginInEffect, isChannelWebsite, isServiceTagEnabled, linksThroughTvProvider,
   offersAutomaticLogin } from "../../config/services.ts";
 import { getLinkEntry, getLoginAttemptEnd, getSignInState, getSignInsWithStoppedLoginAttempts, getSubjectsNeedingLogin, getSubjectsWithTvEverywhereLoginStops,
   isLoginAttemptStop, subscribeToHealth } from "../../config/health.ts";
-import { ACTIONS } from "../clientActions.shared.ts";
 import { CHANNEL_WEBSITE_TAG } from "../../config/services.shared.ts";
 import { ICON_LOGIN } from "../icons.ts";
 import { LOGIN_ALERT_MENU } from "./loginAlert.shared.ts";
 import type { ListedSubjectChannels } from "../../config/userChannels.ts";
 import type { LoginCheck } from "../../browser/precaching.ts";
 import type { Markup } from "../../utils/index.ts";
+import { SERVICE_CONTROL } from "../config/channels/servicesPanel.shared.ts";
 import { isAutomaticLoginTooSlow } from "../../browser/automaticLogin.ts";
 import { isDeepStrictEqual } from "node:util";
 import { isGracefulShutdown } from "../../browser/index.ts";
@@ -369,7 +372,8 @@ export function collectLoginAlerts(): LoginAlertEntry[] {
  */
 function renderServiceButtons({ closesDropdown, entry }: { closesDropdown: boolean; entry: LoginAlertEntry }): Markup {
 
-  const login = html(serializeAttrs({ "class": "btn btn-primary btn-sm", "data-click-action": ("tag" in entry) ? ACTIONS.startServiceLogin : ACTIONS.startSourceLogin,
+  const login = html(serializeAttrs({ "class": "btn btn-primary btn-sm",
+    [ACTION_ATTRIBUTES.click]: ("tag" in entry) ? ACTIONS.startServiceLogin : ACTIONS.startSourceLogin,
     ...(("tag" in entry) ? { "data-service": entry.tag } : { "data-url": "https://" + entry.domain + "/" }),
     type: "button" }), closesDropdown ? html(" ", menuHideAttributes(LOGIN_ALERT_MENU)) : "");
 
@@ -378,7 +382,7 @@ function renderServiceButtons({ closesDropdown, entry }: { closesDropdown: boole
   // the record's automatic login is on, so a stopped record with the setting off keeps its Dismiss. A site's row keeps its Dismiss whatever stop it shows: it
   // stands only while the site needs login, and the dismissal clears that flag and leaves the stop.
   const offersDismiss = !("tag" in entry) || ((entry.stop === undefined) && (entry.tvEverywhereLoginStop === undefined));
-  const dismiss = offersDismiss ? html("<button", serializeAttrs({ "class": "btn btn-secondary btn-sm", "data-click-action": ACTIONS.dismissServiceLogin,
+  const dismiss = offersDismiss ? html("<button", serializeAttrs({ "class": "btn btn-secondary btn-sm", [ACTION_ATTRIBUTES.click]: ACTIONS.dismissServiceLogin,
     ...(("tag" in entry) ? { "data-service": entry.tag } : { "data-domain": entry.domain }), type: "button" }), ">Dismiss</button>") : "";
   const logIn = html("<button", login, ">Log in</button>");
 
@@ -417,7 +421,7 @@ function setUpLinkOf({ setUpTag }: LoginAlertEntry): Markup {
     return html();
   }
 
-  return html("<a class=\"login-alert-setup\" href=\"#channels/services/", escapeHtml(setUpTag), "\">",
+  return html("<a class=\"login-alert-setup\" href=\"", escapeHtml(subtabAddressOf(CHANNELS_SUBTAB_GROUP, "services", setUpTag)), "\">",
     linksThroughTvProvider(setUpTag) ? SET_UP_TV_EVERYWHERE_LABEL : SET_UP_LABEL, "</a>");
 }
 
@@ -481,7 +485,7 @@ export function renderLoginAlert(entries: readonly LoginAlertEntry[]): LoginAler
   }
 
   const count = entries.length;
-  const badge = String(count) + ((count === 1) ? " service needs login" : " services need login");
+  const badge = plural(count, "service") + agreeing(count, " needs login", " need login");
 
   // An Overview line and a menu row are the same row. Only the line states the sentence, because the menu opens under a badge that already says it, and a
   // service whose page asks for something besides a login says its login is unfinished, and one whose automatic login stopped or met a login page too slow to
@@ -515,7 +519,7 @@ export function renderServiceLoginButton(tag: string): Markup {
   const status = getSignInState({ id: signIn.id, kind: "signIn" })?.status ?? "notVerified";
 
   return place(html("<button", serializeAttrs({ "aria-label": "Log in to " + signIn.name, "class": "btn-icon btn-icon-login" + loginStateClass(status),
-    "data-click-action": ACTIONS.startServiceLogin, "data-service": tag, "data-service-control": "sign-in",
+    [ACTION_ATTRIBUTES.click]: ACTIONS.startServiceLogin, "data-service": tag, [SERVICE_CONTROL.attribute]: SERVICE_CONTROL.marks.signIn,
     title: "Log in to " + signIn.name + ". " + LOGIN_STATE_WORDS[status] + ".", type: "button" }), ">", ICON_LOGIN, "</button>"));
 }
 

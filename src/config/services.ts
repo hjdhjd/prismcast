@@ -4,7 +4,7 @@
  */
 import type { AskPage, BuiltinDomainConfig, Channel, ChannelSourceChoice, Config, Nullable, ProfilePicker, ResolvedChannel, ServiceGroup,
   SignInSubject } from "../types/index.ts";
-import { CHANNEL_WEBSITE_TAG, placeAnchored } from "./services.shared.ts";
+import { CHANNEL_WEBSITE_TAG, compareServiceNames, orderWalk } from "./services.shared.ts";
 import { CONFIG, writeProcessFields } from "./index.ts";
 import type { ChangeRejection, ConfigChange } from "./reactivity.ts";
 import { DOMAIN_CONFIG, getSignIn, getSignInSubject, getSignInSubjectForDomain } from "../providers/index.ts";
@@ -16,7 +16,6 @@ import { getDomainConfig, resolveSiteIcon } from "./profiles.ts";
 import { getUserDomains, subscribeToProfileWrites } from "./userProfiles.ts";
 import { pickIdentity, tuningOf } from "./channelIdentity.ts";
 import { readDeclaredStreamLimit, readSourceFailure, readStreamLimit } from "./demotion.ts";
-import { ENGLISH_COLLATION } from "../utils/collation.shared.ts";
 import type { ProcessWriteResult } from "./index.ts";
 import type { SourceBand } from "./health.shared.ts";
 import type { StreamLimitReading } from "./demotion.ts";
@@ -390,8 +389,8 @@ export function getAllServiceTags(): { displayName: string; domain?: string; ico
     result.push({ displayName: meta?.displayName ?? tag, domain: meta?.domain, iconUrl: meta?.iconUrl, tag });
   }
 
-  // Sort by display name under the English collation the page places a row of Other Services by, so the two agree whatever locale each runs under, with
-  // "direct" kept first.
+  // Sort by display name through the comparison the page places a row of Other Services by, so the two agree whatever locale each runs under, with "direct"
+  // kept first.
   result.sort((a, b) => {
 
     if(a.tag === CHANNEL_WEBSITE_TAG) {
@@ -404,7 +403,7 @@ export function getAllServiceTags(): { displayName: string; domain?: string; ico
       return 1;
     }
 
-    return ENGLISH_COLLATION.compare(a.displayName, b.displayName);
+    return compareServiceNames(a.displayName, b.displayName);
   });
 
   return result;
@@ -1832,9 +1831,10 @@ export function isAutomaticRanking(canonicalKey: string): boolean {
 export type RankKey = "band" | "bitrate" | "frameRate" | "oneStream" | "order" | "relay" | "resolution" | "website";
 
 /**
- * What automatic ranking reads of one source, each fact read once per walk under the source's binding and domain.
+ * What automatic ranking reads of one source, each fact read once per walk under the source's binding and domain, beside the source as its caller gave it, so the
+ * ranked inputs are the walk's own items in their ranked order.
  */
-export interface RankInputs {
+export interface RankInputs extends RankSource {
 
   // The source's health band.
   readonly band: SourceBand;
@@ -1842,18 +1842,12 @@ export interface RankInputs {
   // How the source's last establishment delivered, or null when it has never established under its binding and domain.
   readonly delivery: Nullable<SourceDelivery>;
 
-  // The source's place in the cut, the user's order.
-  readonly index: number;
-
   // Whether the source's service declares that an account plays one stream at a time.
   readonly oneStream: boolean;
 
   // The channel and the source's domain its facts were read under, null for a source that resolves to no channel, so a reader that says more of the source
   // reads it as the ranking did.
   readonly read: Nullable<SourceRead>;
-
-  // The source's key.
-  readonly sourceKey: string;
 
   // Whether the source is a channel website, which holds no stream limit.
   readonly website: boolean;
@@ -1939,6 +1933,7 @@ function readRankInputs({ index, listTag, sourceKey }: RankSource): RankInputs {
     band: read ? readSourceBand(sourceKey, read).band : "healthy",
     delivery: read ? readSourceDelivery(sourceKey, read) : null,
     index,
+    listTag,
 
     // A source that resolves to no channel still reads its declared limit, through the domain its lookup resolves.
     oneStream: readDeclaredStreamLimit(read?.domain ?? getSourceDomain(sourceKey)) === 1,
@@ -1981,27 +1976,24 @@ export function compareRankedSources(a: RankInputs, b: RankInputs): { readonly k
   return { key: "order", order: 0 };
 }
 
-/* Orders a cut of more than one source as automatic ranking leaves it: each anchored source in its place and the rest ranked into the places left. Each source's
- * list tag is read once, for its anchor and its inputs alike, and with no anchor stored for the channel or on the Services tab no anchor is read at all, so such a
- * walk reads what the ranking alone reads.
+// Whether a source probably cannot play, so its walk tries it after the rest: it holds a reason that demotes it.
+const isSourceDemoted = (sourceKey: string): boolean => getDemotionReasons(sourceKey).length > 0;
+
+/* Orders a ranked cut of more than one source as the walk tries it, through the walk's one ordering rule: each anchored source in its place, the rest ranked into
+ * the places left, and every source that probably cannot play after the rest. The walk's items are the cut's entries, each holding its source's list tag, read
+ * once for its anchor and its inputs alike, and with no anchor stored for the channel or on the Services tab no anchor is read at all, so such a walk reads what
+ * the ranking alone reads.
  */
-function rankCut(canonicalKey: string, sources: readonly string[]): readonly string[] {
+function rankCut(canonicalKey: string, sources: readonly string[]): string[] {
 
   const anchors = channelSources.get(canonicalKey)?.anchors;
   const anchoring = (anchors !== undefined) || isAnyServiceAnchored();
   const entries = sources.map((sourceKey, index) => ({ index, listTag: getSourceListTag(sourceKey), sourceKey }));
   const anchored = new Set(anchoring ? entries.filter(({ listTag, sourceKey }) => readAnchor(anchors, sourceKey, listTag)).map(({ sourceKey }) => sourceKey) : []);
-  const free = entries.filter(({ sourceKey }) => !anchored.has(sourceKey));
+  const walk = orderWalk<RankSource>(entries, { isDemoted: ({ sourceKey }) => isSourceDemoted(sourceKey),
+    ranking: { isAnchored: ({ sourceKey }) => anchored.has(sourceKey), rank: readRankedInputs } });
 
-  // A cut that leaves one source or none to rank stands where the user's order puts it, the anchored sources around it.
-  if(free.length < 2) {
-
-    return sources;
-  }
-
-  const ranked = readRankedInputs(free).map(({ sourceKey }) => sourceKey);
-
-  return (anchored.size === 0) ? ranked : placeAnchored(sources, ranked, (sourceKey) => anchored.has(sourceKey));
+  return walk.map(({ sourceKey }) => sourceKey);
 }
 
 /**
@@ -2029,16 +2021,8 @@ export function readTuneWalk(key: string): TuneWalk {
   }
 
   const ranked = isAutomaticRanking(key);
-  const order = ranked ? rankCut(key, sources) : sources;
-  const ahead: string[] = [];
-  const demoted: string[] = [];
 
-  for(const sourceKey of order) {
-
-    ((getDemotionReasons(sourceKey).length === 0) ? ahead : demoted).push(sourceKey);
-  }
-
-  return { first, ranked, walk: [ ...ahead, ...demoted ] };
+  return { first, ranked, walk: ranked ? rankCut(key, sources) : orderWalk(sources, { isDemoted: isSourceDemoted, ranking: null }) };
 }
 
 /**

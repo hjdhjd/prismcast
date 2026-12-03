@@ -3,6 +3,7 @@
  * landing.ts: The landing page's entry, which starts every feature of the page in order before the first paint.
  */
 import { showAddressedRow, startTabs } from "./tabs/tabs.ts";
+import { KIT_START_UPS } from "./kit/start.ts";
 import type { StartUp } from "./kit/startUps.ts";
 import { runStartUps } from "./kit/startUps.ts";
 import { startAddForm } from "./channels/addForm.ts";
@@ -18,7 +19,6 @@ import { startConfigSubtab } from "./settings/subtab.ts";
 import { startHelp } from "./help/help.ts";
 import { startIcons } from "./channels/icons.ts";
 import { startImmediateSaves } from "./services/saves.ts";
-import { startKit } from "./kit/start.ts";
 import { startLogViewer } from "./logs/logs.ts";
 import { startLogin } from "./system/login.ts";
 import { startPendingToast } from "./system/pendingToast.ts";
@@ -75,7 +75,7 @@ const startUps: readonly StartUp[] = [
 
   startTheme,
   startTabSelection,
-  startKit,
+  ...KIT_START_UPS,
   startLogViewer,
   startTabs,
   startChannelsSubtab,

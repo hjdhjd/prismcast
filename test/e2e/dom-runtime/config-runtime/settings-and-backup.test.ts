@@ -7,6 +7,7 @@
 import { describe, test } from "node:test";
 import type { CapturedFetchCall } from "./config-runtime.helpers.ts";
 import type { DisposableDomTestContext } from "../../../helpers/dom.helpers.ts";
+import type { Nullable } from "../../../../src/types/common.shared.ts";
 import type { PendingMarker } from "../../../../src/routes/config/settings.shared.ts";
 import assert from "node:assert/strict";
 import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
@@ -14,8 +15,8 @@ import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
 usePageTestCatalog();
 
-const { answerQuestion, appendFormField, dialogOpen, holdUndoDismissal, installFetchSpy, readQuestion, resetAllWithService, routeFetch, saveResponse, sendThrough,
-  setStreamCount, settled, stubReloadAndPoll } = await import("./config-runtime.helpers.ts");
+const { answerQuestion, appendFormField, dialogOpen, holdActionDismissal, installFetchSpy, readPageFailures, readQuestion, recordPageFailures, resetAllWithService,
+  routeFetch, saveResponse, sendThrough, setStreamCount, settled, stubReloadAndPoll } = await import("./config-runtime.helpers.ts");
 const { PLAYLIST_HINT } = await import("../../../../src/routes/config/channels/http/playlistHint.shared.ts");
 const { QUESTION_IDS } = await import("../../../../src/routes/root/question.shared.ts");
 const { TOAST_EXIT_CLASS } = await import("../../../../src/routes/components.shared.ts");
@@ -252,7 +253,7 @@ describe("settings/fields: resetAllToDefaults / resetTabToDefaults", () => {
     appendFormField(ctx, "<input id=\"f1\" name=\"f.1\" type=\"text\" value=\"x\" data-default=\"a\">");
     ctx.evaluate("window.harnessEvents = 0; for(const type of [ 'input', 'change' ]) { document.getElementById('f1').addEventListener(type, () => { " +
       "window.harnessEvents++; }); }");
-    holdUndoDismissal(ctx);
+    holdActionDismissal(ctx);
     ctx.evaluate("window.harnessExports.resetAllToDefaults()");
 
     assert.equal(ctx.evaluate("document.getElementById('f1').value"), "a", "precondition: the reset writes the default");
@@ -268,7 +269,7 @@ describe("settings/fields: resetAllToDefaults / resetTabToDefaults", () => {
 
     await using ctx = await openLandingPage();
 
-    holdUndoDismissal(ctx);
+    holdActionDismissal(ctx);
     ctx.evaluate("window.harnessExports.resetAllToDefaults()");
 
     const undoLeaving = (): boolean => ctx.evaluate("document.querySelector('#toast-container .toast-action').closest('.toast').classList.contains('" +
@@ -507,7 +508,7 @@ describe("settings/fields: unsaved settings, the edits a tab keeps and Discard C
 
     assert.deepEqual(keptEdits(ctx), { "hdhr.friendlyName": "Test Tuner", "hls.idleTimeout": "45" }, "precondition: the tab keeps each edit");
 
-    holdUndoDismissal(ctx);
+    holdActionDismissal(ctx);
     ctx.evaluate("document.getElementById('discard-btn').click();");
 
     assert.deepEqual(values(), saved, "each field holds its saved value");
@@ -1150,6 +1151,27 @@ describe("the channel imports' toasts", () => {
 
     assert.equal(toasts().at(-1)?.includes(PLAYLIST_HINT), false, "an M3U import that changed no channel carries no hint");
   });
+
+  test("an M3U import's toast words each of its counts in number, one channel imported as \"1 channel imported\"", async () => {
+
+    await using ctx = await openLandingPage();
+
+    // Imports a playlist the server answers with the count given of each outcome, one error line apiece, and reads the toast it shows.
+    const toastOf = async (count: number): Promise<string | undefined> => {
+
+      routeFetch(ctx, { "/config/channels/import-m3u": { body: { conflicts: [], errors: Array.from({ length: count }, (_, index) => "Line " + String(index + 1) + "."),
+        imported: count, replaced: count, skipped: count, success: true } } });
+      ctx.evaluate("window.harnessExports.importM3U({ files: [ new File(['#EXTM3U'], 'playlist.m3u') ], value: 'unset' });");
+      await ctx.flushAsync();
+
+      return settled(ctx).toasts.at(-1)?.text;
+    };
+
+    assert.equal(await toastOf(1), "M3U Import Complete\n\n✓ 1 channel imported\n↻ 1 channel replaced\n○ 1 duplicate skipped\n\n! 1 error:\n  - Line 1.\n" +
+      PLAYLIST_HINT, "one of each reads in the singular");
+    assert.equal(await toastOf(2), "M3U Import Complete\n\n✓ 2 channels imported\n↻ 2 channels replaced\n○ 2 duplicates skipped\n\n! 2 errors:\n  - Line 1.\n" +
+      "  - Line 2.\n" + PLAYLIST_HINT, "several of each read in the plural");
+  });
 });
 
 describe("an import's picked file", () => {
@@ -1407,6 +1429,43 @@ describe("settings/fields: form input listeners (validation + modified indicator
     assert.equal(dot, true, ".modified-dot must be inserted into the form-group's label");
   });
 
+  test("a setting edited from its default carries the dot and the reset the served form renders for that setting saved off its default, attribute for attribute",
+    async () => {
+
+      /* The page is served with Stop Idle Stream After at its default, and a save through the app then holds it changed, so the landing page served again draws the
+       * changed field's dot and reset. Each mark is read from that served page and from the page's own field once a person's edit has marked it, each through
+       * the one parser, so the served marks and the page's compare as the browser holds them. The save is put back, because the process keeps the saved settings
+       * for the file's later rows.
+       */
+      await using ctx = await openLandingPage();
+
+      const marks = "(group) => [ group.querySelector('.modified-dot')?.outerHTML ?? null, group.querySelector('.btn-reset')?.outerHTML ?? null ]";
+      const fallback = ctx.evaluate("document.getElementById('hls-idleTimeout').getAttribute('data-default')") as string;
+
+      assert.deepEqual(ctx.evaluateJson("(" + marks + ")(document.getElementById('hls-idleTimeout').closest('.form-group'))"), [ null, null ],
+        "precondition: the page serves the field at its default, unmarked");
+
+      try {
+
+        assert.equal((await postJson(ctx, "/config", { hls: { idleTimeout: 45 } })).status, 200, "precondition: the save holds the field changed");
+
+        const served = await (await fetch(ctx.urlFor("/"))).text();
+        const servedMarks = ctx.evaluateJson("(() => { const page = new DOMParser().parseFromString(" + JSON.stringify(served) + ", 'text/html'); return (" + marks +
+          ")(page.getElementById('hls-idleTimeout').closest('.form-group')); })()") as [ Nullable<string>, Nullable<string> ];
+
+        assert.ok(servedMarks.every((mark) => mark !== null), "precondition: the served form draws the changed field's dot and reset");
+
+        ctx.evaluate("(() => { const field = document.getElementById('hls-idleTimeout'); field.value = '45'; " +
+          "field.dispatchEvent(new Event('input', { bubbles: true })); })();");
+
+        assert.deepEqual(ctx.evaluateJson("(" + marks + ")(document.getElementById('hls-idleTimeout').closest('.form-group'))"), servedMarks,
+          "the page's edit draws the served dot and reset");
+      } finally {
+
+        await postJson(ctx, "/config", { hls: { idleTimeout: Number(fallback) } });
+      }
+    });
+
   test("a setting edited from its default gains its changed dot inside its label and its reset ahead of its control, in the places the server renders a changed " +
     "field's", async () => {
 
@@ -1455,13 +1514,12 @@ describe("settings/fields: form input listeners (validation + modified indicator
 
     assert.deepEqual(standing, [ true, false, 0, true ], "precondition: the list stands at its default, unmarked, with a box for HEVC");
 
-    ctx.evaluate("window.harnessFailures = []; window.addEventListener('error', (event) => { window.harnessFailures.push(String(event.error ?? event.message)); }); " +
-      "console.error = (...args) => { window.harnessFailures.push(args.map(String).join(' ')); };");
+    recordPageFailures(ctx);
     ctx.evaluate("(() => { const box = " + group + ".querySelector('.checkbox-list-grid input[value=\"hevc\"]'); box.disabled = false; box.checked = !box.checked; " +
       "box.dispatchEvent(new Event('change', { bubbles: true })); })();");
     await ctx.flushAsync();
 
-    assert.deepEqual(ctx.evaluateJson("window.harnessFailures"), [], "the page reports no error");
+    assert.deepEqual(readPageFailures(ctx), [], "the page reports no error");
     assert.deepEqual(ctx.evaluateJson("Array.from(" + group + ".querySelectorAll('.btn-reset'), (button) => button.getAttribute('data-setting-path'))"),
       ["streaming.captureCodecs"], "the list's one reset button names its setting");
   });

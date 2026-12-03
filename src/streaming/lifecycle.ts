@@ -172,7 +172,7 @@ function disposeStreamResources(entry: StreamRegistryEntry): void {
  * @param streamId - The numeric stream ID.
  * @param channelName - The channel name for channel mapping cleanup.
  * @param reason - The reason for termination (e.g., "no active clients", "recovery kept failing").
- * @param clock - The clock the termination summary's duration reads; defaults to the system clock.
+ * @param clock - The clock whose monotonic reading the termination summary's duration counts to from the entry's monotonic start; defaults to the system clock.
  */
 export function terminateStream(streamId: number, channelName: string, reason: string, clock: Clock = systemClock): void {
 
@@ -185,7 +185,7 @@ export function terminateStream(streamId: number, channelName: string, reason: s
   terminationInitiated.add(streamId);
 
   const streamInfo = getStream(streamId);
-  const durationMs = streamInfo ? (clock.now() - streamInfo.startTime) : 0;
+  const durationMs = streamInfo ? (clock.monotonic() - streamInfo.startMonotonic) : 0;
 
   // Prologue: snapshot every statistic the termination summary needs while the resources are still live. Each capture-mode resource is a node exposing a read
   // alongside its dispose - the segmenter (via the capture session), the native proxy, and the health monitor - read here, disposed below. The counters remain valid

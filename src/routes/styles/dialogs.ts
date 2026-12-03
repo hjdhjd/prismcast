@@ -3,7 +3,7 @@
  * dialogs.ts: The rules of the components layer for the one shell every dialog of the page is drawn in: its box and its entrance, its head with the title and the
  * X, its content, its error and its foot.
  */
-import { DIALOG_ENTRANCE_CLASS, DIALOG_SIZES, DIALOG_SIZE_ATTRIBUTE } from "../components.shared.ts";
+import { DIALOG_CONTENT_CLASS, DIALOG_ENTRANCE_CLASS, DIALOG_SIZES, DIALOG_SIZE_ATTRIBUTE } from "../components.shared.ts";
 import { ROW_SLIDE_EASING, ROW_SLIDE_MS } from "../root/rowLanding.shared.ts";
 import { MEDIA } from "./widths.ts";
 
@@ -78,10 +78,10 @@ export function generateDialogStyles(): string {
     ".wizard-description { flex-basis: 100%; padding: 0 8px 4px 0; color: var(--text-secondary); font-size: var(--type-control); }",
 
     // The content scrolls between the head and the foot. A wizard's content keeps one height across its steps, and a dialog of one step takes its content's.
-    ".wizard-content { flex: 1; min-height: 300px; overflow-y: auto; padding: 6px " + String(DIALOG_GUTTER) + "px " + String(DIALOG_CONTENT_END) + "px; " +
+    "." + DIALOG_CONTENT_CLASS + " { flex: 1; min-height: 300px; overflow-y: auto; padding: 6px " + String(DIALOG_GUTTER) + "px " + String(DIALOG_CONTENT_END) + "px; " +
       "font-size: var(--type-row); }",
     ".wizard-content-compact { min-height: 0; }",
-    ".wizard-content > :first-child { margin-top: 0; }",
+    "." + DIALOG_CONTENT_CLASS + " > :first-child { margin-top: 0; }",
     ".wizard-error { padding: 0 " + String(DIALOG_GUTTER) + "px 12px; color: var(--status-error-text); font-size: var(--type-control); }",
 
     // The foot: its leading acts, then the closing pair on the right, under a hairline.
@@ -90,7 +90,7 @@ export function generateDialogStyles(): string {
 
     // A small dialog, as a question is, reads as one sentence under its title: its content in the secondary text and its foot with no hairline.
     ".wizard-modal[" + DIALOG_SIZE_ATTRIBUTE + "=\"small\"] .wizard-header { padding: 20px " + String(DIALOG_GUTTER) + "px 4px; }",
-    ".wizard-modal[" + DIALOG_SIZE_ATTRIBUTE + "=\"small\"] .wizard-content { padding-bottom: 8px; color: var(--text-secondary); }",
+    ".wizard-modal[" + DIALOG_SIZE_ATTRIBUTE + "=\"small\"] ." + DIALOG_CONTENT_CLASS + " { padding-bottom: 8px; color: var(--text-secondary); }",
     ".wizard-modal[" + DIALOG_SIZE_ATTRIBUTE + "=\"small\"] .wizard-buttons { padding: 12px 16px 16px; border-top: none; }",
 
     // In a narrow dialog the closing pair takes a line of its own on the right, beneath a leading act where the foot shows one, and the editor's foot does the same.

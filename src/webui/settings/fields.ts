@@ -4,31 +4,35 @@
  * a refused save leaves on it, the fields that grey out with the checkbox they depend on, the checkbox lists whose hidden input carries the boxes checked, and the
  * edits not yet saved, which the save bar counts and Discard Changes drops and which the tab keeps across a reload.
  */
-import { PENDING_KIND_ATTRIBUTE, SAVE_BAR_HEIGHT_PROPERTY, SAVE_SETTINGS_LABEL, formatSettingCount } from "../../routes/config/vocabulary.shared.ts";
-import { attributeOf, pageElement, placeMarkup } from "../kit/dom.ts";
+import { CHECKBOX_LIST_ATTRIBUTE, CHECKBOX_LIST_GRID_CLASS, DEFAULT_VALUE_ATTRIBUTE, DEPENDS_DISABLED_CLASS, DEPENDS_ON_ATTRIBUTE, PENDING_KIND_ATTRIBUTE,
+  SAVE_BAR_HEIGHT_PROPERTY, SAVE_SETTINGS_LABEL, SETTINGS_IDS, formatSettingCount, readCheckboxList, writeCheckboxList } from "../../routes/config/vocabulary.shared.ts";
+import { CONFIG_SUBTAB_GROUP, panelIdOf } from "../../routes/root/tabGroups.shared.ts";
+import { MODIFIED_DOT_CLASS, RESET_BUTTON_CLASS } from "../../routes/components.shared.ts";
+import { SESSION_STORAGE, safeStorageGetJson, safeStorageRemove, safeStorageSetJson } from "../kit/storage.ts";
+import { attributeOf, insertMarkup, pageElement } from "../kit/dom.ts";
 import { dismissToast, showToast } from "../kit/toast.ts";
-import { offerUndo, undoMayFocus } from "../kit/undo.ts";
-import { safeStorageGet, safeStorageRemove, safeStorageSet } from "../kit/storage.ts";
+import { generateSettingModifiedDot, generateSettingResetButton, settingFieldId } from "../../routes/config/settings.shared.ts";
+import { offerUndo, pressedAction, undoMayFocus } from "../kit/undo.ts";
+import { resetToDefault, setInputValue } from "../kit/controls.ts";
+import { sameMembers, sameSettingValue } from "../../config/userConfig.shared.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
-import { CONFIG_SUBTAB_GROUP } from "../../routes/root/tabGroups.shared.ts";
+import type { ActionName } from "../../routes/clientActions.shared.ts";
+import type { FormControl } from "../kit/controls.ts";
 import type { Nullable } from "../../types/common.shared.ts";
-import type { StorageOptions } from "../kit/storage.ts";
-import { html } from "../../utils/markup.shared.ts";
 import { keepHeightProperty } from "../kit/heightProperty.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
-import { setInputValue } from "../kit/controls.ts";
+import { requireSelectedTab } from "../kit/selectedTab.ts";
 
 /**
- * A settings field's control.
+ * A settings field's control: any form control but a text area, which no setting renders.
  */
-type FieldControl = HTMLInputElement | HTMLSelectElement;
+type FieldControl = Exclude<FormControl, HTMLTextAreaElement>;
 
 // The toasts offering the Undo of a reset or of Discard Changes, each until a settings save lands, which dismisses them, since the form they would restore then
 // differs from what is stored.
 const formUndos = new Set<HTMLElement>();
 
-// The tab's session storage, where the form's unsaved edits are kept, and their key, under which each edit stands by its setting's path.
-const UNSAVED_STORAGE: StorageOptions = { area: "session" };
+// The key the form's unsaved edits are kept under in the tab's session storage, each edit by its setting's path.
 const UNSAVED_KEY = "unsavedSettings";
 
 /* Each field's saved value, by its setting's path: the value the server rendered, read as the form starts and before a kept edit is written over it, then the value
@@ -60,7 +64,8 @@ function renderedValueOf(control: FieldControl): string {
 // partner nor a list's grid box does, less each field the server renders disabled, an environment variable's lock or a lockout's.
 function settingFields(container: ParentNode): FieldControl[] {
 
-  return Array.from(container.querySelectorAll<FieldControl>("input[data-default], select[data-default]")).filter((control) => !control.disabled);
+  return Array.from(container.querySelectorAll<FieldControl>("input[" + DEFAULT_VALUE_ATTRIBUTE + "], select[" + DEFAULT_VALUE_ATTRIBUTE + "]"))
+    .filter((control) => !control.disabled);
 }
 
 /**
@@ -76,9 +81,9 @@ export function updateDependentFields(checkboxId: string): void {
     return;
   }
 
-  for(const dependent of document.querySelectorAll("[data-depends-on=\"" + checkboxId + "\"]")) {
+  for(const dependent of document.querySelectorAll("[" + DEPENDS_ON_ATTRIBUTE + "=\"" + checkboxId + "\"]")) {
 
-    dependent.classList.toggle("depends-disabled", !checkbox.checked);
+    dependent.classList.toggle(DEPENDS_DISABLED_CLASS, !checkbox.checked);
 
     for(const control of dependent.querySelectorAll<HTMLElement>("input:not([type=\"hidden\"]), select")) {
 
@@ -88,18 +93,14 @@ export function updateDependentFields(checkboxId: string): void {
 }
 
 // Reads whether a checkbox list holds the same members as another. A list's hidden input holds its members in grid order once a box changes and in their kept
-// order before, so the order carries no meaning: the lists are equal when their sorted members are, the reading the server gives a list setting.
+// order before, so the order carries no meaning, and the lists compare by the store's own rule for a list setting.
 function listMembersEqual(left: string, right: string): boolean {
 
-  // A checkbox list holds the JSON array of the values its grid checks, which the server writes and the grid's boxes keep, so each is read as that list.
-  const leftMembers = (JSON.parse(left || "[]") as readonly string[]).toSorted();
-  const rightMembers = (JSON.parse(right || "[]") as readonly string[]).toSorted();
-
-  return (leftMembers.length === rightMembers.length) && leftMembers.every((member, index) => member === rightMembers[index]);
+  return sameMembers(readCheckboxList(left), readCheckboxList(right));
 }
 
-// Reads whether a field holds a value, a checkbox list comparing its members in any order and every other control comparing its value as a string. A missing value
-// is one no field holds.
+// Reads whether a field holds a value by the store's rule for a setting's value, a checkbox list comparing its members in any order and every other control
+// comparing its value as a string. A missing value is one no field holds.
 function holdsValue(control: FieldControl, value: Nullable<string>): boolean {
 
   if(value === null) {
@@ -107,7 +108,17 @@ function holdsValue(control: FieldControl, value: Nullable<string>): boolean {
     return false;
   }
 
-  return control.hasAttribute("data-checkbox-list") ? listMembersEqual(valueOf(control), value) : (valueOf(control) === value);
+  return control.hasAttribute(CHECKBOX_LIST_ATTRIBUTE) ? listMembersEqual(valueOf(control), value) : sameSettingValue(valueOf(control), value);
+}
+
+/**
+ * Finds the settings form, which the server renders once and which lives as long as the page. The fields, the save and the Advanced subtab's sections each
+ * find it through here.
+ * @returns The settings form.
+ */
+export function settingsForm(): HTMLFormElement {
+
+  return pageElement("#" + SETTINGS_IDS.form, HTMLFormElement);
 }
 
 // Reads each field of the form that holds a value other than its saved one, with that saved value.
@@ -115,7 +126,7 @@ function unsavedFields(): Map<FieldControl, string> {
 
   const unsaved = new Map<FieldControl, string>();
 
-  for(const control of settingFields(pageElement("#settings-form", HTMLFormElement))) {
+  for(const control of settingFields(settingsForm())) {
 
     const saved = savedValues.get(control.name);
 
@@ -141,7 +152,7 @@ export function unsavedSettings(): Map<string, string> {
 // setting is unsaved, or while a marker says a saved value is not applied yet, which a save of nothing retries.
 function showUnsavedCount(count: number): void {
 
-  const counter = document.getElementById("unsaved-count");
+  const counter = document.getElementById(SETTINGS_IDS.unsavedCount);
   const unapplied = document.querySelector("[" + PENDING_KIND_ATTRIBUTE + "=\"unrealized\"]") !== null;
 
   if(counter) {
@@ -150,8 +161,8 @@ function showUnsavedCount(count: number): void {
     counter.hidden = count === 0;
   }
 
-  document.getElementById("discard-btn")?.toggleAttribute("hidden", count === 0);
-  document.getElementById("save-btn")?.toggleAttribute("disabled", (count === 0) && !unapplied);
+  document.getElementById(SETTINGS_IDS.discard)?.toggleAttribute("hidden", count === 0);
+  document.getElementById(SETTINGS_IDS.save)?.toggleAttribute("disabled", (count === 0) && !unapplied);
 }
 
 // Keeps the form's unsaved edits in the tab's session storage, each by its setting's path, none kept once every field holds its saved value, and shows their
@@ -160,14 +171,7 @@ function recordUnsavedEdits(): void {
 
   const unsaved = unsavedSettings();
 
-  if(unsaved.size === 0) {
-
-    safeStorageRemove(UNSAVED_KEY, UNSAVED_STORAGE);
-  } else {
-
-    safeStorageSet(UNSAVED_KEY, JSON.stringify(Object.fromEntries(unsaved)), UNSAVED_STORAGE);
-  }
-
+  safeStorageSetJson(UNSAVED_KEY, (unsaved.size === 0) ? null : Object.fromEntries(unsaved), SESSION_STORAGE);
   showUnsavedCount(unsaved.size);
 }
 
@@ -191,7 +195,7 @@ export function markSettingsSaved(posted: ReadonlyMap<string, string>): void {
  */
 export function forgetUnsavedEdits(): void {
 
-  safeStorageRemove(UNSAVED_KEY, UNSAVED_STORAGE);
+  safeStorageRemove(UNSAVED_KEY, SESSION_STORAGE);
 }
 
 /**
@@ -209,9 +213,9 @@ export function updateModifiedIndicator(control: FieldControl): void {
     return;
   }
 
-  const modified = !holdsValue(control, control.getAttribute("data-default"));
-  const dot = group.querySelector(".modified-dot");
-  const resetButton = group.querySelector(".btn-reset");
+  const modified = !holdsValue(control, control.getAttribute(DEFAULT_VALUE_ATTRIBUTE));
+  const dot = group.querySelector("." + MODIFIED_DOT_CLASS);
+  const resetButton = group.querySelector("." + RESET_BUTTON_CLASS);
 
   if(!modified) {
 
@@ -221,33 +225,20 @@ export function updateModifiedIndicator(control: FieldControl): void {
     return;
   }
 
+  // The dot and the reset are the server's own markup for a changed field, so the page's marks and the served ones cannot differ. The dot leads the label, and the
+  // reset leads the control's column.
   const label = dot ? null : group.querySelector(".form-label");
 
   if(label) {
 
-    const newDot = document.createElement("span");
-
-    newDot.className = "modified-dot";
-    newDot.title = "Modified from default";
-    label.insertBefore(newDot, label.firstChild);
+    insertMarkup(label, "afterbegin", generateSettingModifiedDot());
   }
 
   const column = resetButton ? null : group.querySelector(".form-control");
 
   if(column) {
 
-    // The button mirrors the reset button the server renders for a modified field, leading the control's column, its press reaching resetSetting through the
-    // action dispatcher.
-    const button = document.createElement("button");
-
-    button.type = "button";
-    button.className = "btn-reset";
-    button.title = "Reset to default";
-    button.setAttribute("aria-label", "Reset to default");
-    placeMarkup(button, html("&#8635;"));
-    button.setAttribute("data-click-action", ACTIONS.resetSetting);
-    button.setAttribute("data-setting-path", attributeOf(control, "name"));
-    column.prepend(button);
+    insertMarkup(column, "afterbegin", generateSettingResetButton(attributeOf(control, "name")));
   }
 }
 
@@ -315,26 +306,17 @@ function markChangedValue(control: FieldControl): void {
 }
 
 /**
- * Puts a field back to its default in the form alone, until the form is saved. The field hears an input and a change, as a person's edit makes, so its marks,
- * what a refusal left on it among them, follow from the input and what follows its value, a quality preset's fill among them, from the change.
+ * Puts a field back to its default in the form alone, until the form is saved, as the kit's resetToDefault does, so its marks, what a refusal left on it among
+ * them, follow from the input it hears and what follows its value, a quality preset's fill among them, from the change.
  * @param path - The setting's dot-separated path, which names its field.
  */
 export function resetSetting(path: string): void {
 
-  const control = document.getElementById(path.replaceAll(".", "-"));
+  const control = document.getElementById(settingFieldId(path));
 
-  if(!((control instanceof HTMLInputElement) || (control instanceof HTMLSelectElement))) {
+  if((control instanceof HTMLInputElement) || (control instanceof HTMLSelectElement)) {
 
-    return;
-  }
-
-  const defaultValue = control.getAttribute("data-default");
-
-  if(defaultValue !== null) {
-
-    setInputValue(control, defaultValue);
-    control.dispatchEvent(new Event("input", { bubbles: true }));
-    control.dispatchEvent(new Event("change", { bubbles: true }));
+    resetToDefault(control);
   }
 }
 
@@ -369,9 +351,9 @@ function writeFields(values: ReadonlyMap<FieldControl, string>): void {
 }
 
 // Writes values into fields at once, its toast offering Undo, which writes each field back to what it held before, a later edit included.
-function writeWithUndo(values: ReadonlyMap<FieldControl, string>, message: string, action: string): void {
+function writeWithUndo(values: ReadonlyMap<FieldControl, string>, message: string, action: ActionName): void {
 
-  const focus = undoMayFocus((element) => element.getAttribute("data-click-action") === action);
+  const focus = undoMayFocus(pressedAction(action));
   const kept = new Map(Array.from(values.keys(), (control) => [ control, valueOf(control) ]));
 
   writeFields(values);
@@ -389,9 +371,9 @@ function writeWithUndo(values: ReadonlyMap<FieldControl, string>, message: strin
 }
 
 // Puts every field under a container back to its default at once, its toast offering Undo.
-function resetWithUndo(container: ParentNode, message: string, action: string): void {
+function resetWithUndo(container: ParentNode, message: string, action: ActionName): void {
 
-  writeWithUndo(new Map(settingFields(container).map((control) => [ control, attributeOf(control, "data-default") ])), message, action);
+  writeWithUndo(new Map(settingFields(container).map((control) => [ control, attributeOf(control, DEFAULT_VALUE_ATTRIBUTE) ])), message, action);
 }
 
 /**
@@ -413,7 +395,7 @@ export function dismissFormUndos(): void {
  */
 export function resetTabToDefaults(tabId: string): void {
 
-  const panel = document.getElementById(CONFIG_SUBTAB_GROUP.panelPrefix + tabId);
+  const panel = document.getElementById(panelIdOf(CONFIG_SUBTAB_GROUP, tabId));
 
   if(!panel) {
 
@@ -428,8 +410,7 @@ export function resetTabToDefaults(tabId: string): void {
  */
 export function resetAllToDefaults(): void {
 
-  resetWithUndo(pageElement("#settings-form", HTMLFormElement), "All settings reset to defaults. Click " + SAVE_SETTINGS_LABEL + " to apply changes.",
-    ACTIONS.resetAllToDefaults);
+  resetWithUndo(settingsForm(), "All settings reset to defaults. Click " + SAVE_SETTINGS_LABEL + " to apply changes.", ACTIONS.resetAllToDefaults);
 }
 
 /**
@@ -447,15 +428,16 @@ export function discardSettingsChanges(): void {
 export function updateCheckboxList(checkbox: HTMLInputElement): void {
 
   const group = checkbox.closest(".form-group");
-  const hidden = group?.querySelector("[data-checkbox-list]");
-  const grid = group?.querySelector(".checkbox-list-grid");
+  const hidden = group?.querySelector("[" + CHECKBOX_LIST_ATTRIBUTE + "]");
+  const grid = group?.querySelector("." + CHECKBOX_LIST_GRID_CLASS);
 
   if(!(hidden instanceof HTMLInputElement) || !grid) {
 
     return;
   }
 
-  hidden.value = JSON.stringify(Array.from(grid.querySelectorAll<HTMLInputElement>("input[type=\"checkbox\"]")).filter((box) => box.checked).map((box) => box.value));
+  hidden.value = writeCheckboxList(Array.from(grid.querySelectorAll<HTMLInputElement>("input[type=\"checkbox\"]")).filter((box) => box.checked)
+    .map((box) => box.value));
   markChangedValue(hidden);
   updateModifiedIndicator(hidden);
   recordUnsavedEdits();
@@ -466,19 +448,7 @@ export function updateCheckboxList(checkbox: HTMLInputElement): void {
 // edits that do not parse write nothing.
 function restoreUnsavedEdits(form: HTMLFormElement): void {
 
-  const stored = safeStorageGet(UNSAVED_KEY, UNSAVED_STORAGE);
-  let kept: Readonly<Record<string, string>> = {};
-
-  try {
-
-    // The page keeps its edits itself, as values by path, so what it reads back is read as that shape.
-    kept = JSON.parse(stored ?? "{}") as Record<string, string>;
-  } catch(error) {
-
-    // eslint-disable-next-line no-console -- The form shows what the server rendered, so the console alone says the kept edits could not be read.
-    console.warn("Unsaved settings failed to parse.", error);
-  }
-
+  const kept = safeStorageGetJson<Readonly<Record<string, string>>>(UNSAVED_KEY, {}, SESSION_STORAGE);
   const fields = new Map(settingFields(form).map((control) => [ control.name, control ]));
 
   writeFields(new Map(Object.entries(kept).flatMap(([ path, value ]) => {
@@ -500,9 +470,9 @@ function restoreUnsavedEdits(form: HTMLFormElement): void {
  */
 export function startSettingsFields(signal: AbortSignal): void {
 
-  const form = pageElement("#settings-form", HTMLFormElement);
+  const form = settingsForm();
 
-  keepHeightProperty(pageElement("#settings-buttons", HTMLElement), { holder: document.documentElement, property: SAVE_BAR_HEIGHT_PROPERTY, signal });
+  keepHeightProperty(pageElement("#" + SETTINGS_IDS.buttons, HTMLElement), { holder: document.documentElement, property: SAVE_BAR_HEIGHT_PROPERTY, signal });
 
   for(const control of settingFields(form)) {
 
@@ -513,7 +483,7 @@ export function startSettingsFields(signal: AbortSignal): void {
 
     // A checkbox list's grid boxes are no fields of their own: each carries neither a name nor a default, and its action marks the list's hidden input, which
     // carries the list's name and its default.
-    if(control.closest(".checkbox-list-grid")) {
+    if(control.closest("." + CHECKBOX_LIST_GRID_CLASS)) {
 
       continue;
     }
@@ -552,7 +522,7 @@ export function startSettingsFields(signal: AbortSignal): void {
   // The one Reset to Defaults resets the subtab that shows, which the root element's attribute for the subtab group records.
   registerAction(ACTIONS.resetTabToDefaults, () => {
 
-    resetTabToDefaults(attributeOf(document.documentElement, CONFIG_SUBTAB_GROUP.attribute));
+    resetTabToDefaults(requireSelectedTab(CONFIG_SUBTAB_GROUP));
   });
 
   registerAction(ACTIONS.updateCheckboxList, (target) => {

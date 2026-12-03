@@ -88,7 +88,7 @@ describe("normalizeEntryAgainstBase", () => {
 
   test("tags array comparison is order-independent (case-sensitive on final values)", () => {
 
-    // sortTags is case-insensitive on sort order but preserves each tag's authored casing. isDeepStrictEqual then compares the sorted arrays element by element,
+    // sortTags orders tags in the one tag order and preserves each tag's authored casing. isDeepStrictEqual then compares the sorted arrays element by element,
     // so tags match only when both the content and the case agree. Order, however, does not matter - a user who drops tags in a different sequence than the
     // predefined author still gets their delta stripped when the effective tag set is identical.
     const base = { name: "ABC", tags: [ "Local", "News" ], url: "https://abc.com" } as Channel;

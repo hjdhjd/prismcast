@@ -42,7 +42,7 @@ const { PLAYLIST_HINT } = await import("../../../src/routes/config/channels/http
 const { PROFILE_EXPORT_BUTTON_ID } = await import("../../../src/routes/config/services.shared.ts");
 const { UNKNOWN_SERVICE_MESSAGE } = await import("../../../src/routes/config/channels/endpoints/service.ts");
 const { checkThrowingSetupClosesPage, openLandingPage } = await import("../../helpers/dom.helpers.ts");
-const { answerQuestion, dialogOpen, hiddenOf, holdUndoDismissal, readAnnouncements, readQuestion, routeFetch, settled, showChannelsTab } =
+const { answerQuestion, dialogOpen, hiddenOf, holdActionDismissal, readAnnouncements, readQuestion, routeFetch, settled, showChannelsTab } =
   await import("./config-runtime/config-runtime.helpers.ts");
 const { UNSAVED_CHANGE_WARNING } = await import("../../../src/routes/config/http/envelope.ts");
 const { TOAST_EXIT_CLASS, generateBadge } = await import("../../../src/routes/components.shared.ts");
@@ -1057,6 +1057,55 @@ describe("profiles/wizard: saveProfile", () => {
     assert.deepEqual(JSON.parse(calls[1]?.body ?? "{}"), { url: "https://first.test" }, "the test opens the profile's first domain");
     assert.deepEqual(JSON.parse(calls[2]?.body ?? "{}"), { selectors: { hideSelector: ".overlay", matchSelector: ".cell" } }, "the test checks the profile's selectors");
   });
+
+  // Opens a seeded profile's wizard at its domain step, the fourth, each step drawn once the press before it has landed.
+  const openDomainStep = async (ctx: DisposableDomTestContext): Promise<void> => {
+
+    for(let step = 1; step < 4; step++) {
+
+      clickWizardNext(ctx, "wizard-modal");
+      // eslint-disable-next-line no-await-in-loop -- Each step draws once the press before it has landed.
+      await ctx.flushAsync();
+    }
+  };
+
+  // Runs Save & Test with every request answering a success, and reads the domains the save wrote and the address each test start sent, in order.
+  const saveAndTest = async (ctx: DisposableDomTestContext): Promise<{ saved: string[]; tested: string[] }> => {
+
+    installFetchSpy(ctx, { success: true });
+    ctx.evaluate("window.harnessExports.saveProfile(true)");
+    await ctx.flushAsync();
+
+    const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
+    const bodies = (url: string): unknown[] => calls.filter((call) => call.url === url).map((call) => JSON.parse(call.body ?? "{}") as unknown);
+
+    return { saved: bodies("/config/profiles").flatMap((body) => Object.keys((body as { domains: Record<string, unknown> }).domains)),
+      tested: bodies("/config/profiles/test").map((body) => (body as { url: string }).url) };
+  };
+
+  test("Save & Test of a first domain typed with a leading space tests the domain the save writes, trimmed", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    await seedProfileWizardEdit(ctx, { domains: [{ domain: "first.test", service: "First", serviceTag: "first" }], key: "spaced", profile: { extends: "default" } });
+    await openDomainStep(ctx);
+    typeInto(ctx, "document.querySelector('.wizard-domain-row .domain-input')", " first.test");
+
+    assert.deepEqual(await saveAndTest(ctx), { saved: ["first.test"], tested: ["https://first.test"] }, "the save writes the domain trimmed, and the test opens it");
+  });
+
+  test("Save & Test with its first domain row blank tests the domain of the first row the save writes", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    await seedProfileWizardEdit(ctx, { domains: [ { domain: "first.test", service: "First", serviceTag: "first" }, { domain: "second.test", service: "Second",
+      serviceTag: "second" } ], key: "blank", profile: { extends: "default" } });
+    await openDomainStep(ctx);
+    typeInto(ctx, "document.querySelector('.wizard-domain-row .domain-input')", "");
+
+    assert.deepEqual(await saveAndTest(ctx), { saved: ["second.test"], tested: ["https://second.test"] }, "the save passes the blank row over, and the test opens " +
+      "the domain it writes");
+  });
 });
 
 describe("profiles/wizard: profile wizard attribute round-trip", () => {
@@ -1249,6 +1298,23 @@ describe("profiles: profile test flow handlers", () => {
     assert.equal(body.url, "http://internal.example/path", "URL with scheme must NOT be re-prefixed");
   });
 
+  test("startProfileTest sends an address naming a scheme other than the web's as typed, for the server to refuse", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    await seedProfileWizardEdit(ctx, { key: "p1", profile: { extends: "default" } });
+
+    installFetchSpy(ctx, { success: true });
+
+    ctx.evaluate("window.harnessExports.startProfileTest('ftp://example.com')");
+    await ctx.flushAsync();
+
+    const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
+
+    assert.deepEqual(calls.map(({ method, url }) => method + " " + url), ["POST /config/profiles/test"], "the test starts");
+    assert.deepEqual(JSON.parse(calls[0]?.body ?? "{}"), { url: "ftp://example.com" }, "the address goes as typed");
+  });
+
   test("checkSelectors POSTs the testSelectors map to /config/profiles/test/check", async () => {
 
     /* checkSelectors uses the closure-scoped testSelectors variable that startProfileTest populates. We seed the profileWizard with a 'tileClick' strategy
@@ -1296,12 +1362,12 @@ describe("profiles: profile test flow handlers", () => {
     await using ctx = await setupChannelsRuntime();
 
     const heard = (): HeardAnnouncement[] => readAnnouncements(ctx, { key: "id", selector: "#test-selector-results" });
-    const results = { matchSelector: { count: 0, valid: false }, playSelector: { count: 1, valid: true } };
+    const results = { hideSelector: { count: 3, valid: true }, matchSelector: { count: 0, valid: false }, playSelector: { count: 1, valid: true } };
 
     await seedProfileWizardEdit(ctx, {
 
       key: "p1",
-      profile: { channelSelection: { matchSelector: ".cell", playSelector: ".play", strategy: "tileClick" }, extends: "default" }
+      profile: { channelSelection: { matchSelector: ".cell", playSelector: ".play", strategy: "tileClick" }, extends: "default", hideSelector: ".overlay" }
     });
     routeFetch(ctx, { "/config/profiles/test": { body: { success: true } }, "/config/profiles/test/check": { body: { results, success: true } } });
     ctx.evaluate("window.harnessExports.startProfileTest('example.test')");
@@ -1313,7 +1379,7 @@ describe("profiles: profile test flow handlers", () => {
     await ctx.flushAsync();
 
     assert.deepEqual(heard().slice(beforeCheck), [{ on: "test-selector-results", priority: "normal",
-      words: "matchSelector: Invalid selector. playSelector: 1 element(s)." }], "the check speaks each row in the table's words");
+      words: "hideSelector: 3 elements. matchSelector: Invalid selector. playSelector: 1 element." }], "the check speaks each row in the table's words");
     assert.deepEqual(ctx.evaluateJson("(() => { const area = document.getElementById('test-selector-results'); return { hidden: area.hidden, " +
       "rows: area.querySelectorAll('.selector-check-table tr').length }; })()"), { hidden: false, rows: Object.keys(results).length },
     "and the results area shows, holding a table row for each result");
@@ -2591,6 +2657,21 @@ describe("channels/browse: Browse's words, counts and Select All", () => {
     "a channel with nothing eligible reads as having no available sources, where every other channel on another service names it");
   });
 
+  test("each switch channel's box and the legend's box for a channel on another service start indeterminate once the list stands, and no other box does",
+    async () => {
+
+      await using ctx = await setupChannelsRuntime();
+
+      await openBrowseAndSelectFirstService(ctx, everyState(browsedSlug(ctx)));
+
+      assert.deepEqual(ctx.evaluateJson("Array.from(document.querySelectorAll('.browse-channel-cb'), (cb) => [ cb.dataset.selector, cb.dataset.original, " +
+        "cb.indeterminate ])"), [ [ "ALLOFF", "switch", true ], [ "DISABLED", "disabled", false ], [ "ELSEWHERE", "switch", true ], [ "HERE", "current", false ],
+        [ "NEW", "new", false ] ], "a box starts indeterminate exactly when its channel is a switch");
+      assert.deepEqual(ctx.evaluateJson("Array.from(document.querySelectorAll('.browse-legend-item'), (item) => [ item.textContent.trim(), " +
+        "item.querySelector('input').indeterminate ])"), [ [ "New channel", false ], [ "On another service", true ], [ "Uses this service", false ] ],
+      "the legend draws the switch's box as the list draws it");
+    });
+
   test("Apply names one count per kind of change, and stays disabled with nothing to send", async () => {
 
     await using ctx = await setupChannelsRuntime();
@@ -2654,7 +2735,7 @@ describe("channels/browse: Browse's words, counts and Select All", () => {
 
     assert.deepEqual({ apply: apply(ctx), toasts: toasts(ctx) }, { apply: "Apply (add 2, turn on 2)", toasts: [] }, "checking every row says nothing");
 
-    holdUndoDismissal(ctx);
+    holdActionDismissal(ctx);
     ctx.evaluate(selectAll + ".click();");
 
     assert.deepEqual(toasts(ctx), ["This service turns off for 1 channel when you apply."]);
@@ -2686,7 +2767,7 @@ describe("channels/browse: Browse's words, counts and Select All", () => {
     };
 
     await openBrowseAndSelectFirstService(ctx, everyState(browsedSlug(ctx)));
-    holdUndoDismissal(ctx);
+    holdActionDismissal(ctx);
     uncheck();
 
     assert.equal(undoToast(ctx), "standing", "precondition: the uncheck offers Undo");
@@ -3179,7 +3260,7 @@ describe("channels/tags: deleteTag and restoreTag", () => {
     const listed = (): boolean => ctx.evaluate("document.querySelector('#tag-manager-modal-content [data-tag=\"undo-tag\"]') !== null") as boolean;
 
     await fetch(ctx.urlFor("/config/tags"), { body: JSON.stringify({ tag: "undo-tag" }), headers: { "Content-Type": "application/json" }, method: "POST" });
-    holdUndoDismissal(ctx);
+    holdActionDismissal(ctx);
     ctx.evaluate("window.harnessExports.deleteTag('undo-tag')");
     await ctx.flushAsync();
 
@@ -3200,7 +3281,7 @@ describe("channels/tags: deleteTag and restoreTag", () => {
     await using ctx = await setupChannelsRuntime();
 
     openTagManagerWith(ctx, [ "Alpha", "Beta" ]);
-    holdUndoDismissal(ctx);
+    holdActionDismissal(ctx);
     installFetchSpy(ctx, { modalBody: tagManagerBody(["Alpha"]), previous: "record", success: true });
     ctx.evaluate("document.getElementById('tag-manager-modal').focus();");
 
@@ -3423,6 +3504,47 @@ describe("channels/tags: startTagRename", () => {
     assert.equal(ctx.evaluate("document.getElementById('trp-pill').isConnected"), true, "precondition: the refused rename put the pill back");
     assert.equal(ctx.evaluate("document.activeElement.id"), "trp-elsewhere", "the focus stays where it went");
   });
+
+  /**
+   * Opens the Tag Manager listing one tag and presses that tag's pill through the dispatcher, so its rename opens with the focus in its input, then types a name.
+   * @param ctx - The DOM context.
+   * @param typed - The name typed into the rename's input.
+   */
+  function renameInTagManager(ctx: DisposableDomTestContext, typed: string): void {
+
+    openTagManagerWith(ctx, ["Alpha"]);
+    installFetchSpy(ctx);
+    ctx.evaluate(tagControl(ACTIONS.startTagRename, "Alpha") + ".click();");
+
+    assert.equal(ctx.evaluate("document.activeElement.classList.contains('tag-rename-input')"), true, "precondition: the rename's input holds the focus");
+
+    ctx.evaluate("document.activeElement.value = " + JSON.stringify(typed) + ";");
+  }
+
+  test("Escape on a rename in the Tag Manager returns the pill and sends nothing, the Tag Manager staying open", async () => {
+
+    // The Tag Manager's dialog presses its own Escape control for an Escape no control prevented, so the rename's prevented Escape is what keeps it open.
+    await using ctx = await setupChannelsRuntime();
+
+    renameInTagManager(ctx, "Beta");
+    pressKey(ctx, "Escape");
+    await ctx.flushAsync();
+
+    assert.deepEqual({ calls: (ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[]).length, open: dialogOpen(ctx, "tag-manager-modal"),
+      pill: ctx.evaluate("Boolean(" + tagControl(ACTIONS.startTagRename, "Alpha") + ")") }, { calls: 0, open: true, pill: true });
+  });
+
+  test("Enter on a rename whose name was emptied sends nothing and returns the pill", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    renameInTagManager(ctx, "");
+    pressKey(ctx, "Enter");
+    await ctx.flushAsync();
+
+    assert.deepEqual({ calls: (ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[]).length,
+      pill: ctx.evaluate("Boolean(" + tagControl(ACTIONS.startTagRename, "Alpha") + ")") }, { calls: 0, pill: true });
+  });
 });
 
 describe("channels/tags: toggleTagColumnFilter", () => {
@@ -3509,6 +3631,40 @@ describe("channels/tags: playlist hint dropdown", () => {
     const codeEl = ctx.document.querySelector(".playlist-hint-content code");
 
     assert.match(codeEl?.textContent ?? "", /\/playlist\?tag=-c/, "URL must use the exclude form when fewer tags are unchecked");
+  });
+
+  /**
+   * Seeds the page's tag filter with boxes of its own, opens the playlist hint by a press on its button, and reads the address the hint shows from its path on.
+   * @param ctx - The page.
+   * @param boxes - Each box's tag and whether it is checked, in the filter's order.
+   * @returns The address's path and query.
+   */
+  function hintPathFor(ctx: DisposableDomTestContext, boxes: readonly { checked: boolean; tag: string }[]): string {
+
+    ctx.evaluate("document.querySelectorAll('.tag-filter-checkbox').forEach((el) => el.remove());");
+    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', " + JSON.stringify(boxes.map(({ checked, tag }) => "<input type=\"checkbox\" " +
+      "class=\"tag-filter-checkbox\" data-tag=\"" + tag + "\"" + (checked ? " checked" : "") + ">").join("")) + ");");
+    ctx.evaluate("document.getElementById('playlist-hint-btn').click()");
+
+    const url = ctx.document.querySelector(".playlist-hint-content code")?.textContent ?? "";
+
+    return url.slice(url.indexOf("/playlist"));
+  }
+
+  test("the playlist hint shows a tag holding a space encoded in the include form, each tag encoded alone so the separator reads as typed", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    assert.equal(hintPathFor(ctx, [ { checked: true, tag: "News" }, { checked: true, tag: "Synthetic Tag" }, { checked: false, tag: "Kids" },
+      { checked: false, tag: "Movies" }, { checked: false, tag: "Sports" } ]), "/playlist?tag=News,Synthetic%20Tag");
+  });
+
+  test("the playlist hint shows a tag holding a space encoded in the exclude form, the exclusion mark ahead of it as typed", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    assert.equal(hintPathFor(ctx, [ { checked: true, tag: "News" }, { checked: false, tag: "Synthetic Tag" }, { checked: true, tag: "Kids" },
+      { checked: true, tag: "Movies" } ]), "/playlist?tag=-Synthetic%20Tag");
   });
 
   test("copyPlaylistHintUrl reads the URL from the popover and delegates to copyToClipboard", async () => {
@@ -3973,6 +4129,24 @@ describe("channels/setup: the Setup Wizard's login step", () => {
     assert.ok(ctx.document.querySelector("#setup-content [data-click-action=\"" + ACTIONS.authDone + "\"]"), "the waiting state should offer Done");
   });
 
+  test("a Log in that lands arms no interval, so the step polls nothing while its waiting state shows", async () => {
+
+    // The landing loader records every interval the page arms in window.harnessIntervals, so the handles before and after the press read whether one was armed.
+    await using ctx = await setupChannelsRuntime({ setupServices: LOGIN_STEP_SERVICES });
+
+    const armed = (): number[] => ctx.evaluateJson("Array.from(window.harnessIntervals.keys())") as number[];
+
+    await openSetupLoginStep(ctx);
+
+    const before = armed();
+
+    clickSetupAction(ctx, ACTIONS.authStart);
+    await ctx.flushAsync();
+
+    assert.ok(ctx.document.querySelector("#setup-content .wizard-spinner"), "precondition: the login landed and the waiting state shows");
+    assert.deepEqual(armed(), before, "the page holds the intervals it held before the press");
+  });
+
   test("a failed start toasts the server's error and keeps the login step", async () => {
 
     await using ctx = await setupChannelsRuntime({ setupServices: LOGIN_STEP_SERVICES });
@@ -4229,6 +4403,27 @@ describe("channels/tags: applyTagResponse", () => {
 
     await rename("Alpha", "Delta", [ "Beta", "Delta", "Gamma" ]);
     await rename("Beta", "Zulu \"Q\"", [ "Delta", "Gamma", "Zulu \"Q\"" ]);
+  });
+
+  test("a rename by Enter that changes a tag's case alone lands on the recased pill, and the tag's unchecked filter box stays unchecked under the new case", async () => {
+
+    /* A case-only rename is the one whose names the server reads as the same tag and the page reads as two. The answer's body carries a tag another page added
+     * since the Tag Manager opened, ahead of the renamed one, so only the pill found by its new name, and not the place the renamed tag's pill held, is the
+     * rename's landing. The filter's menu is seeded with the renamed tag unchecked.
+     */
+    await using ctx = await setupChannelsRuntime();
+
+    openTagManagerWith(ctx, [ "Alpha", "news" ]);
+    ctx.evaluate("document.getElementById('tag-filter-menu').innerHTML = " + JSON.stringify(tagFilterContent([ "Alpha", "news" ])) + "; " +
+      "document.querySelector('.tag-filter-checkbox[data-tag=\"news\"]').checked = false;");
+    installFetchSpy(ctx, { filterContent: tagFilterContent([ "Alpha", "Beta", "News" ]), modalBody: tagManagerBody([ "Alpha", "Beta", "News" ]), success: true });
+    ctx.evaluate(tagControl(ACTIONS.startTagRename, "news") + ".click(); document.activeElement.value = 'News';");
+    pressKey(ctx, "Enter");
+    await ctx.flushAsync();
+
+    assert.equal(ctx.evaluate("document.activeElement === " + tagControl(ACTIONS.startTagRename, "News")), true, "the recased pill holds the focus");
+    assert.deepEqual(ctx.evaluateJson("Array.from(document.querySelectorAll('#tag-filter-menu .tag-filter-checkbox'), (box) => [ box.dataset.tag, box.checked ])"),
+      [ [ "Alpha", true ], [ "Beta", true ], [ "News", false ] ], "the recased tag's box stays unchecked, the others as they stood or as the server drew them");
   });
 
   test("a Delete lands on the next tag's Delete, and the last tag's Delete on the one before it", async () => {

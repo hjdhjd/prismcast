@@ -2,16 +2,18 @@
  *
  * debug.ts: Debug logging configuration endpoint for PrismCast.
  */
-import { ACTIONS_CLASS, ACTION_APPLY, ACTION_DESELECT_ALL, ACTION_SELECT_ALL, ATTR_ACTION, ATTR_CATEGORY, ATTR_GROUP, ATTR_INDETERMINATE, FORM_ID, FORM_PATTERN_ID,
-  LEAF_ID_PREFIX, PANE_CLASS, PATTERN_FIELD_ID, SECTION_ID_PREFIX } from "./debug.shared.ts";
+import { ACTIONS_CLASS, ACTION_APPLY, ACTION_DESELECT_ALL, ACTION_SELECT_ALL, ATTR_ACTION, ATTR_CATEGORY, ATTR_GROUP, FORM_ID, FORM_PATTERN_ID, LEAF_ID_PREFIX,
+  PANE_CLASS, PATTERN_FIELD_ID, SECTION_ID_PREFIX } from "./debug.shared.ts";
 import { DEBUG_CATEGORIES, LOG, escapeHtml, formatError, getCurrentPattern, html, initDebugFilter, isCategoryEnabled, joinMarkup, readTextField,
   serializeAttrs } from "../utils/index.ts";
 import type { DebugCategory, Markup } from "../utils/index.ts";
 import type { Express, Request, Response } from "express";
+import { INDETERMINATE_ATTRIBUTE, checkboxState } from "./components.shared.ts";
+import { PAGE_ENTRIES, entryTags } from "./static.ts";
 import { applyConfigurationChange, describeConfigurationOutcome } from "./config/save.ts";
+import type { CheckboxState } from "./components.shared.ts";
 import { ConfigurationRejectedError } from "../config/index.ts";
 import { FileStoreRefusalError } from "../config/persistence.ts";
-import { entryTags } from "./static.ts";
 import { generatePageWrapper } from "./ui.ts";
 import { getDebugEnv } from "../config/paths.ts";
 import { readRequestBody } from "./config/http/envelope.ts";
@@ -29,8 +31,9 @@ import { stylesheetAddress } from "./stylesheet.ts";
  * The page's script is the page module src/webui/debug.ts, the page's entry, which the head names in one render-blocking <script type="module" src> at the
  * address the static route serves its compiled form under, after a preload link for each module of its graph. The identifier conventions (ids, id prefixes,
  * class names, data-attribute names, action values) live in debug.shared.ts, which this renderer and the page module each import, so renaming any of them is a
- * one-line change and the markup and the script stay in lockstep. The page module handles every checkbox and button through delegated listeners, so the
- * rendered HTML carries no inline handlers and names no function of the script.
+ * one-line change and the markup and the script stay in lockstep. A group toggle's tri-state rule and the marker of a toggle drawn partly checked are the ones the
+ * channel table's toggles use, read from components.shared.ts. The page module handles every checkbox and button through delegated listeners, so the rendered
+ * HTML carries no inline handlers and names no function of the script.
  */
 
 // Types.
@@ -151,21 +154,20 @@ function renderRow(spec: RowSpec): Markup {
  * Renders a section's parent-toggle header row. The checkbox toggles every leaf below it via the delegated change handler; its checked/indeterminate state
  * mirrors how many children are currently enabled.
  * @param prefix - The namespace prefix shared by the section's leaves (also the displayed label text).
- * @param allChecked - True when every child leaf is currently enabled.
- * @param someChecked - True when at least one child leaf is currently enabled; combined with !allChecked this surfaces as the checkbox's indeterminate state.
+ * @param state - The toggle's state, read from how many of the section's leaves are currently enabled by the one tri-state rule the page draws its toggles by.
  * @returns The header row HTML.
  */
-function renderHeaderRow(prefix: string, allChecked: boolean, someChecked: boolean): Markup {
+function renderHeaderRow(prefix: string, { checked, indeterminate }: CheckboxState): Markup {
 
   return renderRow({
 
     description: "",
     inputAttrs: {
 
-      // HTML5 boolean attribute form: emit a bare "data-indeterminate" (no value) when the row is partially checked, otherwise omit the attribute entirely.
-      // The page module matches on presence ([data-indeterminate]), so the "true" literal lives in exactly zero places.
-      [ATTR_INDETERMINATE]: (!allChecked) && someChecked,
-      checked: allChecked
+      // HTML5 boolean attribute form: emit the bare indeterminate marker (no value) when the row is partially checked, otherwise omit the attribute entirely.
+      // The page module matches on presence, so the "true" literal lives in exactly zero places.
+      [INDETERMINATE_ATTRIBUTE]: indeterminate,
+      checked
     },
     inputId: SECTION_ID_PREFIX + prefix,
     labelText: prefix,
@@ -305,10 +307,9 @@ function generateDebugBody(): Markup {
 
       case "section": {
 
-        const allChecked = node.leaves.every((leaf) => isCategoryEnabled(leaf.category));
-        const someChecked = node.leaves.some((leaf) => isCategoryEnabled(leaf.category));
+        const enabled = node.leaves.filter((leaf) => isCategoryEnabled(leaf.category)).length;
 
-        parts.push(renderHeaderRow(node.prefix, allChecked, someChecked));
+        parts.push(renderHeaderRow(node.prefix, checkboxState({ enabled, total: node.leaves.length })));
 
         for(const leaf of node.leaves) {
 
@@ -352,7 +353,7 @@ export function setupDebugEndpoint(app: Express): void {
   // GET /debug - Renders the debug category management page, which runs the page module the static route serves.
   app.get("/debug", async (_req: Request, res: Response): Promise<void> => {
 
-    const markup = generatePageWrapper("Debug Logging", stylesheetAddress("debug"), generateDebugBody(), await entryTags("webui/debug.js"));
+    const markup = generatePageWrapper("Debug Logging", stylesheetAddress("debug"), generateDebugBody(), await entryTags(PAGE_ENTRIES.debug));
 
     // The page revalidates on every load, so a browser never holds a copy naming page module addresses the server has stopped serving.
     res.setHeader("Content-Type", "text/html");

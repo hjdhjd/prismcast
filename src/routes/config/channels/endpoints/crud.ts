@@ -42,6 +42,7 @@ import { generateChannelEditor } from "../editor.ts";
 import { getProfiles } from "../../../../config/profiles.ts";
 import { isKnownProfile } from "../../../../config/userProfiles.ts";
 import { route } from "../http/handler.ts";
+import { sourceErrorKey } from "./crud.shared.ts";
 import { updateChannelLogo } from "../../../../streaming/showInfo.ts";
 
 /* Single source of truth for fields that PATCH /config/channels/:key accepts. The tuple is the one place an inline-editable field is declared; the InlineEditBody
@@ -571,7 +572,7 @@ function validateSourceRows(rows: readonly SourceRow[], sources: readonly Source
 
       if(predefined && !bindingMatches(predefined, row)) {
 
-        errors[row.key + ".url"] = label + ": This is the channel's predefined source, so its values cannot change here.";
+        errors[sourceErrorKey({ field: "url", sourceKey: row.key })] = label + ": This is the channel's predefined source, so its values cannot change here.";
       }
 
       continue;
@@ -579,7 +580,7 @@ function validateSourceRows(rows: readonly SourceRow[], sources: readonly Source
 
     for(const [ field, error ] of Object.entries(validateBindingValues(row))) {
 
-      errors[row.key + "." + field] = label + ": " + error;
+      errors[sourceErrorKey({ field, sourceKey: row.key })] = label + ": " + error;
     }
   }
 

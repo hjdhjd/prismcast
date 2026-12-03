@@ -2,14 +2,111 @@
  *
  * components.shared.ts: The badge builder and its styles, which the server's markup and the page's stream table draw a badge through, the status chip builder
  * and its kinds, which the server's markup and the page's Profile Test draw a chip through and the stylesheet colors each kind from, the status dot builder,
- * which the server's health indicator, the status display and the log viewer draw a dot through, the attribute that names a dialog's Escape control, which the
- * server's markup writes and the page's dialog stack reads, the class that marks a dialog's entrance, which the page's dialog stack writes and the stylesheet
- * reads, the sizes a dialog names, which the server's dialog shell writes and the stylesheet reads, and the classes a toast carries for work under way, for its
- * leave and for a move of the toast host that carried it, which the page's toast writes and the stylesheet reads.
+ * which the server's health indicator, the status display and the log viewer draw a dot through, the button looks and the classes a button takes from its look,
+ * which the server's dialog shell and the page's question and toast buttons write, the dialog shell's names, its close and content classes and a wizard's
+ * steps, roles and step markers, which the server's dialog shell writes, the page's dialog stack, question and wizard controller read and the stylesheet styles,
+ * the attribute that names a dialog's Escape control, which the server's markup writes and the page's dialog stack reads, the class that marks a dialog's
+ * entrance, which the page's dialog stack writes and the stylesheet reads, the sizes a dialog names, which the server's dialog shell writes and the stylesheet
+ * reads, the kinds of a toast, which the page's toasts and the server's login check view name, the toast host's id, which the server renders the host by and
+ * the page's toasts find it by, and the class of a toast's action button and the classes a toast carries for work under way, for its leave and for a move of the
+ * toast host that carried it, which the page's toast writes and the stylesheet reads, and the service display span's class and attributes, which the server's
+ * markup writes and the page's renderer reads, with the classes the renderer draws a service's icon, its name and the tile standing in for its icon with, which the
+ * stylesheet sizes. It also holds the tri-state rule a box counting its members is drawn by, which the server's bulk toggles and debug groups and the page's kit
+ * read, the attribute that marks a box to start indeterminate, which the server's debug page and the page's Browse list write and the page's kit reads, and the
+ * classes of a changed field's dot and reset button, which the server's settings and channel forms and the page's settings fields and channel editor write or read
+ * and the stylesheet styles.
  */
 import { escapeHtml, html, serializeAttrs } from "../utils/markup.shared.ts";
+import { ACTION_ATTRIBUTES } from "./clientActions.shared.ts";
 import { HEALTH_ATTRIBUTE } from "./theme.shared.ts";
 import type { Markup } from "../utils/markup.shared.ts";
+
+/**
+ * The service display span's names: its class and the attributes serviceDisplaySpan writes on the server, the service's domain and configured icon its icon is
+ * drawn from and the flags for the small size and for the icon alone, which the page's renderer reads as it draws each span, and by whose class the stylesheet
+ * lays the span out.
+ */
+export const SERVICE_DISPLAY = {
+
+  attributes: { domain: "data-domain", iconUrl: "data-icon-url", logoOnly: "data-logo-only", small: "data-sm" },
+  className: "provider-display"
+} as const;
+
+/**
+ * The classes the page's renderer draws a service's icon and its name with, at the standard size and at the small one, which the stylesheet sizes.
+ */
+export const SERVICE_ICON_CLASSES = {
+
+  regular: { icon: "provider-icon", text: "provider-icon-text" },
+  small: { icon: "provider-icon-sm", text: "provider-icon-text-sm" }
+} as const;
+
+/**
+ * The class of the tile the page's renderer draws a service's initial in where no icon can show, which the stylesheet draws in an icon's box.
+ */
+export const SERVICE_ICON_TILE_CLASS = "provider-icon-tile";
+
+/**
+ * Button variant for styling: the look the button draws in, the secondary variant drawing as the plain look and the success variant as the primary look.
+ */
+export type ButtonVariant = "danger" | "primary" | "quiet" | "secondary" | "success" | "tinted";
+
+/**
+ * Button size for styling.
+ */
+export type ButtonSize = "md" | "sm";
+
+/**
+ * Reads the classes a button takes from its look and its size, which the stylesheet draws it by.
+ * @param variant - The button's look.
+ * @param size - The button's size, md when absent.
+ * @returns The button's classes.
+ */
+export function buttonClass(variant: ButtonVariant, size: ButtonSize = "md"): string {
+
+  return "btn btn-" + variant + ((size === "sm") ? " btn-sm" : "");
+}
+
+/**
+ * The class of the dialog shell's X, which the dialog's Escape presses, and which a wizard's controller wires to its close and a question asked over the dialog
+ * gives the focus back to.
+ */
+export const DIALOG_CLOSE_CLASS = "wizard-close";
+
+/**
+ * The class of the dialog shell's content area, where the dialog stack looks first for a shown dialog's first focus.
+ */
+export const DIALOG_CONTENT_CLASS = "wizard-content";
+
+/**
+ * A wizard's navigation role, which a footer button of its shell carries in WIZARD_ROLE_ATTRIBUTE and its controller runs on a press.
+ */
+export type WizardRole = "back" | "close" | "next";
+
+/**
+ * The attribute a wizard shell's footer button names its navigation role in.
+ */
+export const WIZARD_ROLE_ATTRIBUTE = "data-wizard-role";
+
+/**
+ * The class of a wizard shell's step marker, which the controller finds the wizard's steps by.
+ */
+export const WIZARD_STEP_CLASS = "wizard-step";
+
+/**
+ * The attribute a wizard shell's step marker names its step's number in, counting from one.
+ */
+export const WIZARD_STEP_ATTRIBUTE = "data-step";
+
+/**
+ * Reads the id of a wizard shell's steps container for a wizard that names none of its own.
+ * @param modalId - The wizard's dialog id.
+ * @returns The steps container's id.
+ */
+export function wizardStepsId(modalId: string): string {
+
+  return modalId + "-steps";
+}
 
 /**
  * The class the dialog stack gives a dialog it shows as an entrance, one that was not showing, so the stylesheet fades it in. A dialog the stack closes and shows
@@ -45,12 +142,27 @@ export const DIALOG_SIZES = {
 export type DialogSize = keyof typeof DIALOG_SIZES;
 
 /**
+ * The kind of a toast, which its class, its announcement's priority and its dismissal follow.
+ */
+export type ToastType = "error" | "info" | "success" | "warning";
+
+/**
+ * The id of the toast host, the one container every toast on the page shows in.
+ */
+export const TOAST_HOST_ID = "toast-container";
+
+/**
+ * The class of the inline button a toast offers between its message and its close button.
+ */
+export const TOAST_ACTION_CLASS = "toast-action";
+
+/**
  * The class a toast standing for work under way carries beside its kind's, so the stylesheet draws the spinner in place of its kind's glyph.
  */
 export const TOAST_BUSY_CLASS = "toast-busy";
 
 /**
- * The class a dismissed toast carries while it leaves, so the stylesheet slides it out, and a second dismissal or an Undo's second press reads it as leaving.
+ * The class a dismissed toast carries while it leaves, so the stylesheet slides it out, and a second dismissal or a press on its action reads it as leaving.
  */
 export const TOAST_EXIT_CLASS = "toast-exit";
 
@@ -58,6 +170,51 @@ export const TOAST_EXIT_CLASS = "toast-exit";
  * The class a toast standing as the toast host moves takes, so the stylesheet keeps it in place with no second entrance.
  */
 export const TOAST_SHOWN_CLASS = "toast-shown";
+
+/**
+ * A tri-state box's count: how many of the members it stands for count, and how many it counts out of.
+ */
+export interface CheckboxCount {
+
+  readonly enabled: number;
+  readonly total: number;
+}
+
+/**
+ * A tri-state box's state, as its checked and indeterminate properties hold it.
+ */
+export interface CheckboxState {
+
+  readonly checked: boolean;
+  readonly indeterminate: boolean;
+}
+
+/**
+ * Reads a tri-state box's state from its count: checked when every member of a nonzero total counts, and indeterminate when some but not all do, so a box that
+ * counts out of nothing reads neither.
+ * @param count - The box's count.
+ * @returns The box's state.
+ */
+export function checkboxState({ enabled, total }: CheckboxCount): CheckboxState {
+
+  return { checked: (total > 0) && (enabled === total), indeterminate: (enabled > 0) && (enabled < total) };
+}
+
+/**
+ * The attribute that marks a box to start indeterminate. A box's indeterminate state is a property that no HTML attribute sets, so markup drawing a box partly
+ * checked marks it, and the page sets the state on each marked box once the markup stands.
+ */
+export const INDETERMINATE_ATTRIBUTE = "data-indeterminate";
+
+/**
+ * The class of the dot before a field's label that marks the field changed from its default.
+ */
+export const MODIFIED_DOT_CLASS = "modified-dot";
+
+/**
+ * The class of the button ahead of a changed field's control that puts the field back to its default.
+ */
+export const RESET_BUTTON_CLASS = "btn-reset";
 
 /**
  * The badge styles. Every badge the page draws takes one of these styles, and each variant's stylesheet rule and its color tokens derive from this tuple, so a
@@ -109,7 +266,7 @@ export function generateBadge(label: string, options: BadgeOptions): Markup {
   const attributes: Record<string, string | undefined> = {
 
     "class": "badge badge-" + variant + (className ? (" " + className) : ""),
-    "data-click-action": action,
+    [ACTION_ATTRIBUTES.click]: action,
     title: title,
     type: action ? "button" : undefined
   };

@@ -3,11 +3,11 @@
  * auth.ts: Authentication routes for PrismCast TV provider login.
  */
 import type { Express, Request, Response } from "express";
+import type { LoginDismissBody, LoginModeStatus, LoginStartBody } from "./auth.shared.ts";
+import type { Nullable, UntrustedBody } from "../types/common.shared.ts";
 import { endLoginMode, getLoginStatus, startLoginMode } from "../browser/index.ts";
 import { getAllServiceTags, getFirstSource, getResolvedChannel } from "../config/services.ts";
 import { readRequestBody, sendConflictError, sendNotFoundError, sendSuccess, sendValidationError } from "./config/http/envelope.ts";
-import type { LoginModeStatus } from "./auth.shared.ts";
-import type { Nullable } from "../types/index.ts";
 import { clearSignInNeedsLogin } from "../config/health.ts";
 import { getSignIn } from "../providers/index.ts";
 import { readTextField } from "../utils/index.ts";
@@ -31,34 +31,9 @@ import { resolveLoginPage } from "../config/profiles.ts";
  * A service or a site flagged as needing login stays flagged until a confirmed login, so POST /auth/dismiss gives the user the other way out: it dismisses the
  * alert's row without a login by clearing the flag, under the id of its sign-in record for a service and under the site's own domain for a site no provider
  * owns, and a later tune, guide read or session renewal that finds the login page flags it again.
+ *
+ * Each body is read as the untrusted view of the shape auth.shared.ts declares, so every field reads as unknown and the routes read each through readTextField.
  */
-
-/**
- * Request body for POST /auth/dismiss, as the client's JSON carries it. Each field reads as unknown, and the route reads each through readTextField.
- */
-interface DismissRequest {
-
-  // The domain of a site no provider owns whose login alert row to dismiss (e.g., "example.com"), read when the body carries no service.
-  domain?: unknown;
-
-  // The service tag whose login alert row to dismiss (e.g., "fios"), the id of its sign-in record.
-  service?: unknown;
-}
-
-/**
- * Request body for POST /auth/login, as the client's JSON carries it. Each field reads as unknown, and the route reads each through readTextField.
- */
-interface LoginRequest {
-
-  // The channel key to log in to (e.g., "nbc", "cnn"). Either channel, service or url must be provided.
-  channel?: unknown;
-
-  // The service tag to log in to (e.g., "fios", "hulu"), whose page the server chooses. Either channel, service or url must be provided.
-  service?: unknown;
-
-  // The URL to navigate to for login. Either channel, service or url must be provided.
-  url?: unknown;
-}
 
 /**
  * Resolves the page a login started for a service opens: the start page of the sign-in record whose id is the tag, else the home page of the domain the service
@@ -99,7 +74,7 @@ export function setupAuthEndpoint(app: Express): void {
    */
   app.post("/auth/login", async (req: Request, res: Response): Promise<void> => {
 
-    const body = readRequestBody<LoginRequest>(req, res);
+    const body = readRequestBody<UntrustedBody<LoginStartBody>>(req, res);
 
     if(!body) {
 
@@ -196,7 +171,7 @@ export function setupAuthEndpoint(app: Express): void {
    */
   app.post("/auth/dismiss", (req: Request, res: Response): void => {
 
-    const body = readRequestBody<DismissRequest>(req, res);
+    const body = readRequestBody<UntrustedBody<LoginDismissBody>>(req, res);
 
     if(!body) {
 

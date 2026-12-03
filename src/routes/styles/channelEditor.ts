@@ -4,11 +4,12 @@
  * tab's mode band, its source rows with their chips and the line for each reason with the mark of its meaning, what the next tune tries, and the editor's foot.
  */
 import { DIALOG_CONTENT_END, DIALOG_GUTTER, NARROW_DIALOG_WIDTH } from "./dialogs.ts";
-import { ROW_LIFT_SHADOW, ROW_SLIDE_EASING, ROW_SLIDE_MS } from "../root/rowLanding.shared.ts";
+import { EDITOR_TABS, SOURCES_VIEW_MARKS, SOURCE_LINE_MARK_ATTRIBUTE } from "../config/channels/editor.shared.ts";
+import { LIST_SLIDING_CLASS, ROW_LIFTED_CLASS, ROW_LIFT_SHADOW, ROW_SLIDE_EASING, ROW_SLIDE_MS } from "../root/rowLanding.shared.ts";
 import { CHEVRON } from "./marks.ts";
+import { DIALOG_CONTENT_CLASS } from "../components.shared.ts";
 import { FOOT_HEIGHT_PROPERTY } from "../config/vocabulary.shared.ts";
 import { ICON_ANCHOR } from "../icons.ts";
-import { SOURCE_LINE_MARK_ATTRIBUTE } from "../config/channels/editor.shared.ts";
 import type { SourceLineMark } from "../config/channels/editor.shared.ts";
 
 /* Each mark is a glyph the sheet draws from the line's mark attribute, so a line's markup holds its sentence alone and the page draws a mark by naming it. A glyph
@@ -57,6 +58,9 @@ function maskImage(svg: string): string {
  */
 export function generateChannelEditorStyles(): string {
 
+  // The form while it shows a tab, which the form's one attribute names.
+  const onTab = (tab: string): string => ".channel-editor-form[" + EDITOR_TABS.attribute + "=\"" + tab + "\"]";
+
   return [
 
     // The head's line beneath the title: the channel's key, then a dot that sets the health sentence apart from it, which a screen reader passes over.
@@ -65,11 +69,9 @@ export function generateChannelEditorStyles(): string {
 
     // The form's one attribute names the tab showing, which decides the panel and the foot's buttons that go with it, and every panel stays in the document so
     // typing survives a switch.
-    ".channel-editor-panel { display: none; }",
-    ".channel-editor-form[data-editor-tab=\"details\"] .channel-editor-panel-details, .channel-editor-form[data-editor-tab=\"sources\"] .channel-editor-panel-sources " +
-      "{ display: block; }",
-    ".channel-editor-form[data-editor-tab=\"details\"] .channel-editor-sources-only, .channel-editor-form[data-editor-tab=\"sources\"] .channel-editor-details-only " +
-      "{ display: none; }",
+    "." + EDITOR_TABS.panelClass + " { display: none; }",
+    onTab("details") + " .channel-editor-panel-details, " + onTab("sources") + " .channel-editor-panel-sources { display: block; }",
+    onTab("details") + " .channel-editor-sources-only, " + onTab("sources") + " .channel-editor-details-only { display: none; }",
 
     // The Details tab's summary of the Sources tab, one button on the sunken surface naming what a tune walks under its small title, its act at its end before a
     // chevron, and washed under the pointer.
@@ -99,7 +101,7 @@ export function generateChannelEditorStyles(): string {
     ".source-row { position: relative; display: grid; grid-template-columns: auto auto auto minmax(0, 1fr) auto auto; align-items: center; gap: 2px 10px; " +
       "padding: 10px 12px; }",
     ".source-row-main { display: contents; }",
-    ".source-row-off .source-row-text { opacity: 0.55; }",
+    "." + SOURCES_VIEW_MARKS.rowOff + " .source-row-text { opacity: 0.55; }",
     ".source-row-name { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; color: var(--text-heading); font-size: var(--type-row); font-weight: 600; }",
 
     /* A row's lines beneath its name: a fact of the source in the secondary text, and a reason for its place in the primary text after the mark of its meaning,
@@ -114,7 +116,7 @@ export function generateChannelEditorStyles(): string {
     // A row's acts: Settings drawn on the accent's tint while they are open, as the anchor toggle beside it is while it holds the source. While automatic ranking
     // is off for the channel its anchors move nothing, so the toggles dim and stay in reach for when it is on.
     ".source-settings-toggle[aria-expanded=\"true\"] { background: var(--surface-accent); color: var(--interactive-primary); }",
-    ".source-rows[data-ranking-off] .anchor-toggle { opacity: 0.45; }",
+    ".source-rows[" + SOURCES_VIEW_MARKS.rankingOff + "] .anchor-toggle { opacity: 0.45; }",
 
     // A row's Settings, its fields in the channel forms' grid and a custom source's Remove in the danger color, set back so its words line up with the fields.
     ".source-settings { display: none; grid-column: 4 / -1; padding-bottom: 4px; }",
@@ -126,8 +128,8 @@ export function generateChannelEditorStyles(): string {
      * order. The rows beside it slide aside while it is held, a slide the state layer's guard takes away under a reduced-motion preference, the rows still taking
      * their places.
      */
-    ".source-row.service-row-lifted { background: var(--surface-elevated); box-shadow: " + ROW_LIFT_SHADOW + "; z-index: 1; }",
-    ".source-rows.service-list-sliding > :not(.service-row-lifted) { transition: transform " + String(ROW_SLIDE_MS) + "ms " + ROW_SLIDE_EASING + "; }",
+    ".source-row." + ROW_LIFTED_CLASS + " { background: var(--surface-elevated); box-shadow: " + ROW_LIFT_SHADOW + "; z-index: 1; }",
+    ".source-rows." + LIST_SLIDING_CLASS + " > :not(." + ROW_LIFTED_CLASS + ") { transition: transform " + String(ROW_SLIDE_MS) + "ms " + ROW_SLIDE_EASING + "; }",
 
     /* In a narrow dialog a row's first line holds its grip, its rank, its box, the source's name and its acts, and its chips and lines run beneath the name to
      * the row's end, as its Settings do from the row's start.
@@ -151,7 +153,7 @@ export function generateChannelEditorStyles(): string {
      */
     ".channel-editor-form .form-buttons { position: sticky; bottom: -" + String(DIALOG_CONTENT_END) + "px; z-index: 1; margin: 20px -" + String(DIALOG_GUTTER) +
       "px -" + String(DIALOG_CONTENT_END) + "px; padding: 12px 16px; border-top: 1px solid var(--border-hairline); background: var(--surface-overlay); }",
-    ".wizard-content:has(.channel-editor-form) { scroll-padding-bottom: calc(var(" + FOOT_HEIGHT_PROPERTY + ", " + EDITOR_FOOT_ONE_LINE + ") + " +
+    "." + DIALOG_CONTENT_CLASS + ":has(.channel-editor-form) { scroll-padding-bottom: calc(var(" + FOOT_HEIGHT_PROPERTY + ", " + EDITOR_FOOT_ONE_LINE + ") + " +
       EDITOR_FOOT_RING_ROOM + "); }",
     ".form-buttons-end { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }"
   ].join("\n");

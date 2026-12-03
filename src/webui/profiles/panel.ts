@@ -1,18 +1,18 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * panel.ts: The Custom Profiles panel: what a profile write's answer places on the page, and the deletion of a custom profile.
+ * panel.ts: The Custom Profiles panel: what a profile write's answer places on the page, the read of the custom profiles' listing, and the deletion of a custom
+ * profile.
  */
+import { CHANNELS_SUBTAB_GROUP, panelIdOf } from "../../routes/root/tabGroups.shared.ts";
 import { PROFILE_EXPORT_BUTTON_ID, PROFILE_EXPORT_DIALOG_ID } from "../../routes/config/services.shared.ts";
-import { applySavedServiceOrder, queueServicesSave } from "../services/saveQueue.ts";
+import type { ProfileListing, ProfilePanels, ProfileWrite } from "../../routes/config/services.shared.ts";
+import type { SuccessEnvelope, UndoableAnswer } from "../../routes/config/http/envelope.shared.ts";
+import { UNDO_FAILURE, offerRecordUndo, pressedAction, undoMayFocus } from "../kit/undo.ts";
+import { applySavedServiceOrder, queueServicesRestore, queueServicesSave } from "../services/saveQueue.ts";
 import { attributeOf, pageElement, placeMarkup } from "../kit/dom.ts";
-import { failureOutcomes, postJson, readAnswer } from "../kit/answers.ts";
-import { offerUndo, restoreOutcomes, undoMayFocus } from "../kit/undo.ts";
+import { failureOutcomes, landedMessage, requestAnswer, sendBodiless } from "../kit/answers.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
-import { CHANNELS_SUBTAB_GROUP } from "../../routes/root/tabGroups.shared.ts";
-import type { ChannelTablePatch } from "../../routes/config/channels/table.shared.ts";
-import type { Markup } from "../../utils/markup.shared.ts";
-import type { ProfileWrite } from "../../routes/config/services.shared.ts";
-import type { UndoableAnswer } from "../../routes/config/http/envelope.shared.ts";
+import type { Nullable } from "../../types/common.shared.ts";
 import { modalDialog } from "../kit/modal.ts";
 import { processServiceDisplays } from "../kit/render.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
@@ -21,13 +21,7 @@ import { showToast } from "../kit/toast.ts";
 /**
  * What a profile write's answer places: the Custom Profiles panel, and the Services panel, its link and the rows the write moved, each where the answer carries it.
  */
-export interface ProfileLanding {
-
-  readonly linkHtml?: Markup;
-  readonly panelHtml?: Markup;
-  readonly patch?: ChannelTablePatch;
-  readonly servicesPanelHtml?: Markup;
-}
+export type ProfileLanding = Partial<ProfilePanels> & Pick<SuccessEnvelope, "patch">;
 
 /**
  * Shows the answer a profile write landed with, without a reload: the Custom Profiles panel with its service icons drawn, then the Services panel, its link and the
@@ -41,7 +35,7 @@ export function applyProfilePanel(answer: ProfileLanding): void {
 
   if(answer.panelHtml) {
 
-    const panel = pageElement("#" + CHANNELS_SUBTAB_GROUP.panelPrefix + "custom-profiles .section", HTMLElement);
+    const panel = pageElement("#" + panelIdOf(CHANNELS_SUBTAB_GROUP, "custom-profiles") + " .section", HTMLElement);
 
     placeMarkup(panel, answer.panelHtml);
     pageElement("#" + PROFILE_EXPORT_BUTTON_ID, HTMLButtonElement).hidden = panel.querySelector("#" + PROFILE_EXPORT_DIALOG_ID) === null;
@@ -53,21 +47,27 @@ export function applyProfilePanel(answer: ProfileLanding): void {
 }
 
 /**
+ * Reads the custom profiles afresh from the profiles route, for the profile wizard's Edit and for Export, so a listing that does not load says so in one sentence
+ * wherever it was asked for.
+ * @returns The listing, or null once a failure or a refusal has shown its toast.
+ */
+export async function readProfileListing(): Promise<Nullable<ProfileListing & SuccessEnvelope>> {
+
+  return requestAnswer<ProfileListing>(async () => sendBodiless("GET", "/config/profiles"), { failure: "Failed to load the profiles" });
+}
+
+/**
  * Puts a deleted profile and the domain mappings its delete removed back, through the Services tab's save queue as its delete went, by the ways out every Undo's
  * restore has. The server refuses the whole restore while a profile holds the name again, so an answer that lands always put the profile back.
  * @param previous - The signed record the delete's answer carried, posted back unread.
  */
 function restoreUserProfile(previous: string): void {
 
-  void queueServicesSave<ProfileWrite>({
+  queueServicesRestore<ProfileWrite>("/config/profiles/restore", previous, { count: () => 1, failure: UNDO_FAILURE, land: (answer) => {
 
-    ...restoreOutcomes<ProfileWrite>({ count: () => 1, failure: "Failed to undo the change", land: (answer) => {
-
-      applyProfilePanel(answer);
-      showToast("Profile \"" + answer.key + "\" restored.", { type: "info" });
-    } }),
-    post: async (options) => postJson<ProfileWrite>("/config/profiles/restore", { previous }, options)
-  });
+    applyProfilePanel(answer);
+    showToast("Profile \"" + answer.key + "\" restored.", { type: "info" });
+  } });
 }
 
 /**
@@ -82,28 +82,14 @@ export async function deleteUserProfile(key: string): Promise<void> {
     ...failureOutcomes("Failed to delete profile"),
     land: (answer) => {
 
-      const focus = undoMayFocus((element) => (element.getAttribute("data-click-action") === ACTIONS.deleteUserProfile) &&
-        (element.getAttribute("data-profile-key") === key));
+      const focus = undoMayFocus(pressedAction(ACTIONS.deleteUserProfile, { "data-profile-key": key }));
 
-      // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty message says nothing, so the fallback stands in as it does for an absent one.
-      const message = answer.message || "Profile deleted.";
-      const { previous } = answer;
+      const message = landedMessage(answer, "Profile deleted.");
 
       applyProfilePanel(answer);
-
-      if(previous === undefined) {
-
-        showToast(message, { type: "success" });
-
-        return;
-      }
-
-      offerUndo(message, { focus, restore: (): void => {
-
-        restoreUserProfile(previous);
-      }, type: "success" });
+      offerRecordUndo(message, { focus, previous: answer.previous, restore: restoreUserProfile, type: "success" });
     },
-    post: async (options) => readAnswer<ProfileWrite & UndoableAnswer>(await fetch("/config/profiles/" + encodeURIComponent(key), { method: "DELETE", ...options }))
+    post: async (options) => sendBodiless<ProfileWrite & UndoableAnswer>("DELETE", "/config/profiles/" + encodeURIComponent(key), options)
   });
 }
 

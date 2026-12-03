@@ -3,9 +3,9 @@
  * reset.ts: The reset of every channel's own order from the Services tab, with the Undo that puts those orders back.
  */
 import type { SourceOrdersReset, SourceOrdersRestore } from "../../routes/config/channels/endpoints/service.shared.ts";
-import { UNDO_TOAST_MS, offerUndo, restoreOutcomes, undoMayFocus } from "../kit/undo.ts";
-import { applySavedServiceOrder, queueServicesSave } from "./saveQueue.ts";
-import { failureOutcomes, postJson, readAnswer } from "../kit/answers.ts";
+import { applySavedServiceOrder, queueServicesRestore, queueServicesSave } from "./saveQueue.ts";
+import { failureOutcomes, landedMessage, sendBodiless } from "../kit/answers.ts";
+import { offerRecordUndo, pressedAction, undoMayFocus } from "../kit/undo.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 import { showToast } from "../kit/toast.ts";
@@ -17,15 +17,12 @@ import { showToast } from "../kit/toast.ts";
  */
 function restoreSourceOrders(previous: string): void {
 
-  void queueServicesSave<SourceOrdersRestore>({
-
-    ...restoreOutcomes<SourceOrdersRestore>({ count: (answer) => answer.count, failure: "Failed to restore the channel orders", land: (answer) => {
+  queueServicesRestore<SourceOrdersRestore>("/config/channels/restore-sources", previous, { count: (answer) => answer.count,
+    failure: "Failed to restore the channel orders", land: (answer) => {
 
       applySavedServiceOrder(answer);
-      showToast(answer.message ?? "", { type: "success" });
-    } }),
-    post: async (options) => postJson<SourceOrdersRestore>("/config/channels/restore-sources", { previous }, options)
-  });
+      showToast(landedMessage(answer, ""), { type: "success" });
+    } });
 }
 
 /**
@@ -41,25 +38,15 @@ export function resetSourceOrders(): void {
     ...failureOutcomes("Failed to reset the channel orders"),
     land: (answer) => {
 
-      const focus = undoMayFocus((element) => element.matches("[data-click-action=\"" + ACTIONS.resetSourceOrders + "\"]"));
+      const focus = undoMayFocus(pressedAction(ACTIONS.resetSourceOrders));
 
       applySavedServiceOrder(answer);
 
-      const { previous } = answer;
-
-      if((answer.count === 0) || (previous === undefined)) {
-
-        showToast(answer.message ?? "", { duration: UNDO_TOAST_MS, type: "success" });
-
-        return;
-      }
-
-      offerUndo(answer.message ?? "", { focus, restore: (): void => {
-
-        restoreSourceOrders(previous);
-      }, type: "success" });
+      // A reset that cleared no order has nothing to put back, whatever record its answer carries.
+      offerRecordUndo(landedMessage(answer, ""), { focus, previous: (answer.count === 0) ? undefined : answer.previous, restore: restoreSourceOrders,
+        type: "success" });
     },
-    post: async (options) => readAnswer<SourceOrdersReset>(await fetch("/config/channels/reset-sources", { method: "POST", ...options }))
+    post: async (options) => sendBodiless<SourceOrdersReset>("POST", "/config/channels/reset-sources", options)
   });
 }
 

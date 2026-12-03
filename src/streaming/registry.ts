@@ -404,8 +404,13 @@ export interface StreamRegistryEntry {
   // reads the source a stream is on reads this record rather than resolving the channel's selection again. Empty for an ad-hoc URL stream, which has no sources.
   readonly sourceAttempts: SourceAttempt[];
 
-  // The epoch millisecond instant the stream entry was created, and the basis for the uptime and duration the status and the logs report. The ISO form is produced
-  // where the value leaves the process.
+  // The Clock port's monotonic reading, in milliseconds, at the instant the stream entry was created, read from the clock its wall-clock start is read from. Every
+  // running time the server sends and the stream's end line count from it, so a step of the server's clock moves none of them. It is set once and never sent,
+  // because its origin is the platform's and means nothing to a page or after a restart.
+  readonly startMonotonic: number;
+
+  // The epoch millisecond instant the stream entry was created: the start a status and the stream listing report, and the basis for the tune time and the startup
+  // timing lines the logs report, the idle reclaim's setup ceiling and the preroll's settle. The ISO form is produced where the value leaves the process.
   readonly startTime: number;
 
   // String identifier for logging (e.g., "cnn-5jecl6").

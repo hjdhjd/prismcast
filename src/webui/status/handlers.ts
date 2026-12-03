@@ -4,6 +4,8 @@
  * the status stream sends, which keeps the Overview's live cards current as well, and the header's and the Overview's controls, each a function over the
  * display's context.
  */
+import { ACTIONS, actionAttribute } from "../../routes/clientActions.shared.ts";
+import { BYTES_PER_MEGABYTE, formatCaptureRate, formatMegabytes, formatResolutionLabel, formatVariantQuality } from "../../utils/rates.shared.ts";
 import type { ChannelPatch, channelTable } from "../kit/channelTable.ts";
 import { HARDWARE_ACCELERATION_GLYPH, HARDWARE_ACCELERATION_TITLE, formatCaptureCodecLabel } from "../../streaming/codec.shared.ts";
 import type { LoginAlertView, LoginCheckView } from "../../routes/root/loginAlert.shared.ts";
@@ -11,14 +13,15 @@ import { OVERVIEW_ADDRESSES, PAGE_STATES, STREAMS_COLUMNS, STREAMS_EMPTY_ROW, fo
   renderHealthLine } from "../../routes/root/overview.shared.ts";
 import type { OverviewReadings, UptimeReading } from "./overview.ts";
 import type { RenderedSystemStatus, SourceAttemptStatus, StreamRemoval, StreamStatus, SystemStatus } from "../../streaming/statusEmitter.shared.ts";
-import { captureSurfaceReasonLabels, clientTypeLabels, healthLabels, resolutionLabels } from "./labels.ts";
+import { capitalize, formatDuration, plural } from "../../utils/words.shared.ts";
+import { captureSurfaceReasonLabels, clientTypeLabels, healthLabels } from "./labels.ts";
 import type { channelDisplayHtml, processServiceDisplays, serviceIconHtml } from "../kit/render.ts";
+import { countHeardSeconds, renderOverview, tickOverview } from "./overview.ts";
 import type { dismissToast, showToast } from "../kit/toast.ts";
 import { escapeHtml, html, joinMarkup } from "../../utils/markup.shared.ts";
-import { formatCaptureRate, formatMegabits } from "../../utils/rates.shared.ts";
 import { generateBadge, generateStatusDot } from "../../routes/components.shared.ts";
-import { renderOverview, tickOverview } from "./overview.ts";
-import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import { parseMarkup, placeMarkup } from "../kit/dom.ts";
+import type { DurationOptions } from "../../utils/words.shared.ts";
 import { HEALTH_ATTRIBUTE } from "../../routes/theme.shared.ts";
 import type { HealthState } from "../../routes/root/overview.shared.ts";
 import { LOGIN_ALERT_MENU } from "../../routes/root/loginAlert.shared.ts";
@@ -28,13 +31,13 @@ import type { Nullable } from "../../types/common.shared.ts";
 import type { OverviewFacts } from "../../routes/root/overviewFacts.shared.ts";
 import { STREAM_MENU } from "../../routes/root/streamMenu.shared.ts";
 import type { SnapshotEvent } from "../../routes/streams.shared.ts";
-import { TAB_ACTIVATED } from "../kit/tabActivated.ts";
-import type { TabActivated } from "../tabs/tabs.ts";
 import type { announce } from "../kit/announce.ts";
+import { announceTabActivated } from "../kit/tabActivated.ts";
 import type { copyToClipboard } from "../kit/clipboard.ts";
 import type { dropdowns } from "../kit/dropdowns.ts";
-import { placeMarkup } from "../kit/dom.ts";
-import { plural } from "../../utils/words.shared.ts";
+import { extractDomain } from "../../utils/domain.shared.ts";
+import { findCounterpart } from "../kit/focus.ts";
+import { selectedTab } from "../kit/selectedTab.ts";
 import type { updateBrowseLoginCard } from "../channels/browse.ts";
 import type { updateRestartDialogStatus } from "../system/restart.ts";
 
@@ -54,6 +57,12 @@ type ToleratedStreamFields = "escalationLevel" | "nativeBandwidth" | "serviceNam
  * A stream as the status display reads it: the status the server sends for it, each field the display falls back from read as optional.
  */
 export type StreamView = Omit<StreamStatus, ToleratedStreamFields> & Partial<Pick<StreamStatus, ToleratedStreamFields>>;
+
+/**
+ * A stream as the display holds it: its last status with the page's instant of hearing it, written together, which countHeardSeconds counts the stream's running
+ * time on from.
+ */
+export type StreamRecord = StreamView & { readonly heardAt: number };
 
 /**
  * A system status as the status display reads it: the fields the page renders, which the status dedupe compares, so a field the page starts rendering joins the
@@ -90,7 +99,10 @@ export interface ClientState {
   // The Overview's facts, as the status stream last carried them.
   overviewFacts: Nullable<OverviewFacts>;
   popoverRenderPending: boolean;
-  streamData: Record<string, StreamView>;
+
+  // Each running stream's record by its id, which countHeardSeconds counts the stream's running time on from: the status and its instant of hearing, written
+  // together by every handler that stores a status, so a removal takes the instant with the record and a snapshot replaces the record whole.
+  streamData: Record<string, StreamRecord>;
 
   // Whether the open status stream's snapshot has landed, which names every stream running, so the count of the streams the display tracks is known. The
   // snapshot handler sets it, and the stream's error and each stream the display opens clear it, since a stream that starts or ends while the status stream is
@@ -192,36 +204,26 @@ function noteSystemStatus(data: SystemView, ctx: HandlerContext): void {
   }
 }
 
-// The IPv4 literal shape URL.hostname yields: exactly four dot-separated numeric groups.
-const IPV4_HOST = /^\d{1,3}(?:\.\d{1,3}){3}$/;
-
-// The classes the stream popover and the stream table draw a channel's logo and name with, and the table's source icons a service's icon and name.
+// The classes the stream popover and the stream table draw a channel's logo and name with.
 const POPOVER_LOGO_CLASS = html("stream-popover-logo");
 const POPOVER_TEXT_CLASS = html("stream-popover-channel");
 const STREAM_LOGO_CLASS = html("channel-logo");
 const STREAM_TEXT_CLASS = html("channel-text");
-const SOURCE_ICON_CLASS = html("provider-icon-sm");
-const SOURCE_TEXT_CLASS = html("provider-icon-text-sm");
+
+// The attribute naming the part a stream row's button plays, its details toggle or its Stop, by which a full render hands a focused button to its stream's new one.
+const STREAM_CONTROL_ATTRIBUTE = "data-stream-control";
+
+// Every duration the display shows keeps its zero trailing part, "2m 0s" and "1h 0m", so a running time ticking each second keeps its seconds in view.
+const PAGE_DURATIONS: DurationOptions = { keepZeroPart: true };
 
 // Pure formatters. Free of DOM and free of state; only depend on their parameters. Tests call them directly with literal inputs.
 
-// Format a duration in seconds to a human-readable label. Threshold ladder: <60s -> seconds, <3600s -> minutes+seconds, otherwise hours+minutes.
-function formatDuration(seconds: number): string {
+// How long a stream has run at an instant, in whole seconds, its record's figure counted on through countHeardSeconds, which the table's running time, its tick
+// and the stream list's menu each show. A device clock set back since the status was heard counts below zero until the next status, so the figure reads zero at
+// the least.
+function runningSeconds(s: StreamRecord, now: number): number {
 
-  if(seconds < 60) {
-
-    return String(seconds) + "s";
-  }
-
-  if(seconds < 3600) {
-
-    return String(Math.floor(seconds / 60)) + "m " + String(seconds % 60) + "s";
-  }
-
-  const h = Math.floor(seconds / 3600);
-  const m = Math.floor((seconds % 3600) / 60);
-
-  return String(h) + "h " + String(m) + "m";
+  return Math.max(0, Math.floor(countHeardSeconds({ at: s.heardAt, now, seconds: s.duration })));
 }
 
 // Format a byte count to a human-readable label. KB/MB are 1024-based. Used for the per-stream segment-buffer memory line.
@@ -237,12 +239,12 @@ function formatBytes(bytes: number): string {
     return String(bytes) + " B";
   }
 
-  if(bytes < 1048576) {
+  if(bytes < BYTES_PER_MEGABYTE) {
 
     return (bytes / 1024).toFixed(1) + " KB";
   }
 
-  return (bytes / 1048576).toFixed(1) + " MB";
+  return formatMegabytes(bytes);
 }
 
 // Format an absolute time (e.g., "6:54 AM" same-day, or "Jan 14, 6:54 AM" cross-day) on a 12-hour clock, with its seconds when asked (e.g., "6:54:02 AM"), as the
@@ -256,11 +258,10 @@ function formatTime(isoString: string, withSeconds = false): string {
   const seconds = date.getSeconds();
   const ampm = hours >= 12 ? "PM" : "AM";
 
-  hours = hours % 12;
-  hours = hours ? hours : 12;
+  hours %= 12;
+  hours ||= 12;
 
-  let timeStr = String(hours) + ":" + (minutes < 10 ? "0" : "") + String(minutes) + (withSeconds ? (":" + (seconds < 10 ? "0" : "") + String(seconds)) : "") + " " +
-    ampm;
+  let timeStr = String(hours) + ":" + String(minutes).padStart(2, "0") + (withSeconds ? (":" + String(seconds).padStart(2, "0")) : "") + " " + ampm;
 
   if(date.toDateString() !== now.toDateString()) {
 
@@ -272,58 +273,11 @@ function formatTime(isoString: string, withSeconds = false): string {
   return timeStr;
 }
 
-// Format a timestamp as "N {unit}s ago" relative to now.
-function formatTimeAgo(ts: number): string {
+// The text a stream's site is labeled with: its service name, else the concise domain of its URL, by the same || fall-through as the channel text below, which
+// ends on it. A stream opened by URL labels its site's icon with it.
+function streamSiteText(s: StreamView): string {
 
-  const seconds = Math.floor((Date.now() - ts) / 1000);
-
-  if(seconds < 60) {
-
-    return "just now";
-  }
-
-  const minutes = Math.floor(seconds / 60);
-
-  if(minutes < 60) {
-
-    return String(minutes) + (minutes === 1 ? " minute ago" : " minutes ago");
-  }
-
-  const hours = Math.floor(minutes / 60);
-
-  if(hours < 24) {
-
-    return String(hours) + (hours === 1 ? " hour ago" : " hours ago");
-  }
-
-  const days = Math.floor(hours / 24);
-
-  return String(days) + (days === 1 ? " day ago" : " days ago");
-}
-
-// Extract a concise display domain from a URL (last two hostname parts), returning an IP-literal host whole because an address has no registrable domain to
-// shorten. Mirrors the server-side extractDomain() in utils/format.ts so the popover label and the table fallback agree on what "the domain" means. Uses the static
-// URL.parse, which returns null on a malformed URL rather than throwing... this is the deliberate browser-side counterpart to the new URL() + try/catch shape used
-// server-side, and it requires the target browser runtime to support URL.parse. The IP test is a dotted-quad shape check rather than the server's node:net isIP,
-// which the browser has no access to; only the dotted-quad form needs it, since a bracketed IPv6 literal carries no dots and the part count already returns it
-// whole. No registrable domain ends in a numeric label, so the shape check cannot claim a real domain.
-function getDomain(url: string): string {
-
-  const parsed = URL.parse(url);
-
-  if(!parsed) {
-
-    return url;
-  }
-
-  if(IPV4_HOST.test(parsed.hostname)) {
-
-    return parsed.hostname;
-  }
-
-  const parts = parsed.hostname.split(".");
-
-  return (parts.length > 2) ? parts.slice(-2).join(".") : parts.join(".");
+  return (s.serviceName ?? "") || extractDomain(s.url);
 }
 
 // The text a stream is labeled with: its channel name, else its service name, else the concise domain of its URL. The chain uses || (not ??) so an empty channel
@@ -331,7 +285,7 @@ function getDomain(url: string): string {
 // streams popover draw it, and the health handler compares it to decide whether an event changes what that cell draws.
 function streamChannelText(s: StreamView): string {
 
-  return (s.channel ?? "") || (s.serviceName ?? "") || getDomain(s.url);
+  return (s.channel ?? "") || streamSiteText(s);
 }
 
 // The source a channel stream plays from: the attempt that played, since a stream that moves off a source mid-stream settles that source's row as failed. An
@@ -416,7 +370,7 @@ function formatLastIssue(s: StreamView): Markup {
     return html("None");
   }
 
-  const issueLabel = escapeHtml(s.lastIssueType.charAt(0).toUpperCase() + s.lastIssueType.slice(1));
+  const issueLabel = escapeHtml(capitalize(s.lastIssueType));
   const timeStr = formatTime(new Date(s.lastIssueTime).toISOString());
   const status = (s.health === "healthy") ? " (recovered)" : " (recovering)";
 
@@ -434,11 +388,11 @@ function formatAutoRecovery(s: StreamView): string {
     return "N/A";
   }
 
-  let str = String(attempts) + (attempts === 1 ? " attempt" : " attempts");
+  let str = plural(attempts, "attempt");
 
   if(reloads > 0) {
 
-    str += ", " + String(reloads) + (reloads === 1 ? " page reload" : " page reloads");
+    str += ", " + plural(reloads, "page reload");
   }
 
   return str;
@@ -462,7 +416,7 @@ function formatClients(s: StreamView): Markup {
   return joinMarkup(parts, ", ");
 }
 
-// Health cell HTML: the health badge. Shared between the full-table render and the targeted-row update so the two paths always produce identical health cells.
+// Health cell HTML: the health badge. Shared between the full-table render and the targeted-row update so a health cell reads alike whichever wrote it.
 function renderHealthCellContent(s: StreamView): Markup {
 
   return getHealthBadge(s.health, s.escalationLevel ?? 0);
@@ -493,27 +447,19 @@ function renderDetailCodec(s: StreamView): Markup {
   const modeLabel = s.streamingMode === "native" ? "Native HLS" : "Capture";
 
   // The native and capture suffixes name a resolution the same way, and a size with no standard label reads as its escaped dimensions.
-  const labelFor = (resolution: string): Markup => escapeHtml(resolutionLabels[resolution] ?? resolution);
+  const labelFor = (resolution: string): Markup => escapeHtml(formatResolutionLabel(resolution));
 
   let qualitySuffix = html();
 
+  // A native stream's suffix is the variant's words as the log's "Streaming..." line words them, escaped whole, which escapes each word alike since the space
+  // between them needs no escape.
   if(s.streamingMode === "native") {
 
-    const qParts: Markup[] = [];
+    const variant = formatVariantQuality({ bandwidth: s.nativeBandwidth ?? 0, resolution: s.nativeResolution });
 
-    if((s.nativeBandwidth ?? 0) > 0) {
+    if(variant) {
 
-      qParts.push(escapeHtml(formatMegabits(s.nativeBandwidth ?? 0)));
-    }
-
-    if(s.nativeResolution) {
-
-      qParts.push(labelFor(s.nativeResolution));
-    }
-
-    if(qParts.length > 0) {
-
-      qualitySuffix = html(" - ", joinMarkup(qParts, " "));
+      qualitySuffix = html(" - ", escapeHtml(variant));
     }
   }
 
@@ -537,6 +483,23 @@ function renderDetailStarted(s: StreamView): Markup {
   const clientSuffix = s.clientCount > 0 ? html(" &middot; ", formatClients(s)) : "";
 
   return html("<strong>Started:</strong> ", escapeHtml(formatTime(s.startTime)), clientSuffix);
+}
+
+// Detail panel "Last issue:", "Recovery:" and "Memory:" lines, each shared between the full-table render and the targeted-row update as the codec and started
+// lines are, so a line reads alike whichever wrote it.
+function renderDetailIssue(s: StreamView): Markup {
+
+  return html("<strong>Last issue:</strong> ", formatLastIssue(s));
+}
+
+function renderDetailRecovery(s: StreamView): Markup {
+
+  return html("<strong>Recovery:</strong> ", escapeHtml(formatAutoRecovery(s)));
+}
+
+function renderDetailMemory(s: StreamView): Markup {
+
+  return html("<strong>Memory:</strong> ", escapeHtml(formatBytes(s.memoryBytes)));
 }
 
 // DOM mutators. Each takes a HandlerContext (and any per-call inputs) and reads/writes ctx.document and ctx.state. Tests call them directly against happy-dom
@@ -612,17 +575,57 @@ function updateSystemStatus(ctx: HandlerContext): void {
   const limit = ctx.state.systemData.streams.limit;
 
   // The count names the stream list as its menu only while a stream runs, so no press opens an empty list, and the list closes as the last stream ends.
-  if(active === 0) {
+  const running = active !== 0;
 
-    streamEl.textContent = "0 streams";
-    streamEl.classList.remove("clickable");
-    streamEl.removeAttribute("popovertarget");
-    ctx.document.getElementById(STREAM_MENU)?.hidePopover();
+  nameBadgeMenu({ badge: streamEl, ctx, menuId: STREAM_MENU, named: running, words: running ? (String(active) + "/" + String(limit) + " streams") : "0 streams" });
+  streamEl.classList.toggle("clickable", running);
+}
+
+/**
+ * What nameBadgeMenu writes a header badge and its menu from.
+ */
+interface BadgeMenuOptions {
+
+  // The badge, absent on a page without it.
+  readonly badge: Nullable<HTMLElement>;
+
+  // The handler context, whose kit closes the menus.
+  readonly ctx: HandlerContext;
+
+  // The id of the menu the badge opens.
+  readonly menuId: string;
+
+  // Whether the badge names its menu, which it does only while the menu has something in it.
+  readonly named: boolean;
+
+  // The badge's words.
+  readonly words: string;
+}
+
+/* Write a header badge's words, and name its menu through popovertarget only while the menu has something in it, so no press opens an empty menu. A badge that
+ * stops naming its menu while the menu stands open closes the menus through the kit, ahead of the badge's own writes, so a focus the menu held goes back to the
+ * badge it opened from while the badge still names it. A page without the badge still closes its menu.
+ */
+function nameBadgeMenu({ badge, ctx, menuId, named, words }: BadgeMenuOptions): void {
+
+  if(!named && ctx.document.getElementById(menuId)?.matches(":popover-open")) {
+
+    ctx.externals.dropdowns.close();
+  }
+
+  if(!badge) {
+
+    return;
+  }
+
+  badge.textContent = words;
+
+  if(named) {
+
+    badge.setAttribute("popovertarget", menuId);
   } else {
 
-    streamEl.textContent = String(active) + "/" + String(limit) + " streams";
-    streamEl.classList.add("clickable");
-    streamEl.setAttribute("popovertarget", STREAM_MENU);
+    badge.removeAttribute("popovertarget");
   }
 }
 
@@ -635,7 +638,6 @@ function buildStreamPopoverContent(menu: Element, ctx: HandlerContext): void {
   for(const s of Object.values(ctx.state.streamData)) {
 
     const name = streamChannelText(s);
-    const dur = Math.floor((now - new Date(s.startTime).getTime()) / 1000);
     const hwBadge = s.hardwareAccelerated ? html(" <span title=\"", HARDWARE_ACCELERATION_TITLE, "\">", HARDWARE_ACCELERATION_GLYPH, "</span>") : "";
     const showSuffix = s.showName ? html(" <span class=\"stream-popover-show\">", escapeHtml(s.showName), "</span>") : "";
 
@@ -643,7 +645,7 @@ function buildStreamPopoverContent(menu: Element, ctx: HandlerContext): void {
     markup.push(generateStatusDot(s.health));
     markup.push(ctx.externals.channelDisplayHtml({ logoClass: POPOVER_LOGO_CLASS, logoUrl: s.logoUrl, name, textClass: POPOVER_TEXT_CLASS }));
     markup.push(html(hwBadge, showSuffix));
-    markup.push(html("<span class=\"stream-popover-duration\">", escapeHtml(formatDuration(dur)), "</span>"));
+    markup.push(html("<span class=\"stream-popover-duration\">", escapeHtml(formatDuration(runningSeconds(s, now), "s", PAGE_DURATIONS)), "</span>"));
     markup.push(html("</div>"));
   }
 
@@ -722,15 +724,16 @@ function renderStreamsTable(ctx: HandlerContext): void {
     return;
   }
 
-  /* The write below replaces every row, so a stream's button holding the focus goes with it. The render reads which stream's button holds the focus, its details
-   * or its Stop, when the focus sits in the table's body, and hands the focus to that stream's new button of the same kind once the rows are written. A focus
-   * anywhere else stays where it is, and the focus on a stream that has ended goes to the page's body, as it does from any removed control.
+  /* The write below replaces every row, so a stream's button holding the focus goes with it. The render reads which stream's row holds the focus when it sits in
+   * the table's body, and once the rows are written hands it through the kit's counterpart rule within that stream's new row, each button carrying the mark of
+   * its part, without scrolling the page. A focus anywhere else stays where it is, and the focus on a stream that has ended goes to the page's body, as it does
+   * from any removed control.
    */
   const active = ctx.document.activeElement;
   const focusedStream = (active && tbody.contains(active)) ? active.closest(".stream-row")?.getAttribute("data-stream-id") : null;
-  const focusedButton = active?.classList.contains("btn-icon-stop") ? ".btn-icon-stop" : ".stream-details-toggle";
 
   const markup: Markup[] = [];
+  const now = Date.now();
 
   for(const [ id, s ] of entries) {
 
@@ -742,9 +745,10 @@ function renderStreamsTable(ctx: HandlerContext): void {
 
     // The row keeps its click for the mouse, and its chevron is a button the keyboard reaches. The button carries no action of its own, so the dispatcher resolves
     // a press on it to the row's action once. It names the details row while that row is rendered.
-    markup.push(html("<tr class=\"stream-row\" data-id=\"", safeId, "\" data-click-action=\"", ACTIONS.toggleStreamDetails, "\" data-stream-id=\"", safeId, "\" ",
+    markup.push(html("<tr class=\"stream-row\" data-id=\"", safeId, "\" ", actionAttribute("click", ACTIONS.toggleStreamDetails), " data-stream-id=\"", safeId, "\" ",
       HEALTH_ATTRIBUTE, "=\"", escapeHtml(s.health), "\">"));
-    markup.push(html("<td class=\"chevron\"><button type=\"button\" class=\"stream-details-toggle\" aria-expanded=\"", isExpanded ? "true" : "false", "\"",
+    markup.push(html("<td class=\"chevron\"><button type=\"button\" class=\"stream-details-toggle\" ", STREAM_CONTROL_ATTRIBUTE, "=\"details\" aria-expanded=\"",
+      isExpanded ? "true" : "false", "\"",
       isExpanded ? html(" aria-controls=\"stream-details-", safeId, "\"") : "", " aria-label=\"", escapeHtml("Details for " + streamChannelText(s)), "\">", chevron,
       "</button></td>"));
 
@@ -765,23 +769,24 @@ function renderStreamsTable(ctx: HandlerContext): void {
     // each time they fail.
     const played = findPlayedSource(s);
     const fallbackText = streamFallbackText(s);
-    const siteLabel = (s.serviceName ?? "") || getDomain(s.url);
+    const siteLabel = streamSiteText(s);
     const via = played ? { domain: played.icon.domain, iconUrl: played.icon.iconUrl ?? "", label: played.label } :
       (s.siteIcon?.iconUrl ? { domain: s.siteIcon.domain, iconUrl: s.siteIcon.iconUrl, label: siteLabel } : null);
-    const sourceIcon = via ? html("<span class=\"stream-via\">", ctx.externals.serviceIconHtml({ domain: via.domain, eager: true, iconClass: SOURCE_ICON_CLASS,
-      iconUrl: via.iconUrl, label: "via " + via.label, name: via.label, textClass: SOURCE_TEXT_CLASS }), "</span>") : "";
+    const sourceIcon = via ? html("<span class=\"stream-via\">", ctx.externals.serviceIconHtml({ domain: via.domain, eager: true, iconUrl: via.iconUrl,
+      label: "via " + via.label, name: via.label, small: true }), "</span>") : "";
     const fallbackLine = fallbackText ? html("<div class=\"stream-fallback\" title=\"", escapeHtml(fallbackText), "\">", escapeHtml(fallbackText), "</div>") : "";
 
     // The show, the running time and the clients each stand in a cell of their own, so a phone's width wraps them onto a line under the channel's name.
     markup.push(html("<td class=\"stream-info\">", channelDisplay, nativeBadge, sourceIcon, fallbackLine, "</td>"));
     markup.push(html("<td class=\"stream-show\">", escapeHtml(s.showName ?? ""), "</td>"));
-    markup.push(html("<td class=\"stream-duration\" id=\"duration-", safeId, "\">", escapeHtml(formatDuration(s.duration)), "</td>"));
+    markup.push(html("<td class=\"stream-duration\" id=\"duration-", safeId, "\">", escapeHtml(formatDuration(runningSeconds(s, now), "s", PAGE_DURATIONS)), "</td>"));
     markup.push(html("<td class=\"stream-clients\">", escapeHtml(formatClientCount(s)), "</td>"));
     markup.push(html("<td class=\"stream-health\">", renderHealthCellContent(s), "</td>"));
 
     // Stop stream ends the row, a quiet button of its own action, so a press on it asks before it stops the stream and never opens the row's details.
-    markup.push(html("<td class=\"stream-stop\"><button type=\"button\" class=\"btn-icon btn-icon-stop\" data-click-action=\"", ACTIONS.stopStream,
-      "\" data-stream-id=\"", safeId, "\" aria-label=\"", escapeHtml("Stop " + streamChannelText(s)), "\" title=\"Stop stream\"></button></td>"));
+    markup.push(html("<td class=\"stream-stop\"><button type=\"button\" class=\"btn-icon btn-icon-stop\" ", actionAttribute("click", ACTIONS.stopStream),
+      " data-stream-id=\"", safeId, "\" ", STREAM_CONTROL_ATTRIBUTE, "=\"stop\" aria-label=\"", escapeHtml("Stop " + streamChannelText(s)),
+      "\" title=\"Stop stream\"></button></td>"));
     markup.push(html("</tr>"));
 
     if(isExpanded) {
@@ -797,9 +802,9 @@ function renderStreamsTable(ctx: HandlerContext): void {
       markup.push(html("</div>"));
       markup.push(html("<div class=\"details-metrics\">"));
       markup.push(html("<div class=\"details-codec\">", renderDetailCodec(s), "</div>"));
-      markup.push(html("<div class=\"details-issue\"><strong>Last issue:</strong> ", formatLastIssue(s), "</div>"));
-      markup.push(html("<div class=\"details-recovery\"><strong>Recovery:</strong> ", escapeHtml(formatAutoRecovery(s)), "</div>"));
-      markup.push(html("<div class=\"details-memory\"><strong>Memory:</strong> ", escapeHtml(formatBytes(s.memoryBytes)), "</div>"));
+      markup.push(html("<div class=\"details-issue\">", renderDetailIssue(s), "</div>"));
+      markup.push(html("<div class=\"details-recovery\">", renderDetailRecovery(s), "</div>"));
+      markup.push(html("<div class=\"details-memory\">", renderDetailMemory(s), "</div>"));
       markup.push(html("</div>"));
 
       // The sources tried, once more than one was: each attempt as it settled, the time with its seconds, the source's icon and label, and the phrase its failure
@@ -814,11 +819,10 @@ function renderStreamsTable(ctx: HandlerContext): void {
 
         for(const attempt of attempts) {
 
-          const outcome = attempt.phrase ?? ("tuned in " + formatDuration(Math.round((attempt.settledAt - attempt.startedAt) / 1000)));
+          const outcome = attempt.phrase ?? ("tuned in " + formatDuration(attempt.settledAt - attempt.startedAt, "ms", PAGE_DURATIONS));
 
           markup.push(html("<div class=\"details-source\">", escapeHtml(formatTime(new Date(attempt.settledAt).toISOString(), true)), " ",
-            ctx.externals.serviceIconHtml({ domain: attempt.icon.domain, eager: true, iconClass: SOURCE_ICON_CLASS, iconUrl: attempt.icon.iconUrl ?? "",
-              name: attempt.label, textClass: SOURCE_TEXT_CLASS }),
+            ctx.externals.serviceIconHtml({ domain: attempt.icon.domain, eager: true, iconUrl: attempt.icon.iconUrl ?? "", name: attempt.label, small: true }),
             escapeHtml(attempt.label + " " + outcome + "."), "</div>"));
         }
 
@@ -832,9 +836,12 @@ function renderStreamsTable(ctx: HandlerContext): void {
 
   placeMarkup(tbody, joinMarkup(markup));
 
-  if(focusedStream) {
+  const row = (active && focusedStream) ? Array.from(tbody.querySelectorAll(".stream-row")).find((each) => each.getAttribute("data-stream-id") === focusedStream) :
+    undefined;
 
-    tbody.querySelector<HTMLElement>(".stream-row[data-stream-id=\"" + focusedStream + "\"] " + focusedButton)?.focus({ preventScroll: true });
+  if(active && row) {
+
+    findCounterpart(active, { mark: STREAM_CONTROL_ATTRIBUTE, within: [row] })?.focus({ preventScroll: true });
   }
 }
 
@@ -886,21 +893,21 @@ function updateStreamRow(s: StreamView, ctx: HandlerContext): void {
 
       if(issueEl) {
 
-        placeMarkup(issueEl, html("<strong>Last issue:</strong> ", formatLastIssue(s)));
+        placeMarkup(issueEl, renderDetailIssue(s));
       }
 
       const recoveryEl = detailRow.querySelector(".details-recovery");
 
       if(recoveryEl) {
 
-        placeMarkup(recoveryEl, html("<strong>Recovery:</strong> ", escapeHtml(formatAutoRecovery(s))));
+        placeMarkup(recoveryEl, renderDetailRecovery(s));
       }
 
       const memoryEl = detailRow.querySelector(".details-memory");
 
       if(memoryEl) {
 
-        placeMarkup(memoryEl, html("<strong>Memory:</strong> ", escapeHtml(formatBytes(s.memoryBytes))));
+        placeMarkup(memoryEl, renderDetailMemory(s));
       }
 
       const codecEl = detailRow.querySelector(".details-codec");
@@ -927,20 +934,19 @@ function toggleStreamDetails(id: number | string, ctx: HandlerContext): void {
   renderStreamsTable(ctx);
 }
 
-// Refresh all stream-duration cells. Computed from the immutable startTime so the displayed duration is always accurate regardless of any staleness in
-// server-sent updates. Also schedules a popover refresh so the popover's duration column ticks alongside the table, and counts the Overview's running time on.
+// Refresh all stream-duration cells, each stream's record counted on through countHeardSeconds at one instant for the pass, so the cells tick between statuses.
+// Also schedules a popover refresh so the popover's duration column ticks alongside the table, and counts the Overview's running time on.
 function updateDurations(ctx: HandlerContext): void {
 
   const now = Date.now();
 
   for(const [ id, s ] of Object.entries(ctx.state.streamData)) {
 
-    const durationSec = Math.floor((now - new Date(s.startTime).getTime()) / 1000);
     const el = ctx.document.getElementById("duration-" + id);
 
     if(el) {
 
-      el.textContent = formatDuration(durationSec);
+      el.textContent = formatDuration(runningSeconds(s, now), "s", PAGE_DURATIONS);
     }
   }
 
@@ -961,23 +967,7 @@ function applyLoginAlert(view: LoginAlertView, ctx: HandlerContext): void {
   const menu = ctx.document.getElementById(LOGIN_ALERT_MENU);
   const lines = ctx.document.getElementById("login-alert-lines");
 
-  if(!view.badge && menu?.matches(":popover-open")) {
-
-    ctx.externals.dropdowns.close();
-  }
-
-  if(badge) {
-
-    badge.textContent = view.badge;
-
-    if(view.badge) {
-
-      badge.setAttribute("popovertarget", LOGIN_ALERT_MENU);
-    } else {
-
-      badge.removeAttribute("popovertarget");
-    }
-  }
+  nameBadgeMenu({ badge, ctx, menuId: LOGIN_ALERT_MENU, named: Boolean(view.badge), words: view.badge });
 
   if(menu) {
 
@@ -1008,14 +998,10 @@ function applyLoginAlert(view: LoginAlertView, ctx: HandlerContext): void {
   // Each Services tab row's login button takes its new render, and a button whose render is unchanged stays as it is. The render is parsed before it is
   // compared, because the page writes markup back in its own form. A button that held the focus as its own login's change replaced it hands the focus to its
   // replacement, as when the login box closes back onto the button that started it and the login then turns it green.
-  for(const place of Array.from(ctx.document.querySelectorAll("[data-service-login]"))) {
+  for(const place of ctx.document.querySelectorAll("[data-service-login]")) {
 
     const render = view.serviceLogins[place.getAttribute("data-service-login") ?? ""];
-    const parsed = ctx.document.createElement("template");
-
-    placeMarkup(parsed, render ?? html());
-
-    const next = parsed.content.firstElementChild;
+    const next = parseMarkup(ctx.document, render ?? html()).firstElementChild;
 
     if(next && (place.outerHTML !== next.outerHTML)) {
 
@@ -1036,20 +1022,17 @@ function applyLoginAlert(view: LoginAlertView, ctx: HandlerContext): void {
 // SSE handlers. Each takes an event's data, which the status display's start-up reads as its wire type, and the HandlerContext; the handlers themselves are
 // pure logic. Channel row state is owned by the server - every reactive update arrives as a channelUpdate patch and is applied via channelTable.applyPatch.
 
-// Snapshot handler. Replaces all client state with the snapshot's contents, marks the stream count known and re-renders everything, brings the restart dialog up
-// to the streams it names, then applies the optional channel table patch and login alert view, reconciles the login check pop-ups through reconcileLoginChecks,
-// and writes the Overview's live cards from the facts it carries.
+// Snapshot handler. Replaces all client state with the snapshot's contents, every stream's record stamped with the one instant the page heard the snapshot,
+// which countHeardSeconds counts each running time on from, marks the stream count known and re-renders everything, brings the restart dialog up to the streams
+// it names, then applies the optional channel table patch and login alert view, reconciles the login check pop-ups through reconcileLoginChecks, and writes the
+// Overview's live cards from the facts it carries.
 function handleSnapshot(data: SnapshotView, ctx: HandlerContext): void {
+
+  const heardAt = Date.now();
 
   noteSystemStatus(data.system, ctx);
   ctx.state.overviewFacts = data.overviewFacts ?? ctx.state.overviewFacts;
-  ctx.state.streamData = {};
-
-  for(const stream of data.streams) {
-
-    ctx.state.streamData[stream.id] = stream;
-  }
-
+  ctx.state.streamData = Object.fromEntries(data.streams.map((stream) => [ stream.id, { ...stream, heardAt } ]));
   ctx.state.streamsKnown = true;
   updateSystemStatus(ctx);
   renderStreamsTable(ctx);
@@ -1081,10 +1064,11 @@ function handleSnapshot(data: SnapshotView, ctx: HandlerContext): void {
   renderOverview(ctx.document, overviewReadings(ctx));
 }
 
-// streamAdded handler. Inserts the new stream into streamData and triggers a full table render plus popover refresh.
+// streamAdded handler. Inserts the new stream into streamData with the instant the page heard it, which countHeardSeconds counts its running time on from, and
+// triggers a full table render plus popover refresh.
 function handleStreamAdded(data: StreamView, ctx: HandlerContext): void {
 
-  ctx.state.streamData[data.id] = data;
+  ctx.state.streamData[data.id] = { ...data, heardAt: Date.now() };
   renderStreamsTable(ctx);
   updateStreamPopover(ctx);
 }
@@ -1104,8 +1088,9 @@ function handleStreamRemoved(data: StreamRemoval, ctx: HandlerContext): void {
   ctx.externals.updateRestartDialogStatus();
 }
 
-// streamHealthChanged handler. Replaces the stream's record and chooses between a targeted row update (cheap, image-preserving) and a full table render
-// (structural change). Also schedules a popover refresh so the duration/badge columns tick.
+// streamHealthChanged handler. Replaces the stream's record, stamped with the instant the page heard the status, which countHeardSeconds counts its running time
+// on from, and chooses between a targeted row update (cheap, image-preserving) and a full table render (structural change). Also schedules a popover refresh so
+// the duration/badge columns tick.
 function handleStreamHealthChanged(data: StreamView, ctx: HandlerContext): void {
 
   const prev = ctx.state.streamData[data.id];
@@ -1123,7 +1108,7 @@ function handleStreamHealthChanged(data: StreamView, ctx: HandlerContext): void 
     (streamFallbackText(prev) !== streamFallbackText(data)) || (prev.logoUrl !== data.logoUrl) ||
     (prev.streamingMode !== data.streamingMode) || (prev.hardwareAccelerated !== data.hardwareAccelerated) || (prev.captureCodec !== data.captureCodec);
 
-  ctx.state.streamData[data.id] = data;
+  ctx.state.streamData[data.id] = { ...data, heardAt: Date.now() };
 
   if(structuralChange) {
 
@@ -1182,7 +1167,7 @@ function handleLoginCheck(data: LoginCheckView, ctx: HandlerContext): void {
 
   if(data.state === "checking") {
 
-    const toast = ctx.externals.showToast(data.message, { busy: true, duration: 0, type: data.type });
+    const toast = ctx.externals.showToast(data.message, { busy: true, type: data.type });
 
     if(toast) {
 
@@ -1268,11 +1253,11 @@ function handleVisibilityChange(ctx: HandlerContext, reconnect: () => void): voi
     ctx.state.hiddenSince = 0;
     reconnect();
 
-    const activeTab = ctx.document.documentElement.getAttribute(MAIN_TAB_GROUP.attribute);
+    const activeTab = selectedTab(MAIN_TAB_GROUP, ctx.document.documentElement);
 
     if(activeTab) {
 
-      ctx.document.dispatchEvent(new CustomEvent<TabActivated>(TAB_ACTIVATED, { detail: { category: activeTab } }));
+      announceTabActivated(ctx.document, activeTab);
     }
   } else {
 
@@ -1295,11 +1280,10 @@ function initIPadTooltips(ctx: HandlerContext, signal: AbortSignal): void {
 
   tip.className = "btn-icon-tooltip";
   tip.setAttribute("popover", "manual");
-  ctx.document.body.appendChild(tip);
-  ctx.document.addEventListener("mouseenter", (e: Event) => {
+  ctx.document.body.append(tip);
+  ctx.document.addEventListener("mouseenter", (e: MouseEvent): void => {
 
-    const target = e.target as Element | null;
-    const btn = target?.closest(".btn-icon[aria-label]");
+    const btn = (e.target instanceof Element) ? e.target.closest(".btn-icon[aria-label]") : null;
 
     if(!btn) {
 
@@ -1322,18 +1306,16 @@ function initIPadTooltips(ctx: HandlerContext, signal: AbortSignal): void {
     tip.style.top = String(rect.bottom + 6 + (window.scrollY || 0)) + "px";
     tip.style.left = String(rect.left + (rect.width / 2) + (window.scrollX || 0)) + "px";
   }, { capture: true, signal });
-  ctx.document.addEventListener("mouseleave", (e: Event) => {
+  ctx.document.addEventListener("mouseleave", (e: MouseEvent): void => {
 
-    const target = e.target as Element | null;
-    const src = target?.closest(".btn-icon[aria-label]");
+    const src = (e.target instanceof Element) ? e.target.closest(".btn-icon[aria-label]") : null;
 
     if(!src) {
 
       return;
     }
 
-    const related = (e as MouseEvent).relatedTarget as Element | null;
-    const dest = related?.closest(".btn-icon[aria-label]");
+    const dest = (e.relatedTarget instanceof Element) ? e.relatedTarget.closest(".btn-icon[aria-label]") : null;
 
     if(dest === src) {
 
@@ -1354,11 +1336,8 @@ export {
   formatAutoRecovery,
   formatBytes,
   formatClients,
-  formatDuration,
   formatLastIssue,
   formatTime,
-  formatTimeAgo,
-  getDomain,
   getHealthBadge,
   getRecoveringLabel,
   handleChannelUpdate,

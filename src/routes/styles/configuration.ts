@@ -5,12 +5,13 @@
  * that floats at the window's foot, Backup's cards, the configuration file's path, and the line Restart Required shows beneath its sentence when a save waits
  * for the streams to end.
  */
+import { CHECKBOX_LIST_GRID_CLASS, DEPENDS_DISABLED_CLASS, SAVE_BAR_HEIGHT_PROPERTY } from "../config/vocabulary.shared.ts";
 import { CHEVRON, CHEVRON_OPEN } from "./marks.ts";
 import { CONFIG_SUBTAB_GROUP, MAIN_TAB_GROUP } from "../root/tabGroups.shared.ts";
-import { PANEL_BLOCK_INSET, selectedTabSelector } from "./frame.ts";
+import { PANEL_BLOCK_INSET, selectedPanelSelector, selectsTab } from "./frame.ts";
 import { MEDIA } from "./widths.ts";
+import { MODIFIED_DOT_CLASS } from "../components.shared.ts";
 import { NO_TEXT_SELECTION } from "./base.ts";
-import { SAVE_BAR_HEIGHT_PROPERTY } from "../config/vocabulary.shared.ts";
 import { TAB_BAR_FOOT } from "./bar.ts";
 
 // The name of the container a card of settings is, whose width its rows lay out for.
@@ -36,7 +37,7 @@ const SAVE_BAR_ONE_LINE = "49px";
 export const SAVE_BAR_RING_ROOM = "13px";
 
 // The root while it selects the Settings tab and a subtab that shows the save bar, every subtab but Backup, each named through its group's attribute.
-const SAVE_BAR_ROOT = ":root[" + MAIN_TAB_GROUP.attribute + "=\"config\"]:not([" + CONFIG_SUBTAB_GROUP.attribute + "=\"backup\"])";
+const SAVE_BAR_ROOT = ":root" + selectsTab(MAIN_TAB_GROUP, "config") + ":not(" + selectsTab(CONFIG_SUBTAB_GROUP, "backup") + ")";
 
 /**
  * Reads the room the page keeps clear at the window's foot while the save bar shows, so a control the keys reach in the form stands above the bar.
@@ -55,13 +56,13 @@ function focusRoom(offset: string): string {
 export function generateConfigurationStyles(): string {
 
   // The save bar and the one Reset to Defaults step aside on Backup, where neither has a setting to act on.
-  const onBackup = ":root[" + CONFIG_SUBTAB_GROUP.attribute + "=\"backup\"] ";
+  const onBackup = ":root" + selectsTab(CONFIG_SUBTAB_GROUP, "backup") + " ";
 
   return [
 
     // The tab's subtab panels, the selected subtab's panel following the group's root attribute.
-    ".subtab-panel { display: none; }",
-    selectedTabSelector(CONFIG_SUBTAB_GROUP, (id) => "#" + CONFIG_SUBTAB_GROUP.panelPrefix + id) + " { display: block; }",
+    "." + CONFIG_SUBTAB_GROUP.panelClass + " { display: none; }",
+    selectedPanelSelector(CONFIG_SUBTAB_GROUP) + " { display: block; }",
 
     /* The subtab row holds the subtab bar and, at the row's end, the one Reset to Defaults, which wraps beneath the bar where the row has no room for it beside
      * it, starting at the row's start at a phone's width. The environment notice stands under the row, set further apart from the panel's lede beneath it.
@@ -85,7 +86,7 @@ export function generateConfigurationStyles(): string {
     ".form-group + .form-group { border-top: 1px solid var(--border-hairline); }",
     ".form-group > .form-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px 28px; }",
     ".form-label { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; color: var(--text-heading); font-size: var(--type-row); font-weight: 600; }",
-    ".form-label > .modified-dot { margin-right: 0; }",
+    ".form-label > ." + MODIFIED_DOT_CLASS + " { margin-right: 0; }",
     ".form-description { max-width: 64ch; margin-top: 2px; color: var(--text-secondary); font-size: var(--type-control); }",
     ".form-warning, .form-default, .form-env { margin-top: 3px; color: var(--text-muted); font-size: var(--type-hint); }",
     ".form-control { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }",
@@ -94,13 +95,13 @@ export function generateConfigurationStyles(): string {
     ".form-group > :is(.form-pending, .form-error) { margin-top: 10px; padding: 7px 11px; border-radius: var(--radius-md); font-size: var(--type-hint); }",
     ".form-group > .form-pending { background: var(--status-info-bg); color: var(--status-info-text); }",
     ".form-group > .form-error { background: var(--status-error-bg); color: var(--status-error-text); }",
-    ".form-group.depends-disabled { pointer-events: none; }",
-    ".form-group.depends-disabled > * { opacity: 0.5; }",
+    ".form-group." + DEPENDS_DISABLED_CLASS + " { pointer-events: none; }",
+    ".form-group." + DEPENDS_DISABLED_CLASS + " > * { opacity: 0.5; }",
 
     /* A checkbox list's boxes stand in the control's column one to a line, each beside its label, and an item that takes no press says why in the muted text. The
      * pointer and the refusal each name their own items, so neither rule overrides the other.
      */
-    ".checkbox-list-grid { display: grid; gap: 8px; max-width: 300px; font-size: var(--type-row); }",
+    "." + CHECKBOX_LIST_GRID_CLASS + " { display: grid; gap: 8px; max-width: 300px; font-size: var(--type-row); }",
     ".checkbox-list-item { display: flex; align-items: center; gap: 9px; }",
     ".checkbox-list-item:not(.checkbox-list-item-disabled) { cursor: pointer; }",
     ".checkbox-list-item-disabled { cursor: not-allowed; }",

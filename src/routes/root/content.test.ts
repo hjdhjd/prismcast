@@ -14,6 +14,7 @@ import { MINIMUM_BROWSERS } from "./minimumBrowsers.ts";
 import assert from "node:assert/strict";
 import { generateHelpContent } from "./help/index.ts";
 import { initializeDataDir } from "../../config/paths.ts";
+import { sourcesViewWords } from "../config/channels/editor.shared.ts";
 import { tmpdir } from "node:os";
 
 let sharedTempDir = "";
@@ -183,6 +184,14 @@ describe("the page's words for the service list and channel sources", () => {
 
       assert.equal(channelWords.includes(gone), false, "no word says " + gone);
     }
+  });
+
+  test("the guide to a channel's sources quotes the Sources tab's Next Tune Tries word for word for a channel whose every source is off", () => {
+
+    // The Sources tab shows the sentence for a channel holding rows with none of them on, so the quote is read from the words the tab derives for that state.
+    const sentence = sourcesViewWords({ following: true, labels: [], ranked: false, rowCount: 1 }).nextTune;
+
+    assert.ok(words(renderHelp()).includes("Next Tune Tries says so before you save: \"" + sentence + "\""), "Help quotes " + JSON.stringify(sentence));
   });
 
   test("the help names the oldest browsers the webUI supports", () => {

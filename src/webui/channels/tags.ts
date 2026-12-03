@@ -1,37 +1,32 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * tags.ts: Channel tags: the Tag Manager's create, delete, restore and rename, the one place a tag change's answer lands, the tag column filter's toggle and the
- * playlist address a filter names.
+ * tags.ts: Channel tags: the Tag Manager's create, delete, restore and rename, the one place a tag change's answer lands, the Undo and the landing every undoable
+ * channel change shares, the tag column filter's toggle and the playlist address a filter names.
  */
+import { ACTIONS, ACTION_ATTRIBUTES, actionAttribute } from "../../routes/clientActions.shared.ts";
+import { CHANNEL_MENU_IDS, TAG_MANAGER_IDS } from "../../routes/config/channels/menus.shared.ts";
 import type { SuccessEnvelope, UndoableAnswer } from "../../routes/config/http/envelope.shared.ts";
 import { TAG_NAME_MAX_LENGTH, TAG_NAME_PATTERN } from "../../config/userChannels.shared.ts";
+import type { TagBody, TagRenameBody } from "../../routes/config/channels/endpoints/tags.shared.ts";
+import { UNDO_FAILURE, offerRecordUndo, postRestore, pressedAction, undoMayFocus } from "../kit/undo.ts";
 import { attributeOf, pageElement, placeMarkup } from "../kit/dom.ts";
 import { escapeHtml, html, joinMarkup } from "../../utils/markup.shared.ts";
-import { extractErrorMessage, postJson, readAnswer, requestAnswer, showPersistenceWarning } from "../kit/answers.ts";
-import { offerUndo, postRestore, undoMayFocus } from "../kit/undo.ts";
-import { ACTIONS } from "../../routes/clientActions.shared.ts";
-import { CHANNEL_MENU_IDS } from "../../routes/config/channels/menus.shared.ts";
+import { extractErrorMessage, landedMessage, postJson, requestAnswer, sendBodiless, showPersistenceWarning } from "../kit/answers.ts";
 import type { ChannelTablePatch } from "../../routes/config/channels/table.shared.ts";
 import type { ChannelsRestored } from "../../routes/config/channels/endpoints/restore.shared.ts";
 import type { Markup } from "../../utils/markup.shared.ts";
 import { PLAYLIST_HINT } from "../../routes/config/channels/http/playlistHint.shared.ts";
-import type { ToastType } from "../kit/toast.ts";
+import type { RecordUndoOffer } from "../kit/undo.ts";
 import { channelTable } from "../kit/channelTable.ts";
+import { composeTagFilter } from "../../routes/playlist.shared.ts";
 import { copyToClipboard } from "../kit/clipboard.ts";
 import { dropdowns } from "../kit/dropdowns.ts";
+import { findCounterpart } from "../kit/focus.ts";
 import { modalDialog } from "../kit/modal.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 import { showErrorSentence } from "../kit/wizard.ts";
 import { showToast } from "../kit/toast.ts";
-
-/**
- * A rename's names, which the answer's filter and the Tag Manager's focus follow.
- */
-export interface TagRename {
-
-  readonly newTag: string;
-  readonly oldTag: string;
-}
+import { startEditInPlace } from "./editInPlace.ts";
 
 /**
  * What a tag answer's toast adds, and the rename it lands.
@@ -41,30 +36,22 @@ export interface TagResponseOptions {
   // Whether the toast adds the Tags filter's sentence for the channels the answer changed that the filter hides, as a Quick Action's toast does.
   readonly filterNote?: boolean;
 
-  // A rename's names, for a rename's answer.
-  readonly rename?: TagRename;
+  // A rename's names as its request posted them, for a rename's answer, which the answer's filter and the Tag Manager's focus follow.
+  readonly rename?: TagRenameBody;
 
   // The Undo the toast offers while the answer carries a record: whether it takes the focus, and the words a restore that put something back shows. None when
   // absent.
-  readonly undo?: { readonly focus: boolean; readonly words: string };
+  readonly undo?: Pick<ChannelsUndo, "focus" | "words">;
 }
 
 /**
- * The Undo of a channel change: a write of the channels file, or of the disabled predefined list.
+ * The Undo of a channel change: a write of the channels file, or of the disabled predefined list. Its focus, its kind and its record are the Undo's own, and the
+ * restore is the post of its record.
  */
-export interface ChannelsUndo {
-
-  // Whether the Undo takes the focus, as undoMayFocus read it when the act's answer landed.
-  readonly focus: boolean;
-
-  // The signed record the act's answer carried, absent from an answer that wrote nothing.
-  readonly previous: string | undefined;
+export interface ChannelsUndo extends Omit<RecordUndoOffer, "restore"> {
 
   // The restore route the record goes back to, the channel restore route when absent.
   readonly route?: string;
-
-  // The act's toast kind.
-  readonly type: ToastType;
 
   // The words a restore that put something back shows.
   readonly words: string;
@@ -79,7 +66,7 @@ export interface ChannelsUndo {
  */
 export function tagFilterNote(patch: ChannelTablePatch | undefined): string {
 
-  const hidden = (patch?.rows ?? []).filter((row) => (row.action === "update") && (document.getElementById("display-row-" + row.key)?.classList
+  const hidden = (patch?.rows ?? []).filter((row) => (row.action === "update") && (channelTable.displayRow(row.key)?.classList
     .contains("tag-filtered") ?? false)).length;
 
   return (hidden === 0) ? "" : " The Tags filter hides " + String(hidden) + " of the channels this changed.";
@@ -95,21 +82,57 @@ export function tagFilterNote(patch: ChannelTablePatch | undefined): string {
  */
 export function offerChannelsUndo(message: string, { focus, previous, route = "/config/channels/restore", type, words }: ChannelsUndo): void {
 
-  if(previous === undefined) {
+  offerRecordUndo(message, { focus, previous, restore: (record): void => {
 
-    showToast(message, { type });
-
-    return;
-  }
-
-  offerUndo(message, { focus, restore: (): void => {
-
-    void postRestore<ChannelsRestored>(route, previous, { count: (answer) => answer.restored, failure: "Failed to undo the change", land: (answer) => {
+    void postRestore<ChannelsRestored>(route, record, { count: (answer) => answer.restored, failure: UNDO_FAILURE, land: (answer) => {
 
       applyTagResponse({ ...answer, message: words + (answer.playlistHint ? PLAYLIST_HINT : "") }, "");
       showPersistenceWarning(answer);
     } });
   }, type });
+}
+
+/**
+ * The words a restore of a channel's own Undo shows once it put the channel back, which a delete's Undo and a revert's Undo each offer.
+ * @param key - The channel's key.
+ * @returns The words.
+ */
+export function channelRestoredWords(key: string): string {
+
+  return "Channel '" + key + "' restored.";
+}
+
+/**
+ * How a channel change's answer lands: the test of the control the person pressed, the place of the answer, the message read once the answer is placed, and the
+ * Undo's route, kind and words.
+ */
+export interface ChannelsLanding extends Pick<ChannelsUndo, "route" | "type" | "words"> {
+
+  // Reads the toast's message, after the place, since a message can count what the placed rows show.
+  readonly message: () => string;
+
+  // Places the answer on the page, the answer's patch applied to the channel table when absent.
+  readonly place?: () => void;
+
+  // Whether an element is the control the person pressed, which undoMayFocus reads the focus with.
+  readonly pressed: (element: Element) => boolean;
+}
+
+/**
+ * Lands a channel change's answer, the one landing every undoable channel act shares: it reads whether the Undo may take the focus before anything moves, then
+ * places the answer, then reads the message, then offers the Undo of the answer's record, or shows the message alone for an answer that wrote nothing.
+ * @param answer - The act's answer.
+ * @param landing - How the answer lands.
+ */
+export function landChannelsUndo(answer: SuccessEnvelope & UndoableAnswer, { message, place = (): void => {
+
+  channelTable.applyPatch(answer.patch);
+}, pressed, route, type, words }: ChannelsLanding): void {
+
+  const focus = undoMayFocus(pressed);
+
+  place();
+  offerChannelsUndo(message(), { focus, previous: answer.previous, route, type, words });
 }
 
 /**
@@ -120,7 +143,7 @@ export function offerChannelsUndo(message: string, { focus, previous, route = "/
  * @param content - The menu's new boxes, as the answer carries them.
  * @param rename - A rename's names, for a rename's answer.
  */
-function rewriteTagBoxes(menu: HTMLElement, content: Markup, rename: TagRename | undefined): void {
+function rewriteTagBoxes(menu: HTMLElement, content: Markup, rename: TagRenameBody | undefined): void {
 
   const held = new Map(Array.from(menu.querySelectorAll<HTMLInputElement>("input[data-tag]"), (box) => [ attributeOf(box, "data-tag"), box.checked ]));
   const renamed = rename && held.get(rename.oldTag);
@@ -147,9 +170,10 @@ function rewriteTagBoxes(menu: HTMLElement, content: Markup, rename: TagRename |
  * tag starting checked as the server renders it in the filter, and the inline tag menu keeps the ticks of a row it is open for.
  *
  * Writing the Tag Manager's body again takes away the control that held the focus, so a focus inside it is read first and given back once the new body stands: to
- * the pill of a rename's new name for the rename's input, to the control of the same id, or of the same action and tag, else to that action's control at the same
- * place or the last, so a deleted tag's Delete hands the focus to the next tag's, and with none of these the modal places it on the body's first control. A tag's
- * name is compared through its attribute and never built into a selector, because a name can hold a quote. A focus outside the body stays where it is.
+ * its counterpart by the kit's rule, the control of the same action and tag or of the same id, to the pill of a rename's new name for the rename's input, else to
+ * that action's control at the same place or the last, so a deleted tag's Delete hands the focus to the next tag's, and with none of these the modal places it on
+ * the body's first control. A tag's name is compared through its attribute and never built into a selector, because a name can hold a quote. A focus outside the
+ * body stays where it is.
  *
  * The toast offers Undo where the caller asks for one and the answer carries a record, as a tag's delete and a Quick Actions tag box do.
  * @param answer - The change's answer.
@@ -158,17 +182,16 @@ function rewriteTagBoxes(menu: HTMLElement, content: Markup, rename: TagRename |
  */
 export function applyTagResponse(answer: SuccessEnvelope & UndoableAnswer, toastMessage: string, { filterNote, rename, undo }: TagResponseOptions = {}): void {
 
-  const content = pageElement("#tag-manager-modal-content", HTMLElement);
+  const content = pageElement("#" + TAG_MANAGER_IDS.content, HTMLElement);
   const active = document.activeElement;
   const held = (answer.modalBody && (active instanceof HTMLElement) && content.contains(active)) ? active : null;
   const renamed = Boolean(held && rename && held.classList.contains("tag-rename-input"));
-  const action = renamed ? ACTIONS.startTagRename : held?.getAttribute("data-click-action");
-  const controlsOfAction = (): HTMLElement[] => Array.from(content.querySelectorAll<HTMLElement>("[data-click-action]"))
-    .filter((control) => control.getAttribute("data-click-action") === action);
+  const action = renamed ? ACTIONS.startTagRename : held?.getAttribute(ACTION_ATTRIBUTES.click);
+  const controlsOfAction = (): HTMLElement[] => Array.from(content.querySelectorAll<HTMLElement>("[" + ACTION_ATTRIBUTES.click + "]"))
+    .filter((control) => control.getAttribute(ACTION_ATTRIBUTES.click) === action);
 
   // The held control's place is the count of its action's controls before it, which for a rename's input is the place its pill held.
   const place = held ? controlsOfAction().filter((control) => (control.compareDocumentPosition(held) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).length : -1;
-  const tagName = (renamed && rename) ? rename.newTag : held?.getAttribute("data-tag-name");
 
   if(answer.modalBody) {
 
@@ -177,16 +200,18 @@ export function applyTagResponse(answer: SuccessEnvelope & UndoableAnswer, toast
 
   if(held) {
 
+    // The counterpart is the kit's rule. The rename's input has none, since its pill is gone, and lands on the pill of its new name, the rename's own landing; a
+    // control with no counterpart takes its action's control at its place, counted before the rewrite, else the last, which are the Tag Manager's own fallbacks.
     const controls = controlsOfAction();
-    const control = (held.id ? document.getElementById(held.id) : null) ?? controls.find((each) => each.getAttribute("data-tag-name") === tagName) ??
-      controls[place] ?? controls.at(-1);
+    const control = findCounterpart(held, { within: [content] }) ??
+      ((rename && renamed) ? controls.find((each) => each.getAttribute("data-tag-name") === rename.newTag) : undefined) ?? controls[place] ?? controls.at(-1);
 
     if(control) {
 
       control.focus({ preventScroll: true });
     } else {
 
-      modalDialog.focusContent(pageElement("#tag-manager-modal", HTMLElement));
+      modalDialog.focusContent(pageElement("#" + TAG_MANAGER_IDS.modal, HTMLElement));
     }
   }
 
@@ -206,8 +231,7 @@ export function applyTagResponse(answer: SuccessEnvelope & UndoableAnswer, toast
     channelTable.applyPatch(answer.patch);
   }
 
-  // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty message says nothing, so the caller's toast stands in as it does for none.
-  const toast = answer.message || toastMessage;
+  const toast = landedMessage(answer, toastMessage);
 
   if(!toast) {
 
@@ -232,8 +256,8 @@ export function applyTagResponse(answer: SuccessEnvelope & UndoableAnswer, toast
  */
 export function openTagManager(opener?: HTMLElement): void {
 
-  showErrorSentence(pageElement("#tag-manager-error", HTMLElement), "");
-  modalDialog.open(pageElement("#tag-manager-modal", HTMLDialogElement), { opener });
+  showErrorSentence(pageElement("#" + TAG_MANAGER_IDS.error, HTMLElement), "");
+  modalDialog.open(pageElement("#" + TAG_MANAGER_IDS.modal, HTMLDialogElement), { opener });
 }
 
 /**
@@ -241,7 +265,7 @@ export function openTagManager(opener?: HTMLElement): void {
  */
 export function closeTagManager(): void {
 
-  modalDialog.close(pageElement("#tag-manager-modal", HTMLDialogElement));
+  modalDialog.close(pageElement("#" + TAG_MANAGER_IDS.modal, HTMLDialogElement));
 }
 
 /**
@@ -250,8 +274,8 @@ export function closeTagManager(): void {
  */
 export async function createTag(): Promise<void> {
 
-  const tag = pageElement("#tag-manager-input", HTMLInputElement).value.trim();
-  const error = pageElement("#tag-manager-error", HTMLElement);
+  const tag = pageElement("#" + TAG_MANAGER_IDS.input, HTMLInputElement).value.trim();
+  const error = pageElement("#" + TAG_MANAGER_IDS.error, HTMLElement);
 
   if(!tag) {
 
@@ -260,7 +284,7 @@ export async function createTag(): Promise<void> {
 
   showErrorSentence(error, "");
 
-  const answer = await requestAnswer(async () => postJson("/config/tags", { tag }), { failure: "Failed to create tag", refuse: (refusal) => {
+  const answer = await requestAnswer(async () => postJson("/config/tags", { tag } satisfies TagBody), { failure: "Failed to create tag", refuse: (refusal) => {
 
     showErrorSentence(error, extractErrorMessage(refusal, "Failed to create tag."));
   } });
@@ -277,15 +301,14 @@ export async function createTag(): Promise<void> {
  */
 export async function deleteTag(tag: string): Promise<void> {
 
-  const answer = await requestAnswer<UndoableAnswer>(async () => readAnswer(await fetch("/config/tags/" + encodeURIComponent(tag), { method: "DELETE" })),
-    { failure: "Failed to delete tag" });
+  const answer = await requestAnswer<UndoableAnswer>(async () => sendBodiless("DELETE", "/config/tags/" + encodeURIComponent(tag)), { failure: "Failed to delete tag" });
 
   if(!answer) {
 
     return;
   }
 
-  const focus = undoMayFocus((element) => (element.getAttribute("data-click-action") === ACTIONS.deleteTag) && (element.getAttribute("data-tag-name") === tag));
+  const focus = undoMayFocus(pressedAction(ACTIONS.deleteTag, { "data-tag-name": tag }));
 
   applyTagResponse(answer, "Tag deleted: " + tag, { undo: { focus, words: "Tag '" + tag + "' restored." } });
 }
@@ -296,7 +319,7 @@ export async function deleteTag(tag: string): Promise<void> {
  */
 export async function restoreTag(tag: string): Promise<void> {
 
-  const answer = await requestAnswer(async () => postJson("/config/tags/restore", { tag }), { failure: "Failed to restore tag" });
+  const answer = await requestAnswer(async () => postJson("/config/tags/restore", { tag } satisfies TagBody), { failure: "Failed to restore tag" });
 
   if(answer) {
 
@@ -309,8 +332,8 @@ export async function restoreTag(tag: string): Promise<void> {
  */
 export function toggleTagColumnFilter(): void {
 
-  const boxes = Array.from(document.querySelectorAll<HTMLInputElement>(".tag-filter-checkbox"));
-  const allChecked = boxes.every((box) => box.checked);
+  const { boxes, unchecked } = channelTable.tagFilterState();
+  const allChecked = unchecked.length === 0;
 
   for(const box of boxes) {
 
@@ -322,26 +345,19 @@ export function toggleTagColumnFilter(): void {
 
 /**
  * Draws the playlist address the tag filter names into its menu as the menu shows. The address takes whichever form is shorter, the tags shown or the tags hidden,
- * and the menu names the tags so the user sees what the address holds.
+ * composed in the syntax the playlist route parses, and the menu names the tags so the user sees what the address holds.
  * @param menu - The playlist address's menu.
  */
 function drawPlaylistHint(menu: HTMLElement): void {
 
-  const checked: string[] = [];
-  const unchecked: string[] = [];
-
-  for(const box of document.querySelectorAll<HTMLInputElement>(".tag-filter-checkbox")) {
-
-    (box.checked ? checked : unchecked).push(attributeOf(box, "data-tag"));
-  }
-
+  const { checked, unchecked } = channelTable.tagFilterState();
   const useExclude = unchecked.length < checked.length;
-  const url = location.origin + "/playlist?tag=" + (useExclude ? unchecked.map((tag) => "-" + tag).join(",") : checked.join(","));
+  const url = location.origin + "/playlist?tag=" + composeTagFilter({ exclude: useExclude, tags: useExclude ? unchecked : checked });
   const label = useExclude ? html("all channels except those tagged <strong>", joinMarkup(unchecked.map((tag) => escapeHtml(tag)), ", "), "</strong>") :
     html("channels tagged <strong>", joinMarkup(checked.map((tag) => escapeHtml(tag)), ", "), "</strong>");
 
   placeMarkup(menu, html("<div class=\"playlist-hint-content\"><p>Playlist URL for Channels DVR: ", label, ".</p><div class=\"playlist-hint-url\"><code>",
-    escapeHtml(url), "</code><button type=\"button\" class=\"btn btn-tinted btn-sm\" data-click-action=\"", ACTIONS.copyPlaylistHintUrl, "\">Copy</button>",
+    escapeHtml(url), "</code><button type=\"button\" class=\"btn btn-tinted btn-sm\" ", actionAttribute("click", ACTIONS.copyPlaylistHintUrl), ">Copy</button>",
     "</div></div>"));
 }
 
@@ -359,95 +375,69 @@ export function copyPlaylistHintUrl(): void {
 }
 
 /**
- * Renames a tag in place: the tag's pill gives way to an input, and the same pill comes back on a cancel, an unchanged name or a failed rename. Enter or the
- * input losing the focus sends the rename once. The pill takes the focus back only when the input held it as it left, so Escape and a refused Enter land on the
- * pill and a blur leaves the focus where it went. Escape marks the rename sent before the pill returns, because a browser can fire a blur as the input leaves the
- * page, and that blur must send nothing. The input's handlers are its own properties, which live and end with it. The input takes the tag-name rule's length
- * and pattern, as the Tag Manager's input does, so it marks a name the server would refuse.
+ * Renames a tag in place through the edit-in-place controller: the tag's pill gives way to an input, and the same pill comes back on a cancel, an unchanged or
+ * empty name, which sends nothing, or a failed rename. Enter or the input losing the focus sends the rename once. The pill takes the focus back only when the
+ * input held it as it left, so Escape and a refused Enter land on the pill and a blur leaves the focus where it went. Escape's default is prevented, so the Tag
+ * Manager's dialog, which answers an Escape no control prevented, stays open. A rename that lands closes nothing itself, because the answer writes the Tag
+ * Manager's body again, which takes the input with it. The input takes the tag-name rule's length and pattern, as the Tag Manager's input does, so it marks a
+ * name the server would refuse.
  * @param pill - The tag's pill.
  * @param oldTag - The tag's name.
  */
 export function startTagRename(pill: HTMLElement, oldTag: string): void {
 
   const input = document.createElement("input");
-  let submitted = false;
-
-  const restore = (): void => {
-
-    if(!input.parentNode) {
-
-      return;
-    }
-
-    const focused = document.activeElement === input;
-
-    input.replaceWith(pill);
-
-    if(focused) {
-
-      pill.focus({ preventScroll: true });
-    }
-  };
-
-  const submit = async (): Promise<void> => {
-
-    if(submitted) {
-
-      return;
-    }
-
-    submitted = true;
-
-    const newTag = input.value.trim();
-
-    if(!newTag || (newTag === oldTag)) {
-
-      restore();
-
-      return;
-    }
-
-    const answer = await requestAnswer(async () => postJson("/config/tags/rename", { newTag, oldTag }), { failure: "Failed to rename tag" });
-
-    if(!answer) {
-
-      restore();
-
-      return;
-    }
-
-    applyTagResponse(answer, "Tag renamed: " + oldTag + " → " + newTag, { rename: { newTag, oldTag } });
-  };
 
   input.type = "text";
-  input.value = oldTag;
   input.className = "form-input tag-rename-input";
   input.maxLength = TAG_NAME_MAX_LENGTH;
   input.pattern = TAG_NAME_PATTERN;
-  input.onkeydown = (event): void => {
 
-    if(event.key === "Enter") {
+  startEditInPlace(input, {
 
-      event.preventDefault();
-      void submit();
-    }
+    // A rewrite of the Tag Manager's body can take the input away first, and the pill then has no place to come back to.
+    close: (focused) => {
 
-    if(event.key === "Escape") {
+      if(!input.parentNode) {
 
-      event.preventDefault();
-      submitted = true;
-      restore();
-    }
-  };
+        return;
+      }
 
-  input.onblur = (): void => {
+      input.replaceWith(pill);
 
-    void submit();
-  };
+      if(focused) {
 
-  pill.replaceWith(input);
-  input.focus();
-  input.select();
+        pill.focus({ preventScroll: true });
+      }
+    },
+    open: (opened) => {
+
+      pill.replaceWith(opened);
+    },
+    preventEscape: true,
+    send: async (newTag, close) => {
+
+      if(!newTag) {
+
+        close();
+
+        return;
+      }
+
+      const rename: TagRenameBody = { newTag, oldTag };
+      const answer = await requestAnswer(async () => postJson("/config/tags/rename", rename), { failure: "Failed to rename tag" });
+
+      if(!answer) {
+
+        close();
+
+        return;
+      }
+
+      applyTagResponse(answer, "Tag renamed: " + oldTag + " → " + newTag, { rename });
+    },
+    value: oldTag
+  });
 }
 
 /**

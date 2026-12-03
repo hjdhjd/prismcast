@@ -785,8 +785,8 @@ describe("setupStream - the failure line of a tune whose navigate step gave up",
     const fake = makeTuneDouble({ ...ROUTED_PAGE, onWaitForSelector: linkNeverShows });
     const outcome = track(setupStream({ bitrateMode: "variable", codecString: "avc1.64002A", numericStreamId: 9431,
       probeIdentity: { key: "navigation-failure-line", stamp: "navigation-failure-line" }, settings: makeStreamSettings(),
-      signal: stream.controller.signal, startTime: 0, streamId: "navigation-failure-line", surface: SURFACE, url }, (): void => { /* No circuit break on this path. */ },
-    makeDeps(tunePage(fake))));
+      signal: stream.controller.signal, startMonotonic: 0, startTime: 0, streamId: "navigation-failure-line", surface: SURFACE, url },
+    (): void => { /* No circuit break on this path. */ }, makeDeps(tunePage(fake))));
 
     // Each attempt reaches its hub load, spends its link window, and waits out the backoff that follows it, which the last attempt has none of.
     const runAttempt = async (attempt: number, backoffMs: number): Promise<void> => {
@@ -833,8 +833,8 @@ describe("setupStream - the failure line of a tune whose navigate step gave up",
     const fake = makeTuneDouble();
     const outcome = track(setupStream({ bitrateMode: "variable", codecString: "avc1.64002A", numericStreamId: 9432,
       probeIdentity: { key: "navigation-load-line", stamp: "navigation-load-line" }, settings: makeStreamSettings(),
-      signal: stream.controller.signal, startTime: 0, streamId: "navigation-load-line", surface: SURFACE, url }, (): void => { /* No circuit break on this path. */ },
-    makeDeps(tunePage(fake))));
+      signal: stream.controller.signal, startMonotonic: 0, startTime: 0, streamId: "navigation-load-line", surface: SURFACE, url },
+    (): void => { /* No circuit break on this path. */ }, makeDeps(tunePage(fake))));
 
     await untilNavigations(fake, 1);
     fake.emit("request", makePageRequest({ frame: fake.page.mainFrame(), navigation: true, url }));

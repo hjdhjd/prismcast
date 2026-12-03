@@ -3,30 +3,30 @@
  * actions.ts: The channel table's actions: the More menu every row shares, which copies a channel's stream address and holds its delete, enable and disable,
  * and the Quick Actions over every visible channel.
  */
-import { CHANNEL_ACT_ATTRIBUTE, CHANNEL_MENU_IDS } from "../../routes/config/channels/menus.shared.ts";
-import { applyTagResponse, offerChannelsUndo, tagFilterNote } from "./tags.ts";
-import { postJson, readAnswer, requestAnswer, showPersistenceWarning } from "../kit/answers.ts";
-import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import { ACTIONS, ACTION_ATTRIBUTES } from "../../routes/clientActions.shared.ts";
+import { CHANNEL_ACT_ATTRIBUTE, CHANNEL_MENU_IDS, PREDEFINED_SCOPES } from "../../routes/config/channels/menus.shared.ts";
+import { applyTagResponse, channelRestoredWords, landChannelsUndo, tagFilterNote } from "./tags.ts";
+import { landedMessage, postJson, requestAnswer, sendBodiless, showPersistenceWarning } from "../kit/answers.ts";
+import { pressedAction, undoMayFocus } from "../kit/undo.ts";
 import type { ChannelSave } from "../../routes/config/channels/endpoints/crud.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { PLAYLIST_HINT } from "../../routes/config/channels/http/playlistHint.shared.ts";
 import type { UndoableAnswer } from "../../routes/config/http/envelope.shared.ts";
 import { attributeOf } from "../kit/dom.ts";
+import { channelRoute } from "../../routes/config/channels/endpoints/crud.shared.ts";
 import { channelTable } from "../kit/channelTable.ts";
 import { copyToClipboard } from "../kit/clipboard.ts";
 import { dropdowns } from "../kit/dropdowns.ts";
+import { ownEntry } from "../../utils/plainObject.shared.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 import { showToast } from "../kit/toast.ts";
-import { undoMayFocus } from "../kit/undo.ts";
-
-// The words a predefined channel scope's toggle names its channels by.
-const SCOPE_LABELS: Readonly<Record<string, string>> = { all: "All predefined", east: "East predefined", pacific: "Pacific predefined" };
+import { streamPath } from "../../utils/streamPaths.shared.ts";
 
 // The channel the More menu is open for, which its items act on, null while it is closed.
 let moreMenuKey: Nullable<string> = null;
 
 // A row's More button, which opens the More menu for its channel.
-const MORE_BUTTON = "[data-click-action=\"" + ACTIONS.toggleMoreMenu + "\"]";
+const MORE_BUTTON = "[" + ACTION_ATTRIBUTES.click + "=\"" + ACTIONS.toggleMoreMenu + "\"]";
 
 /* Each Quick Actions toggle runs its action toward the direction its box shows, one request at a time. The direction a press asks for is recorded against its box
  * while the request runs, and a press on a box with a record sets the box back to that direction and sends nothing, so a second press during the wait never sends
@@ -49,18 +49,16 @@ function inQuickActions(element: Element): boolean {
  */
 export async function deleteChannel(key: string): Promise<void> {
 
-  const answer = await requestAnswer<ChannelSave & UndoableAnswer>(async () => readAnswer(await fetch("/config/channels/" + encodeURIComponent(key),
-    { headers: { "Accept": "application/json" }, method: "DELETE" })), { failure: "Failed to delete channel" });
+  const answer = await requestAnswer<ChannelSave & UndoableAnswer>(async () => sendBodiless("DELETE", channelRoute(key)),
+    { failure: "Failed to delete channel" });
 
   if(!answer) {
 
     return;
   }
 
-  const focus = undoMayFocus((element) => element.matches(MORE_BUTTON) && (element.getAttribute("data-channel-key") === key));
-
-  channelTable.applyPatch(answer.patch);
-  offerChannelsUndo(answer.message ?? "", { focus, previous: answer.previous, type: "success", words: "Channel '" + key + "' restored." });
+  landChannelsUndo(answer, { message: () => landedMessage(answer, ""), pressed: pressedAction(ACTIONS.toggleMoreMenu, { "data-channel-key": key }), type: "success",
+    words: channelRestoredWords(key) });
 }
 
 /**
@@ -87,7 +85,8 @@ export async function togglePredefinedChannel(key: string, enable: boolean): Pro
 
 /**
  * Enables or disables every predefined channel of a scope at once, its toast offering Undo while the press changed a channel, which puts back only the channels the
- * press changed, so one disabled or enabled by hand before it stays as it stood.
+ * press changed, so one disabled or enabled by hand before it stays as it stood. The toast and the Undo's restored words name the scope's channels by the name the
+ * Quick Actions menu shows the scope under, read from the scope table as its own entry.
  * @param enable - Whether the channels are enabled.
  * @param scope - The scope.
  */
@@ -101,11 +100,9 @@ export async function bulkTogglePredefined(enable: boolean, scope: string): Prom
     return;
   }
 
-  const focus = undoMayFocus(inQuickActions);
-  const label = SCOPE_LABELS[scope] ?? "Predefined";
+  const label = ownEntry(PREDEFINED_SCOPES, scope) ?? "Predefined";
 
-  channelTable.applyPatch(answer.patch);
-  offerChannelsUndo(label + " channels " + (enable ? "enabled" : "disabled") + "." + PLAYLIST_HINT, { focus, previous: answer.previous,
+  landChannelsUndo(answer, { message: () => label + " channels " + (enable ? "enabled" : "disabled") + "." + PLAYLIST_HINT, pressed: inQuickActions,
     route: "/config/channels/restore-predefined", type: "success", words: label + " channels restored." });
   showPersistenceWarning(answer);
 }
@@ -123,13 +120,7 @@ export async function autoNumberChannels(): Promise<void> {
   const clear = raw === "";
   const parsed = clear ? 0 : Number.parseInt(raw, 10);
   const start = (!clear && (Number.isNaN(parsed) || (parsed < 1))) ? 1 : parsed;
-  const table = document.querySelector(".channel-table");
-
-  // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty attribute names no field, so it falls back as an absent one does.
-  const sortField = table ? (table.getAttribute("data-sort-field") || "name") : "name";
-
-  // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty attribute names no direction, so it falls back as an absent one does.
-  const sortDirection = table ? (table.getAttribute("data-sort-dir") || "asc") : "asc";
+  const { direction: sortDirection, field: sortField } = channelTable.sortOrder();
 
   const answer = await requestAnswer<UndoableAnswer>(async () => postJson("/config/channels/auto-number", { sortDirection, sortField, start }),
     { failure: "Failed to auto-number channels" });
@@ -139,12 +130,7 @@ export async function autoNumberChannels(): Promise<void> {
     return;
   }
 
-  const focus = undoMayFocus(inQuickActions);
-
-  channelTable.applyPatch(answer.patch);
-
-  // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty message says nothing, so the fallback stands in as for an absent one.
-  offerChannelsUndo((answer.message || "Channels numbered.") + tagFilterNote(answer.patch), { focus, previous: answer.previous, type: "success",
+  landChannelsUndo(answer, { message: () => landedMessage(answer, "Channels numbered.") + tagFilterNote(answer.patch), pressed: inQuickActions, type: "success",
     words: "Channel numbers restored." });
 }
 
@@ -162,13 +148,8 @@ export async function bulkToggleHdhr(enable: boolean): Promise<void> {
     return;
   }
 
-  const focus = undoMayFocus(inQuickActions);
-
-  channelTable.applyPatch(answer.patch);
-
-  // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty message says nothing, so the fallback stands in as for an absent one.
-  offerChannelsUndo((answer.message || "HDHR settings updated.") + tagFilterNote(answer.patch), { focus, previous: answer.previous, type: "success",
-    words: "HDHomeRun lineup restored." });
+  landChannelsUndo(answer, { message: () => landedMessage(answer, "HDHR settings updated.") + tagFilterNote(answer.patch), pressed: inQuickActions,
+    type: "success", words: "HDHomeRun lineup restored." });
 }
 
 /**
@@ -190,8 +171,7 @@ export async function bulkToggleTag(tag: string, add: boolean): Promise<void> {
 
   const focus = undoMayFocus(inQuickActions);
 
-  // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty message says nothing, so the fallback stands in as for an absent one.
-  applyTagResponse(answer, answer.message || "Tags updated.", { filterNote: true, undo: { focus, words: "Channel tags restored." } });
+  applyTagResponse(answer, "Tags updated.", { filterNote: true, undo: { focus, words: "Channel tags restored." } });
 }
 
 /**
@@ -232,7 +212,7 @@ async function runBulkToggle(box: HTMLInputElement, action: (on: boolean) => Pro
  */
 export function copyStreamUrl(type: string, key: string): void {
 
-  void copyToClipboard((type === "hls") ? (location.origin + "/hls/" + key + "/stream.m3u8") : (location.origin + "/stream/" + key), "Stream URL copied to clipboard.");
+  void copyToClipboard(location.origin + streamPath((type === "hls") ? "hls" : "mpegts", key), "Stream URL copied to clipboard.");
 }
 
 /**

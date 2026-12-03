@@ -3,7 +3,7 @@
  * toasts.ts: The rules of the components layer for the toast host and its toasts: the one surface every kind draws on, the glyph that tells a toast's kind,
  * the spinner a toast standing for work under way draws in the glyph's place, the action and the close, and a toast's entrance and exit.
  */
-import { TOAST_BUSY_CLASS, TOAST_EXIT_CLASS, TOAST_SHOWN_CLASS } from "../components.shared.ts";
+import { TOAST_ACTION_CLASS, TOAST_BUSY_CLASS, TOAST_EXIT_CLASS, TOAST_SHOWN_CLASS } from "../components.shared.ts";
 import { MEDIA } from "./widths.ts";
 
 /* Every kind of toast draws on the floating surface a menu draws on, and tells its kind by the glyph at its start alone. The sheet draws the glyph from the kind's
@@ -90,7 +90,7 @@ export function generateToastStyles(): string {
       " ease-out; }",
     MEDIA.phone + " { .toast-container { left: 20px; } .toast { min-width: 0; } }",
     ".toast > button:first-of-type { margin-left: auto; }",
-    ".toast-action { flex: none; }",
+    "." + TOAST_ACTION_CLASS + " { flex: none; }",
 
     // The glyph: the disc, then the mark centered over it, each kind drawing its own from its class.
     ".toast::before { content: \"\"; flex: none; width: " + String(GLYPH_DISC) + "px; height: " + String(GLYPH_DISC) + "px; border-radius: 50%; }",

@@ -16,6 +16,7 @@
  * A route whose store write finds the record it names gone throws this module's not-found refusal from inside the write, which writes nothing and answers 404
  * through sendErrorResponse.
  */
+import { CONFLICT_STATUS, SERVER_FAILURE_STATUS } from "./envelope.shared.ts";
 import type { ErrorBody, ErrorEnvelope, ErrorPayload, ServiceWarning, SuccessEnvelope } from "./envelope.shared.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { LOG, formatError, isPlainObject } from "../../../utils/index.ts";
@@ -162,7 +163,7 @@ export function sendNotFoundError(res: Response, message: string): void {
  */
 export function sendConflictError(res: Response, message: string): void {
 
-  sendError(res, 409, { error: message });
+  sendError(res, CONFLICT_STATUS, { error: message });
 }
 
 /**
@@ -249,7 +250,7 @@ export function sendErrorResponse(res: Response, input: unknown, actionOrStatus:
   }
 
   LOG.error("Failed to %s: %s.", actionOrStatus, formatError(input));
-  sendError(res, 500, { error: "Failed to " + actionOrStatus + ": " + formatError(input) });
+  sendError(res, SERVER_FAILURE_STATUS, { error: "Failed to " + actionOrStatus + ": " + formatError(input) });
 }
 
 /* The requests whose body the body parsers read as zero bytes. A parser makes an empty object of zero bytes however the request was framed, with a declared

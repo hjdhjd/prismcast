@@ -13,8 +13,9 @@ import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
 usePageTestCatalog();
 
-const { INHERITED_HOSTS, answerQuestion, createUserChannel, dialogOpen, editSelectorData, failHeld, hiddenOf, holdRequests, holdUndoDismissal, installFetchSpy,
-  isFocused, openEditForm, readQuestion, releaseHeld, routeFetch, settled, showChannelsTab, valueOf } = await import("./config-runtime.helpers.ts");
+const { INHERITED_HOSTS, answerQuestion, createUserChannel, dialogOpen, editSelectorData, failHeld, hiddenOf, holdRequests, holdActionDismissal, installFetchSpy,
+  isFocused, openEditForm, readPageFailures, readQuestion, recordPageFailures, releaseHeld, routeFetch, settled, showChannelsTab, valueOf } =
+  await import("./config-runtime.helpers.ts");
 const { openLandingPage } = await import("../../../helpers/dom.helpers.ts");
 const { ACTIONS } = await import("../../../../src/routes/clientActions.shared.ts");
 const { CHANNEL_ACT_ATTRIBUTE, CHANNEL_MENU_IDS } = await import("../../../../src/routes/config/channels/menus.shared.ts");
@@ -118,7 +119,7 @@ describe("settings/backup: importChannels and importM3U", () => {
       // The routes answer for real, so the record the import answers is the server's own, and a recorder that passes every request on reads where each post went.
       await using ctx = await openLandingPage();
 
-      holdUndoDismissal(ctx);
+      holdActionDismissal(ctx);
       ctx.evaluate("window.harnessPosts = []; (() => { const app = window.fetch; window.fetch = (url, options) => { if(options?.method === 'POST') { " +
         "window.harnessPosts.push(url); } return app(url, options); }; })();");
       ctx.evaluate("window.harnessExports.importM3U({ files: [ new File([" + JSON.stringify("#EXTM3U\n#EXTINF:-1,Undo Import\nhttps://example.com/live") +
@@ -392,8 +393,7 @@ describe("channels/suggestions: the add form's reads of the page's data by its a
     await using ctx = await openLandingPage();
 
     plantData(ctx);
-    ctx.evaluate("window.harnessFailures = []; window.addEventListener('error', (event) => { window.harnessFailures.push(String(event.error ?? event.message)); }); " +
-      "console.error = (...args) => { window.harnessFailures.push(args.map(String).join(' ')); };");
+    recordPageFailures(ctx);
 
     for(const host of INHERITED_HOSTS) {
 
@@ -404,7 +404,21 @@ describe("channels/suggestions: the add form's reads of the page's data by its a
         "fills no station ID");
     }
 
-    assert.deepEqual(ctx.evaluateJson("window.harnessFailures"), [], "the page reports no error");
+    assert.deepEqual(readPageFailures(ctx), [], "the page reports no error");
+  });
+
+  test("an address naming a scheme other than the web's suggests nothing, names no predefined channel and fills no station ID, its host a known one", async () => {
+
+    // A save refuses the scheme, so the suggestions read the address as no address, though its host is one the planted data holds entries for.
+    await using ctx = await openLandingPage();
+
+    plantData(ctx);
+    type(ctx, "add-url", "ftp://www.hulu.com/live");
+    type(ctx, "add-channelSelector", "planted");
+    await ctx.flushAsync();
+
+    assert.deepEqual(readForm(ctx), { hint: null, options: [], predefined: null, station: "" }, "the address suggests nothing, names no predefined channel " +
+      "and fills no station ID");
   });
 
   test("an address on a known host fills the list and the station ID from its entries and names its predefined channel, and its www variant and a provider's " +
@@ -436,19 +450,25 @@ describe("channels/suggestions: the add form's reads of the page's data by its a
   test("an address on a site that is no provider's fills the list from its own host's entries ahead of its www variant's, and from the www variant's when its " +
     "own host holds none, with no guide", async () => {
 
-    // No host the row plants selectors under is a key of serviceByDomain, so no provider host's entries stand behind the exact and www reads, and each list
-    // comes from those reads alone.
+    // No host the row itself adds selectors under is a key of serviceByDomain or the base of one, so no provider host's entries stand behind the exact and www
+    // reads of its addresses, and each list comes from those reads alone.
     await using ctx = await openLandingPage();
 
     plantData(ctx);
-    editSelectorData(ctx, "Object.assign(data.channelSelectorsByDomain, { 'example.org': [{ label: 'Bare', value: 'bare-org' }], 'www.example.com': [{ " +
-      "label: 'Prefixed', value: 'www-com' }], 'www.example.org': [{ label: 'Prefixed', value: 'www-org' }] });");
+    editSelectorData(ctx, "Object.assign(data.channelSelectorsByDomain, { 'example.net': [{ label: 'Bare', value: 'bare-net' }], 'example.org': [{ label: 'Bare', " +
+      "value: 'bare-org' }], 'www.example.com': [{ label: 'Prefixed', value: 'www-com' }], 'www.example.org': [{ label: 'Prefixed', value: 'www-org' }] });");
 
     type(ctx, "add-url", "https://example.com/live");
     await ctx.flushAsync();
 
     assert.deepEqual(readForm(ctx), { hint: null, options: ["www-com"], predefined: null, station: "" },
       "a host with no entries of its own fills the list from its www variant's, with no guide");
+
+    type(ctx, "add-url", "https://www.example.net/live");
+    await ctx.flushAsync();
+
+    assert.deepEqual(readForm(ctx), { hint: null, options: ["bare-net"], predefined: null, station: "" },
+      "a www host with no entries of its own fills the list from its bare host's, with no guide");
 
     type(ctx, "add-url", "https://example.org/live");
     await ctx.flushAsync();
@@ -461,6 +481,66 @@ describe("channels/suggestions: the add form's reads of the page's data by its a
 
     assert.deepEqual(readForm(ctx), { hint: null, options: ["www-org"], predefined: null, station: "" },
       "and a www host with entries of its own fills the list from them, ahead of its bare host's");
+  });
+
+  test("the station ID fills for an address typed without its scheme and for a provider's base host, each from the entry the suggestions list", async () => {
+
+    // The provider host's entry carries a station ID of its own, so its case reads its own fill. The station ID is emptied between the cases, which also drops the
+    // mark of a value the fill wrote, so the second case never reads the fill the first left.
+    await using ctx = await openLandingPage();
+
+    plantData(ctx);
+    editSelectorData(ctx, "data.channelSelectorsByDomain['watch.sling.com'][0].stationId = '20002';");
+    type(ctx, "add-url", "hulu.com/live");
+    type(ctx, "add-channelSelector", "planted");
+    await ctx.flushAsync();
+
+    const noScheme = valueOf(ctx, "add-stationId");
+
+    type(ctx, "add-stationId", "");
+    type(ctx, "add-url", "https://sling.com/near");
+    type(ctx, "add-channelSelector", "guide");
+    await ctx.flushAsync();
+
+    assert.deepEqual({ noScheme, providerBase: valueOf(ctx, "add-stationId") }, { noScheme: "10001", providerBase: "20002" },
+      "an address with no scheme fills from its site's entry, and a provider's base host from the provider host's");
+  });
+
+  test("the station ID fills from the www variant's entries for a host no service domain reaches", async () => {
+
+    // No service domain is example.com or ends in it, so only the www variant's read reaches the planted entry.
+    await using ctx = await openLandingPage();
+
+    plantData(ctx);
+    editSelectorData(ctx, "data.channelSelectorsByDomain['www.example.com'] = [{ label: 'Prefixed', stationId: '30003', value: 'www-com' }];");
+    type(ctx, "add-url", "https://example.com/live");
+    type(ctx, "add-channelSelector", "www-com");
+    await ctx.flushAsync();
+
+    assert.equal(valueOf(ctx, "add-stationId"), "30003");
+  });
+
+  test("an address typed without its scheme names its site's predefined channel", async () => {
+
+    await using ctx = await openLandingPage();
+
+    plantData(ctx);
+    type(ctx, "add-url", "hulu.com/live");
+    await ctx.flushAsync();
+
+    assert.equal((readForm(ctx) as { predefined: string | null }).predefined, PREDEFINED);
+  });
+
+  test("an address whose scheme carries a capital lists its site's suggestions and fills the station ID from the one chosen", async () => {
+
+    await using ctx = await openLandingPage();
+
+    plantData(ctx);
+    type(ctx, "add-url", "Https://www.hulu.com/live");
+    await ctx.flushAsync();
+    type(ctx, "add-channelSelector", "planted");
+
+    assert.deepEqual(readForm(ctx), { hint: null, options: ["planted"], predefined: PREDEFINED, station: "10001" });
   });
 });
 
@@ -538,7 +618,7 @@ describe("channels/actions: deleteChannel", () => {
     const patch = await createUserChannel(ctx, { key: "undo-delete", name: "Undo Delete" });
 
     ctx.evaluate("window.harnessExports.channelTable.applyPatch(" + JSON.stringify(patch) + ");");
-    holdUndoDismissal(ctx);
+    holdActionDismissal(ctx);
     ctx.evaluate("window.harnessExports.deleteChannel('undo-delete')");
     await ctx.flushAsync();
 
@@ -564,7 +644,7 @@ describe("channels/actions: deleteChannel", () => {
       await using ctx = await openLandingPage();
 
       routeFetch(ctx, { "/config/channels/abc": { body: { message: "Deleted.", previous: "the delete's record", success: true } }, "/config/channels/restore": answer });
-      holdUndoDismissal(ctx);
+      holdActionDismissal(ctx);
       ctx.evaluate("window.harnessExports.deleteChannel('abc')");
       await ctx.flushAsync();
       ctx.evaluate("document.querySelector('#toast-container .toast-action').click();");
@@ -612,12 +692,34 @@ describe("channels/actions: togglePredefinedChannel and bulkTogglePredefined", (
     assert.deepEqual(body, { enabled: true, scope: "pacific" });
   });
 
+  test("each scope's toast names the scope's channels by the name the Quick Actions menu shows it under", async () => {
+
+    // The spy answers with no record, so each toast stands alone in the act's own words. Each is read as it lands, since the tier fires a toast's dismissal at the
+    // next flush.
+    await using ctx = await openLandingPage();
+
+    installFetchSpy(ctx, { message: "Done.", success: true });
+
+    const toasts: unknown[] = [];
+
+    for(const scope of [ "all", "east", "pacific" ]) {
+
+      ctx.evaluate("window.harnessExports.bulkTogglePredefined(true, '" + scope + "')");
+      // eslint-disable-next-line no-await-in-loop -- each scope's toast is read in turn, on the one page.
+      await ctx.flushAsync();
+      toasts.push(settled(ctx).toasts.at(-1));
+    }
+
+    assert.deepEqual(toasts, [ "All Predefined", "East Variants", "Pacific Variants" ].map((name) => ({ text: name + " channels enabled." + PLAYLIST_HINT,
+      type: "success" })), "each scope's toast reads the menu's name");
+  });
+
   test("a Quick Actions box's Undo posts its record to the predefined restore route and says the scope's channels came back", async () => {
 
     // The routes answer for real, so the record the toggle answers is the server's own, and a recorder that passes every request on reads where each post went.
     await using ctx = await openLandingPage();
 
-    holdUndoDismissal(ctx);
+    holdActionDismissal(ctx);
     ctx.evaluate("window.harnessPosts = []; (() => { const app = window.fetch; window.fetch = (url, options) => { if(options?.method === 'POST') { " +
       "window.harnessPosts.push(url); } return app(url, options); }; })();");
     ctx.evaluate("window.harnessExports.bulkTogglePredefined(false, 'all')");
@@ -627,7 +729,7 @@ describe("channels/actions: togglePredefinedChannel and bulkTogglePredefined", (
 
     assert.deepEqual(ctx.evaluateJson("window.harnessPosts"), [ "/config/channels/bulk-toggle-predefined", "/config/channels/restore-predefined" ],
       "the Undo posts the toggle's record to the predefined restore route");
-    assert.equal(settled(ctx).toasts.at(-1)?.text.startsWith("All predefined channels restored."), true, "and says the scope's channels came back");
+    assert.equal(settled(ctx).toasts.at(-1)?.text.startsWith("All Predefined channels restored."), true, "and says the scope's channels came back");
   });
 
   test("togglePredefinedChannel shows the unsaved-change warning a success carries as a warning toast after its success toast", async () => {
@@ -841,7 +943,7 @@ describe("channels/actions: bulkToggleTag", () => {
     const tagsOf = (): unknown => ctx.evaluateJson("Array.from(document.querySelectorAll('tr[id^=\"display-row-\"]'), (row) => row.getAttribute('data-channel-tags'))");
     const before = tagsOf();
 
-    holdUndoDismissal(ctx);
+    holdActionDismissal(ctx);
     ctx.evaluate("window.harnessExports.bulkToggleTag(" + JSON.stringify(tag) + ", true)");
     await ctx.flushAsync();
 
@@ -935,7 +1037,7 @@ describe("channels/actions: the Undo of Auto-number and of the HDHomeRun toggle"
       const undo = "document.querySelector('#toast-container .toast:last-child .toast-action')";
       const before = values();
 
-      holdUndoDismissal(ctx);
+      holdActionDismissal(ctx);
       ctx.evaluate("document.querySelector('[popovertarget=\"quick-actions-menu\"]').click(); (() => { const control = " + act.control + "; control.focus(); " +
         "control.click(); })();");
       await ctx.flushAsync();

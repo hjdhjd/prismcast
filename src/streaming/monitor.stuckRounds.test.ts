@@ -251,7 +251,7 @@ function register(registered: StreamRegistryEntry): void {
 function streamInfo(numericStreamId: number, clock: TestClock): MonitorStreamInfo {
 
   return { channelName: "Stuck Rounds Test", numericStreamId, serviceName: "stuck-rounds-test", settings: makeStreamSettings(),
-    startTime: clock.now() };
+    startMonotonic: clock.monotonic(), startTime: clock.now() };
 }
 
 /**

@@ -1395,7 +1395,7 @@ describe("the landing page in Chrome", () => {
     const others = (Object.keys(STREAM_HEALTH_COLORS) as (keyof typeof STREAM_HEALTH_COLORS)[]).filter((health) => health !== "healthy");
     const states = [ ...others.slice(0, 1), "healthy" as const, ...others.slice(1) ];
     const streams = states.map((health, index) => ({ ...createInitialStreamStatus({ channelName: "Health " + health, numericStreamId: index + 1, serviceName: "",
-      startTime: Date.now(), url: "https://example.test/" + health }), health }));
+      startTime: Date.now(), url: "https://example.test/" + health }), health, heardAt: Date.now() }));
 
     // Each color a dot or a row is held to, by the value its token names, a healthy row's being no tint at all.
     const resolveEach = async (property: string, values: readonly string[]): Promise<Record<string, string>> => Object.fromEntries(await Promise.all(values.map(

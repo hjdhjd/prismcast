@@ -10,7 +10,7 @@
 import type { Express, Request, Response } from "express";
 import { after, before, describe, test } from "node:test";
 import { collectLoginAlerts, installLoginAlertBridge, renderLoginAlert, renderLoginCheck, renderServiceLoginButton, reportLoginCheck } from "./root/loginAlert.ts";
-import { emitChannelUpdate, subscribeToStatus } from "../streaming/statusEmitter.ts";
+import { createInitialStreamStatus, emitChannelUpdate, emitStreamAdded, getStreamStatus, removeStreamStatus, subscribeToStatus } from "../streaming/statusEmitter.ts";
 import { makeExpressStub, makeReqRes } from "./express.helpers.ts";
 import { markSignInNeedsLogin, markSignInVerified } from "../config/health.ts";
 import { registerStream, unregisterStream } from "../streaming/registry.ts";
@@ -32,6 +32,14 @@ const HEARTBEAT_INTERVAL_MS = 30000;
 
 // A week and a day on the health store's clock, past the age at which the store reads a verified sign-in as lapsed, since health.ts keeps its TTL to itself.
 const PAST_TTL_MS = 8 * 24 * 60 * 60 * 1000;
+
+// An hour, the size of the wall clock's step in the running-time rows, and the 65 seconds each of their streams has run on the monotonic clock.
+const HOUR_MS = 3600000;
+const RUN_MS = 65000;
+
+// Where a stream's wall start stands from the clock's now() after each step: a forward step of the wall clock leaves it an hour and 65 seconds back, and a
+// backward step an hour less 65 seconds ahead, while its monotonic start stands 65 seconds back after each.
+const STEP_FORMS = [ [ "forward", -(HOUR_MS + RUN_MS) ], [ "backward", HOUR_MS - RUN_MS ] ] as const;
 
 interface StreamsListResponse {
 
@@ -62,6 +70,20 @@ function makeServer(clock?: Clock): Promise<{ port: number; server: Server }> {
 
     server.on("error", reject);
   });
+}
+
+/**
+ * Reads the running time the stream listing reports for one stream.
+ * @param port - The port of the server whose listing is read.
+ * @param id - The stream's numeric id.
+ * @returns The duration the listing reports for the stream, or undefined when it lists none.
+ */
+async function listedDuration(port: number, id: number): Promise<number | undefined> {
+
+  const res = await fetch("http://127.0.0.1:" + String(port) + "/streams");
+  const body = await res.json() as StreamsListResponse;
+
+  return (body.streams.find((stream) => (stream as { id: number }).id === id) as { duration: number } | undefined)?.duration;
 }
 
 let sharedServer: Server;
@@ -119,23 +141,63 @@ describe("setupStreamsEndpoint - GET /streams", () => {
 
   test("measures each stream's duration against the injected clock", async () => {
 
-    // A virtual clock a minute in and a stream registered five seconds before it: the wall clock would report a duration in the billions of seconds.
+    // A virtual clock a minute in and a stream registered five seconds before it on its wall and monotonic readings alike: the system clock would report a
+    // duration in the billions of seconds.
     const clock = new TestClock();
 
     clock.advance(60000);
 
     const created = await makeServer(clock);
-    const entry = makeRegistryEntry({ startTime: clock.now() - 5000 });
+    const entry = makeRegistryEntry({ startMonotonic: clock.monotonic() - 5000, startTime: clock.now() - 5000 });
 
     registerStream(entry);
 
     try {
 
-      const res = await fetch("http://127.0.0.1:" + String(created.port) + "/streams");
-      const body = await res.json() as StreamsListResponse;
-      const listed = body.streams.find((stream) => (stream as { id: number }).id === entry.id) as { duration: number } | undefined;
+      assert.equal(await listedDuration(created.port, entry.id), 5, "the duration is measured against the clock the factory was given");
+    } finally {
 
-      assert.equal(listed?.duration, 5, "the duration is measured against the clock the factory was given");
+      unregisterStream(entry.id);
+      await closeServer(created.server);
+    }
+  });
+
+  for(const [ form, wallOffsetMs ] of STEP_FORMS) {
+
+    test("lists a stream's running time on the monotonic clock after a " + form + " step of the wall clock", async () => {
+
+      const clock = new TestClock(1700000000000);
+      const created = await makeServer(clock);
+      const entry = makeRegistryEntry({ startMonotonic: clock.monotonic() - RUN_MS, startTime: clock.now() + wallOffsetMs });
+
+      registerStream(entry);
+
+      try {
+
+        assert.equal(await listedDuration(created.port, entry.id), 65, "the listing counts the monotonic clock, which the step left alone");
+      } finally {
+
+        unregisterStream(entry.id);
+        await closeServer(created.server);
+      }
+    });
+  }
+
+  test("lists a stream's running time on the monotonic clock when the clock it runs on steps back an hour", async () => {
+
+    // The stream registers on the clock's readings, runs 65 seconds, and the clock's wall time then steps back an hour while its monotonic reading holds.
+    const clock = new TestClock(1700000000000);
+    const created = await makeServer(clock);
+    const entry = makeRegistryEntry({ startMonotonic: clock.monotonic(), startTime: clock.now() });
+
+    registerStream(entry);
+
+    try {
+
+      clock.advance(RUN_MS);
+      clock.advance(-HOUR_MS);
+
+      assert.equal(await listedDuration(created.port, entry.id), 65, "the listing counts the 65 seconds the stream has run");
     } finally {
 
       unregisterStream(entry.id);
@@ -329,6 +391,44 @@ describe("setupStreamsEndpoint - GET /streams/status (direct-handler wire bytes)
 
     triggerReqEvent("close");
   });
+
+  for(const [ form, wallOffsetMs ] of STEP_FORMS) {
+
+    test("the snapshot frame carries each stream's running time counted at the connect on the injected clock's monotonic reading after a " + form +
+      " step of the wall clock, and leaves the stored status as it is", () => {
+
+      // A registered stream that has run 65 seconds on the virtual clock's monotonic reading, with its status stored from its wall start as its stream started.
+      const clock = new TestClock(1700000000000);
+      const entry = makeRegistryEntry({ startMonotonic: clock.monotonic() - RUN_MS, startTime: clock.now() + wallOffsetMs });
+      const status = createInitialStreamStatus({ channelName: "abc", numericStreamId: entry.id, serviceName: "ABC", startTime: entry.startTime,
+        url: "https://abc.test/live" });
+
+      registerStream(entry);
+      emitStreamAdded(status);
+
+      // The stored status's figure before the connect, since the connect counts into the frame's copy of a status and never into the status the emitter holds.
+      const storedDuration = status.duration;
+
+      try {
+
+        const route = findStreamsStatusHandler(clock);
+        const { req, res, triggerReqEvent, write } = makeReqRes();
+
+        invokeStreamsStatusHandler(route, req, res);
+        triggerReqEvent("close");
+
+        const snapshot = JSON.parse(String(write.mock.calls[1]?.arguments[0]).slice("data: ".length)) as { streams: { duration: number; id: number }[] };
+
+        assert.equal(snapshot.streams.find((stream) => stream.id === status.id)?.duration, 65, "the snapshot carries the running time at the connect");
+        assert.equal(getStreamStatus(status.id), status, "and the emitter still holds the status it was handed");
+        assert.equal(getStreamStatus(status.id)?.duration, storedDuration, "with the running time it was stored with");
+      } finally {
+
+        removeStreamStatus(status.id);
+        unregisterStream(entry.id);
+      }
+    });
+  }
 
   test("the snapshot frame carries the login alert's view, rendered from the current health state", async () => {
 

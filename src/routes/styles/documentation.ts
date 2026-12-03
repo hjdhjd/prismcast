@@ -3,7 +3,7 @@
  * documentation.ts: The rules of the pages layer for Help: its list beside the view it shows, its home, a piece's title, steps, note, Related line and Previous
  * and Next, the reference tables in their scroll box, and the API Reference's index.
  */
-import { PANEL_BLOCK_INSET, selectedTabSelector } from "./frame.ts";
+import { PANEL_BLOCK_INSET, selectedPanelSelector, selectsTab } from "./frame.ts";
 import { HELP_HOME } from "../root/help/outline.shared.ts";
 import { HELP_PIECE_GROUP } from "../root/tabGroups.shared.ts";
 import { MEDIA } from "./widths.ts";
@@ -15,8 +15,8 @@ import { MEDIA } from "./widths.ts";
 export function generateDocumentationStyles(): string {
 
   // The root element's record of the view Help shows, read as its home or as any piece.
-  const onHome = ":root[" + HELP_PIECE_GROUP.attribute + "=\"" + HELP_HOME + "\"]";
-  const onPiece = ":root:not([" + HELP_PIECE_GROUP.attribute + "=\"" + HELP_HOME + "\"])";
+  const onHome = ":root" + selectsTab(HELP_PIECE_GROUP, HELP_HOME);
+  const onPiece = ":root:not(" + selectsTab(HELP_PIECE_GROUP, HELP_HOME) + ")";
 
   return [
 
@@ -42,7 +42,7 @@ export function generateDocumentationStyles(): string {
 
     // The view is Help's home or a piece, shown while the root element selects it. A piece keeps a reading width, and the home spreads its lists across the view.
     ".help-piece { display: none; max-width: 700px; }",
-    selectedTabSelector(HELP_PIECE_GROUP, (id) => "#" + HELP_PIECE_GROUP.panelPrefix + id) + " { display: block; }",
+    selectedPanelSelector(HELP_PIECE_GROUP) + " { display: block; }",
     ".help-home { max-width: none; }",
     ".help-lead { margin: 0 " + PANEL_BLOCK_INSET + "; color: var(--text-secondary); font-size: var(--type-row); }",
     ".help-home-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; }",

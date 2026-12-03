@@ -6,6 +6,7 @@ import { showPendingRestartDialog, waitForServerRestart } from "./restart.ts";
 import type { RestartSettle } from "./restart.ts";
 import type { SettingsSave } from "../../routes/config/settings.shared.ts";
 import type { SuccessEnvelope } from "../../routes/config/http/envelope.shared.ts";
+import { landedMessage } from "../kit/answers.ts";
 
 /**
  * The answer of a settings save or a configuration import that landed.
@@ -48,6 +49,5 @@ export function applyConfigurationOutcome(answer: ConfigurationOutcome, { fallba
     return;
   }
 
-  // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty message is no message, so it falls through as an absent one does.
-  settle(answer.message || fallbackMessage, ((answer.changes.rejected.length === 0) && (answer.pending.length === 0)) ? "success" : "info");
+  settle(landedMessage(answer, fallbackMessage), ((answer.changes.rejected.length === 0) && (answer.pending.length === 0)) ? "success" : "info");
 }

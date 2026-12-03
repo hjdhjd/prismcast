@@ -2,15 +2,16 @@
  *
  * packs.ts: Service packs: a pack's import from a file, previewed before it is sent, and the export of chosen custom profiles as a pack.
  */
-import type { PackImport, ProfileListing } from "../../routes/config/services.shared.ts";
+import { ACTIONS, ACTION_ATTRIBUTES } from "../../routes/clientActions.shared.ts";
+import { PROFILE_DIALOG_IDS, PROFILE_EXPORT_DIALOG_ID, PROFILE_IMPORT_PICKER_ID } from "../../routes/config/services.shared.ts";
+import { applyProfilePanel, readProfileListing } from "./panel.ts";
 import { escapeHtml, html, joinMarkup } from "../../utils/markup.shared.ts";
-import { failureOutcomes, postJson, readAnswer, requestAnswer } from "../kit/answers.ts";
+import { failureOutcomes, postJson } from "../kit/answers.ts";
 import { pageElement, placeMarkup } from "../kit/dom.ts";
-import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { Markup } from "../../utils/markup.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
-import { PROFILE_EXPORT_DIALOG_ID } from "../../routes/config/services.shared.ts";
-import { applyProfilePanel } from "./panel.ts";
+import type { PackImport } from "../../routes/config/services.shared.ts";
+import type { ServicePackFields } from "../../types/profiles.shared.ts";
 import { isPlainObject } from "../../utils/plainObject.shared.ts";
 import { modalDialog } from "../kit/modal.ts";
 import { plural } from "../../utils/words.shared.ts";
@@ -19,22 +20,11 @@ import { readPickedFile } from "../kit/pickedFile.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 import { showToast } from "../kit/toast.ts";
 
-/**
- * A service pack as a file carries it, each field read only as the import's preview counts and names it.
- */
-interface PackFile {
-
-  readonly channels?: object;
-  readonly domains?: object;
-  readonly name?: string;
-  readonly profiles?: object;
-}
-
 // The pack import's words, which a file that cannot be read and an import that does not go through each open their sentence with.
 const IMPORT_FAILURE = "Import failed";
 
 // The pack the import's preview shows, which its Import sends whole, or null while no preview is open.
-let pendingImport: Nullable<PackFile> = null;
+let pendingImport: Nullable<ServicePackFields> = null;
 
 /**
  * Reads a pack file's text as a pack, refusing a file whose JSON is no object.
@@ -42,15 +32,15 @@ let pendingImport: Nullable<PackFile> = null;
  * @returns The pack.
  * @throws A SyntaxError when the text is no JSON, and an Error when its JSON is no object.
  */
-function readPackFile(text: string): PackFile {
+function readPackFile(text: string): ServicePackFields {
 
   // A pack file is the JSON object a pack export writes, so a parsed value that is no plain object, null among them, is refused here, the one place a file's text
-  // becomes a pack, and an object is read as that shape here alone, one of another shape failing as its first read does.
+  // becomes a pack, and an object is taken as a pack here alone, without its fields checked.
   const parsed: unknown = JSON.parse(text);
 
   if(!isPlainObject(parsed)) {
 
-    throw new Error("A service pack file holds a JSON object.");
+    throw new Error("A service pack file must hold a JSON object.");
   }
 
   return parsed;
@@ -61,7 +51,7 @@ function readPackFile(text: string): PackFile {
  * @param field - The field.
  * @returns The count.
  */
-function countOf(field: object | undefined): number {
+function countOf(field: unknown): number {
 
   return field ? Object.keys(field).length : 0;
 }
@@ -72,9 +62,9 @@ function countOf(field: object | undefined): number {
  * @param text - The file's text.
  * @param opener - The control the preview's close gives the focus back to.
  */
-function previewPack(text: string, opener?: HTMLElement): void {
+function previewPack(text: string, opener: Nullable<HTMLElement>): void {
 
-  let pack: PackFile;
+  let pack: ServicePackFields;
 
   try {
 
@@ -96,8 +86,8 @@ function previewPack(text: string, opener?: HTMLElement): void {
   const markup: Markup[] = [html("<table class=\"import-summary-table\">")];
 
   markup.push(html("<tr><td class=\"import-summary-label\">Pack name</td>"));
-  // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty name names nothing, so the pack reads as unnamed as it does with none.
-  markup.push(html("<td>", escapeHtml(pack.name || "Unnamed"), "</td></tr>"));
+  // An empty name, or one that is not text, names nothing, so the pack reads as unnamed as it does with none; the import refuses such a pack in any case.
+  markup.push(html("<td>", escapeHtml(((typeof pack.name === "string") && pack.name) ? pack.name : "Unnamed"), "</td></tr>"));
   markup.push(html("<tr><td class=\"import-summary-label\">Profiles</td>"));
   markup.push(html("<td>", escapeHtml(plural(profileCount, "profile")), "</td></tr>"));
   markup.push(html("<tr><td class=\"import-summary-label\">Domains</td>"));
@@ -114,35 +104,30 @@ function previewPack(text: string, opener?: HTMLElement): void {
     markup.push(html("<div class=\"export-hint\">Import the channel definitions from this pack. Uncheck to import only the service profiles and domains.</div>"));
   }
 
-  placeMarkup(pageElement("#import-modal-body", HTMLElement), joinMarkup(markup));
-  modalDialog.open(pageElement("#import-modal", HTMLDialogElement), { opener });
+  placeMarkup(pageElement("#" + PROFILE_DIALOG_IDS.import.body, HTMLElement), joinMarkup(markup));
+  modalDialog.open(pageElement("#" + PROFILE_DIALOG_IDS.import.dialog, HTMLDialogElement), { opener });
 }
 
 /**
- * Imports a service pack from a file the user picks through the kit's picked-file reader: the pack's name and counts are previewed in the import dialog, with the
- * choice of its channels when it holds any, and nothing is sent until the preview's Import. A file that cannot be read says so with the import's words, and a
- * file that is no JSON, or whose JSON is no object, says so.
- * @param opener - The control the preview's close gives the focus back to.
+ * Previews the service pack the toolbar's picker chose, read through the kit's picked-file reader, which clears the picker however the read ends, so choosing the
+ * same file again previews it again: the pack's name and counts show in the import dialog, with the choice of its channels when it holds any, and nothing is sent
+ * until the preview's Import. The preview's close gives the focus back to the toolbar's Import beside the picker, read from the served toolbar as the pick lands,
+ * so nothing is held between the press and the pick. A file that cannot be read says so with the import's words, and a file that is no JSON, or whose JSON is
+ * no object, says so.
+ * @param picker - The toolbar's pack picker.
  */
-export function startServiceImport(opener?: HTMLElement): void {
+export async function previewServicePack(picker: HTMLInputElement): Promise<void> {
 
-  const input = document.createElement("input");
+  const importButton = picker.parentElement?.querySelector<HTMLElement>("[" + ACTION_ATTRIBUTES.click + "=\"" + ACTIONS.startServiceImport + "\"]") ?? null;
 
-  input.type = "file";
-  input.accept = ".json,application/json";
-  input.onchange = (): void => {
+  await readPickedFile(picker, {
 
-    void readPickedFile(input, {
+    failure: IMPORT_FAILURE,
+    importText: (text) => {
 
-      failure: IMPORT_FAILURE,
-      importText: (text) => {
-
-        previewPack(text, opener);
-      }
-    });
-  };
-
-  input.click();
+      previewPack(text, importButton);
+    }
+  });
 }
 
 /**
@@ -150,7 +135,7 @@ export function startServiceImport(opener?: HTMLElement): void {
  */
 export function closeImportModal(): void {
 
-  modalDialog.close(pageElement("#import-modal", HTMLDialogElement));
+  modalDialog.close(pageElement("#" + PROFILE_DIALOG_IDS.import.dialog, HTMLDialogElement));
   pendingImport = null;
 }
 
@@ -209,7 +194,7 @@ export async function executeImport(): Promise<void> {
  */
 export async function startServiceExport(opener?: HTMLElement): Promise<void> {
 
-  const answer = await requestAnswer<ProfileListing>(async () => readAnswer(await fetch("/config/profiles")), { failure: "Failed to load profiles" });
+  const answer = await readProfileListing();
 
   if(!answer) {
 
@@ -241,10 +226,10 @@ export async function startServiceExport(opener?: HTMLElement): Promise<void> {
     markup.push(html("</div></label>"));
   }
 
-  placeMarkup(pageElement("#export-profile-list", HTMLElement), joinMarkup(markup));
-  pageElement("#export-select-all", HTMLInputElement).checked = true;
-  pageElement("#export-select-all-row", HTMLElement).hidden = profiles.length <= 1;
-  pageElement("#export-include-channels", HTMLInputElement).checked = false;
+  placeMarkup(pageElement("#" + PROFILE_DIALOG_IDS.export.profileList, HTMLElement), joinMarkup(markup));
+  pageElement("#" + PROFILE_DIALOG_IDS.export.selectAll, HTMLInputElement).checked = true;
+  pageElement("#" + PROFILE_DIALOG_IDS.export.selectAllRow, HTMLElement).hidden = profiles.length <= 1;
+  pageElement("#" + PROFILE_DIALOG_IDS.export.includeChannels, HTMLInputElement).checked = false;
   modalDialog.open(pageElement("#" + PROFILE_EXPORT_DIALOG_ID, HTMLDialogElement), { opener });
 }
 
@@ -282,15 +267,20 @@ export function executeExport(): void {
     return;
   }
 
-  const url = "/config/profiles/export?profile=" + encodeURIComponent(keys.join(",")) + "&domains=1" +
-    (pageElement("#export-include-channels", HTMLInputElement).checked ? "&channels=1" : "");
+  const query = new URLSearchParams([ [ "profile", keys.join(",") ], [ "domains", "1" ] ]);
+
+  if(pageElement("#" + PROFILE_DIALOG_IDS.export.includeChannels, HTMLInputElement).checked) {
+
+    query.append("channels", "1");
+  }
 
   closeExportModal();
-  window.location.href = url;
+  window.location.href = "/config/profiles/export?" + query.toString();
 }
 
 /**
- * Starts the service packs: the actions of the Import and Export controls and of their dialogs.
+ * Starts the service packs: the actions of the Import and Export controls, of the pack's picker, whose pick Import's press asks for by clicking it, and of their
+ * dialogs.
  */
 export function startServicePacks(): void {
 
@@ -314,14 +304,22 @@ export function startServicePacks(): void {
     void executeImport();
   });
 
+  registerAction(ACTIONS.previewServicePack, (target) => {
+
+    if(target instanceof HTMLInputElement) {
+
+      void previewServicePack(target);
+    }
+  });
+
   registerAction(ACTIONS.startServiceExport, (target) => {
 
     void startServiceExport(target);
   });
 
-  registerAction(ACTIONS.startServiceImport, (target) => {
+  registerAction(ACTIONS.startServiceImport, () => {
 
-    startServiceImport(target);
+    pageElement("#" + PROFILE_IMPORT_PICKER_ID, HTMLInputElement).click();
   });
 
   registerAction(ACTIONS.toggleExportAll, (target) => {

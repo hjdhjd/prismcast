@@ -3,17 +3,18 @@
  * overview.ts: The Overview tab for PrismCast: a dashboard of what is running, what needs attention and where to go next, its live cards built by the builders
  * the page renders them again with, around them the Streams card the status display fills, Connect a player and Shortcuts.
  */
+import { CHANNELS_SUBTAB_GROUP, CONFIG_SUBTAB_GROUP, addressOf, helpAddress, subtabAddressOf } from "./tabGroups.shared.ts";
 import { ICON_ADD, ICON_LOGIN, ICON_TAB_CONFIG, ICON_TAB_LOGS } from "../icons.ts";
 import { OVERVIEW_PLACES, STREAMS_EMPTY_ROW, renderAttentionRows, renderGetStarted, renderOverviewStatus, renderPlayer, renderPlexPlayer, renderStreamsCount,
   renderSystemFacts } from "./overview.shared.ts";
 import { escapeHtml, html, joinMarkup } from "../../utils/index.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { LoginAlertView } from "./loginAlert.shared.ts";
+import type { MainTabId } from "./tabGroups.shared.ts";
 import type { Markup } from "../../utils/index.ts";
 import type { OverviewFacts } from "./overviewFacts.shared.ts";
 import type { OverviewView } from "./overview.shared.ts";
 import type { SystemStatus } from "../../streaming/statusEmitter.shared.ts";
-import { helpAddress } from "./tabGroups.shared.ts";
 
 /* The Overview reads top to bottom as questions in order: is anything wrong, what is playing, and where to go next. The status line and Get started lead,
  * then Needs attention, whose card holds the login alert's lines, which the login alert renders and the status display writes in place, above the rows the facts
@@ -44,10 +45,10 @@ export interface OverviewContentOptions {
 // The Overview's shortcuts: the few destinations a person reaches for most, each with its glyph, its words and the line beneath them.
 const SHORTCUTS: readonly { readonly href: string; readonly icon: Markup; readonly sub: string; readonly title: string }[] = [
 
-  { href: "#channels", icon: ICON_ADD, sub: "Browse what your services carry", title: "Add channels" },
-  { href: "#channels/services", icon: ICON_LOGIN, sub: "Rank them and log in", title: "Services and logins" },
-  { href: "#config/settings", icon: ICON_TAB_CONFIG, sub: "Preset, bitrate, frame rate", title: "Video quality" },
-  { href: "#logs", icon: ICON_TAB_LOGS, sub: "See what PrismCast is doing", title: "Logs" }
+  { href: addressOf("channels" satisfies MainTabId), icon: ICON_ADD, sub: "Browse what your services carry", title: "Add channels" },
+  { href: subtabAddressOf(CHANNELS_SUBTAB_GROUP, "services"), icon: ICON_LOGIN, sub: "Rank them and log in", title: "Services and logins" },
+  { href: subtabAddressOf(CONFIG_SUBTAB_GROUP, "settings"), icon: ICON_TAB_CONFIG, sub: "Preset, bitrate, frame rate", title: "Video quality" },
+  { href: addressOf("logs" satisfies MainTabId), icon: ICON_TAB_LOGS, sub: "See what PrismCast is doing", title: "Logs" }
 ];
 
 /**

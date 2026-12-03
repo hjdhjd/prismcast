@@ -1,8 +1,11 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * services.shared.ts: The custom profile routes' answers and the profile wizard's registries as they cross the wire, which the routes send and the page reads, and
- * the ids of Export and its dialog, which the server renders and the page shows, hides or opens as those answers land.
+ * services.shared.ts: The custom profile routes' answers and the profile wizard's registries as they cross the wire, which the routes send and the page reads, the
+ * bodies the profile routes read untrusted as the page's profile modules post them, the name of the wizard's data block, which the server writes into the page
+ * and the wizard reads, and the ids of Export, of the pack import's picker and of the profile dialogs, which the server renders and the page's profile modules
+ * show, hide, open, fill and read as those answers land.
  */
+import type { DataBlock } from "../dataBlock.shared.ts";
 import type { Markup } from "../../utils/markup.shared.ts";
 
 /**
@@ -17,10 +20,85 @@ export const PROFILE_EXPORT_BUTTON_ID = "export-profiles-btn";
 export const PROFILE_EXPORT_DIALOG_ID = "export-modal";
 
 /**
+ * The ids of the profile dialogs and of the parts the page's profile modules read, which the server passes to each dialog's render and writes into its body:
+ * Export Service Profiles' list and choices, its dialog's own id standing above as the panel reads it; Import Service Pack's dialog and the body its preview
+ * fills; the profile test's dialog, its Check Selectors and the results the check draws; and the profile wizard's dialog, its content, error line and title and
+ * the navigation and save buttons its steps show and hide.
+ */
+export const PROFILE_DIALOG_IDS = {
+
+  export: {
+
+    includeChannels: "export-include-channels",
+    profileList: "export-profile-list",
+    selectAll: "export-select-all",
+    selectAllRow: "export-select-all-row"
+  },
+  import: {
+
+    body: "import-modal-body",
+    dialog: "import-modal"
+  },
+  test: {
+
+    check: "test-check-btn",
+    dialog: "test-modal",
+    results: "test-selector-results"
+  },
+  wizard: {
+
+    back: "wizard-back",
+    content: "wizard-content",
+    dialog: "wizard-modal",
+    error: "wizard-error",
+    next: "wizard-next",
+    save: "wizard-save",
+    saveTest: "wizard-save-test",
+    title: "wizard-title"
+  }
+} as const;
+
+/**
+ * The id of the pack import's hidden picker, which the server renders beside Custom Profiles' Import and whose pick the page previews in Import Service Pack.
+ */
+export const PROFILE_IMPORT_PICKER_ID = "import-pack-file";
+
+/**
+ * The selectors a profile's test checks against the page it opened, by their names.
+ */
+export type TestSelectors = Readonly<Record<string, string>>;
+
+/**
+ * What a save of the profile wizard's profile posts: its domain mappings by domain, the profile's name and the profile.
+ */
+export interface ProfileSaveBody {
+
+  readonly domains: Record<string, Record<string, unknown>>;
+  readonly key: string;
+  readonly profile: Record<string, unknown>;
+}
+
+/**
+ * What a profile test's start posts: the address of the site the test opens.
+ */
+export interface ProfileTestBody {
+
+  readonly url: string;
+}
+
+/**
+ * What a profile test's check posts: the selectors it checks against the page the test opened.
+ */
+export interface ProfileCheckBody {
+
+  readonly selectors: TestSelectors;
+}
+
+/**
  * One field the profile wizard renders and round-trips. The same descriptor shape types both the per-strategy field lists (WIZARD_STRATEGIES) and the flat
  * profile-field registry (WIZARD_FIELDS), so the client renders either from one data-driven convention: a "boolean" field is a checkbox described by its description,
  * a "text" field is an input described by its hint. placeholder is a text-arm convention (a boolean field never carries one). required is honored only by the
- * strategy fields' step-2 validation.
+ * strategy fields' step-2 validation, and selector only by Save & Test, which reads the flagged fields of the chosen strategy and of the profile.
  */
 export interface WizardFieldDescriptor {
 
@@ -41,6 +119,9 @@ export interface WizardFieldDescriptor {
 
   // Whether step-2 validation requires a strategy text field to be non-empty.
   readonly required?: boolean;
+
+  // Whether Save & Test checks the field's text as a CSS selector.
+  readonly selector?: boolean;
 
   // Whether the field is a checkbox ("boolean") or a text input ("text").
   readonly type: "boolean" | "text";
@@ -116,6 +197,11 @@ export interface ProfileWizardData {
   // The channel selection strategies the second step offers.
   readonly strategies: readonly WizardStrategy[];
 }
+
+/**
+ * The profile wizard's data block's name.
+ */
+export const PROFILE_WIZARD_DATA: DataBlock<ProfileWizardData> = { id: "profile-wizard-data" };
 
 /**
  * A stored domain mapping as the profiles route lists it, which the wizard writes back whole, so every field it does not render round-trips as it stands.

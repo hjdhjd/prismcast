@@ -52,6 +52,20 @@ const statusEmitter = new EventEmitter() as StatusEmitter;
 statusEmitter.setMaxListeners(100);
 
 /**
+ * Counts how long a stream has run at a monotonic reading: the seconds from its monotonic start to the reading, rounded to the nearest whole second. The start
+ * and the reading are each the Clock port's monotonic milliseconds, so a step of the server's clock moves no count. Every running time the server sends reads it,
+ * so each send carries the count as it stands when it is sent: the monitor's statuses (emitStatusUpdate and emitNativeStatus), a new stream's first status and a
+ * switched stream's status in hls.ts, and the stream listing and the snapshot a connecting page receives in routes/streams.ts.
+ * @param startMonotonic - The stream's monotonic start, its registry entry's, in milliseconds.
+ * @param nowMonotonic - The clock's monotonic reading at the send, in milliseconds.
+ * @returns The stream's running time, in whole seconds.
+ */
+export function streamDurationAt(startMonotonic: number, nowMonotonic: number): number {
+
+  return Math.round((nowMonotonic - startMonotonic) / 1000);
+}
+
+/**
  * Creates the initial StreamStatus object for a new stream. This provides a consistent starting state with all health metrics at their default values.
  * @param options - The stream initialization options.
  * @returns The initial stream status.
@@ -61,6 +75,7 @@ export function createInitialStreamStatus(options: {
   captureBitrateMode?: Nullable<VideoBitrateMode>;
   captureCodec?: Nullable<string>;
   channelName: Nullable<string>;
+  duration?: number;
   hardwareAccelerated?: boolean;
   logoUrl?: string;
   numericStreamId: number;
@@ -84,7 +99,7 @@ export function createInitialStreamStatus(options: {
     clientCount: 0,
     clients: [],
     currentTime: 0,
-    duration: 0,
+    duration: options.duration ?? 0,
     escalationLevel: 0,
     hardwareAccelerated: options.hardwareAccelerated ?? false,
     health: "healthy",

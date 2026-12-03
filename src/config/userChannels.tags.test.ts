@@ -2,11 +2,23 @@
  *
  * userChannels.tags.test.ts: Direct unit tests for the tag canonicalization helpers - sortTags and parseTagInput. Both are exported and used as the single source
  * of truth for tag ordering and form-input parsing. Asserting their pure-function semantics here means a regression in either is caught locally rather than via
- * indirect failure in the channels normalizer or the bulk-tag handlers.
+ * indirect failure in the channels normalizer or the bulk-tag handlers. sortTags's English order on a host whose own locale orders a letter apart is read in a
+ * child process started under that locale.
  */
 import { describe, test } from "node:test";
 import { parseTagInput, sortTags } from "./userChannels.ts";
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+
+// The bound on a child that imports the module and sorts the row's tags. It is many times what that takes, and it sits under the runner's per-test timeout so a
+// row reports a child that never ended itself.
+const CHILD_BOUND_MS = 10000;
+
+// The locale the host-locale row starts its child under, one whose alphabet reads aa as a letter placed after z.
+const DANISH_LOCALE = "da_DK.UTF-8";
+
+const execFileAsync = promisify(execFile);
 
 describe("sortTags", () => {
 
@@ -19,16 +31,17 @@ describe("sortTags", () => {
     assert.deepEqual(input, [ "Sports", "News" ], "input unchanged");
   });
 
-  test("sorts case-insensitively (locale-aware)", () => {
+  test("sorts in the one tag order, the English collation's, which orders letters before case", () => {
 
-    /* The sort uses localeCompare with sensitivity: "base" so "apple" and "Banana" compare correctly across cases. Alphabetical, not ASCII.
+    /* The sort compares through the one English collation, which orders letters before case, so "apple" and "Banana" compare correctly across cases.
+     * Alphabetical, not ASCII.
      */
     assert.deepEqual(sortTags([ "Banana", "apple", "Cherry" ]), [ "apple", "Banana", "Cherry" ]);
   });
 
   test("preserves the casing of each tag's actual value", () => {
 
-    /* Sort is case-insensitive but the values themselves are returned verbatim - we order them, we don't lowercase them.
+    /* The sort orders letters before case, and the values themselves are returned verbatim - we order them, we don't lowercase them.
      */
     const result = sortTags([ "BBB", "aaa", "CCC" ]);
 
@@ -66,6 +79,35 @@ describe("sortTags", () => {
      * ordering and dedup should compose the two helpers explicitly.
      */
     assert.deepEqual(sortTags([ "Sports", "Sports", "News" ]), [ "News", "Sports", "Sports" ]);
+  });
+
+  test("orders tags that differ by case alone one way, the lowercase one first, whatever order they arrive in", () => {
+
+    assert.deepEqual([ sortTags([ "News", "news" ]), sortTags([ "news", "News" ]) ], [ [ "news", "News" ], [ "news", "News" ] ]);
+  });
+
+  test("orders tags in English on a host whose own comparison places a letter apart, read in a child started under that locale", async (t) => {
+
+    // The child runs as a plain process rather than as one of the runner's test processes, so the runner's marker for those is not passed on. It imports the
+    // module and calls sortTags itself, so the row reads the sort every write path stores through rather than the shared comparison alone.
+    const env: NodeJS.ProcessEnv = { ...process.env, LC_ALL: DANISH_LOCALE };
+
+    delete env["NODE_TEST_CONTEXT"];
+
+    const script = "const { sortTags } = await import(" + JSON.stringify(new URL("./userChannels.ts", import.meta.url).href) + ");\n" +
+      "console.log(JSON.stringify({ host: \"aa\".localeCompare(\"z\"), tags: sortTags([ \"Zebra\", \"Aardvark\" ]) }));\n";
+    const { stdout } = await execFileAsync(process.execPath, [ "--input-type=module", "--eval", script ], { env, timeout: CHILD_BOUND_MS });
+    const reading = JSON.parse(stdout) as { host: number; tags: string[] };
+
+    // A host whose ICU reads no locale from the environment, or carries no Danish, compares as English does, and there the row would check nothing.
+    if(reading.host <= 0) {
+
+      t.skip("The child's own comparison under " + DANISH_LOCALE + " places aa ahead of z, so this host cannot tell the English collation from its own.");
+
+      return;
+    }
+
+    assert.deepEqual(reading.tags, [ "Aardvark", "Zebra" ], "sortTags orders the tags in English, whatever the host's locale");
   });
 });
 
@@ -116,7 +158,7 @@ describe("parseTagInput", () => {
   test("deduplicates case-sensitively (Sports and sports both survive as distinct)", () => {
 
     /* The Set + map(t.trim()) construction is case-sensitive so "Sports" and "sports" are two different tags. Both survive; sortTags orders them next to each
-     * other (case-insensitive sort) but preserves both casings.
+     * other (the English collation orders letters before case) but preserves both casings.
      */
     const result = parseTagInput("Sports, sports, SPORTS");
 
@@ -129,7 +171,7 @@ describe("parseTagInput", () => {
     assert.deepEqual(parseTagInput("Sports, Sports"), ["Sports"]);
   });
 
-  test("sorts alphabetically (case-insensitive)", () => {
+  test("sorts alphabetically in the one tag order", () => {
 
     assert.deepEqual(parseTagInput("Zebra, apple, Banana"), [ "apple", "Banana", "Zebra" ]);
   });

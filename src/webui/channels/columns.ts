@@ -3,8 +3,10 @@
  * columns.ts: What the channel table shows: its optional columns, which the column picker saves as a display preference, and its disabled channels, which Show
  * disabled keeps in the browser's storage.
  */
-import { safeStorageGet, safeStorageRemove, safeStorageSet } from "../kit/storage.ts";
+import { QUICK_ACTION_IDS, SHOW_DISABLED } from "../../routes/config/channels/menus.shared.ts";
+import { safeStorageGetFlag, safeStorageSetFlag } from "../kit/storage.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import type { Nullable } from "../../types/common.shared.ts";
 import { attributeOf } from "../kit/dom.ts";
 import { persistDisplayPrefs } from "../kit/displayPrefs.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
@@ -12,34 +14,46 @@ import { registerAction } from "../kit/actionRegistry.ts";
 // The storage key Show disabled keeps its choice under, present only while it shows them.
 const SHOW_DISABLED_KEY = "prismcast-show-disabled-channels";
 
-// The Quick Actions section each optional column gates, by the column's field.
-const QUICK_ACTIONS: Readonly<Record<string, string>> = { channelNumber: "quick-action-autonumber", hdhrEnabled: "quick-action-hdhr" };
+// The Quick Actions section each optional column gates, by the column's field, which a picker box of any column indexes and the shared divider counts.
+const QUICK_ACTIONS: Readonly<Record<string, string>> = QUICK_ACTION_IDS.sections;
 
 // The optional columns the server last accepted: the ones the served picker checks as the page loads, and then the ones each save that lands sent.
 let savedColumns: readonly string[] = [];
+
+// Show disabled's box and the channel table, each null on a page without it, which the toggle and the start-up each read once and hand the applier.
+function showDisabledElements(): { readonly box: Nullable<HTMLInputElement>; readonly table: Nullable<Element> } {
+
+  const box = document.getElementById(SHOW_DISABLED.box);
+
+  return { box: (box instanceof HTMLInputElement) ? box : null, table: document.querySelector(".channel-table") };
+}
+
+// Show or hide the disabled predefined channels, writing the table's class and Show disabled's box each where it stands: the one applier the toggle and the
+// start-up share, which leaves the stored choice to the toggle.
+function applyShowDisabled({ box, show, table }: { readonly box: Nullable<HTMLInputElement>; readonly show: boolean; readonly table: Nullable<Element> }): void {
+
+  table?.classList.toggle(SHOW_DISABLED.hidingClass, !show);
+
+  if(box) {
+
+    box.checked = show;
+  }
+}
 
 /**
  * Shows or hides the disabled predefined channels as Show disabled reads, and keeps the choice.
  */
 export function toggleDisabledVisibility(): void {
 
-  const table = document.querySelector(".channel-table");
-  const checkbox = document.getElementById("show-disabled-toggle");
+  const { box, table } = showDisabledElements();
 
-  if(!table || !(checkbox instanceof HTMLInputElement)) {
+  if(!table || !box) {
 
     return;
   }
 
-  if(checkbox.checked) {
-
-    table.classList.remove("hide-disabled");
-    safeStorageSet(SHOW_DISABLED_KEY, "true");
-  } else {
-
-    table.classList.add("hide-disabled");
-    safeStorageRemove(SHOW_DISABLED_KEY);
-  }
+  applyShowDisabled({ box, show: box.checked, table });
+  safeStorageSetFlag(SHOW_DISABLED_KEY, box.checked);
 }
 
 // The column picker's boxes, none when the page has no picker.
@@ -98,22 +112,30 @@ function showColumn(table: Element, checkbox: HTMLInputElement): void {
 
   table.classList.toggle("hide-" + attributeOf(checkbox, "data-col-class"), !checkbox.checked);
 
-  const section = QUICK_ACTIONS[attributeOf(checkbox, "data-col-field")];
+  const field = attributeOf(checkbox, "data-col-field");
+  const section = QUICK_ACTIONS[field];
+
+  // The Tags column's section and its own divider show and hide together, outside the shared divider's count, so only the boxes of the sections it counts move
+  // it. A page served while the tag vocabulary holds no tag carries neither Tags element, and an element the page lacks is passed over.
+  const gated = (field === "tags") ? Object.values(QUICK_ACTION_IDS.tags) : (section ? [section] : []);
+
+  for(const id of gated) {
+
+    const element = document.getElementById(id);
+
+    if(element) {
+
+      element.hidden = !checkbox.checked;
+    }
+  }
 
   if(!section) {
 
     return;
   }
 
-  const element = document.getElementById(section);
-
-  if(element) {
-
-    element.hidden = !checkbox.checked;
-  }
-
-  const divider = document.getElementById("quick-action-divider");
-  const anyVisible = (document.getElementById("quick-action-autonumber")?.hidden !== true) || (document.getElementById("quick-action-hdhr")?.hidden !== true);
+  const divider = document.getElementById(QUICK_ACTION_IDS.divider);
+  const anyVisible = Object.values(QUICK_ACTIONS).some((id) => document.getElementById(id)?.hidden !== true);
 
   if(divider) {
 
@@ -129,16 +151,9 @@ export function startColumns(): void {
 
   savedColumns = checkedColumns();
 
-  if(safeStorageGet(SHOW_DISABLED_KEY) === "true") {
+  if(safeStorageGetFlag(SHOW_DISABLED_KEY)) {
 
-    const checkbox = document.getElementById("show-disabled-toggle");
-
-    document.querySelector(".channel-table")?.classList.remove("hide-disabled");
-
-    if(checkbox instanceof HTMLInputElement) {
-
-      checkbox.checked = true;
-    }
+    applyShowDisabled({ ...showDisabledElements(), show: true });
   }
 
   registerAction(ACTIONS.toggleColumn, (target) => {

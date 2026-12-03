@@ -2,10 +2,13 @@
  *
  * settings.ts: Settings UI and route handlers for the PrismCast configuration interface.
  */
+import { ACTIONS, actionAttribute } from "../clientActions.shared.ts";
 import { ADVANCED_TAB, SETTINGS_TAB } from "../../config/uiTabs.shared.ts";
 import type { ApplyConfigurationResult, RestartResult } from "./save.ts";
 import type { ApplyResult, ChangeRejection, ConfigChange, ConfigChangePartition } from "../../config/reactivity.ts";
 import { CAPTURE_BASELINE_CODEC, RECOGNIZED_CODECS } from "../../types/index.ts";
+import { CHECKBOX_LIST_ATTRIBUTE, CHECKBOX_LIST_GRID_CLASS, DEFAULT_VALUE_ATTRIBUTE, DEPENDS_DISABLED_CLASS, DEPENDS_ON_ATTRIBUTE, PENDING_KIND_ATTRIBUTE,
+  PENDING_PATH_ATTRIBUTE, formatSettingCount, writeCheckboxList } from "./vocabulary.shared.ts";
 import { CONFIG_METADATA, DEFAULTS, getEnvOverrides, getNestedValue, getSettingsSections, getUITabs, isEqualToDefault, isSchemaVersion,
   migrateConfigDocument, readConfig, setNestedValue } from "../../config/userConfig.ts";
 import type { CaptureCodec, Config, Nullable } from "../../types/index.ts";
@@ -13,16 +16,16 @@ import { ConfigurationRejectedError, getCaptureCodecAllowlist, getConfigurationG
   validateNumber } from "../../config/index.ts";
 import type { Express, Request, Response } from "express";
 import { LOG, escapeHtml, html, isPlainObject, isRunningAsService, joinMarkup, sanitizeString, serializeAttrs, stringifySorted } from "../../utils/index.ts";
-import { PENDING_KIND_ATTRIBUTE, PENDING_PATH_ATTRIBUTE, formatSettingCount } from "./vocabulary.shared.ts";
 import type { PendingMarker, SettingsSave } from "./settings.shared.ts";
+import { SETTINGS_EXPORT_FILE_NAME, generateSettingModifiedDot, generateSettingResetButton, settingFieldId } from "./settings.shared.ts";
 import type { SettingMetadata, SettingsSection, UserConfig } from "../../config/userConfig.ts";
 import { applyConfigurationChange, describeConfigurationOutcome, scheduleRestartExit } from "./save.ts";
 import { getEffectiveCaptureCodec, isCaptureCodecSupported, resolveVideoBitrateMode } from "../../streaming/codec.ts";
 import { readRequestBody, sendErrorResponse, sendFormErrors, sendSuccess, sendValidationError } from "./http/envelope.ts";
-import { ACTIONS } from "../clientActions.shared.ts";
 import type { Markup } from "../../utils/index.ts";
 import { REACTIVITY_BADGES } from "./vocabulary.ts";
 import { VIDEO_QUALITY_PRESETS } from "../../config/presets.ts";
+import { agreeing } from "../../utils/words.shared.ts";
 import { defaultServiceOrder } from "../../config/services.ts";
 import { generateBadge } from "../components.shared.ts";
 import { getConfigFilePath } from "../../config/paths.ts";
@@ -185,10 +188,10 @@ function toDisplayValue(value: unknown, setting: SettingMetadata): Nullable<numb
     return null;
   }
 
-  // Array values (e.g., checkboxList) are serialized as JSON for the hidden input's value attribute.
+  // Array values (e.g., checkboxList) are written as a checkbox list's hidden input holds its value.
   if(Array.isArray(value)) {
 
-    return JSON.stringify(value);
+    return writeCheckboxList(value);
   }
 
   if((typeof value === "number") && setting.displayDivisor) {
@@ -252,7 +255,7 @@ function formatUnitForValue(value: number, unit: string): string {
     return unit;
   }
 
-  return (value === 1) ? forms.singular : forms.plural;
+  return agreeing(value, forms.singular, forms.plural);
 }
 
 /**
@@ -491,7 +494,7 @@ function generateSettingField(options: SettingFieldOptions): Markup {
   const { currentValue, defaultValue, disabledReason, envOverride, pending, setting } = options;
 
   const isDisabled = (envOverride !== undefined) || (disabledReason !== undefined);
-  const inputId = escapeHtml(setting.path.replaceAll(".", "-"));
+  const inputId = escapeHtml(settingFieldId(setting.path));
   const inputName = escapeHtml(setting.path);
   const isModified = !isDisabled && !isEqualToDefault(currentValue, defaultValue);
 
@@ -513,14 +516,14 @@ function generateSettingField(options: SettingFieldOptions): Markup {
   // Check if this setting depends on a boolean toggle the saved configuration turns off. The depends-disabled class applies a visual grey-out without actually
   // disabling the inputs, so values are still submitted during save. The toggle is read from the saved configuration every field renders from, so the grey-out
   // agrees with the toggle the form shows.
-  const dependsOnId = setting.dependsOn ? setting.dependsOn.replaceAll(".", "-") : undefined;
+  const dependsOnId = setting.dependsOn ? settingFieldId(setting.dependsOn) : undefined;
   const isDependencyDisabled = setting.dependsOn ? !getNestedValue(getLoadedConfiguration(), setting.dependsOn) : false;
 
   // A group whose toggle is off carries the grey-out. A changed field shows its dot and a locked one its disabled control and notice, so neither marks the group.
-  const groupClass = isDependencyDisabled ? "form-group depends-disabled" : "form-group";
+  const groupClass = isDependencyDisabled ? html("form-group ", DEPENDS_DISABLED_CLASS) : "form-group";
 
   // Build the opening div with optional data-depends-on attribute for client-side toggle behavior.
-  const dependsAttr = dependsOnId ? html(" data-depends-on=\"", escapeHtml(dependsOnId), "\"") : "";
+  const dependsAttr = dependsOnId ? html(" ", DEPENDS_ON_ATTRIBUTE, "=\"", escapeHtml(dependsOnId), "\"") : "";
 
   // A row whose control is a checkbox is a checkbox row, as the channel forms' checkbox rows are, so in a narrow form it keeps its box beside its words.
   const rowClass = isCheckbox ? "form-row form-row-checkbox" : "form-row";
@@ -535,7 +538,7 @@ function generateSettingField(options: SettingFieldOptions): Markup {
   // Add modified indicator before label text.
   if(isModified) {
 
-    lines.push(html("<span class=\"modified-dot\" title=\"Modified from default\"></span>"));
+    lines.push(generateSettingModifiedDot());
   }
 
   lines.push(escapeHtml(setting.label));
@@ -578,8 +581,7 @@ function generateSettingField(options: SettingFieldOptions): Markup {
 
   if(isModified) {
 
-    lines.push(html("<button type=\"button\" class=\"btn-reset\" data-click-action=\"", ACTIONS.resetSetting, "\" data-setting-path=\"", escapeHtml(setting.path),
-      "\" title=\"Reset to default\" aria-label=\"Reset to default\">&#8635;</button>"));
+    lines.push(generateSettingResetButton(setting.path));
   }
 
   // A unit stands inside its field: the control and its unit share one wrapper, which the stylesheet draws as the field's box around the two of them.
@@ -595,7 +597,7 @@ function generateSettingField(options: SettingFieldOptions): Markup {
       html("class=\"form-select", isWideField(setting) ? " field-wide" : "", "\""),
       html("id=\"", inputId, "\""),
       html("name=\"", inputName, "\""),
-      html("data-default=\"", escapeHtml(String(displayDefault ?? "")), "\"")
+      html(DEFAULT_VALUE_ATTRIBUTE, "=\"", escapeHtml(String(displayDefault ?? "")), "\"")
     ];
 
     if(isDisabled) {
@@ -635,7 +637,7 @@ function generateSettingField(options: SettingFieldOptions): Markup {
       html("id=\"", inputId, "\""),
       html("name=\"", inputName, "\""),
       html("value=\"true\""),
-      html("data-default=\"", escapeHtml(defaultStr), "\"")
+      html(DEFAULT_VALUE_ATTRIBUTE, "=\"", escapeHtml(defaultStr), "\"")
     ];
 
     if(isChecked) {
@@ -660,13 +662,13 @@ function generateSettingField(options: SettingFieldOptions): Markup {
     // listItemsKey identifies which provider function in LIST_ITEM_PROVIDERS to call for the checkbox items.
     const currentArray = Array.isArray(currentValue) ? currentValue as string[] : [];
     const defaultArray = Array.isArray(defaultValue) ? defaultValue as string[] : [];
-    const hiddenValue = escapeHtml(JSON.stringify(currentArray));
-    const hiddenDefault = escapeHtml(JSON.stringify(defaultArray));
+    const hiddenValue = escapeHtml(writeCheckboxList(currentArray));
+    const hiddenDefault = escapeHtml(writeCheckboxList(defaultArray));
 
     lines.push(html("<input type=\"hidden\" id=\"", inputId, "\" name=\"", inputName, "\" value=\"", hiddenValue,
-      "\" data-default=\"", hiddenDefault, "\" data-checkbox-list>"));
+      "\" ", DEFAULT_VALUE_ATTRIBUTE, "=\"", hiddenDefault, "\" ", CHECKBOX_LIST_ATTRIBUTE, ">"));
 
-    lines.push(html("<div class=\"checkbox-list-grid\">"));
+    lines.push(html("<div class=\"", CHECKBOX_LIST_GRID_CLASS, "\">"));
 
     for(const item of listItemsOf(setting)) {
 
@@ -677,7 +679,7 @@ function generateSettingField(options: SettingFieldOptions): Markup {
 
       lines.push(html("<label class=\"", isDisabled ? "checkbox-list-item checkbox-list-item-disabled" : "checkbox-list-item", "\">"));
       lines.push(html("<input type=\"checkbox\" value=\"", escapeHtml(item.value), "\"", checked, isDisabled ? " disabled" : "",
-        " data-change-action=\"", ACTIONS.updateCheckboxList, "\"> ", escapeHtml(item.label), item.fixed ? " (always enabled)" : ""));
+        " ", actionAttribute("change", ACTIONS.updateCheckboxList), "> ", escapeHtml(item.label), item.fixed ? " (always enabled)" : ""));
 
       if(item.disabled && item.disabledReason) {
 
@@ -714,7 +716,7 @@ function generateSettingField(options: SettingFieldOptions): Markup {
       html("type=\"", inputType, "\""),
       html("id=\"", inputId, "\""),
       html("name=\"", inputName, "\""),
-      html("data-default=\"", escapeHtml(String(displayDefault ?? "")), "\"")
+      html(DEFAULT_VALUE_ATTRIBUTE, "=\"", escapeHtml(String(displayDefault ?? "")), "\"")
     ];
 
     // Add value.
@@ -1282,7 +1284,7 @@ export function setupSettingsRoutes(app: Express): void {
       const result = await readConfig();
 
       res.setHeader("Content-Type", "application/json");
-      res.setHeader("Content-Disposition", "attachment; filename=\"prismcast-config.json\"");
+      res.setHeader("Content-Disposition", "attachment; filename=\"" + SETTINGS_EXPORT_FILE_NAME + "\"");
       res.send(stringifySorted(result.config) + "\n");
     } catch(error) {
 

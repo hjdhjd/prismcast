@@ -119,6 +119,33 @@ describe("POST /config/tags - create tag", () => {
 
     assert.equal(response.status, 400, "empty tag should reject");
   });
+
+  test("the stored registry keeps the one tag order through a later write that passes the registry through", async () => {
+
+    /* A create stores the registry sorted, and every later write reads the file back before it writes, so the registry a channel write passes through stores the
+     * order the read gave it. A lowercase and a capitalized name tell the one tag order, the English collation's, apart from a sort by code unit.
+     */
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const app = await bootApp(ctx);
+
+    for(const tag of [ "Zeta", "alpha" ]) {
+
+      // eslint-disable-next-line no-await-in-loop -- Each create's write lands before the next reads the file.
+      await postJson(app, "/config/tags", { tag });
+    }
+
+    await mutateChannels((data) => {
+
+      data.channels["unrelated-write"] = { name: "Unrelated Write", url: "https://example.test/unrelated" };
+    });
+
+    const persisted = await readPersistedJson(ctx, "channels.json") as { tagRegistry?: { tags: string[] } };
+
+    assert.deepEqual(persisted.tagRegistry?.tags, [ "alpha", "Zeta" ], "the registry reads in the one tag order after the unrelated write");
+  });
 });
 
 describe("DELETE /config/tags/:tag - delete tag", () => {

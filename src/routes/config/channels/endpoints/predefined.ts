@@ -7,18 +7,35 @@
  * record itself (a predefined channel has no mutable record to toggle).
  */
 import type { Express, Request, Response } from "express";
-import { LOG, readTextField } from "../../../../utils/index.ts";
+import { LOG, assertNever, capitalize, readTextField } from "../../../../utils/index.ts";
 import { UNSAVED_CHANGE_WARNING, readRequestBody, sendSuccess, sendValidationError } from "../../http/envelope.ts";
 import { disablePredefinedChannels, enablePredefinedChannels, getEastWithPacificPredefinedKeys, getPacificPredefinedKeys, getPredefinedChannels,
   isPredefinedChannel, restoreDisabledPredefined } from "../../../../config/userChannels.ts";
 import { readSignedRecord, signRecord } from "../../http/signedRecord.ts";
 import type { ChannelsRestored } from "./restore.shared.ts";
 import type { ListChange } from "../../../../config/userChannels.ts";
+import { PREDEFINED_SCOPES } from "../menus.shared.ts";
+import type { PredefinedScope } from "../menus.shared.ts";
 import type { UndoableAnswer } from "../../http/envelope.shared.ts";
 import { restoredMessage } from "./restore.ts";
 import { route } from "../http/handler.ts";
 
-type BulkScope = "all" | "east" | "pacific";
+// The refusal of a bulk toggle whose scope names none, composed from the scope table's keys in the table's order, each quoted, so the sentence names every scope
+// the route accepts.
+const SCOPE_REFUSAL = "Scope must be " +
+  new Intl.ListFormat("en", { type: "disjunction" }).format(Object.keys(PREDEFINED_SCOPES).map((scope) => "'" + scope + "'")) + ".";
+
+/**
+ * Reads whether a bulk toggle's scope, as the untrusted body carries it, names a predefined scope: a string the scope table holds as its own key. The string is
+ * tested as one, because an own-key test converts what it is given to a key's name and so reads an array holding one key as that key, and the key is tested as
+ * the table's own, because a name every object inherits names no scope.
+ * @param scope - The body's scope.
+ * @returns Whether the scope names a predefined scope.
+ */
+function isPredefinedScope(scope: unknown): scope is PredefinedScope {
+
+  return (typeof scope === "string") && Object.hasOwn(PREDEFINED_SCOPES, scope);
+}
 
 /**
  * Registers the predefined-toggle endpoints on the Express application.
@@ -72,7 +89,7 @@ export function registerPredefinedRoutes(app: Express): void {
    */
   app.post("/config/channels/bulk-toggle-predefined", route("toggle channels", async (req: Request, res: Response) => {
 
-    const body = readRequestBody<{ enabled?: boolean; scope?: string }>(req, res);
+    const body = readRequestBody<{ enabled?: boolean; scope?: unknown }>(req, res);
 
     if(!body) {
 
@@ -80,7 +97,7 @@ export function registerPredefinedRoutes(app: Express): void {
     }
 
     const enabled = body.enabled;
-    const scope = body.scope as BulkScope | undefined;
+    const scope = body.scope;
 
     if(typeof enabled !== "boolean") {
 
@@ -89,9 +106,9 @@ export function registerPredefinedRoutes(app: Express): void {
       return;
     }
 
-    if((scope !== "all") && (scope !== "pacific") && (scope !== "east")) {
+    if(!isPredefinedScope(scope)) {
 
-      sendValidationError(res, "Scope must be 'all', 'pacific', or 'east'.");
+      sendValidationError(res, SCOPE_REFUSAL);
 
       return;
     }
@@ -115,11 +132,17 @@ export function registerPredefinedRoutes(app: Express): void {
         break;
       }
 
-      default: {
+      case "all": {
 
         targetKeys = Object.keys(getPredefinedChannels());
 
         break;
+      }
+
+      // Every scope the scope table holds has its own case, so a scope added to the table fails to compile here until it does.
+      default: {
+
+        assertNever(scope);
       }
     }
 
@@ -127,9 +150,7 @@ export function registerPredefinedRoutes(app: Express): void {
     // inline branches - the helpers handle the subtractive/additive set manipulation and the CONFIG sync.
     const { change, persisted } = await (enabled ? enablePredefinedChannels(targetKeys) : disablePredefinedChannels(targetKeys));
 
-    const scopeLabel = (scope === "all") ? "All" : (scope === "pacific") ? "Pacific" : "East";
-
-    LOG.info("%s predefined channels %s (%d affected).", scopeLabel, enabled ? "enabled" : "disabled", targetKeys.length);
+    LOG.info("%s predefined channels %s (%d affected).", capitalize(scope), enabled ? "enabled" : "disabled", targetKeys.length);
 
     sendSuccess(res, { affectedKeys: targetKeys,
       data: (((change.added.length + change.removed.length) === 0) ? {} : { previous: signRecord("disabledPredefined", change) }) satisfies UndoableAnswer,

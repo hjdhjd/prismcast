@@ -4,10 +4,11 @@
  * function of the address the page was reached at, the facts, the login alert's view and the system status, so each row hands it literal inputs and reads the
  * places the status display writes into, the addresses Connect a player gives, and the escaping of a version the package registry sent.
  */
+import type { OverviewFacts, OverviewService } from "./overviewFacts.shared.ts";
 import { describe, test } from "node:test";
-import { renderAttentionRows, renderSystemFacts } from "./overview.shared.ts";
+import { renderAttentionRows, renderGetStarted, renderOverviewStatus, renderSystemFacts } from "./overview.shared.ts";
 import type { LoginAlertView } from "./loginAlert.shared.ts";
-import type { OverviewFacts } from "./overviewFacts.shared.ts";
+import type { OverviewView } from "./overview.shared.ts";
 import type { SystemStatus } from "../../streaming/statusEmitter.shared.ts";
 import assert from "node:assert/strict";
 import { generateOverviewContent } from "./overview.ts";
@@ -107,5 +108,68 @@ describe("the System card and Needs attention's update row", () => {
     assert.equal(renderAttentionRows({ facts: FACTS, figuresInMarkup: true, logins: 0, system: SYSTEM, uptime: 600 }), "", "and raises no update row");
     assert.match(renderSystemFacts(update), /1\.1\.0 available/, "an available update names its version");
     assert.match(renderAttentionRows(update), /PrismCast v1\.1\.0 is available/, "and raises its row");
+  });
+});
+
+describe("the Overview's sentences whose words agree with a count", () => {
+
+  /* The status line, Get started's login step and the System card's services fact each choose their words by a count, and the captures render the Overview of a
+   * fresh data directory alone, so each sentence is read here at one and at two. Get started shows while it is not done, with setup completed so the services
+   * step holds, and the System card reads the same facts.
+   */
+
+  // A chosen service by its name, needing a login or logged in.
+  const service = (name: string, needsLogin: boolean): OverviewService => ({ name, needsLogin, tag: name.toLowerCase() });
+
+  // The chosen services at one and at two, and a site that needs a login of its own.
+  const ONE = ["NBC"];
+  const TWO = [ "Hulu", "NBC" ];
+  const SITE = "Example Site";
+
+  // The Overview's view of the facts, with how many services the login alert names.
+  const viewOf = (facts: OverviewFacts, logins = 0): OverviewView => ({ facts, figuresInMarkup: true, logins, system: SYSTEM, uptime: 600 });
+
+  // Get started's facts, its steps shown, with the chosen services and the sites that need a login.
+  const startedFacts = (services: readonly OverviewService[], sitesNeedingLogin: readonly string[] = []): OverviewFacts => {
+
+    return { ...FACTS, getStartedDone: false, services: [...services], sitesNeedingLogin: [...sitesNeedingLogin] };
+  };
+
+  // The status line's title, the words beneath Get started's login step, and the System card's services fact, each read from the markup that holds it.
+  const statusTitle = (view: OverviewView): string => /<h2 class="overview-status-title">([^<]*)<\/h2>/.exec(renderOverviewStatus(view))?.[1] ?? "";
+  const loginStepWords = (facts: OverviewFacts): string => {
+
+    return /Log in to your services<\/span><span class="overview-row-sub">([^<]*)<\/span>/.exec(renderGetStarted(facts))?.[1] ?? "";
+  };
+  const servicesFact = (facts: OverviewFacts): string => /<dt>Services<\/dt><dd><a href="[^"]*">([^<]*)<\/a><\/dd>/.exec(renderSystemFacts(viewOf(facts)))?.[1] ?? "";
+
+  test("the status line counts the things that need attention", () => {
+
+    assert.equal(statusTitle(viewOf(FACTS, 1)), "1 thing needs your attention");
+    assert.equal(statusTitle(viewOf(FACTS, 2)), "2 things need your attention");
+  });
+
+  test("Get started's login step names the chosen services that still need a login", () => {
+
+    assert.equal(loginStepWords(startedFacts(ONE.map((name) => service(name, true)))), "0 of 1 logged in. NBC still needs a login.");
+    assert.equal(loginStepWords(startedFacts(TWO.map((name) => service(name, true)))), "0 of 2 logged in. Hulu and NBC still need a login.");
+  });
+
+  test("Get started's login step says the chosen services are logged in, ahead of a site that still needs a login", () => {
+
+    assert.equal(loginStepWords(startedFacts(ONE.map((name) => service(name, false)), [SITE])), "NBC is logged in. Example Site still needs a login.");
+    assert.equal(loginStepWords(startedFacts(TWO.map((name) => service(name, false)), [SITE])), "All 2 services are logged in. Example Site still needs a login.");
+  });
+
+  test("Get started's login step says the chosen services are logged in while no site needs a login", () => {
+
+    assert.equal(loginStepWords(startedFacts(ONE.map((name) => service(name, false)))), "Logged in.");
+    assert.equal(loginStepWords(startedFacts(TWO.map((name) => service(name, false)))), "All 2 are logged in.");
+  });
+
+  test("the System card's services fact says the chosen services are logged in", () => {
+
+    assert.equal(servicesFact(startedFacts(ONE.map((name) => service(name, false)))), "1, logged in");
+    assert.equal(servicesFact(startedFacts(TWO.map((name) => service(name, false)))), "2, all logged in");
   });
 });

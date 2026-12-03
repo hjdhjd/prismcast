@@ -19,7 +19,7 @@ usePageTestCatalog();
 const { EDIT_FORM_REQUEST, SERVICE_BOXES, clickRowAction, createUserChannel, dialogOpen, excludeFromHdhr, failHeld, hdhrBoxChecked, heldRequestCount,
   hiddenOf, holdRequests, installFetchSpy, isFocused, openEditForm, openEditor, releaseHeld, routeFetch, rowHdhrRendered, saveCellEditor, servedDialog, settled,
   showChannelsTab, valueOf } = await import("./config-runtime.helpers.ts");
-const { answerQuestion, holdUndoDismissal, readQuestion } = await import("./config-runtime.helpers.ts");
+const { answerQuestion, holdActionDismissal, readQuestion } = await import("./config-runtime.helpers.ts");
 const { QUESTION_IDS } = await import("../../../../src/routes/root/question.shared.ts");
 const { openLandingPage } = await import("../../../helpers/dom.helpers.ts");
 const { ACTIONS } = await import("../../../../src/routes/clientActions.shared.ts");
@@ -70,6 +70,18 @@ function recordFocusCalls(ctx: DisposableDomTestContext): void {
     "return focus.call(this, options); }; })();");
 }
 
+/**
+ * Sets the served picker's box of a column and runs the column toggle on it, as a click on the box does.
+ * @param ctx - The DOM test context.
+ * @param field - The column's field.
+ * @param checked - Whether the box ends checked.
+ */
+function clickColumnBox(ctx: DisposableDomTestContext, field: string, checked: boolean): void {
+
+  ctx.evaluate("(() => { const cb = document.querySelector('.column-picker-menu input[data-col-field=\"" + field + "\"]'); cb.checked = " + String(checked) +
+    "; window.harnessExports.toggleColumn(cb); })();");
+}
+
 describe("channels/editor: revertChannel", () => {
 
   test("POSTs /config/channels/<encoded-key>/revert at once, its toast offering Undo", async () => {
@@ -97,7 +109,7 @@ describe("channels/editor: revertChannel", () => {
 
     assert.equal(rowHdhrRendered(ctx, "abc"), false, "precondition: the override takes the channel out of the lineup");
 
-    holdUndoDismissal(ctx);
+    holdActionDismissal(ctx);
     ctx.evaluate("window.harnessExports.revertChannel('abc')");
     await ctx.flushAsync();
 
@@ -260,6 +272,23 @@ describe("channels/inlineEdit: toggleHdhr (per-row inline checkbox)", () => {
     assert.equal(ctx.evaluate("window.harnessOldBox.isConnected"), false, "precondition: the save rebuilt the row");
     assert.equal(ctx.evaluate("document.activeElement === " + box), true, "the rebuilt row's box holds the focus");
   });
+
+  test("a focus on a row's HDHomeRun box, which runs a change, and on its Edit, which runs a click, lands on the same control of the row an update patch rebuilds",
+    async () => {
+
+      await using ctx = await openLandingPage();
+
+      for(const control of [ ".col-hdhr input", ".btn-icon-edit" ]) {
+
+        const held = "document.querySelector('#display-row-abc " + control + "')";
+
+        ctx.evaluate("(() => { window.harnessOld = " + held + "; window.harnessOld.focus(); })();");
+        ctx.evaluate("window.harnessExports.channelTable.applyPatch(" + JSON.stringify(buildChannelTablePatch(["abc"])) + ");");
+
+        assert.equal(ctx.evaluate("window.harnessOld.isConnected"), false, "precondition: the patch rebuilt the row holding " + control);
+        assert.equal(ctx.evaluate("document.activeElement === " + held), true, "the rebuilt row's " + control + " holds the focus");
+      }
+    });
 });
 
 describe("channels/inlineEdit: startInlineEdit (channel number / station ID)", () => {
@@ -295,7 +324,8 @@ describe("channels/inlineEdit: startInlineEdit (channel number / station ID)", (
     installFetchSpy(ctx);
     ctx.evaluate("window.harnessExports.startInlineEdit(document.getElementById('sie-td-esc'))");
 
-    /* Dispatch an Escape keydown via the input's addEventListener-bound handler. The handler reads e.key, so a synthetic KeyboardEvent works.
+    /* Dispatch an Escape keydown, which reaches the input's own onkeydown handler the edit-in-place controller attaches. The handler reads e.key, so a synthetic
+     * KeyboardEvent works.
      */
     ctx.evaluate(
       "const inp = document.querySelector('#sie-td-esc input.inline-edit');" +
@@ -413,6 +443,11 @@ describe("channels/inlineEdit: startInlineEdit (channel number / station ID)", (
     assert.equal(isFocused(ctx, "show-disabled-toggle"), true, "the control the user moved to keeps the focus");
   });
 
+  // Opens abc's number cell, types a value, presses Enter and then Escape while the save is out, and keeps the element Escape left the focus on.
+  const ENTER_THEN_ESCAPE = "(() => { const button = " + NUMBER_BUTTON + "; button.focus(); button.click(); const input = document.activeElement; " +
+    "input.value = '779'; input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })); input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); " +
+    "window.harnessRestored = document.activeElement; })();";
+
   test("Escape while an Enter's save is in flight, the answer then rebuilding the row, leaves the focus on the cell's button the rebuilt row holds", async () => {
 
     // The save's answer is held, so Escape restores the cell with the focus on its button before the answer rebuilds the row around that button.
@@ -421,9 +456,7 @@ describe("channels/inlineEdit: startInlineEdit (channel number / station ID)", (
     const cellSave: HeldRequest = { method: "PATCH", urlEnd: "/config/channels/abc" };
 
     holdRequests(ctx, [cellSave]);
-    ctx.evaluate("(() => { const button = " + NUMBER_BUTTON + "; button.focus(); button.click(); const input = document.activeElement; input.value = '779'; " +
-      "input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })); input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); " +
-      "window.harnessRestored = document.activeElement; })();");
+    ctx.evaluate(ENTER_THEN_ESCAPE);
     await ctx.flushAsync();
 
     assert.equal(heldRequestCount(ctx, cellSave), 1, "precondition: the save's answer is held");
@@ -434,6 +467,57 @@ describe("channels/inlineEdit: startInlineEdit (channel number / station ID)", (
     assert.equal(ctx.evaluate("document.querySelector('#display-row-abc .col-chnum').getAttribute('data-value')"), "779", "precondition: the row is the save's render");
     assert.equal(ctx.evaluate("window.harnessRestored.isConnected"), false, "precondition: the answer rebuilt the row");
     assert.equal(ctx.evaluate("document.activeElement === " + NUMBER_BUTTON), true, "the rebuilt row's button holds the focus");
+  });
+
+  test("Escape while an Enter's save is in flight, the save then failing, leaves the focus on the cell's button Escape restored", async () => {
+
+    // The save's request is held and then fails after Escape has closed the editor and restored the cell. The editor closes once, so the failure places
+    // nothing again and the focus stays where Escape left it.
+    await using ctx = await openLandingPage();
+
+    const cellSave: HeldRequest = { method: "PATCH", urlEnd: "/config/channels/abc" };
+
+    holdRequests(ctx, [cellSave]);
+    ctx.evaluate(ENTER_THEN_ESCAPE);
+    await ctx.flushAsync();
+
+    assert.equal(heldRequestCount(ctx, cellSave), 1, "precondition: the save's request is held");
+    assert.equal(ctx.evaluate("window.harnessRestored === " + NUMBER_BUTTON), true, "precondition: Escape left the focus on the restored cell's button");
+
+    await failHeld(ctx, cellSave);
+
+    assert.equal(ctx.evaluate("document.activeElement === " + NUMBER_BUTTON), true, "the cell's button keeps the focus");
+  });
+
+  test("a press inside an open cell editor keeps the same input with its typed value and sends nothing", async () => {
+
+    // The cell carries the editor's action and the dispatcher runs the closest trigger, so a press placing the cursor in the input reaches the action again.
+    await using ctx = await openLandingPage();
+
+    installFetchSpy(ctx);
+    ctx.evaluate("(() => { const td = document.querySelector('#display-row-abc .col-chnum'); td.click(); const input = td.querySelector('input.inline-edit'); " +
+      "input.value = '777'; window.harnessFirst = input; input.click(); })();");
+
+    assert.deepEqual(ctx.evaluateJson("(() => { const td = document.querySelector('#display-row-abc .col-chnum'); const input = td.querySelector('input.inline-edit'); " +
+      "return { calls: window.harnessFetchCalls.length, count: td.querySelectorAll('input.inline-edit').length, same: input === window.harnessFirst, " +
+      "value: input?.value ?? null }; })()"), { calls: 0, count: 1, same: true, value: "777" });
+  });
+
+  test("Enter twice on a changed value sends one request", async () => {
+
+    await using ctx = await openLandingPage();
+
+    ctx.evaluate(
+      "document.body.insertAdjacentHTML('beforeend', " +
+      "'<table><tbody><tr><td id=\"sie-td-twice\" data-field=\"channelNumber\" data-key=\"my-chan\" data-value=\"5\">5</td></tr></tbody></table>');"
+    );
+    installFetchSpy(ctx, { success: true });
+    ctx.evaluate("window.harnessExports.startInlineEdit(document.getElementById('sie-td-twice'))");
+    ctx.evaluate("(() => { const input = document.querySelector('#sie-td-twice input.inline-edit'); input.value = '99'; " +
+      "input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })); input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })); })();");
+    await ctx.flushAsync();
+
+    assert.equal((ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[]).length, 1);
   });
 });
 
@@ -630,6 +714,18 @@ describe("channels/columns: toggleDisabledVisibility", () => {
       "unchecked toggle must ADD the hide-disabled class");
     assert.equal(ctx.evaluate("localStorage.getItem('prismcast-show-disabled-channels')"), null,
       "unchecking must REMOVE the preference key");
+  });
+
+  test("a page started with the choice stored shows the disabled channels with the toggle checked", async () => {
+
+    // The choice is stored before the page's entry runs, as a reload after the toggle finds it.
+    await using ctx = await openLandingPage({ beforeScripts: (page) => {
+
+      page.evaluate("localStorage.setItem('prismcast-show-disabled-channels', 'true');");
+    } });
+
+    assert.deepEqual(ctx.evaluateJson("({ checked: document.getElementById('show-disabled-toggle').checked, " +
+      "hidden: document.querySelector('.channel-table').classList.contains('hide-disabled') })"), { checked: true, hidden: false });
   });
 });
 
@@ -1573,6 +1669,41 @@ describe("channels/editor: an untouched channel editor refreshes in place", () =
     assert.equal(hdhrBoxChecked(ctx, "abc"), false, "the open editor should be the update's render");
     assert.equal(isFocused(ctx, "show-disabled-toggle"), true, "the control focused outside the editor should keep the focus");
   });
+
+  test("a tag box turned off and on again leaves the editor untouched", async () => {
+
+    /* abc's tags are stored in the order sortTags writes, alpha then Zeta, which a bare code-unit sort reverses, and each is in the registry so its box renders.
+     * The page writes the tags field in the one tag order and the field's one join, so the box turned off and on writes back the string the server rendered.
+     */
+    await using ctx = await openLandingPage();
+
+    let registry: unknown;
+
+    await mutateChannels((data) => {
+
+      registry = structuredClone(data.tagRegistry);
+      data.channels["abc"] = { tags: [ "alpha", "Zeta" ] };
+      data.tagRegistry = { deletedTags: [], tags: [ "alpha", "Zeta" ] };
+    });
+
+    try {
+
+      await openEditForm(ctx, "abc");
+
+      assert.equal(valueOf(ctx, "edit-abc-tags-hidden"), "alpha, Zeta", "precondition: the server renders the stored order");
+
+      ctx.evaluate("(() => { const box = document.querySelector('#edit-channel-form-abc .tag-checkbox[data-tag=\"alpha\"]'); box.click(); box.click(); })();");
+
+      assert.equal(ctx.evaluate("window.harnessExports.channelTable.editorState('abc')"), "untouched");
+    } finally {
+
+      await mutateChannels((data) => {
+
+        delete data.channels["abc"];
+        data.tagRegistry = registry as typeof data.tagRegistry;
+      });
+    }
+  });
 });
 
 describe("channels/editor: the edit form the server builds when the user opens Edit", () => {
@@ -1612,6 +1743,43 @@ describe("channels/editor: the edit form the server builds when the user opens E
 
     assert.ok(ctx.document.querySelectorAll("tr[id^=\"display-row-\"]").length > 0, "precondition: the page renders display rows");
     assert.equal(ctx.document.querySelectorAll("form[id^=\"edit-channel-form-\"]").length, 0, "the page carries no edit form");
+  });
+
+  test("a changed field's reset puts its predefined default back as an edit does, and takes the field's dot and reset button away", async () => {
+
+    // abc carries a name of its own, so the served form marks its name field changed and gives it the predefined name as the default its reset writes.
+    await using ctx = await openLandingPage();
+
+    await mutateChannels((data) => {
+
+      data.channels["abc"] = { name: "ABC Custom Name" };
+    });
+
+    try {
+
+      await openEditForm(ctx, "abc");
+
+      const field = "document.getElementById('edit-name-abc')";
+      const marks = (): unknown => ctx.evaluateJson("(() => { const row = " + field + ".closest('.form-row'); " +
+        "return { dot: row.querySelector('.modified-dot') !== null, reset: row.querySelector('.btn-reset') !== null }; })()");
+
+      assert.equal(valueOf(ctx, "edit-name-abc"), "ABC Custom Name", "precondition: the field holds the channel's own name");
+      assert.deepEqual(marks(), { dot: true, reset: true }, "precondition: the changed field shows its dot and its reset button");
+
+      ctx.evaluate("window.harnessHeard = []; for(const type of [ 'input', 'change' ]) { document.getElementById('edit-channel-form-abc')" +
+        ".addEventListener(type, () => { window.harnessHeard.push(type); }); }");
+      ctx.evaluate(field + ".closest('.form-row').querySelector('.btn-reset').click();");
+
+      assert.equal(valueOf(ctx, "edit-name-abc"), ctx.evaluate(field + ".getAttribute('data-default')"), "the field holds its predefined default");
+      assert.deepEqual(ctx.evaluateJson("window.harnessHeard"), [ "input", "change" ], "the form hears the reset as it hears an edit");
+      assert.deepEqual(marks(), { dot: false, reset: false }, "the field's dot and its reset button go");
+    } finally {
+
+      await mutateChannels((data) => {
+
+        delete data.channels["abc"];
+      });
+    }
   });
 
   test("the display row stays on screen until the edit form lands", async () => {
@@ -2422,12 +2590,69 @@ describe("channels/columns: toggleColumn", () => {
     assert.equal(hiddenOf(ctx, "quick-action-autonumber"), true, "precondition: the served page hides the column's Quick Action");
 
     routeFetch(ctx, { "/config/channels/display-prefs": { throws: true } });
-    ctx.evaluate("(() => { const cb = " + box + "; cb.checked = true; window.harnessExports.toggleColumn(cb); })();");
+    clickColumnBox(ctx, "channelNumber", true);
     await ctx.flushAsync();
 
     assert.equal(ctx.evaluate(box + ".checked"), true, "the checkbox should keep the click");
     assert.equal(ctx.evaluate("document.querySelector('.channel-table').classList.contains('hide-col-chnum')"), false, "the column should show");
     assert.equal(hiddenOf(ctx, "quick-action-autonumber"), false, "the column's Quick Action should show");
+  });
+
+  test("the divider above the column-gated Quick Actions shows while any of their columns shows and hides with the last of them", async () => {
+
+    // The served picker hides every gated column. Each click's request fails, so every box keeps its click and the menu follows the boxes alone.
+    await using ctx = await openLandingPage();
+
+    assert.equal(hiddenOf(ctx, "quick-action-divider"), true, "precondition: the served page hides the divider with both columns");
+
+    routeFetch(ctx, { "/config/channels/display-prefs": { throws: true } });
+
+    const steps: [string, boolean, boolean][] = [ [ "channelNumber", true, false ], [ "hdhrEnabled", true, false ], [ "channelNumber", false, false ],
+      [ "hdhrEnabled", false, true ] ];
+
+    for(const [ field, checked, dividerHidden ] of steps) {
+
+      clickColumnBox(ctx, field, checked);
+      // eslint-disable-next-line no-await-in-loop -- Each click's save settles before the next click reads the menu.
+      await ctx.flushAsync();
+
+      assert.equal(hiddenOf(ctx, "quick-action-divider"), dividerHidden, "the divider after " + (checked ? "showing " : "hiding ") + field);
+    }
+  });
+
+  test("the Tag Channels section and its own divider show and hide with the Tags column, and the shared divider stays as the other columns leave it", async () => {
+
+    /* The served page carries the Tag Channels section and its divider from the predefined tags, each hidden with the Tags column, and hides the channel number
+     * and HDHR columns, so the shared divider above their sections reads hidden. Each click's request fails, so the box keeps its click and the menu follows it.
+     */
+    await using ctx = await openLandingPage();
+
+    const tagElements = [ "quick-action-tags", "quick-action-tags-divider" ];
+
+    for(const id of tagElements) {
+
+      assert.equal(hiddenOf(ctx, id), true, "precondition: the served page carries " + id + ", hidden");
+    }
+
+    assert.equal(hiddenOf(ctx, "quick-action-divider"), true, "precondition: the served page hides the shared divider");
+
+    routeFetch(ctx, { "/config/channels/display-prefs": { throws: true } });
+
+    for(const checked of [ true, false ]) {
+
+      const step = (checked ? "showing" : "hiding") + " Tags";
+
+      clickColumnBox(ctx, "tags", checked);
+      // eslint-disable-next-line no-await-in-loop -- Each click's save settles before the menu is read.
+      await ctx.flushAsync();
+
+      for(const id of tagElements) {
+
+        assert.equal(hiddenOf(ctx, id), !checked, id + " after " + step);
+      }
+
+      assert.equal(hiddenOf(ctx, "quick-action-divider"), true, "the shared divider after " + step);
+    }
   });
 
   /* Two saves of the served picker's channel number column overlap: the column is shown and then hidden again, so the server keeps it hidden, and the first
@@ -2449,8 +2674,8 @@ describe("channels/columns: toggleColumn", () => {
       assert.equal(ctx.evaluate(box + ".checked"), false, "precondition: the served picker hides the column");
 
       ctx.evaluate("window.harnessAnswers = []; window.fetch = () => new Promise((resolve) => { window.harnessAnswers.push(resolve); });");
-      ctx.evaluate("(() => { const cb = " + box + "; cb.checked = true; window.harnessExports.toggleColumn(cb); cb.checked = false; " +
-        "window.harnessExports.toggleColumn(cb); })();");
+      clickColumnBox(ctx, "channelNumber", true);
+      clickColumnBox(ctx, "channelNumber", false);
       await ctx.flushAsync();
 
       assert.equal(ctx.evaluate("window.harnessAnswers.length"), 2, "precondition: both saves are held");
@@ -2507,8 +2732,7 @@ describe("channels/columns: the columns and the service list a page is served wi
 
       routeFetch(ctx, { "/config/channels/display-prefs": { body: { error: UNKNOWN_COLUMN_MESSAGE, success: false }, ok: false },
         "/config/service-order": { body: { error: UNKNOWN_SERVICE_MESSAGE, success: false }, ok: false } });
-      ctx.evaluate("(() => { const cb = document.querySelector('.column-picker-menu input[data-col-field=\"stationId\"]'); cb.checked = true;" +
-        " window.harnessExports.toggleColumn(cb); })();");
+      clickColumnBox(ctx, "stationId", true);
       await ctx.flushAsync();
 
       assert.deepEqual(settled(ctx).toasts, [{ text: "Failed to save the display preferences: " + UNKNOWN_COLUMN_MESSAGE, type: "error" }],

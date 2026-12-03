@@ -286,6 +286,21 @@ describe("kit/toast: showToast", () => {
 
     assert.ok(actionBtn, "toast should carry a .toast-action button when action option is supplied");
     assert.equal(actionBtn.textContent, "Undo");
+    assert.equal(actionBtn.className, "toast-action btn btn-tinted btn-sm", "the action draws as a small tinted button");
+  });
+
+  test("a toast's action runs on its first press alone, a press on the toast already leaving running nothing, for a toast that is no Undo", async () => {
+
+    // The Services tab's Add warning offers its action through showToast as it stands, so the row presses a plain action toast. The tier holds the exit the
+    // first press starts, so the toast stays on the page, leaving, for the second press to meet.
+    await using ctx = await openLandingPage();
+
+    const action = "document.querySelector('#toast-container .toast:last-child .toast-action')";
+
+    ctx.evaluate("window.harnessAdds = 0; window.harnessExports.showToast('Not on your list.', { action: { label: 'Add', onclick: () => { window.harnessAdds++; } }, " +
+      "type: 'warning' }); " + action + ".click(); " + action + ".click();");
+
+    assert.equal(ctx.evaluate("window.harnessAdds"), 1, "the action runs once");
   });
 
   test("an Undo runs its restore on its first press alone, a press on its toast already leaving running nothing, and takes the focus only from the pressed " +
@@ -317,6 +332,22 @@ describe("kit/toast: showToast", () => {
     ctx.evaluate("window.harnessExports.offerUndo('Again.', { focus: false, restore: () => undefined, type: 'success' })");
 
     assert.equal(ctx.evaluate("document.activeElement?.id"), "harness-pressed", "an offer allowed no focus leaves it where it stands");
+  });
+
+  test("an Undo's pressed control is the one carrying the act's action and each of the act's arguments, a quote in a value included", async () => {
+
+    // A late answer must not take the focus from the same act's control for another item, so the row reads a second tag's Delete as not pressed.
+    await using ctx = await openLandingPage();
+
+    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<button data-click-action=\"" + ACTIONS.deleteTag + "\" data-tag-name=\"a&quot;b\" " +
+      "id=\"harness-pressed\"></button><button data-click-action=\"" + ACTIONS.deleteTag + "\" data-tag-name=\"c\" id=\"harness-item\"></button>" +
+      "<button data-click-action=\"" + ACTIONS.restoreTag + "\" data-tag-name=\"a&quot;b\" id=\"harness-action\"></button>');");
+
+    const pressed = (id: string): boolean => ctx.evaluate("window.harnessExports.pressedAction('" + ACTIONS.deleteTag + "', { 'data-tag-name': 'a\"b' })" +
+      "(document.getElementById('" + id + "'))") as boolean;
+
+    assert.deepEqual({ action: pressed("harness-action"), item: pressed("harness-item"), pressed: pressed("harness-pressed") },
+      { action: false, item: false, pressed: true }, "the pressed control carries the action and every argument's value");
   });
 
   test("returns the toast it shows, and null with no toast container", async () => {
@@ -420,6 +451,19 @@ describe("kit/answers: extractErrorMessage", () => {
   });
 });
 
+describe("kit/answers: landedMessage", () => {
+
+  test("reads a landed answer's message, and the act's own words for an absent or an empty one", async () => {
+
+    // A route that sends an empty message has said nothing, so the act's own words show as they do for an answer that carries none.
+    await using ctx = await openLandingPage();
+
+    assert.equal(ctx.evaluate("window.harnessExports.landedMessage({ message: 'Saved.', success: true }, 'fb')"), "Saved.");
+    assert.equal(ctx.evaluate("window.harnessExports.landedMessage({ message: '', success: true }, 'fb')"), "fb");
+    assert.equal(ctx.evaluate("window.harnessExports.landedMessage({ success: true }, 'fb')"), "fb");
+  });
+});
+
 describe("kit/dropdowns: the dropdowns object", () => {
 
   test("a menu's hooks register once under its id, so a second registration is refused and its hook runs once at each close", async () => {
@@ -492,6 +536,28 @@ describe("kit/storage: safe localStorage wrappers", () => {
     assert.equal(ctx.evaluate("window.harnessExports.safeStorageGet('to-remove')"), "present");
     ctx.evaluate("window.harnessExports.safeStorageRemove('to-remove')");
     assert.equal(ctx.evaluate("window.harnessExports.safeStorageGet('to-remove')"), null);
+  });
+
+  test("a kept JSON value that does not parse reads as the fallback, and a read that takes it removes it all the same", async () => {
+
+    /* The page writes every JSON value it keeps, so one that does not parse was changed by something else, and each reader goes on with its fallback rather than
+     * throwing out of its start-up. A value left for the next page is read once, so the take removes even one that does not parse. Nothing on the page shows the
+     * failure, so each read says so on the console with the key it could not read.
+     */
+    await using ctx = await openLandingPage();
+
+    ctx.evaluate("window.harnessWarnings = []; console.warn = (message, context) => { window.harnessWarnings.push([message, context]); }; " +
+      "localStorage.setItem('harness-json', '{not json'); sessionStorage.setItem('harness-take', '{not json');");
+
+    assert.deepEqual(ctx.evaluateJson("window.harnessExports.safeStorageGetJson('harness-json', { fallback: true })"), { fallback: true },
+      "a read answers the fallback");
+    assert.equal(ctx.evaluate("window.harnessExports.safeStorageTakeJson('harness-take', null, window.harnessExports.SESSION_STORAGE)"), null,
+      "a take answers the fallback");
+    assert.equal(ctx.evaluate("sessionStorage.getItem('harness-take')"), null, "and removes the value");
+    assert.deepEqual(ctx.evaluateJson("window.harnessWarnings"), [
+      [ "A value the page kept in storage failed to parse.", { key: "harness-json" } ],
+      [ "A value the page kept in storage failed to parse.", { key: "harness-take" } ]
+    ], "each read logs one warning naming its key");
   });
 });
 
@@ -590,7 +656,7 @@ describe("kit/subtabs: createSubtabSwitch", () => {
 
     ctx.evaluate(
       "window.harnessSwitchFn = window.harnessExports.createSubtabSwitch({ " +
-      "  attribute: 'data-ht-subtab', buttonSelector: '.htb', buttonAttribute: 'data-htsubtab', addressOf: (s) => '#h-' + s, storageKey: 'htkey' " +
+      "  attribute: 'data-ht-subtab', buttonClass: 'htb', buttonAttribute: 'data-htsubtab', parent: 'h', storageKey: 'htkey' " +
       "});"
     );
 
@@ -617,9 +683,8 @@ describe("kit/subtabs: createSubtabSwitch", () => {
     ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<button class=\"st-btn\" data-st-tab=\"target\"></button>');");
 
     ctx.evaluate(
-      "const fn = window.harnessExports.createSubtabSwitch({ attribute: 'data-st-subtab', buttonSelector: '.st-btn', buttonAttribute: 'data-st-tab', " +
-      "addressOf: (s) => '#' + s, " +
-      "storageKey: 'harness-storage-key' }); fn('target', false);"
+      "const fn = window.harnessExports.createSubtabSwitch({ attribute: 'data-st-subtab', buttonClass: 'st-btn', buttonAttribute: 'data-st-tab', " +
+      "parent: 'st', storageKey: 'harness-storage-key' }); fn('target', false);"
     );
 
     assert.equal(ctx.evaluate("localStorage.getItem('harness-storage-key')"), "target");
@@ -650,7 +715,7 @@ describe("kit/subtabs: createSubtabSwitch", () => {
     ctx.evaluate(
       "document.documentElement.setAttribute('data-mk-subtab', 'second'); localStorage.setItem('mk-key', 'first');" +
       "document.body.insertAdjacentHTML('beforeend', '<button class=\"mk-btn\" data-mk=\"first\"></button><button class=\"mk-btn\" data-mk=\"second\"></button>');" +
-      "window.harnessExports.createSubtabSwitch({ attribute: 'data-mk-subtab', buttonSelector: '.mk-btn', buttonAttribute: 'data-mk', addressOf: (s) => '#mk-' + s, " +
+      "window.harnessExports.createSubtabSwitch({ attribute: 'data-mk-subtab', buttonClass: 'mk-btn', buttonAttribute: 'data-mk', parent: 'mk', " +
       "storageKey: 'mk-key' });"
     );
 
@@ -1286,8 +1351,7 @@ describe("kit/render: channelDisplayHtml and serviceIconHtml", () => {
 
     for(const mode of [ "both", "logo" ]) {
 
-      const html = ctx.evaluate("window.harnessExports.serviceIconHtml({ domain: 'cnn.com', iconClass: 'icon-cl', iconUrl: '', mode: '" + mode + "', name: 'CNN', " +
-        "textClass: 'text-cl' })") as string;
+      const html = ctx.evaluate("window.harnessExports.serviceIconHtml({ domain: 'cnn.com', iconUrl: '', mode: '" + mode + "', name: 'CNN' })") as string;
 
       assert.match(html, /^<img loading="lazy" /, mode + " mode loads its image lazily");
     }
@@ -1300,8 +1364,8 @@ describe("kit/render: channelDisplayHtml and serviceIconHtml", () => {
      */
     await using ctx = await openLandingPage();
 
-    const html = ctx.evaluate("window.harnessExports.serviceIconHtml({ domain: 'cnn.com', iconClass: 'icon-cl', iconUrl: 'https://example.test/icon.png', " +
-      "mode: 'logo', name: 'CNN', textClass: 'text-cl' })") as string;
+    const html = ctx.evaluate("window.harnessExports.serviceIconHtml({ domain: 'cnn.com', iconUrl: 'https://example.test/icon.png', mode: 'logo', name: 'CNN' })") as
+      string;
 
     assert.match(html, /src="https:\/\/example\.test\/icon\.png"/, "iconUrl wins as the primary src");
     assert.match(html, /data-fallbacks="https:\/\/cnn\.com\/apple-touch-icon\.png\|https:\/\/cnn\.com\/favicon\.ico"/);
@@ -1311,10 +1375,9 @@ describe("kit/render: channelDisplayHtml and serviceIconHtml", () => {
 
     await using ctx = await openLandingPage();
 
-    const lazy = ctx.evaluate("window.harnessExports.serviceIconHtml({ domain: 'cnn.com', iconClass: 'icon-cl', iconUrl: '', mode: 'logo', name: 'CNN', " +
-      "textClass: 'text-cl' })") as string;
-    const eager = ctx.evaluate("window.harnessExports.serviceIconHtml({ domain: 'cnn.com', eager: true, iconClass: 'icon-cl', iconUrl: '', label: 'via CNN', " +
-      "mode: 'logo', name: 'CNN', textClass: 'text-cl' })") as string;
+    const lazy = ctx.evaluate("window.harnessExports.serviceIconHtml({ domain: 'cnn.com', iconUrl: '', mode: 'logo', name: 'CNN' })") as string;
+    const eager = ctx.evaluate("window.harnessExports.serviceIconHtml({ domain: 'cnn.com', eager: true, iconUrl: '', label: 'via CNN', mode: 'logo', name: 'CNN' })") as
+      string;
 
     assert.match(lazy, /<img loading="lazy" /, "an icon loads lazily by default");
     assert.doesNotMatch(eager, /loading=/, "and at once when the caller asks");
@@ -1326,12 +1389,12 @@ describe("kit/render: channelDisplayHtml and serviceIconHtml", () => {
     await using ctx = await openLandingPage();
 
     ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<span id=\"logo-scope\">' + " +
-      "window.harnessExports.serviceIconHtml({ domain: 'cnn.com', iconClass: 'icon-cl', iconUrl: '', " +
-      "mode: 'logo', name: 'Hulu & Co', textClass: 'text-cl' }) + '</span>');");
+      "window.harnessExports.serviceIconHtml({ domain: 'cnn.com', iconUrl: '', mode: 'logo', name: 'Hulu & Co' }) + '</span>');");
 
     const drawn = ctx.evaluateJson("(() => { const scope = document.getElementById('logo-scope'); const img = scope.querySelector('img'); " +
       "const tile = img.nextElementSibling; return { alt: img.getAttribute('alt'), className: tile.className, hidden: tile.hidden, " +
-      "initial: tile.textContent, text: scope.querySelectorAll('.text-cl').length, tileTitle: tile.getAttribute('title'), title: img.getAttribute('title') }; })()");
+      "initial: tile.textContent, text: scope.querySelectorAll('.provider-icon-text').length, tileTitle: tile.getAttribute('title'), " +
+      "title: img.getAttribute('title') }; })()");
 
     assert.deepEqual(drawn, { alt: "Hulu & Co", className: "provider-icon-tile", hidden: true, initial: "H", text: 0, tileTitle: "Hulu & Co", title: "Hulu & Co" });
   });
@@ -1340,22 +1403,22 @@ describe("kit/render: channelDisplayHtml and serviceIconHtml", () => {
 
     await using ctx = await openLandingPage();
 
-    assert.equal(ctx.evaluate("window.harnessExports.serviceIconHtml({ domain: '', iconClass: 'icon-cl', iconUrl: '', mode: 'logo', name: '&Co', " +
-      "textClass: 'text-cl' })"), "<span class=\"provider-icon-tile\" title=\"&amp;Co\">&amp;</span>", "the initial and the title are escaped as the name is");
-    assert.equal(ctx.evaluate("window.harnessExports.serviceIconHtml({ domain: '', iconClass: 'icon-cl', iconUrl: '', mode: 'both', name: 'Hulu', " +
-      "textClass: 'text-cl' })"), "<span class=\"text-cl\">Hulu</span>");
+    assert.equal(ctx.evaluate("window.harnessExports.serviceIconHtml({ domain: '', iconUrl: '', mode: 'logo', name: '&Co' })"),
+      "<span class=\"provider-icon-tile\" title=\"&amp;Co\">&amp;</span>", "the initial and the title are escaped as the name is");
+    assert.equal(ctx.evaluate("window.harnessExports.serviceIconHtml({ domain: '', iconUrl: '', mode: 'both', name: 'Hulu' })"),
+      "<span class=\"provider-icon-text\">Hulu</span>");
   });
 
   test("serviceIconHtml's tile holds the first character a person reads in the name, a flag, a joined emoji or a letter with its combining mark whole, and " +
     "nothing for an empty name", async () => {
 
-    // Each name after the plain one opens on a character its code units or its code points split: a flag is two regional indicators, the row's joined emoji is
-    // a person and a computer with a zero-width joiner between them, and the e carries a combining acute accent of its own.
+    // Each name after the plain one opens on a character its code units or its code points split: the row's flag is two regional indicators, its joined emoji
+    // is a person and a computer with a zero-width joiner between them, and the e carries a combining acute accent of its own.
     await using ctx = await openLandingPage();
 
     const names = [ "Sling", "\u{1F1FA}\u{1F1F3} News", "\u{1F9D1}\u200D\u{1F4BB} Tech", "e\u0301clair", "" ];
     const initials = ctx.evaluateJson("(" + JSON.stringify(names) + ").map((name) => { const holder = document.createElement('span'); " +
-      "holder.innerHTML = window.harnessExports.serviceIconHtml({ domain: '', iconClass: 'icon-cl', iconUrl: '', mode: 'logo', name, textClass: 'text-cl' }); " +
+      "holder.innerHTML = window.harnessExports.serviceIconHtml({ domain: '', iconUrl: '', mode: 'logo', name }); " +
       "return holder.querySelector('.provider-icon-tile').textContent; })");
 
     assert.deepEqual(initials, [ "S", "\u{1F1FA}\u{1F1F3}", "\u{1F9D1}\u200D\u{1F4BB}", "e\u0301", "" ], "each tile holds the name's first whole character");
@@ -1414,8 +1477,7 @@ describe("kit/render: the image fallback", () => {
     await using ctx = await openLandingPage();
 
     ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<style>.provider-icon-tile { display: inline-flex; }</style><span id=\"tile-scope\">' + " +
-      "window.harnessExports.serviceIconHtml({ domain: 'cnn.com', iconClass: 'icon-cl', iconUrl: 'https://example.test/icon.png', mode: 'logo', name: 'Hulu', " +
-      "textClass: 'text-cl' }) + '</span>');");
+      "window.harnessExports.serviceIconHtml({ domain: 'cnn.com', iconUrl: 'https://example.test/icon.png', mode: 'logo', name: 'Hulu' }) + '</span>');");
 
     // The icon URL is followed by the touch icon and the favicon, so the third failure exhausts the chain. Each failure is an error event on the icon.
     for(let failure = 0; failure < 3; failure++) {
@@ -1719,8 +1781,8 @@ describe("kit/modal: modalDialog", () => {
 
     assert.equal(dialogOpen(ctx, "setup-modal"), true, "precondition: the Channels subtab shows the wizard");
 
-    ctx.evaluate("window.harnessSwitch = window.harnessExports.createSubtabSwitch({ buttonSelector: '.channels-subtab-btn', " +
-      "buttonAttribute: 'data-channels-subtab', addressOf: (s) => '#channels/' + s, storageKey: 'harness-subtab', attribute: 'data-active-channels-subtab' });");
+    ctx.evaluate("window.harnessSwitch = window.harnessExports.createSubtabSwitch({ buttonClass: 'channels-subtab-btn', " +
+      "buttonAttribute: 'data-channels-subtab', parent: 'channels', storageKey: 'harness-subtab', attribute: 'data-active-channels-subtab' });");
     ctx.evaluate("window.harnessSwitch('custom-profiles', false);");
 
     assert.equal(dialogOpen(ctx, "setup-modal"), false, "a hidden subtab's modal closes");
@@ -4085,8 +4147,7 @@ describe("kit/render: escapeHtml and the renderers that consume it", () => {
     await using ctx = await openLandingPage();
 
     ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<div id=\"svc-both\">' + " +
-      "window.harnessExports.serviceIconHtml({ domain: 'example.com', iconClass: 'ic', iconUrl: '', mode: 'both', name: 'S \"x\" & <i>y</i>', " +
-      "textClass: 'tc' }) + '</div>')");
+      "window.harnessExports.serviceIconHtml({ domain: 'example.com', iconUrl: '', mode: 'both', name: 'S \"x\" & <i>y</i>' }) + '</div>')");
 
     assert.equal(ctx.evaluate("document.querySelector('#svc-both i') !== null"), false, "no live <i> may be parsed out of the escaped service name");
     assert.equal(ctx.evaluate("document.querySelector('#svc-both img').getAttribute('title')"), "S \"x\" & <i>y</i>",
@@ -4147,8 +4208,7 @@ describe("kit: safeUrl and renderer URL handling", () => {
     await using ctx = await openLandingPage();
 
     ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<div id=\"svc-js\">' + " +
-      "window.harnessExports.serviceIconHtml({ domain: 'example.com', iconClass: 'ic', iconUrl: 'javascript:alert(1)', mode: 'both', name: 'Svc', " +
-      "textClass: 'tc' }) + '</div>')");
+      "window.harnessExports.serviceIconHtml({ domain: 'example.com', iconUrl: 'javascript:alert(1)', mode: 'both', name: 'Svc' }) + '</div>')");
 
     assert.equal(ctx.evaluate("document.querySelector('#svc-js img').getAttribute('src')"), "", "a javascript: icon URL must render as an empty src");
     assert.equal(ctx.evaluate("document.querySelector('#svc-js').innerHTML.indexOf('javascript:')"), -1, "the dangerous scheme must not appear in the markup");

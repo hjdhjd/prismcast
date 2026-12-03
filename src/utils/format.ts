@@ -2,10 +2,14 @@
  *
  * format.ts: Formatting utilities for PrismCast.
  */
+import { agreeing, plural } from "./words.shared.ts";
 import type { Nullable } from "../types/index.ts";
-import { RESOLUTION_LABELS } from "./rates.shared.ts";
-import { isIP } from "node:net";
 import { systemClock } from "homebridge-plugin-utils";
+
+// The formatters the page shares with the server live in the shared word and rate files, and are re-exported here so the server's callers read every formatter
+// from one place.
+export { capitalize, formatDuration } from "./words.shared.ts";
+export { formatResolutionLabel } from "./rates.shared.ts";
 
 /**
  * Formats the current date and time as a log timestamp string: `yyyy/mm/dd hh:mm:ss.mmm AM/PM`. Uses 12-hour time with decimalized seconds and AM/PM.
@@ -32,37 +36,6 @@ export function formatTimestamp(now: number = systemClock.now()): string {
   const ms = String(stamp.getMilliseconds()).padStart(3, "0");
 
   return yyyy + "/" + mm + "/" + dd + " " + hh + ":" + min + ":" + ss + "." + ms + " " + ampm;
-}
-
-/**
- * Formats a duration as a human-readable string. The format varies based on duration length:
- * - Less than 60 seconds: "17s"
- * - Less than 1 hour: "6m 39s"
- * - 1 hour or more: "1h 23m"
- *
- * Zero-value trailing components are omitted (e.g., exactly 2 minutes returns "2m", not "2m 0s").
- * @param value - Duration value.
- * @param unit - The unit of the value: "ms" (default) or "s".
- * @returns Formatted duration string.
- */
-export function formatDuration(value: number, unit: "ms" | "s" = "ms"): string {
-
-  const totalSeconds = unit === "ms" ? Math.round(value / 1000) : value;
-  const hours = Math.floor(totalSeconds / 3600);
-  const minutes = Math.floor((totalSeconds % 3600) / 60);
-  const seconds = totalSeconds % 60;
-
-  if(hours > 0) {
-
-    return minutes > 0 ? String(hours) + "h " + String(minutes) + "m" : String(hours) + "h";
-  }
-
-  if(minutes > 0) {
-
-    return seconds > 0 ? String(minutes) + "m " + String(seconds) + "s" : String(minutes) + "m";
-  }
-
-  return String(seconds) + "s";
 }
 
 /**
@@ -98,7 +71,7 @@ export function formatProseDuration(ms: number, options: ProseDurationOptions = 
   // Seconds to one decimal: the rounded milliseconds are taken to tenths of a second, and a whole number prints with no decimal at all.
   const seconds = Math.round(rounded / 100) / 10;
 
-  return String(seconds) + ((beforeNoun || (seconds === 1)) ? " second" : " seconds");
+  return String(seconds) + " " + (beforeNoun ? "second" : agreeing(seconds, "second", "seconds"));
 }
 
 /**
@@ -121,25 +94,25 @@ export function formatTimeAgo(timestamp: number, now: number = systemClock.now()
 
   if(minutes < 60) {
 
-    return String(minutes) + (minutes === 1 ? " minute ago" : " minutes ago");
+    return plural(minutes, "minute") + " ago";
   }
 
   const hours = Math.floor(minutes / 60);
 
   if(hours < 24) {
 
-    return String(hours) + (hours === 1 ? " hour ago" : " hours ago");
+    return plural(hours, "hour") + " ago";
   }
 
   const days = Math.floor(hours / 24);
 
-  return String(days) + (days === 1 ? " day ago" : " days ago");
+  return plural(days, "day") + " ago";
 }
 
 /**
  * Formats a pixel size as the "WIDTHxHEIGHT" string the codebase carries resolutions in. This is the one producer of that form, and it matches the shape the
  * native probe reads verbatim out of a manifest's RESOLUTION attribute, so a resolution that came off the wire and one this function built are the same string
- * to every consumer downstream - the label lookup below included.
+ * to every consumer downstream - the label lookup, formatResolutionLabel, included.
  * @param width - The width in pixels.
  * @param height - The height in pixels.
  * @returns The size as "WIDTHxHEIGHT".
@@ -150,70 +123,10 @@ export function formatResolution(width: number, height: number): string {
 }
 
 /**
- * Formats a "WIDTHxHEIGHT" resolution string as its standard display label when it is exactly a standard size, falling back to the resolution string itself
- * otherwise. The fallback is what keeps a non-standard rendition visible rather than dropped: a 1234x999 variant renders as "1234x999" instead of disappearing,
- * and a 1440x1080 one renders as "1440x1080" rather than under the 1080p label it does not match.
- * @param resolution - The resolution as "WIDTHxHEIGHT".
- * @returns The display label, or the resolution string when it is no standard size.
- */
-export function formatResolutionLabel(resolution: string): string {
-
-  return RESOLUTION_LABELS[resolution] ?? resolution;
-}
-
-/**
- * Extracts a concise domain from a URL by keeping only the last two portions of the hostname (e.g., "watch.foodnetwork.com" becomes "foodnetwork.com",
- * "www.hulu.com" becomes "hulu.com"). An IP-literal host is returned whole, because an address has no registrable domain to shorten. Used as a standard domain key
- * for DOMAIN_CONFIG lookups and as a display fallback when no service name is configured. The rule once the hostname is parsed is domainOfHostname's.
- * @param url - The URL to extract the domain from.
- * @returns The concise domain, or the original URL if parsing fails.
- */
-export function extractDomain(url: string): string {
-
-  try {
-
-    return domainOfHostname(new URL(url).hostname);
-  } catch {
-
-    return url;
-  }
-}
-
-/**
- * Reduces a parsed hostname to its concise domain, the rule extractDomain applies once it has parsed a URL: an IP-literal host whole, and any other host its last
- * two portions, a hostname of two portions or fewer as it stands. A caller that has already parsed an address for its hostname reads the domain here, so the
- * address is parsed once.
- * @param hostname - The hostname, as URL.hostname reads it (e.g., "watch.foodnetwork.com", "10.0.1.50", "[2001:db8::1]").
- * @returns The concise domain.
- */
-export function domainOfHostname(hostname: string): string {
-
-  /* An IP literal has no registrable domain to shorten, so it is returned whole: "10.0.1.50" names one host, and its last two parts ("1.50") name nothing. Only
-   * the dotted-quad form needs the check - an IPv6 literal arrives from URL.hostname bracketed and with no dots at all, so the part count below already returns
-   * it unchanged - but isIP covers both and states the rule the code is actually applying.
-   */
-  if(isIP(hostname) !== 0) {
-
-    return hostname;
-  }
-
-  const parts = hostname.split(".");
-
-  // Keep only the last two parts (e.g., "foodnetwork.com"). For single-part hostnames (e.g., "localhost"), return as-is.
-  if(parts.length > 2) {
-
-    return parts.slice(-2).join(".");
-  }
-
-  return hostname;
-}
-
-/**
- * Extracts the pathname portion of a URL - everything from the leading slash up to but excluding the query string and fragment - or null when the URL cannot be
- * parsed. Placed beside extractDomain as the shared home for URL-part extraction, but with the opposite parse-failure contract: extractDomain returns the original
- * string as a display fallback, while extractPathname returns null so a caller can tell could-not-parse apart from a genuinely parsed pathname. Membership
- * comparisons need that distinction - treating an unparseable URL as a non-matching pathname would be actively wrong, so null lets the caller stay
- * member-conservative instead.
+ * Extracts the pathname portion of a URL - everything from the leading slash up to but excluding the query string and fragment - or null when the URL cannot be parsed.
+ * Its parse-failure contract is the opposite of extractDomain's: extractDomain returns the original string as a display fallback, while extractPathname returns null so a
+ * caller can tell could-not-parse apart from a genuinely parsed pathname. Membership comparisons need that distinction - treating an unparseable URL as a non-matching
+ * pathname would be actively wrong, so null lets the caller stay member-conservative instead.
  * @param url - The URL to extract the pathname from.
  * @returns The pathname, or null when parsing fails.
  */
@@ -260,16 +173,6 @@ export function resolveUrl(url: string, baseUrl: string): string {
 
   // Use the URL constructor to resolve relative URLs against the base.
   return new URL(url, baseUrl).href;
-}
-
-/**
- * Capitalizes the first letter of a string.
- * @param str - The string to capitalize.
- * @returns The string with the first letter capitalized.
- */
-export function capitalize(str: string): string {
-
-  return str.charAt(0).toUpperCase() + str.slice(1);
 }
 
 /**

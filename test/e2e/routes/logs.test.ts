@@ -5,8 +5,8 @@
  * "prismcast.log"). We seed a raw log fixture at that path and assert the parse contract: an info line (no level bracket) maps to level "info", a [WARN]/[ERROR]
  * line maps to the matching level, a [DEBUG:category] line maps to level "debug" and surfaces the category as categoryTag, a line that does not open with a
  * timestamp joins the entry above it after a newline so a multi-line entry reads back whole, and such a line with no entry above it is dropped. total counts
- * entries, however many file lines each spans. A seed holding more entries than the ceiling reads back the count each request answers with: the default, the
- * default again past the ceiling, and the log viewer's own.
+ * entries, however many file lines each spans. A seed holding more entries than the ceiling reads back the count each request answers with: the ceiling for
+ * a request of exactly the ceiling, the default, the default again past the ceiling, and the log viewer's own.
  *
  * The file logger (src/utils/fileLogger.ts) is initialized only by app.ts's startup path via initializeFileLogger(); bootApp deliberately does not call it, so
  * the logger stays in its startup window and no runtime log lines are appended to the seeded file during the test. That makes the parsed set exactly the fixture, so the
@@ -199,8 +199,8 @@ describe("GET /logs?lines=1 - last-N slice", () => {
 
 describe("GET /logs - the counts a request answers", () => {
 
-  test("an unqualified request answers the default count of entries, one past the ceiling answers the default as well, and the log viewer's request answers " +
-    "its own count", async () => {
+  test("a request for exactly the ceiling answers the ceiling, an unqualified request answers the default count of entries, one past the ceiling answers the " +
+    "default as well, and the log viewer's request answers its own count", async () => {
 
     await using ctx = await createIntegrationContext();
 
@@ -224,9 +224,10 @@ describe("GET /logs - the counts a request answers", () => {
       return (await response.json() as LogsResponse).entries.length;
     };
 
-    assert.deepEqual({ pastCeiling: await answered("?lines=" + String(MAX_LOG_ENTRIES + 1)), unqualified: await answered(""),
-      viewer: await answered("?lines=" + String(LOG_VIEWER_ENTRIES)) }, { pastCeiling: DEFAULT_LOG_ENTRIES, unqualified: DEFAULT_LOG_ENTRIES,
-      viewer: LOG_VIEWER_ENTRIES }, "an unqualified request and one past the ceiling each answer the default count, and the log viewer's request its own");
+    assert.deepEqual({ atCeiling: await answered("?lines=" + String(MAX_LOG_ENTRIES)), pastCeiling: await answered("?lines=" + String(MAX_LOG_ENTRIES + 1)),
+      unqualified: await answered(""), viewer: await answered("?lines=" + String(LOG_VIEWER_ENTRIES)) }, { atCeiling: MAX_LOG_ENTRIES,
+      pastCeiling: DEFAULT_LOG_ENTRIES, unqualified: DEFAULT_LOG_ENTRIES, viewer: LOG_VIEWER_ENTRIES }, "a request for exactly the ceiling answers the ceiling, " +
+      "an unqualified request and one past the ceiling each answer the default count, and the log viewer's request its own");
   });
 });
 

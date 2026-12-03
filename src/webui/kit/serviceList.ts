@@ -2,11 +2,11 @@
  *
  * serviceList.ts: The ranked service list every surface that ranks services reads, and the anchor toggle's tooltip on every surface that renders one.
  */
+import { SERVICE_CONTROL, serviceControlSelector } from "../../routes/config/channels/servicesPanel.shared.ts";
 import { ancestorOf, attributeOf, elementIn } from "./dom.ts";
 import { announceRowMove, createRowReorder, writeRowRanks } from "./rowReorder.ts";
+import { compareServiceNames, rankChannelWebsite } from "../../config/services.shared.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
-import { CHANNEL_WEBSITE_TAG } from "../../config/services.shared.ts";
-import { ENGLISH_COLLATION } from "../../utils/collation.shared.ts";
 import { registerAction } from "./actionRegistry.ts";
 
 /* The server composes the rows, and this moves the row nodes between the ranked list and Other Services, where a stylesheet rule hides what only a ranked row
@@ -107,12 +107,12 @@ export function createServiceList(root: HTMLElement, { onChange, onHold, signal 
     signal
   });
 
-  // Put a row at its name's place in Other Services, under the English collation the server orders that list by.
+  // Put a row at its name's place in Other Services, by the comparison the server orders that list by.
   const placeInOther = (row: HTMLElement): void => {
 
     const other = elementIn(root, ".service-list-other", HTMLElement);
     const name = attributeOf(row, "data-name");
-    const next = Array.from(other.children).find((sibling) => (sibling !== row) && (ENGLISH_COLLATION.compare(attributeOf(sibling, "data-name"), name) > 0));
+    const next = Array.from(other.children).find((sibling) => (sibling !== row) && (compareServiceNames(attributeOf(sibling, "data-name"), name) > 0));
 
     other.insertBefore(row, next ?? null);
   };
@@ -143,18 +143,17 @@ export function createServiceList(root: HTMLElement, { onChange, onHold, signal 
   };
 
   // Show a whole list, for a surface that opens on one the page holds: each tag's row ranked in the tags' order with its box checked, and every other row
-  // unchecked in Other Services. Channel Website always ranks, first when the tags leave it out, as the server's render ranks it. Nothing calls onChange, because
-  // the user changed nothing.
+  // unchecked in Other Services, with Channel Website ranked as the server's render ranks it. Nothing calls onChange, because the user changed nothing.
   const show = (tags: readonly string[]): void => {
 
-    const shown = tags.includes(CHANNEL_WEBSITE_TAG) ? tags : [ CHANNEL_WEBSITE_TAG, ...tags ];
+    const shown = rankChannelWebsite(tags);
     const rows = Array.from(root.querySelectorAll(".service-row")).filter((row) => row instanceof HTMLElement);
 
     for(const row of rows) {
 
       const listed = shown.includes(attributeOf(row, "data-tag"));
 
-      elementIn(row, "[data-service-control=\"box\"]", HTMLInputElement).checked = listed;
+      elementIn(row, serviceControlSelector(SERVICE_CONTROL.marks.box), HTMLInputElement).checked = listed;
 
       if(!listed) {
 

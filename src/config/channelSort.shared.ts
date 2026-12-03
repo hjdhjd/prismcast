@@ -1,6 +1,7 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * channelSort.shared.ts: The channel order's one comparison, which the server's sort and the page's channel table order channels by.
+ * channelSort.shared.ts: The channel order's one comparison, which the server's sort and the page's channel table order channels by, and the marks a sorted
+ * header carries for its direction, which the server's header render and the page's sort write.
  */
 import { ENGLISH_COLLATION } from "../utils/collation.shared.ts";
 import type { SortDirection } from "../types/common.shared.ts";
@@ -34,4 +35,24 @@ export function compareChannels(a: ChannelSortEntry, b: ChannelSortEntry, direct
   const value = (direction === "asc") ? ENGLISH_COLLATION.compare(a.value, b.value) : ENGLISH_COLLATION.compare(b.value, a.value);
 
   return value || ENGLISH_COLLATION.compare(a.name, b.name) || ENGLISH_COLLATION.compare(a.key, b.key);
+}
+
+/**
+ * The marks a sorted column's header carries: the arrow drawn after its label and the word its aria-sort attribute speaks the order by.
+ */
+export interface SortMarks {
+
+  readonly ariaSort: "ascending" | "descending";
+  readonly arrow: "▲" | "▼";
+}
+
+/**
+ * Reads the marks a sorted column's header carries for a direction, the one statement of them, so the server's first render of the header and every sort the page
+ * makes after it agree. The arrow is the glyph alone, which each writer sets off from the label by a space.
+ * @param direction - The direction the column sorts in.
+ * @returns The marks.
+ */
+export function sortMarks(direction: SortDirection): SortMarks {
+
+  return (direction === "asc") ? { ariaSort: "ascending", arrow: "▲" } : { ariaSort: "descending", arrow: "▼" };
 }

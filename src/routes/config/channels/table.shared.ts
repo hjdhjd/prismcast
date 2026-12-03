@@ -1,8 +1,73 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * table.shared.ts: The channel table's patch and the channel updates the status stream carries, which the server builds and the page's channel table applies.
+ * table.shared.ts: The channel table's patch and the channel updates the status stream carries, which the server builds and the page's channel table applies, the
+ * ids of a channel's display row and edit form, which the server renders and the page's channel table finds them by, the words of the summary's user count and
+ * of the Quick Actions toggles' counts, which the server's first render and the page's channel table write as each patch lands, and the Channels tab's data
+ * blocks, each named with its wire type, which the server writes into the page and the page's channel features read.
  */
+import type { CheckboxCount } from "../../components.shared.ts";
+import type { DataBlock } from "../../dataBlock.shared.ts";
 import type { Markup } from "../../../utils/markup.shared.ts";
+
+/**
+ * What every channel's display row id starts with, ahead of the channel's key, by which the page tells the table's channel rows from its other rows and reads a
+ * row's key back.
+ */
+export const CHANNEL_ROW_ID_PREFIX = "display-row-";
+
+/**
+ * Composes the id of a channel's display row.
+ * @param key - The channel's key.
+ * @returns The id.
+ */
+export function channelRowId(key: string): string {
+
+  return CHANNEL_ROW_ID_PREFIX + key;
+}
+
+/**
+ * Composes the id of a channel's edit form.
+ * @param key - The channel's key.
+ * @returns The id.
+ */
+export function editFormId(key: string): string {
+
+  return "edit-channel-form-" + key;
+}
+
+/**
+ * A Quick Actions toggle's count: how many channels it counts, how many it counts out of, which its box is drawn from by the tri-state rule, and the words after
+ * the numbers, none when absent.
+ */
+export interface BulkCount extends CheckboxCount {
+
+  readonly unit?: string;
+}
+
+/**
+ * The words after a predefined scope toggle's numbers, which say what its count counts.
+ */
+export const SCOPE_COUNT_UNIT = " enabled";
+
+/**
+ * Reads a Quick Actions toggle's count as its row shows it: how many it counts of how many, then its unit.
+ * @param count - The count.
+ * @returns The count's text.
+ */
+export function bulkCountText({ enabled, total, unit = "" }: BulkCount): string {
+
+  return String(enabled) + " of " + String(total) + unit;
+}
+
+/**
+ * Reads the user's part of the channel summary: its comma, count and word, or nothing while the user has no channel of their own.
+ * @param user - How many channels are the user's.
+ * @returns The part's text.
+ */
+export function userCountText(user: number): string {
+
+  return (user > 0) ? ", " + String(user) + " user" : "";
+}
 
 /**
  * Channel table state snapshot. Represents the complete set of summary counts for the channel header and scope toggles. Computed server-side as the single
@@ -85,9 +150,19 @@ export interface BrowseService {
 }
 
 /**
+ * The data block of the services the Browse Channels window offers.
+ */
+export const BROWSE_SERVICES_DATA: DataBlock<readonly BrowseService[]> = { id: "browse-services-data" };
+
+/**
  * The guide page of each service the Browse Channels window offers, by the service's slug, as its data block carries it.
  */
 export type BrowseGuideUrls = Readonly<Record<string, string>>;
+
+/**
+ * The data block of the guide page of each service the Browse Channels window offers.
+ */
+export const BROWSE_GUIDE_URLS_DATA: DataBlock<BrowseGuideUrls> = { id: "browse-guide-urls-data" };
 
 /**
  * One service the Setup Wizard's login step names, as its data block carries it: the service's tag and name, the domain it logs in at and its own icon, each
@@ -100,6 +175,11 @@ export interface SetupService {
   readonly iconUrl?: string;
   readonly tag: string;
 }
+
+/**
+ * The data block of the services the Setup Wizard's login step names.
+ */
+export const SETUP_SERVICES_DATA: DataBlock<readonly SetupService[]> = { id: "setup-services-data" };
 
 /**
  * A channel selector the add form and the channel editor suggest for a site: the selector, its label, and the station ID a predefined channel on it carries.
@@ -131,3 +211,8 @@ export interface ChannelSelectorData {
   readonly serviceByDomain: Readonly<Record<string, string>>;
   readonly serviceGuideUrl: Readonly<Record<string, string>>;
 }
+
+/**
+ * The data block the page suggests channel selectors from.
+ */
+export const CHANNEL_SELECTOR_DATA: DataBlock<ChannelSelectorData> = { id: "channel-selector-data" };

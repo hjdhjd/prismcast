@@ -3,22 +3,25 @@
  * wizard.ts: The profile builder wizard: a custom profile's base, its channel selection strategy, its fields and its domains, created new or edited, saved through
  * the Services tab's save queue and, on its Save & Test, tested at once.
  */
-import type { DomainMapping, ProfileListing, ProfileWizardData, ProfileWrite, StoredProfile } from "../../routes/config/services.shared.ts";
+import { ACTIONS, actionAttribute } from "../../routes/clientActions.shared.ts";
+import { PROFILE_DIALOG_IDS, PROFILE_WIZARD_DATA } from "../../routes/config/services.shared.ts";
+import { PROFILE_KEY_MAX_LENGTH, PROFILE_KEY_PATTERN } from "../../config/userProfiles.shared.ts";
+import type { ProfileDomain, ProfileSaveBody, ProfileWizardData, ProfileWrite, StoredProfile, TestSelectors, WizardFieldDescriptor }
+  from "../../routes/config/services.shared.ts";
 import type { WizardController, WizardOpenOptions } from "../kit/wizard.ts";
+import { applyProfilePanel, readProfileListing } from "./panel.ts";
 import { attributeOf, elementIn, insertMarkup, pageElement, placeMarkup } from "../kit/dom.ts";
 import { escapeHtml, html, joinMarkup } from "../../utils/markup.shared.ts";
-import { extractErrorMessage, failureSentence, postJson, readAnswer, requestAnswer, thrownMessage } from "../kit/answers.ts";
-import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import { extractErrorMessage, failedRequestSentence, postJson } from "../kit/answers.ts";
 import type { Markup } from "../../utils/markup.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
-import type { TestSelectors } from "./test.ts";
-import { applyProfilePanel } from "./panel.ts";
 import { createWizardController } from "../kit/wizard.ts";
 import { queueServicesSave } from "../services/saveQueue.ts";
 import { readPageData } from "../kit/pageData.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 import { runProfileTest } from "./test.ts";
 import { showToast } from "../kit/toast.ts";
+import { unsavedChangesSentence } from "../kit/question.ts";
 
 /* The wizard draws each step from its state and from the registries the server writes into the page: the base profiles by category, the strategies with their
  * fields, and the profile fields, booleans as boxes and text as inputs. Each step's inputs write back into the state as they change, so a step drawn again shows
@@ -27,16 +30,10 @@ import { showToast } from "../kit/toast.ts";
  */
 
 /**
- * One domain the wizard maps to the profile: its whole stored mapping, which a save writes back, and the fields the fourth step renders.
+ * One domain the wizard maps to the profile: a listed profile domain, whose whole stored mapping a save writes back as the listing carried it, with the fields
+ * the fourth step renders written as their inputs change.
  */
-interface WizardDomain {
-
-  readonly config: DomainMapping;
-  domain: string;
-  iconUrl: string;
-  service: string;
-  serviceTag: string;
-}
+type WizardDomain = Pick<ProfileDomain, "config"> & { -readonly [Field in Exclude<keyof ProfileDomain, "config">]: ProfileDomain[Field] };
 
 /**
  * What the profile wizard keeps while it is open, every field written whole by each open.
@@ -77,16 +74,6 @@ interface ProfileWizardState {
   readonly strategyFields: Record<string, string | true>;
 }
 
-/**
- * What a save of the wizard's profile posts: its domain mappings by domain, the profile's name and the profile.
- */
-interface ProfileSaveBody {
-
-  readonly domains: Record<string, Record<string, unknown>>;
-  readonly key: string;
-  readonly profile: Record<string, unknown>;
-}
-
 // The suffix a selector field's label carries, which the review and the validation's sentence leave out.
 const CSS_LABEL_SUFFIX = / \(CSS\)/;
 
@@ -106,7 +93,7 @@ let openedSave = "";
  */
 function registries(): ProfileWizardData {
 
-  wizardData ??= readPageData<ProfileWizardData>("profile-wizard-data");
+  wizardData ??= readPageData(PROFILE_WIZARD_DATA);
 
   return wizardData;
 }
@@ -183,6 +170,35 @@ function autoServiceTag(name: string): string {
 }
 
 /**
+ * Reads a text field's text as a save writes it: trimmed, and nothing for a field that holds only spaces or nothing. A strategy's text fields and the profile's
+ * are each read through it, so a field holding only spaces is neither saved nor checked by Save & Test.
+ * @param value - The value held for the field.
+ * @returns The trimmed text, or undefined for a field that holds no text.
+ */
+function savedText(value: unknown): string | undefined {
+
+  return (typeof value === "string") ? (value.trim() || undefined) : undefined;
+}
+
+/**
+ * Reads a strategy field's value as the wizard keeps it: a text field's text as savedText reads it, true for a boolean field that is on, and nothing otherwise.
+ * The edit's read of a stored profile, the review, the save and Save & Test each read a strategy field through it, so what one of them keeps the others show,
+ * write and check.
+ * @param field - The field.
+ * @param value - The value held for the field.
+ * @returns The text, true, or undefined for a field that holds no value.
+ */
+function strategyFieldValue(field: WizardFieldDescriptor, value: unknown): string | true | undefined {
+
+  if(field.type === "text") {
+
+    return savedText(value);
+  }
+
+  return value ? true : undefined;
+}
+
+/**
  * Draws the chosen strategy's fields as the second step shows them in their container, from the wizard's state, so a strategy switched away and back shows what
  * was typed before. A strategy with no fields draws nothing.
  * @param state - The wizard's state.
@@ -231,7 +247,7 @@ function strategyFieldsHtml(state: ProfileWizardState): Markup {
     }
 
     markup.push(html("<label class=\"wizard-flag\">"));
-    markup.push(html("<input type=\"checkbox\" data-field=\"", safeId, "\"", value ? " checked" : "", " data-change-action=\"", ACTIONS.toggleStrategyField, "\">"));
+    markup.push(html("<input type=\"checkbox\" data-field=\"", safeId, "\"", value ? " checked" : "", " ", actionAttribute("change", ACTIONS.toggleStrategyField), ">"));
     markup.push(html("<div><div class=\"wizard-flag-label\">", escapeHtml(field.label), "</div>"));
 
     if(field.hint) {
@@ -493,7 +509,7 @@ function baseStepHtml(state: ProfileWizardState): Markup {
 
       markup.push(html("<label class=\"wizard-profile-option\">"));
       markup.push(html("<input type=\"radio\" name=\"baseProfile\" value=\"", escapeHtml(option.name), "\"", (state.baseProfile === option.name) ? " checked" : "",
-        " data-change-action=\"", ACTIONS.chooseBaseProfile, "\">"));
+        " ", actionAttribute("change", ACTIONS.chooseBaseProfile), ">"));
       markup.push(html("<div><div class=\"profile-option-name\">", escapeHtml(option.name),
         option.summary ? html(" <span class=\"profile-option-summary\">(", escapeHtml(option.summary), ")</span>") : "", "</div>"));
       markup.push(html("<div class=\"profile-option-desc\">", escapeHtml(option.description), "</div></div>"));
@@ -519,7 +535,7 @@ function strategyStepHtml(state: ProfileWizardState): Markup {
 
     markup.push(html("<label class=\"wizard-strategy-option\">"));
     markup.push(html("<input type=\"radio\" name=\"strategy\" value=\"", escapeHtml(strategy.id), "\"", (state.strategy === strategy.id) ? " checked" : "",
-      " data-change-action=\"", ACTIONS.chooseProfileStrategy, "\">"));
+      " ", actionAttribute("change", ACTIONS.chooseProfileStrategy), ">"));
     markup.push(html("<div><div class=\"wizard-strategy-label\">", escapeHtml(strategy.name), "</div>"));
     markup.push(html("<div class=\"wizard-strategy-desc\">", escapeHtml(strategy.description), "</div></div>"));
     markup.push(html("</label>"));
@@ -543,8 +559,8 @@ function fieldsStepHtml(state: ProfileWizardState): Markup {
   for(const field of fields.filter((each) => each.type === "boolean")) {
 
     markup.push(html("<label class=\"wizard-flag\">"));
-    markup.push(html("<input type=\"checkbox\" name=\"flag-", escapeHtml(field.id), "\"", state.flags[field.id] ? " checked" : "", " data-change-action=\"",
-      ACTIONS.toggleProfileFlag, "\">"));
+    markup.push(html("<input type=\"checkbox\" name=\"flag-", escapeHtml(field.id), "\"", state.flags[field.id] ? " checked" : "", " ",
+      actionAttribute("change", ACTIONS.toggleProfileFlag), ">"));
     markup.push(html("<div><div class=\"wizard-flag-label\">", escapeHtml(field.label), "</div>"));
     markup.push(html("<div class=\"wizard-flag-desc\">", escapeHtml(String(field.description)), "</div></div>"));
     markup.push(html("</label>"));
@@ -589,12 +605,12 @@ function reviewStepHtml(state: ProfileWizardState): Markup {
 
   for(const field of strategy?.fields ?? []) {
 
-    const value = state.strategyFields[field.id];
+    const value = strategyFieldValue(field, state.strategyFields[field.id]);
 
-    if((field.type === "text") && (typeof value === "string") && value) {
+    if(typeof value === "string") {
 
       markup.push(html("<tr><td>", escapeHtml(field.label.replace(CSS_LABEL_SUFFIX, "")), "</td><td><code>", escapeHtml(value), "</code></td></tr>"));
-    } else if((field.type === "boolean") && value) {
+    } else if(value) {
 
       markup.push(html("<tr><td>", escapeHtml(field.label), "</td><td>Yes</td></tr>"));
     }
@@ -609,9 +625,9 @@ function reviewStepHtml(state: ProfileWizardState): Markup {
 
   for(const field of fields.filter((each) => each.type === "text")) {
 
-    const value = state.fieldValues[field.id];
+    const value = savedText(state.fieldValues[field.id]);
 
-    if(value) {
+    if(value !== undefined) {
 
       markup.push(html("<tr><td>", escapeHtml(field.label.replace(CSS_LABEL_SUFFIX, "")), "</td><td><code>", escapeHtml(value), "</code></td></tr>"));
     }
@@ -635,11 +651,11 @@ function renderProfileStep(step: number): void {
 
   const controller = wizard();
   const state = openState();
-  const content = pageElement("#wizard-content", HTMLElement);
+  const content = pageElement("#" + PROFILE_DIALOG_IDS.wizard.content, HTMLElement);
   const last = controller.getStepCount();
+  const { back, next, save, saveTest } = PROFILE_DIALOG_IDS.wizard;
 
-  for(const [ id, shown ] of [ [ "wizard-back", step > 1 ], [ "wizard-next", step < last ], [ "wizard-save", step === last ],
-    [ "wizard-save-test", step === last ] ] as const) {
+  for(const [ id, shown ] of [ [ back, step > 1 ], [ next, step < last ], [ save, step === last ], [ saveTest, step === last ] ] as const) {
 
     if(shown) {
 
@@ -678,8 +694,8 @@ function renderProfileStep(step: number): void {
       placeMarkup(content, html("<label class=\"wizard-label\">Domain Mapping</label>",
         "<div class=\"field-hint\">Map a streaming site domain to this profile.</div>",
         joinMarkup(state.domains.map((domain, index) => domainRowHtml(domain, index))),
-        "<button type=\"button\" class=\"btn-link wizard-add-domain\" id=\"wizard-add-domain-btn\" data-click-action=\"", ACTIONS.addWizardDomain,
-        "\">+ Add another domain</button>"));
+        "<button type=\"button\" class=\"btn-link wizard-add-domain\" id=\"wizard-add-domain-btn\" ", actionAttribute("click", ACTIONS.addWizardDomain),
+        ">+ Add another domain</button>"));
 
       break;
     }
@@ -721,14 +737,14 @@ function validateProfileStep(step: number): string {
           return "Profile name is required.";
         }
 
-        if(!/^[a-zA-Z]([a-zA-Z0-9-]*[a-zA-Z0-9])?$/.test(state.profileName)) {
+        if(!PROFILE_KEY_PATTERN.test(state.profileName)) {
 
           return "Must start with a letter, contain only letters, numbers, and hyphens, and not end with a hyphen.";
         }
 
-        if(state.profileName.length > 50) {
+        if(state.profileName.length > PROFILE_KEY_MAX_LENGTH) {
 
-          return "Profile name must be 50 characters or less.";
+          return "Profile name must be " + String(PROFILE_KEY_MAX_LENGTH) + " characters or less.";
         }
       }
 
@@ -738,12 +754,7 @@ function validateProfileStep(step: number): string {
     case 2: {
 
       const strategy = registries().strategies.find((each) => each.id === state.strategy);
-      const missing = strategy?.fields.find((field) => {
-
-        const value = state.strategyFields[field.id];
-
-        return field.required && (field.type === "text") && !((typeof value === "string") ? value : "").trim();
-      });
+      const missing = strategy?.fields.find((field) => field.required && (field.type === "text") && !savedText(state.strategyFields[field.id]));
 
       return (strategy && missing) ? missing.label.replace(CSS_LABEL_SUFFIX, "") + " is required for the " + strategy.name + " strategy." : "";
     }
@@ -801,7 +812,7 @@ export function openWizard(opener?: HTMLElement): void {
  */
 export async function editUserProfile(key: string, opener?: HTMLElement): Promise<void> {
 
-  const answer = await requestAnswer<ProfileListing>(async () => readAnswer(await fetch("/config/profiles")), { failure: "Failed to load profile data" });
+  const answer = await readProfileListing();
 
   if(!answer) {
 
@@ -828,14 +839,11 @@ export async function editUserProfile(key: string, opener?: HTMLElement): Promis
 
   for(const field of strategies.find((each) => each.id === strategyId)?.fields ?? []) {
 
-    const value = selection[field.id];
+    const value = strategyFieldValue(field, selection[field.id]);
 
-    if((field.type === "text") && (typeof value === "string") && value) {
+    if(value !== undefined) {
 
       strategyFields[field.id] = value;
-    } else if((field.type === "boolean") && value) {
-
-      strategyFields[field.id] = true;
     }
   }
 
@@ -862,8 +870,7 @@ export async function editUserProfile(key: string, opener?: HTMLElement): Promis
     baseProfile: profile.extends ?? "",
     baseProfileFields: profile,
     description: profile.description ?? "",
-    domains: (match.domains.length > 0) ? match.domains.map((domain) => ({ config: domain.config, domain: domain.domain, iconUrl: domain.iconUrl,
-      service: domain.service, serviceTag: domain.serviceTag })) : [{ config: {}, domain: "", iconUrl: "", service: "", serviceTag: "" }],
+    domains: (match.domains.length > 0) ? match.domains.map((domain) => ({ ...domain })) : [{ config: {}, domain: "", iconUrl: "", service: "", serviceTag: "" }],
     editKey: key,
     editMode: true,
     fieldValues,
@@ -910,14 +917,11 @@ function profileToSave(state: ProfileWizardState): Record<string, unknown> {
 
     for(const field of strategy?.fields ?? []) {
 
-      const value = state.strategyFields[field.id];
+      const value = strategyFieldValue(field, state.strategyFields[field.id]);
 
-      if((field.type === "text") && value) {
+      if(value !== undefined) {
 
         selection[field.id] = value;
-      } else if((field.type === "boolean") && value) {
-
-        selection[field.id] = true;
       }
     }
 
@@ -936,9 +940,9 @@ function profileToSave(state: ProfileWizardState): Record<string, unknown> {
       continue;
     }
 
-    const text = (state.fieldValues[field.id] ?? "").trim();
+    const text = savedText(state.fieldValues[field.id]);
 
-    if(text) {
+    if(text !== undefined) {
 
       profile[field.id] = text;
     }
@@ -950,6 +954,13 @@ function profileToSave(state: ProfileWizardState): Record<string, unknown> {
   }
 
   return profile;
+}
+
+// Reads the domain a row saves under: its text trimmed, the empty string for a row a save passes over. A save and Save & Test's test each read a row's domain
+// here, so the test opens the first domain the save writes.
+function savedDomainOf(row: WizardDomain): string {
+
+  return row.domain.trim();
 }
 
 /**
@@ -964,7 +975,9 @@ function domainsToSave(state: ProfileWizardState): Record<string, Record<string,
 
   for(const domain of state.domains) {
 
-    if(!domain.domain.trim()) {
+    const saved = savedDomainOf(domain);
+
+    if(!saved) {
 
       continue;
     }
@@ -983,7 +996,7 @@ function domainsToSave(state: ProfileWizardState): Record<string, Record<string,
       }
     }
 
-    domains[domain.domain.trim()] = entry;
+    domains[saved] = entry;
   }
 
   return domains;
@@ -1006,37 +1019,38 @@ function unsavedProfileSentence(): Nullable<string> {
     return null;
   }
 
-  return (state.editKey === null) ? "Your new profile has not been saved." : "Your changes to " + state.editKey + " have not been saved.";
+  return (state.editKey === null) ? "Your new profile has not been saved." : unsavedChangesSentence(state.editKey);
 }
 
 /**
- * Reads the selectors a test of a wizard's profile checks: the ones its strategy and its fields name.
+ * Reads the selectors a test of a wizard's profile checks: each field the server flags as a selector, the chosen strategy's and then the profile's, its text read
+ * as the save writes it, so the test checks exactly the selectors a save of the state keeps. Only the chosen strategy's fields are read.
  * @param state - The wizard's state.
  * @returns The selectors.
  */
 function testSelectorsOf(state: ProfileWizardState): TestSelectors {
 
+  const { fields, strategies } = registries();
+  const strategy = strategies.find((each) => each.id === state.strategy);
   const selectors: Record<string, string> = {};
-  const matchSelector = state.strategyFields["matchSelector"];
-  const playSelector = state.strategyFields["playSelector"];
 
-  if((state.strategy !== "none") && (typeof matchSelector === "string") && matchSelector) {
+  for(const field of (strategy?.fields ?? []).filter((each) => each.selector)) {
 
-    selectors["matchSelector"] = matchSelector;
+    const value = strategyFieldValue(field, state.strategyFields[field.id]);
+
+    if(typeof value === "string") {
+
+      selectors[field.id] = value;
+    }
   }
 
-  if((typeof playSelector === "string") && playSelector) {
+  for(const field of fields.filter((each) => each.selector)) {
 
-    selectors["playSelector"] = playSelector;
-  }
+    const value = savedText(state.fieldValues[field.id]);
 
-  for(const field of [ "hideSelector", "dismissSelector" ]) {
+    if(value !== undefined) {
 
-    const value = state.fieldValues[field];
-
-    if(value) {
-
-      selectors[field] = value;
+      selectors[field.id] = value;
     }
   }
 
@@ -1056,7 +1070,7 @@ export async function startProfileTest(url: string, state: ProfileWizardState = 
 /**
  * Saves the open wizard's profile and its domain mappings through the Services tab's save queue, because the answer places the Services panel. Concurrent edits of
  * one profile resolve last save wins, as the server replaces the whole profile. A save that lands closes the wizard, says so in a toast, as every dialog's save
- * does, and, for Save & Test, tests the profile at its first domain.
+ * does, and, for Save & Test, tests the profile at the first domain the save writes.
  * @param andTest - Whether the save tests the profile once it lands.
  */
 export async function saveProfile(andTest: boolean): Promise<void> {
@@ -1068,9 +1082,7 @@ export async function saveProfile(andTest: boolean): Promise<void> {
 
     fail: (error) => {
 
-      // eslint-disable-next-line no-console -- The wizard says why the request failed, so the console alone carries the whole error.
-      console.error("Profile save request failed.", error);
-      wizard().setError(failureSentence("Request failed", thrownMessage(error)));
+      wizard().setError(failedRequestSentence("Request failed", error));
     },
     land: (answer) => {
 
@@ -1078,12 +1090,13 @@ export async function saveProfile(andTest: boolean): Promise<void> {
       applyProfilePanel(answer);
       showToast("Profile '" + answer.key + "' saved.", { type: "success" });
 
-      // Save & Test tests the state this save captured as it began, which the close leaves whole, since the close gives the wizard a new state of its own.
-      const [first] = state.domains;
+      // Save & Test tests the state this save captured as it began, which the close leaves whole, since the close gives the wizard a new state of its own. The
+      // test opens the first domain the save wrote, and a save writing none tests nothing.
+      const first = state.domains.map(savedDomainOf).find(Boolean);
 
-      if(andTest && first?.domain) {
+      if(andTest && first) {
 
-        void startProfileTest(first.domain, state);
+        void startProfileTest(first, state);
       }
     },
     post: async (options) => postJson<ProfileWrite>("/config/profiles", body, options),
@@ -1103,12 +1116,12 @@ export function startProfileWizard(signal: AbortSignal): void {
 
   profileWizard = createWizardController<ProfileWizardState>({
 
-    errorId: "wizard-error",
-    modalId: "wizard-modal",
+    errorId: PROFILE_DIALOG_IDS.wizard.error,
+    modalId: PROFILE_DIALOG_IDS.wizard.dialog,
     onRender: renderProfileStep,
     onValidate: validateProfileStep,
     signal,
-    titleId: "wizard-title",
+    titleId: PROFILE_DIALOG_IDS.wizard.title,
     unsavedSentence: unsavedProfileSentence
   });
 

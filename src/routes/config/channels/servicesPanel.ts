@@ -8,18 +8,19 @@
  * do, each out of sight in Other Services so a service unchecked keeps them for its return. The login panel a channel's row opens lives here as well, because it
  * reads each source's login as the list reads each service's, and so does the link above the channel table, which draws the list's icons.
  */
+import { ACTIONS, ACTION_ATTRIBUTES, actionAttribute } from "../../clientActions.shared.ts";
+import { CHANNELS_SUBTAB_GROUP, helpAddress, subtabAddressOf } from "../../root/tabGroups.shared.ts";
+import { CHANNEL_WEBSITE_TAG, rankChannelWebsite } from "../../../config/services.shared.ts";
 import type { ChannelListingEntry, Nullable, SignInSteps, SignInSubject } from "../../../types/index.ts";
 import { LOGIN_STATE_WORDS, generateAnchorToggle, generateRowGrip, generateWizardModal, loginStateClass, menuHideAttributes, serviceDisplaySpan }
   from "../../components.ts";
+import { SERVICES_PROMPT_IDS, SERVICE_CONTROL, leaveNoticeLabel, ownOrderLabel } from "./servicesPanel.shared.ts";
 import { countOwnOrders, getAllServiceTags, getChannelServiceTags, getEffectiveOrder, getResolvedChannel, getServiceMeta, getServiceOrder, getSourceLabel,
   getSourceSignInSubject, getTuneWalk, isAutomaticLoginSwitchOn, isChannelWebsite, isServiceAnchored, isUntrackedSource, linksThroughTvProvider, listChannelSources,
   offersAutomaticLogin, readTuneCut, resolveSignInSubject, resolveSourceIcon } from "../../../config/services.ts";
 import { escapeHtml, html, joinMarkup, serializeAttrs } from "../../../utils/index.ts";
 import { getChannelListing, isVisibleChannel } from "../../../config/userChannels.ts";
-import { leaveNoticeLabel, ownOrderLabel } from "./servicesPanel.shared.ts";
-import { ACTIONS } from "../../clientActions.shared.ts";
 import { CHANNEL_MENU_IDS } from "./menus.shared.ts";
-import { CHANNEL_WEBSITE_TAG } from "../../../config/services.shared.ts";
 import { CONFIG } from "../../../config/index.ts";
 import type { ChannelTagSet } from "./servicesPanel.shared.ts";
 import { ICON_GLOBE } from "../../icons.ts";
@@ -28,7 +29,7 @@ import type { Markup } from "../../../utils/index.ts";
 import type { SourceEntry } from "../../../config/services.ts";
 import { getSignIn } from "../../../providers/index.ts";
 import { getSignInState } from "../../../config/health.ts";
-import { helpAddress } from "../../root/tabGroups.shared.ts";
+import { plural } from "../../../utils/words.shared.ts";
 import { renderServiceLoginButton } from "../../root/loginAlert.ts";
 
 // The examples the side column shows.
@@ -166,7 +167,7 @@ function automaticLoginSummary(tag: string, name: string): string {
  * short line's place, and that button at the line's end, so it follows whichever of them shows, then the risk line under a switch whose sign-in record asks
  * Chrome for its saved login, outside the short line and the note, ending with a link to Help's piece on what automatic login exposes. The switch names the
  * short line and the risk line as its description, so a screen reader reads the words beside it with it, and never the full note, which it would read whole at
- * each focus. The button carries no id, so a placed panel gives the focus back to it by its data-service-control value, as it does the row's other controls.
+ * each focus. The button carries no id, so a placed panel gives the focus back to it by its mark (SERVICE_CONTROL), as it does the row's other controls.
  * @param options - The switch's options.
  * @param options.idPrefix - What the row's box's id starts with, which the short line's, the full note's and the risk line's ids start with as well.
  * @param options.isOn - Whether the service's automatic login is on.
@@ -183,9 +184,10 @@ function renderAutomaticLoginSwitch({ idPrefix, isOn, name, tag }: { idPrefix: s
   const riskId = idPrefix + "-" + tag + "-login-risk";
   const asksChrome = getSignIn(tag)?.route === "askChrome";
   const switchAttributes = serializeAttrs({ "aria-describedby": asksChrome ? (noteId + " " + riskId) : noteId, "aria-label": accessibleName, checked: isOn,
-    "class": "form-switch", "data-change-action": ACTIONS.saveAutomaticLogin, "data-label": label, "data-service-control": "login", type: "checkbox" });
+    "class": "form-switch", [ACTION_ATTRIBUTES.change]: ACTIONS.saveAutomaticLogin, "data-label": label, [SERVICE_CONTROL.attribute]: SERVICE_CONTROL.marks.login,
+    type: "checkbox" });
   const buttonAttributes = serializeAttrs({ "aria-controls": detailsId, "aria-expanded": "false", "aria-label": HOW_IT_WORKS_LABEL + ": " + accessibleName,
-    "class": "btn-link", "data-click-action": ACTIONS.toggleServiceLoginNote, "data-service-control": "note", type: "button" });
+    "class": "btn-link", [ACTION_ATTRIBUTES.click]: ACTIONS.toggleServiceLoginNote, [SERVICE_CONTROL.attribute]: SERVICE_CONTROL.marks.note, type: "button" });
 
   return html("<div class=\"service-login\"><label class=\"export-option-label\"><input", switchAttributes, ">", escapeHtml(label), "</label>",
     "<p class=\"service-login-line\"><span class=\"service-note service-login-summary\" id=\"", escapeHtml(noteId), "\">",
@@ -250,14 +252,15 @@ function recordedLoginTags(): string[] {
 }
 
 /**
- * Reads the order the surfaces that rank services open on: the list the user saved, or with none saved Channel Website and the services a login has been recorded for.
+ * Reads the order the surfaces that rank services open on: the list the user saved, or with none saved the services a login has been recorded for, Channel
+ * Website ranked into them as rankChannelWebsite ranks every list.
  * @returns The service tags in rank order.
  */
-export function offeredServiceOrder(): string[] {
+export function offeredServiceOrder(): readonly string[] {
 
   const list = getServiceOrder();
 
-  return (list.length > 0) ? list : [ CHANNEL_WEBSITE_TAG, ...recordedLoginTags() ];
+  return (list.length > 0) ? list : rankChannelWebsite(recordedLoginTags());
 }
 
 /**
@@ -278,7 +281,7 @@ function renderServiceRow({ anchored, automaticLogin, channels, idPrefix, info, 
   idPrefix: string; info: ReturnType<typeof getAllServiceTags>[number] | undefined; login?: boolean; rank?: number; tag: string;
 }): Markup {
 
-  const channelCount = (channels === 0) ? "No channels" : String(channels) + ((channels === 1) ? " channel" : " channels");
+  const channelCount = (channels === 0) ? "No channels" : plural(channels, "channel");
   const name = info?.displayName ?? tag;
   const safeName = escapeHtml(name);
   const id = escapeHtml(idPrefix + "-" + tag);
@@ -290,10 +293,10 @@ function renderServiceRow({ anchored, automaticLogin, channels, idPrefix, info, 
     html("<li class=\"service-row\" data-tag=\"", escapeHtml(tag), "\" data-name=\"", safeName, "\">"),
 
     // A row moves between the lists as one node, so a row out of the list holds its grip too, disabled, where the stylesheet hides it.
-    generateRowGrip(name, !ranked),
+    generateRowGrip({ attributes: { [SERVICE_CONTROL.attribute]: SERVICE_CONTROL.marks.grip }, disabled: !ranked, name }),
     html("<span class=\"service-rank\">", ranked ? rank : "", "</span>"),
-    html("<input type=\"checkbox\" class=\"service-box\" id=\"", id, "\" data-service-control=\"box\" data-change-action=\"", ACTIONS.toggleServiceRow, "\"", boxState,
-      ">"),
+    html("<input type=\"checkbox\" class=\"service-box\" id=\"", id, "\" ", SERVICE_CONTROL.attribute, "=\"", SERVICE_CONTROL.marks.box, "\" ",
+      actionAttribute("change", ACTIONS.toggleServiceRow), boxState, ">"),
     html("<label class=\"service-label\" for=\"", id, "\">"),
 
     // Channel Website has no domain to draw an icon from, so the row leads with the globe and the span keeps the text the icon pass reads.
@@ -311,7 +314,8 @@ function renderServiceRow({ anchored, automaticLogin, channels, idPrefix, info, 
     ...((login === true) ? [renderServiceLoginButton(tag)] : []),
 
     // A row out of the list holds its anchor too, where the stylesheet hides it, so a service unchecked keeps its stored anchor for its return.
-    ...((anchored === undefined) ? [] : [generateAnchorToggle({ action: ACTIONS.saveServiceAnchor, anchored, attributes: { "data-service-control": "anchor" }, name })]),
+    ...((anchored === undefined) ? [] : [generateAnchorToggle({ action: ACTIONS.saveServiceAnchor, anchored,
+      attributes: { [SERVICE_CONTROL.attribute]: SERVICE_CONTROL.marks.anchor }, name })]),
 
     // The switch comes last, so it and the lines under it stand beneath the row's name while the row's first line keeps its controls, and the focus meets the
     // controls in the order the eye does. A row out of the list holds its switch too, where the stylesheet hides it, as it holds its anchor.
@@ -352,7 +356,7 @@ export function generateServiceList({ idPrefix, isAnchored, isAutomaticLoginSwit
   }
 
   const infoByTag = getServiceMeta();
-  const ranked = order.includes(CHANNEL_WEBSITE_TAG) ? order : [ CHANNEL_WEBSITE_TAG, ...order ];
+  const ranked = rankChannelWebsite(order);
   const row = (tag: string, rank?: number): Markup => renderServiceRow({ anchored: isAnchored?.(tag),
     automaticLogin: offersAutomaticLogin(tag) ? isAutomaticLoginSwitchOn?.(tag) : undefined, channels: channels.get(tag) ?? 0, idPrefix, info: infoByTag.get(tag),
     login: offersLogin, rank, tag });
@@ -387,7 +391,7 @@ export function generateLeaveNotice({ listing = getChannelListing(), order = off
   const tagSets = readChannelTagSets(listing, isVisibleChannel);
   const label = leaveNoticeLabel({ chosen: getServiceOrder().length > 0, services: order, sets: tagSets });
 
-  return html("<p class=\"service-leave-notice\" role=\"status\" data-channel-tag-sets=\"", escapeHtml(JSON.stringify(tagSets)), "\"", (label === "") ? " hidden" : "",
+  return html("<p class=\"service-leave-notice\" data-channel-tag-sets=\"", escapeHtml(JSON.stringify(tagSets)), "\"", (label === "") ? " hidden" : "",
     "><span class=\"service-leave-text\">", escapeHtml(label), "</span></p>");
 }
 
@@ -436,7 +440,8 @@ export function generateServicesLink(): Markup {
   });
   const ownOrders = countOwnOrders();
 
-  return html("<a class=\"btn btn-secondary btn-sm toolbar-icon-btn\" href=\"#channels/services\" title=\"Rank your streaming services\"><span>Services</span>",
+  return html("<a class=\"btn btn-secondary btn-sm toolbar-icon-btn\" href=\"", escapeHtml(subtabAddressOf(CHANNELS_SUBTAB_GROUP, "services")),
+    "\" title=\"Rank your streaming services\"><span>Services</span>",
     "<span class=\"services-link-icons\">", joinMarkup(icons), "</span></a><span class=\"services-link-note\" id=\"own-order-note\"",
     (ownOrders === 0) ? " hidden" : "", ">", escapeHtml(ownOrderLabel(ownOrders).note), "</span>");
 }
@@ -485,8 +490,8 @@ function renderSourceLoginRow({ info, source }: { info: ReturnType<typeof getAll
 
   const { status } = describeSourceLogin(source.key);
   const stateClass = loginStateClass(status);
-  const target = getSignIn(source.tag) ? html("data-click-action=\"", ACTIONS.startServiceLogin, "\" data-service=\"", escapeHtml(source.tag), "\"") :
-    html("data-click-action=\"", ACTIONS.startSourceLogin, "\" data-url=\"", escapeHtml(getResolvedChannel(source.key)?.url ?? ""), "\"");
+  const target = getSignIn(source.tag) ? html(actionAttribute("click", ACTIONS.startServiceLogin), " data-service=\"", escapeHtml(source.tag), "\"") :
+    html(actionAttribute("click", ACTIONS.startSourceLogin), " data-url=\"", escapeHtml(getResolvedChannel(source.key)?.url ?? ""), "\"");
   const buttonClass = (status === "verified") ? "btn-secondary" : "btn-primary";
   const icon = resolveSourceIcon(source.key, info);
 
@@ -535,8 +540,8 @@ export function generateLoginPanel(canonicalKey: string): Markup {
 export function generateSourcePanelShell(): Markup {
 
   return html("<div id=\"", CHANNEL_MENU_IDS.sourcePanel, "\" class=\"dropdown-menu source-panel\" role=\"dialog\" popover><div class=\"source-panel-login\"></div>",
-    "<div class=\"source-panel-health\"><p class=\"source-panel-sentence\"></p><button type=\"button\" class=\"btn btn-tinted btn-sm\" data-click-action=\"",
-    ACTIONS.openChannelSources, "\" ", menuHideAttributes(CHANNEL_MENU_IDS.sourcePanel), ">Open Sources</button></div></div>");
+    "<div class=\"source-panel-health\"><p class=\"source-panel-sentence\"></p><button type=\"button\" class=\"btn btn-tinted btn-sm\" ",
+    actionAttribute("click", ACTIONS.openChannelSources), " ", menuHideAttributes(CHANNEL_MENU_IDS.sourcePanel), ">Open Sources</button></div></div>");
 }
 
 /**
@@ -580,8 +585,8 @@ export function generateUpgradePromptModal(): Markup {
       { action: ACTIONS.saveServicesPrompt, id: "services-prompt-save", label: SAVE_FIRST_LIST_LABEL, position: "right", variant: "primary" }
     ],
     closable: false,
-    errorId: "services-prompt-error",
-    id: "services-prompt",
+    errorId: SERVICES_PROMPT_IDS.error,
+    id: SERVICES_PROMPT_IDS.dialog,
     title: "Set Your Service Order"
   });
 }
@@ -618,7 +623,7 @@ export function generateServicesPanel(): Markup {
       html("<p class=\"service-list-hint\">", NOT_CHOSEN_LIST_NOTE, "</p>"),
       generateLeaveNotice({ listing, order }),
       html("</div>"),
-      html("<button type=\"button\" class=\"btn btn-primary services-save\" data-click-action=\"", ACTIONS.saveServiceOrder, "\">", SAVE_FIRST_LIST_LABEL,
+      html("<button type=\"button\" class=\"btn btn-primary services-save\" ", actionAttribute("click", ACTIONS.saveServiceOrder), ">", SAVE_FIRST_LIST_LABEL,
         "</button>"),
       html("</div>")
     ] : []),
@@ -632,14 +637,14 @@ export function generateServicesPanel(): Markup {
     html("<aside class=\"services-panel-side\" aria-label=\"How this list is used\">"),
     html("<h3>Automatic Ranking</h3>"),
     html("<div class=\"card service-card\">"),
-    html("<label class=\"export-option-label\"><input type=\"checkbox\" class=\"form-switch\" id=\"automatic-ranking\" data-change-action=\"",
-      ACTIONS.saveAutomaticRanking, "\"", CONFIG.channels.automaticRanking ? " checked" : "", notSaved ? " disabled" : "",
+    html("<label class=\"export-option-label\"><input type=\"checkbox\" class=\"form-switch\" id=\"automatic-ranking\" ",
+      actionAttribute("change", ACTIONS.saveAutomaticRanking), CONFIG.channels.automaticRanking ? " checked" : "", notSaved ? " disabled" : "",
       ">Rank each channel's sources automatically</label>"),
     html("<span>", notSaved ? RANKING_NEEDS_LIST_HINT : RANKING_HINT, "</span>"),
     html("</div>"),
     html("<div class=\"card service-card\" id=\"own-order-card\"", (ownOrders === 0) ? " hidden" : "", ">"),
     html("<span id=\"own-order-count\">", escapeHtml(ownOrderLabel(ownOrders).sentence), "</span>"),
-    html("<button type=\"button\" class=\"btn btn-secondary\" data-click-action=\"", ACTIONS.resetSourceOrders, "\">Reset to This Order</button>"),
+    html("<button type=\"button\" class=\"btn btn-secondary\" ", actionAttribute("click", ACTIONS.resetSourceOrders), ">Reset to This Order</button>"),
     html("</div>"),
     html("<h3>What This Order Does</h3>"),
     html("<div class=\"card service-card\">"),

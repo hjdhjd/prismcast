@@ -4,6 +4,7 @@
  * ring, and the one turn a spinner runs, with the declarations every layer's rule takes to turn text selection off, to keep an element for a screen reader
  * alone and to draw the focus ring, and the page's line height.
  */
+import { EDITOR_TABS } from "../config/channels/editor.shared.ts";
 import { MEDIA } from "./widths.ts";
 
 /**
@@ -74,7 +75,7 @@ export function generateBaseLayer(): string {
      * Help's home, which its card clips, and the editor's tabs, a grip and an anchor box, each set close among its neighbors.
      */
     ":focus-visible { " + FOCUS_RING + " }",
-    ":is(.dropdown-item, .section-header, .channel-editor-tab, .service-grip, .anchor-box, .help-path a, .help-home-link):focus-visible, " +
+    ":is(.dropdown-item, .section-header, ." + EDITOR_TABS.buttonClass + ", .service-grip, .anchor-box, .help-path a, .help-home-link):focus-visible, " +
       ".channel-table th :focus-visible { outline-offset: -2px; }",
 
     // The one turn every spinner runs: a wizard's spinner and a toast's for work in progress.

@@ -2,6 +2,7 @@
  *
  * settingsData.shared.ts: The settings data block as it crosses the wire, which the landing route writes into the page and the page's settings features read.
  */
+import type { DataBlock } from "../dataBlock.shared.ts";
 
 /**
  * What a quality preset fills in on the settings form: its frame rate and its video bitrate in the units the form shows. The preset's viewport is derived on the
@@ -27,3 +28,8 @@ export interface SettingsData {
   // The sentence that says the settings marked Restart take effect once PrismCast restarts.
   readonly restartSentence: string;
 }
+
+/**
+ * The settings data block's name.
+ */
+export const SETTINGS_DATA: DataBlock<SettingsData> = { id: "settings-data" };

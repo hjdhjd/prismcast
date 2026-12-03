@@ -2,10 +2,13 @@
  *
  * components.ts: Reusable UI components for PrismCast web pages.
  */
-import { DIALOG_ESCAPE_ATTRIBUTE, DIALOG_SIZE_ATTRIBUTE } from "./components.shared.ts";
+import type { ButtonSize, ButtonVariant, DialogSize, WizardRole } from "./components.shared.ts";
+import { DIALOG_CLOSE_CLASS, DIALOG_CONTENT_CLASS, DIALOG_ESCAPE_ATTRIBUTE, DIALOG_SIZE_ATTRIBUTE, SERVICE_DISPLAY, WIZARD_ROLE_ATTRIBUTE, WIZARD_STEP_ATTRIBUTE,
+  WIZARD_STEP_CLASS, buttonClass, wizardStepsId } from "./components.shared.ts";
 import { ICON_ANCHOR, ICON_GRIP } from "./icons.ts";
 import { escapeHtml, html, joinMarkup, scriptJson, serializeAttrs } from "../utils/index.ts";
-import type { DialogSize } from "./components.shared.ts";
+import { ACTION_ATTRIBUTES } from "./clientActions.shared.ts";
+import type { DataBlock } from "./dataBlock.shared.ts";
 import type { Markup } from "../utils/index.ts";
 
 /* This module provides reusable HTML component generators for consistent UI across PrismCast. Each component returns an HTML string that can be included in page
@@ -13,25 +16,15 @@ import type { Markup } from "../utils/index.ts";
  */
 
 /**
- * Button variant for styling: the look the button draws in, the secondary variant drawing as the plain look and the success variant as the primary look.
- */
-export type ButtonVariant = "danger" | "primary" | "quiet" | "secondary" | "success" | "tinted";
-
-/**
- * Button size for styling.
- */
-export type ButtonSize = "md" | "sm";
-
-/**
  * Generates a JSON data block the page reads as it starts, every block the server writes into a page written here. The data is written through scriptJson,
  * so no value can end the block early.
- * @param id - The block's id, which the page reads it by.
- * @param data - The block's data, a wire type a shared file beside its writer declares.
+ * @param block - The block's name, which a shared file beside its writer declares with the wire type the block carries.
+ * @param data - The block's data, of that wire type.
  * @returns HTML string for the data block.
  */
-export function generateDataBlock(id: string, data: unknown): Markup {
+export function generateDataBlock<Data>(block: DataBlock<Data>, data: NoInfer<Data>): Markup {
 
-  return html("<script type=\"application/json\" id=\"", escapeHtml(id), "\">", scriptJson(data), "</script>");
+  return html("<script type=\"application/json\" id=\"", escapeHtml(block.id), "\">", scriptJson(data), "</script>");
 }
 
 /**
@@ -47,12 +40,13 @@ export function generateDataBlock(id: string, data: unknown): Markup {
  */
 export function serviceDisplaySpan(name: string, domain?: string, iconUrl?: string, small?: boolean, logoOnly?: boolean): Markup {
 
-  const domainAttr = domain ? html(" data-domain=\"", escapeHtml(domain), "\"") : "";
-  const iconAttr = iconUrl ? html(" data-icon-url=\"", escapeHtml(iconUrl), "\"") : "";
-  const sizeAttr = small ? " data-sm" : "";
-  const logoAttr = logoOnly ? " data-logo-only" : "";
+  const { attributes, className } = SERVICE_DISPLAY;
+  const domainAttr = domain ? html(" ", attributes.domain, "=\"", escapeHtml(domain), "\"") : "";
+  const iconAttr = iconUrl ? html(" ", attributes.iconUrl, "=\"", escapeHtml(iconUrl), "\"") : "";
+  const sizeAttr = small ? html(" ", attributes.small) : "";
+  const logoAttr = logoOnly ? html(" ", attributes.logoOnly) : "";
 
-  return html("<span class=\"provider-display\"", domainAttr, iconAttr, sizeAttr, logoAttr, ">", escapeHtml(name), "</span>");
+  return html("<span class=\"", className, "\"", domainAttr, iconAttr, sizeAttr, logoAttr, ">", escapeHtml(name), "</span>");
 }
 
 /**
@@ -228,9 +222,9 @@ export interface WizardModalButton {
   // Position in the footer. Left-positioned buttons sit on the leading edge (e.g., Back), right-positioned buttons sit on the trailing edge.
   position: "left" | "right";
 
-  // Standard navigation role. When set, the button emits a data-wizard-role attribute and the wizard controller attaches its handler, once for each controller.
+  // Standard navigation role. When set, the button names it in WIZARD_ROLE_ATTRIBUTE and the wizard controller attaches its handler, once for each controller.
   // Mutually exclusive with action: role-tagged buttons are wizard-controller-managed, action-tagged buttons are action-dispatcher-managed.
-  role?: "back" | "close" | "next";
+  role?: WizardRole;
 
   // Button size (default: md).
   size?: ButtonSize;
@@ -283,7 +277,7 @@ export interface WizardModalOptions {
   id: string;
 
   // The click action dispatched when the X close button is clicked. Required for non-controller modals (Import/Export) where the X needs an action to close
-  // the dialog. Optional for controller-managed modals: when omitted, the controller discovers the .wizard-close button and attaches its own handler.
+  // the dialog. Optional for controller-managed modals: when omitted, the controller discovers the X by DIALOG_CLOSE_CLASS and attaches its own handler.
   closeAction?: string;
 
   // The size the dialog names in place of the default width, for narrower dialogs like Import/Export or a wider one like Edit Channel. The stylesheet draws
@@ -321,7 +315,7 @@ export function generateWizardModal(options: WizardModalOptions): Markup {
     titleClass, titleId } = options;
 
   const resolvedContentId = contentId ?? (id + "-content");
-  const resolvedStepsId = stepsId ?? (id + "-steps");
+  const resolvedStepsId = stepsId ?? wizardStepsId(id);
   const resolvedTitleId = titleId ?? (id + "-title");
 
   const lines: Markup[] = [];
@@ -370,8 +364,8 @@ export function generateWizardModal(options: WizardModalOptions): Markup {
     lines.push(html("<button", serializeAttrs({
 
       "aria-label": "Close",
-      "class": "wizard-close",
-      "data-click-action": closeAction,
+      "class": DIALOG_CLOSE_CLASS,
+      [ACTION_ATTRIBUTES.click]: closeAction,
       type: "button"
     }), " ", DIALOG_ESCAPE_ATTRIBUTE, ">\u2715</button>"));
   }
@@ -392,10 +386,10 @@ export function generateWizardModal(options: WizardModalOptions): Markup {
 
     for(const [ i, step ] of steps.entries()) {
 
-      const stepClass = (i === 0) ? "wizard-step active" : "wizard-step";
+      const stepClass = (i === 0) ? html(WIZARD_STEP_CLASS, " active") : WIZARD_STEP_CLASS;
 
-      lines.push(html("<button type=\"button\" class=\"", stepClass, "\" data-step=\"", i + 1, "\"", (i === 0) ? " aria-current=\"step\"" : "", " disabled>",
-        "<span class=\"step-circle\">", i + 1, "</span>",
+      lines.push(html("<button type=\"button\" class=\"", stepClass, "\" ", WIZARD_STEP_ATTRIBUTE, "=\"", i + 1, "\"", (i === 0) ? " aria-current=\"step\"" : "",
+        " disabled>", "<span class=\"step-circle\">", i + 1, "</span>",
         "<span class=\"step-label\">", escapeHtml(step), "</span></button>"));
 
       // Connecting line between steps. Omitted after the last step.
@@ -410,7 +404,7 @@ export function generateWizardModal(options: WizardModalOptions): Markup {
 
   // Content area. Empty for client-rendered wizards, pre-filled for simple dialogs. Dialog modals (no step indicator) use wizard-content-compact to avoid the
   // min-height that stepped wizards need for consistent layout.
-  const contentClass = (steps && (steps.length > 0)) ? "wizard-content" : "wizard-content wizard-content-compact";
+  const contentClass = (steps && (steps.length > 0)) ? DIALOG_CONTENT_CLASS : html(DIALOG_CONTENT_CLASS, " wizard-content-compact");
 
   lines.push(html("<div class=\"", contentClass, "\" id=\"", escapeHtml(resolvedContentId), "\">", body ?? "", "</div>"));
 
@@ -461,17 +455,20 @@ export function generateWizardModal(options: WizardModalOptions): Markup {
 /**
  * Generates the grip of a ranked row, the button the kit's reorder control drags and moves with Up and Down. A service list and the channel editor's source rows
  * render this one button, so each surface offers the same control.
- * @param name - The name of what the row ranks, for the button's label.
- * @param disabled - Whether the grip starts disabled, as one on a row out of its list does.
+ * @param options - The grip's options.
+ * @param options.attributes - The button's own attributes on the row that holds it, such as its row control, written after its class.
+ * @param options.disabled - Whether the grip starts disabled, as one on a row out of its list does.
+ * @param options.name - The name of what the row ranks, for the button's label.
  * @returns The grip's HTML.
  */
-export function generateRowGrip(name: string, disabled = false): Markup {
+export function generateRowGrip({ attributes = {}, disabled = false, name }: { readonly attributes?: Readonly<Record<string, string | boolean | undefined>>;
+  readonly disabled?: boolean; readonly name: string; }): Markup {
 
   return html("<button", serializeAttrs({
 
     "aria-label": "Move " + name,
     "class": "service-grip",
-    "data-service-control": "grip",
+    ...attributes,
     disabled,
     type: "button"
   }), ">", ICON_GRIP, "</button>");
@@ -496,7 +493,7 @@ export function generateAnchorToggle({ action, anchored, attributes = {}, name }
   const labels = { anchored: "Release " + name, released: "Anchor " + name + " in place" };
 
   return html("<label", serializeAttrs({ "class": "anchor-toggle", title: anchored ? labels.anchored : labels.released }), "><input",
-    serializeAttrs({ ...attributes, checked: anchored, "class": "anchor-box", "data-change-action": action, type: "checkbox" }), ">", ICON_ANCHOR,
+    serializeAttrs({ ...attributes, checked: anchored, "class": "anchor-box", [ACTION_ATTRIBUTES.change]: action, type: "checkbox" }), ">", ICON_ANCHOR,
     "<span class=\"anchor-label anchor-label-released\">", escapeHtml(labels.released), "</span><span class=\"anchor-label anchor-label-anchored\">",
     escapeHtml(labels.anchored), "</span></label>");
 }
@@ -508,25 +505,16 @@ export function generateAnchorToggle({ action, anchored, attributes = {}, name }
  */
 function generateWizardButton(btn: WizardModalButton): Markup {
 
-  const variant = btn.variant ?? "secondary";
-  const size = btn.size ?? "md";
+  const classes = buttonClass(btn.variant ?? "secondary", btn.size);
   const visible = btn.visible ?? true;
 
-  const classes = [ "btn", "btn-" + variant ];
-
-  if(size === "sm") {
-
-    classes.push("btn-sm");
-  }
-
-  // Role and action are mutually exclusive: role-tagged buttons (Back/Next/Close) are discovered by the wizard controller via data-wizard-role; action-tagged
+  // Role and action are mutually exclusive: role-tagged buttons (Back/Next/Close) are discovered by the wizard controller via WIZARD_ROLE_ATTRIBUTE; action-tagged
   // buttons (Save/Apply/Finish) are dispatched by the project-wide action dispatcher via data-click-action. The renderer emits at most one of the two. Per-
-  // instance data attributes from btn.data are merged in (without the "data-" prefix, so { withTest: "true" } emits data-with-test="true").
+  // instance data attributes from btn.data are merged in (without the "data-" prefix, so { withTest: "true" } emits data-with-test="true"). The class and the action
+  // are serialized first and the role's attributes after them, so every footer button writes its attributes in one order.
   const attrs: Record<string, string | boolean | undefined> = {
 
-    "class": classes.join(" "),
-    "data-click-action": btn.role ? undefined : btn.action,
-    "data-wizard-role": btn.role,
+    [WIZARD_ROLE_ATTRIBUTE]: btn.role,
     hidden: !visible,
     id: btn.id,
     type: "button"
@@ -542,9 +530,10 @@ function generateWizardButton(btn: WizardModalButton): Markup {
 
   if(btn.href) {
 
-    return html("<a", serializeAttrs({ "class": classes.join(" "), hidden: !visible, href: btn.href, id: btn.id, rel: "noopener", target: "_blank" }), ">",
+    return html("<a", serializeAttrs({ "class": classes, hidden: !visible, href: btn.href, id: btn.id, rel: "noopener", target: "_blank" }), ">",
       escapeHtml(btn.label), "</a>");
   }
 
-  return html("<button", serializeAttrs(attrs), btn.escape ? html(" ", DIALOG_ESCAPE_ATTRIBUTE) : "", ">", escapeHtml(btn.label), "</button>");
+  return html("<button", serializeAttrs({ "class": classes, [ACTION_ATTRIBUTES.click]: btn.role ? undefined : btn.action }), serializeAttrs(attrs),
+    btn.escape ? html(" ", DIALOG_ESCAPE_ATTRIBUTE) : "", ">", escapeHtml(btn.label), "</button>");
 }

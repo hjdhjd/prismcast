@@ -7,11 +7,12 @@ import type { Changelog, VersionCheck } from "../../routes/root/version.shared.t
 import { elementIn, pageElement, placeMarkup } from "../kit/dom.ts";
 import { escapeHtml, html, joinMarkup } from "../../utils/markup.shared.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import { CHANGELOG_DIALOG_IDS } from "../../routes/root/dialogs.shared.ts";
 import { UPGRADE_INSTALLED_SENTENCE } from "../../routes/root/overview.shared.ts";
-import { announce } from "../kit/announce.ts";
 import { modalDialog } from "../kit/modal.ts";
 import { readBody } from "../kit/answers.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
+import { showErrorSentence } from "../kit/wizard.ts";
 import { showToast } from "../kit/toast.ts";
 
 // How long the Check button shows the outcome of a check that found no update or failed, in milliseconds.
@@ -26,19 +27,18 @@ const CHECK_OUTCOME_MS = 2000;
  */
 export async function openChangelogModal(opener?: HTMLElement): Promise<void> {
 
-  const modal = pageElement("#changelog-modal", HTMLDialogElement);
+  const modal = pageElement("#" + CHANGELOG_DIALOG_IDS.dialog, HTMLDialogElement);
   const title = elementIn(modal, ".changelog-title", HTMLElement);
   const loading = elementIn(modal, ".changelog-loading", HTMLElement);
   const content = elementIn(modal, ".changelog-content", HTMLElement);
   const unavailable = elementIn(modal, ".changelog-error", HTMLElement);
-  const upgradeButton = pageElement("#changelog-upgrade-btn", HTMLElement);
+  const upgradeButton = pageElement("#" + CHANGELOG_DIALOG_IDS.upgrade, HTMLElement);
 
-  // The failure line shows the sentence the server rendered on it and speaks that sentence there at high priority, so a person who cannot see What's new hears
-  // why it opened empty, for a changelog holding nothing and for one that cannot be read alike.
+  // The failure line shows the sentence the server rendered on it through the dialogs' error sentence writer, which speaks it there at high priority, so a person
+  // who cannot see What's new hears why it opened empty, for a changelog holding nothing and for one that cannot be read alike.
   const showUnavailable = (): void => {
 
-    unavailable.hidden = false;
-    announce(unavailable, { priority: "high", words: unavailable.textContent });
+    showErrorSentence(unavailable, unavailable.textContent);
   };
 
   loading.hidden = false;
@@ -82,7 +82,7 @@ export async function openChangelogModal(opener?: HTMLElement): Promise<void> {
  */
 export function closeChangelogModal(): void {
 
-  modalDialog.close(pageElement("#changelog-modal", HTMLDialogElement));
+  modalDialog.close(pageElement("#" + CHANGELOG_DIALOG_IDS.dialog, HTMLDialogElement));
 }
 
 /**

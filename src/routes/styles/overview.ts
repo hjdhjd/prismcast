@@ -4,7 +4,8 @@
  * lines it holds, the stream rows, Shortcuts, the System card with its check for updates, and Connect a player.
  */
 import { HEALTH_ATTRIBUTE, STREAM_HEALTH_COLORS } from "../theme.shared.ts";
-import { MAIN_TAB_GROUP } from "../root/tabGroups.shared.ts";
+import { MAIN_TAB_GROUP, panelIdOf } from "../root/tabGroups.shared.ts";
+import { SERVICE_DISPLAY, SERVICE_ICON_CLASSES } from "../components.shared.ts";
 import { MEDIA } from "./widths.ts";
 import { PANEL_BLOCK_INSET } from "./frame.ts";
 import { SCREEN_READER_ONLY } from "./base.ts";
@@ -28,7 +29,7 @@ export function generateOverviewStyles(): string {
   return [
 
     // The tab opens on its status line, so the panel's title, which names the tab, stays for a screen reader and is not drawn.
-    "#" + MAIN_TAB_GROUP.panelPrefix + "overview > .tab-title { " + SCREEN_READER_ONLY + " }",
+    "#" + panelIdOf(MAIN_TAB_GROUP, "overview") + " > .tab-title { " + SCREEN_READER_ONLY + " }",
 
     /* The status line leads the tab: its round glyph, a check in the healthy color while nothing needs attention and the warning's mark while something does,
      * beside the line's title at the page step and beneath it the streams, Chrome and the running time in the secondary text. It takes the focus a Hide hands
@@ -91,8 +92,8 @@ export function generateOverviewStyles(): string {
     "#login-alert-lines .login-alert-service::before { content: \"\\25CF\"; margin-right: 4px; color: var(--stream-recovering); font-weight: 400; }",
     MEDIA.pastPhone + " { #login-alert-lines .login-alert-row { align-items: baseline; } " +
       "#login-alert-lines .login-alert-service { flex: none; white-space: nowrap; } " +
-      "#login-alert-lines .login-alert-service .provider-display { align-items: baseline; } " +
-      "#login-alert-lines .login-alert-service .provider-display > :not(.provider-icon-text-sm) { align-self: center; } }",
+      "#login-alert-lines .login-alert-service ." + SERVICE_DISPLAY.className + " { align-items: baseline; } " +
+      "#login-alert-lines .login-alert-service ." + SERVICE_DISPLAY.className + " > :not(." + SERVICE_ICON_CLASSES.small.text + ") { align-self: center; } }",
 
     // Beneath them Streams and Shortcuts stand beside System and Connect a player, which a narrow window stacks in that order.
     ".overview-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(320px, 1fr); gap: 0 28px; align-items: start; }",

@@ -64,11 +64,12 @@
     "prepublishOnly": "npm run lint && npm run typecheck && npm run build",
     "start": "node dist/index.js",
     "test": "node --test --test-timeout=15000 \"src/**/*.test.ts\"",
-    "test:all": "npm run test && npm run test:integration",
-    "test:coverage": "node --test --experimental-test-coverage --test-coverage-include=\"src/**/*.ts\" --test-coverage-exclude=\"src/**/*.test.ts\" --test-coverage-exclude=\"src/**/*.helpers.ts\" --test-coverage-lines=80 --test-coverage-branches=89 --test-coverage-functions=84 --test-timeout=120000 \"src/**/*.test.ts\" \"test/**/*.test.ts\"",
-    "test:integration": "node --test --test-timeout=120000 \"test/**/*.test.ts\"",
+    "test:all": "npm run test && npm run test:integration && npm run test:browser",
+    "test:browser": "node --test --test-timeout=120000 \"test/browser/**/*.browser.ts\"",
+    "test:coverage": "node --experimental-vm-modules --disable-warning=ExperimentalWarning --test --experimental-test-coverage --test-coverage-include=\"src/**/*.ts\" --test-coverage-exclude=\"src/**/*.test.ts\" --test-coverage-exclude=\"src/**/*.helpers.ts\" --test-coverage-lines=80 --test-coverage-branches=89 --test-coverage-functions=84 --test-timeout=120000 \"src/**/*.test.ts\" \"test/**/*.test.ts\"",
+    "test:integration": "node --experimental-vm-modules --disable-warning=ExperimentalWarning --test --test-timeout=120000 \"test/**/*.test.ts\"",
     "test:watch": "node --test --watch \"src/**/*.test.ts\"",
-    "typecheck": "tsc --noEmit && tsc -p src/capture/extension/tsconfig.json --noEmit && tsc -p src/capture/extension/recordingWorker/tsconfig.json --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p src/webui/tsconfig.json --noEmit && tsc -p src/capture/extension/tsconfig.json --noEmit && tsc -p src/capture/extension/recordingWorker/tsconfig.json --noEmit",
     "watch": "npm run build && nodemon"
   },
   "dependencies": {

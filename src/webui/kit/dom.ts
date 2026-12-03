@@ -1,7 +1,8 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * dom.ts: The page's typed reads of what the server always renders: an element on the page by its selector or its id, or inside an element it drew, the element a
- * control stands in, and an element's attribute. Beside the reads stand the page's markup sinks, where a page module puts markup into the page.
+ * control stands in, and an element's attribute. Beside the reads stand the page's markup sinks, where a page module puts markup into the page, and its one parse
+ * of markup into nodes that stand on no page.
  */
 import type { Markup } from "../../utils/markup.shared.ts";
 
@@ -114,6 +115,22 @@ export function attributeOf(element: Element, name: string): string {
 export function placeMarkup(element: Element, markup: Markup): void {
 
   element.innerHTML = markup;
+}
+
+/**
+ * Parses markup into nodes that stand on no page, for a caller that compares them with what the page holds or takes them into it: the markup is placed in a
+ * template the document creates, whose content holds the nodes inert, so a script among them never runs and an image among them never loads.
+ * @param owner - The document the nodes belong to.
+ * @param markup - The markup.
+ * @returns The parsed nodes.
+ */
+export function parseMarkup(owner: Document, markup: Markup): DocumentFragment {
+
+  const template = owner.createElement("template");
+
+  placeMarkup(template, markup);
+
+  return template.content;
 }
 
 /**

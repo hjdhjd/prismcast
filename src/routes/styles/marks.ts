@@ -3,7 +3,7 @@
  * marks.ts: The rules of the components layer for the marks and badges, a changed field's dot, the status chip, a health state's dot and a service's icon, and
  * the disclosure chevron a surface draws.
  */
-import { BADGE_VARIANTS, STATUS_CHIP_KINDS } from "../components.shared.ts";
+import { BADGE_VARIANTS, MODIFIED_DOT_CLASS, SERVICE_DISPLAY, SERVICE_ICON_CLASSES, SERVICE_ICON_TILE_CLASS, STATUS_CHIP_KINDS } from "../components.shared.ts";
 import { HEALTH_ATTRIBUTE, STREAM_HEALTH_COLORS } from "../theme.shared.ts";
 
 /**
@@ -37,8 +37,8 @@ export function generateMarkStyles(): string {
     ".badge-tag { margin: 1px 2px; padding: 2px 9px; border-radius: var(--radius-pill); font-size: var(--type-hint); font-weight: 400; letter-spacing: normal; }",
 
     // A field changed from its default carries a dot in the accent before its label, in the settings form and the channel forms alike.
-    ".modified-dot { display: inline-block; flex: none; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--interactive-primary); " +
-      "vertical-align: middle; }",
+    "." + MODIFIED_DOT_CLASS + " { display: inline-block; flex: none; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; " +
+      "background: var(--interactive-primary); vertical-align: middle; }",
 
     // A status chip says a state in a pill at the hint step: the neutral kind on the quiet fill, and each colored kind on its status family's fill.
     ".status-chip { display: inline-block; padding: 1px 8px; border-radius: var(--radius-pill); background: var(--surface-quiet); color: var(--text-secondary); " +
@@ -51,17 +51,18 @@ export function generateMarkStyles(): string {
     ...Object.entries(STREAM_HEALTH_COLORS).map(([ health, color ]) => ".status-dot[" + HEALTH_ATTRIBUTE + "=\"" + health + "\"] { color: " + color + "; }"),
 
     // A service's icon beside its name, the two centered on one another whatever the icon's height.
-    ".provider-display { display: inline-flex; align-items: center; gap: 6px; }",
+    "." + SERVICE_DISPLAY.className + " { display: inline-flex; align-items: center; gap: 6px; }",
 
     // A service's icon at the standard size, which a provider card and a Sources cell draw, and at the small size, which a login row and a stream's source draw. A
     // surface that draws it at another size, the Services link and the service list among them, says so in a rule of its own.
-    ".provider-icon { flex-shrink: 0; width: 20px; height: 20px; border-radius: var(--radius-sm); object-fit: contain; }",
-    ".provider-icon-sm { flex-shrink: 0; width: 14px; height: 14px; margin-right: 4px; border-radius: var(--radius-sm); object-fit: contain; vertical-align: middle; }",
+    "." + SERVICE_ICON_CLASSES.regular.icon + " { flex-shrink: 0; width: 20px; height: 20px; border-radius: var(--radius-sm); object-fit: contain; }",
+    "." + SERVICE_ICON_CLASSES.small.icon + " { flex-shrink: 0; width: 14px; height: 14px; margin-right: 4px; border-radius: var(--radius-sm); object-fit: contain; " +
+      "vertical-align: middle; }",
 
     // The tile an icon-alone service shows where no icon can: the name's initial in the standard icon's box, its border inside that box, outlined so it reads as
     // an icon in a run of them.
-    ".provider-icon-tile { display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; box-sizing: border-box; width: 20px; height: 20px; " +
-      "border: 1px solid var(--border-default); border-radius: var(--radius-sm); background: var(--surface-elevated); color: var(--text-secondary); " +
+    "." + SERVICE_ICON_TILE_CLASS + " { display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; box-sizing: border-box; width: 20px; " +
+      "height: 20px; border: 1px solid var(--border-default); border-radius: var(--radius-sm); background: var(--surface-elevated); color: var(--text-secondary); " +
       "font-size: var(--type-mark); font-weight: 700; letter-spacing: 0.2px; }"
   ].join("\n");
 }

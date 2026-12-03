@@ -1,11 +1,23 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * frame.ts: The landing page's frame in the base layer: each tab's panel under the bar, its widths, its title and its footer, a subtab's lede, and the selector
+ * frame.ts: The landing page's frame in the base layer: each tab's panel under the bar, its widths, its title and its footer, a subtab's lede, and the selectors
  * a rule reads a tab group's selection by.
  */
-import type { MainTabId, TabGroup } from "../root/tabGroups.shared.ts";
-import { MAIN_TAB_GROUP } from "../root/tabGroups.shared.ts";
+import { MAIN_TAB_GROUP, panelIdOf } from "../root/tabGroups.shared.ts";
+import type { MainTabId, TabBarGroup, TabGroup } from "../root/tabGroups.shared.ts";
 import { MEDIA } from "./widths.ts";
+
+/**
+ * Builds the attribute selector the root element matches while a group selects a tab, which a rule joins to :root. The id is checked against the group's tabs where
+ * the group lists them as literals.
+ * @param group - The tab group.
+ * @param id - The tab's id.
+ * @returns The attribute selector.
+ */
+export function selectsTab<Id extends string>(group: Pick<TabGroup, "attribute"> & { readonly ids: readonly Id[] }, id: NoInfer<Id>): string {
+
+  return "[" + group.attribute + "=\"" + id + "\"]";
+}
 
 /**
  * Builds the selector list that matches the element a selector names for whichever tab is the group's selection. A selector cannot compare the root attribute with
@@ -16,7 +28,27 @@ import { MEDIA } from "./widths.ts";
  */
 export function selectedTabSelector(group: TabGroup, selectorFor: (id: string) => string): string {
 
-  return group.ids.map((id) => ":root[" + group.attribute + "=\"" + id + "\"] " + selectorFor(id)).join(", ");
+  return group.ids.map((id) => ":root" + selectsTab(group, id) + " " + selectorFor(id)).join(", ");
+}
+
+/**
+ * Builds the selector list that matches the panel of whichever tab is the group's selection, which a rule shows.
+ * @param group - The tab group.
+ * @returns The selector list.
+ */
+export function selectedPanelSelector(group: TabGroup): string {
+
+  return selectedTabSelector(group, (id) => "#" + panelIdOf(group, id));
+}
+
+/**
+ * Builds the selector list that matches the button of whichever tab is the group's selection, which a rule marks selected.
+ * @param group - The tab group, with its bar's names.
+ * @returns The selector list.
+ */
+export function selectedButtonSelector(group: TabBarGroup): string {
+
+  return selectedTabSelector(group, (id) => "." + group.buttonClass + "[" + group.buttonAttribute + "=\"" + id + "\"]");
 }
 
 /**
@@ -51,9 +83,9 @@ export function generateFrameStyles(): string {
   return [
 
     // Each tab's panel is the page under the bar, shown while the root element selects its tab: centered in the window at a reading width, its gutters inside it.
-    ".tab-panel { display: none; box-sizing: border-box; max-width: 1140px; margin: 0 auto; padding: 36px " + PANEL_GUTTER + " 56px; }",
-    selectedTabSelector(MAIN_TAB_GROUP, (id) => "#" + MAIN_TAB_GROUP.panelPrefix + id) + " { display: block; }",
-    TABLE_TABS.map((id) => "#" + MAIN_TAB_GROUP.panelPrefix + id).join(", ") + " { max-width: 1800px; }",
+    "." + MAIN_TAB_GROUP.panelClass + " { display: none; box-sizing: border-box; max-width: 1140px; margin: 0 auto; padding: 36px " + PANEL_GUTTER + " 56px; }",
+    selectedPanelSelector(MAIN_TAB_GROUP) + " { display: block; }",
+    TABLE_TABS.map((id) => "#" + panelIdOf(MAIN_TAB_GROUP, id)).join(", ") + " { max-width: 1800px; }",
 
     // A panel opens with its tab's title, which the base layer draws at the page step.
     ".tab-title { margin: 0 " + PANEL_BLOCK_INSET + " 20px; }",
@@ -71,6 +103,6 @@ export function generateFrameStyles(): string {
     ".settings-panel-description p { margin: 0; }",
 
     // At a phone's width the gutters narrow. The room at a panel's foot is the phone tab bar's, which the bar's rules hold.
-    MEDIA.phone + " { .tab-panel { padding-inline: " + PHONE_PANEL_GUTTER + "; padding-top: 22px; } }"
+    MEDIA.phone + " { ." + MAIN_TAB_GROUP.panelClass + " { padding-inline: " + PHONE_PANEL_GUTTER + "; padding-top: 22px; } }"
   ].join("\n");
 }

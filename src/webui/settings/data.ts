@@ -3,6 +3,7 @@
  * data.ts: The settings data block the server writes into the page, read once for every feature that reads it: the quality presets and the restart sentence.
  */
 import type { Nullable } from "../../types/common.shared.ts";
+import { SETTINGS_DATA } from "../../routes/root/settingsData.shared.ts";
 import type { SettingsData } from "../../routes/root/settingsData.shared.ts";
 import { readPageData } from "../kit/pageData.ts";
 
@@ -17,7 +18,7 @@ let data: Nullable<SettingsData> = null;
  */
 export function settingsData(): SettingsData {
 
-  data ??= readPageData<SettingsData>("settings-data");
+  data ??= readPageData(SETTINGS_DATA);
 
   return data;
 }

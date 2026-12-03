@@ -6,11 +6,12 @@
  */
 import type { Express, RequestHandler } from "express";
 import { afterEach, beforeEach, describe, test } from "node:test";
+import { getPredefinedScopeCounts, initializeUserChannels } from "../../../../config/userChannels.ts";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { LOG } from "../../../../utils/index.ts";
 import { UNSAVED_CHANGE_WARNING } from "../../http/envelope.ts";
 import assert from "node:assert/strict";
 import { initializeDataDir } from "../../../../config/paths.ts";
-import { initializeUserChannels } from "../../../../config/userChannels.ts";
 import { makeReqRes } from "../../../express.helpers.ts";
 import os from "node:os";
 import path from "node:path";
@@ -223,7 +224,7 @@ describe("POST /config/channels/bulk-toggle-predefined", () => {
 
     const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
 
-    assert.match(body["error"] as string, /'all', 'pacific', or 'east'/);
+    assert.match(body["error"] as string, /'all', 'east', or 'pacific'/);
   });
 
   test("rejects when scope is missing entirely", async () => {
@@ -237,6 +238,43 @@ describe("POST /config/channels/bulk-toggle-predefined", () => {
     const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
 
     assert.match(body["error"] as string, /Scope must be/);
+  });
+
+  test("a scope naming a member every object inherits, or one that is no string, refuses with the scope sentence and toggles nothing", async () => {
+
+    // Each body asks to disable, which a scope read as every predefined channel would carry out, so the enabled count holds whether anything was toggled.
+    const before = getPredefinedScopeCounts().all.enabled;
+
+    for(const scope of [ "constructor", "__proto__", ["east"], 7 ]) {
+
+      const { json, req, res, status } = makeReqRes({ body: { enabled: false, scope } });
+
+      // eslint-disable-next-line no-await-in-loop -- each scope is sent in turn against the one store.
+      await bulkToggle(req, res, () => undefined);
+
+      assert.equal(status.mock.calls[0]?.arguments[0], 400, JSON.stringify(scope) + " is refused");
+      assert.equal((json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["error"], "Scope must be 'all', 'east', or 'pacific'.",
+        JSON.stringify(scope) + " is refused with the scope sentence");
+    }
+
+    assert.equal(getPredefinedScopeCounts().all.enabled, before, "and no channel was toggled");
+  });
+
+  test("the toggle's log line names each scope's channels by the scope's own name", async (t) => {
+
+    // Other lines the toggle's helpers log are passed over, so the row reads the toggle's own line alone.
+    const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+
+    for(const scope of [ "pacific", "east", "all" ]) {
+
+      const { req, res } = makeReqRes({ body: { enabled: true, scope } });
+
+      // eslint-disable-next-line no-await-in-loop -- each scope is toggled in turn against the one store.
+      await bulkToggle(req, res, () => undefined);
+    }
+
+    assert.deepEqual(info.mock.calls.filter((call) => call.arguments[0] === "%s predefined channels %s (%d affected).").map((call) => call.arguments[1]),
+      [ "Pacific", "East", "All" ], "each line names its scope");
   });
 
   test("succeeds for scope='all' enable", async () => {

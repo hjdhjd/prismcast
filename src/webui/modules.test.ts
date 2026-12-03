@@ -9,9 +9,9 @@
  * The same graph holds the layers, each module importing its own layer and the layers below it, and is the graph the static route reads from the compiled
  * modules' import lines to name an entry's preload links, which a row holds by compiling every module as the build does and reading each entry's links.
  */
+import { PAGE_ENTRIES, entryTags, setStaticRoot } from "../routes/static.ts";
 import { describe, test } from "node:test";
-import { entryTags, setStaticRoot } from "../routes/static.ts";
-import { importGraph, reachable, readBrowserModules } from "./browserModules.helpers.ts";
+import { importGraph, reachable, readBrowserModules, readBuildOptions, sourcePathOf } from "./browserModules.helpers.ts";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 import os from "node:os";
@@ -19,21 +19,11 @@ import path from "node:path";
 import ts from "typescript";
 
 // The landing page's entry and its load guard, each by its path under the source root.
-const LANDING_ENTRY = path.join("webui", "landing.ts");
-const LOAD_GUARD = path.join("webui", "loadGuard.ts");
+const LANDING_ENTRY = sourcePathOf(PAGE_ENTRIES.landing);
+const LOAD_GUARD = sourcePathOf(PAGE_ENTRIES.loadGuard);
 
-// Every module a page names in its head.
-const ENTRIES = [ LANDING_ENTRY, path.join("webui", "debug.ts"), LOAD_GUARD ];
-
-// The options the row compiles each module under: the build's erasure of types and its rewrite of each relative specifier to the compiled file.
-const COMPILE_OPTIONS: ts.CompilerOptions = {
-
-  module: ts.ModuleKind.ESNext,
-  rewriteRelativeImportExtensions: true,
-  sourceMap: true,
-  target: ts.ScriptTarget.ES2024,
-  verbatimModuleSyntax: true
-};
+// Every module a page names in its head, each by its path under the source root.
+const ENTRIES = Object.values(PAGE_ENTRIES).map(sourcePathOf);
 
 /* The page's layers, lowest first, each the folders under src/webui/ it holds: the kit, then the tabs and the log viewer, the Services tab, the features of the
  * channels, configuration and Help tabs and the header's flows, then the status display. A shared file stands below them all, and a module at the top of
@@ -194,6 +184,7 @@ describe("the import graph of the code the browser runs", () => {
      */
     const modules = await readBrowserModules();
     const graph = importGraph(modules);
+    const compileOptions = readBuildOptions();
     const compiled = await mkdtemp(path.join(os.tmpdir(), "prismcast-modules-test-"));
     const toCompiled = (file: string): string => file.split(path.sep).join("/").replace(/\.ts$/, ".js");
 
@@ -204,7 +195,7 @@ describe("the import graph of the code the browser runs", () => {
         const target = path.join(compiled, toCompiled(file));
 
         await mkdir(path.dirname(target), { recursive: true });
-        await writeFile(target, ts.transpileModule(text, { compilerOptions: COMPILE_OPTIONS, fileName: file }).outputText);
+        await writeFile(target, ts.transpileModule(text, { compilerOptions: compileOptions, fileName: file }).outputText);
       }));
 
       setStaticRoot(compiled);

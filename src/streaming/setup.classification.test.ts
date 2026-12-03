@@ -65,6 +65,9 @@ const PROBE_IDENTITY: ProbeCacheIdentity = { key: "classification-case", stamp: 
 // The stream's start instant, which setup takes from the pending entry. A fixed instant, because no row here completes a tune whose monitor would report it.
 const STREAM_START_TIME = 1700000000000;
 
+// The stream's monotonic start, which setup takes from the pending entry beside its start instant, fixed for the same reason.
+const STREAM_START_MONOTONIC = 0;
+
 // The stream id every setupStream row registers its termination controller under.
 const STREAM_ID = "classification-test";
 
@@ -235,8 +238,8 @@ async function runFailingTune(overrides: Partial<StreamSetupOptions> = {}): Prom
   try {
 
     await setupStream({ bitrateMode: "variable", codecString: "avc1.64002A", numericStreamId: 9401, probeIdentity: PROBE_IDENTITY,
-      settings: makeStreamSettings(), signal: stream.controller.signal, startTime: STREAM_START_TIME, staticCapture: true, streamId: STREAM_ID,
-      surface: SURFACE, url: STREAM_URL, ...overrides },
+      settings: makeStreamSettings(), signal: stream.controller.signal, startMonotonic: STREAM_START_MONOTONIC, startTime: STREAM_START_TIME, staticCapture: true,
+      streamId: STREAM_ID, surface: SURFACE, url: STREAM_URL, ...overrides },
     (): void => { /* No circuit break on these paths. */ }, deps);
   } catch(error) {
 

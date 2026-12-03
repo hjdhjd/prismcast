@@ -2,6 +2,9 @@
  *
  * index.ts: Browser lifecycle management for PrismCast.
  */
+import { BYTES_PER_MEGABYTE, EvaluateAbortError, LOG, boundedWait, evaluateWithAbort, formatError, formatErrorChain, formatProseDuration, getPlatform,
+  getProcessUptime, isPlainObject, isProcessRunning, listProcesses, runOutsideStreamContext, setChromeUserAgent, startTimer, stripTrailingPunctuation, tellObserver,
+  timeoutSignal, withDisposingBound, withEvaluateBound } from "../utils/index.ts";
 import type { Browser, CDPSession, Dialog, LaunchOptions, Page } from "puppeteer-core";
 import type { BrowserLifecycle, BrowserPurpose, CaptureImpairment } from "./browserSupervisor.ts";
 import { CAPTURE_BASELINE_CODEC, PROTOCOL_TIMEOUT_MS } from "../types/index.ts";
@@ -9,9 +12,6 @@ import { CONFIG, getCaptureCodecAllowlist, getCustomCaptureCodecAllowlist, getVi
 import type { CaptureBrowser, CaptureExtension, HardwareSupport, HardwareSupportQuery, LaunchPort, VideoBitrateMode } from "../capture/index.ts";
 import type { CaptureCodec, Config, Nullable, PixelSize } from "../types/index.ts";
 import type { ChangeRejection, ConfigChange } from "../config/reactivity.ts";
-import { EvaluateAbortError, LOG, boundedWait, evaluateWithAbort, formatError, formatErrorChain, formatProseDuration, getPlatform, getProcessUptime, isPlainObject,
-  isProcessRunning, listProcesses, runOutsideStreamContext, setChromeUserAgent, startTimer, stripTrailingPunctuation, tellObserver, timeoutSignal,
-  withDisposingBound, withEvaluateBound } from "../utils/index.ts";
 import type { EvaluateOptions, Platform, ProcessInfo } from "../utils/index.ts";
 import { GRACEFUL_CLOSE_BOUND_MS, closeChromeGracefully } from "./gracefulClose.ts";
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
@@ -914,9 +914,6 @@ export async function openLoginPage(browser: Browser, open: typeof openSharedWin
 // accessor is a hoisted function declaration, so this call reads each at module evaluation time regardless of where it sits in the file. No clock is supplied,
 // so login runs on the system clock the port defaults to.
 setLoginDeps({ getBrowserInstance, openLoginPage, prepareLoginPage, restartBrowserIfImpairedAndIdle, syncWindowVisibility });
-
-// The bytes in a megabyte, the unit the system status carries the process's memory in.
-const BYTES_PER_MEGABYTE = 1048576;
 
 /**
  * Reads the process's own figures a system status carries: its resident memory in whole megabytes and how long it has run, in seconds. Neither moves the status

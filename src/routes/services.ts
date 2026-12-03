@@ -15,6 +15,7 @@ import { findServiceEntries, findServiceEntry, getChannelServiceLabel, getEffect
 import { getChannelListing, isPredefinedChannel, resolveChannelLogo } from "../config/userChannels.ts";
 import { getProviderBySlug, normalizeChannelName, providerNeedsLogin } from "../browser/channelSelection.ts";
 import { sendError, sendNotFoundError } from "./config/http/envelope.ts";
+import { SERVER_FAILURE_STATUS } from "./config/http/envelope.shared.ts";
 import { waitWithSignal } from "homebridge-plugin-utils";
 
 /* The services endpoint exposes channel discovery for each registered service. A GET request to /services/:slug/channels creates a temporary browser page,
@@ -125,7 +126,7 @@ function sendDiscoveryError(res: Response, label: string, error: unknown): void 
   logDiscoveryFailure(label, error);
 
   // The envelope helper normalizes the response shape.
-  sendError(res, 500, { error: "Channel discovery failed: " + formatError(error) + "." });
+  sendError(res, SERVER_FAILURE_STATUS, { error: "Channel discovery failed: " + formatError(error) + "." });
 }
 
 /* ServiceDiscoveryDeps is the cross-module collaborator set the discovery route composes on: the provider-registry lookup that resolves a slug to its module, the

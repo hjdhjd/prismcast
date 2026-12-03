@@ -11,6 +11,7 @@ import type { Clock } from "homebridge-plugin-utils";
 import { LOG_LEVEL_FILTERS } from "./logs.shared.ts";
 import type { LogEntry } from "../utils/index.ts";
 import type { Nullable } from "../types/index.ts";
+import { SERVER_FAILURE_STATUS } from "./config/http/envelope.shared.ts";
 import fs from "node:fs";
 import { getLogFilePath } from "../config/paths.ts";
 import { installSseStream } from "./sse.ts";
@@ -252,7 +253,7 @@ export function setupLogsEndpoint(app: Express, clock: Clock = systemClock): voi
       // We ship the failure response with the same field shape the success path uses (entries/filtered/mode/total) plus the canonical envelope marker so the
       // log viewer can render an empty state without branching on response shape. The polymorphic sendErrorResponse rich-payload form attaches `success: false`
       // and ships at 500 verbatim.
-      sendErrorResponse(res, { entries: [], error: "Failed to read log file.", filtered: 0, mode: "file", total: 0 }, 500);
+      sendErrorResponse(res, { entries: [], error: "Failed to read log file.", filtered: 0, mode: "file", total: 0 }, SERVER_FAILURE_STATUS);
     }
   });
 

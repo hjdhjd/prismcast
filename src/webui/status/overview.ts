@@ -6,12 +6,10 @@
  */
 import { OVERVIEW_FIGURES, OVERVIEW_PLACES, formatRunningFor, readOverviewFigures, renderAttentionRows, renderBarChips, renderGetStarted, renderOverviewStatus,
   renderPlexPlayer, renderStreamsCount, renderSystemFacts } from "../../routes/root/overview.shared.ts";
-import { safeStorageGet, safeStorageSet } from "../kit/storage.ts";
+import type { OverviewFigure, OverviewView } from "../../routes/root/overview.shared.ts";
+import { safeStorageGetFlag, safeStorageSetFlag } from "../kit/storage.ts";
 import type { Markup } from "../../utils/markup.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
-import type { OverviewFacts } from "../../routes/root/overviewFacts.shared.ts";
-import type { OverviewFigure } from "../../routes/root/overview.shared.ts";
-import type { RenderedSystemStatus } from "../../streaming/statusEmitter.shared.ts";
 import { findCounterpart } from "../kit/focus.ts";
 import { html } from "../../utils/markup.shared.ts";
 import { placeMarkup } from "../kit/dom.ts";
@@ -45,30 +43,37 @@ export interface UptimeReading {
 }
 
 /**
- * What the page renders the Overview's live cards from, each null until the status stream first carries it.
+ * What the page renders the Overview's live cards from: the view the server renders them from, its facts and system status each null until the status stream
+ * first carries it, the login count as it stands, and in place of the uptime's seconds how long PrismCast had run as the page last heard it. The page's render
+ * never carries the figures in its markup, so that member is left out.
  */
-export interface OverviewReadings {
+export type OverviewReadings = { readonly [Key in "facts" | "system"]: Nullable<OverviewView[Key]> } & Pick<OverviewView, "logins"> & {
 
-  // The Overview's facts.
-  readonly facts: Nullable<OverviewFacts>;
-
-  // How many services the login alert names.
-  readonly logins: number;
-
-  // The system status the page renders.
-  readonly system: Nullable<RenderedSystemStatus>;
-
-  // How long PrismCast had run as the page last heard it.
   readonly uptime: Nullable<UptimeReading>;
-}
+};
 
 // The markup each place last took from the page, so a render that would write it again leaves the place as it stands.
 const placed = new WeakMap<Element, Markup>();
 
-// Reads how long PrismCast has run, counted on from the uptime the page last heard.
+/**
+ * Counts a figure of seconds the server sent on to an instant: the seconds the page heard plus the page's own time between hearing them and the instant, so the
+ * count follows the page's clock from the moment it heard the figure and never compares that clock with a time the server sent. How long PrismCast has run and
+ * how long each stream has run are each counted by this rule.
+ * @param reading - The reading.
+ * @param reading.at - The page's instant of hearing the figure, in milliseconds.
+ * @param reading.now - The instant counted to, in milliseconds.
+ * @param reading.seconds - The figure the page heard, in seconds.
+ * @returns The figure counted on to the instant, in seconds.
+ */
+export function countHeardSeconds({ at, now, seconds }: { readonly at: number; readonly now: number; readonly seconds: number }): number {
+
+  return seconds + ((now - at) / MILLISECONDS_PER_SECOND);
+}
+
+// Reads how long PrismCast has run, counted on from the uptime the page last heard through countHeardSeconds.
 function readUptime({ at, seconds }: UptimeReading): number {
 
-  return seconds + ((Date.now() - at) / MILLISECONDS_PER_SECOND);
+  return countHeardSeconds({ at, now: Date.now(), seconds });
 }
 
 // Writes a card into its place unless the place already holds that markup, handing the focus a control inside the place held to its counterpart in the new card,
@@ -97,7 +102,7 @@ function place(document: Document, id: string, markup: Markup): void {
 // Writes a figure's words into every place that shows it, by its text, where the words have moved.
 function writeFigure(document: Document, figure: OverviewFigure, words: string): void {
 
-  for(const element of Array.from(document.getElementsByClassName(OVERVIEW_FIGURES[figure]))) {
+  for(const element of document.querySelectorAll("." + OVERVIEW_FIGURES[figure])) {
 
     if(element.textContent !== words) {
 
@@ -109,7 +114,7 @@ function writeFigure(document: Document, figure: OverviewFigure, words: string):
 // Whether this browser hid Get started.
 function isGetStartedHidden(): boolean {
 
-  return safeStorageGet(GET_STARTED_HIDDEN_KEY) === "true";
+  return safeStorageGetFlag(GET_STARTED_HIDDEN_KEY);
 }
 
 /**
@@ -161,7 +166,7 @@ export function tickOverview(document: Document, uptime: Nullable<UptimeReading>
  */
 export function hideGetStarted(document: Document): void {
 
-  safeStorageSet(GET_STARTED_HIDDEN_KEY, "true");
+  safeStorageSetFlag(GET_STARTED_HIDDEN_KEY, true);
   place(document, OVERVIEW_PLACES.getStarted, html());
   document.getElementById(OVERVIEW_PLACES.status)?.focus({ preventScroll: true });
 }

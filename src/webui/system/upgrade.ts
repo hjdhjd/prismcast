@@ -2,16 +2,17 @@
  *
  * upgrade.ts: The in-place upgrade the changelog's Upgrade button starts, asked first in the page's question dialog while streams may be running.
  */
-import { CONFLICT_STATUS, extractErrorMessage, failureSentence, readAnswer, readBody, refusalSentence, requestOutcome, thrownMessage } from "../kit/answers.ts";
-import { UNKNOWN_STREAM_COUNT_OPENING, readStreamCount, settleInPlace, waitForServerRestart } from "./restart.ts";
 import type { UpgradeInfo, UpgradeOutcome } from "../../routes/upgrade.shared.ts";
+import { agreeing, plural } from "../../utils/words.shared.ts";
+import { askToInterrupt, settleInPlace, streamCountOrAsk, waitForServerRestart } from "./restart.ts";
 import { dismissToast, showToast } from "../kit/toast.ts";
+import { extractErrorMessage, failedRequestSentence, landedMessage, readBareAnswer, readBody, refusalSentence, requestOutcome, sendBodiless } from "../kit/answers.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import type { BareAnswer } from "../kit/answers.ts";
+import { CONFLICT_STATUS } from "../../routes/config/http/envelope.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import type { RestartSettle } from "./restart.ts";
-import { askQuestion } from "../kit/question.ts";
 import { closeChangelogModal } from "./changelog.ts";
-import { plural } from "../../utils/words.shared.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 
 // How long the upgrade's outcome toasts stay, in milliseconds: an advisory about a manual step or a finished upgrade, and the longer one about an upgrade a helper
@@ -19,27 +20,18 @@ import { registerAction } from "../kit/actionRegistry.ts";
 const OUTCOME_TOAST_MS = 8000;
 const RUNNING_TOAST_MS = 12000;
 
-// Asks the upgrade's question, the way out first.
-async function askUpgrade(sentence: string, opener: Nullable<HTMLElement>): Promise<boolean> {
-
-  return askQuestion({ act: "Upgrade", opener, sentence, title: "Upgrade PrismCast?", variant: "success", wayOut: "Cancel" }).answer;
-}
-
 /* The question stands between the click and an interrupted recording, since an upgrade cannot be undone, so it is asked whenever streams may be running. The
  * stream count's read throws by name while the count is unknown, until the status display has started and its status stream's next snapshot has landed, the
- * only ways the read fails, and the upgrade asks on through that throw, as the Overview's Restart does: an unknown count never reads as zero, which would skip
- * the question, and the question it asks then names no number, opening on the sentence the Restart's question opens on.
+ * only ways the read fails, and the upgrade asks on through that throw in streamCountOrAsk, as the Overview's Restart does: an unknown count never reads as
+ * zero, which would skip the question, and the question it asks then names no number. A yes to it reads as a count of zero, which agrees to the upgrade.
  */
 async function upgradeAgreed(opener: Nullable<HTMLElement>): Promise<boolean> {
 
-  let count: number;
+  const count = await streamCountOrAsk({ act: "Upgrade", gerund: "Upgrading", opener });
 
-  try {
+  if(count === null) {
 
-    count = readStreamCount();
-  } catch {
-
-    return askUpgrade(UNKNOWN_STREAM_COUNT_OPENING + " Upgrading will interrupt any streams that are running.", opener);
+    return false;
   }
 
   if(count === 0) {
@@ -47,8 +39,8 @@ async function upgradeAgreed(opener: Nullable<HTMLElement>): Promise<boolean> {
     return true;
   }
 
-  return askUpgrade((count === 1) ? "There is 1 active stream. Upgrading will interrupt it." :
-    "There are " + plural(count, "active stream") + ". Upgrading will interrupt them.", opener);
+  return askToInterrupt("Upgrade", "There " + agreeing(count, "is", "are") + " " + plural(count, "active stream") + ". Upgrading will interrupt " +
+    agreeing(count, "it", "them") + ".", opener);
 }
 
 /**
@@ -62,8 +54,9 @@ async function upgradeAgreed(opener: Nullable<HTMLElement>): Promise<boolean> {
  * The Upgrading toast stays until it is closed, so the upgrade holds it and dismisses it as the refusal, the failure or the give-up it waits on arrives: a
  * refused upgrade, a thrown request, or a restart wait that gives up. Each then settles in place, so no refusal or failure stands beside a claim that the
  * upgrade runs. An upgrade that ran here dismisses it as its success shows, while one a helper still runs leaves it standing, since that upgrade is still running.
- * Only the requests are tried, the information read in a try of its own around the read alone and the upgrade through requestOutcome, each failed request
- * settling through the one failure step, so a throw in the question, a toast or the landing reaches the console as itself.
+ * Only the requests are tried: the information read's try holds its request and the read of its body, the information or the refusal the route answers in its
+ * place, and the upgrade goes through requestOutcome, each failed request settling through the one failure step, so a throw in the refusal's settle, the
+ * question, a toast or the landing reaches the console as itself.
  * @param opener - The control the question's close gives the focus back to, none when absent.
  */
 export async function startUpgrade(opener: Nullable<HTMLElement> = null): Promise<void> {
@@ -87,32 +80,30 @@ export async function startUpgrade(opener: Nullable<HTMLElement> = null): Promis
   // A request that fails settles with the upgrade's words, the information read's and the upgrade's alike.
   const fail = (error: unknown): void => {
 
-    // eslint-disable-next-line no-console -- The toast says the upgrade failed, so the console alone carries what failed.
-    console.error("Upgrade request failed.", error);
-    settle(failureSentence(failure, thrownMessage(error)), "error");
+    settle(failedRequestSentence(failure, error), "error");
   };
 
-  let info: UpgradeInfo;
+  // The installation's information, or the refusal the route answers in its place. The information answers bare data, with no envelope.
+  let read: BareAnswer<UpgradeInfo>;
 
   try {
 
-    const response = await fetch("/upgrade/info");
-
-    // The information answers bare data, with no envelope, so its status tells it from the envelope's error, which reads with never for its fields.
-    if(!response.ok) {
-
-      settle(refusalSentence(failure, await readAnswer<never>(response)), "error");
-
-      return;
-    }
-
-    info = await readBody<UpgradeInfo>(response);
+    read = await readBareAnswer(await fetch("/upgrade/info"), readBody<UpgradeInfo>);
   } catch(error) {
 
     fail(error);
 
     return;
   }
+
+  if("refusal" in read) {
+
+    settle(refusalSentence(failure, read.refusal), "error");
+
+    return;
+  }
+
+  const info = read.body;
 
   if(!info.upgradeable) {
 
@@ -129,9 +120,9 @@ export async function startUpgrade(opener: Nullable<HTMLElement> = null): Promis
   }
 
   closeChangelogModal();
-  upgrading = showToast("Upgrading PrismCast...", { busy: true, duration: 0, type: "info" });
+  upgrading = showToast("Upgrading PrismCast...", { busy: true, type: "info" });
 
-  await requestOutcome<UpgradeOutcome>(async () => readAnswer(await fetch("/upgrade", { method: "POST" })), {
+  await requestOutcome<UpgradeOutcome>(async () => sendBodiless("POST", "/upgrade"), {
 
     fail,
     land: (outcome) => {
@@ -143,8 +134,7 @@ export async function startUpgrade(opener: Nullable<HTMLElement> = null): Promis
         return;
       }
 
-      // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty message is no message, so it falls through as an absent one does.
-      const message = (outcome.message || "Upgrade complete. Please restart PrismCast manually.") + (outcome.logPath ? " Helper log: " + outcome.logPath : "");
+      const message = landedMessage(outcome, "Upgrade complete. Please restart PrismCast manually.") + (outcome.logPath ? " Helper log: " + outcome.logPath : "");
 
       if(upgrading && !outcome.logPath) {
 

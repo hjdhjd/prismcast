@@ -6,15 +6,16 @@
  * they copy, and the Streams card's empty row. The bar's parts that read the same status and facts are built here too: the one reading of Chrome's state, the
  * health panel's line and the chips the facts raise.
  */
+import { ACTIONS, PREVENT_DEFAULT_ATTRIBUTES, actionAttribute } from "../clientActions.shared.ts";
+import { CHANNELS_SUBTAB_GROUP, CONFIG_SUBTAB_GROUP, addressOf, helpAddress, subtabAddressOf } from "./tabGroups.shared.ts";
 import type { GetStartedSteps, OverviewFacts, OverviewService } from "./overviewFacts.shared.ts";
 import type { RenderedSystemStatus, StreamHealthStatus } from "../../streaming/statusEmitter.shared.ts";
+import { agreeing, plural } from "../../utils/words.shared.ts";
 import { escapeHtml, html, joinMarkup } from "../../utils/markup.shared.ts";
-import { ACTIONS } from "../clientActions.shared.ts";
+import type { MainTabId } from "./tabGroups.shared.ts";
 import type { Markup } from "../../utils/markup.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { generateStatusDot } from "../components.shared.ts";
-import { helpAddress } from "./tabGroups.shared.ts";
-import { plural } from "../../utils/words.shared.ts";
 import { readGetStartedSteps } from "./overviewFacts.shared.ts";
 
 /* The server renders every card here into the Overview it serves, from the facts, the login alert's view and the system status a connecting page's snapshot
@@ -23,6 +24,12 @@ import { readGetStartedSteps } from "./overviewFacts.shared.ts";
  * page's dispatcher, so the page composes nothing beside these builders. The figures the status stream moves, how long PrismCast has run and its memory, stand
  * in places of their own, which the server's render fills and the page writes by their text, so the markup the page compares holds neither.
  */
+
+// The views the Overview's links open, each address composed as the page's tabs read it.
+const CHANNELS_ADDRESS = addressOf("channels" satisfies MainTabId);
+const CONFIG_ADDRESS = addressOf("config" satisfies MainTabId);
+const SERVICES_ADDRESS = subtabAddressOf(CHANNELS_SUBTAB_GROUP, "services");
+const SETTINGS_ADDRESS = subtabAddressOf(CONFIG_SUBTAB_GROUP, "settings");
 
 /**
  * What the Overview's live cards are built from.
@@ -125,7 +132,7 @@ export function isOverviewAddress(name: string): name is OverviewAddress {
  */
 export function renderPlayer({ address, how, name }: { address?: { name: OverviewAddress; value: string }; how: Markup; name: string }): Markup {
 
-  const copy = address ? html("<button type=\"button\" class=\"btn btn-tinted btn-sm\" data-click-action=\"", ACTIONS.copyOverviewAddress, "\" data-address=\"",
+  const copy = address ? html("<button type=\"button\" class=\"btn btn-tinted btn-sm\" ", actionAttribute("click", ACTIONS.copyOverviewAddress), " data-address=\"",
     address.name, "\">Copy</button>") : "";
   const code = address ? html("<code class=\"overview-address\" id=\"", OVERVIEW_ADDRESSES[address.name].id, "\">", escapeHtml(address.value), "</code>") : "";
 
@@ -146,7 +153,7 @@ export function renderPlexPlayer({ host, port }: { host: string; port: Nullable<
   if(port === null) {
 
     return renderPlayer({ how: html("The HDHomeRun emulation Plex finds PrismCast through is off. Turn it on under Channels DVR and Plex in ",
-      "<a href=\"#config/settings\">Settings</a>."), name: "Plex" });
+      "<a href=\"", escapeHtml(SETTINGS_ADDRESS), "\">Settings</a>."), name: "Plex" });
   }
 
   return renderPlayer({ address: { name: "plex", value: host + ":" + String(port) }, how: html("Add as an HDHomeRun tuner. <a href=\"",
@@ -289,8 +296,8 @@ export function renderBarChips(facts: OverviewFacts): Markup {
   const waiting = facts.restartPending.length > 0;
   const restart = (waiting || facts.upgradeRestartOwed) ? html("<a class=\"header-chip header-chip-restart\" href=\"#",
     waiting ? ATTENTION_ROW_IDS.restart : ATTENTION_ROW_IDS.upgrade, "\">Restart needed</a>") : "";
-  const update = (facts.update === null) ? "" : html("<button type=\"button\" class=\"header-chip header-chip-update\" data-click-action=\"",
-    ACTIONS.openChangelogModal, "\">Update</button>");
+  const update = (facts.update === null) ? "" : html("<button type=\"button\" class=\"header-chip header-chip-update\" ",
+    actionAttribute("click", ACTIONS.openChangelogModal), ">Update</button>");
 
   return html(restart, update);
 }
@@ -350,8 +357,8 @@ function listAttentionRows({ facts, system }: OverviewView): Markup[] {
 
     rows.push(renderRow({
 
-      acts: html("<button type=\"button\" class=\"btn btn-secondary btn-sm\" data-click-action=\"", ACTIONS.openChangelogModal, "\">What's new</button>",
-        "<button type=\"button\" class=\"btn btn-tinted btn-sm\" data-click-action=\"", ACTIONS.startUpgrade, "\">Upgrade</button>"),
+      acts: html("<button type=\"button\" class=\"btn btn-secondary btn-sm\" ", actionAttribute("click", ACTIONS.openChangelogModal), ">What's new</button>",
+        "<button type=\"button\" class=\"btn btn-tinted btn-sm\" ", actionAttribute("click", ACTIONS.startUpgrade), ">Upgrade</button>"),
       className: "overview-attention-update",
       mark: renderGlyph(html("&#8593;"), "accent"),
       sub: escapeHtml("You are running v" + facts.version + "."),
@@ -365,18 +372,18 @@ function listAttentionRows({ facts, system }: OverviewView): Markup[] {
     const { active } = system.streams;
 
     // Restart shows only where PrismCast runs as a service, the one place its route can restart it, and says which running streams a restart would interrupt.
-    const restart = facts.runsAsService ? html("<button type=\"button\" class=\"btn btn-tinted btn-sm\" data-click-action=\"", ACTIONS.restartFromOverview,
-      "\">Restart</button>") : "";
+    const restart = facts.runsAsService ? html("<button type=\"button\" class=\"btn btn-tinted btn-sm\" ", actionAttribute("click", ACTIONS.restartFromOverview),
+      ">Restart</button>") : "";
     const interrupts = (facts.runsAsService && (active > 0)) ? (" Restarting now interrupts " + plural(active, "stream") + ".") : "";
 
     rows.push(renderRow({
 
-      acts: html("<a class=\"btn btn-secondary btn-sm\" href=\"#config\">Show settings</a>", restart),
+      acts: html("<a class=\"btn btn-secondary btn-sm\" href=\"", escapeHtml(CONFIG_ADDRESS), "\">Show settings</a>", restart),
       className: "overview-attention-restart",
       id: ATTENTION_ROW_IDS.restart,
       mark: renderGlyph(html("&#8635;"), "accent"),
       sub: escapeHtml(NAME_LIST_FORMAT.format(facts.restartPending.map(({ label }) => label)) + "." + interrupts),
-      title: plural(count, "saved setting") + ((count === 1) ? " takes" : " take") + " effect after a restart"
+      title: plural(count, "saved setting") + agreeing(count, " takes", " take") + " effect after a restart"
     }));
   }
 
@@ -417,13 +424,15 @@ function listAttentionRows({ facts, system }: OverviewView): Markup[] {
 
   if(facts.channelsFileError) {
 
-    rows.push(renderRow({ acts: html("<a class=\"btn btn-secondary btn-sm\" href=\"#channels\">Show channels</a>"), className: "overview-attention-channels",
+    rows.push(renderRow({ acts: html("<a class=\"btn btn-secondary btn-sm\" href=\"", escapeHtml(CHANNELS_ADDRESS), "\">Show channels</a>"),
+      className: "overview-attention-channels",
       mark: renderGlyph(html("!"), "warning"), sub: html("Your own channels are off until the file is fixed."), title: "The channels file could not be loaded" }));
   }
 
   if(system.streams.active >= system.streams.limit) {
 
-    rows.push(renderRow({ acts: html("<a class=\"btn btn-secondary btn-sm\" href=\"#config/settings\">Change the limit</a>"), className: "overview-attention-slots",
+    rows.push(renderRow({ acts: html("<a class=\"btn btn-secondary btn-sm\" href=\"", escapeHtml(SETTINGS_ADDRESS), "\">Change the limit</a>"),
+      className: "overview-attention-slots",
       mark: renderGlyph(html("!"), "warning"),
       sub: html("A new tune takes the slot of a stream no one is watching, or is refused."),
       title: "Every stream slot is in use" }));
@@ -454,7 +463,7 @@ export function renderOverviewStatus(view: OverviewView): Markup {
   const { active } = view.system.streams;
   const chrome = readChromeState(view.system);
   const streams = (active === 0) ? "Nothing playing" : (plural(active, "stream") + " playing");
-  const title = (attention === 0) ? "PrismCast is running normally" : (plural(attention, "thing") + ((attention === 1) ? " needs" : " need") + " your attention");
+  const title = (attention === 0) ? "PrismCast is running normally" : (plural(attention, "thing") + agreeing(attention, " needs", " need") + " your attention");
   const mark = (attention === 0) ? renderGlyph(html("&#10003;"), "accent") : renderGlyph(html("!"), "warning");
 
   return html("<div class=\"overview-status", (attention === 0) ? " overview-status-ok" : "", "\">", mark, "<div><h2 class=\"overview-status-title\">",
@@ -472,7 +481,7 @@ function servicesStepWords(services: readonly OverviewService[], steps: GetStart
 
   if(services.length > 0) {
 
-    return NAME_LIST_FORMAT.format(services.map(({ name }) => name)) + ((services.length > 1) ? ", in that order." : ".");
+    return NAME_LIST_FORMAT.format(services.map(({ name }) => name)) + agreeing(services.length, ".", ", in that order.");
   }
 
   return steps.services ? "None chosen, so every service is in the playlist." : "Pick the services you subscribe to, so the playlist lists their channels.";
@@ -485,7 +494,7 @@ function servicesStepWords(services: readonly OverviewService[], steps: GetStart
  */
 function stillNeedWords(names: readonly string[]): string {
 
-  return NAME_LIST_FORMAT.format(names) + ((names.length === 1) ? " still needs a login." : " still need a login.");
+  return NAME_LIST_FORMAT.format(names) + agreeing(names.length, " still needs a login.", " still need a login.");
 }
 
 /**
@@ -522,11 +531,11 @@ function loginStepWords({ services, sitesNeedingLogin, unlistedServicesNeedingLo
   // While a site needs a login, the sentence names the chosen services as services, so it reads apart from the sites' sentence after it.
   if(sites) {
 
-    return ((services.length === 1) ? (NAME_LIST_FORMAT.format(services.map(({ name }) => name)) + " is logged in.") :
-      ("All " + String(services.length) + " services are logged in.")) + sites;
+    return agreeing(services.length, NAME_LIST_FORMAT.format(services.map(({ name }) => name)) + " is logged in.",
+      "All " + String(services.length) + " services are logged in.") + sites;
   }
 
-  return (services.length === 1) ? "Logged in." : ("All " + String(services.length) + " are logged in.");
+  return agreeing(services.length, "Logged in.", "All " + String(services.length) + " are logged in.");
 }
 
 /**
@@ -568,15 +577,15 @@ export function renderGetStarted(facts: OverviewFacts): Markup {
   return html("<section class=\"overview-get-started\" aria-labelledby=\"overview-get-started-title\"><div class=\"overview-head\">",
     "<h2 id=\"overview-get-started-title\">Get started</h2><span class=\"overview-progress\">", held, " of ", total,
     " <progress class=\"overview-meter\" max=\"", total, "\" value=\"", held, "\" aria-label=\"Steps done\"></progress>",
-    "<button type=\"button\" class=\"btn-link\" data-click-action=\"", ACTIONS.hideGetStarted, "\">Hide</button></span></div><div class=\"card\">",
-    renderStep({ act: steps.services ? html("<a class=\"btn btn-secondary btn-sm\" href=\"#channels/services\">Change</a>") :
-      html("<a class=\"btn btn-primary btn-sm\" href=\"#channels/services\">Choose services</a>"), done: steps.services, number: 1,
+    "<button type=\"button\" class=\"btn-link\" ", actionAttribute("click", ACTIONS.hideGetStarted), ">Hide</button></span></div><div class=\"card\">",
+    renderStep({ act: steps.services ? html("<a class=\"btn btn-secondary btn-sm\" href=\"", escapeHtml(SERVICES_ADDRESS), "\">Change</a>") :
+      html("<a class=\"btn btn-primary btn-sm\" href=\"", escapeHtml(SERVICES_ADDRESS), "\">Choose services</a>"), done: steps.services, number: 1,
     sub: escapeHtml(servicesStepWords(facts.services, steps)), title: "Choose your streaming services" }),
-    renderStep({ act: (needing && steps.services) ? html("<button type=\"button\" class=\"btn btn-primary btn-sm\" data-click-action=\"", ACTIONS.startServiceLogin,
-      "\" data-service=\"", escapeHtml(needing.tag), "\">", escapeHtml("Log in to " + needing.name), "</button>") : html(), done: steps.login, number: 2,
+    renderStep({ act: (needing && steps.services) ? html("<button type=\"button\" class=\"btn btn-primary btn-sm\" ", actionAttribute("click", ACTIONS.startServiceLogin),
+      " data-service=\"", escapeHtml(needing.tag), "\">", escapeHtml("Log in to " + needing.name), "</button>") : html(), done: steps.login, number: 2,
     sub: escapeHtml(loginStepWords(facts, steps)), title: "Log in to your services" }),
-    renderStep({ act: steps.player ? html() : html("<button type=\"button\" class=\"btn btn-tinted btn-sm\" data-click-action=\"", ACTIONS.copyOverviewAddress,
-      "\" data-address=\"playlist\">Copy playlist URL</button>"), done: steps.player, number: 3, sub: html("Copy the address from Connect a player. <a href=\"",
+    renderStep({ act: steps.player ? html() : html("<button type=\"button\" class=\"btn btn-tinted btn-sm\" ", actionAttribute("click", ACTIONS.copyOverviewAddress),
+      " data-address=\"playlist\">Copy playlist URL</button>"), done: steps.player, number: 3, sub: html("Copy the address from Connect a player. <a href=\"",
       escapeHtml(helpAddress("add-to-channels-dvr")), "\">Show me how</a>"), title: "Add PrismCast to Channels DVR or Plex" }),
     renderStep({ act: html(), done: steps.watch, number: 4, sub: html("Tune any PrismCast channel in your player. It appears under Streams while it plays."),
       title: "Watch a channel" }),
@@ -613,7 +622,7 @@ function renderFact(name: string, value: Markup): Markup {
  */
 function needLoginWords(count: number, word: string): string {
 
-  return (count === 0) ? "" : (", " + plural(count, word) + ((count === 1) ? " needs login" : " need login"));
+  return (count === 0) ? "" : (", " + plural(count, word) + agreeing(count, " needs login", " need login"));
 }
 
 /**
@@ -638,10 +647,10 @@ function servicesFactWords({ services, sitesNeedingLogin, unlistedServicesNeedin
   // A site that needs a login takes the place of the words saying every chosen service is logged in.
   if(needing === 0) {
 
-    return String(services.length) + ((sites > 0) ? siteWords : ((services.length === 1) ? ", logged in" : ", all logged in"));
+    return String(services.length) + ((sites > 0) ? siteWords : agreeing(services.length, ", logged in", ", all logged in"));
   }
 
-  return String(services.length) + ", " + String(needing) + ((needing === 1) ? " needs login" : " need login") + siteWords;
+  return String(services.length) + ", " + String(needing) + agreeing(needing, " needs login", " need login") + siteWords;
 }
 
 /**
@@ -679,12 +688,12 @@ export function renderSystemFacts(view: OverviewView): Markup {
   return joinMarkup([
     renderFact("Chrome browser", html(generateStatusDot(chrome.health), escapeHtml(chrome.name))),
     chromeVersion,
-    renderFact("Channels", html("<a href=\"#channels\">", escapeHtml(String(facts.channels) + " in your playlist"), "</a>")),
-    renderFact("Services", html("<a href=\"#channels/services\">", escapeHtml(servicesFactWords(facts)), "</a>")),
-    renderFact("Version", html("<span class=\"version-container\">", escapeHtml(facts.version), " &middot; <a href=\"#\" class=\"version\" data-click-action=\"",
-      ACTIONS.openChangelogModal, "\" data-click-prevent-default>What's new</a></span>")),
+    renderFact("Channels", html("<a href=\"", escapeHtml(CHANNELS_ADDRESS), "\">", escapeHtml(String(facts.channels) + " in your playlist"), "</a>")),
+    renderFact("Services", html("<a href=\"", escapeHtml(SERVICES_ADDRESS), "\">", escapeHtml(servicesFactWords(facts)), "</a>")),
+    renderFact("Version", html("<span class=\"version-container\">", escapeHtml(facts.version), " &middot; <a href=\"#\" class=\"version\" ",
+      actionAttribute("click", ACTIONS.openChangelogModal), " ", PREVENT_DEFAULT_ATTRIBUTES.click, ">What's new</a></span>")),
     renderFact("Updates", html(escapeHtml(updatesFactWords(facts)),
-      "<button type=\"button\" class=\"btn btn-secondary btn-sm version-check\" data-click-action=\"", ACTIONS.checkForUpdates, "\">Check</button>")),
+      "<button type=\"button\" class=\"btn btn-secondary btn-sm version-check\" ", actionAttribute("click", ACTIONS.checkForUpdates), ">Check</button>")),
     renderFact("Running for", renderFigure(view, "uptime")),
     renderFact("Memory", renderFigure(view, "memory"))
   ]);

@@ -1,10 +1,11 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * tabGroups.shared.ts: The landing page's tab groups: the main tabs, the subtabs of the Channels and Settings tabs and Help's pieces, which the server's markup
- * and the page's tab selection read.
+ * tabGroups.shared.ts: The landing page's tab groups: the main tabs, the subtabs of the Channels and Settings tabs and Help's pieces, with the names each tab bar's
+ * markup carries, the id of each tab's panel and the address of each view, which the server's markup and stylesheet and the page's tabs read.
  */
 import { HELP_HOME, HELP_PIECE_IDS } from "./help/outline.shared.ts";
 import type { HelpView } from "./help/outline.shared.ts";
+import type { Nullable } from "../../types/common.shared.ts";
 import { SETTINGS_TABS } from "../../config/uiTabs.shared.ts";
 
 /**
@@ -34,12 +35,33 @@ export interface TabGroup {
 }
 
 /**
+ * The names a tab bar's markup carries, which the server's markup writes, the stylesheet's rules read and the page's switch reads back: the attribute and class of
+ * each tab's button and the class and id prefix of each tab's panel.
+ */
+export interface TabBarNames extends Pick<TabGroup, "panelPrefix"> {
+
+  // The attribute each tab's button names its tab in, which the bar's switch reads.
+  readonly buttonAttribute: string;
+
+  // The class each tab's button carries.
+  readonly buttonClass: string;
+
+  // The class every panel of the bar carries.
+  readonly panelClass: string;
+}
+
+/**
  * A tab's subtabs as a group: a tab group that always names the main tab it belongs to.
  */
 export interface SubtabGroup extends TabGroup {
 
   readonly parent: string;
 }
+
+/**
+ * A tab group the page shows a bar of tabs for, its bar's names beside it.
+ */
+export type TabBarGroup = TabBarNames & TabGroup;
 
 /**
  * A tab as its group lists it: the id the address, the saved choice and the markup carry, and the label its button shows.
@@ -67,27 +89,36 @@ export type MainTabId = (typeof MAIN_TABS)[number]["id"];
 export const MAIN_TAB_GROUP = {
 
   attribute: "data-active-tab",
+  buttonAttribute: "data-category",
+  buttonClass: "tab-btn",
   ids: MAIN_TABS.map((tab) => tab.id),
+  panelClass: "tab-panel",
   panelPrefix: "panel-",
   storageKey: "prismcast-home-tab"
-} as const satisfies TabGroup;
+} as const satisfies TabBarGroup;
 
 // The Channels tab's subtabs, in the order its subtab bar shows them.
-export const CHANNELS_SUBTABS: readonly TabEntry[] = [
+export const CHANNELS_SUBTABS = [
 
   { id: "channels", label: "Channels" },
   { id: "services", label: "Services" },
   { id: "custom-profiles", label: "Custom Profiles" }
-];
+] as const satisfies readonly TabEntry[];
 
+export type ChannelsSubtabId = (typeof CHANNELS_SUBTABS)[number]["id"];
+
+// The Channels subtab bar's classes are scoped so they never meet the Settings subtab bar's.
 export const CHANNELS_SUBTAB_GROUP = {
 
   attribute: "data-active-channels-subtab",
+  buttonAttribute: "data-channels-subtab",
+  buttonClass: "channels-subtab-btn",
   ids: CHANNELS_SUBTABS.map((tab) => tab.id),
+  panelClass: "channels-subtab-panel",
   panelPrefix: "channels-subtab-",
   parent: "channels",
   storageKey: "prismcast-channels-subtab"
-} as const satisfies SubtabGroup;
+} as const satisfies SubtabGroup & TabBarNames;
 
 // The Settings tab's subtabs: the settings tabs, then Backup.
 export const CONFIG_SUBTABS: readonly TabEntry[] = [ ...SETTINGS_TABS.map((tab) => ({ id: tab.id, label: tab.displayName })), { id: "backup", label: "Backup" } ];
@@ -95,11 +126,14 @@ export const CONFIG_SUBTABS: readonly TabEntry[] = [ ...SETTINGS_TABS.map((tab) 
 export const CONFIG_SUBTAB_GROUP = {
 
   attribute: "data-active-config-subtab",
+  buttonAttribute: "data-subtab",
+  buttonClass: "subtab-btn",
   ids: CONFIG_SUBTABS.map((tab) => tab.id),
+  panelClass: "subtab-panel",
   panelPrefix: "subtab-",
   parent: "config",
   storageKey: "prismcast-config-subtab"
-} as const satisfies SubtabGroup;
+} as const satisfies SubtabGroup & TabBarNames;
 
 /* Help's views as a group under the Help tab: its home first, then every piece. The view Help shows stands on the root element while the page is open, as each
  * group's selection does, so a press on Help's tab returns to the view it last showed, and the group keeps no choice for the next visit, so a load at Help's tab
@@ -115,13 +149,62 @@ export const HELP_PIECE_GROUP: SubtabGroup = {
 };
 
 /**
+ * Composes the id of a tab's panel: the panel prefix of its group or bar, then the tab's id. The id is checked against the group's tabs where the group lists them
+ * as literals.
+ * @param panels - The tab's group or bar.
+ * @param id - The tab's id.
+ * @returns The panel's id.
+ */
+export function panelIdOf<Id extends string = string>(panels: Pick<TabGroup, "panelPrefix"> & { readonly ids?: readonly Id[] }, id: NoInfer<Id>): string {
+
+  return panels.panelPrefix + id;
+}
+
+/**
+ * Composes the address of a view: a main tab in its first part, that tab's subtab in its second where one is named, and a row past them where one is named, as
+ * the page's address reading reads each part ("#channels/services/<tag>").
+ * @param tab - The main tab's id.
+ * @param subtab - The subtab's id, or null for the tab alone.
+ * @param row - The row's tag, or null for none.
+ * @returns The address's hash, its "#" included.
+ */
+export function addressOf(tab: string, subtab: Nullable<string> = null, row: Nullable<string> = null): string {
+
+  return "#" + tab + ((subtab === null) ? "" : "/" + subtab) + ((row === null) ? "" : "/" + row);
+}
+
+/**
+ * Composes the address of a subtab from its group: the group's main tab and the subtab, so the address names the whole view the subtab shows ("#channels/channels"),
+ * and a row past them where one is named. The subtab is checked against the group's tabs where the group lists them as literals.
+ * @param group - The subtab's group.
+ * @param subtab - The subtab's id.
+ * @param row - The row's tag, or null for none.
+ * @returns The address's hash, its "#" included.
+ */
+export function subtabAddressOf<Id extends string>(group: Pick<SubtabGroup, "parent"> & { readonly ids: readonly Id[] }, subtab: NoInfer<Id>,
+  row: Nullable<string> = null): string {
+
+  return addressOf(group.parent, subtab, row);
+}
+
+/**
  * Composes the address of a view of Help, its home or a piece, which every link into Help names.
  * @param view - The view.
  * @returns The address's hash, its "#" included.
  */
 export function helpAddress(view: HelpView): string {
 
-  return "#" + HELP_PIECE_GROUP.parent + "/" + view;
+  return addressOf(HELP_PIECE_GROUP.parent, view);
+}
+
+/**
+ * Reads a subtab bar's name: the label of the main tab it stands under, which a screen reader reads as it enters the bar.
+ * @param group - The bar's group.
+ * @returns The name.
+ */
+export function subtabBarName(group: Pick<SubtabGroup, "parent">): string {
+
+  return MAIN_TABS.find(({ id }) => id === group.parent)?.label ?? group.parent;
 }
 
 // Every tab group on the landing page, each of which the page's tab selection resolves before the page draws.

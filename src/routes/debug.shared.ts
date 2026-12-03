@@ -32,8 +32,6 @@ export const ATTR_CATEGORY = "data-category";
 
 export const ATTR_GROUP = "data-group";
 
-export const ATTR_INDETERMINATE = "data-indeterminate";
-
 // Action values for the data-debug-action attribute on the action-bar buttons.
 export const ACTION_APPLY = "apply";
 

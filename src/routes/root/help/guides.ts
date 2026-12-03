@@ -2,10 +2,13 @@
  *
  * guides.ts: Help's Guides section: how to do each thing, in its groups of channels, services and logins, sites PrismCast does not know, and quality and upkeep.
  */
+import { escapeHtml, html } from "../../../utils/index.ts";
 import { steps, table } from "./piece.ts";
 import type { HelpPiece } from "./piece.ts";
 import type { HelpPiecesOf } from "./outline.shared.ts";
-import { html } from "../../../utils/index.ts";
+import { PREDEFINED_SCOPES } from "../../config/channels/menus.shared.ts";
+import { SOURCES_OFF_SENTENCE } from "../../config/channels/editor.shared.ts";
+import { composeTagFilter } from "../../playlist.shared.ts";
 
 /* A source row's pencil button is titled Settings, as the Settings tab is named, so a piece names it as the pencil (Settings) button wherever it names it, and a
  * reader never looks for it on the tab.
@@ -156,7 +159,7 @@ export function guidePieces(): Readonly<Record<HelpPiecesOf<"guides">, HelpPiece
         "here...the line at the foot of the tab names it. With <strong>Automatic Ranking</strong> on, PrismCast can try a source that keeps failing after the ",
         "others - Let PrismCast rank sources covers that, and how to hold a source in its place.</p>"),
       note: html("Switch every source off and the channel has nothing left to play from, so it leaves your playlist. <strong>Next Tune Tries</strong> says so ",
-        "before you save: \"Nothing. Every source is off, so this channel has no available sources and leaves your playlist.\""),
+        "before you save: \"", escapeHtml(SOURCES_OFF_SENTENCE), "\""),
       related: [ "rank-services", "rank-sources", "replace-a-predefined-channel", "home-network-only" ],
       title: "Give a channel its own sources"
     },
@@ -325,8 +328,10 @@ export function guidePieces(): Readonly<Record<HelpPiecesOf<"guides">, HelpPiece
             "most tags left checked, the address is written as everything except the unchecked ones...and that takes in channels with no tag at all. Click ",
             "<strong>Copy</strong>."),
           html("In Channels DVR, add that address as an <strong>M3U Playlist</strong> source, the same way as your first one.")),
-        "<p>You can type the address yourself, too. <code>http://&lt;your-prismcast-host&gt;:5589/playlist?tag=news,kids</code> carries the channels with ",
-        "either tag, and a minus in front leaves a tag out...<code>?tag=-sports</code> carries everything except Sports. One address can't mix the two. Tags ",
+        "<p>You can type the address yourself, too. <code>http://&lt;your-prismcast-host&gt;:5589/playlist?tag=",
+        escapeHtml(composeTagFilter({ exclude: false, tags: [ "news", "kids" ] })), "</code> carries the channels with either tag, and a minus in front leaves a ",
+        "tag out...<code>?tag=", escapeHtml(composeTagFilter({ exclude: true, tags: ["sports"] })), "</code> carries everything except Sports. One address ",
+        "can't mix the two. Tags ",
         "shape the Channels DVR playlist alone...Plex's lineup doesn't use them. The address takes other options too, narrowing by service among them...the ",
         "<strong>API Reference</strong> lists each one.</p>"),
       note: html("Rename or delete a tag and every address that names it stops working - PrismCast answers \"Each tag in the playlist URL must be one the tag ",
@@ -343,8 +348,9 @@ export function guidePieces(): Readonly<Record<HelpPiecesOf<"guides">, HelpPiece
           html("Open the <strong>Channels</strong> tab. Each channel is a row in the table, and the table shows the channels on services on your list."),
           html("On a channel you don't want, click <strong>More</strong>, then <strong>Disable</strong>. The row leaves the table - or stays, dimmed, if ",
             "<strong>Show disabled channels</strong> is checked - and PrismCast reminds you to reload the playlist in Channels DVR."),
-          html("To turn a whole group off at once, open <strong>Quick Actions</strong>. Uncheck <strong>All Predefined</strong>, <strong>East ",
-            "Variants</strong> or <strong>Pacific Variants</strong> (a channel's Pacific time feed) to turn those channels off...check it again to turn them ",
+          html("To turn a whole group off at once, open <strong>Quick Actions</strong>. Uncheck <strong>", PREDEFINED_SCOPES.all, "</strong>, <strong>",
+            PREDEFINED_SCOPES.east, "</strong> or <strong>", PREDEFINED_SCOPES.pacific, "</strong> (a channel's Pacific time feed) to turn those channels ",
+            "off...check it again to turn them ",
             "back on. Each one counts how many of its channels are on, and the message it shows offers <strong>Undo</strong>."),
           html("To bring one channel back, open <strong>Table options</strong>, in the table's <strong>Actions</strong> heading, and check <strong>Show ",
             "disabled channels</strong>. Turned-off channels show again, dimmed. Click <strong>More</strong>, then <strong>Enable</strong>."),

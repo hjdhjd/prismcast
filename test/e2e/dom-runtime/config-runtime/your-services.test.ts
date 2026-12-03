@@ -18,8 +18,9 @@ import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
 usePageTestCatalog();
 
-const { answerListSaves, failHeld, heldRequestCount, holdRequests, holdUndoDismissal, installFetchSpy, installHoldRig, installSettleRig, openEditForm, pointerEvent,
-  readAnnouncements, readGlides, releaseHeld, routeFetch, rowTop, runSettle, servedDialog, settleTimers, settled } = await import("./config-runtime.helpers.ts");
+const { answerListSaves, failHeld, heldRequestCount, holdRequests, holdActionDismissal, installFetchSpy, installHoldRig, installSettleRig, openEditForm, pointerEvent,
+  readAnnouncements, readGlides, readPageFailures, recordPageFailures, releaseHeld, routeFetch, rowTop, runSettle, servedDialog, settleTimers, settled } =
+  await import("./config-runtime.helpers.ts");
 const { dispatchPageTransition, openLandingPage, setPageHidden } = await import("../../../helpers/dom.helpers.ts");
 const { assertNoUnhandledRejections } = await import("../../../../src/testing.helpers.ts");
 const { ACTIONS } = await import("../../../../src/routes/clientActions.shared.ts");
@@ -32,9 +33,11 @@ const configModule = await import("../../../../src/config/index.ts");
 const { registerConfigChangeHandler } = await import("../../../../src/config/reactivity.ts");
 const { leaveNoticeLabel, ownOrderLabel } = await import("../../../../src/routes/config/channels/servicesPanel.shared.ts");
 const { mutateChannels } = await import("../../../../src/config/userChannels.ts");
+const { ACTION_TOAST_MS, TOAST_DURATION_MS } = await import("../../../../src/webui/kit/toast.ts");
 const { mutateProfiles } = await import("../../../../src/config/userProfiles.ts");
 const { postJson } = await import("../../../helpers/integration.helpers.ts");
 const { ENGLISH_COLLATION } = await import("../../../../src/utils/collation.shared.ts");
+const { generateRankedRowStyles } = await import("../../../../src/routes/styles/rankedRows.ts");
 
 const execFileAsync = promisify(execFile);
 
@@ -66,6 +69,10 @@ const CHECK_TOAST = "Your services are saved. Reload the playlist in Channels DV
 const SWITCH = one("#automatic-ranking");
 const RESET = "[data-click-action=\"" + ACTIONS.resetSourceOrders + "\"]";
 const UNDO = "document.querySelector('#toast-container .toast-action')";
+
+// Custom Profiles' pack picker, by the id the toolbar serves it under, and its Import, each as a script expression.
+const PACK_PICKER = "document.getElementById('import-pack-file')";
+const PACK_IMPORT = "document.querySelector('[data-click-action=\"" + ACTIONS.startServiceImport + "\"]')";
 
 /**
  * A selector under the Services tab's section, as a script literal, so a row never reads a list another surface renders.
@@ -364,16 +371,15 @@ async function giveOwnOrder(ctx: DisposableDomTestContext): Promise<void> {
 
 /**
  * Hands the page's service pack import the files its picker chose, with the Custom Profiles subtab showing, since a modal in a hidden subtab holds nothing. The
- * picker's files arrive through the input the page creates, so this holds that input and hands it the files.
+ * files arrive on the toolbar's served picker, whose change the action dispatcher hands to the pack's preview, as a pick's does.
  * @param ctx - The page, its start-ups run.
  * @param files - The script expression of the picker's files, an array.
  */
 async function pickPackFiles(ctx: DisposableDomTestContext, files: string): Promise<void> {
 
   ctx.evaluate("document.documentElement.setAttribute('data-active-tab', 'channels'); window.harnessExports.switchChannelsSubtab('custom-profiles', false);");
-  ctx.evaluate("(() => { const create = document.createElement.bind(document); document.createElement = (name) => { const element = create(name); " +
-    "if(name === 'input') window.harnessInput = element; return element; }; window.harnessExports.startServiceImport(); document.createElement = create; })();");
-  ctx.evaluate("Object.defineProperty(window.harnessInput, 'files', { value: " + files + " }); window.harnessInput.onchange();");
+  ctx.evaluate("(() => { const picker = " + PACK_PICKER + "; Object.defineProperty(picker, 'files', { configurable: true, value: " + files + " }); " +
+    "picker.dispatchEvent(new Event('change', { bubbles: true })); })();");
   await ctx.flushAsync();
 }
 
@@ -1961,6 +1967,69 @@ describe("the record and the save", () => {
     }
   });
 
+  test("a focus whose counterpart the placed panel disables, a grip whose row the answer takes off the list, lands on that row's box", async () => {
+
+    await withSavedList(([ first, second ]) => [ "direct", first, second ], async (ctx, [ first, second ]) => {
+
+      const grip = one(".service-row[data-tag=\"" + second + "\"] [data-service-control=\"grip\"]");
+
+      ctx.evaluate(grip + ".focus();");
+
+      assert.equal(focused(ctx, second, "grip"), true, "precondition: the focus is on the listed row's grip");
+
+      // The server's list leaves the row out, so the panel the page places holds the row in Other Services with its grip disabled.
+      setServiceOrder([ "direct", first ]);
+      ctx.evaluate("window.harnessExports.applySavedServiceOrder(" + JSON.stringify({ panelHtml: generateServicesPanel(), services: [ "direct", first ] }) + ");");
+
+      assert.equal(ctx.evaluate(grip + ".disabled"), true, "precondition: the placed panel disables the row's grip");
+      assert.equal(focused(ctx, second, "box"), true, "the focus lands on the row's box");
+    });
+  });
+
+  test("a focus whose counterpart the placed panel hides, a row's anchor, automatic login switch or How it works once the answer takes the row off the list, " +
+    "lands on that row's box", async () => {
+
+    // The tier loads no linked sheet, so each page plants the Services list's own rules, which hide a row's anchor and its login lines in Other Services.
+    for(const mark of [ "anchor", "login", "note" ]) {
+
+      // eslint-disable-next-line no-await-in-loop -- Each control is read on a page of its own, one after another.
+      await withSavedList(() => [ "direct", "hulu" ], (ctx) => {
+
+        const held = one(".service-row[data-tag=\"hulu\"] [data-service-control=\"" + mark + "\"]");
+
+        ctx.evaluate("document.head.insertAdjacentHTML('beforeend', " + JSON.stringify("<style>" + generateRankedRowStyles() + "</style>") + ");");
+        ctx.evaluate(held + ".focus();");
+
+        assert.equal(ctx.evaluate("document.activeElement === " + held), true, "precondition: the focus is on the listed row's " + mark);
+
+        setServiceOrder(["direct"]);
+        ctx.evaluate("window.harnessExports.applySavedServiceOrder(" + JSON.stringify({ panelHtml: generateServicesPanel(), services: ["direct"] }) + ");");
+
+        assert.equal(ctx.evaluate(held + ".checkVisibility()"), false, "precondition: the placed panel hides the row's " + mark);
+        assert.equal(focused(ctx, "hulu", "box"), true, "the focus on the " + mark + " lands on the row's box");
+      });
+    }
+  });
+
+  test("a focus on a row's risk line link, which carries no mark, lands on that row's box when a placed panel takes its place", async () => {
+
+    await withSavedList(() => [ "direct", "hulu" ], (ctx) => {
+
+      const link = one(".service-row[data-tag=\"hulu\"] .service-login-risk a");
+
+      ctx.evaluate(link + ".focus();");
+
+      assert.equal(ctx.evaluate("document.activeElement === " + link), true, "precondition: the focus is on the risk line's link");
+
+      markPanel(ctx);
+      setServiceOrder([ "direct", "hulu" ]);
+      ctx.evaluate("window.harnessExports.applySavedServiceOrder(" + JSON.stringify({ panelHtml: generateServicesPanel(), services: [ "direct", "hulu" ] }) + ");");
+
+      assert.equal(panelStands(ctx), false, "precondition: a new panel stands");
+      assert.equal(focused(ctx, "hulu", "box"), true, "the focus lands on the row's box");
+    });
+  });
+
   test("a listed tag no store names shows as the tag itself, and its box takes it off the list", async () => {
 
     await using ctx = await openLandingPage();
@@ -2412,7 +2481,7 @@ describe("a change on the tab settles before it saves", () => {
 
       spyOnSaves(ctx);
       press(ctx, second, "up");
-      ctx.evaluate("window.harnessExports.showServiceOrderWarning({ serviceLabel: 'Warned Service', serviceTag: " + JSON.stringify(third) + " });");
+      ctx.evaluate("window.harnessExports.showServiceOrderWarning({ serviceWarning: { serviceLabel: 'Warned Service', serviceTag: " + JSON.stringify(third) + " } });");
       ctx.evaluate("document.querySelector('#toast-container .toast.warning .toast-action').click();");
 
       assert.equal(settleTimers(ctx), 0, "the timer is cleared");
@@ -2430,7 +2499,7 @@ describe("a change on the tab settles before it saves", () => {
 
       spyOnSaves(ctx);
       setBox(ctx, third, true);
-      ctx.evaluate("window.harnessExports.showServiceOrderWarning({ serviceLabel: 'Warned Service', serviceTag: " + JSON.stringify(third) + " });");
+      ctx.evaluate("window.harnessExports.showServiceOrderWarning({ serviceWarning: { serviceLabel: 'Warned Service', serviceTag: " + JSON.stringify(third) + " } });");
       ctx.evaluate("document.querySelector('#toast-container .toast.warning .toast-action').click();");
       await ctx.flushAsync();
 
@@ -3079,6 +3148,49 @@ describe("the automatic login switches", () => {
     });
   });
 
+  /* The leave notice speaks a sentence the person has not heard. A switch save's answer carries the sentence the server writes for its own order, which the person
+   * never heard over an arrangement no save has carried, so its placing recounts for that arrangement and says nothing when the sentence the notice showed stands.
+   */
+  test("with no list saved, a check speaks the leave notice's new sentence once, and a switch save whose panel lands over the arrangement says nothing more",
+    async () => {
+
+      await using ctx = await openLandingPage();
+
+      await withSwitches(ctx, async () => {
+
+        const sets = [ { count: 2, tags: ["hulu"] }, { count: 1, tags: ["sling"] }, { count: 1, tags: ["direct"] } ];
+        const served = leaveNoticeLabel({ chosen: false, services: ["direct"], sets });
+        const checked = leaveNoticeLabel({ chosen: false, services: [ "direct", "hulu" ], sets });
+
+        // What has been spoken on a leave notice, in order, the notice a placement takes away included.
+        const heard = (): string[] => readAnnouncements(ctx, { key: "class", selector: ".service-leave-notice" }).filter(({ on }) => on === "service-leave-notice")
+          .map(({ words }) => words);
+
+        /* The served notice carries the sets, and the switch save's answer carries that same notice with the sentence the server writes for its own order over them,
+         * as a server whose listing held those channels would write both.
+         */
+        ctx.evaluate("(() => { const notice = " + one(".service-leave-notice") + "; notice.setAttribute('data-channel-tag-sets', " +
+          JSON.stringify(JSON.stringify(sets)) + "); notice.querySelector('.service-leave-text').textContent = " + JSON.stringify(served) + "; " +
+          "const planted = notice.outerHTML; const pass = window.fetch; window.fetch = async (url, options) => { const response = await pass(url, options); " +
+          "if(url !== '/config/automatic-login') { return response; } const body = await response.json(); " +
+          "body.panelHtml = body.panelHtml.replace(/<p class=\"service-leave-notice\"[^>]*>.*?<\\/p>/s, () => planted); " +
+          "window.harnessNoticePlanted = body.panelHtml.includes(planted); " +
+          "return new Response(JSON.stringify(body), { headers: response.headers, status: response.status }); }; })();");
+        setBox(ctx, "hulu", true);
+
+        assert.deepEqual(heard(), [checked], "the check speaks the notice's new sentence once");
+
+        markPanel(ctx);
+        setLogin(ctx, "direct", true);
+        await ctx.flushAsync();
+
+        assert.deepEqual({ planted: ctx.evaluate("window.harnessNoticePlanted"), ranked: rowsIn(ctx, "ranked"), stands: panelStands(ctx) },
+          { planted: true, ranked: [ "direct", "hulu" ], stands: false }, "precondition: the answer's panel, carrying the server's sentence, lands over the arrangement");
+        assert.equal(ctx.evaluate(one(".service-leave-text") + ".textContent"), checked, "the notice recounts for the arrangement the rows keep");
+        assert.deepEqual(heard(), [checked], "the placement says nothing more");
+      });
+    });
+
   /* A refusal with no list saved puts its own box back through the switch's restore, while the rows keep the arrangement no save has carried, and says why in the
    * switch's own words: with its own sentence after them, or with them alone when it carries none. A request that fails reads the panel afresh, in the row after
    * these.
@@ -3470,7 +3582,7 @@ describe("the count card and its reset", () => {
 
     assert.equal(ctx.evaluate("document.getElementById('own-order-card').hidden"), false, "precondition: the card shows the channel's own order");
 
-    holdUndoDismissal(ctx);
+    holdActionDismissal(ctx);
     clickIn(ctx, RESET);
     await ctx.flushAsync();
 
@@ -3514,13 +3626,32 @@ describe("the count card and its reset", () => {
 
     routeFetch(ctx, { "/config/channels/reset-sources": { body: { count: 1, message: "1 channel now follows your service order.", previous: "the reset's record",
       success: true } } });
-    holdUndoDismissal(ctx);
+    holdActionDismissal(ctx);
     clickIn(ctx, RESET);
     await ctx.flushAsync();
     ctx.evaluate(UNDO + ".click();");
     await ctx.flushAsync();
 
     assert.deepEqual(settled(ctx).toasts.at(-1), { text: "Failed to restore the channel orders: The request failed.", type: "error" });
+  });
+
+  test("an Undo whose restore puts nothing back says the answer's own words as a warning", async () => {
+
+    // The restore passes over a channel a write has removed since the reset, so its answer can count none.
+    await using ctx = await openLandingPage();
+
+    routeFetch(ctx, {
+
+      "/config/channels/reset-sources": { body: { count: 1, message: "1 channel now follows your service order.", previous: "the reset's record", success: true } },
+      "/config/channels/restore-sources": { body: { count: 0, message: "0 channels have their own order again.", success: true } }
+    });
+    holdActionDismissal(ctx);
+    clickIn(ctx, RESET);
+    await ctx.flushAsync();
+    ctx.evaluate(UNDO + ".click();");
+    await ctx.flushAsync();
+
+    assert.deepEqual(settled(ctx).toasts.at(-1), { text: "0 channels have their own order again.", type: "warning" });
   });
 
   test("a reset that finds nothing offers no Undo", async () => {
@@ -3532,6 +3663,37 @@ describe("the count card and its reset", () => {
     await ctx.flushAsync();
 
     assert.equal(ctx.evaluate(UNDO + " !== null"), false);
+  });
+
+  test("a reset that finds nothing shows its toast for a success toast's own time, as the other acts with nothing to undo do", async () => {
+
+    await using ctx = await openLandingPage();
+
+    // A spy on the page's timers reads what the toast arms, as the reset's Undo row reads it.
+    ctx.evaluate("(() => { const arm = window.setTimeout; window.harnessDelays = []; window.setTimeout = (callback, delay) => { window.harnessDelays.push(delay); " +
+      "return arm(callback, delay); }; })();");
+    routeFetch(ctx, { "/config/channels/reset-sources": { body: { count: 0, message: "0 channels now follow your service order.", success: true } } });
+    clickIn(ctx, RESET);
+    await ctx.flushAsync();
+
+    const delays = ctx.evaluateJson("window.harnessDelays") as number[];
+
+    assert.deepEqual(settled(ctx).toasts, [{ text: "0 channels now follow your service order.", type: "success" }]);
+    assert.equal(delays.includes(TOAST_DURATION_MS.success), true, "the toast stands for a success toast's time");
+    assert.equal(delays.includes(ACTION_TOAST_MS), false, "and not for the time a toast offering a button stands");
+  });
+
+  test("a reset that finds nothing offers no Undo even when its answer carries a record", async () => {
+
+    await using ctx = await openLandingPage();
+
+    routeFetch(ctx, { "/config/channels/reset-sources": { body: { count: 0, message: "0 channels now follow your service order.", previous: "the reset's record",
+      success: true } } });
+    clickIn(ctx, RESET);
+    await ctx.flushAsync();
+
+    assert.deepEqual(settled(ctx).toasts, [{ text: "0 channels now follow your service order.", type: "success" }]);
+    assert.equal(ctx.evaluate(UNDO + " !== null"), false, "a count of zero offers nothing to take back");
   });
 });
 
@@ -3616,14 +3778,14 @@ describe("a service pack's picked file", () => {
 
       const restore = assertNoUnhandledRejections();
 
-      ctx.evaluate("window.harnessFailures = []; window.addEventListener('error', (event) => { window.harnessFailures.push(String(event.error ?? event.message)); });");
+      recordPageFailures(ctx, { consoleErrors: false });
       await pickPack(ctx, text);
       await immediate();
       restore();
 
       assert.deepEqual(settled(ctx).toasts, [{ text: "Invalid JSON file.", type: "error" }], "the import says the file is no JSON");
       assert.equal(servedDialog(ctx), null, "and previews nothing");
-      assert.deepEqual(ctx.evaluateJson("window.harnessFailures"), [], "the page reports no error");
+      assert.deepEqual(readPageFailures(ctx), [], "the page reports no error");
     });
   }
 
@@ -3649,6 +3811,41 @@ describe("a service pack's picked file", () => {
 
     assert.deepEqual(settled(ctx).toasts, [], "no toast shows");
     assert.equal(servedDialog(ctx), null, "and nothing is previewed");
+  });
+
+  test("Import opens the served picker, a pick previews with Import taking the focus back at the close, and the same file picked again previews " +
+    "again", async () => {
+
+    /* This tier opens no file chooser, so the picker's click is counted rather than run, and the value a pick gives the picker is written beside its files, so
+     * the row reads that each read clears it, which is what lets a browser hand the same file over again. A person's press of Import holds its focus, which
+     * the preview's open takes into the dialog, so the focus reads on Import after the close only when the preview gave it back.
+     */
+    await using ctx = await openLandingPage();
+
+    const pickAndClose = async (round: string): Promise<void> => {
+
+      ctx.evaluate("(() => { const picker = " + PACK_PICKER + "; Object.defineProperty(picker, 'files', { configurable: true, value: [ new File(['{}'], " +
+        "'pack.json', { type: 'application/json' }) ] }); Object.defineProperty(picker, 'value', { configurable: true, value: 'pack.json', writable: true }); " +
+        "picker.dispatchEvent(new Event('change', { bubbles: true })); })();");
+      await ctx.flushAsync();
+
+      assert.equal(servedDialog(ctx), "import-modal", "the " + round + " pick previews the pack");
+      assert.equal(ctx.evaluate(PACK_PICKER + ".value"), "", "the " + round + " read clears the picker");
+
+      ctx.evaluate("document.querySelector('#import-modal [data-click-action=\"" + ACTIONS.closeImportModal + "\"]').click();");
+
+      assert.equal(servedDialog(ctx), null, "the " + round + " preview closes");
+      assert.equal(ctx.evaluate("document.activeElement === " + PACK_IMPORT), true, "the " + round + " preview's close gives the focus back to Import");
+    };
+
+    ctx.evaluate("document.documentElement.setAttribute('data-active-tab', 'channels'); window.harnessExports.switchChannelsSubtab('custom-profiles', false);");
+    ctx.evaluate("window.harnessPickerClicks = 0; " + PACK_PICKER + ".click = () => { window.harnessPickerClicks++; }; " + PACK_IMPORT + ".focus(); " +
+      PACK_IMPORT + ".click();");
+
+    assert.equal(ctx.evaluate("window.harnessPickerClicks"), 1, "Import's press opens the served picker");
+
+    await pickAndClose("first");
+    await pickAndClose("second");
   });
 });
 
@@ -3848,7 +4045,7 @@ describe("one save queue for every write that places the Services panel", () => 
       try {
 
         await giveOwnOrder(ctx);
-        holdUndoDismissal(ctx);
+        holdActionDismissal(ctx);
         clickIn(ctx, RESET);
         await ctx.flushAsync();
 
@@ -4041,7 +4238,7 @@ describe("one save queue for every write that places the Services panel", () => 
       try {
 
         await giveOwnOrder(ctx);
-        holdUndoDismissal(ctx);
+        holdActionDismissal(ctx);
         installSettleRig(ctx);
         holdRequests(ctx, [ SAVE, RESET_SAVE ]);
         await moveOut(ctx, second);
@@ -4102,7 +4299,7 @@ describe("one save queue for every write that places the Services panel", () => 
     const listed = (): boolean => ctx.evaluate("document.querySelector('[data-profile-key=\"queue-test\"]') !== null") as boolean;
 
     await postJson(ctx, "/config/profiles", QUEUE_PROFILE);
-    holdUndoDismissal(ctx);
+    holdActionDismissal(ctx);
     ctx.evaluate("window.harnessExports.deleteUserProfile('queue-test');");
     await ctx.flushAsync();
 

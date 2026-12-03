@@ -2,10 +2,10 @@
  *
  * getStarted.ts: Help's Get Started section: a fresh install to a first channel.
  */
+import { ACTIONS, actionAttribute } from "../../clientActions.shared.ts";
 import type { HelpContext, HelpPiece } from "./piece.ts";
 import { bullets, steps, table } from "./piece.ts";
 import { escapeHtml, html } from "../../../utils/index.ts";
-import { ACTIONS } from "../../clientActions.shared.ts";
 import type { HelpPiecesOf } from "./outline.shared.ts";
 import { MINIMUM_BROWSERS } from "../minimumBrowsers.ts";
 
@@ -26,7 +26,7 @@ export function getStartedPieces({ baseUrl }: HelpContext): Readonly<Record<Help
           html("In Channels DVR, go to <strong>Settings &rarr; Custom Channels</strong>."),
           html("Click <strong>Add Source</strong> and select <strong>M3U Playlist</strong> (a playlist is the list of PrismCast's channels that Channels DVR reads)."),
           html("Paste the playlist URL: <code>", escapeHtml(baseUrl + "/playlist"), "</code> <button type=\"button\" class=\"btn btn-tinted btn-sm\" ",
-            "data-click-action=\"", ACTIONS.copyOverviewAddress, "\" data-address=\"playlist\">Copy</button>"),
+            actionAttribute("click", ACTIONS.copyOverviewAddress), " data-address=\"playlist\">Copy</button>"),
           html("Set <strong>Stream Format</strong> to <strong>HLS</strong> (the format PrismCast streams in).")),
         "<p>That's it...Channels DVR imports your channels on its own, and they show up in its guide. If a channel has a <strong>Channel Number</strong> and a ",
         "<strong>Station ID</strong>, the playlist carries them and Channels DVR uses them to match guide data.</p>",

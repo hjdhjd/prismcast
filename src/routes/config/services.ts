@@ -2,13 +2,15 @@
  *
  * services.ts: Service profile UI and route handlers for the PrismCast configuration interface.
  */
+import { ACTIONS, actionAttribute } from "../clientActions.shared.ts";
 import type { DomainConfig, SiteProfile } from "../../types/index.ts";
 import type { Express, Request, Response } from "express";
 import { ICON_ADD, ICON_DELETE, ICON_EDIT, ICON_EXPORT, ICON_IMPORT } from "../icons.ts";
 import { LOG, escapeHtml, evaluateWithAbort, formatError, html, isPlainObject, joinMarkup, readTextField, sanitizeString, sanitizeStringFields,
   stringifySorted } from "../../utils/index.ts";
-import { PROFILE_EXPORT_BUTTON_ID, PROFILE_EXPORT_DIALOG_ID } from "./services.shared.ts";
-import type { PackImport, ProfileTestEnd,ProfileWizardData, ProfileWrite, SelectorCheck, WizardFieldDescriptor, WizardStrategy } from "./services.shared.ts";
+import { PROFILE_DIALOG_IDS, PROFILE_EXPORT_BUTTON_ID, PROFILE_EXPORT_DIALOG_ID, PROFILE_IMPORT_PICKER_ID, PROFILE_WIZARD_DATA } from "./services.shared.ts";
+import type { PackImport, ProfileCheckBody, ProfileSaveBody, ProfileTestBody, ProfileTestEnd, ProfileWizardData, ProfileWrite, SelectorCheck, WizardFieldDescriptor,
+  WizardStrategy } from "./services.shared.ts";
 import { categorizeProfiles, getProfiles } from "../../config/profiles.ts";
 import { deleteUserProfile, dropRetiredProfileFlags, getUserDomains, getUserProfiles, isKnownProfile, isUserProfile, mutateProfiles, restoreUserProfile,
   validateDomain, validateProfile, validateProfileKey } from "../../config/userProfiles.ts";
@@ -19,13 +21,14 @@ import { generateServicesLink, generateServicesPanel } from "./channels/services
 import { getChannelListing, validateChannelUrl } from "../../config/userChannels.ts";
 import { readRequestBody, sendConflictError, sendErrorResponse, sendNotFoundError, sendSuccess, sendValidationError } from "./http/envelope.ts";
 import { readSignedRecord, signRecord } from "./http/signedRecord.ts";
-import { ACTIONS } from "../clientActions.shared.ts";
 import type { DeletedProfile } from "../../config/userProfiles.ts";
 import { FileStoreRefusalError } from "../../config/persistence.ts";
 import type { Markup } from "../../utils/index.ts";
 import { PROFILE_CATEGORIES } from "../../types/index.ts";
 import type { ProfileInfo } from "../../config/profiles.ts";
+import { SERVER_FAILURE_STATUS } from "./http/envelope.shared.ts";
 import type { UndoableAnswer } from "./http/envelope.shared.ts";
+import type { UntrustedBody } from "../../types/common.shared.ts";
 
 // A profile or a domain mapping can change any channel's service tag and label, so the answer to a write re-renders every row, and the panels those tags feed follow it.
 const everyListedChannel = (): string[] => getChannelListing().map((entry) => entry.key);
@@ -67,10 +70,11 @@ function countOf(counts: Record<string, number>, key: string): number {
 }
 
 /**
- * Generates Custom Profiles' toolbar: Import, then Export, then New Profile, the primary act last. The Channels tab's subtab row holds it beside the tab list,
- * outside the list's element, and the stylesheet shows it on the Custom Profiles subtab alone. Export acts on the user's own profiles, so it renders hidden while
- * they hold none, and the page shows or hides it as each profile write's answer places the panel, whose Export Service Profiles dialog comes with the first
- * profile and goes with the last.
+ * Generates Custom Profiles' toolbar: Import with the pack's hidden picker beside it, then Export, then New Profile, the primary act last. The Channels tab's
+ * subtab row holds it beside the tab list, outside the list's element, and the stylesheet shows it on the Custom Profiles subtab alone. Import's press opens the
+ * picker, whose pick the page previews through the picker's change action, as Backup's imports work. Export acts on the user's own profiles, so it renders
+ * hidden while they hold none, and the page shows or hides it as each profile write's answer places the panel, whose Export Service Profiles dialog comes with
+ * the first profile and goes with the last.
  * @returns HTML for the toolbar.
  */
 export function generateProfileToolbar(): Markup {
@@ -79,10 +83,13 @@ export function generateProfileToolbar(): Markup {
 
   return joinMarkup([
     html("<div class=\"profile-toolbar\">"),
-    html("<button type=\"button\" class=\"btn btn-secondary toolbar-icon-btn\" data-click-action=\"", ACTIONS.startServiceImport, "\">", ICON_IMPORT, " Import</button>"),
-    html("<button type=\"button\" class=\"btn btn-secondary toolbar-icon-btn\" id=\"", PROFILE_EXPORT_BUTTON_ID, "\" data-click-action=\"",
-      ACTIONS.startServiceExport, "\"", hasProfiles ? "" : " hidden", ">", ICON_EXPORT, " Export</button>"),
-    html("<button type=\"button\" class=\"btn btn-primary toolbar-icon-btn\" data-click-action=\"", ACTIONS.openWizard, "\">", ICON_ADD, " New Profile</button>"),
+    html("<button type=\"button\" class=\"btn btn-secondary toolbar-icon-btn\" ", actionAttribute("click", ACTIONS.startServiceImport), ">", ICON_IMPORT,
+      " Import</button>"),
+    html("<input type=\"file\" id=\"", PROFILE_IMPORT_PICKER_ID, "\" accept=\".json,application/json\" ", actionAttribute("change", ACTIONS.previewServicePack),
+      " hidden>"),
+    html("<button type=\"button\" class=\"btn btn-secondary toolbar-icon-btn\" id=\"", PROFILE_EXPORT_BUTTON_ID, "\" ",
+      actionAttribute("click", ACTIONS.startServiceExport), hasProfiles ? "" : " hidden", ">", ICON_EXPORT, " Export</button>"),
+    html("<button type=\"button\" class=\"btn btn-primary toolbar-icon-btn\" ", actionAttribute("click", ACTIONS.openWizard), ">", ICON_ADD, " New Profile</button>"),
     html("</div>")
   ], "\n");
 }
@@ -118,8 +125,8 @@ export function generateCustomProfilesPanel(): Markup {
       { action: ACTIONS.executeImport, id: "import-btn", label: "Import", position: "right", variant: "primary" }
     ],
     closeAction: ACTIONS.closeImportModal,
-    contentId: "import-modal-body",
-    id: "import-modal",
+    contentId: PROFILE_DIALOG_IDS.import.body,
+    id: PROFILE_DIALOG_IDS.import.dialog,
     title: "Import Service Pack"
   }));
 
@@ -206,9 +213,9 @@ export function generateCustomProfilesPanel(): Markup {
     lines.push(html("<td class=\"col-actions\">"));
     lines.push(html("<div class=\"btn-group\">"));
     lines.push(html("<button type=\"button\" class=\"btn-icon btn-icon-edit\" title=\"Edit\" aria-label=\"Edit profile ", escapeHtml(key), "\" ",
-      "data-click-action=\"", ACTIONS.editUserProfile, "\" data-profile-key=\"", escapeHtml(key), "\">", ICON_EDIT, "</button>"));
+      actionAttribute("click", ACTIONS.editUserProfile), " data-profile-key=\"", escapeHtml(key), "\">", ICON_EDIT, "</button>"));
     lines.push(html("<button type=\"button\" class=\"btn-icon btn-icon-delete\" title=\"Delete\" aria-label=\"Delete profile ", escapeHtml(key), "\" ",
-      "data-click-action=\"", ACTIONS.deleteUserProfile, "\" data-profile-key=\"", escapeHtml(key), "\">", ICON_DELETE, "</button>"));
+      actionAttribute("click", ACTIONS.deleteUserProfile), " data-profile-key=\"", escapeHtml(key), "\">", ICON_DELETE, "</button>"));
     lines.push(html("</div>"));
     lines.push(html("</td>"));
     lines.push(html("</tr>"));
@@ -221,14 +228,15 @@ export function generateCustomProfilesPanel(): Markup {
   // Export modal: profile checklist with select-all and include-channels toggle. The select-all row is hidden by client-side JavaScript when only one profile
   // exists since it would be redundant with the single profile checkbox. Body content is pre-rendered server-side.
   const exportBody = joinMarkup([
-    html("<div id=\"export-select-all-row\" class=\"export-section-header\">"),
+    html("<div id=\"", PROFILE_DIALOG_IDS.export.selectAllRow, "\" class=\"export-section-header\">"),
     html("<label class=\"export-option-label\">"),
-    html("<input type=\"checkbox\" id=\"export-select-all\" checked data-change-action=\"", ACTIONS.toggleExportAll, "\"> Select all</label>"),
+    html("<input type=\"checkbox\" id=\"", PROFILE_DIALOG_IDS.export.selectAll, "\" checked ", actionAttribute("change", ACTIONS.toggleExportAll),
+      "> Select all</label>"),
     html("</div>"),
-    html("<div id=\"export-profile-list\"></div>"),
+    html("<div id=\"", PROFILE_DIALOG_IDS.export.profileList, "\"></div>"),
     html("<div class=\"export-divider\"></div>"),
     html("<label class=\"export-option-label\">"),
-    html("<input type=\"checkbox\" id=\"export-include-channels\"> Include channels</label>"),
+    html("<input type=\"checkbox\" id=\"", PROFILE_DIALOG_IDS.export.includeChannels, "\"> Include channels</label>"),
     html("<div class=\"export-hint\">Bundle the channel definitions assigned to these profiles so recipients can import a complete lineup.</div>")
   ], "\n");
 
@@ -282,9 +290,9 @@ export function generateProfileWizardModal(): Markup {
       description: "Click a channel tile, optionally click a play button.",
       fields: [
         { hint: "Finds the channel element. Use {channel} as the placeholder for the channel selector value.", id: "matchSelector",
-          label: "Match Selector (CSS)", placeholder: "e.g., [style*=\"{channel}\"]", required: true, type: "text" },
+          label: "Match Selector (CSS)", placeholder: "e.g., [style*=\"{channel}\"]", required: true, selector: true, type: "text" },
         { hint: "Play button that appears after clicking the tile. Leave empty if the site auto-plays.", id: "playSelector",
-          label: "Play Selector (CSS)", placeholder: "e.g., [aria-label^=\"on now,\"]", required: false, type: "text" },
+          label: "Play Selector (CSS)", placeholder: "e.g., [aria-label^=\"on now,\"]", required: false, selector: true, type: "text" },
         { hint: "Scroll the page to the bottom before looking for channel tiles. Useful for lazy-loaded content.", id: "scrollToBottom",
           label: "Scroll to bottom before selection", required: false, type: "boolean" }
       ],
@@ -296,9 +304,9 @@ export function generateProfileWizardModal(): Markup {
       description: "Match a channel thumbnail image, click adjacent entry.",
       fields: [
         { hint: "Finds the channel element. Use {channel} as the placeholder for the channel selector value.", id: "matchSelector",
-          label: "Match Selector (CSS)", placeholder: "e.g., img[src*=\"{channel}\"]", required: true, type: "text" },
+          label: "Match Selector (CSS)", placeholder: "e.g., img[src*=\"{channel}\"]", required: true, selector: true, type: "text" },
         { hint: "Play button that appears after clicking the thumbnail row. Leave empty if the site auto-plays.", id: "playSelector",
-          label: "Play Selector (CSS)", placeholder: "", required: false, type: "text" },
+          label: "Play Selector (CSS)", placeholder: "", required: false, selector: true, type: "text" },
         { hint: "Scroll the page to the bottom before looking for channel thumbnails. Useful for lazy-loaded content.", id: "scrollToBottom",
           label: "Scroll to bottom before selection", required: false, type: "boolean" }
       ],
@@ -320,9 +328,10 @@ export function generateProfileWizardModal(): Markup {
     { description: "Click an element to start playback.", id: "clickToPlay", label: "Click to play", type: "boolean" },
     { description: "Video is embedded in an iframe.", id: "needsIframeHandling", label: "Needs iframe handling", type: "boolean" },
     { description: "Wait for network to settle before capture.", id: "waitForNetworkIdle", label: "Wait for network idle", type: "boolean" },
-    { hint: "Overlay elements to hide during capture.", id: "hideSelector", label: "Hide Selector (CSS)", placeholder: "e.g., .overlay, .ad-banner", type: "text" },
+    { hint: "Overlay elements to hide during capture.", id: "hideSelector", label: "Hide Selector (CSS)", placeholder: "e.g., .overlay, .ad-banner", selector: true,
+      type: "text" },
     { hint: "A CSS selector for a site modal to dismiss automatically while tuning. Save & Test checks it, and a malformed selector is disabled at runtime with a " +
-      "logged warning.", id: "dismissSelector", label: "Dismiss Selector (CSS)", placeholder: "e.g., .watch-live-modal", type: "text" }
+      "logged warning.", id: "dismissSelector", label: "Dismiss Selector (CSS)", placeholder: "e.g., .watch-live-modal", selector: true, type: "text" }
   ];
 
   // The wizard's registries, which its data block carries.
@@ -331,20 +340,21 @@ export function generateProfileWizardModal(): Markup {
   return generateWizardModal({
 
     buttons: [
-      { id: "wizard-back", label: "Back", position: "left", role: "back", visible: false },
+      { id: PROFILE_DIALOG_IDS.wizard.back, label: "Back", position: "left", role: "back", visible: false },
       { label: "Cancel", position: "right", role: "close" },
-      { id: "wizard-next", label: "Next", position: "right", role: "next", variant: "primary" },
-      { action: ACTIONS.saveProfile, data: { withTest: "false" }, id: "wizard-save", label: "Save", position: "right", variant: "primary", visible: false },
-      { action: ACTIONS.saveProfile, data: { withTest: "true" }, id: "wizard-save-test", label: "Save & Test", position: "right",
+      { id: PROFILE_DIALOG_IDS.wizard.next, label: "Next", position: "right", role: "next", variant: "primary" },
+      { action: ACTIONS.saveProfile, data: { withTest: "false" }, id: PROFILE_DIALOG_IDS.wizard.save, label: "Save", position: "right", variant: "primary",
+        visible: false },
+      { action: ACTIONS.saveProfile, data: { withTest: "true" }, id: PROFILE_DIALOG_IDS.wizard.saveTest, label: "Save & Test", position: "right",
         variant: "primary", visible: false }
     ],
-    contentId: "wizard-content",
-    dataBlocks: [generateDataBlock("profile-wizard-data", wizardData)],
-    errorId: "wizard-error",
-    id: "wizard-modal",
+    contentId: PROFILE_DIALOG_IDS.wizard.content,
+    dataBlocks: [generateDataBlock(PROFILE_WIZARD_DATA, wizardData)],
+    errorId: PROFILE_DIALOG_IDS.wizard.error,
+    id: PROFILE_DIALOG_IDS.wizard.dialog,
     steps: [ "Base", "Strategy", "Flags", "Domain", "Save" ],
     title: "New Service Profile",
-    titleId: "wizard-title"
+    titleId: PROFILE_DIALOG_IDS.wizard.title
   });
 }
 
@@ -401,7 +411,7 @@ export function setupProfileRoutes(app: Express): void {
   // POST /config/profiles - Create or update a user-defined profile with domain mappings.
   app.post("/config/profiles", async (req: Request, res: Response): Promise<void> => {
 
-    const body = readRequestBody<{ domains?: unknown; key?: unknown; profile?: unknown }>(req, res);
+    const body = readRequestBody<UntrustedBody<ProfileSaveBody>>(req, res);
 
     if(!body) {
 
@@ -693,7 +703,7 @@ export function setupProfileRoutes(app: Express): void {
         }
 
         LOG.error("Failed to save the service pack's profiles: %s.", formatError(error));
-        sendErrorResponse(res, { error: message }, 500);
+        sendErrorResponse(res, { error: message }, SERVER_FAILURE_STATUS);
 
         return;
       }
@@ -795,7 +805,7 @@ export function setupProfileRoutes(app: Express): void {
   // verification (no profile behaviors are applied, though the page is prepared for its site's strategy before the load, since the flow starts login mode).
   app.post("/config/profiles/test", async (req: Request, res: Response): Promise<void> => {
 
-    const body = readRequestBody<{ url?: string }>(req, res);
+    const body = readRequestBody<UntrustedBody<ProfileTestBody>>(req, res);
 
     if(!body) {
 
@@ -832,10 +842,10 @@ export function setupProfileRoutes(app: Express): void {
     }
   });
 
-  // POST /config/profiles/test/check - Check CSS selectors against the live test page.
+  // POST /config/profiles/test/check - Check CSS selectors against the live test page, each as the profile save stores it.
   app.post("/config/profiles/test/check", async (req: Request, res: Response): Promise<void> => {
 
-    const body = readRequestBody<{ selectors?: Record<string, string> }>(req, res);
+    const body = readRequestBody<UntrustedBody<ProfileCheckBody>>(req, res);
 
     if(!body) {
 
@@ -853,6 +863,10 @@ export function setupProfileRoutes(app: Express): void {
         return;
       }
 
+      // The profile save sweeps a profile's strings through this rule before it stores them, so each selector is checked as the stored profile holds it, one
+      // pasted with an invisible character among them. A value that is no string is left as the sweep leaves it and reaches the page as posted.
+      sanitizeStringFields(selectors);
+
       const page = getLoginPage();
 
       if(!page) {
@@ -862,8 +876,11 @@ export function setupProfileRoutes(app: Express): void {
         return;
       }
 
-      // Evaluate all selectors in a single evaluate call to avoid await-in-loop.
-      const counts = await evaluateWithAbort(page, (selectorMap: Record<string, string>) => {
+      /* Evaluate all selectors in a single evaluate call to avoid await-in-loop. The selectors arrive as an object whose values the route has not checked, and the
+       * page hands querySelectorAll each value's string form, which is the string the query converts a value that is no string to, so each count and each refusal
+       * reads as the query reads the value posted.
+       */
+      const counts = await evaluateWithAbort(page, (selectorMap: object) => {
 
         const output: Record<string, number> = {};
 
@@ -871,7 +888,7 @@ export function setupProfileRoutes(app: Express): void {
 
           try {
 
-            output[name] = document.querySelectorAll(sel).length;
+            output[name] = document.querySelectorAll(String(sel)).length;
           } catch {
 
             // A negative sentinel signals an invalid selector back across the evaluate boundary; the caller treats any count below zero as invalid.

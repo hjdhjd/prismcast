@@ -2,11 +2,11 @@
  *
  * logs.ts: The rules of the pages layer for Logs: its controls on one line, and the log viewer, dark in every mode and filling the window beneath them.
  */
-import { MAIN_TAB_GROUP } from "../root/tabGroups.shared.ts";
-import { PANEL_BLOCK_INSET } from "./frame.ts";
+import { MAIN_TAB_GROUP, panelIdOf } from "../root/tabGroups.shared.ts";
+import { PANEL_BLOCK_INSET, selectsTab } from "./frame.ts";
 
 // The root element while Logs is the main tab it selects.
-const ON_LOGS = ":root[" + MAIN_TAB_GROUP.attribute + "=\"logs\"]";
+const ON_LOGS = ":root" + selectsTab(MAIN_TAB_GROUP, "logs");
 
 /**
  * Generates Logs' rules in the pages layer.
@@ -21,7 +21,7 @@ export function generateLogsStyles(): string {
      * for that leaves the viewer at its least height, and the page scrolls.
      */
     ON_LOGS + " body { display: flex; flex-direction: column; min-height: 100dvh; }",
-    ON_LOGS + " #" + MAIN_TAB_GROUP.panelPrefix + "logs { display: flex; flex: auto; flex-direction: column; width: 100%; }",
+    ON_LOGS + " #" + panelIdOf(MAIN_TAB_GROUP, "logs") + " { display: flex; flex: auto; flex-direction: column; width: 100%; }",
 
     // The controls on one line that wraps: the level's label beside its segmented control, Reload History, and the stream's state at the line's end.
     ".log-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 " + PANEL_BLOCK_INSET + " 16px; }",

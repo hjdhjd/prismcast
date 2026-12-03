@@ -3,22 +3,20 @@
  * test.ts: A profile's test: the browser opened at a site with the profile applied, the check of the profile's selectors against the page it shows, and the test's
  * end.
  */
-import type { ProfileTestEnd, SelectorCheck } from "../../routes/config/services.shared.ts";
+import type { ProfileCheckBody, ProfileTestBody, ProfileTestEnd, SelectorCheck, TestSelectors } from "../../routes/config/services.shared.ts";
 import { escapeHtml, html, joinMarkup } from "../../utils/markup.shared.ts";
-import { failureSentence, postJson, readAnswer, refusalSentence, requestAnswer, requestOutcome, thrownMessage } from "../kit/answers.ts";
+import { failedRequestSentence, postJson, refusalSentence, requestAnswer, requestOutcome, sendBodiless } from "../kit/answers.ts";
 import { pageElement, placeMarkup } from "../kit/dom.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { Markup } from "../../utils/markup.shared.ts";
+import { PROFILE_DIALOG_IDS } from "../../routes/config/services.shared.ts";
 import { announce } from "../kit/announce.ts";
 import { applyProfilePanel } from "./panel.ts";
 import { generateStatusChip } from "../../routes/components.shared.ts";
 import { modalDialog } from "../kit/modal.ts";
+import { plural } from "../../utils/words.shared.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
-
-/**
- * The selectors a test checks against the page it opened, by their names.
- */
-export type TestSelectors = Readonly<Record<string, string>>;
+import { withScheme } from "../kit/safeUrl.ts";
 
 // The selectors of the test that stands, which its check sends.
 let testSelectors: TestSelectors = {};
@@ -33,15 +31,15 @@ export async function runProfileTest(url: string, selectors: TestSelectors): Pro
 
   testSelectors = selectors;
 
-  if(!(await requestAnswer(async () => postJson("/config/profiles/test", { url: url.includes("://") ? url : "https://" + url }), { failure: "Failed to start test" }))) {
+  if(!(await requestAnswer(async () => postJson("/config/profiles/test", { url: withScheme(url) } satisfies ProfileTestBody), { failure: "Failed to start test" }))) {
 
     return;
   }
 
   // What the dialog shows is set before it opens, because its open places the focus on its first control that shows.
-  pageElement("#test-selector-results", HTMLElement).hidden = true;
-  pageElement("#test-check-btn", HTMLElement).hidden = Object.keys(testSelectors).length === 0;
-  modalDialog.open(pageElement("#test-modal", HTMLDialogElement));
+  pageElement("#" + PROFILE_DIALOG_IDS.test.results, HTMLElement).hidden = true;
+  pageElement("#" + PROFILE_DIALOG_IDS.test.check, HTMLElement).hidden = Object.keys(testSelectors).length === 0;
+  modalDialog.open(pageElement("#" + PROFILE_DIALOG_IDS.test.dialog, HTMLDialogElement));
 }
 
 /**
@@ -55,7 +53,7 @@ export async function checkSelectors(): Promise<void> {
     return;
   }
 
-  const results = pageElement("#test-selector-results", HTMLElement);
+  const results = pageElement("#" + PROFILE_DIALOG_IDS.test.results, HTMLElement);
   const showFailure = (sentence: string): void => {
 
     placeMarkup(results, html("<p class=\"selector-check-error\">", escapeHtml(sentence), "</p>"));
@@ -63,13 +61,11 @@ export async function checkSelectors(): Promise<void> {
     announce(results, { priority: "high", words: sentence });
   };
 
-  await requestOutcome<SelectorCheck>(async () => postJson("/config/profiles/test/check", { selectors: testSelectors }), {
+  await requestOutcome<SelectorCheck>(async () => postJson("/config/profiles/test/check", { selectors: testSelectors } satisfies ProfileCheckBody), {
 
     fail: (error) => {
 
-      // eslint-disable-next-line no-console -- The dialog says why the check failed, so the console alone carries the whole error.
-      console.error("Selector check request failed.", error);
-      showFailure(failureSentence("Check request failed", thrownMessage(error)));
+      showFailure(failedRequestSentence("Check request failed", error));
     },
     land: (answer) => {
 
@@ -80,7 +76,7 @@ export async function checkSelectors(): Promise<void> {
       // and a screen reader hears the row in the table's own words.
       for(const [ name, result ] of Object.entries(answer.results)) {
 
-        const words = result.valid ? String(result.count) + " element(s)" : "Invalid selector";
+        const words = result.valid ? plural(result.count, "element") : "Invalid selector";
 
         markup.push(html("<tr><td>", escapeHtml(name), "</td>"));
         markup.push(html("<td>", generateStatusChip({ kind: (result.valid && (result.count > 0)) ? "success" : "error", label: words }), "</td></tr>"));
@@ -105,10 +101,9 @@ export async function checkSelectors(): Promise<void> {
  */
 export async function endProfileTest(): Promise<void> {
 
-  const answer = await requestAnswer<ProfileTestEnd>(async () => readAnswer(await fetch("/config/profiles/test/done", { method: "POST" })),
-    { failure: "Failed to end test" });
+  const answer = await requestAnswer<ProfileTestEnd>(async () => sendBodiless("POST", "/config/profiles/test/done"), { failure: "Failed to end test" });
 
-  modalDialog.close(pageElement("#test-modal", HTMLDialogElement));
+  modalDialog.close(pageElement("#" + PROFILE_DIALOG_IDS.test.dialog, HTMLDialogElement));
 
   if(answer) {
 

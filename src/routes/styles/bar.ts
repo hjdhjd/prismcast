@@ -7,7 +7,7 @@ import { HEALTH_ATTRIBUTE, THEME_CHOICE } from "../theme.shared.ts";
 import { NO_TEXT_SELECTION, SCREEN_READER_ONLY } from "./base.ts";
 import { MAIN_TAB_GROUP } from "../root/tabGroups.shared.ts";
 import { MEDIA } from "./widths.ts";
-import { selectedTabSelector } from "./frame.ts";
+import { selectedButtonSelector } from "./frame.ts";
 
 /**
  * The room the phone tab bar keeps beneath its labels: the drawing's, or the window's bottom safe-area inset where that is deeper, so no label stands under it.
@@ -49,7 +49,11 @@ function chip(dropdown: string): string {
 export function generateBarStyles(): string {
 
   // The selected main tab's button, read from the root attribute the page's tab selection writes before the first paint.
-  const selected = selectedTabSelector(MAIN_TAB_GROUP, (id) => ".tab-btn[data-category=\"" + id + "\"]");
+  const selected = selectedButtonSelector(MAIN_TAB_GROUP);
+
+  // Each main tab's button and each main tab's panel.
+  const button = "." + MAIN_TAB_GROUP.buttonClass;
+  const panel = "." + MAIN_TAB_GROUP.panelClass;
 
   // The chips that act: the login alert's badge, the health indicator and the stream count while a stream runs, each opening a panel, and the facts' chips.
   const openers = [ chip("login-alert"), chip("health-popover"), chip("stream-popover") + ".clickable", ".header-chip" ];
@@ -81,10 +85,10 @@ export function generateBarStyles(): string {
      * tab's icon shows on the phone's tab bar alone.
      */
     ".tab-bar { gap: 2px; }",
-    ".tab-btn { display: flex; align-items: center; gap: 8px; padding: 6px 13px; border: none; border-radius: var(--radius-md); background: none; " +
+    button + " { display: flex; align-items: center; gap: 8px; padding: 6px 13px; border: none; border-radius: var(--radius-md); background: none; " +
       "color: var(--text-secondary); font: inherit; font-size: var(--type-row); font-weight: 500; white-space: nowrap; cursor: pointer; " +
       "transition: background-color 0.15s, color 0.15s; }",
-    ".tab-btn:hover { background: var(--surface-quiet); color: var(--text-primary); }",
+    button + ":hover { background: var(--surface-quiet); color: var(--text-primary); }",
     selected + " { background: var(--surface-quiet); color: var(--text-heading); font-weight: 600; }",
     ".tab-icon { display: none; }",
 
@@ -175,12 +179,12 @@ export function generateBarStyles(): string {
       ".header { column-gap: 10px; padding: 0 16px; background: var(--surface-sunken); backdrop-filter: none; } " +
       ".tab-bar { position: fixed; inset: auto 0 0; z-index: 10; align-items: flex-start; justify-content: space-around; min-height: 0; " +
       "padding: 6px 4px " + TAB_BAR_FOOT + "; border-top: 1px solid var(--border-hairline); background: var(--surface-tab-bar); backdrop-filter: blur(20px); } " +
-      ".tab-btn { flex: 0 1 auto; flex-direction: column; gap: 3px; padding: 4px 2px; font-size: var(--type-mark); text-align: center; white-space: normal; } " +
-      ".tab-btn:hover, " + selected + " { background: none; } " +
+      button + " { flex: 0 1 auto; flex-direction: column; gap: 3px; padding: 4px 2px; font-size: var(--type-mark); text-align: center; white-space: normal; } " +
+      button + ":hover, " + selected + " { background: none; } " +
       selected + " { color: var(--interactive-primary); } " +
       ".tab-icon { display: block; } .tab-icon svg { display: block; width: 23px; height: 23px; stroke-width: 1.15; } " +
-      ".tab-panel { padding-bottom: calc(92px + " + TAB_BAR_FOOT + "); } " +
-      ".tab-panel .dropdown-menu { max-height: calc(100% - 92px - " + TAB_BAR_FOOT + "); } " +
+      panel + " { padding-bottom: calc(92px + " + TAB_BAR_FOOT + "); } " +
+      panel + " .dropdown-menu { max-height: calc(100% - 92px - " + TAB_BAR_FOOT + "); } " +
       ".header-status { anchor-name: --header-status; gap: 6px; } .header-status-end { gap: 6px; } " +
       ".header-status .dropdown-menu { position-anchor: --header-status; max-width: calc(100vw - 32px); } " +
       ".login-alert .dropdown-menu { min-width: 0; } .health-popover .dropdown-menu { width: calc(100vw - 32px); } " +

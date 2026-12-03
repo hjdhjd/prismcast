@@ -5,10 +5,12 @@
  * wizard, Profile Test's check of its selectors, and the service pack dialogs.
  */
 import { NAME_INSET, NARROW_LIST_WIDTH, SERVICE_LIST_CONTAINER } from "./rankedRows.ts";
+import { PANEL_BLOCK_INSET, selectsTab } from "./frame.ts";
 import { ROW_LOCATED_CLASS, ROW_LOCATED_MS } from "../root/rowLanding.shared.ts";
 import { CHANNELS_SUBTAB_GROUP } from "../root/tabGroups.shared.ts";
+import { DIALOG_CONTENT_CLASS } from "../components.shared.ts";
+import { LOGIN_NOTE_OPEN_CLASS } from "../config/channels/servicesPanel.shared.ts";
 import { MEDIA } from "./widths.ts";
-import { PANEL_BLOCK_INSET } from "./frame.ts";
 
 // A choice the profile wizard offers in a run of them, its base profiles and its strategies, and a profile Export Service Profiles lists, each drawn as one row of
 // a group ringed by the hairline.
@@ -73,8 +75,8 @@ export function generateServicesStyles(): string {
     ".service-login > .export-option-label { color: var(--text-primary); font-weight: 500; }",
     ".service-login-line { margin: 6px 0 0; }",
     ".service-login-details { display: none; }",
-    ".service-login-expanded .service-login-details { display: inline; }",
-    ".service-login-expanded .service-login-summary { display: none; }",
+    "." + LOGIN_NOTE_OPEN_CLASS + " .service-login-details { display: inline; }",
+    "." + LOGIN_NOTE_OPEN_CLASS + " .service-login-summary { display: none; }",
     ".service-login .btn-link { padding: 0; font: inherit; }",
     ".service-login-risk { display: block; margin-top: 6px; color: var(--status-warning-text); font-size: var(--type-hint); }",
     "@container " + SERVICE_LIST_CONTAINER + " (max-width: " + NARROW_LIST_WIDTH + ") { .service-row > .service-login { grid-row: 3; margin-left: 12px; } }",
@@ -90,7 +92,7 @@ export function generateServicesStyles(): string {
     "@media (prefers-reduced-motion: reduce) { ." + ROW_LOCATED_CLASS + " { animation: service-row-located-hold " + String(ROW_LOCATED_MS) + "ms; } }",
 
     // Set Your Service Order: what saving the list leaves out, in a band of the warning family beneath the list, since the prompt's foot saves it.
-    ".wizard-content .service-leave-notice { margin: 0; padding: 12px 14px; border-radius: var(--radius-card); background: var(--status-warning-bg); " +
+    "." + DIALOG_CONTENT_CLASS + " .service-leave-notice { margin: 0; padding: 12px 14px; border-radius: var(--radius-card); background: var(--status-warning-bg); " +
       "color: var(--status-warning-text); font-size: var(--type-row); }",
 
     /* Custom Profiles' toolbar stands in the Channels tab's subtab row, set against the row's end, on its own subtab alone, and wraps beneath the tab list from the
@@ -98,7 +100,7 @@ export function generateServicesStyles(): string {
      * card is, with the service's name in the heading color.
      */
     ".profile-toolbar { display: none; flex-wrap: wrap; align-items: center; gap: 10px; margin-left: auto; }",
-    ":root[" + CHANNELS_SUBTAB_GROUP.attribute + "=\"custom-profiles\"] .profile-toolbar { display: flex; }",
+    ":root" + selectsTab(CHANNELS_SUBTAB_GROUP, "custom-profiles") + " .profile-toolbar { display: flex; }",
     MEDIA.phone + " { .profile-toolbar { margin-left: 0; } }",
     ".profiles-table, .profiles-empty { margin-top: 16px; }",
     ".profile-service { color: var(--text-heading); font-weight: 600; }",
@@ -107,14 +109,14 @@ export function generateServicesStyles(): string {
      * whose value takes no edit, a profile's name as Edit Service Profile shows it, reads in the secondary text, quieter than a value a person types and never
      * lighter than a placeholder, because it is a value a person must read. A selector's field reads in the mono stack.
      */
-    ".wizard-content .field-group { margin-bottom: 14px; }",
-    ".wizard-content .wizard-label { display: block; margin-bottom: 6px; color: var(--text-heading); font-size: var(--type-control); font-weight: 600; }",
+    "." + DIALOG_CONTENT_CLASS + " .field-group { margin-bottom: 14px; }",
+    "." + DIALOG_CONTENT_CLASS + " .wizard-label { display: block; margin-bottom: 6px; color: var(--text-heading); font-size: var(--type-control); font-weight: 600; }",
     ".wizard-label-note { color: var(--text-muted); font-weight: 400; }",
-    ".wizard-content .field-group > .form-input { display: block; box-sizing: border-box; width: 100%; }",
-    ".wizard-content .form-input[readonly] { color: var(--text-secondary); cursor: not-allowed; }",
-    ".wizard-content :is(input[type=\"text\"][data-field], .wizard-field-input) { font-family: var(--font-mono); font-size: var(--type-hint); }",
-    ".wizard-content .field-hint { margin-top: 4px; color: var(--text-secondary); font-size: var(--type-hint); }",
-    ".wizard-content > .field-hint { margin: -2px 0 12px; }",
+    "." + DIALOG_CONTENT_CLASS + " .field-group > .form-input { display: block; box-sizing: border-box; width: 100%; }",
+    "." + DIALOG_CONTENT_CLASS + " .form-input[readonly] { color: var(--text-secondary); cursor: not-allowed; }",
+    "." + DIALOG_CONTENT_CLASS + " :is(input[type=\"text\"][data-field], .wizard-field-input) { font-family: var(--font-mono); font-size: var(--type-hint); }",
+    "." + DIALOG_CONTENT_CLASS + " .field-hint { margin-top: 4px; color: var(--text-secondary); font-size: var(--type-hint); }",
+    "." + DIALOG_CONTENT_CLASS + " > .field-hint { margin: -2px 0 12px; }",
     ".wizard-divider { margin: 16px 0; border: none; border-top: 1px solid var(--border-hairline); }",
 
     // A step's choices: the base profiles under their categories' headings, and the strategies, each a row of one group.
@@ -141,14 +143,14 @@ export function generateServicesStyles(): string {
     ".wizard-flag > input { margin-top: 1px; }",
     ".wizard-flag-label { color: var(--text-primary); font-size: var(--type-row); }",
     ".wizard-flag-desc { margin-top: 2px; color: var(--text-secondary); font-size: var(--type-hint); }",
-    ".wizard-content .field-group.wizard-flag-field { margin-top: 12px; }",
+    "." + DIALOG_CONTENT_CLASS + " .field-group.wizard-flag-field { margin-top: 12px; }",
 
     // The review: each part of the profile on a line of the hairline, its name in the secondary text, then the description's field.
     ".wizard-review-table { width: 100%; margin: 0; border-collapse: collapse; font-size: var(--type-row); }",
     ".wizard-review-table td { padding: 8px 0; border: none; border-top: 1px solid var(--border-hairline); }",
     ".wizard-review-table tr:first-child td { border-top: none; }",
     ".wizard-review-table td:first-child { width: 120px; padding-right: 12px; color: var(--text-secondary); white-space: nowrap; }",
-    ".wizard-content .field-group.wizard-review-field { margin-top: 16px; }",
+    "." + DIALOG_CONTENT_CLASS + " .field-group.wizard-review-field { margin-top: 16px; }",
 
     // A domain the profile maps, its fields in a group ringed by the hairline, and the link that adds another.
     ".wizard-domain-row { margin-bottom: 8px; padding: 12px 14px; border-radius: var(--radius-xl); box-shadow: 0 0 0 1px var(--border-hairline); }",

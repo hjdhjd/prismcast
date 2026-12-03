@@ -41,19 +41,22 @@ const PROBE_IDENTITY: ProbeCacheIdentity = { key: "capture-impairment-case", sta
 // The stream's start instant, which setup takes from the pending entry. A fixed instant, because no row here completes a tune whose monitor would report it.
 const STREAM_START_TIME = 1700000000000;
 
+// The stream's monotonic start, which setup takes from the pending entry beside its start instant, fixed for the same reason.
+const STREAM_START_MONOTONIC = 0;
+
 // The stream's string id, which every case's stream registers its controller under.
 const STREAM_ID = "capture-impairment-test";
 
 /**
- * Builds the setup options every case tunes with: the pending entry's ids, settings, and start instant beside the probe identity and the URL.
+ * Builds the setup options every case tunes with: the pending entry's ids, settings, and starts beside the probe identity and the URL.
  * @param signal - The stream's termination signal, from the controller the case registered for its stream.
  * @returns The options for setupStream.
  */
 function makeSetupOptions(signal: AbortSignal): Parameters<typeof setupStream>[0] {
 
   return { bitrateMode: "variable", codecString: "avc1.64002A", numericStreamId: 9411, probeIdentity: PROBE_IDENTITY,
-    settings: makeStreamSettings(), signal, startTime: STREAM_START_TIME, streamId: STREAM_ID, surface: { height: 1080, width: 1920 },
-    url: STREAM_URL };
+    settings: makeStreamSettings(), signal, startMonotonic: STREAM_START_MONOTONIC, startTime: STREAM_START_TIME, streamId: STREAM_ID,
+    surface: { height: 1080, width: 1920 }, url: STREAM_URL };
 }
 
 // The impairment the refusing accessor reports, matching the shape a probe's verdict records.

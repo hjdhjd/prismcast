@@ -259,8 +259,8 @@ describe("the landing page whole, once its entry has run", () => {
         page.evaluate("sessionStorage.setItem('pendingToast', JSON.stringify({ message: 'Queued before the reload.', type: 'info' }));");
       },
       hash: "#channels/services/direct",
-      standIns: { "webui/kit/theme.ts": "export function applyTheme() {}\nexport function themeChoice() { return null; }\n" +
-        "export function startTheme() { throw new Error(\"The planted start-up failed.\"); }\n" }
+      standIns: { "webui/kit/theme.ts": "export function appliedTheme() { return null; }\nexport function applyTheme() {}\n" +
+        "export function themeChoice() { return null; }\nexport function startTheme() { throw new Error(\"The planted start-up failed.\"); }\n" }
     });
 
     assert.deepEqual(ctx.evaluateJson("window.harnessReports"), ["The planted start-up failed."], "the throw is reported once");

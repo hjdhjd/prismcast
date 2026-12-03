@@ -387,4 +387,17 @@ describe("the Overview's live cards", () => {
     assert.equal(ctx.evaluate("(window.harnessControls.length > 0) && window.harnessControls.every((control) => control.isConnected)"), true,
       "and its What's new, Check and links are the elements they were");
   });
+
+  test("Running for counts the uptime the page heard on by the page's own time since it heard it", async () => {
+
+    // Two hours of uptime heard an hour ago read as three hours, in every place the Overview shows Running for.
+    await using ctx = await openLandingPage();
+
+    ctx.evaluate("window.harnessExports.tickOverview(document, { at: Date.now() - 3600000, seconds: 7200 })");
+
+    const figures = ctx.evaluateJson("Array.from(document.querySelectorAll('.overview-uptime'), (figure) => figure.textContent)") as string[];
+
+    assert.ok(figures.length > 0, "precondition: the Overview shows Running for");
+    assert.deepEqual(figures.filter((figure) => figure !== "3 hours"), [], "each place reads the heard uptime counted on to now");
+  });
 });

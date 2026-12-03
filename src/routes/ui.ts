@@ -3,11 +3,11 @@
  * ui.ts: The page wrapper every server-rendered page of PrismCast shares, and the markup of every tab bar of the landing page: the one description a bar and its
  * panels render from, and the main tab bar's.
  */
+import { ACTIONS, actionAttribute } from "./clientActions.shared.ts";
 import { ICON_TAB_CHANNELS, ICON_TAB_CONFIG, ICON_TAB_HELP, ICON_TAB_LOGS, ICON_TAB_OVERVIEW } from "./icons.ts";
-import { MAIN_TABS, MAIN_TAB_GROUP } from "./root/tabGroups.shared.ts";
-import type { MainTabId, TabEntry } from "./root/tabGroups.shared.ts";
+import { MAIN_TABS, MAIN_TAB_GROUP, panelIdOf } from "./root/tabGroups.shared.ts";
+import type { MainTabId, TabBarNames, TabEntry } from "./root/tabGroups.shared.ts";
 import { escapeHtml, html, joinMarkup } from "../utils/index.ts";
-import { ACTIONS } from "./clientActions.shared.ts";
 import { APPLE_TOUCH_SIZES } from "./assets.ts";
 import type { ActionName } from "./clientActions.shared.ts";
 import type { Markup } from "../utils/index.ts";
@@ -27,7 +27,7 @@ export interface TabMarkup {
 /**
  * A tab bar as the server renders it and its panels. The bar and each panel render from this one description, so a tab's id, the panel it controls and the tab
  * that panel names stay in step. A tab's id and its panel's are the bar's own prefixes ahead of the tab's id, so a tab whose id another bar's tab shares
- * still takes ids of its own.
+ * still takes ids of its own. The names the bar's markup carries are declared where the stylesheet and the page's switch read them too.
  */
 export interface TabBarDescription {
 
@@ -47,21 +47,12 @@ export interface TabBarDescription {
   // The bar's name, which a screen reader reads as it enters the bar.
   readonly name: string;
 
-  // The class every panel of the bar carries.
-  readonly panelClass: string;
-
-  // What opens the id of each tab's panel.
-  readonly panelPrefix: string;
+  // The names the bar's markup carries: each tab's button attribute and class, and its panel's class and id prefix.
+  readonly names: TabBarNames;
 
   // The tab the bar renders selected, or null for a bar whose selection the root element holds, the stylesheet marking the selected tab from there and the page's
   // switch marking it for assistive technology and the keyboard.
   readonly selected: Nullable<string>;
-
-  // The attribute each tab names its id in, which the bar's switch reads.
-  readonly tabAttribute: string;
-
-  // Each tab's class.
-  readonly tabClass: string;
 
   // What opens the id of each tab.
   readonly tabPrefix: string;
@@ -104,11 +95,8 @@ export const MAIN_TAB_BAR: TabBarDescription = {
   icons: TAB_ICONS,
   keydownAction: ACTIONS.moveMainTab,
   name: "PrismCast",
-  panelClass: "tab-panel",
-  panelPrefix: MAIN_TAB_GROUP.panelPrefix,
+  names: MAIN_TAB_GROUP,
   selected: null,
-  tabAttribute: "data-category",
-  tabClass: "tab-btn",
   tabPrefix: "main-tab-",
   tabs: tabsOf(MAIN_TABS),
   titled: true
@@ -144,15 +132,16 @@ function tabOf(bar: TabBarDescription, id: string): TabMarkup {
 export function generateTabBar(bar: TabBarDescription): Markup {
 
   return joinMarkup([
-    html("<div class=\"", escapeHtml(bar.className), "\" role=\"tablist\" aria-label=\"", escapeHtml(bar.name), "\" data-keydown-action=\"", bar.keydownAction, "\">"),
+    html("<div class=\"", escapeHtml(bar.className), "\" role=\"tablist\" aria-label=\"", escapeHtml(bar.name), "\" ", actionAttribute("keydown", bar.keydownAction),
+      ">"),
     ...bar.tabs.map(({ id, label }) => {
 
       const selected = id === bar.selected;
       const icon = bar.icons?.get(id);
 
-      return html("<button type=\"button\" class=\"", escapeHtml(bar.tabClass), "\" ", escapeHtml(bar.tabAttribute), "=\"", escapeHtml(id), "\" role=\"tab\" id=\"",
-        escapeHtml(bar.tabPrefix + id), "\" aria-selected=\"", selected ? "true" : "false", "\" aria-controls=\"", escapeHtml(bar.panelPrefix + id), "\" tabindex=\"",
-        selected ? "0" : "-1", "\" data-click-action=\"", bar.clickAction, "\">",
+      return html("<button type=\"button\" class=\"", escapeHtml(bar.names.buttonClass), "\" ", escapeHtml(bar.names.buttonAttribute), "=\"", escapeHtml(id),
+        "\" role=\"tab\" id=\"", escapeHtml(bar.tabPrefix + id), "\" aria-selected=\"", selected ? "true" : "false", "\" aria-controls=\"",
+        escapeHtml(panelIdOf(bar.names, id)), "\" tabindex=\"", selected ? "0" : "-1", "\" ", actionAttribute("click", bar.clickAction), ">",
         (icon === undefined) ? "" : html("<span class=\"tab-icon\" aria-hidden=\"true\">", icon, "</span>"), label, "</button>");
     }),
     "</div>"
@@ -171,9 +160,9 @@ export function generateTabBar(bar: TabBarDescription): Markup {
 export function generateTabPanel(bar: TabBarDescription, id: string, content: Markup): Markup {
 
   const { label, panelClass } = tabOf(bar, id);
-  const className = (panelClass === undefined) ? bar.panelClass : (bar.panelClass + " " + panelClass);
+  const className = (panelClass === undefined) ? bar.names.panelClass : (bar.names.panelClass + " " + panelClass);
 
-  return html("<div id=\"", escapeHtml(bar.panelPrefix + id), "\" class=\"", escapeHtml(className), "\" role=\"tabpanel\" aria-labelledby=\"",
+  return html("<div id=\"", escapeHtml(panelIdOf(bar.names, id)), "\" class=\"", escapeHtml(className), "\" role=\"tabpanel\" aria-labelledby=\"",
     escapeHtml(bar.tabPrefix + id), "\">", bar.titled ? html("<h1 class=\"tab-title\">", label, "</h1>") : "", content, "</div>");
 }
 

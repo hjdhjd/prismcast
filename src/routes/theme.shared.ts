@@ -1,7 +1,7 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * theme.shared.ts: The theme choice each browser keeps, the stream health colors and the attribute that names a health state, which the server's stylesheet and
- * the page's code read.
+ * theme.shared.ts: The theme choice each browser keeps with the modes it forces, the stream health colors and the attribute that names a health state, which the
+ * server's stylesheet and theme control and the page's code read.
  */
 import type { StreamHealthStatus } from "../streaming/statusEmitter.shared.ts";
 
@@ -16,6 +16,11 @@ export const THEME_CHOICE = {
   modes: [ "light", "dark" ],
   storageKey: "prismcast-theme"
 } as const;
+
+/**
+ * A mode the theme choice forces.
+ */
+export type ThemeMode = (typeof THEME_CHOICE.modes)[number];
 
 /**
  * The attribute that names the health state an element shows, a status dot or a stream's row. The server's markup and the page's code write the state here, and

@@ -5,6 +5,7 @@
 import type { AskPage } from "./signIn.ts";
 import type { ChannelMap } from "./channels.ts";
 import type { Nullable } from "./common.shared.ts";
+import type { ServicePackFields } from "./profiles.shared.ts";
 
 /* For multi-channel streaming sites (like USA Network), we need to interact with the site's channel selector UI to switch to the desired channel. The channel
  * selection system uses a strategy pattern to support different site implementations. Each strategy encapsulates the logic for finding and clicking the correct
@@ -472,9 +473,9 @@ export interface UserProfilesLoadResult {
 
 /**
  * Service pack distribution format. Bundles a profile, domain mapping(s), and optionally channels for a streaming service into a single JSON file. On import,
- * its contents are split and written to profiles.json and channels.json.
+ * its contents are split and written to profiles.json and channels.json. Its field names are ServicePackFields', which the page's pack preview reads.
  */
-export interface ServicePack {
+export interface ServicePack extends ServicePackFields {
 
   // Channel definitions to add alongside the profile. Optional - users may want to configure their own channel list.
   channels?: ChannelMap;

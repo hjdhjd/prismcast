@@ -1,7 +1,11 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * actions.ts: The page's one action dispatcher, which routes each press, change, key and submit to the handler its feature registered under the action's id.
+ * actions.ts: The page's one action dispatcher, which routes each press, change, key and submit to the handler its feature registered under the action's id, and
+ * the one reading of the trigger an event runs, which the dispatcher and the channel table's focus carry share.
  */
+import { ACTION_ATTRIBUTES, DISPATCHED_EVENTS, PREVENT_DEFAULT_ATTRIBUTES } from "../../routes/clientActions.shared.ts";
+import type { DispatchedEvent } from "../../routes/clientActions.shared.ts";
+import type { Nullable } from "../../types/common.shared.ts";
 import { attributeOf } from "./dom.ts";
 import { registeredHandler } from "./actionRegistry.ts";
 
@@ -14,9 +18,6 @@ import { registeredHandler } from "./actionRegistry.ts";
  * A trigger naming an action no feature registered logs a console warning naming it, so a misspelled name shows itself at its first press.
  */
 
-// The event types the dispatcher reads.
-const DISPATCHED_EVENTS = [ "click", "change", "keydown", "submit" ] as const;
-
 /* A prevented default runs in the capture phase, where the document sees the event before anything between it and the trigger, so it lands before any
  * element-level listener observes the event.
  *
@@ -24,29 +25,38 @@ const DISPATCHED_EVENTS = [ "click", "change", "keydown", "submit" ] as const;
  * document's own bubble-phase action dispatch included, so the trigger asking for it would lose its own action. Delegation removes the need for propagation control
  * anyway: dispatchAction resolves the closest trigger, so a trigger nested inside another never fires the outer one.
  */
-function dispatchModifiers(event: Event): void {
+function dispatchModifiers(event: Event, type: DispatchedEvent): void {
 
-  if((event.target instanceof Element) && event.target.closest("[data-" + event.type + "-prevent-default]")) {
+  if((event.target instanceof Element) && event.target.closest("[" + PREVENT_DEFAULT_ATTRIBUTES[type] + "]")) {
 
     event.preventDefault();
   }
 }
 
-/* Action dispatch runs in the bubble phase, so an element's own listeners run first and an action's handler sees the event after them. A press on a button that
- * invokes a popover resolves no trigger outside that button, because the press is the menu's: the tag filter's button sits inside its sortable header, whose
- * action would otherwise sort the table at every open.
+/**
+ * Reads the trigger an event of a type on an element runs: the nearest element at or above it carrying that type's action. A press on a button that invokes a
+ * popover resolves no trigger outside that button, because the press is the menu's: the tag filter's button sits inside its sortable header, whose action would
+ * otherwise sort the table at every open. The dispatcher runs each event's action by this reading, and a feature that reads which action a control runs, the
+ * channel table's focus carry among them, reads it here.
+ * @param element - The element the event reached.
+ * @param type - The event's type.
+ * @returns The trigger, or null where none runs.
  */
-function dispatchAction(event: Event): void {
+export function triggerOf(element: Element, type: DispatchedEvent): Nullable<HTMLElement> {
 
-  if(!(event.target instanceof Element)) {
+  const attribute = ACTION_ATTRIBUTES[type];
+  const target = element.closest("[" + attribute + "]" + ((type === "click") ? ", [popovertarget]" : ""));
 
-    return;
-  }
+  return ((target instanceof HTMLElement) && target.hasAttribute(attribute)) ? target : null;
+}
 
-  const attribute = "data-" + event.type + "-action";
-  const target = event.target.closest("[" + attribute + "]" + ((event.type === "click") ? ", [popovertarget]" : ""));
+// Action dispatch runs in the bubble phase, so an element's own listeners run first and an action's handler sees the event after them.
+function dispatchAction(event: Event, type: DispatchedEvent): void {
 
-  if(!(target instanceof HTMLElement) || !target.hasAttribute(attribute)) {
+  const attribute = ACTION_ATTRIBUTES[type];
+  const target = (event.target instanceof Element) ? triggerOf(event.target, type) : null;
+
+  if(!target) {
 
     return;
   }
@@ -73,7 +83,13 @@ export function startActions(signal: AbortSignal): void {
 
   for(const type of DISPATCHED_EVENTS) {
 
-    document.addEventListener(type, dispatchModifiers, { capture: true, signal });
-    document.addEventListener(type, dispatchAction, { signal });
+    document.addEventListener(type, (event) => {
+
+      dispatchModifiers(event, type);
+    }, { capture: true, signal });
+    document.addEventListener(type, (event) => {
+
+      dispatchAction(event, type);
+    }, { signal });
   }
 }

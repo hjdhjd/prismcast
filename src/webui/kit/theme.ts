@@ -4,6 +4,7 @@
  */
 import type { Nullable } from "../../types/common.shared.ts";
 import { THEME_CHOICE } from "../../routes/theme.shared.ts";
+import type { ThemeMode } from "../../routes/theme.shared.ts";
 import { safeStorageGet } from "./storage.ts";
 
 /* A forced mode is the root element's attribute and the stored choice, and Auto is the absence of each, so the page follows the operating system. The start-up
@@ -14,18 +15,22 @@ import { safeStorageGet } from "./storage.ts";
  */
 
 /**
- * A mode the theme choice forces.
- */
-export type ThemeMode = (typeof THEME_CHOICE.modes)[number];
-
-/**
  * Reads the mode a theme choice forces.
- * @param choice - The choice, as storage keeps it.
+ * @param choice - The choice, as storage keeps it or the root element's attribute holds it.
  * @returns The mode, or null for Auto: no choice, or one that names no mode.
  */
 export function themeChoice(choice: Nullable<string>): Nullable<ThemeMode> {
 
   return THEME_CHOICE.modes.find((mode) => mode === choice) ?? null;
+}
+
+/**
+ * Reads the mode the page shows, as the root element's attribute holds it.
+ * @returns The mode, or null for Auto.
+ */
+export function appliedTheme(): Nullable<ThemeMode> {
+
+  return themeChoice(document.documentElement.getAttribute(THEME_CHOICE.attribute));
 }
 
 /**

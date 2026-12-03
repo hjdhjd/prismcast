@@ -7,8 +7,8 @@
  * so a status that differs only in what no client renders stays off the wire.
  */
 import type { StatusEventType, StreamStatus, SystemStatus } from "./statusEmitter.shared.ts";
-import { createInitialStreamStatus, emitChannelUpdate, emitLoginAlert, emitLoginCheck, emitStreamAdded, emitStreamHealthChanged,
-  emitStreamRemoved, emitSystemStatusChanged, getStatusSnapshot, getStreamStatus, projectSiteIcon, removeStreamStatus, subscribeToStatus } from "./statusEmitter.ts";
+import { createInitialStreamStatus, emitChannelUpdate, emitLoginAlert, emitLoginCheck, emitStreamAdded, emitStreamHealthChanged, emitStreamRemoved,
+  emitSystemStatusChanged, getStatusSnapshot, getStreamStatus, projectSiteIcon, removeStreamStatus, streamDurationAt, subscribeToStatus } from "./statusEmitter.ts";
 import { describe, test } from "node:test";
 import { DOMAIN_CONFIG } from "../providers/index.ts";
 import assert from "node:assert/strict";
@@ -76,6 +76,15 @@ function makeSystemStatus(overrides: { browser?: Partial<SystemStatus["browser"]
     uptime: 0
   };
 }
+
+describe("streamDurationAt", () => {
+
+  test("counts a stream's running time from its start to an instant in seconds, rounded to the nearest whole second", () => {
+
+    // A start 65.4 seconds before the instant counts 65 and one 65.5 seconds before it counts 66: half a second rounds up and less rounds down.
+    assert.deepEqual([ streamDurationAt(1000000, 1065400), streamDurationAt(1000000, 1065500) ], [ 65, 66 ]);
+  });
+});
 
 describe("createInitialStreamStatus", () => {
 
@@ -156,6 +165,13 @@ describe("createInitialStreamStatus", () => {
     });
 
     assert.equal(status.channel, null, "ad-hoc streams have null channel");
+  });
+
+  test("writes the running time it is given, and 0 when given none", () => {
+
+    const options = { channelName: "abc", numericStreamId: 3, serviceName: "ABC", startTime: 0, url: "https://abc.test/live" };
+
+    assert.deepEqual([ createInitialStreamStatus({ ...options, duration: 65 }).duration, createInitialStreamStatus(options).duration ], [ 65, 0 ]);
   });
 });
 

@@ -1,7 +1,7 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * rowLanding.shared.ts: Where a held row would land, how fast its scrolling ancestor moves and how its rows move, and a located row's highlight, its class and how
- * long it lasts, which the server's stylesheet, the page's reorder control and its row locator read.
+ * rowLanding.shared.ts: Where a held row would land, how fast its scrolling ancestor moves and how its rows move, the classes a held row and its list take, and a
+ * located row's highlight, its class and how long it lasts, which the server's stylesheet, the page's reorder control and its row locator read.
  */
 
 // How long a row takes to slide into a place, read by the stylesheet's slide transition, the reorder control's glide and the stylesheet's fade of a dialog's
@@ -14,6 +14,13 @@ export const ROW_SLIDE_EASING = "cubic-bezier(0.2, 0.8, 0.2, 1)";
 // The shadow a lifted row casts: one geometry, in the theme's lift shade, which a dark surface takes stronger. The stylesheet's lift rule reads it, and a glide
 // reads that rule back through the row's computed style.
 export const ROW_LIFT_SHADOW = "0 2px 12px var(--shadow-lift)";
+
+// The class a held row takes while it is lifted: the reorder control puts it on at the press and takes it off as the row lands, the stylesheet draws the lift
+// from it, and a glide reads that lift back through the row's computed style.
+export const ROW_LIFTED_CLASS = "service-row-lifted";
+
+// The class a list takes while it holds a row, by which the stylesheet slides every other row of the list into its new place.
+export const LIST_SLIDING_CLASS = "service-list-sliding";
 
 // How long the highlight of a row the login alert's link located lasts, whatever the motion preference. The stylesheet alone reads it, since the animation's own
 // end takes the highlight's class off the row.

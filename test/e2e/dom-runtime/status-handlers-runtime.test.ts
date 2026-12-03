@@ -30,7 +30,7 @@
  *     Do NOT fix the production module in this suite - fixes are a separate authorized arc.
  */
 import type { BrowseLoginCardUpdate, LoginAlertView } from "../../../src/routes/root/loginAlert.shared.ts";
-import type { ClientExternals, ClientState, HandlerContext, SnapshotView, StreamView } from "../../../src/webui/status/handlers.ts";
+import type { ClientExternals, ClientState, HandlerContext, SnapshotView, StreamRecord, StreamView, SystemView } from "../../../src/webui/status/handlers.ts";
 import type { SourceAttemptStatus, StreamRemoval } from "../../../src/streaming/statusEmitter.shared.ts";
 import { after, before, describe, test } from "node:test";
 import type { ChannelPatch } from "../../../src/webui/kit/channelTable.ts";
@@ -47,7 +47,11 @@ const labels = await import("../../../src/webui/status/labels.ts");
 const { renderLoginAlert, renderLoginCheck } = await import("../../../src/routes/root/loginAlert.ts");
 const { escapeHtml, html } = await import("../../../src/utils/markup.shared.ts");
 const { createDomTestContext } = await import("../../helpers/dom.helpers.ts");
+const { formatDuration } = await import("../../../src/utils/words.shared.ts");
 const { TOAST_EXIT_CLASS, generateBadge } = await import("../../../src/routes/components.shared.ts");
+
+// The form the status display words a duration in, a zero trailing part kept, as the handlers pass it to the shared formatter.
+const PAGE_DURATIONS = { keepZeroPart: true } as const;
 
 // The bits-per-second a native stream reports in the rows that assert how the codec detail line renders a native bitrate.
 const NATIVE_BANDWIDTH = 5000000;
@@ -70,7 +74,7 @@ interface ExternalsRecorder {
   dismissToastCalls: HTMLElement[];
   dropdownsCloseCount: number;
   processServiceDisplaysCalls: { lines: number; menu: number }[];
-  showToastCalls: { duration: number | undefined; message: string; toast: HTMLElement; type: string }[];
+  showToastCalls: { busy: boolean; message: string; toast: HTMLElement; type: string }[];
   updateBrowseLoginCardCalls: BrowseLoginCardUpdate[];
   updateBrowseLoginCardToasts: { dismissed: number; shown: number }[];
   updateRestartDialogStatusCount: number;
@@ -136,18 +140,18 @@ function makeHandlerContext(document: Document, options?: {
       recorder.processServiceDisplaysCalls.push({ lines: document.querySelectorAll("#login-alert-lines .provider-display").length,
         menu: document.querySelectorAll("#login-alert-menu .provider-display").length });
     },
-    serviceIconHtml({ domain, eager = false, iconClass, iconUrl = "", label, name }): Markup {
+    serviceIconHtml({ domain, eager = false, iconUrl = "", label, name, small = false }): Markup {
 
       const safeLabel = escapeHtml(label ?? name);
 
-      return html("<img ", eager ? "" : "loading=\"lazy\" ", "class=\"", iconClass, "\" alt=\"", safeLabel, "\" title=\"", safeLabel, "\" data-domain=\"",
-        escapeHtml(domain), "\" data-icon-url=\"", escapeHtml(iconUrl), "\">");
+      return html("<img ", eager ? "" : "loading=\"lazy\" ", "class=\"", small ? "provider-icon-sm" : "provider-icon", "\" alt=\"", safeLabel, "\" title=\"",
+        safeLabel, "\" data-domain=\"", escapeHtml(domain), "\" data-icon-url=\"", escapeHtml(iconUrl), "\">");
     },
-    showToast(message, { duration, type = "info" } = {}): HTMLElement {
+    showToast(message, { busy = false, type = "info" } = {}): HTMLElement {
 
       const toast = document.createElement("div");
 
-      recorder.showToastCalls.push({ duration, message, toast, type });
+      recorder.showToastCalls.push({ busy, message, toast, type });
 
       return toast;
     },
@@ -169,17 +173,19 @@ function makeHandlerContext(document: Document, options?: {
 }
 
 /**
- * The fields a row's stream gives, each by its name in the status the server sends. A row gives a field a value the wire never carries, as a stream id that
- * reads in a failure or a reason with no label, to reach the display's handling of it, so each value is the row's own.
+ * The fields a row's stream gives, each by its name in the record the display holds: the status the server sends and the page's instant of hearing it. A row
+ * gives a field a value the wire never carries, as a stream id that reads in a failure or a reason with no label, to reach the display's handling of it, so
+ * each value is the row's own.
  */
-type StreamFixture = { readonly [Field in keyof StreamView]?: unknown };
+type StreamFixture = { readonly [Field in keyof StreamRecord]?: unknown };
 
 /**
- * Minimal stream factory. Defaults reflect a fresh, healthy capture stream with no clients - tests override the fields they care about. Spread-merge keeps
- * the call site readable: makeStream({ id: "5", health: "stalled", clientCount: 3 }) reads as a positive description of the test scenario. The stream is
- * read as the display reads one, since the handlers read a field only as the server sends it or, for a row's own value, as its fallback handles it.
+ * Minimal status factory. Defaults reflect a fresh, healthy capture stream with no clients - tests override the fields they care about. Spread-merge keeps the
+ * call site readable: makeStatus({ id: "5", health: "stalled", clientCount: 3 }) reads as a positive description of the test scenario. The status is read as
+ * the display reads one off the status stream, with no instant of hearing, since the handlers read a field only as the server sends it or, for a row's own
+ * value, as its fallback handles it.
  */
-function makeStream(overrides?: StreamFixture): StreamView {
+function makeStatus(overrides?: Omit<StreamFixture, "heardAt">): StreamView {
 
   return {
 
@@ -195,6 +201,15 @@ function makeStream(overrides?: StreamFixture): StreamView {
     url: "https://example.test/watch",
     ...(overrides ?? {})
   } as StreamView;
+}
+
+/**
+ * Minimal stream factory: the record the display holds, a status as makeStatus builds it heard now unless the row gives the instant. A handler handed the
+ * record reads it as the status it holds.
+ */
+function makeStream(overrides?: StreamFixture): StreamRecord {
+
+  return { heardAt: Date.now(), ...makeStatus(overrides) };
 }
 
 /**
@@ -284,13 +299,14 @@ function withClosingDropdowns(harness: HandlerContextHarness): { closes: () => n
 }
 
 /**
- * Reads the pop-ups a harness showed as their text, kind and duration, apart from the elements the stub answered.
+ * Reads the pop-ups a harness showed as their text, kind and whether each stands for work under way, which holds it until it is dismissed, apart from the
+ * elements the stub answered.
  * @param harness - The harness whose toast owner the handler called.
  * @returns Each pop-up shown, in order.
  */
-function shownToasts(harness: HandlerContextHarness): { duration: number | undefined; message: string; type: string }[] {
+function shownToasts(harness: HandlerContextHarness): { busy: boolean; message: string; type: string }[] {
 
-  return harness.recorder.showToastCalls.map(({ duration, message, type }) => ({ duration, message, type }));
+  return harness.recorder.showToastCalls.map(({ busy, message, type }) => ({ busy, message, type }));
 }
 
 /**
@@ -393,15 +409,15 @@ describe("status/labels: the display's tables", () => {
   });
 });
 
-describe("status/handlers: formatDuration (pure)", () => {
+describe("status/handlers: a duration's words (the shared formatDuration in the page's form)", () => {
 
   test("under 60 seconds renders as 'Ns'", () => {
 
     /* The threshold ladder: <60s renders raw seconds with an 's' suffix. Edge cases asserted: 0 (corner), 1 (singular), 59 (just-under boundary).
      */
-    assert.equal(handlers.formatDuration(0), "0s");
-    assert.equal(handlers.formatDuration(1), "1s");
-    assert.equal(handlers.formatDuration(59), "59s");
+    assert.equal(formatDuration(0, "s", PAGE_DURATIONS), "0s");
+    assert.equal(formatDuration(1, "s", PAGE_DURATIONS), "1s");
+    assert.equal(formatDuration(59, "s", PAGE_DURATIONS), "59s");
   });
 
   test("60s through 3599s renders as 'Nm Ns' with second-level precision", () => {
@@ -409,9 +425,9 @@ describe("status/handlers: formatDuration (pure)", () => {
     /* The minute tier keeps seconds visible so operators can see sub-minute precision during recovery flows. We assert the boundary (60s -> '1m 0s') and a mid-range
      * value (125s -> '2m 5s'), plus the upper boundary (3599s -> '59m 59s' just before crossing into hours).
      */
-    assert.equal(handlers.formatDuration(60), "1m 0s");
-    assert.equal(handlers.formatDuration(125), "2m 5s");
-    assert.equal(handlers.formatDuration(3599), "59m 59s");
+    assert.equal(formatDuration(60, "s", PAGE_DURATIONS), "1m 0s");
+    assert.equal(formatDuration(125, "s", PAGE_DURATIONS), "2m 5s");
+    assert.equal(formatDuration(3599, "s", PAGE_DURATIONS), "59m 59s");
   });
 
   test("3600s and above renders as 'Nh Nm' (seconds dropped, minutes truncated)", () => {
@@ -419,9 +435,45 @@ describe("status/handlers: formatDuration (pure)", () => {
     /* Once a stream is hours old the seconds become noise; minutes is the right precision. We assert the boundary (3600s -> '1h 0m'), a multi-hour case (7325s ->
      * '2h 2m', proving the floor-on-minutes), and a long-running case (90000s -> '25h 0m', proving hours don't roll over to days).
      */
-    assert.equal(handlers.formatDuration(3600), "1h 0m");
-    assert.equal(handlers.formatDuration(7325), "2h 2m");
-    assert.equal(handlers.formatDuration(90000), "25h 0m");
+    assert.equal(formatDuration(3600, "s", PAGE_DURATIONS), "1h 0m");
+    assert.equal(formatDuration(7325, "s", PAGE_DURATIONS), "2h 2m");
+    assert.equal(formatDuration(90000, "s", PAGE_DURATIONS), "25h 0m");
+  });
+
+  test("the table's running time, its tick, the stream menu and the sources tried each keep a zero trailing part", () => {
+
+    /* Every place the display shows a duration words it in the page's form, so an exact minute or hour keeps its zero part where the log and the command-line
+     * listing drop it. A place that called the shared formatter without the page's form would read "2m" or "1h" here.
+     */
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const attempts: SourceAttemptStatus[] = [
+        { icon: SOURCE_ICON, label: "Hulu", phrase: "is at its stream limit", settledAt: 1000, startedAt: 0 },
+        { icon: SOURCE_ICON, label: "YouTube TV", phrase: null, settledAt: 61000, startedAt: 1000 }
+      ];
+      const harness = makeHandlerContext(asDomDocument(ctx), {
+
+        state: { expandedStreams: { "x": true }, streamData: { "x": makeStream({ channel: "CNN", heardAt: Date.now() - 3600000, id: "x", sourceAttempts: attempts }) } }
+      });
+
+      handlers.renderStreamsTable(harness.ctx);
+
+      assert.equal(ctx.document.getElementById("duration-x")?.textContent, "1h 0m", "the table's running time, the record's figure counted on since it was heard");
+      assert.match(ctx.document.querySelector(".stream-details[data-id=\"x\"] .details-sources")?.textContent ?? "", /YouTube TV tuned in 1m 0s\./,
+        "how long the source that played took to tune");
+
+      harness.ctx.state.streamData["x"] = makeStream({ channel: "CNN", duration: 120, id: "x" });
+      handlers.updateDurations(harness.ctx);
+
+      assert.equal(ctx.document.getElementById("duration-x")?.textContent, "2m 0s", "the running time each tick counts on");
+
+      const menu = ctx.document.getElementById("stream-popover-menu") as unknown as Element;
+
+      handlers.buildStreamPopoverContent(menu, harness.ctx);
+
+      assert.equal(menu.querySelector(".stream-popover-duration")?.textContent, "2m 0s", "the stream menu's running time");
+    })();
   });
 });
 
@@ -506,75 +558,6 @@ describe("status/handlers: formatTime (pure)", () => {
     assert.equal(handlers.formatTime(new Date(now.getFullYear(), now.getMonth(), now.getDate(), 20, 5, 2).toISOString(), true), "8:05:02 PM");
     assert.equal(handlers.formatTime(new Date(now.getFullYear(), now.getMonth(), now.getDate(), 6, 54, 30).toISOString(), true), "6:54:30 AM");
     assert.equal(handlers.formatTime(new Date(now.getFullYear(), now.getMonth(), now.getDate(), 6, 54, 30).toISOString()), "6:54 AM", "and without the ask, none");
-  });
-});
-
-describe("status/handlers: formatTimeAgo (pure)", () => {
-
-  test("less than 60 seconds renders as 'just now'", () => {
-
-    assert.equal(handlers.formatTimeAgo(Date.now()), "just now");
-    assert.equal(handlers.formatTimeAgo(Date.now() - 30000), "just now");
-  });
-
-  test("minutes tier renders 'N minute(s) ago' with singular/plural agreement", () => {
-
-    /* The singular vs plural branch is the bug-prone corner. We assert both: 1 minute (singular) and 5 minutes (plural).
-     */
-    assert.equal(handlers.formatTimeAgo(Date.now() - 60000), "1 minute ago");
-    assert.equal(handlers.formatTimeAgo(Date.now() - 300000), "5 minutes ago");
-  });
-
-  test("hours tier renders 'N hour(s) ago'", () => {
-
-    assert.equal(handlers.formatTimeAgo(Date.now() - 3600000), "1 hour ago");
-    assert.equal(handlers.formatTimeAgo(Date.now() - 7200000), "2 hours ago");
-  });
-
-  test("days tier renders 'N day(s) ago'", () => {
-
-    assert.equal(handlers.formatTimeAgo(Date.now() - 86400000), "1 day ago");
-    assert.equal(handlers.formatTimeAgo(Date.now() - 172800000), "2 days ago");
-  });
-});
-
-describe("status/handlers: getDomain (pure)", () => {
-
-  test("returns the last two hostname parts for multi-segment hostnames", () => {
-
-    /* The display label collapses watch.example.com to example.com so the popover stays scannable. We assert the multi-segment, two-segment, and 5+-segment cases
-     * so a regression that switched the slice direction (which would render 'watch.example' for watch.example.com) surfaces here.
-     */
-    assert.equal(handlers.getDomain("https://watch.example.com/path"), "example.com");
-    assert.equal(handlers.getDomain("https://example.com/path"), "example.com", "two-segment hostname returns as-is");
-    assert.equal(handlers.getDomain("https://a.b.c.d.e.com/path"), "e.com", "5+ segments take the last two");
-  });
-
-  test("returns the original URL string when URL.parse cannot parse it", () => {
-
-    /* The early-return guard for unparseable URLs returns the input verbatim. Asserting this branch ensures we don't crash on malformed strings the server might
-     * emit during identification races.
-     */
-    assert.equal(handlers.getDomain("not a url at all"), "not a url at all");
-  });
-
-  test("handles localhost as a single-segment hostname (no slice past start)", () => {
-
-    /* Localhost has only one hostname segment. The (parts.length > 2) ? slice(-2) : parts.join('.') branch routes localhost through the join path, which renders
-     * the literal 'localhost'. Asserting this case ensures local-development URLs don't render as 'localhost.localhost' or similar nonsense.
-     */
-    assert.equal(handlers.getDomain("http://localhost:5589/stream"), "localhost");
-  });
-
-  test("returns an IPv4 host whole, matching the server-side extractDomain", () => {
-
-    /* Detector for the dotted-quad check: without it the last-two-parts rule renders "10.0.1.50" as "1.50" in the popover while the server's own extractDomain
-     * renders the full address, and the two sides of the mirror would disagree on what "the domain" means for a stream tuned by address. The bracketed IPv6 row
-     * is parity - URL.hostname yields it with no dots, so the part-count branch already returned it whole.
-     */
-    assert.equal(handlers.getDomain("http://10.0.1.50:5589/hls/nbc/stream.m3u8"), "10.0.1.50");
-    assert.equal(handlers.getDomain("http://192.168.1.1/"), "192.168.1.1", "a four-part private address is not shortened either");
-    assert.equal(handlers.getDomain("http://[2001:db8::1]:5589/stream"), "[2001:db8::1]", "a bracketed IPv6 literal stays whole");
   });
 });
 
@@ -1146,10 +1129,33 @@ describe("status/handlers: updateSystemStatus (DOM mutator)", () => {
     })();
   });
 
+  test("names the stream list as the count's menu only while a stream runs", () => {
+
+    // A press on "0 streams" would open an empty list, so the count stops naming the menu as the last stream ends and names it again as one starts.
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const status = (active: number): SystemView => ({ browser: { captureImpaired: false, connected: true }, memory: 0, streams: { active, limit: 8 } });
+      const harness = makeHandlerContext(asDomDocument(ctx), { state: { systemData: status(3) } });
+      const streamEl = ctx.document.getElementById("stream-count");
+
+      assert.ok(streamEl, "stream-count element must exist on the rendered page");
+
+      handlers.updateSystemStatus(harness.ctx);
+
+      assert.equal(streamEl.getAttribute("popovertarget"), "stream-popover-menu", "a running stream names the list");
+
+      harness.ctx.state.systemData = status(0);
+      handlers.updateSystemStatus(harness.ctx);
+
+      assert.equal(streamEl.hasAttribute("popovertarget"), false, "no stream names no list");
+    })();
+  });
+
   test("closes an open stream popover when transitioning to zero streams", () => {
 
-    /* The active = 0 branch hides the popover menu so an open popover doesn't linger after the last stream ends. We open the menu first (showPopover) so the
-     * assertion has a positive starting state.
+    /* The active = 0 branch closes the popover menu so an open popover doesn't linger after the last stream ends, through the dropdowns as the login badge's
+     * emptied menu closes. We open the menu first (showPopover) so the assertion has a positive starting state.
      */
     return (async (): Promise<void> => {
 
@@ -1157,13 +1163,29 @@ describe("status/handlers: updateSystemStatus (DOM mutator)", () => {
 
       asDomDocument(ctx).getElementById("stream-popover-menu")?.showPopover();
 
+      const closing = withClosingDropdowns(makeHandlerContext(asDomDocument(ctx), { state: { systemData: { browser: { captureImpaired: false, connected: true },
+        memory: 0, streams: { active: 0, limit: 5 } } } }));
+
+      handlers.updateSystemStatus(closing.ctx);
+
+      assert.equal(closing.closes(), 1, "the open menu closes through the dropdowns");
+      assert.equal(ctx.document.getElementById("stream-popover-menu")?.matches(":popover-open"), false,
+        "popover menu must be closed when streams transition to zero");
+    })();
+  });
+
+  test("closes no dropdown at zero streams while the stream popover is closed", () => {
+
+    // Another dropdown the user has open stays open when the last stream ends behind a closed stream popover.
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
       const harness = makeHandlerContext(asDomDocument(ctx), { state: { systemData: { browser: { captureImpaired: false, connected: true },
         memory: 0, streams: { active: 0, limit: 5 } } } });
 
       handlers.updateSystemStatus(harness.ctx);
 
-      assert.equal(ctx.document.getElementById("stream-popover-menu")?.matches(":popover-open"), false,
-        "popover menu must be closed when streams transition to zero");
+      assert.equal(harness.recorder.dropdownsCloseCount, 0, "a closed menu needs no close");
     })();
   });
 
@@ -1207,15 +1229,15 @@ describe("status/handlers: buildStreamPopoverContent (DOM mutator)", () => {
     return (async (): Promise<void> => {
 
       await using ctx = await createDomTestContext();
-      const startTime = new Date(Date.now() - 65000).toISOString();
+      const heardAt = Date.now() - 60000;
       const harness = makeHandlerContext(asDomDocument(ctx), {
 
         state: {
 
           streamData: {
 
-            "1": makeStream({ channel: "NBC", id: "1", startTime }),
-            "2": makeStream({ health: "stalled", id: "2", serviceName: "Hulu Live", startTime })
+            "1": makeStream({ channel: "NBC", duration: 5, heardAt, id: "1" }),
+            "2": makeStream({ duration: 5, health: "stalled", heardAt, id: "2", serviceName: "Hulu Live" })
           }
         }
       });
@@ -1230,14 +1252,14 @@ describe("status/handlers: buildStreamPopoverContent (DOM mutator)", () => {
       assert.match(menu.innerHTML, /NBC/);
       assert.match(menu.innerHTML, /Hulu Live/);
       assert.equal(rows[1]?.querySelector(".status-dot")?.getAttribute("data-health"), "stalled", "second stream's stalled state must color its dot");
-      assert.match(menu.innerHTML, /1m 5s/, "duration must be computed from now-startTime and rendered via formatDuration");
+      assert.match(menu.innerHTML, /1m 5s/, "duration must be the record's figure counted on since it was heard, rendered via formatDuration");
     })();
   });
 
-  test("falls back to getDomain when both channel and serviceName are empty strings (not just nullish)", () => {
+  test("falls back to the concise domain when both channel and serviceName are empty strings (not just nullish)", () => {
 
     /* The fallback chain uses || semantics, not ?? - this matters because the server may emit empty strings during identification races. The chain: channel ||
-     * serviceName || handlers.getDomain(url). We assert the all-empty case to confirm the URL-derived label surfaces.
+     * serviceName || the URL's concise domain. We assert the all-empty case to confirm the URL-derived label surfaces.
      */
     return (async (): Promise<void> => {
 
@@ -1259,7 +1281,7 @@ describe("status/handlers: buildStreamPopoverContent (DOM mutator)", () => {
 
       assert.equal(harness.recorder.channelDisplayCalls.length, 1);
       assert.equal(harness.recorder.channelDisplayCalls[0]?.name, "example.com",
-        "empty channel and serviceName must fall through to handlers.getDomain(url) -> 'example.com'");
+        "empty channel and serviceName must fall through to the URL's concise domain -> 'example.com'");
     })();
   });
 
@@ -1516,7 +1538,7 @@ describe("status/handlers: renderStreamsTable (DOM mutator)", () => {
     return (async (): Promise<void> => {
 
       await using ctx = await createDomTestContext();
-      const streamData: Record<string, StreamView> = {};
+      const streamData: Record<string, StreamRecord> = {};
 
       streamData["zulu"] = makeStream({ channel: "Z", id: "zulu" });
       streamData["alpha"] = makeStream({ channel: "A", id: "alpha" });
@@ -1613,6 +1635,29 @@ describe("status/handlers: renderStreamsTable (DOM mutator)", () => {
       assert.match(detailRow.innerHTML, /Stall at /);
       assert.match(detailRow.innerHTML, /3 attempts, 1 page reload/);
       assert.match(detailRow.innerHTML, /1\.5 MB/);
+    })();
+  });
+
+  test("the full render and the row update write the Last issue, Recovery and Memory lines in the same words", () => {
+
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx), { state: { expandedStreams: { "x": true }, streamData: { "x": makeStream({ id: "x" }) } } });
+      const lineOf = (line: string): string | undefined => ctx.document.querySelector(".stream-details[data-id=\"x\"] " + line)?.textContent;
+      const lines = (): (string | undefined)[] => [ ".details-issue", ".details-recovery", ".details-memory" ].map(lineOf);
+
+      handlers.renderStreamsTable(harness.ctx);
+
+      assert.deepEqual(lines(), [ "Last issue: None", "Recovery: N/A", "Memory: 0 B" ], "the full render's lines");
+
+      handlers.updateStreamRow(makeStream({ health: "stalled", id: "x", lastIssueTime: Date.now(), lastIssueType: "stall", memoryBytes: 2048,
+        recoveryAttempts: 2 }), harness.ctx);
+
+      const [ issue, ...rest ] = lines();
+
+      assert.match(issue ?? "", /^Last issue: Stall at .+ \(recovering\)$/, "the row update's Last issue line");
+      assert.deepEqual(rest, [ "Recovery: 2 attempts", "Memory: 2.0 KB" ], "the row update's Recovery and Memory lines");
     })();
   });
 
@@ -2174,14 +2219,34 @@ describe("status/handlers: toggleStreamDetails (DOM mutator)", () => {
       assert.deepEqual(ctx.evaluateJson("window.harnessFocuses"), [{ preventScroll: true }], "the one focus the render gives keeps the page where it stands");
     })();
   });
+
+  test("with two streams, a focus on the second's Stop lands on that stream's new Stop after a full render", () => {
+
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx), {
+
+        state: { streamData: { "alpha": makeStream({ id: "alpha" }), "beta": makeStream({ id: "beta" }) } }
+      });
+      const stop = (id: string): string => "document.querySelector('.stream-row[data-stream-id=\"" + id + "\"] .btn-icon-stop')";
+
+      handlers.renderStreamsTable(harness.ctx);
+      ctx.evaluate("(() => { window.harnessOldStop = " + stop("beta") + "; window.harnessOldStop.focus(); })();");
+      handlers.renderStreamsTable(harness.ctx);
+
+      assert.equal(ctx.evaluate("window.harnessOldStop.isConnected"), false, "precondition: the render rebuilt the rows");
+      assert.equal(ctx.evaluate("document.activeElement === " + stop("beta")), true, "the second stream's new Stop holds the focus");
+    })();
+  });
 });
 
 describe("status/handlers: updateDurations (DOM mutator)", () => {
 
-  test("refreshes every #duration-{id} element from the live now-startTime delta", () => {
+  test("refreshes every #duration-{id} element from the record's figure counted on since it was heard", () => {
 
-    /* The renderer initially writes the duration; updateDurations refreshes it on every 1-second tick. We render a fresh row, then advance by setting a startTime
-     * that's 65s in the past and calling handlers.updateDurations. The cell's textContent should reflect the new computation, not the original render.
+    /* The renderer initially writes the duration; updateDurations refreshes it on every 1-second tick. We render a fresh row, then advance by holding a record
+     * whose figure was heard 5s ago at 60s and calling handlers.updateDurations. The cell's textContent should reflect the new count, not the original render.
      */
     return (async (): Promise<void> => {
 
@@ -2193,9 +2258,9 @@ describe("status/handlers: updateDurations (DOM mutator)", () => {
 
       handlers.renderStreamsTable(harness.ctx);
 
-      // Replace the entry with a startTime 65s in the past so the next updateDurations tick computes a fresh duration. StreamSummary.startTime is readonly, so
-      // we substitute a new factory-built object rather than mutating the field in place.
-      harness.ctx.state.streamData["x"] = makeStream({ id: "x", startTime: new Date(Date.now() - 65000).toISOString() });
+      // Replace the entry with a record heard 5s ago at 60s so the next updateDurations tick counts a fresh duration. The record's fields are readonly, so we
+      // substitute a new factory-built object rather than mutating a field in place.
+      harness.ctx.state.streamData["x"] = makeStream({ duration: 60, heardAt: Date.now() - 5000, id: "x" });
 
       handlers.updateDurations(harness.ctx);
 
@@ -2225,6 +2290,118 @@ describe("status/handlers: updateDurations (DOM mutator)", () => {
 
       assert.ok(harness.recorder.channelDisplayCalls.length >= 1,
         "schedulePopoverRender must have triggered buildStreamPopoverContent (channelDisplayHtml is invoked once per stream row)");
+    })();
+  });
+});
+
+describe("status/handlers: a stream's running time, the figure its last status carried counted on from the instant the page heard it", () => {
+
+  /* Each handler that stores a status stamps it with the page's instant of hearing it, and the display counts the status's figure on from that instant, so a
+   * device whose clock stands apart from the server's shows the time the server counted. Each row reads the table's cell after a tick and the stream menu.
+   */
+
+  // A stream's start or a record's hearing an hour apart from the page's now, and a record heard ten minutes before it.
+  const HOUR_MS = 3600000;
+  const TEN_MINUTES_MS = 600000;
+
+  // A record heard two minutes after the page's now, as a device clock set back since the status landed leaves it, and one heard far enough past a whole
+  // second that rounding would count the next.
+  const TWO_MINUTES_MS = 120000;
+  const PAST_HALF_SECOND_MS = 700;
+
+  /**
+   * Ticks the display and reads a stream's running time where it shows: its cell in the streams table and its row in the stream menu.
+   * @param harness - The harness whose context holds the stream.
+   * @param id - The stream's id.
+   * @returns The cell's words and the menu's.
+   */
+  function shownRunningTime(harness: HandlerContextHarness, id: string): { cell: string; menu: string } {
+
+    const menu = harness.ctx.document.getElementById("stream-popover-menu");
+
+    assert.ok(menu, "precondition: the page holds the stream menu");
+
+    handlers.updateDurations(harness.ctx);
+    handlers.buildStreamPopoverContent(menu, harness.ctx);
+
+    return { cell: harness.ctx.document.getElementById("duration-" + id)?.textContent ?? "", menu: menu.querySelector(".stream-popover-duration")?.textContent ?? "" };
+  }
+
+  test("a stream added with a start an hour after the page's now shows the seconds its status carried", () => {
+
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx));
+
+      handlers.handleStreamAdded(makeStatus({ duration: 65, id: "x", startTime: new Date(Date.now() + HOUR_MS).toISOString() }), harness.ctx);
+
+      assert.deepEqual(shownRunningTime(harness, "x"), { cell: "1m 5s", menu: "1m 5s" }, "the cell and the menu count on from the 65 seconds the status carried");
+    })();
+  });
+
+  test("a snapshot naming a held stream replaces the held record and its instant, so the time counts on from the snapshot's figure", () => {
+
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx), { state: { streamData: { "x": makeStream({ heardAt: Date.now() - TEN_MINUTES_MS, id: "x" }) } } });
+      const snapshot: SnapshotView = {
+
+        streams: [makeStatus({ duration: 65, id: "x", startTime: new Date(Date.now() - HOUR_MS - 65000).toISOString() })],
+        system: { browser: { captureImpaired: false, connected: true }, memory: 0, streams: { active: 1, limit: 5 } }
+      };
+
+      handlers.handleSnapshot(snapshot, harness.ctx);
+
+      assert.deepEqual(shownRunningTime(harness, "x"), { cell: "1m 5s", menu: "1m 5s" },
+        "the cell and the menu count on from the snapshot's 65 seconds, heard as the snapshot landed, whatever the start reads on the page's clock");
+    })();
+  });
+
+  test("a health status replaces a held record's instant with the instant the page heard the status", () => {
+
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx), { state: { streamData: { "x": makeStream({ heardAt: Date.now() - TEN_MINUTES_MS, id: "x" }) } } });
+
+      handlers.handleStreamHealthChanged(makeStatus({ duration: 65, id: "x", startTime: new Date(Date.now() - 65000).toISOString() }), harness.ctx);
+
+      assert.deepEqual(shownRunningTime(harness, "x"), { cell: "1m 5s", menu: "1m 5s" },
+        "the cell and the menu count on from the status's 65 seconds, heard as the status landed rather than when the held record was");
+    })();
+  });
+
+  test("a record heard after the page's now, as a device clock set back leaves it, shows a running time of 0s rather than a figure below zero", () => {
+
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx), {
+
+        state: { streamData: { "x": makeStream({ duration: 10, heardAt: Date.now() + TWO_MINUTES_MS, id: "x" }) } }
+      });
+
+      handlers.renderStreamsTable(harness.ctx);
+
+      assert.deepEqual(shownRunningTime(harness, "x"), { cell: "0s", menu: "0s" }, "the cell and the menu read zero until the next status");
+    })();
+  });
+
+  test("a figure counted on past the half second shows the whole seconds it has reached", () => {
+
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx), {
+
+        state: { streamData: { "x": makeStream({ duration: 65, heardAt: Date.now() - PAST_HALF_SECOND_MS, id: "x" }) } }
+      });
+
+      handlers.renderStreamsTable(harness.ctx);
+
+      assert.deepEqual(shownRunningTime(harness, "x"), { cell: "1m 5s", menu: "1m 5s" }, "the cell and the menu read the lower whole second");
     })();
   });
 });
@@ -2512,7 +2689,7 @@ describe("status/handlers: handleSnapshot (SSE handler)", () => {
 
       handlers.handleSnapshot({ loginChecks: [FIOS_CHECKING], streams: [], system: SYSTEM }, harness.ctx);
 
-      assert.deepEqual(shownToasts(harness), [{ duration: 0, message: "Checking your Fios TV login...", type: "info" }], "the Checking shows with no auto-dismiss");
+      assert.deepEqual(shownToasts(harness), [{ busy: true, message: "Checking your Fios TV login...", type: "info" }], "the Checking shows with no auto-dismiss");
       assert.equal(heldToast(harness, "fios"), 0, "and is held for its service");
       assert.deepEqual(dismissedToasts(harness), [], "nothing is dismissed");
     })();
@@ -2825,7 +3002,7 @@ describe("status/handlers: handleLoginCheck (SSE handler)", () => {
 
       handlers.handleLoginCheck(checking, harness.ctx);
 
-      assert.deepEqual(shownToasts(harness), [{ duration: 0, message: "Checking your Fios TV login...", type: "info" }], "the pop-up shows once, held open");
+      assert.deepEqual(shownToasts(harness), [{ busy: true, message: "Checking your Fios TV login...", type: "info" }], "the pop-up shows once, held open");
       assert.equal(heldToast(harness, "fios"), 0, "the client state holds the pop-up for its service");
       assert.deepEqual(dismissedToasts(harness), [], "nothing is dismissed");
     })();
@@ -2846,7 +3023,7 @@ describe("status/handlers: handleLoginCheck (SSE handler)", () => {
         handlers.handleLoginCheck(result, harness.ctx);
 
         assert.deepEqual(dismissedToasts(harness), [0], "the " + state + " result dismisses the held pop-up");
-        assert.deepEqual(shownToasts(harness)[1], { duration: undefined, message: result.message, type: result.type },
+        assert.deepEqual(shownToasts(harness)[1], { busy: false, message: result.message, type: result.type },
           "the " + state + " result shows at its type's own duration");
         assert.equal(harness.ctx.state.loginCheckToasts.size, 0, "nothing stays held after the " + state + " result");
       }
@@ -2878,7 +3055,7 @@ describe("status/handlers: handleLoginCheck (SSE handler)", () => {
 
       handlers.handleLoginCheck(renderLoginCheck({ service: "fios", state: "confirmed" }), harness.ctx);
 
-      assert.deepEqual(shownToasts(harness), [{ duration: undefined, message: "You're logged in to Fios TV.", type: "success" }], "the result shows alone");
+      assert.deepEqual(shownToasts(harness), [{ busy: false, message: "You're logged in to Fios TV.", type: "success" }], "the result shows alone");
       assert.deepEqual(dismissedToasts(harness), [], "nothing is dismissed");
       assert.equal(harness.ctx.state.loginCheckToasts.size, 0, "nothing is held");
     })();
@@ -2914,7 +3091,7 @@ describe("status/handlers: handleLoginCheck (SSE handler)", () => {
       handlers.handleLoginCheck({ ...renderLoginCheck({ service: "fios", state: "checking" }), type: "warning" }, harness.ctx);
       handlers.handleLoginCheck({ ...renderLoginCheck({ service: "fios", state: "confirmed" }), type: "info" }, harness.ctx);
 
-      assert.deepEqual(shownToasts(harness).map(({ duration }) => duration), [ 0, undefined ], "the checking view is held open and the result is not");
+      assert.deepEqual(shownToasts(harness).map(({ busy }) => busy), [ true, false ], "the checking view is held open as work under way and the result is not");
       assert.deepEqual(dismissedToasts(harness), [0], "the result dismisses the held pop-up");
       assert.equal(harness.ctx.state.loginCheckToasts.size, 0, "nothing stays held");
     })();
@@ -3498,11 +3675,8 @@ describe("status/handlers: module export inventory", () => {
     "formatBytes",
     "formatClientCount",
     "formatClients",
-    "formatDuration",
     "formatLastIssue",
     "formatTime",
-    "formatTimeAgo",
-    "getDomain",
     "getHealthBadge",
     "getRecoveringLabel",
     "handleChannelUpdate",

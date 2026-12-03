@@ -3,10 +3,12 @@
  * presets.ts: The quality preset select, whose change fills in the preset's bitrate and frame rate.
  */
 import type { PresetFill } from "../../routes/root/settingsData.shared.ts";
+import { settingFieldId } from "../../routes/config/settings.shared.ts";
 import { settingsData } from "./data.ts";
 
-// Fills in a preset's bitrate and frame rate, each field hearing an input as a person's edit makes, so its check and its mark follow. A preset with no fill, an id
-// the page does not know among them, fills in nothing. The preset's viewport is derived on the server from the preset itself, so no field takes it.
+// Fills in a preset's bitrate and frame rate, each field found by its setting's path and hearing an input as a person's edit makes, so its check and its mark
+// follow. A preset with no fill, an id the page does not know among them, fills in nothing. The preset's viewport is derived on the server from the preset
+// itself, so no field takes it.
 function onPresetChange(presets: Readonly<Record<string, PresetFill>>, presetId: string): void {
 
   const fill = presets[presetId];
@@ -16,9 +18,9 @@ function onPresetChange(presets: Readonly<Record<string, PresetFill>>, presetId:
     return;
   }
 
-  for(const [ fieldId, value ] of [ [ "streaming-videoBitsPerSecond", fill.megabits ], [ "streaming-frameRate", fill.frameRate ] ] as const) {
+  for(const [ path, value ] of [ [ "streaming.videoBitsPerSecond", fill.megabits ], [ "streaming.frameRate", fill.frameRate ] ] as const) {
 
-    const field = document.getElementById(fieldId);
+    const field = document.getElementById(settingFieldId(path));
 
     if(field instanceof HTMLInputElement) {
 
@@ -36,7 +38,7 @@ function onPresetChange(presets: Readonly<Record<string, PresetFill>>, presetId:
 export function startQualityPresets(signal: AbortSignal): void {
 
   const { presets } = settingsData();
-  const select = document.getElementById("streaming-qualityPreset");
+  const select = document.getElementById(settingFieldId("streaming.qualityPreset"));
 
   if(select instanceof HTMLSelectElement) {
 

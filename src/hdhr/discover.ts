@@ -4,7 +4,7 @@
  */
 import type { Express, Request, Response } from "express";
 import { HDHR_FIRMWARE_NAME, HDHR_MANUFACTURER, HDHR_MODEL_NUMBER } from "./identity.ts";
-import { escapeXml, formatResolution, getPackageVersion } from "../utils/index.ts";
+import { escapeXml, formatResolution, getPackageVersion, streamPath } from "../utils/index.ts";
 import { CONFIG } from "../config/index.ts";
 import { buildChannelMap } from "./channelMap.ts";
 import { getTunerStates } from "./tunerState.ts";
@@ -174,7 +174,7 @@ export function setupHdhrEndpoints(app: Express, boundPort: () => number): void 
       GuideName: entry.name,
       GuideNumber: String(entry.number),
       HD: 1,
-      URL: mainBaseUrl + "/stream/" + entry.key,
+      URL: mainBaseUrl + streamPath("mpegts", entry.key),
       VideoCodec: "H264"
     }));
 

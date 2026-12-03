@@ -15,8 +15,8 @@ import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 usePageTestCatalog();
 
 const { EDIT_FORM_REQUEST, INHERITED_HOSTS, dialogOpen, editSelectorData, excludeFromHdhr, holdRequests, installFetchSpy, installHoldRig, isFocused, openEditForm,
-  openEditor, pointerEvent, readAnnouncements, releaseHeld, routeFetch, rowTop, servedDialog, settled, showChannelsTab, valueOf } =
-  await import("./config-runtime.helpers.ts");
+  openEditor, pointerEvent, readAnnouncements, readPageFailures, recordPageFailures, releaseHeld, routeFetch, rowTop, servedDialog, settled, showChannelsTab,
+  valueOf } = await import("./config-runtime.helpers.ts");
 const { openLandingPage } = await import("../../../helpers/dom.helpers.ts");
 const { QUESTION_IDS } = await import("../../../../src/routes/root/question.shared.ts");
 const { ACTIONS } = await import("../../../../src/routes/clientActions.shared.ts");
@@ -1609,12 +1609,11 @@ describe("a row's suggestions", () => {
     assert.match(ctx.evaluate(hint + ".textContent") as string, /^Did you mean https:\/\/watch\.sling\.com\/dashboard\/grid_guide\?$/,
       "precondition: the near URL shows the guide page's hint under the custom source");
 
-    ctx.evaluate("window.harnessFailures = []; window.addEventListener('error', (event) => { window.harnessFailures.push(String(event.error ?? event.message)); }); " +
-      "console.error = (...args) => { window.harnessFailures.push(args.map(String).join(' ')); };");
+    recordPageFailures(ctx);
     ctx.evaluate(hint + ".querySelector('a').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));");
     await ctx.flushAsync();
 
-    assert.deepEqual(ctx.evaluateJson("window.harnessFailures"), [], "the page reports no error");
+    assert.deepEqual(readPageFailures(ctx), [], "the page reports no error");
     assert.equal(valueOf(ctx, "edit-url-+custom"), "https://watch.sling.com/dashboard/grid_guide", "the custom source's URL takes the guide page");
     assert.deepEqual(ctx.evaluateJson("[ " + hint + ".textContent, " + hint + ".hidden ]"), [ "", true ], "the hint empties and hides");
   });
@@ -1628,8 +1627,7 @@ describe("a row's suggestions", () => {
     plantSelectors(ctx);
     pressRow(ctx, "abc-hulu", "settings");
     await ctx.flushAsync();
-    ctx.evaluate("window.harnessFailures = []; window.addEventListener('error', (event) => { window.harnessFailures.push(String(event.error ?? event.message)); }); " +
-      "console.error = (...args) => { window.harnessFailures.push(args.map(String).join(' ')); };");
+    recordPageFailures(ctx);
 
     for(const host of INHERITED_HOSTS) {
 
@@ -1639,7 +1637,7 @@ describe("a row's suggestions", () => {
         host + " suggests nothing and offers no guide");
     }
 
-    assert.deepEqual(ctx.evaluateJson("window.harnessFailures"), [], "the page reports no error");
+    assert.deepEqual(readPageFailures(ctx), [], "the page reports no error");
     assert.equal(ctx.evaluate("window.harnessDiscoveries"), 1, "and no host asks the discovery route for a service");
   });
 
@@ -1665,6 +1663,26 @@ describe("a row's suggestions", () => {
     assert.deepEqual({ hint: hintOf(ctx, "abc-hulu"), options: options(ctx, "abc-hulu") },
       { hint: { hidden: false, text: "Did you mean https://watch.sling.com/dashboard/grid_guide?" }, options: [ "guide", "discovered" ] },
       "the provider host's entries fill the list for its base host, and its service's guide shows");
+  });
+
+  test("a URL on a host with entries of its own that is also a provider host's base fills the list from its own entries ahead of the provider host's, and " +
+    "offers no guide", async () => {
+
+    // The address's host, sling.com, is the base of the provider host watch.sling.com, so the address still asks the discovery route for that provider.
+    await using ctx = await openLandingPage();
+
+    await openEditForm(ctx, "abc");
+    plantSelectors(ctx);
+    editSelectorData(ctx, "Object.assign(data.channelSelectorsByDomain, { 'sling.com': [{ label: 'Own', value: 'own-sling' }], 'watch.sling.com': [{ " +
+      "label: 'Guide', value: 'guide' }] });");
+    pressRow(ctx, "abc-hulu", "settings");
+    await ctx.flushAsync();
+    typeUrl(ctx, "abc-hulu", "https://sling.com/live");
+    await ctx.flushAsync();
+
+    assert.deepEqual({ hint: hintOf(ctx, "abc-hulu"), options: options(ctx, "abc-hulu") },
+      { hint: { hidden: true, text: "" }, options: [ "own-sling", "discovered" ] },
+      "the exact host's entries fill the list ahead of the provider host's, and no guide shows");
   });
 
   test("an input on another field asks nothing", async () => {
@@ -1936,11 +1954,10 @@ describe("a custom source on the page", () => {
             ".querySelector('[data-click-action=\"" + ACTIONS.removeSourceRow + "\"]')) ]"), [ true, true ],
           "precondition: the form offers no Add Custom Source, and the custom source's row offers Remove Source");
 
-          ctx.evaluate("window.harnessFailures = []; window.addEventListener('error', (event) => { window.harnessFailures.push(String(event.error ?? " +
-            "event.message)); }); console.error = (...args) => { window.harnessFailures.push(args.map(String).join(' ')); };");
+          recordPageFailures(ctx);
           ctx.evaluate(row("abc") + ".querySelector('[data-click-action=\"" + ACTIONS.removeSourceRow + "\"]').click();");
 
-          assert.deepEqual(ctx.evaluateJson("window.harnessFailures"), [], "the page reports no error");
+          assert.deepEqual(readPageFailures(ctx), [], "the page reports no error");
           assert.equal(ctx.evaluate(row("abc") + ".classList.contains('source-row-removed')"), true, "the row is marked removed");
           assert.equal(ctx.evaluate("document.getElementById('edit-url-abc').disabled"), true, "with its inputs disabled");
 

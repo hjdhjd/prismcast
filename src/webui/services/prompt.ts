@@ -2,10 +2,12 @@
  *
  * prompt.ts: The upgrade prompt, which asks a user who has never saved a list to save one, on the page only while it is owed.
  */
-import { ORDER_SAVE_TOASTS, applySavedServiceOrder, postServiceOrder, queueServicesSave, recountLeaveNotice } from "./saveQueue.ts";
-import { extractErrorMessage, failureSentence, readAnswer, requestOutcome, showPersistenceWarning, thrownMessage } from "../kit/answers.ts";
+import { LIST_SAVE_FAILURE, ORDER_SAVE_TOASTS, applySavedServiceOrder, postServiceOrder, queueServicesSave, recountLeaveNotice } from "./saveQueue.ts";
+import { SETUP_COMPLETED_FLAG, SETUP_DIALOG_IDS } from "../../routes/config/channels/menus.shared.ts";
+import { extractErrorMessage, failedRequestSentence, requestOutcome, sendBodiless, showPersistenceWarning } from "../kit/answers.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
+import { SERVICES_PROMPT_IDS } from "../../routes/config/channels/servicesPanel.shared.ts";
 import type { ServiceList } from "../kit/serviceList.ts";
 import type { ServiceOrderSave } from "../../routes/config/channels/endpoints/service.shared.ts";
 import type { SuccessEnvelope } from "../../routes/config/http/envelope.shared.ts";
@@ -66,7 +68,7 @@ export async function saveServicesPrompt(): Promise<void> {
   promptAnswering = true;
 
   const { list, modal } = shownPrompt();
-  const error = pageElement("#services-prompt-error", HTMLElement);
+  const error = pageElement("#" + SERVICES_PROMPT_IDS.error, HTMLElement);
 
   showErrorSentence(error, "");
 
@@ -76,9 +78,7 @@ export async function saveServicesPrompt(): Promise<void> {
 
     fail: (failure) => {
 
-      // eslint-disable-next-line no-console -- The prompt says the list did not save, so the console alone carries what failed.
-      console.error("The service list failed to save.", failure);
-      showErrorSentence(error, failureSentence("Failed to save your services", thrownMessage(failure)));
+      showErrorSentence(error, failedRequestSentence(LIST_SAVE_FAILURE, failure));
     },
     land: (answer) => {
 
@@ -90,7 +90,7 @@ export async function saveServicesPrompt(): Promise<void> {
     post: async (options) => postServiceOrder(services, options),
     refuse: (answer) => {
 
-      showErrorSentence(error, extractErrorMessage(answer, "Failed to save your services."));
+      showErrorSentence(error, extractErrorMessage(answer, LIST_SAVE_FAILURE + "."));
     },
     savesList: true
   });
@@ -110,8 +110,7 @@ export async function keepCurrentSetup(): Promise<void> {
 
   promptAnswering = true;
 
-  const landed = await requestOutcome<object, Nullable<SuccessEnvelope>>(async () => readAnswer(await fetch("/config/channels/services-prompt-closed",
-    { method: "POST" })), {
+  const landed = await requestOutcome<object, Nullable<SuccessEnvelope>>(async () => sendBodiless("POST", "/config/channels/services-prompt-closed"), {
 
     fail: (error) => {
 
@@ -133,13 +132,23 @@ export async function keepCurrentSetup(): Promise<void> {
 }
 
 /**
+ * Reads whether a first visit's Service Setup is owed: the page holds the setup dialog and the flag the server writes on it says the setup was not completed.
+ * The Setup Wizard's start-up opens the wizard while it is, and the prompt's start-up holds the prompt back.
+ * @returns Whether the setup is owed.
+ */
+export function setupOwed(): boolean {
+
+  return document.getElementById(SETUP_DIALOG_IDS.dialog)?.getAttribute("data-" + SETUP_COMPLETED_FLAG) === "false";
+}
+
+/**
  * Starts the upgrade prompt: its list, when the page holds the prompt, and the actions of its Save and its Keep, then, as its last act, the prompt's open, which
  * never stands over a first visit's setup wizard, because that wizard goes first and its first step's save closes the prompt.
  * @param signal - The page's signal, which owns the list's listeners.
  */
 export function startServicesPrompt(signal: AbortSignal): void {
 
-  const modal = document.getElementById("services-prompt");
+  const modal = document.getElementById(SERVICES_PROMPT_IDS.dialog);
 
   if(modal instanceof HTMLDialogElement) {
 
@@ -159,7 +168,7 @@ export function startServicesPrompt(signal: AbortSignal): void {
     void saveServicesPrompt();
   });
 
-  if((modal instanceof HTMLDialogElement) && (document.getElementById("setup-modal")?.getAttribute("data-setup-completed") !== "false")) {
+  if((modal instanceof HTMLDialogElement) && !setupOwed()) {
 
     modalDialog.open(modal);
   }

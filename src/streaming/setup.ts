@@ -13,7 +13,7 @@ import type { CaptureStream, CaptureStreamOptions } from "../browser/index.ts";
 import type { DeliveredSizeEvent, MonitorHandle, RecoveryMetrics, TabReplacementResult } from "./recovery.ts";
 import { FINALIZE_SETTLE_DELAY, installManifestInterceptor } from "../browser/manifestInterceptor.ts";
 import type { FirstTuneReload, InitializePlaybackOptions } from "../browser/video.ts";
-import { LOG, TimeLimitError, chromeFetch, extractDomain, formatError, formatProseDuration, getStreamContext, isProtocolTimeoutError, isSessionClosedError,
+import { LOG, TimeLimitError, chromeFetch, extractDomain, formatError, formatProseDuration, getStreamContext, hasWebScheme, isProtocolTimeoutError, isSessionClosedError,
   maxRetryDuration, retryOperation, runOutsideStreamContext, runWithStreamContext, someInErrorChain, startTimer, timeoutSignal, waitWithTimeout,
   withEvaluateBound } from "../utils/index.ts";
 import { MALFORMED_URL_MESSAGE, URL_REQUIRED_MESSAGE, isHeldChannel, mutateChannels } from "../config/userChannels.ts";
@@ -314,7 +314,11 @@ export interface StreamSetupOptions {
   // The key of the source the tune reaches, which a resolved selector is written back to. Undefined for ad-hoc URL streams.
   sourceKey?: string;
 
-  // The stream's start instant, the epoch millisecond instant its registry entry was created, which the health monitor's status reports from.
+  // The stream's monotonic start, the Clock port's monotonic reading as its registry entry was created, which the health monitor's status counts the stream's
+  // running time from.
+  startMonotonic: number;
+
+  // The stream's start instant, the epoch millisecond instant its registry entry was created, which the health monitor's status reports as the stream's start.
   startTime: number;
 
   // Whether to treat this as a static page capture (no video element detection or playback monitoring).
@@ -802,11 +806,9 @@ export function validateStreamUrl(url: string | undefined): UrlValidationResult 
 
     const parsed = new URL(url);
 
-    // We support HTTP, HTTPS, and chrome: protocols. HTTP and HTTPS are standard web protocols, while chrome: URLs are used for internal pages like
-    // chrome://gpu for diagnostics. Other protocols (javascript:, data:, blob:) are not supported.
-    const allowedProtocols = [ "chrome:", "http:", "https:" ];
-
-    if(!allowedProtocols.includes(parsed.protocol)) {
+    // We support the web's own schemes, which hasWebScheme reads, and chrome: as the one addition, which internal pages like chrome://gpu use for diagnostics.
+    // Other protocols (javascript:, data:, blob:) are not supported.
+    if(!hasWebScheme(parsed.protocol) && (parsed.protocol !== "chrome:")) {
 
       return { reason: "URL must be a web address.", valid: false };
     }
@@ -1692,9 +1694,9 @@ export async function setupStream(options: StreamSetupOptions, onSourceFailed: M
     onSourceRecovered, onSourceStruggling, onStreamLimit, onTabReplacementFactory, probeIdentity, profileOverride, providerLinkWall, replacementClosesFirst, settings,
     signal, sourceKey, staticCapture, streamId, surface, url } = options;
 
-  // The stream's start instant is its registry entry's, taken at registration, so the health monitor's status and the tune-time line report the one instant the
-  // registry holds.
-  const { startTime } = options;
+  // The stream's starts are its registry entry's, taken at registration, so the health monitor's status and the tune-time line report the one instant the
+  // registry holds, and the status counts the stream's running time from the one monotonic reading it holds.
+  const { startMonotonic, startTime } = options;
 
   // Resolve the profile for this stream. If the original URL's domain has no mapping (profileName === "default"), try following HTTP redirects to discover the
   // actual destination domain. This supports indirection services like FruitDeepLinks that use redirect URLs to route to the actual streaming site.
@@ -1971,6 +1973,7 @@ export async function setupStream(options: StreamSetupOptions, onSourceFailed: M
       numericStreamId,
       serviceName,
       settings,
+      startMonotonic,
       startTime
     };
 

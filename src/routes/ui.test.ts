@@ -10,6 +10,7 @@ import { MAIN_TAB_BAR, generatePageWrapper, generateTabBar, generateTabPanel } f
 import { after, before, describe, test } from "node:test";
 import type { AddressInfo } from "node:net";
 import type { Nullable } from "../types/index.ts";
+import { PAGE_ENTRIES } from "./static.ts";
 import type { Server } from "node:http";
 import { THEME_CHOICE } from "./theme.shared.ts";
 import type { TabGroup } from "./root/tabGroups.shared.ts";
@@ -307,7 +308,7 @@ describe("the custom properties the rendered pages read", () => {
     const themeNames = new Set(Array.from(themeCss.slice(0, themeCss.indexOf("\n}")).matchAll(/(--[a-z0-9-]+)\s*:/g), ([ , name = "" ]) => name));
     const get = async (address: string): Promise<string> => (await fetch("http://127.0.0.1:" + String(port) + address)).text();
 
-    const pages = await Promise.all([ { entries: [ "webui/loadGuard.ts", "webui/landing.ts" ], page: "/" }, { entries: ["webui/debug.ts"], page: "/debug" } ]
+    const pages = await Promise.all([ { entries: [ PAGE_ENTRIES.loadGuard, PAGE_ENTRIES.landing ], page: "/" }, { entries: [PAGE_ENTRIES.debug], page: "/debug" } ]
       .map(async ({ entries, page }) => {
 
         const markup = await get(page);

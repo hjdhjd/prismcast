@@ -2,27 +2,57 @@
  *
  * browserModules.helpers.ts: The one reading of the code the browser runs and its import graph, for the rows that judge it as source: the page modules under
  * src/webui/ and the shared files the server and the page each import.
+ *
+ * The TypeScript projects are the statement of that code and of how it ships, so the reading takes both from them through the compiler's own reader rather than
+ * restating either: the page's project, src/webui/tsconfig.json, names the files the browser runs, and the build's project, tsconfig.build.json, the options the
+ * build compiles them under.
  */
-import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
+import { readFile } from "node:fs/promises";
 import ts from "typescript";
 
 // The source root, resolved from this file so the walk does not depend on the directory the runner was started from.
 const SOURCE_ROOT = path.join(import.meta.dirname, "..");
 
-// The files only tests run, which the browser never loads.
-const TEST_ONLY_SUFFIXES = [ ".fixtures.ts", ".helpers.ts", ".test.ts" ];
+/**
+ * Reads a TypeScript project as the compiler does, its extended projects applied: its options and the files it compiles.
+ * @param file - The project's path.
+ * @returns The project.
+ * @throws An Error naming the project and the compiler's first complaint when the compiler cannot read it, so no row judges a set read empty.
+ */
+function readProject(file: string): ts.ParsedCommandLine {
+
+  const read = ts.readConfigFile(file, (name) => ts.sys.readFile(name));
+  const project = ts.parseJsonConfigFileContent(read.config, ts.sys, path.dirname(file));
+  const fault = read.error ?? project.errors[0];
+
+  if(fault) {
+
+    throw new Error("The project " + file + " could not be read: " + ts.flattenDiagnosticMessageText(fault.messageText, " "));
+  }
+
+  return project;
+}
 
 /**
- * Reads every page module under src/webui/ and every shared file under src/, the test-only files excluded.
+ * Reads the options the build compiles the browser's code under, for a row that compiles a module on its own as the build does. The options it sets are the ones
+ * the package's "type": "module" decides for the build, which a single module's compile cannot read: the build's nodenext takes each file's format from it, so
+ * a lone compile would emit CommonJS where the build emits an ES module, and it makes every file a module, so a lone compile would read a file that imports and
+ * exports nothing as a script and write the strict-mode directive the build never writes.
+ * @returns The build's options, every file compiled as an ES module.
+ */
+export function readBuildOptions(): ts.CompilerOptions {
+
+  return { ...readProject(path.join(SOURCE_ROOT, "..", "tsconfig.build.json")).options, module: ts.ModuleKind.ESNext, moduleDetection: ts.ModuleDetectionKind.Force };
+}
+
+/**
+ * Reads every file the page's project compiles: each page module under src/webui/ and each shared file under src/, the test-only files excluded.
  * @returns Each module's source, by its path relative to the source root.
  */
 export async function readBrowserModules(): Promise<Map<string, string>> {
 
-  const entries = await readdir(SOURCE_ROOT, { recursive: true, withFileTypes: true });
-  const files = entries.filter((entry) => entry.isFile() && entry.name.endsWith(".ts") && !TEST_ONLY_SUFFIXES.some((suffix) => entry.name.endsWith(suffix)))
-    .map((entry) => path.relative(SOURCE_ROOT, path.join(entry.parentPath, entry.name)))
-    .filter((file) => file.startsWith("webui" + path.sep) || file.endsWith(".shared.ts"));
+  const files = readProject(path.join(SOURCE_ROOT, "webui", "tsconfig.json")).fileNames.map((file) => path.relative(SOURCE_ROOT, file));
 
   return new Map(await Promise.all(files.map(async (file): Promise<[ string, string ]> => [ file, await readFile(path.join(SOURCE_ROOT, file), "utf8") ])));
 }
@@ -95,15 +125,25 @@ export function reachable(graph: ReadonlyMap<string, readonly string[]>, entry: 
 }
 
 /**
+ * Reads the source path of a module a page names in its head, as the reading keys it.
+ * @param entry - The module's path under the compiled tree, as the static route's PAGE_ENTRIES names it, such as webui/landing.js.
+ * @returns The module's source path relative to the source root, such as webui/landing.ts.
+ */
+export function sourcePathOf(entry: string): string {
+
+  return path.join(...entry.split("/")).replace(/\.js$/, ".ts");
+}
+
+/**
  * Reads every module a page loads: each module its entries reach through their value imports, the entries included.
- * @param entries - The page's entries, each by its path relative to the source root, such as webui/landing.ts.
+ * @param entries - The page's entries, each by its path under the compiled tree, as the static route's PAGE_ENTRIES names it.
  * @returns Each module's text, by its path relative to the source root.
  */
 export async function readPageModules(entries: readonly string[]): Promise<Map<string, string>> {
 
   const modules = await readBrowserModules();
   const graph = importGraph(modules);
-  const files = new Set(entries.flatMap((entry) => Array.from(reachable(graph, entry))));
+  const files = new Set(entries.flatMap((entry) => Array.from(reachable(graph, sourcePathOf(entry)))));
 
   return new Map(Array.from(modules).filter(([file]) => files.has(file)));
 }

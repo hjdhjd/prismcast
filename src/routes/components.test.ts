@@ -1,13 +1,14 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * components.test.ts: Unit tests for the reusable HTML component generators in components.ts. The exports are pure string-building functions (badges,
- * service display spans, anchor toggles, selects, data blocks). Tests focus on output structure, attribute presence/absence, HTML escaping of user-provided text,
- * and the optional-flag fork in each generator. The wizard modal generator lives in components.wizard.test.ts to keep each file under the per-file LOC cap.
+ * service display spans, row grips, anchor toggles, selects, data blocks). Tests focus on output structure, attribute presence/absence, HTML escaping of
+ * user-provided text, and the optional-flag fork in each generator. The wizard modal generator lives in components.wizard.test.ts to keep each file under the
+ * per-file LOC cap.
  */
 import { BADGE_VARIANTS, generateBadge } from "./components.shared.ts";
+import { ICON_ANCHOR, ICON_GRIP } from "./icons.ts";
 import { describe, test } from "node:test";
-import { generateAnchorToggle, generateDataBlock, generateSelect, serviceDisplaySpan } from "./components.ts";
-import { ICON_ANCHOR } from "./icons.ts";
+import { generateAnchorToggle, generateDataBlock, generateRowGrip, generateSelect, serviceDisplaySpan } from "./components.ts";
 import assert from "node:assert/strict";
 
 describe("serviceDisplaySpan", () => {
@@ -29,11 +30,23 @@ describe("generateDataBlock", () => {
     // back the value it was given.
     const data = { name: "</script><script>alert(1)</script>", notes: [ "</SCRIPT >", "a < b" ] };
     const open = "<script type=\"application/json\" id=\"probe-data\">";
-    const block = generateDataBlock("probe-data", data);
+    const block = generateDataBlock({ id: "probe-data" }, data);
 
     assert.ok(block.startsWith(open), "the block opens with its JSON type and its id");
     assert.equal(block.match(/<\/script/giu)?.length, 1, "the block holds one end tag, its own");
     assert.deepEqual(JSON.parse(block.slice(open.length, -"</script>".length)), data, "the block's text parses back to the value it was given");
+  });
+});
+
+describe("generateRowGrip", () => {
+
+  test("writes the attributes its row hands it after its class and ahead of its state, and none it is not handed, the name escaped in its label", () => {
+
+    assert.equal(generateRowGrip({ attributes: { "data-service-control": "grip" }, disabled: true, name: "A&B" }),
+      "<button aria-label=\"Move A&amp;B\" class=\"service-grip\" data-service-control=\"grip\" disabled type=\"button\">" + ICON_GRIP + "</button>",
+      "a Services row's grip carries the mark it is handed");
+    assert.equal(generateRowGrip({ name: "A&B" }), "<button aria-label=\"Move A&amp;B\" class=\"service-grip\" type=\"button\">" + ICON_GRIP + "</button>",
+      "a grip handed no attributes carries none");
   });
 });
 

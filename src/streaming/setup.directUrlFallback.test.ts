@@ -71,6 +71,9 @@ const PROBE_IDENTITY: ProbeCacheIdentity = { key: "direct-url-fallback-case", st
 // The stream's start instant, which setup takes from the pending entry. A fixed instant, because no row here completes a tune whose monitor would report it.
 const STREAM_START_TIME = 1700000000000;
 
+// The stream's monotonic start, which setup takes from the pending entry beside its start instant, fixed for the same reason.
+const STREAM_START_MONOTONIC = 0;
+
 /**
  * Builds a stub page that records every navigation target and then rejects with the case's failure. The remaining members are the ones createPageWithCapture and
  * its disposer touch on a failing establishment.
@@ -446,7 +449,7 @@ describe("setupStream - the guide fallback", () => {
 
     await assert.rejects(setupStream({ bitrateMode: "variable", channelSelector: "HBO", codecString: "avc1.64002A",
       numericStreamId: 9421, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(), signal: stream.controller.signal,
-      startTime: STREAM_START_TIME, streamId: "direct-url-fallback", surface: SURFACE, url: GUIDE_URL },
+      startMonotonic: STREAM_START_MONOTONIC, startTime: STREAM_START_TIME, streamId: "direct-url-fallback", surface: SURFACE, url: GUIDE_URL },
     (): void => { /* No circuit break here. */ }, deps),
     isSetupFailure("navigation refused"), "the fallback's own failure surfaces to the caller");
 
@@ -464,7 +467,7 @@ describe("setupStream - the guide fallback", () => {
 
     await assert.rejects(setupStream({ bitrateMode: "variable", channelSelector: "HBO", codecString: "avc1.64002A",
       numericStreamId: 9421, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(), signal: stream.controller.signal,
-      startTime: STREAM_START_TIME, streamId: "direct-url-fallback", surface: SURFACE, url: GUIDE_URL },
+      startMonotonic: STREAM_START_MONOTONIC, startTime: STREAM_START_TIME, streamId: "direct-url-fallback", surface: SURFACE, url: GUIDE_URL },
     (): void => { /* No circuit break here. */ }, deps),
     isSetupFailure("detached Frame"), "the untyped failure surfaces to the caller");
 
@@ -486,7 +489,8 @@ describe("setupStream - the guide fallback", () => {
 
       await assert.rejects(setupStream({ bitrateMode: "variable", channelSelector: "HBO", codecString: "avc1.64002A",
         numericStreamId: 9421, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(), signal: stream.controller.signal,
-        startTime: STREAM_START_TIME, streamId: "direct-url-fallback", surface: SURFACE, url: GUIDE_URL }, (): void => { /* No circuit break here. */ }, deps),
+        startMonotonic: STREAM_START_MONOTONIC, startTime: STREAM_START_TIME, streamId: "direct-url-fallback", surface: SURFACE, url: GUIDE_URL },
+      (): void => { /* No circuit break here. */ }, deps),
       isSetupFailure("stayed open"),
       "the pass's error surfaces to the caller");
 
@@ -508,7 +512,7 @@ describe("setupStream - the guide fallback", () => {
 
     await assert.rejects(setupStream({ bitrateMode: "variable", channelSelector: "HBO", codecString: "avc1.64002A",
       numericStreamId: 9421, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(), signal: stream.controller.signal,
-      startTime: STREAM_START_TIME, streamId: "direct-url-fallback", surface: SURFACE, url: GUIDE_URL },
+      startMonotonic: STREAM_START_MONOTONIC, startTime: STREAM_START_TIME, streamId: "direct-url-fallback", surface: SURFACE, url: GUIDE_URL },
     (): void => { /* No circuit break here. */ }, deps), (error: unknown) => {
 
       assert.ok(error instanceof StreamSetupError);
@@ -531,7 +535,7 @@ describe("setupStream - the guide fallback", () => {
 
     await assert.rejects(setupStream({ bitrateMode: "variable", channelSelector: "HBO", codecString: "avc1.64002A",
       numericStreamId: 9421, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(), signal: stream.controller.signal,
-      startTime: STREAM_START_TIME, streamId: "direct-url-fallback", surface: SURFACE, url: GUIDE_URL },
+      startMonotonic: STREAM_START_MONOTONIC, startTime: STREAM_START_TIME, streamId: "direct-url-fallback", surface: SURFACE, url: GUIDE_URL },
     (): void => { /* No circuit break here. */ }, deps),
     isSetupFailure("navigation refused"), "the guide failure surfaces to the caller");
 
@@ -561,7 +565,7 @@ describe("setupStream - the guide fallback", () => {
 
     await assert.rejects(setupStream({ bitrateMode: "variable", channelSelector: "HBO", codecString: "avc1.64002A",
       numericStreamId: 9422, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(), signal: stream.controller.signal,
-      startTime: STREAM_START_TIME, streamId, surface: SURFACE, url: GUIDE_URL },
+      startMonotonic: STREAM_START_MONOTONIC, startTime: STREAM_START_TIME, streamId, surface: SURFACE, url: GUIDE_URL },
     (): void => { /* No circuit break here. */ }, deps), (error: unknown) => {
 
       assert.ok(error instanceof StreamSetupError);
@@ -618,7 +622,7 @@ describe("setupStream - the guide fallback", () => {
 
     const setup = setupStream({ bitrateMode: "variable", channelSelector: "HBO", codecString: "avc1.64002A",
       numericStreamId: 9423, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(), signal: stream.controller.signal,
-      startTime: STREAM_START_TIME, streamId, surface: SURFACE, url: GUIDE_URL },
+      startMonotonic: STREAM_START_MONOTONIC, startTime: STREAM_START_TIME, streamId, surface: SURFACE, url: GUIDE_URL },
     (): void => { /* No circuit break here. */ }, rowDeps);
 
     // Observed at once, so the rejection is never an unhandled one; the assertion below reads the same promise.

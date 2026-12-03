@@ -94,6 +94,22 @@ describe("parseM3U", () => {
     assert.equal(channel.stationId, "cnn.us", "stationId from tvg-id when no tvc-guide-stationid present");
   });
 
+  test("reads a stream line whose web scheme is written in capitals as the channel's address", () => {
+
+    // The channel validator reads a scheme in any case, so a line the import takes as a stream address reads it the same way.
+    const content = [
+      "#EXTM3U",
+      "#EXTINF:-1 tvg-name=\"Synthetic\",Synthetic",
+      "HTTPS://example.test/live"
+    ].join("\n");
+
+    const result = parseM3U(content);
+
+    assert.deepEqual(result.errors, [], "no #EXTINF reads as missing its URL");
+    assert.deepEqual(result.channels.map(({ name, url }) => ({ name, url })), [{ name: "Synthetic", url: "HTTPS://example.test/live" }],
+      "the line is the channel's address as written");
+  });
+
   test("falls back to the comma suffix when tvg-name is absent", () => {
 
     // The implementation prefers tvg-name; in its absence it uses the part after the last comma in the EXTINF line.

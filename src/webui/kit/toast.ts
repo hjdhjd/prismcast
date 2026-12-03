@@ -3,8 +3,9 @@
  * toast.ts: The page's toast notifications, shown in the one toast container, announced to a screen reader and dismissed by their own close button, their timer
  * or their caller, and the container's place above the dialog the page serves and the menus opened over it.
  */
-import { TOAST_BUSY_CLASS, TOAST_EXIT_CLASS, TOAST_SHOWN_CLASS } from "../../routes/components.shared.ts";
+import { TOAST_ACTION_CLASS, TOAST_BUSY_CLASS, TOAST_EXIT_CLASS, TOAST_HOST_ID, TOAST_SHOWN_CLASS, buttonClass } from "../../routes/components.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
+import type { ToastType } from "../../routes/components.shared.ts";
 import { announce } from "./announce.ts";
 
 /* The toast container is the toast host: one manual popover, so it stands in the browser's top layer, above the page. A modal dialog shown after it would stand
@@ -20,11 +21,6 @@ import { announce } from "./announce.ts";
  */
 
 /**
- * The kind of a toast, which its class and its dismissal follow.
- */
-export type ToastType = "error" | "info" | "success" | "warning";
-
-/**
  * An inline button a toast offers between its message and its close button.
  */
 export interface ToastAction {
@@ -32,7 +28,7 @@ export interface ToastAction {
   // The button's label.
   readonly label: string;
 
-  // What a press runs before the toast dismisses itself.
+  // What a press on a toast still standing runs before the toast dismisses itself.
   readonly onclick?: () => void;
 }
 
@@ -47,15 +43,23 @@ export interface ToastOptions {
   // Whether the toast stands for work under way, which draws the spinner in place of its kind's glyph, false when absent.
   readonly busy?: boolean;
 
-  // How long the toast stays, in milliseconds, zero keeping it until it is closed, its kind's duration when absent.
+  // How long the toast stays, in milliseconds, zero keeping it until it is closed. When absent, a toast standing for work under way stays until it is closed,
+  // one offering a button stays for ACTION_TOAST_MS and any other for its kind's duration.
   readonly duration?: number;
 
   // The toast's kind, which its class, its announcement's priority and its duration follow, info when absent.
   readonly type?: ToastType;
 }
 
-// How long each kind of toast stays before it dismisses itself, in milliseconds, zero keeping an error until it is closed.
-const TOAST_DURATION_MS: Readonly<Record<ToastType, number>> = { error: 0, info: 5000, success: 5000, warning: 8000 };
+/**
+ * How long each kind of toast stays before it dismisses itself, in milliseconds, zero keeping an error until it is closed.
+ */
+export const TOAST_DURATION_MS: Readonly<Record<ToastType, number>> = { error: 0, info: 5000, success: 5000, warning: 8000 };
+
+/**
+ * How long a toast offering a button stands, whatever its kind, so a person has the time to press it, in milliseconds.
+ */
+export const ACTION_TOAST_MS = 10000;
 
 // The host while it stands in a dialog the stack serves, held because that dialog can leave the page with it, and null while it stands on the body, where the
 // page renders it and its id finds it.
@@ -67,7 +71,13 @@ let menuOpenedSince = false;
 // The toast host, or null when the page holds none.
 function toastHost(): Nullable<HTMLElement> {
 
-  return hostInDialog ?? document.getElementById("toast-container");
+  return hostInDialog ?? document.getElementById(TOAST_HOST_ID);
+}
+
+// Whether a toast is leaving, its leaving mark set by a dismissal, while its exit keeps it on the page a moment.
+function isLeaving(toast: Element): boolean {
+
+  return toast.classList.contains(TOAST_EXIT_CLASS);
 }
 
 // Show the host on top of the top layer as a container's last child: it leaves the layer, takes its place and enters the layer again, each standing toast keeping
@@ -76,7 +86,7 @@ function showHostIn(host: HTMLElement, container: HTMLElement): void {
 
   for(const toast of Array.from(host.children)) {
 
-    if(toast.classList.contains(TOAST_EXIT_CLASS)) {
+    if(isLeaving(toast)) {
 
       toast.remove();
     } else {
@@ -159,7 +169,7 @@ async function removeOnceSettled(toast: HTMLElement, motion: readonly Animation[
  */
 export function dismissToast(toast: HTMLElement): void {
 
-  if(toast.classList.contains(TOAST_EXIT_CLASS)) {
+  if(isLeaving(toast)) {
 
     return;
   }
@@ -188,8 +198,10 @@ function announceToast(toast: HTMLElement, { label, message, type }: { readonly 
 }
 
 /**
- * Shows a toast and announces it. An error stays until it is closed, and a warning stays longer than a success or an info, unless the caller names a duration,
- * zero keeping the toast until it is closed. An action appends an inline button between the message and the close button. A toast standing for work under way
+ * Shows a toast and announces it. A toast standing for work under way stays until its caller dismisses it, one offering an action stays for ACTION_TOAST_MS, an
+ * error stays until it is closed, and a warning stays longer than a success or an info. A duration the caller names wins over each of these, zero keeping the
+ * toast until it is closed. An action appends an inline button between the message and the close button. A press on the button runs the action once: the toast
+ * leaves with the press, and a press on a toast already leaving, which its exit keeps on the page a moment, runs nothing. A toast standing for work under way
  * carries the mark that has the stylesheet draw the spinner in place of its kind's glyph. The toast's buttons are its own properties, which live and end with the
  * toast.
  * @param message - The toast's message.
@@ -226,15 +238,20 @@ export function showToast(message: string, { action, busy = false, duration, typ
     const actionButton = document.createElement("button");
 
     actionButton.type = "button";
-    actionButton.className = "toast-action btn btn-tinted btn-sm";
+    actionButton.className = TOAST_ACTION_CLASS + " " + buttonClass("tinted", "sm");
     actionButton.textContent = action.label;
     actionButton.onclick = (): void => {
+
+      if(isLeaving(toast)) {
+
+        return;
+      }
 
       action.onclick?.();
       dismissToast(toast);
     };
 
-    toast.appendChild(actionButton);
+    toast.append(actionButton);
   }
 
   const closeButton = document.createElement("button");
@@ -248,11 +265,11 @@ export function showToast(message: string, { action, busy = false, duration, typ
     dismissToast(toast);
   };
 
-  toast.appendChild(closeButton);
-  container.appendChild(toast);
+  toast.append(closeButton);
+  container.append(toast);
   announceToast(toast, { label: action?.label, message, type });
 
-  const ms = duration ?? TOAST_DURATION_MS[type];
+  const ms = duration ?? (busy ? 0 : (action?.label ? ACTION_TOAST_MS : TOAST_DURATION_MS[type]));
 
   if(ms > 0) {
 

@@ -60,6 +60,7 @@ import express from "express";
 import { setImmediate as immediate } from "node:timers/promises";
 import { makeSignIn } from "../providers/index.helpers.ts";
 import { readSignInPage } from "../browser/signInState.ts";
+import { serviceChannelsPath } from "./services.shared.ts";
 import { setupServicesEndpoint } from "./services.ts";
 import { systemClock } from "homebridge-plugin-utils";
 import { walkIntoDraft } from "../browser/tuning/shared.ts";
@@ -131,12 +132,12 @@ function urlFor(port: number, path: string): string {
 /**
  * Builds a discovery URL on the sequencing server for one assertion's private slug.
  * @param slug - The assertion's service slug.
- * @param query - The query string to append, including its leading "?".
+ * @param options - Whether the request asks for the refresh, none when absent.
  * @returns The absolute discovery URL.
  */
-function sequencedUrl(slug: string, query = ""): string {
+function sequencedUrl(slug: string, options?: { readonly refresh?: boolean }): string {
 
-  return urlFor(sequencedPort, "/services/" + slug + "/channels" + query);
+  return urlFor(sequencedPort, serviceChannelsPath(slug, options));
 }
 
 /* Builds a stub Page satisfying the surface the guarded guide-page session touches. The mute injection, the navigation and the close push to pageEvents so the
@@ -582,7 +583,7 @@ describe("setupServicesEndpoint - discovery delegates to the real guarded guide-
      * before the guide navigation, exactly one poll launches under the discovery phase, the navigation targets the provider's guideUrl, the page is closed on cleanup,
      * and the response carries the walk's channels sorted by name. None of these effects exist outside withProviderGuidePage.
      */
-    const res = await fetch(urlFor(delegatingPort, "/services/" + DRIVEN_SLUG + "/channels"));
+    const res = await fetch(urlFor(delegatingPort, serviceChannelsPath(DRIVEN_SLUG)));
     const body = await res.json() as DiscoveredChannel[];
 
     assert.equal(res.status, 200, "the discovery request succeeds");
@@ -608,7 +609,7 @@ describe("setupServicesEndpoint - the delegation checks actually tell delegation
     // page lifecycle instead of delegating. The response still carries the channels sorted (runDiscovery sorts regardless of who walked), so the sorted body alone
     // cannot tell delegation from non-delegation - only the page-lifecycle effects can, which is exactly why the positive test asserts them. Their absence here proves
     // those checks genuinely detect delegation rather than passing vacuously.
-    const res = await fetch(urlFor(barePort, "/services/" + DRIVEN_SLUG + "/channels"));
+    const res = await fetch(urlFor(barePort, serviceChannelsPath(DRIVEN_SLUG)));
     const body = await res.json() as DiscoveredChannel[];
 
     assert.equal(res.status, 200, "the discovery request still succeeds against the non-delegating session");
@@ -641,7 +642,7 @@ describe("setupServicesEndpoint - a refresh replaces the walk in flight, and onl
 
     await doomed.started.promise;
 
-    const refreshResponse = fetch(sequencedUrl(slug, "?refresh=true"));
+    const refreshResponse = fetch(sequencedUrl(slug, { refresh: true }));
 
     await doomed.aborted.promise;
     await replacement.started.promise;
@@ -683,7 +684,7 @@ describe("setupServicesEndpoint - a refresh replaces the walk in flight, and onl
 
     await doomed.started.promise;
 
-    const refreshResponse = fetch(sequencedUrl(slug, "?refresh=true"));
+    const refreshResponse = fetch(sequencedUrl(slug, { refresh: true }));
 
     await doomed.aborted.promise;
 
@@ -739,7 +740,7 @@ describe("setupServicesEndpoint - a refresh replaces the walk in flight, and onl
 
     await doomed.started.promise;
 
-    const refreshResponse = fetch(sequencedUrl(slug, "?refresh=true"));
+    const refreshResponse = fetch(sequencedUrl(slug, { refresh: true }));
 
     await doomed.aborted.promise;
     await replacement.started.promise;
@@ -767,7 +768,7 @@ describe("setupServicesEndpoint - a refresh replaces the walk in flight, and onl
     held.commit();
 
     const walk = service.walk(0);
-    const response = fetch(sequencedUrl(slug, "?refresh=true"));
+    const response = fetch(sequencedUrl(slug, { refresh: true }));
 
     await walk.started.promise;
 
@@ -878,7 +879,7 @@ describe("setupServicesEndpoint - a request that would walk the guide joins the 
 
     service.walk(0).result.resolve(SEQUENCED_CHANNELS);
 
-    const response = fetch(sequencedUrl(slug, "?refresh=true"));
+    const response = fetch(sequencedUrl(slug, { refresh: true }));
 
     // The refresh's lookup proves its handler has joined the read, and only then does the read land.
     await service.lookup(0).promise;
@@ -912,7 +913,7 @@ describe("setupServicesEndpoint - a request that would walk the guide joins the 
 
     await service.cacheCheck(0).promise;
 
-    const refreshResponse = fetch(sequencedUrl(slug, "?refresh=true"));
+    const refreshResponse = fetch(sequencedUrl(slug, { refresh: true }));
 
     // The refresh's lookup proves its handler has aborted the joined entry and joined the read itself, and only then does the background read land.
     await service.lookup(1).promise;
@@ -993,7 +994,7 @@ describe("setupServicesEndpoint - the login answer never pre-empts a read alread
     service.flagged = true;
 
     // A refresh reads the guide whatever the flag says, so the refresh's walk is the read in flight when the second request arrives.
-    const refreshResponse = fetch(sequencedUrl(slug, "?refresh=true"));
+    const refreshResponse = fetch(sequencedUrl(slug, { refresh: true }));
 
     await walk.started.promise;
 
@@ -1030,7 +1031,7 @@ describe("setupServicesEndpoint - a request that would walk the guide waits for 
 
     service.walk(0).result.resolve(SEQUENCED_CHANNELS);
 
-    const response = fetch(sequencedUrl(slug, "?refresh=true"));
+    const response = fetch(sequencedUrl(slug, { refresh: true }));
 
     await service.lookup(0).promise;
 
@@ -1068,7 +1069,7 @@ describe("setupServicesEndpoint - a request that would walk the guide waits for 
 
     service.walk(0).result.resolve(SEQUENCED_CHANNELS);
 
-    const response = fetch(sequencedUrl(slug, "?refresh=true"));
+    const response = fetch(sequencedUrl(slug, { refresh: true }));
 
     await service.lookup(0).promise;
 
@@ -1113,7 +1114,7 @@ describe("setupServicesEndpoint - a request that would walk the guide waits for 
       CONFIG.streaming.navigationTimeout = 20000;
       service.walk(0).result.resolve(SEQUENCED_CHANNELS);
 
-      const response = fetch(sequencedUrl(slug, "?refresh=true"));
+      const response = fetch(sequencedUrl(slug, { refresh: true }));
 
       await service.lookup(0).promise;
 
@@ -1154,7 +1155,7 @@ describe("setupServicesEndpoint - a request that would walk the guide waits for 
 
     service.walk(0).result.resolve(SEQUENCED_CHANNELS);
 
-    const response = fetch(sequencedUrl(slug, "?refresh=true"));
+    const response = fetch(sequencedUrl(slug, { refresh: true }));
 
     await service.lookup(0).promise;
 
@@ -1194,7 +1195,7 @@ describe("setupServicesEndpoint - a request that would walk the guide waits for 
     };
     service.walk(0).result.resolve(SEQUENCED_CHANNELS);
 
-    const response = fetch(sequencedUrl(slug, "?refresh=true"));
+    const response = fetch(sequencedUrl(slug, { refresh: true }));
 
     await service.lookup(0).promise;
 
@@ -1272,7 +1273,7 @@ describe("setupServicesEndpoint - a request that would walk the guide waits for 
     };
     service.walk(0).result.resolve(SEQUENCED_CHANNELS);
 
-    const response = fetch(sequencedUrl(slug, "?refresh=true"));
+    const response = fetch(sequencedUrl(slug, { refresh: true }));
 
     await service.lookup(0).promise;
 
@@ -1318,7 +1319,7 @@ describe("setupServicesEndpoint - a request that would walk the guide waits for 
     service.noticeOverride = async (): Promise<boolean> => notice.promise;
     service.walk(0).result.resolve(SEQUENCED_CHANNELS);
 
-    const response = fetch(sequencedUrl(slug, "?refresh=true"));
+    const response = fetch(sequencedUrl(slug, { refresh: true }));
 
     await service.lookup(0).promise;
 
@@ -1381,7 +1382,7 @@ describe("setupServicesEndpoint - a request that would walk the guide waits for 
 
     await service.cacheCheck(0).promise;
 
-    const refreshResponse = fetch(sequencedUrl(slug, "?refresh=true"));
+    const refreshResponse = fetch(sequencedUrl(slug, { refresh: true }));
 
     await service.lookup(1).promise;
 
@@ -1432,7 +1433,7 @@ describe("setupServicesEndpoint - a request that would walk the guide waits for 
 
     await service.cacheCheck(0).promise;
 
-    const refreshResponse = fetch(sequencedUrl(slug, "?refresh=true"));
+    const refreshResponse = fetch(sequencedUrl(slug, { refresh: true }));
     const [ waitingRes, refreshRes ] = await Promise.all([ waitingResponse, refreshResponse ]);
     const [ waitingBody, refreshBody ] = await Promise.all([ waitingRes.json() as Promise<DiscoveredChannel[]>,
       refreshRes.json() as Promise<DiscoveredChannel[]> ]);

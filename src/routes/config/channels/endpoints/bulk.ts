@@ -12,6 +12,7 @@ import { UNKNOWN_SORT_FIELD_MESSAGE, isChannelSortField, sortChannels } from "..
 import { applyChannelDelta, getEffectiveHdhrEnabled, getVisibleChannels, isInVocabulary, isVisibleChannel, mutateChannelsRecorded, tagsMatch,
   transformChannelTags } from "../../../../config/userChannels.ts";
 import { readRequestBody, sendSuccess, sendValidationError } from "../../http/envelope.ts";
+import { DEFAULTS } from "../../../../config/userConfig.ts";
 import { channelsPrevious } from "../../http/signedRecord.ts";
 import { route } from "../http/handler.ts";
 
@@ -34,7 +35,7 @@ export function registerBulkRoutes(app: Express): void {
 
     const start = (typeof body.start === "number") ? body.start : 1;
     const clearMode = (start === 0);
-    const sortField = body.sortField ?? "name";
+    const sortField = body.sortField ?? DEFAULTS.channels.channelSortField;
     const sortDir = (body.sortDirection === "desc") ? "desc" : "asc";
 
     if(!clearMode && ((start < 1) || (start > 99999))) {

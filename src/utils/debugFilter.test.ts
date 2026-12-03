@@ -1,7 +1,7 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * debugFilter.test.ts: Unit tests for the debug filter primitives in debugFilter.ts. The module holds module-scope mutable state (includeSet, excludeSet,
- * wildcardEnabled, anyEnabled) that initDebugFilter() resets on each call. Each describe block resets the filter via afterEach (and the isCategoryEnabled
+ * debugFilter.test.ts: Unit tests for the debug filter primitives in debugFilter.ts. The module holds module-scope mutable state (the parsed active filter and
+ * anyEnabled) that initDebugFilter() resets on each call. Each describe block resets the filter via afterEach (and the isCategoryEnabled
  * block additionally via beforeEach), so tests do not inherit state from one another. The DEBUG_CATEGORIES registry is also covered - it is an SSOT
  * consumed by the /debug UI, so changes to its shape would surface here.
  */

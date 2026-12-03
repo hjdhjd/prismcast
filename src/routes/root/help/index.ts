@@ -3,13 +3,13 @@
  * index.ts: Help, the one home of PrismCast's documentation: the list of its sections with the search over its pieces, its home, and each piece under the title,
  * the crumb and the note, Related line and Previous and Next every piece shares.
  */
+import { ACTIONS, actionAttribute } from "../../clientActions.shared.ts";
 import { HELP_HOME, HELP_PIECE_IDS, HELP_SECTIONS } from "./outline.shared.ts";
-import { HELP_PIECE_GROUP, helpAddress } from "../tabGroups.shared.ts";
+import { HELP_PIECE_GROUP, helpAddress, panelIdOf } from "../tabGroups.shared.ts";
 import type { HelpContext, HelpPiece } from "./piece.ts";
 import type { HelpPieceId, HelpSectionId } from "./outline.shared.ts";
 import { ICON_HEALTH, ICON_TAB_API, ICON_TAB_CHANNELS, ICON_TAB_LOGS, ICON_TAB_OVERVIEW } from "../../icons.ts";
 import { escapeHtml, html, joinMarkup } from "../../../utils/index.ts";
-import { ACTIONS } from "../../clientActions.shared.ts";
 import type { Markup } from "../../../utils/index.ts";
 import { generateApiReferenceBlocks } from "../apiReference.ts";
 import { getStartedPieces } from "./getStarted.ts";
@@ -81,13 +81,13 @@ function renderHome(pieceOf: (id: HelpPieceId) => HelpPiece): Markup {
     index + 1, "</span>", escapeHtml(pieceOf(id).title), "</a></li>"));
   const troubles = HOME_TROUBLES.map((id) => html("<li>", renderLink(id, pieceOf(id), "help-home-link"), "</li>"));
 
-  return html("<article id=\"", escapeHtml(HELP_PIECE_GROUP.panelPrefix + HELP_HOME), "\" class=\"help-piece help-home\">",
+  return html("<article id=\"", escapeHtml(panelIdOf(HELP_PIECE_GROUP, HELP_HOME)), "\" class=\"help-piece help-home\">",
     "<p class=\"help-lead\">Short answers, a few steps each.</p><div class=\"help-home-cols\">",
     "<section aria-labelledby=\"help-home-start\"><h2 id=\"help-home-start\" class=\"help-home-title\">Start here</h2><ol class=\"card help-path\">",
     joinMarkup(path), "</ol></section>",
     "<section aria-labelledby=\"help-home-trouble\"><h2 id=\"help-home-trouble\" class=\"help-home-title\">Having trouble?</h2><ul class=\"card help-troubles\">",
-    joinMarkup(troubles), "<li><button type=\"button\" class=\"help-home-link\" data-click-action=\"", ACTIONS.showHelpSection,
-    "\" data-help-section=\"troubleshooting\">All troubleshooting</button></li></ul></section></div></article>");
+    joinMarkup(troubles), "<li><button type=\"button\" class=\"help-home-link\" ", actionAttribute("click", ACTIONS.showHelpSection),
+    " data-help-section=\"troubleshooting\">All troubleshooting</button></li></ul></section></div></article>");
 }
 
 /**
@@ -113,7 +113,7 @@ function renderPiece({ crumb, id, piece, pieceOf, previous }: { crumb: string; i
     piece.next ? html("<a class=\"help-next\" href=\"", escapeHtml(helpAddress(piece.next)), "\"><span class=\"help-pager-label\">Next</span>",
       escapeHtml(pieceOf(piece.next).title), "</a>") : "", "</nav>") : "";
 
-  return html("<article id=\"", escapeHtml(HELP_PIECE_GROUP.panelPrefix + id), "\" class=\"help-piece\" aria-labelledby=\"", id, "\">",
+  return html("<article id=\"", escapeHtml(panelIdOf(HELP_PIECE_GROUP, id)), "\" class=\"help-piece\" aria-labelledby=\"", id, "\">",
     "<a class=\"help-back\" href=\"", escapeHtml(helpAddress(HELP_HOME)), "\">Help</a>", "<p class=\"help-crumb\">", escapeHtml(crumb), "</p>",
     "<h2 id=\"", id, "\" class=\"help-title\" tabindex=\"-1\">", escapeHtml(piece.title), "</h2>", "<div class=\"help-body\">", piece.body, "</div>", note,
     related, pager, "</article>");

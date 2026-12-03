@@ -2,10 +2,10 @@
  *
  * monitor.ts: Playback health monitoring for PrismCast.
  */
+import { BYTES_PER_MEGABYTE, EvaluateTimeoutError, LOG, capitalize, formatError, formatMegabytes, formatProseDuration, formatResolution, getAbortSignal,
+  isCategoryEnabled, isPageDeathError, isSessionClosedError, runWithStreamContext, startTimer, withDisposingBound, withEvaluateBound } from "../utils/index.ts";
 import type { CircuitBreakerState, DeliveredSizeEvent, DeliveredSizeObservation, MonitorHandle, RecoveryMetrics, ResolutionPeak,
   TabReplacementResult } from "./recovery.ts";
-import { EvaluateTimeoutError, LOG, capitalize, formatError, formatProseDuration, formatResolution, getAbortSignal, isCategoryEnabled, isPageDeathError,
-  isSessionClosedError, runWithStreamContext, startTimer, withDisposingBound, withEvaluateBound } from "../utils/index.ts";
 import type { Frame, Page } from "puppeteer-core";
 import type { NativeStreamIdentity, StreamRegistryEntry } from "./registry.ts";
 import type { Nullable, PixelSize, ResolvedSiteProfile, VideoState } from "../types/index.ts";
@@ -18,7 +18,7 @@ import { applyNativeQualityRefresh, getCaptureBitrateMode, getCaptureSurface, ge
   isCaptureIdentity, isHardwareAccelerated, makePendingCaptureIdentity } from "./registry.ts";
 import { applyVideoStyles, buildVideoSelectorType, checkVideoPresence, enforceVideoVolume, ensurePlayback, findVideoContext, getVideoState, tuneToChannel,
   validateVideoElement, verifyFullscreen } from "../browser/video.ts";
-import { emitStreamHealthChanged, projectSiteIcon, projectSourceAttempts } from "./statusEmitter.ts";
+import { emitStreamHealthChanged, projectSiteIcon, projectSourceAttempts, streamDurationAt } from "./statusEmitter.ts";
 import { getCaptureImpairment, reaffirmCaptureSurface, syncWindowVisibility } from "../browser/index.ts";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureSession } from "./captureSession.ts";
@@ -106,6 +106,10 @@ export interface MonitorStreamInfo {
   // The stream's settings. The monitor's tick interval reads them, so the monitor judges the stream by the values it started with.
   settings: StreamSettings;
 
+  // The stream's monotonic start, its registry entry's, which each status counts the stream's running time from.
+  startMonotonic: number;
+
+  // The stream's start instant, its registry entry's, which each status reports as the stream's start.
   startTime: number;
 }
 
@@ -561,12 +565,6 @@ export function monitorPlaybackHealth(
 
   // Five minutes of ticks at this stream's own cadence, the interval between reads of the stream page's object heap and metrics.
   const PAGE_METRICS_TICK_INTERVAL = Math.ceil(300000 / streamInfo.settings.monitorInterval);
-
-  // The bytes in the binary megabyte the page metrics line states the heap in, the unit it prints as MB.
-  const BYTES_PER_MEGABYTE = 1048576;
-
-  // A byte count as the page metrics line and the object heap warning state it.
-  const formatMegabytes = (bytes: number): string => (bytes / BYTES_PER_MEGABYTE).toFixed(1) + " MB";
 
   /* The used size of a stream page's object heap at which the monitor warns. That heap holds the objects the browser's own garbage collector keeps, which the page
    * metrics' JavaScript heap does not count. A healthy page stays far under this size, and a page losing memory to a request loop passes it long before its renderer
@@ -1032,7 +1030,7 @@ export function monitorPlaybackHealth(
       clientCount: clientSummary.total,
       clients: clientSummary.clients,
       currentTime: 0,
-      duration: Math.round((now - streamInfo.startTime) / 1000),
+      duration: streamDurationAt(streamInfo.startMonotonic, deps.clock.monotonic()),
       escalationLevel: escalation,
       hardwareAccelerated: isHardwareAccelerated(entry),
       health,
@@ -1354,7 +1352,7 @@ export function monitorPlaybackHealth(
       clientCount: clientSummary.total,
       clients: clientSummary.clients,
       currentTime: lastVideoState?.time ?? 0,
-      duration: Math.round((now - streamInfo.startTime) / 1000),
+      duration: streamDurationAt(streamInfo.startMonotonic, deps.clock.monotonic()),
       escalationLevel: recoveryState.escalationLevel,
       hardwareAccelerated: entry ? isHardwareAccelerated(entry) : false,
       health: computeHealthStatus(),
