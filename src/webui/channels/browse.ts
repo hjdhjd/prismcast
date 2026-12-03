@@ -24,7 +24,7 @@ import { createWizardController } from "../kit/wizard.ts";
 import { generateBadge } from "../../routes/components.shared.ts";
 import { modalDialog } from "../kit/modal.ts";
 import { normalizeChannelName } from "../../utils/channelName.shared.ts";
-import { plural } from "../kit/words.ts";
+import { plural } from "../../utils/words.shared.ts";
 import { readPageData } from "../kit/pageData.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 
@@ -181,7 +181,7 @@ function setBrowseChannel(box: HTMLInputElement, checked: boolean): void {
 }
 
 /**
- * Keeps the first box of each channel, because a change belongs to the channel, whose rows share it and `setBrowseChannel` keeps in step, so the first box in the
+ * Keeps the first box of each channel, because a change belongs to the channel, whose rows share it and setBrowseChannel keeps in step, so the first box in the
  * document stands for its channel.
  * @param boxes - The boxes, in document order.
  * @returns One box for each channel.

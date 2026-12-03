@@ -128,31 +128,35 @@ export interface SystemStatus {
     connected: boolean;
     pageCount: number;
   };
-  memory: {
 
-    heapUsed: number;
-    rss: number;
-  };
+  // The process's resident memory, in whole megabytes, the figure the Overview's System card shows.
+  memory: number;
   streams: {
 
     active: number;
     limit: number;
   };
+
+  // How long the process has run, in seconds, which the page counts Running for on from.
   uptime: number;
 }
 
 /**
- * The fields of the system status the page header renders: the browser's connection and its relaunch mark, the active stream count, and the stream limit. This
- * is the one statement of what the header renders. The client's system summary is this type and the status dedupe compares exactly these fields, so a field the
- * header starts rendering joins the comparison by joining this type. The page count, the memory figures and the uptime stay out because no client renders them,
- * so a status that differs only in them wakes no subscriber.
+ * The fields of the system status the page renders: the browser's connection and its relaunch mark, the active stream count, the stream limit and the memory.
+ * This is the one statement of what the page renders from a status. The client's system summary is this type and the status dedupe compares exactly these
+ * fields, so a field the page starts rendering joins the comparison by joining this type, and the memory compares in the whole megabytes it is carried in. The
+ * page count stays out because no client renders it, and the uptime because it moves every second, so the page counts Running for on from the uptime each
+ * status carries rather than the dedupe sending one a second.
  */
 export interface RenderedSystemStatus {
 
   // Whether the browser is connected, and whether it is marked unable to start captures until a re-check clears the mark or the relaunch completes.
   readonly browser: Readonly<Pick<SystemStatus["browser"], "captureImpaired" | "connected">>;
 
-  // The active stream count and the stream limit the header shows beside it.
+  // The process's resident memory, in whole megabytes.
+  readonly memory: SystemStatus["memory"];
+
+  // The active stream count and the stream limit the page shows beside it.
   readonly streams: Readonly<Pick<SystemStatus["streams"], "active" | "limit">>;
 }
 
@@ -178,5 +182,5 @@ export interface StreamRemoval {
  * The full set of SSE wire event types. This is broader than the events this emitter dispatches... "snapshot" originates from the route layer (routes/streams.ts)
  * rather than from the in-process status emitter, so it appears in the union but is absent from the emitter's event map in statusEmitter.ts.
  */
-export type StatusEventType = "channelUpdate" | "loginAlert" | "loginCheck" | "snapshot" | "streamAdded" | "streamHealthChanged" | "streamRemoved" |
-  "systemStatusChanged";
+export type StatusEventType = "channelUpdate" | "loginAlert" | "loginCheck" | "overviewFacts" | "snapshot" | "streamAdded" | "streamHealthChanged" |
+  "streamRemoved" | "systemStatusChanged";

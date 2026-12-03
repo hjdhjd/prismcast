@@ -2,14 +2,15 @@
  *
  * stream.ts: The status display's start-up: the status stream it opens and reads, the timers that keep its durations and its connection current, the reconnect
  * of a page shown again, the stream's close as the page is left and its reopen as the browser restores the page, the stream list's rows drawn as its menu shows,
- * the actions of the Overview's Copy and the stream table, and the stream count the restart dialog and the upgrade read.
+ * the actions of the Overview's Copy, its Hide of Get started and the stream table, and the stream count the restart dialog and the upgrade read.
  */
 import type { LoginAlertView, LoginCheckView } from "../../routes/root/loginAlert.shared.ts";
 import type { StatusEventType, StreamRemoval, StreamStatus, SystemStatus } from "../../streaming/statusEmitter.shared.ts";
+import { applyGetStartedHidden, hideGetStarted } from "./overview.ts";
 import { armStalenessCheck, closeWhileLeft, readStreamEvent } from "../kit/eventStream.ts";
-import { buildStreamPopoverContent, copyOverviewPlaylistUrl, createInitialState, handleChannelUpdate, handleLoginAlert, handleLoginCheck, handleSnapshot,
-  handleSseError, handleStreamAdded, handleStreamHealthChanged, handleStreamRemoved, handleSystemStatusChanged, handleVisibilityChange, initIPadTooltips,
-  toggleStreamDetails, updateDurations } from "./handlers.ts";
+import { buildStreamPopoverContent, copyOverviewAddress, createInitialState, handleChannelUpdate, handleLoginAlert, handleLoginCheck, handleOverviewFacts,
+  handleSnapshot, handleSseError, handleStreamAdded, handleStreamHealthChanged, handleStreamRemoved, handleSystemStatusChanged, handleVisibilityChange,
+  initIPadTooltips, streamChannelText, toggleStreamDetails, updateDurations } from "./handlers.ts";
 import { channelDisplayHtml, processServiceDisplays, serviceIconHtml } from "../kit/render.ts";
 import { dismissToast, showToast } from "../kit/toast.ts";
 import { registerStreamCount, updateRestartDialogStatus } from "../system/restart.ts";
@@ -17,6 +18,7 @@ import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { ChannelUpdate } from "../../routes/config/channels/table.shared.ts";
 import type { HandlerContext } from "./handlers.ts";
 import type { Nullable } from "../../types/common.shared.ts";
+import type { OverviewFacts } from "../../routes/root/overviewFacts.shared.ts";
 import { STREAM_MENU } from "../../routes/root/streamMenu.shared.ts";
 import type { SnapshotEvent } from "../../routes/streams.shared.ts";
 import { attributeOf } from "../kit/dom.ts";
@@ -24,6 +26,7 @@ import { channelTable } from "../kit/channelTable.ts";
 import { copyToClipboard } from "../kit/clipboard.ts";
 import { dropdowns } from "../kit/dropdowns.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
+import { stopStream } from "./stop.ts";
 import { updateBrowseLoginCard } from "../channels/browse.ts";
 
 /* The status display builds one context as it starts, the kit's collaborators and the Browse window's login card and the restart dialog wired as what the
@@ -35,7 +38,9 @@ import { updateBrowseLoginCard } from "../channels/browse.ts";
  * visibility change after it runs no long-hidden reconnect, and opens the stream only while none stands, so a long-hidden reconnect that ran first stands alone.
  *
  * The stream count the restart dialog and the upgrade read is the count of the streams the display tracks, registered as the start-up's last act, so a start-up
- * that fails leaves the count unknown, never zero: zero is the count that starts a restart deferred for running streams.
+ * that fails leaves the count unknown, never zero: zero is the count that starts a restart deferred for running streams. The count stays unknown until the status
+ * stream's next snapshot has landed, from the display's start, the stream's error and each stream the display opens, because the display tracks only the
+ * streams an event has named, and the snapshot alone names every stream running.
  */
 
 // How often the stream durations tick, in milliseconds.
@@ -44,7 +49,8 @@ const DURATION_TICK_MS = 1000;
 // The status stream, or null until the display opens it and while the page is left.
 let statusStream: Nullable<EventSource> = null;
 
-// Opens the status stream, closing the one it replaces, and hands each event's data to its handler, read as the wire type the stream sends it as.
+// Opens the status stream, closing the one it replaces, and hands each event's data to its handler, read as the wire type the stream sends it as. The stream
+// count stands unknown until the new stream's snapshot lands.
 function connect(ctx: HandlerContext): void {
 
   statusStream?.close();
@@ -53,6 +59,7 @@ function connect(ctx: HandlerContext): void {
 
   statusStream = stream;
   ctx.state.lastStatusEventTime = Date.now();
+  ctx.state.streamsKnown = false;
 
   const listen = (type: "heartbeat" | StatusEventType, handle?: (event: MessageEvent<string>) => void): void => {
 
@@ -96,6 +103,10 @@ function connect(ctx: HandlerContext): void {
 
     handleLoginCheck(readStreamEvent<LoginCheckView>(event), ctx);
   });
+  listen("overviewFacts", (event) => {
+
+    handleOverviewFacts(readStreamEvent<OverviewFacts>(event), ctx);
+  });
 
   stream.onerror = (): void => {
 
@@ -104,9 +115,10 @@ function connect(ctx: HandlerContext): void {
 }
 
 /**
- * Starts the status display: opens the status stream, ticks the stream durations each second, arms the stream's staleness check and the reconnect of a page shown
- * again, closes the stream as the page is left and opens it again as the browser restores the page, draws the iPad's tooltips, draws the stream list's rows as
- * its menu shows, registers the actions of the Overview's Copy and each stream's details, and last registers the stream count.
+ * Starts the status display: removes Get started where this browser hid it, opens the status stream, ticks the stream durations and the Overview's running time
+ * each second, arms the stream's staleness check and the reconnect of a page shown again, closes the stream as the page is left and opens it again as the
+ * browser restores the page, draws the iPad's tooltips, draws the stream list's rows as its menu shows, registers the actions of the Overview's Copy, its Hide
+ * and each stream's details, and last registers the stream count.
  * @param signal - The page's signal, which owns the display's listeners on the document and the window.
  */
 export function startStatusDisplay(signal: AbortSignal): void {
@@ -124,6 +136,7 @@ export function startStatusDisplay(signal: AbortSignal): void {
     connect(ctx);
   };
 
+  applyGetStartedHidden(document);
   reconnect();
 
   window.setInterval(() => {
@@ -167,9 +180,14 @@ export function startStatusDisplay(signal: AbortSignal): void {
     }
   });
 
-  registerAction(ACTIONS.copyOverviewPlaylistUrl, () => {
+  registerAction(ACTIONS.copyOverviewAddress, (target) => {
 
-    copyOverviewPlaylistUrl(ctx);
+    copyOverviewAddress(attributeOf(target, "data-address"), ctx);
+  });
+
+  registerAction(ACTIONS.hideGetStarted, () => {
+
+    hideGetStarted(document);
   });
 
   registerAction(ACTIONS.toggleStreamDetails, (target) => {
@@ -177,5 +195,25 @@ export function startStatusDisplay(signal: AbortSignal): void {
     toggleStreamDetails(Number(attributeOf(target, "data-stream-id")), ctx);
   });
 
-  registerStreamCount(() => Object.keys(ctx.state.streamData).length);
+  // A stream's Stop asks about the stream as the display holds it, and a press on the row of a stream that has just ended asks nothing.
+  registerAction(ACTIONS.stopStream, (target) => {
+
+    const id = attributeOf(target, "data-stream-id");
+    const stream = ctx.state.streamData[id];
+
+    if(stream) {
+
+      void stopStream({ clients: stream.clientCount, id, name: streamChannelText(stream), opener: target });
+    }
+  });
+
+  registerStreamCount(() => {
+
+    if(!ctx.state.streamsKnown) {
+
+      throw new Error("The stream count is unknown until the status stream's next snapshot lands.");
+    }
+
+    return Object.keys(ctx.state.streamData).length;
+  });
 }

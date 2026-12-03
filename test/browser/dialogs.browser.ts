@@ -30,8 +30,11 @@ const PROFILE = { domains: { "dialogs.example.test": { profile: "dialogs-test", 
 // The changelog What's new shows, answered in place of the server's, whose own reads the published changelog from the network.
 const CHANGELOG = { displayVersion: "1.0.0", items: ["A change the dialog lists."], updateAvailable: false };
 
-// The header's version link, which opens What's new.
+// The System card's version link, which opens What's new.
 const VERSION_LINK = ".version-container a.version";
+
+// The Overview's tab, whose System card holds the version link.
+const OVERVIEW_TAB = ".tab-btn[data-category=\"overview\"]";
 
 // How long the toast that expires stands, and how long a row waits for a toast to leave the page, well past that time and past an exit shortened to an instant.
 const TOAST_EXPIRES_MS = 1000;
@@ -304,6 +307,7 @@ describe("the page's dialogs in Chrome", () => {
     assert.deepEqual({ open: (await readDialog(row, "tag-manager-modal")).open, opener: await row.page.evaluate(() => document.activeElement?.id) },
       { open: false, opener: "manage-channels-btn" }, "Escape closes Manage Tags and gives the focus back to the menu's button");
 
+    await row.page.click(OVERVIEW_TAB);
     await row.page.click(VERSION_LINK);
     await waitForDialog(row, "changelog-modal");
     await row.page.keyboard.press("Escape");
@@ -467,6 +471,7 @@ describe("the page's dialogs in Chrome", () => {
     assert.deepEqual({ firstInContent, onX }, { firstInContent: true, onX: false }, "Manage Tags' first focus is its content's first control, never the X");
 
     await row.page.keyboard.press("Escape");
+    await row.page.click(OVERVIEW_TAB);
     await row.page.click(VERSION_LINK);
     await waitForDialog(row, "changelog-modal");
 

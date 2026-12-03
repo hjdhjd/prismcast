@@ -843,6 +843,9 @@ export interface UserChannelsConfig {
   // List of predefined channel keys that are disabled.
   disabledPredefined?: string[];
 
+  // Whether every step of the Overview's Get started has held once.
+  getStartedCompleted?: boolean;
+
   // Your services, in rank order. Empty is a list the user has not chosen.
   serviceOrder?: string[];
 
@@ -1652,6 +1655,7 @@ export const DEFAULTS: Config = {
     channelSortDirection: "asc",
     channelSortField: "name",
     disabledPredefined: [],
+    getStartedCompleted: false,
     serviceOrder: [],
     servicesUpgrade: "done",
     setupCompleted: false,
@@ -2433,6 +2437,7 @@ const PROCESS_FIELD_TABLE = {
   "channels.channelSortDirection": { kind: "state", reactivity: "live" },
   "channels.channelSortField": { kind: "state", reactivity: "live" },
   "channels.disabledPredefined": { kind: "state", reactivity: "live" },
+  "channels.getStartedCompleted": { kind: "state", reactivity: "live" },
   "channels.serviceOrder": { kind: "state", reactivity: "live" },
   "channels.servicesUpgrade": { kind: "state", reactivity: "live" },
   "channels.setupCompleted": { kind: "state", reactivity: "live" },

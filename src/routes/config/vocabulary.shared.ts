@@ -1,7 +1,8 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * vocabulary.shared.ts: The names the settings page's markup and the page's code share: the pending marker's attributes, the Save button's label, the count of
- * settings, and the custom property a form's foot keeps its height in.
+ * vocabulary.shared.ts: The names the page's code shares with the server's markup, stylesheets and answers, each read from this one module: the pending
+ * marker's attributes, the Save button's label, Restart Required's opening sentences, the count of settings, and the custom property a form's foot keeps its
+ * height in.
  */
 
 // The attribute a pending-marker slot carries, naming its setting's path. Both sides of the slot, the server that renders it and the script that fills it, read
@@ -15,6 +16,10 @@ export const PENDING_KIND_ATTRIBUTE = "data-pending-kind";
 // The Save button's label, the same in every mode because each field's badge says when a save of it takes effect. The button and every client message that
 // names it read this one constant, so a message cannot name a button the page does not show.
 export const SAVE_SETTINGS_LABEL = "Save Settings";
+
+// The sentence Restart Required opens with, which says why the restart waits for its answer: after a save, that the save landed, and from the Overview's
+// Restart, that saved settings wait on a restart. The server renders the save's into the dialog, and the page writes its opener's each time it opens it.
+export const RESTART_OPENINGS = { saved: "Settings saved.", waiting: "Saved settings are waiting on a restart." } as const;
 
 // The custom property a form keeps its foot's measured height in, the foot being the bar of the form's acts that floats over its controls. The foot's measure
 // writes it on the form, every control of the form inherits it, and the form's focus rule reads it, so the stylesheet and the script that measures the foot read

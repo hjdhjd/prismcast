@@ -131,8 +131,9 @@ export function scheduleServerRestart(reason: string): RestartResult {
  * the live side-effect did not occur (e.g., a handler that refused to start a port-conflicting server). Callers should surface rejected reasons to the user so
  * they can fix the underlying cause and re-save rather than restarting blindly.
  *
- * Once the reconcile resolves, the save composes the current system status for the page header, so a saved stream limit reaches every connected tab without a
- * reload; the status dedupe turns that emission into nothing when no field the header renders changed.
+ * Once the reconcile resolves, the save composes the current system status for the page, so a saved stream limit reaches every connected tab without a reload;
+ * the status dedupe compares the fields the page renders from the status, Chrome's connection and capture mark, the memory in whole megabytes, the active
+ * streams and the limit, and turns that emission into nothing when none of them changed.
  * @param reason - A description of why configuration is changing, used in the restart log message when a restart is scheduled.
  * @param mutator - Applies the change to the current configuration file in place.
  * @returns Combined apply and restart result.
@@ -142,8 +143,8 @@ export async function applyConfigurationChange(reason: string, mutator: (current
 
   const apply = await saveConfiguration(mutator);
 
-  // A save can change what the page header renders, since the stream limit is live. The caller of a status change owns its emission, as every other status
-  // change's caller does, so the save composes the status here; the dedupe turns it into nothing when no field the header renders changed.
+  // A save can change a field the page renders from the status, since the stream limit is live. The caller of a status change owns its emission, as every other
+  // status change's caller does, so the save composes the status here; the dedupe turns it into nothing when none of the fields it compares changed.
   void emitCurrentSystemStatus();
 
   // When this save holds nothing for a restart, there is nothing for the service layer to do: what the save asked for is realized or reported refused.

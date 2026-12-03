@@ -2449,10 +2449,10 @@ describe("emitCurrentSystemStatus", () => {
 
   test("does not throw and reports the expected runtime metrics shape on the SSE bus when state changes", async () => {
 
-    // The function reads runtime metrics and emits a SystemStatus to the SSE bus. The emitter dedupes on the fields the page header renders (connectivity, the
-    // capture-impairment mark, active streams and the stream limit), so consecutive calls with identical values fire only once - we wrap a single call here and
-    // verify either no emission (already-cached values match) or a well-shaped one. Either outcome confirms the function does not throw and the emitted shape
-    // matches the documented contract when it does emit.
+    // The function reads runtime metrics and emits a SystemStatus to the SSE bus. The emitter dedupes on the fields the page renders from the status (Chrome's
+    // connection and capture mark, the memory in whole megabytes, the active streams and the limit), so consecutive calls with identical values fire only once -
+    // we wrap a single call here and verify either no emission (already-cached values match) or a well-shaped one. Either outcome confirms the function does not
+    // throw and the emitted shape matches the documented contract when it does emit.
     const captured: { event: string; data: unknown }[] = [];
 
     const unsubscribe = subscribeToStatus((event, data) => {
@@ -2476,7 +2476,7 @@ describe("emitCurrentSystemStatus", () => {
 
       const status = captured[0]?.data as {
         browser: { captureImpaired: boolean; connected: boolean; pageCount: number };
-        memory: { heapUsed: number; rss: number };
+        memory: number;
         streams: { active: number; limit: number };
         uptime: number;
       };
@@ -2485,8 +2485,7 @@ describe("emitCurrentSystemStatus", () => {
       assert.equal(typeof status.browser.captureImpaired, "boolean", "browser.captureImpaired is a boolean");
       assert.equal(typeof status.browser.connected, "boolean", "browser.connected is a boolean");
       assert.equal(typeof status.browser.pageCount, "number", "browser.pageCount is a number");
-      assert.equal(typeof status.memory.heapUsed, "number", "memory.heapUsed is a number");
-      assert.equal(typeof status.memory.rss, "number", "memory.rss is a number");
+      assert.ok(Number.isInteger(status.memory), "memory is a whole number of megabytes");
       assert.equal(typeof status.streams.active, "number", "streams.active is a number");
       assert.equal(typeof status.streams.limit, "number", "streams.limit is a number");
       assert.equal(typeof status.uptime, "number", "uptime is a number");
@@ -2517,12 +2516,12 @@ describe("composeSystemStatus", () => {
      * connection the composer reads. The dropped connection is the contrast that tells a read of the browser's connection apart from a composer that answers
      * connected for any published browser.
      */
-    const facts = { captureImpaired: true, memory: { heapUsed: 1024, rss: 4096 }, pageCount: 3, streams: { active: 2, limit: 10 }, uptime: 120 };
+    const facts = { captureImpaired: true, memory: 412, pageCount: 3, streams: { active: 2, limit: 10 }, uptime: 120 };
 
     assert.deepEqual(composeSystemStatus({ ...facts, browser: { connected: true } }), {
 
       browser: { captureImpaired: true, connected: true, pageCount: 3 },
-      memory: { heapUsed: 1024, rss: 4096 },
+      memory: 412,
       streams: { active: 2, limit: 10 },
       uptime: 120
     }, "the connected browser's status carries every fact it was composed from");
@@ -3423,6 +3422,10 @@ function makeAdapterWorld(doubles: readonly CaptureBrowserDouble[], options: { r
 
         await world.teardownHold;
       }
+    },
+    versionObserver: (): void => {
+
+      // The version a launch read is noted in the health store, which no row of this world reads, so the port records nothing.
     }
   };
 

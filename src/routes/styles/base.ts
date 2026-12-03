@@ -1,7 +1,8 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * base.ts: The rules of the base layer: the page's type and frame, its titles, its muted text, links and code, the field a copy writes through, the one focus
- * ring, and the one turn a spinner runs, with the declarations every layer's rule takes to turn text selection off.
+ * ring, and the one turn a spinner runs, with the declarations every layer's rule takes to turn text selection off and to keep an element for a screen reader
+ * alone, and the page's line height.
  */
 import { MEDIA } from "./widths.ts";
 
@@ -10,6 +11,18 @@ import { MEDIA } from "./widths.ts";
  * then the plain one.
  */
 export const NO_TEXT_SELECTION = "-webkit-user-select: none; user-select: none;";
+
+/**
+ * The declarations that keep an element for a screen reader and draw none of it, for a rule whose element names what the page shows another way: out of the flow
+ * at a pixel's size, clipped to nothing, its text on one line so a screen reader reads its words in order.
+ */
+export const SCREEN_READER_ONLY = "position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;";
+
+/**
+ * The page's line height, a multiple of each text's own size, which the body sets and every element inherits unless its rule sets its own. A rule that builds a
+ * figure from a line of text reads it here.
+ */
+export const LINE_HEIGHT = 1.45;
 
 /**
  * Generates the base layer's rules, which every page draws with ahead of its components and its surfaces.
@@ -22,8 +35,8 @@ export function generateBaseLayer(): string {
     // The page's frame and its type: the window's whole width on the sunken surface, which each page's own rules set its content inside. The root keeps the
     // browser's own size, so the body's size, a step of the type scale as every size after it is, follows the size a person sets.
     "body { margin: 0; background: var(--surface-sunken); color: var(--text-primary); " +
-      "font-family: -apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Segoe UI\", Roboto, sans-serif; font-size: var(--type-body); line-height: 1.45; " +
-      "-webkit-font-smoothing: antialiased; }",
+      "font-family: -apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Segoe UI\", Roboto, sans-serif; font-size: var(--type-body); " +
+      "line-height: " + String(LINE_HEIGHT) + "; -webkit-font-smoothing: antialiased; }",
 
     // Titles: a page's at the scale's largest step, and a section's or a dialog's at the title step.
     "h1 { color: var(--text-heading); font-size: var(--type-page); font-weight: 700; letter-spacing: -0.022em; line-height: 1.15; }",
@@ -57,7 +70,7 @@ export function generateBaseLayer(): string {
     ":focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }",
     ":is(.dropdown-item, .section-header, .channel-editor-tab, .service-grip, .anchor-box):focus-visible, .channel-table th :focus-visible { outline-offset: -2px; }",
 
-    // The one turn every spinner runs: the check for updates while a check is under way, a wizard's spinner and a toast's for work in progress.
+    // The one turn every spinner runs: a wizard's spinner and a toast's for work in progress.
     "@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }"
   ].join("\n");
 }

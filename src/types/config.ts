@@ -189,6 +189,10 @@ export interface ChannelsConfig {
   // List of predefined channel keys that are disabled. Disabled channels are excluded from the playlist and cannot be streamed.
   disabledPredefined: string[];
 
+  // Whether every step of the Overview's Get started has held once. Set to true by the Overview's facts once they find every step holding, and never cleared,
+  // so the card stays gone when the tune results its steps read age out.
+  getStartedCompleted: boolean;
+
   // Your services: the service tags the user has, in rank order. An empty list is one the user has not chosen, which shows every service; a non-empty list includes
   // only the channels with a source on it in the playlist and guide.
   serviceOrder: string[];

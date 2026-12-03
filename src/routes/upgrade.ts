@@ -5,9 +5,11 @@
 import type { Express, Request, Response } from "express";
 import { LOG, fetchLatestVersion, getPackageVersion, isRunningAsService, isVersionLessThan, normalizeVersion } from "../utils/index.ts";
 import type { UpgradeInfo, UpgradeOutcome } from "./upgrade.shared.ts";
-import { sendErrorResponse, sendSuccess, sendValidationError } from "./config/http/envelope.ts";
+import { markUpgradeRestartOwed, readOwedUpgrade } from "./root/overviewFacts.ts";
+import { sendConflictError, sendErrorResponse, sendSuccess, sendValidationError } from "./config/http/envelope.ts";
 import type { InstallInfo } from "../upgrade/detection.ts";
 import type { ResponseExitDeps } from "./responseExit.ts";
+import { UPGRADE_INSTALLED_SENTENCE } from "./root/overview.shared.ts";
 import type { UpgradeStep } from "../upgrade/lifecycle.ts";
 import { createDefaultLifecycleContext } from "../upgrade/lifecycle.context.ts";
 import { detectInstallMethod } from "../upgrade/detection.ts";
@@ -15,7 +17,8 @@ import { performUpgrade } from "../upgrade/lifecycle.ts";
 import { scheduleExitAfterResponse } from "./responseExit.ts";
 
 /* These endpoints provide upgrade information and execution for the web UI. GET /upgrade/info returns the current install method and version status; POST /upgrade
- * dispatches the upgrade to the platform-aware upgrade lifecycle and answers with what happened.
+ * dispatches the upgrade to the platform-aware upgrade lifecycle and answers with what happened, one install of PrismCast at a time: it refuses while an
+ * earlier upgrade waits on its restart, and while an install it dispatched still runs.
  *
  * The route declares WHAT was asked for - an upgrade, over HTTP - and the lifecycle port (upgrade/lifecycle.ts) owns HOW that happens on each OS. POSIX runs the
  * package manager in this process and waits; Windows spawns a detached helper and hands the job to it, because npm cannot rename an install directory that a
@@ -27,10 +30,11 @@ import { scheduleExitAfterResponse } from "./responseExit.ts";
 const UPGRADE_COMMAND_TIMEOUT_MS = 120000;
 
 /**
- * UpgradeDeps is the boundary the upgrade handlers act through: install detection, the platform-aware upgrade dispatch, the service-mode probe, and the
- * post-upgrade shutdown. It is injected as a default parameter so a test can drive every branch - both UpgradeStep kinds and the failed-command path - through
- * the real handler on a real Express server without running a package install or exiting the process, while production wires the real adapters through
- * defaultUpgradeDeps. This mirrors the HealthDeps pattern in health.ts: a typed interface, a module-const default, and a defaulted parameter.
+ * UpgradeDeps is the boundary the upgrade handlers act through: install detection, the platform-aware upgrade dispatch, the service-mode probe, the
+ * post-upgrade shutdown, and the mark of a restart owed with its read. It is injected as a default parameter so a test can drive every branch - both
+ * UpgradeStep kinds and the failed-command path - through the real handler on a real Express server without running a package install or exiting the process,
+ * while production wires the real adapters through defaultUpgradeDeps. This mirrors the HealthDeps pattern in health.ts: a typed interface, a module-const
+ * default, and a defaulted parameter.
  */
 export interface UpgradeDeps {
 
@@ -41,9 +45,16 @@ export interface UpgradeDeps {
   // service manager brings PrismCast back up on the new version; a manual install stays up on the old one until the user restarts it.
   readonly isRunningAsService: typeof isRunningAsService;
 
+  // Marks this server as owing a restart, which the Overview names and the bar's Restart needed chip shows, once an upgrade it cannot restart into by itself has
+  // installed the new release.
+  readonly noteRestartOwed: () => void;
+
   // Performs the upgrade for one InstallInfo by dispatching to the platform-appropriate lifecycle strategy. The route holds this reference rather than building
   // a lifecycle context itself, so construction stays at the adapter and the route never learns which platform does what.
   readonly performUpgrade: (info: InstallInfo) => Promise<UpgradeStep>;
+
+  // Reads the upgrade that left this server owing a restart, null while none has, over which the route refuses a second upgrade until the restart.
+  readonly readOwedUpgrade: typeof readOwedUpgrade;
 
   // Shuts PrismCast down once the response has had time to flush. The Windows handoff helper is waiting on this exit to release the file locks npm must rename
   // through, and the POSIX service path uses it to hand the restart to the service manager. The optional ports exist for a test to hand the scheduled exit a
@@ -73,17 +84,26 @@ export const defaultUpgradeDeps: UpgradeDeps = {
 
   detect: detectInstallMethod,
   isRunningAsService,
+  noteRestartOwed: markUpgradeRestartOwed,
   performUpgrade: async (info: InstallInfo): Promise<UpgradeStep> => performUpgrade(createDefaultLifecycleContext({ commandTimeoutMs:
     UPGRADE_COMMAND_TIMEOUT_MS }), info),
+  readOwedUpgrade,
   scheduleShutdown: scheduleShutdownAfterUpgrade
 };
 
 /**
  * Configures upgrade-related HTTP endpoints.
  * @param app - The Express application.
- * @param deps - The detection, dispatch, service-probe, and shutdown boundary; defaults to defaultUpgradeDeps, injectable so a test can drive every branch.
+ * @param deps - The detection, dispatch, service-probe, shutdown and owed-restart boundary; defaults to defaultUpgradeDeps, injectable so a test can drive every
+ *   branch.
  */
 export function setupUpgradeEndpoint(app: Express, deps: UpgradeDeps = defaultUpgradeDeps): void {
+
+  /* Whether an install this route dispatched still runs, so a second press, a What's new left open across the first or a direct request starts no install beside
+   * it. It is set ahead of the dispatch and lifted only where the install answers no success, a dispatch that throws among them: after a success the process
+   * exits or the owed restart stands, which the route refuses on first.
+   */
+  let installing = false;
 
   // GET /upgrade/info - Returns installation method, version information, and whether the installation is upgradeable.
   app.get("/upgrade/info", async (_req: Request, res: Response): Promise<void> => {
@@ -111,7 +131,8 @@ export function setupUpgradeEndpoint(app: Express, deps: UpgradeDeps = defaultUp
   });
 
   // POST /upgrade - Executes the upgrade for the detected installation method by dispatching to the platform-aware upgrade lifecycle. The returned UpgradeStep
-  // says whether the upgrade ran here or was handed to a detached helper, and each variant gets its own answer and shutdown behavior.
+  // says whether the upgrade ran here or was handed to a detached helper, and each variant gets its own answer and shutdown behavior. An upgrade waiting on its
+  // restart refuses with Needs attention's own sentence ahead of an install still running, so a press after an install that finished says what it left.
   app.post("/upgrade", async (_req: Request, res: Response): Promise<void> => {
 
     try {
@@ -125,9 +146,35 @@ export function setupUpgradeEndpoint(app: Express, deps: UpgradeDeps = defaultUp
         return;
       }
 
+      if(deps.readOwedUpgrade() !== null) {
+
+        sendConflictError(res, UPGRADE_INSTALLED_SENTENCE);
+
+        return;
+      }
+
+      if(installing) {
+
+        sendConflictError(res, "An upgrade is already running.");
+
+        return;
+      }
+
       LOG.info("Executing upgrade via web UI: %s.", info.upgradeCommand);
 
-      const step = await deps.performUpgrade(info);
+      installing = true;
+
+      let step: UpgradeStep;
+
+      try {
+
+        step = await deps.performUpgrade(info);
+      } catch(error) {
+
+        installing = false;
+
+        throw error;
+      }
 
       if(step.kind === "handed-off") {
 
@@ -150,6 +197,7 @@ export function setupUpgradeEndpoint(app: Express, deps: UpgradeDeps = defaultUp
       // an upgrade that failed and one that could not be attempted.
       if(!step.success) {
 
+        installing = false;
         sendErrorResponse(res, new Error("the upgrade command reported a failure; the package manager's output is in the PrismCast log"), "upgrade");
 
         return;
@@ -160,10 +208,13 @@ export function setupUpgradeEndpoint(app: Express, deps: UpgradeDeps = defaultUp
       sendSuccess(res, { data: { willRestart } satisfies UpgradeOutcome, message: "Upgrade complete." });
 
       // A service-managed process comes back on the new version once we exit, so we exit after the response has flushed. A manual install keeps running the old
-      // version until the user restarts it, which is what the response tells them.
+      // version until the user restarts it, which is what the response tells them and what the server holds as an owed restart until then.
       if(willRestart) {
 
         deps.scheduleShutdown();
+      } else {
+
+        deps.noteRestartOwed();
       }
     } catch(error) {
 

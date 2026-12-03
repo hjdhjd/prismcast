@@ -4,9 +4,9 @@
  * Setup and Set Your Service Order hold, its rows and how a held row lifts and its neighbors slide, and the grip, the rank and the anchor toggle a channel's
  * source rows share with it.
  */
+import { NO_TEXT_SELECTION, SCREEN_READER_ONLY } from "./base.ts";
 import { ROW_LIFT_SHADOW, ROW_SLIDE_EASING, ROW_SLIDE_MS } from "../root/rowLanding.shared.ts";
 import { MEDIA } from "./widths.ts";
-import { NO_TEXT_SELECTION } from "./base.ts";
 
 /**
  * The name of the container a service list is, whose width its rows lay out for.
@@ -102,7 +102,7 @@ export function generateRankedRowStyles(): string {
     ".anchor-toggle:hover { background-image: linear-gradient(var(--surface-quiet), var(--surface-quiet)); }",
     ".anchor-toggle:has(> .anchor-box:checked) { background-color: var(--surface-accent); color: var(--interactive-primary); }",
     ".anchor-box { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; border-radius: inherit; appearance: none; cursor: inherit; }",
-    ".anchor-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }",
+    ".anchor-label { " + SCREEN_READER_ONLY + " }",
     ".anchor-label-anchored, .anchor-box:checked ~ .anchor-label-released { display: none; }",
     ".anchor-box:checked ~ .anchor-label-anchored { display: inline; }",
 
@@ -123,6 +123,6 @@ export function generateRankedRowStyles(): string {
       "{ grid-area: 2 / 4 / auto / -1; margin-left: calc(12px + " + NAME_INSET + "); } }",
 
     // The live region a screen reader hears a move through, out of sight but not out of the accessibility tree.
-    ".service-list-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }"
+    ".service-list-status { " + SCREEN_READER_ONLY + " }"
   ].join("\n");
 }

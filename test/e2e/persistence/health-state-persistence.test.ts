@@ -22,10 +22,13 @@ import { huluSignIn } from "../../../src/providers/hulu/signIn.ts";
 import { readFile } from "node:fs/promises";
 
 // The schema version health.ts writes, restated here because it is private to health.ts.
-const CURRENT_SCHEMA_VERSION = 8;
+const CURRENT_SCHEMA_VERSION = 9;
 
-// The schema 8 step's description, which the audit trail records last.
+// The schema 8 step's description, which the audit trail records ahead of the schema 9 step's.
 const STEP_8 = "File sign-in state by sign-in record and site, and automatic login attempt records by sign-in record";
+
+// The schema 9 step's description, which the audit trail records last.
+const STEP_9 = "Add the Chrome version record";
 
 /**
  * Reads a channel's tune over one source on a domain, tuned as the rows' marks tune it, so a result a row wrote, or one an older file's record became, reads.
@@ -387,12 +390,12 @@ describe("health schema migration matrix", () => {
     }
   });
 
-  test("the first flush after a v1 read persists the current shape: entry-valued site states, the delivered-size and sign-in maps, schemaVersion 8, and the " +
-    "audit trail", async () => {
+  test("the first flush after a v1 read persists the current shape: entry-valued site states, the delivered-size and sign-in maps, the current schemaVersion, " +
+    "and the audit trail", async () => {
 
     /* The migrations run in memory at read time; persistence happens on the next write. We load a v1 file, flush, and read the raw file back: the site's state
-     * must be entry-shaped, the delivered-size and sign-in maps present with no legacy map beside them, schemaVersion stamped 8, and migrationsApplied must
-     * carry each migration's description, in the order the steps ran (the beforeWrite hook emits it once non-empty).
+     * must be entry-shaped, the delivered-size and sign-in maps present with no legacy map beside them, schemaVersion stamped with the current version, and
+     * migrationsApplied must carry each migration's description, in the order the steps ran (the beforeWrite hook emits it once non-empty).
      */
     await using ctx = await createIntegrationContext();
 
@@ -419,7 +422,7 @@ describe("health schema migration matrix", () => {
     assert.equal("domains" in persisted, false, "while no legacy domain map is written");
     assert.equal("loginAttempts" in persisted, false, "and no legacy login attempt map");
     assert.equal(persisted.schemaVersion, CURRENT_SCHEMA_VERSION, "schemaVersion stamped to the current version");
-    assert.equal(persisted.migrationsApplied?.length, 7, "the trail holds every migration past version 1");
+    assert.equal(persisted.migrationsApplied?.length, 8, "the trail holds every migration past version 1");
     assert.ok(persisted.migrationsApplied[0]?.includes("status-bearing"), "the status-bearing sign-in state migration first");
     assert.ok(persisted.migrationsApplied[1]?.includes("delivered-size"), "then the delivered-size migration");
     assert.ok(persisted.migrationsApplied[2]?.includes("name no source"), "then the step that drops records naming no source");
@@ -427,6 +430,7 @@ describe("health schema migration matrix", () => {
     assert.ok(persisted.migrationsApplied[4]?.includes("login attempt"), "then the login attempt migration");
     assert.ok(persisted.migrationsApplied[5]?.includes("source binding"), "then the step that renames the profile each source binding names");
     assert.equal(persisted.migrationsApplied[6], STEP_8, "then the step filing sign-in state by subject");
+    assert.equal(persisted.migrationsApplied[7], STEP_9, "then the step adding the Chrome version record");
   });
 
   test("a v3 file's record naming no source is dropped at load and absent from the first flush, while one naming its source stands throughout", async () => {
@@ -471,8 +475,8 @@ describe("health schema migration matrix", () => {
      * aged needsLogin entry too.
      *
      * The seeded file carries no audit trail, like a file first written at schema version 2, so the trail the flush writes back holds exactly the migrations
-     * this load applied: the delivered-size migration, the source steps, the login attempt one, the binding step and the step filing sign-in state by subject, where
-     * a runner that misread the stamp would add the domain conversion ahead of them.
+     * this load applied: the delivered-size migration, the source steps, the login attempt one, the binding step, the step filing sign-in state by subject and
+     * the step adding the Chrome version record, where a runner that misread the stamp would add the domain conversion ahead of them.
      */
     await using ctx = await createIntegrationContext();
 
@@ -503,13 +507,14 @@ describe("health schema migration matrix", () => {
     const persisted = JSON.parse(await readFile(pathInDataDir(ctx, "health.json"), "utf8")) as { migrationsApplied?: string[]; schemaVersion: number };
 
     assert.equal(persisted.schemaVersion, CURRENT_SCHEMA_VERSION, "schemaVersion stamped to the current version");
-    assert.equal(persisted.migrationsApplied?.length, 6, "the trail holds the steps past version 2, so the domain conversion did not run on a version-2 file");
+    assert.equal(persisted.migrationsApplied?.length, 7, "the trail holds the steps past version 2, so the domain conversion did not run on a version-2 file");
     assert.ok(persisted.migrationsApplied[0]?.includes("delivered-size"), "the first is the delivered-size one");
     assert.ok(persisted.migrationsApplied[1]?.includes("name no source"), "then the step that drops records naming no source");
     assert.ok(persisted.migrationsApplied[2]?.includes("result of the source"), "then the step that keeps each record as a result of its source");
     assert.ok(persisted.migrationsApplied[3]?.includes("login attempt"), "then the login attempt one");
     assert.ok(persisted.migrationsApplied[4]?.includes("source binding"), "then the source binding step");
-    assert.equal(persisted.migrationsApplied[5], STEP_8, "and then the step filing sign-in state by subject");
+    assert.equal(persisted.migrationsApplied[5], STEP_8, "then the step filing sign-in state by subject");
+    assert.equal(persisted.migrationsApplied[6], STEP_9, "and then the step adding the Chrome version record");
   });
 
   test("a v5 file takes the login attempt migration and the steps after it alone, and writes empty sign-in maps", async () => {
@@ -534,7 +539,7 @@ describe("health schema migration matrix", () => {
     assert.equal("loginAttempts" in persisted, false, "and the login attempt map the schema 6 step added is not");
     assert.equal(persisted.schemaVersion, CURRENT_SCHEMA_VERSION, "schemaVersion stamped to the current version");
     assert.deepEqual(persisted.migrationsApplied, [ "Add the automatic login attempt map", "Rename the profile each source binding names to the current builtin name",
-      STEP_8 ], "and the trail holds those steps alone");
+      STEP_8, STEP_9 ], "and the trail holds those steps alone");
   });
 
   test("a v6 file booted as the boot runs it, migrated on disk and then loaded, files each state and attempt record by subject and writes no legacy map",
@@ -562,7 +567,7 @@ describe("health schema migration matrix", () => {
       const persisted = JSON.parse(await readFile(pathInDataDir(ctx, "health.json"), "utf8")) as Record<string, unknown> & { migrationsApplied?: string[] };
 
       assert.equal(persisted["schemaVersion"], CURRENT_SCHEMA_VERSION, "the boot wrote the migrated file before the load");
-      assert.equal(persisted.migrationsApplied?.at(-1), STEP_8, "with step 8 last in the trail");
+      assert.deepEqual(persisted.migrationsApplied?.slice(-2), [ STEP_8, STEP_9 ], "with step 8 and then step 9 last in the trail");
       assert.deepEqual({ domains: persisted["domains"], loginAttempts: persisted["loginAttempts"] }, { domains: undefined, loginAttempts: undefined },
         "and no legacy map");
       assert.deepEqual(persisted["signIns"], {

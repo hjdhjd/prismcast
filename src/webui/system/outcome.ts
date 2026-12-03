@@ -28,7 +28,8 @@ export interface OutcomeOptions {
  * Settles a save or an import that landed. A restart the server scheduled opens the restart dialog when running streams deferred it, and otherwise starts the
  * wait for the server to come back; with no restart, the server's message settles as a success when the save refused nothing and left nothing waiting, and as an
  * info otherwise, so a blue toast tells the user to look at the pending markers. Each caller applies the outcome outside its request's catch, so a throw as the
- * outcome settles, the stream count's while the status display has not started among them, is reported as an uncaught error is and never reads as a failed request.
+ * outcome settles, the stream count's while it is unknown among them, before the status display has started or its status stream's next snapshot has landed, is
+ * reported as an uncaught error is and never reads as a failed request.
  * @param answer - The save's or the import's answer.
  * @param options - The message shown when the answer carries none, and the step the outcome settles through.
  */

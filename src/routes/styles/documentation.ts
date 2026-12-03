@@ -1,7 +1,7 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * documentation.ts: The rules of the pages layer for the documentation the Overview, Help and the API Reference hold: their sections, the reference tables in
- * their scroll box, the API Reference's index, and the inline Copy beside the playlist's address.
+ * documentation.ts: The rules of the pages layer for the documentation Help and the API Reference hold: their sections, the reference tables in their scroll box,
+ * and the API Reference's index.
  */
 
 /**
@@ -34,9 +34,6 @@ export function generateDocumentationStyles(): string {
     ".api-index a:hover { color: var(--interactive-primary); }",
     ".api-index a code { font-size: var(--type-mark); }",
     ".api-index .api-index-heading { margin-bottom: 1px; color: var(--text-primary); font-size: var(--type-control); font-weight: 600; }",
-    ".api-index-desc { margin-bottom: 3px; color: var(--text-muted); font-size: var(--type-mark); }",
-
-    // The Copy beside the playlist's address is the tinted small button, set a space from the address and on its middle.
-    ".btn-copy-inline { margin-left: 6px; vertical-align: middle; }"
+    ".api-index-desc { margin-bottom: 3px; color: var(--text-muted); font-size: var(--type-mark); }"
   ].join("\n");
 }

@@ -4,16 +4,30 @@
  * card with its header, cells and row states, which Custom Profiles' table shares, the Services link above it, the menus and panels its toolbar, header and rows
  * open, and the table at a phone's width.
  */
-import { CHANNELS_SUBTAB_GROUP } from "../root/tabGroups.shared.ts";
+import { CHANNELS_SUBTAB_GROUP, MAIN_TAB_GROUP } from "../root/tabGroups.shared.ts";
+import { LINE_HEIGHT, NO_TEXT_SELECTION } from "./base.ts";
 import { MEDIA } from "./widths.ts";
-import { NO_TEXT_SELECTION } from "./base.ts";
 import { OPTIONAL_COLUMNS } from "../config/index.ts";
 import { selectedTabSelector } from "./frame.ts";
+
+// The block padding of the heading row's cells and of a row's cells, which the rules below declare, and the size of a row's icon buttons, its tallest content.
+const HEADING_PADDING = "11px";
+const ROW_PADDING = "9px";
+const ICON_BUTTON = "28px";
 
 /* The width of the actions column's widest cell, a row's icon buttons and their gaps between the cell's padding. The column stands fixed against the card's end
  * on a wide window, so the card's scroll keeps this much clear at its end, and a control the focus scrolls to is never left beneath the fixed column.
  */
-const ACTIONS_WIDTH = "calc(4 * 28px + 3 * 6px + 2 * 14px)";
+const ACTIONS_WIDTH = "calc(4 * " + ICON_BUTTON + " + 3 * 6px + 2 * 14px)";
+
+/* The heading row's height, its padding about one line at the hint step, which the box keeps clear at its top as it scrolls a row the keyboard reaches into view,
+ * so the row never stands beneath the heading row stuck there. A row's height is its padding about its icon buttons and the hairline above it.
+ */
+const HEADING_HEIGHT = "calc(2 * " + HEADING_PADDING + " + " + String(LINE_HEIGHT) + " * var(--type-hint))";
+const ROW_HEIGHT = "calc(2 * " + ROW_PADDING + " + " + ICON_BUTTON + " + 1px)";
+
+// The rows the box keeps in view at its least beneath its heading row, wherever the room the page leaves it is less.
+const FLOOR_ROWS = 5;
 
 /**
  * Generates the channel table's rules in the pages layer.
@@ -24,6 +38,9 @@ export function generateChannelTableStyles(): string {
   // The summary and the toolbar stand for the Channels subtab alone, so each steps aside while the group's root attribute selects another subtab.
   const onChannels = (selector: string): string => ":root[" + CHANNELS_SUBTAB_GROUP.attribute + "=\"channels\"] " + selector;
   const offChannels = (selector: string): string => ":root:not([" + CHANNELS_SUBTAB_GROUP.attribute + "=\"channels\"]) " + selector;
+
+  // The channel table's box fills the window only while the root selects the Channels tab and its Channels subtab.
+  const onTable = (selector: string): string => ":root[" + MAIN_TAB_GROUP.attribute + "=\"channels\"][" + CHANNELS_SUBTAB_GROUP.attribute + "=\"channels\"] " + selector;
 
   return [
 
@@ -55,13 +72,29 @@ export function generateChannelTableStyles(): string {
 
     /* The table stands in the card, which scrolls it sideways when its columns are wider than the page and keeps the fixed actions column's width clear at its
      * end. Its rows take the card's surface, with no stripe, and run on the hairline. Every cell holds its content on one line, so no cell cuts what it holds,
-     * and the table grows past the card rather than squeezing a column. Custom Profiles' table stands in a card of this class too, so the one look draws each.
+     * and the table grows past the card rather than squeezing a column. Its heading cells stick to the card's top on the card's surface, so the headings and
+     * their sort marks stay in view wherever the card scrolls the table down. Custom Profiles' table stands in a card of this class too, so the one look draws
+     * each.
      */
     ".channel-table-wrapper { margin: 0 0 20px; overflow-x: auto; scroll-padding-inline-end: " + ACTIONS_WIDTH + "; }",
     ".channel-table-wrapper .channel-table { width: 100%; margin: 0; border-collapse: separate; border-spacing: 0; font-size: var(--type-control); }",
-    ".channel-table-wrapper .channel-table th, .channel-table-wrapper .channel-table td { padding: 9px 14px; border: none; text-align: left; white-space: nowrap; " +
-      "vertical-align: middle; }",
-    ".channel-table-wrapper .channel-table th { padding-block: 11px; color: var(--text-muted); font-size: var(--type-hint); font-weight: 600; }",
+    ".channel-table-wrapper .channel-table th, .channel-table-wrapper .channel-table td { padding: " + ROW_PADDING + " 14px; border: none; text-align: left; " +
+      "white-space: nowrap; vertical-align: middle; }",
+    ".channel-table-wrapper .channel-table th { position: sticky; top: 0; z-index: 2; padding-block: " + HEADING_PADDING + "; " +
+      "background-color: var(--surface-card); color: var(--text-muted); font-size: var(--type-hint); font-weight: 600; }",
+
+    /* While the root selects the Channels tab and its Channels subtab, the table's card is a box that fills the window beneath what stands above it. The body is a
+     * column at least the window's height, and the tab's panel, the subtab's panel and its section each lay out as a column whose child holding the box takes
+     * the height the rest leave, so the bar, the panel's title, summary and toolbar row, the lede, a channels file error, the Add New Channel card, the Profile
+     * Reference panel, the Services link and the footer each keep their own height first, however tall the bar grows. The box scrolls the table down and
+     * sideways and keeps the heading row clear at its top. It keeps a floor of its heading row and its least rows, so where what stands above leaves it less, the column
+     * grows past the window and the page scrolls to the box, clipping nothing.
+     */
+    onTable("body") + " { display: flex; flex-direction: column; min-height: 100dvh; }",
+    onTable("#panel-channels") + " { display: flex; flex: 1 0 auto; flex-direction: column; width: 100%; }",
+    onTable("#channels-subtab-channels") + ", " + onTable("#channels-subtab-channels > .section") + " { display: flex; flex: 1 0 auto; flex-direction: column; }",
+    onTable("#channels-subtab-channels > .section > .channel-table-wrapper") + " { flex: 1 1 0; min-height: calc(" + HEADING_HEIGHT + " + " + String(FLOOR_ROWS) +
+      " * " + ROW_HEIGHT + "); overflow: auto; scroll-padding-top: " + HEADING_HEIGHT + "; }",
     ".channel-table-wrapper .channel-table td { border-top: 1px solid var(--border-hairline); }",
 
     // Each optional column's least width and its alignment, from the columns' one list.
@@ -172,11 +205,13 @@ export function generateChannelTableStyles(): string {
     ".source-panel-sentence { margin: 0; color: var(--text-primary); font-size: var(--type-control); }",
 
     /* At a phone's width every column Table options has on shows and the table scrolls sideways in its card, the Key column alone stepping aside by its own class,
-     * and the actions scroll with the row rather than standing fixed. The toolbar wraps beneath the subtab bar from the row's start, and a source row in a panel
+     * and the actions scroll with the row rather than standing fixed, their heading staying stuck to the card's top with the rest of the heading row, so Table
+     * options and the Tags filter are reached by scrolling the table. The toolbar wraps beneath the subtab bar from the row's start, and a source row in a panel
      * wraps.
      */
     MEDIA.phone + " { .channel-table .col-key, .channel-table .ch-key { display: none; } " +
-      ".channel-table-wrapper .col-actions { position: static; box-shadow: none; } .channel-table-wrapper { scroll-padding-inline-end: 0; } " +
+      ".channel-table-wrapper .col-actions { position: static; box-shadow: none; } .channel-table-wrapper th.col-actions { right: auto; } " +
+      ".channel-table-wrapper { scroll-padding-inline-end: 0; } " +
       ".channels-subtab-row .channel-toolbar { margin-left: 0; } .source-panel .login-alert-row { flex-wrap: wrap; white-space: normal; } }"
   ].join("\n");
 }

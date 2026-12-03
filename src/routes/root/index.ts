@@ -8,34 +8,38 @@ import type { Express, Request, Response } from "express";
 import { ICON_THEME_AUTO, ICON_THEME_DARK, ICON_THEME_LIGHT } from "../icons.ts";
 import { LOAD_NOTICE_CLASS, LOAD_PENDING_ATTRIBUTE } from "./loadNotice.shared.ts";
 import { MAIN_TABS, MAIN_TAB_GROUP } from "./tabGroups.shared.ts";
-import type { Markup, VersionInfo } from "../../utils/index.ts";
+import { OVERVIEW_PLACES, PAGE_STATES, renderBarChips, renderHealthLine } from "./overview.shared.ts";
 import { collectLoginAlerts, renderLoginAlert } from "./loginAlert.ts";
 import { entryTags, moduleTag } from "../static.ts";
-import { generateApiReferenceContent, generateChannelsTabContent, generateConfigContent, generateHelpContent, generateLogsContent,
-  generateOverviewContent } from "./content.ts";
+import { generateApiReferenceContent, generateChannelsTabContent, generateConfigContent, generateHelpContent, generateLogsContent } from "./content.ts";
 import { generateDataBlock, generateWizardModal } from "../components.ts";
 import { generatePageWrapper, generateTabButton, generateTabPanel } from "../ui.ts";
+import { readOwedUpgrade, readUpdateOnOffer, refreshOverviewFacts } from "./overviewFacts.ts";
 import { ACTIONS } from "../clientActions.shared.ts";
 import { LOGIN_ALERT_MENU } from "./loginAlert.shared.ts";
 import type { LoginAlertView } from "./loginAlert.shared.ts";
 import type { MainTabId } from "./tabGroups.shared.ts";
+import type { Markup } from "../../utils/index.ts";
+import type { OverviewFacts } from "./overviewFacts.shared.ts";
 import { QUESTION_IDS } from "./question.shared.ts";
+import { RESTART_OPENINGS } from "../config/vocabulary.shared.ts";
 import { RESTART_SETTINGS_SENTENCE } from "../config/vocabulary.ts";
 import { STREAM_MENU } from "./streamMenu.shared.ts";
 import type { SettingsData } from "./settingsData.shared.ts";
 import type { THEME_CHOICE } from "../theme.shared.ts";
 import { VIDEO_QUALITY_PRESETS } from "../../config/presets.ts";
 import { formatNewStreamsWarning } from "./loginVocabulary.shared.ts";
+import { generateOverviewContent } from "./overview.ts";
 import { generateStatusDot } from "../components.shared.ts";
 import { generateUpgradePromptModal } from "../config/channels/servicesPanel.ts";
+import { readSystemStatus } from "../streams.ts";
 import { resolveBaseUrl } from "../playlist.ts";
 import { sendSuccess } from "../config/http/envelope.ts";
 import { stylesheetAddress } from "../stylesheet.ts";
 
 /* The landing page provides operators with all the information they need to integrate with Channels DVR. It features a tabbed interface covering:
  *
- * 1. Overview - what PrismCast is, video quality expectations, quick start instructions, Plex integration, tuning speed, channel authentication,
- *    working with channels, and system requirements
+ * 1. Overview - a dashboard of what is running, what needs attention and where to go next, with the version, What's new and the check for updates
  * 2. Channels - Channel management (enable/disable, edit, sources) plus the Services and Custom Profiles subtabs
  * 3. Logs - Real-time log viewer for troubleshooting
  * 4. Settings - Server settings and advanced tuning options, with a Backup subtab
@@ -66,15 +70,16 @@ function generateThemeControlHtml(): Markup {
 }
 
 /**
- * Generates the bar's status group: the login alert's badge with its menu, the browser's health with the panel that explains it, then the stream count with its
- * popover and the theme control, which end the group together.
+ * Generates the bar's status group: the login alert's badge with its menu, the chips the facts raise, the browser's health with the panel that explains it, then
+ * the stream count with its popover and the theme control, which end the group together.
  * @param view - The login alert's view, whose badge and menu rows the bar renders.
+ * @param facts - The Overview's facts, whose chips the bar renders.
  * @returns HTML content for the status group.
  */
-function generateHeaderStatusHtml(view: LoginAlertView): Markup {
+function generateHeaderStatusHtml(view: LoginAlertView, facts: OverviewFacts): Markup {
 
   // The indicator shows the page's own Connecting state until the status display writes the browser's, a state the stylesheet draws in the dot's muted color.
-  const connecting = generateStatusDot("connecting");
+  const connecting = PAGE_STATES.connecting;
 
   return joinMarkup([
     "<div id=\"system-status\" class=\"header-status\">",
@@ -87,20 +92,19 @@ function generateHeaderStatusHtml(view: LoginAlertView): Markup {
     html("<div class=\"dropdown-menu\" id=\"", LOGIN_ALERT_MENU, "\" popover>", view.menu, "</div>"),
     "</div>",
 
-    // The browser's health follows it, its indicator a button whose panel explains it: the state the indicator shows, which the status display writes into the
-    // state line each time it writes the indicator, and what each of the indicator's colors means, each legend dot naming the state the indicator names when it
-    // draws that color. The server renders the Connecting state in the indicator and in the state line, and the panel opens on a tap or a click, since a touch
-    // screen shows no hover text.
+    // The chips the facts raise follow it, in a place the status display writes again as the facts move, which stands aside from the layout so each chip wraps
+    // with the alerts.
+    html("<div id=\"", OVERVIEW_PLACES.barChips, "\" class=\"header-fact-chips\">", renderBarChips(facts), "</div>"),
+
+    // The browser's health follows them, its indicator a button whose panel says in one line the state the indicator shows, which the status display writes each
+    // time it writes the indicator. The server renders the Connecting state in the indicator and the line, and the panel opens on a tap or a click, since a
+    // touch screen shows no hover text.
     "<div class=\"dropdown health-popover\">",
     html("<button type=\"button\" id=\"health-popover-toggle\" aria-label=\"PrismCast Chrome browser health\" popovertarget=\"health-popover-menu\">",
-      "<span id=\"system-health\">", connecting, " Connecting...</span></button>"),
+      "<span id=\"system-health\">", generateStatusDot(connecting.health), " ", escapeHtml(connecting.name), "...</span></button>"),
     "<div class=\"dropdown-menu\" id=\"health-popover-menu\" popover>",
-    "<div class=\"health-popover-row health-popover-title\">PrismCast Chrome browser health</div>",
-    "<div class=\"health-popover-row\">Current status: <span id=\"health-popover-state\">Connecting</span></div>",
-    html("<div class=\"health-popover-row\">", generateStatusDot("healthy"), "Chrome is connected and ready to capture.</div>"),
-    html("<div class=\"health-popover-row\">", generateStatusDot("recovering"), "Chrome could not start a capture, and new tunes are refused until it relaunches.</div>"),
-    html("<div class=\"health-popover-row\">", generateStatusDot("error"), "Chrome is offline, or this page's live updates have paused.</div>"),
-    html("<div class=\"health-popover-row\">", connecting, "This page is connecting to PrismCast.</div>"),
+    "<div class=\"health-popover-row health-popover-title\">Chrome browser</div>",
+    html("<div class=\"health-popover-row\" id=\"health-popover-line\">", renderHealthLine(connecting), "</div>"),
     "</div>",
     "</div>",
 
@@ -120,47 +124,16 @@ function generateHeaderStatusHtml(view: LoginAlertView): Markup {
 }
 
 /**
- * Renders the version display markup for a supplied version pair. Both version strings reach the page through escapeHtml, since the latest version arrives from
- * the npm registry over the network and is untrusted at every consumer. The renderer is pure - it reads nothing from the environment - so a test can hand it a
- * crafted latest-version string that the network path would never have to produce and assert the escaping directly.
- * @param currentVersion - The running version.
- * @param versionInfo - The recorded update state to render against.
- * @returns HTML content for the version display.
+ * Generates the footer each tab's panel closes with: the version PrismCast runs, then the project's GitHub page and the author's other work, each a quiet link
+ * that opens in a new tab.
+ * @param version - The version PrismCast runs.
+ * @returns HTML content for the footer.
  */
-export function renderVersionHtml(currentVersion: string, versionInfo: VersionInfo): Markup {
+function generateFooterHtml(version: string): Markup {
 
-  // Refresh icon for manual update check (using Unicode refresh symbol).
-  const refreshIcon = html("<button type=\"button\" class=\"version-check\" data-click-action=\"", ACTIONS.checkForUpdates, "\"",
-    " title=\"Check for updates\" aria-label=\"Check for updates\">&#8635;</button>");
-
-  if(versionInfo.updateAvailable && versionInfo.latestVersion) {
-
-    // Update available - make version area clickable to open changelog modal, with refresh icon. data-click-prevent-default on the <a> tells the dispatcher to call
-    // event.preventDefault() before the handler runs, so the href="#" anchor target does not get navigated to.
-    return html("<span class=\"version-container\">",
-      "<a href=\"#\" class=\"version version-update\" data-click-action=\"", ACTIONS.openChangelogModal, "\" data-click-prevent-default>",
-      "v", escapeHtml(currentVersion), " &rarr; v", escapeHtml(versionInfo.latestVersion),
-      "</a>",
-      refreshIcon,
-      "</span>");
-  }
-
-  // No update - show current version (clickable to view changelog) with refresh icon.
-  return html("<span class=\"version-container\" id=\"version-display\">",
-    "<a href=\"#\" class=\"version\" data-click-action=\"", ACTIONS.openChangelogModal, "\" data-click-prevent-default>v", escapeHtml(currentVersion), "</a>",
-    refreshIcon,
-    "</span>");
-}
-
-/**
- * Generates the version display HTML with update indicator if available.
- * @returns HTML content for the version display.
- */
-function generateVersionHtml(): Markup {
-
-  const currentVersion = getPackageVersion();
-
-  return renderVersionHtml(currentVersion, getVersionInfo(currentVersion));
+  return html("<footer class=\"page-footer\">", escapeHtml("PrismCast v" + version), " &middot; ",
+    "<a href=\"https://github.com/hjdhjd/prismcast\" target=\"_blank\" rel=\"noopener\">GitHub</a> &middot; ",
+    "<a href=\"https://github.com/hjdhjd\" target=\"_blank\" rel=\"noopener\">More by HJD</a></footer>");
 }
 
 /**
@@ -207,7 +180,8 @@ function generateSettingsData(): Markup {
  */
 export function setupRootEndpoint(app: Express): void {
 
-  // Manual version check endpoint.
+  // Manual version check endpoint. It answers the update on offer, as the facts read it, and whether an upgrade's restart is owed, which the page's Check says
+  // in place of up to date, since no update is on offer while the installed release waits on that restart.
   app.post("/version/check", async (_req: Request, res: Response): Promise<void> => {
 
     const currentVersion = getPackageVersion();
@@ -216,21 +190,25 @@ export function setupRootEndpoint(app: Express): void {
 
     const versionInfo = getVersionInfo(currentVersion);
 
-    sendSuccess(res, { data: { currentVersion, latestVersion: versionInfo.latestVersion, updateAvailable: versionInfo.updateAvailable } satisfies VersionCheck });
+    sendSuccess(res, { data: { currentVersion, latestVersion: versionInfo.latestVersion, updateAvailable: readUpdateOnOffer() !== null,
+      upgradeRestartOwed: readOwedUpgrade() !== null } satisfies VersionCheck });
   });
 
-  // Changelog fetch endpoint. Returns changelog items for the appropriate version (latest if update available, otherwise current). Falls back to current version's
-  // changelog if the latest version's changelog isn't available.
+  // Changelog fetch endpoint. Returns changelog items for the appropriate version (the release an upgrade installed while its restart is owed, the update's
+  // while one is on offer, as the facts read each, otherwise the running one's). Falls back to current version's changelog if that version's changelog isn't
+  // available.
   app.get("/version/changelog", async (_req: Request, res: Response): Promise<void> => {
 
     const currentVersion = getPackageVersion();
-    const versionInfo = getVersionInfo(currentVersion);
+    const owed = readOwedUpgrade();
+    const update = readUpdateOnOffer();
 
-    // Prefer latest version's changelog if update available, otherwise use current version.
-    let displayVersion = (versionInfo.updateAvailable && versionInfo.latestVersion) ? versionInfo.latestVersion : currentVersion;
+    // Prefer the installed release's changelog while its restart is owed and the update's while one is on offer, otherwise use current version. No update is on
+    // offer while a restart is owed, so the answer offers no Upgrade then.
+    let displayVersion = (owed ? owed.release : update) ?? currentVersion;
     let items = await getChangelogItems(displayVersion);
 
-    // Fallback: if latest version's changelog not found, try current version instead. Update displayVersion immediately so it reflects what we're actually
+    // Fallback: if that version's changelog not found, try current version instead. Update displayVersion immediately so it reflects what we're actually
     // attempting to show, even if the fallback also fails.
     if((items === null) && (displayVersion !== currentVersion)) {
 
@@ -242,7 +220,7 @@ export function setupRootEndpoint(app: Express): void {
 
       displayVersion,
       items,
-      updateAvailable: versionInfo.updateAvailable
+      updateAvailable: update !== null
     } satisfies Changelog);
   });
 
@@ -250,8 +228,9 @@ export function setupRootEndpoint(app: Express): void {
 
     const baseUrl = resolveBaseUrl(req);
 
-    // The login alert's view, rendered once for every place that shows it: the header strip and the Overview.
+    // The login alert's view and the Overview's facts, each read once for every place that shows it: the bar and the Overview.
     const loginAlert = renderLoginAlert(collectLoginAlerts());
+    const facts = refreshOverviewFacts();
 
     // Generate content for each tab.
     const tabContent: Record<MainTabId, string> = {
@@ -261,38 +240,34 @@ export function setupRootEndpoint(app: Express): void {
       config: generateConfigContent(),
       help: generateHelpContent(),
       logs: generateLogsContent(),
-      overview: generateOverviewContent(baseUrl, loginAlert)
+      overview: generateOverviewContent({ baseUrl, facts, loginAlert, system: readSystemStatus() })
     };
 
-    // Build the tab bar and the tab panels, each panel opening with its tab's title. The bar names the action its arrow keys run, and each button the action its
-    // press runs.
+    // Build the tab bar and the tab panels, each panel opening with its tab's title and closing with the footer. The bar names the action its arrow keys run, and
+    // each button the action its press runs.
     const tabBar = joinMarkup([ html("<div class=\"tab-bar\" role=\"tablist\" data-keydown-action=\"", ACTIONS.moveMainTab, "\">"),
       ...MAIN_TABS.map((tab) => generateTabButton(tab.id, escapeHtml(tab.label))), "</div>" ], "\n");
-    const tabPanels = MAIN_TABS.map((tab) => generateTabPanel(tab, tabContent[tab.id])).join("\n");
+    const footer = generateFooterHtml(facts.version);
+    const tabPanels = MAIN_TABS.map((tab) => generateTabPanel(tab, tabContent[tab.id] + "\n" + footer)).join("\n");
 
-    /* The one bar: the brand, then the version with What's new, the check for updates and the links as one quiet group, then the tab bar, then the status
-     * group. On a phone the stylesheet stands the tab bar at the window's foot, another place the drawing lets what shows differ from the keyboard's order, so
-     * the tab bar keeps its place here in the markup.
+    /* The one bar: the brand, then the tab bar, then the status group. On a phone the stylesheet stands the tab bar at the window's foot, a place the drawing
+     * lets what shows differ from the keyboard's order, so the tab bar keeps its place here in the markup.
      */
     const header = joinMarkup([
       "<header class=\"header\">",
       "<div class=\"brand\"><img src=\"/logo.svg\" alt=\"PrismCast\" class=\"logo\"><span class=\"brand-name\">PrismCast</span></div>",
-      "<div class=\"header-links\">",
-      generateVersionHtml(),
-      "<a href=\"https://github.com/hjdhjd/prismcast\" target=\"_blank\" rel=\"noopener\">GitHub</a>",
-      "<span class=\"header-links-sep\">&middot;</span>",
-      "<a href=\"https://github.com/hjdhjd\" target=\"_blank\" rel=\"noopener\">More by HJD</a>",
-      "</div>",
       tabBar,
-      generateHeaderStatusHtml(loginAlert),
+      generateHeaderStatusHtml(loginAlert, facts),
       "</header>"
     ], "\n");
 
-    // Restart dialog HTML. The dialog is closed until the page shows it when a restart is deferred due to active streams. It has no X, and its Escape is its
-    // Cancel.
+    // Restart dialog HTML. The dialog is closed until the page shows it when a restart waits for active streams, its opening sentence written by the opener that
+    // shows it, a save's or the Overview's Restart. It has no X, and its Escape is its Cancel.
     const restartModal = generateWizardModal({
 
-      body: joinMarkup([ html("<p>Settings saved. <span id=\"restart-stream-count\">0</span> active stream(s) will be interrupted if you restart now.</p>"),
+      body: joinMarkup([
+        html("<p><span id=\"restart-opening\">", escapeHtml(RESTART_OPENINGS.saved), "</span> <span id=\"restart-stream-count\">0</span> ",
+          "active stream(s) will be interrupted if you restart now.</p>"),
         html("<div class=\"restart-modal-status\">Waiting for streams to end...</div>") ], "\n"),
       buttons: [
         { action: ACTIONS.cancelPendingRestart, escape: true, label: "Cancel", position: "right" },

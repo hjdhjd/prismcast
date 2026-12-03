@@ -972,14 +972,16 @@ describe("the landing page in Chrome", () => {
     assert.match(await row.page.$eval("#sse-status", (status) => status.textContent), /Live/, "the log viewer's stream is open");
   });
 
-  test("on Logs the log viewer ends at the window's foot less the sheet's margin, and keeps its least height at a short window", async () => {
+  test("on Logs the log viewer runs down to the footer at the window's foot, and keeps its least height at a short window", async () => {
 
-    /* The viewer is read at a tall window, where it takes the room the bar, the tab's title and the controls leave down to the panel's foot room and the page
-     * does not scroll, and at a window too short for its least height, where it keeps that height and the page scrolls instead. Each reading is taken with the
-     * page at its top.
+    /* The viewer is read at a tall window, where it takes the room the bar, the tab's title and the controls leave down to the footer, which ends at the panel's
+     * foot room, and the page does not scroll, and at a window too short for its least height, where it keeps that height and the page scrolls instead. Each
+     * reading is taken with the page at its top.
      */
     await using row = await openRow(chrome());
-    const read = async (height: number): Promise<{ bottom: number; height: number; least: number; margin: number; page: number; window: number }> => {
+    interface Reading { bottom: number; footer: number; footerTop: number; height: number; least: number; margin: number; page: number; window: number }
+
+    const read = async (height: number): Promise<Reading> => {
 
       await row.page.setViewport({ height, width: 1280 });
       await settleFrames(row);
@@ -988,16 +990,19 @@ describe("the landing page in Chrome", () => {
 
         const viewer = document.getElementById("log-container");
         const panel = document.getElementById("panel-logs");
+        const footer = panel?.querySelector(".page-footer");
 
-        if(!viewer || !panel) {
+        if(!viewer || !panel || !footer) {
 
           throw new Error("The log viewer or its panel is missing.");
         }
 
         const style = getComputedStyle(viewer);
 
-        return { bottom: viewer.getBoundingClientRect().bottom, height: parseFloat(style.height), least: parseFloat(style.minHeight),
-          margin: parseFloat(getComputedStyle(panel).paddingBottom), page: document.documentElement.scrollHeight, window: window.innerHeight };
+        return { bottom: viewer.getBoundingClientRect().bottom, footer: footer.getBoundingClientRect().bottom,
+          footerTop: footer.getBoundingClientRect().top - parseFloat(getComputedStyle(footer).marginTop), height: parseFloat(style.height),
+          least: parseFloat(style.minHeight), margin: parseFloat(getComputedStyle(panel).paddingBottom), page: document.documentElement.scrollHeight,
+          window: window.innerHeight };
       });
     };
 
@@ -1005,8 +1010,8 @@ describe("the landing page in Chrome", () => {
 
     const tall = await read(900);
 
-    assert.ok(Math.abs(tall.bottom - (tall.window - tall.margin)) < 0.5, "at a tall window the viewer ends at the window's foot less the sheet's margin, " +
-      JSON.stringify(tall));
+    assert.ok(Math.abs(tall.bottom - tall.footerTop) < 0.5, "at a tall window the viewer ends at the footer, " + JSON.stringify(tall));
+    assert.ok(Math.abs(tall.footer - (tall.window - tall.margin)) < 0.5, "which ends at the window's foot less the sheet's margin, " + JSON.stringify(tall));
     assert.equal(tall.page, tall.window, "and the page does not scroll");
 
     const short = await read(480);
@@ -1230,8 +1235,8 @@ describe("the landing page in Chrome", () => {
 
     /* The status display names the health state on each dot and each stream row, and the stylesheet colors each from it, so the display's own writers run here
      * in the page through its module, over the page's own document, and each element's computed color is read against its state's token as the page resolves it
-     * for the mode it shows. The health panel's legend gives the offline color to paused live updates too, so the indicator's Updates paused takes it. The healthy
-     * stream stands second, in an even place of the table, which the table's stripe would reach.
+     * for the mode it shows, the health panel's line dot among them. Paused live updates take the offline color, so the indicator's Updates paused takes it. The
+     * healthy stream stands second, in an even place of the table, which the table's stripe would reach.
      */
     await using row = await openRow(chrome());
 
@@ -1278,18 +1283,18 @@ describe("the landing page in Chrome", () => {
         state: module.createInitialState() } as unknown as HandlersModule.HandlerContext;
       const indicator = (): Element | null => document.querySelector("#system-health .status-dot");
 
-      for(const legend of document.querySelectorAll("#health-popover-menu .status-dot")) {
+      for(const panelDot of document.querySelectorAll("#health-popover-menu .status-dot")) {
 
-        const health = legend.getAttribute("data-health") ?? "";
+        const health = panelDot.getAttribute("data-health") ?? "";
 
-        expect("the legend's " + health + " dot", legend, "color", (health === "connecting") ? "var(--text-muted)" : "var(--stream-" + health + ")");
+        expect("the health panel's " + health + " dot", panelDot, "color", (health === "connecting") ? "var(--text-muted)" : "var(--stream-" + health + ")");
       }
 
       for(const { browser, token } of [ { browser: { captureImpaired: false, connected: true }, token: "var(--stream-healthy)" },
         { browser: { captureImpaired: false, connected: false }, token: "var(--stream-error)" },
         { browser: { captureImpaired: true, connected: true }, token: "var(--stream-recovering)" } ]) {
 
-        ctx.state.systemData = { browser, streams: { active: 0, limit: 5 } };
+        ctx.state.systemData = { browser, memory: 0, streams: { active: 0, limit: 5 } };
         module.updateSystemStatus(ctx);
         expect("the indicator's dot for " + JSON.stringify(browser), indicator(), "color", token);
       }
@@ -1335,7 +1340,7 @@ describe("the landing page in Chrome", () => {
     /* The status display's own writers draw the healthy dot alone and each state with words into the indicator, through its module over the page's own document,
      * and Connecting is the server's own markup, read from the page it serves. Each state is read by its boxes: a dot alone against the pill's centre, the room
      * before the dot against the room after the words, the words' line against the dot's, and the words' start against the dot's end, which stand apart by the
-     * margin every other surface's dot keeps, read off a legend dot, and the label's leading space, measured in the pill's font.
+     * margin every other surface's dot keeps, read off the health panel's dot, and the label's leading space, measured in the pill's font.
      */
     await using row = await openRow(chrome());
 
@@ -1352,11 +1357,11 @@ describe("the landing page in Chrome", () => {
 
         const pill = document.getElementById("health-popover-toggle");
         const indicator = document.getElementById("system-health");
-        const legendDot = document.querySelector("#health-popover-menu .status-dot");
+        const panelDot = document.querySelector("#health-popover-menu .status-dot");
         const ctx = { document, state: module.createInitialState() } as unknown as HandlersModule.HandlerContext;
         const served = new DOMParser().parseFromString(await (await fetch("/")).text(), "text/html").getElementById("system-health")?.innerHTML ?? "";
 
-        if(!pill || !indicator || !legendDot) {
+        if(!pill || !indicator || !panelDot) {
 
           return { misses: ["the page holds no health indicator"], words: [] };
         }
@@ -1368,7 +1373,7 @@ describe("the landing page in Chrome", () => {
         probe.style.whiteSpace = "pre";
         probe.textContent = " ";
 
-        const spaced = Number.parseFloat(getComputedStyle(legendDot).marginRight) + probe.getBoundingClientRect().width;
+        const spaced = Number.parseFloat(getComputedStyle(panelDot).marginRight) + probe.getBoundingClientRect().width;
 
         probe.remove();
 
@@ -1443,7 +1448,7 @@ describe("the landing page in Chrome", () => {
         for(const [ state, browser ] of [ [ "healthy", { captureImpaired: false, connected: true } ], [ "offline", { captureImpaired: false, connected: false } ],
           [ "relaunch pending", { captureImpaired: true, connected: true } ] ] as const) {
 
-          ctx.state.systemData = { browser, streams: { active: 0, limit: 5 } };
+          ctx.state.systemData = { browser, memory: 0, streams: { active: 0, limit: 5 } };
           module.updateSystemStatus(ctx);
           read(state);
         }

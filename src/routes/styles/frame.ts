@@ -1,7 +1,7 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * frame.ts: The landing page's frame in the base layer: each tab's panel under the bar, its widths and its title, a subtab's lede, and the selector a rule
- * reads a tab group's selection by.
+ * frame.ts: The landing page's frame in the base layer: each tab's panel under the bar, its widths, its title and its footer, a subtab's lede, and the selector
+ * a rule reads a tab group's selection by.
  */
 import type { MainTabId, TabGroup } from "../root/tabGroups.shared.ts";
 import { MAIN_TAB_GROUP } from "../root/tabGroups.shared.ts";
@@ -37,6 +37,13 @@ export function generateFrameStyles(): string {
 
     // A panel opens with its tab's title, which the base layer draws at the page step.
     ".tab-title { margin: 0 4px 20px; }",
+
+    /* A panel closes with the footer: the version and the links in the muted text at the hint step, centered under the tab's content, each link lighting to the
+     * primary text under the pointer, its selector outranking the base link hover's so a link never underlines.
+     */
+    ".page-footer { margin-top: 44px; color: var(--text-muted); font-size: var(--type-hint); text-align: center; }",
+    ".page-footer a { color: inherit; transition: color 0.2s; }",
+    ".page-footer a:hover { color: var(--text-primary); text-decoration: none; }",
 
     // A subtab's panel opens with its lede, beneath the subtab row and level with it, in the secondary text, its paragraphs one under the next.
     ".settings-panel-description { max-width: 96ch; margin: -6px 4px 18px; color: var(--text-secondary); font-size: var(--type-row); }",

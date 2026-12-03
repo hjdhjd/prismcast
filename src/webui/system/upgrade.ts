@@ -2,16 +2,16 @@
  *
  * upgrade.ts: The in-place upgrade the changelog's Upgrade button starts, asked first in the page's question dialog while streams may be running.
  */
+import { CONFLICT_STATUS, extractErrorMessage, failureSentence, readAnswer, readBody, refusalSentence, thrownMessage } from "../kit/answers.ts";
+import { UNKNOWN_STREAM_COUNT_OPENING, readStreamCount, settleInPlace, waitForServerRestart } from "./restart.ts";
 import type { UpgradeInfo, UpgradeOutcome } from "../../routes/upgrade.shared.ts";
 import { dismissToast, showToast } from "../kit/toast.ts";
-import { failureSentence, readAnswer, readBody, refusalSentence, thrownMessage } from "../kit/answers.ts";
-import { readStreamCount, settleInPlace, waitForServerRestart } from "./restart.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import type { RestartSettle } from "./restart.ts";
 import { askQuestion } from "../kit/question.ts";
 import { closeChangelogModal } from "./changelog.ts";
-import { plural } from "../kit/words.ts";
+import { plural } from "../../utils/words.shared.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 
 // How long the upgrade's outcome toasts stay, in milliseconds: an advisory about a manual step or a finished upgrade, and the longer one about an upgrade a helper
@@ -26,8 +26,9 @@ async function askUpgrade(sentence: string, opener: Nullable<HTMLElement>): Prom
 }
 
 /* The question stands between the click and an interrupted recording, since an upgrade cannot be undone, so it is asked whenever streams may be running. The
- * stream count's read throws by name while the count is unknown, until the status display has started, which is the only way the read fails, and the upgrade alone
- * asks on through that throw: an unknown count never reads as zero, which would skip the question, and the question it asks then names no number.
+ * stream count's read throws by name while the count is unknown, until the status display has started and its status stream's next snapshot has landed, the
+ * only ways the read fails, and the upgrade asks on through that throw, as the Overview's Restart does: an unknown count never reads as zero, which would skip
+ * the question, and the question it asks then names no number, opening on the sentence the Restart's question opens on.
  */
 async function upgradeAgreed(opener: Nullable<HTMLElement>): Promise<boolean> {
 
@@ -38,7 +39,7 @@ async function upgradeAgreed(opener: Nullable<HTMLElement>): Promise<boolean> {
     count = readStreamCount();
   } catch {
 
-    return askUpgrade("The active stream count is unavailable. Upgrading will interrupt any streams that are running.", opener);
+    return askUpgrade(UNKNOWN_STREAM_COUNT_OPENING + " Upgrading will interrupt any streams that are running.", opener);
   }
 
   if(count === 0) {
@@ -51,14 +52,16 @@ async function upgradeAgreed(opener: Nullable<HTMLElement>): Promise<boolean> {
 }
 
 /**
- * Upgrades PrismCast in place, once the user agrees while streams run. An installation that cannot upgrade in place closes the changelog and says how to upgrade it,
- * and a read of the installation's information that does not go through says why with the upgrade's words, as a refused upgrade does. A success that does not
- * restart the server can still mean the upgrade is unfinished, which the server's message tells apart: an upgrade handed to a detached helper is still running
- * when the answer lands, and names the helper's log so the user can follow it, while an upgrade that ran here is done. The toast shows the server's message, a
- * fallback for an answer that carries none, and the still-running case as an advisory that stays longer. The Upgrading toast stays until it is closed, so the
- * upgrade holds it and dismisses it as the failure or the give-up it waits on arrives: a refused upgrade, a thrown request, or a restart wait that gives up. Each
- * then settles in place, so no failure stands beside a claim that the upgrade runs. An upgrade that ran here dismisses it as its success shows, while one a
- * helper still runs leaves it standing, since that upgrade is still running.
+ * Upgrades PrismCast in place, once the user agrees while streams run. An installation that cannot upgrade in place closes the changelog and says how to upgrade it.
+ * The route that reads the installation's information fails only as a server failure, whose sentence names the act itself, so the page shows that sentence
+ * whole, as refusalSentence reads a server failure's. The upgrade route refuses at the conflict status while an upgrade already runs or the one it installed
+ * waits on its restart, so nothing failed: that refusal's sentence shows whole as information, and every other refusal shows after the upgrade's words as
+ * refusalSentence composes it. A success that does not restart the server can still mean the upgrade is unfinished, which the server's message tells apart: an
+ * upgrade handed to a detached helper is still running when the answer lands, and names the helper's log so the user can follow it, while an upgrade that ran
+ * here is done. The toast shows the server's message, a fallback for an answer that carries none, and the still-running case as an advisory that stays longer.
+ * The Upgrading toast stays until it is closed, so the upgrade holds it and dismisses it as the refusal, the failure or the give-up it waits on arrives: a
+ * refused upgrade, a thrown request, or a restart wait that gives up. Each then settles in place, so no refusal or failure stands beside a claim that the
+ * upgrade runs. An upgrade that ran here dismisses it as its success shows, while one a helper still runs leaves it standing, since that upgrade is still running.
  * @param opener - The control the question's close gives the focus back to, none when absent.
  */
 export async function startUpgrade(opener: Nullable<HTMLElement> = null): Promise<void> {
@@ -114,7 +117,13 @@ export async function startUpgrade(opener: Nullable<HTMLElement> = null): Promis
 
     if(!outcome.success) {
 
-      settle(refusalSentence(failure, outcome), "error");
+      if(outcome.status === CONFLICT_STATUS) {
+
+        settle(extractErrorMessage(outcome, ""), "info");
+      } else {
+
+        settle(refusalSentence(failure, outcome), "error");
+      }
 
       return;
     }

@@ -40,6 +40,11 @@ export type ErrorAnswer = ErrorEnvelope & { readonly status: number };
  */
 export type Answer<Fields extends object = object> = ErrorAnswer | (Fields & SuccessEnvelope);
 
+/**
+ * The status a route answers a conflict with: a request the server's present state refuses, as an act already under way.
+ */
+export const CONFLICT_STATUS = 409;
+
 // The lowest status a route answers a server failure with, an exception it met, whose sentence the route composed whole.
 const SERVER_FAILURE_STATUS = 500;
 

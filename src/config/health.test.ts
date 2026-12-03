@@ -10,12 +10,12 @@
 import type { HealthEvent, MarkedTune, SourceOutcome, SourceRead } from "./health.ts";
 import { LOG, getPackageVersion } from "../utils/index.ts";
 import { LOGIN_ATTEMPT_ENDS, LOGIN_ATTEMPT_STOPS, TV_EVERYWHERE_LOGIN_ENDS, TV_EVERYWHERE_LOGIN_STOPS, anySignInNeedsLogin, clearLoginAttempt, clearSignInNeedsLogin,
-  clearTvEverywhereLoginNotes, endLoginAttempt, endLoginAttemptTooSlow, endTvEverywhereLogin, flushHealthStateNow, getHealthSnapshot, getLearnedSize, getLinkEntry,
-  getLoginAttemptEnd, getLoginAttemptSlowTries, getSignInState, getSignInsWithStoppedLoginAttempts, getSubjectsNeedingLogin, getSubjectsWithTvEverywhereLoginEnds,
-  getSubjectsWithTvEverywhereLoginStops, isHealthStateLoaded, isLoginAttemptStanding, isLoginAttemptStop, liftTvEverywhereLoginEnd, liftTvEverywhereLoginEndForRetry,
-  listDeliveredSizeSources, loadHealthState, markSignInNeedsLogin, markSignInVerified, markSourceFailed, markSourcePlayed, noteTvEverywhereLoginProvider,
-  raiseDeliveredSize, readChannelTune, readSourceBand, readSourceDelivery, recordDeliveredFrameRate, recordDeliveredSize, recordLoginAttempt, recordSourceDelivery,
-  recordTvEverywhereLoginStart, subscribeToHealth } from "./health.ts";
+  clearTvEverywhereLoginNotes, endLoginAttempt, endLoginAttemptTooSlow, endTvEverywhereLogin, flushHealthStateNow, getChromeVersionRecord, getHealthSnapshot,
+  getLearnedSize, getLinkEntry, getLoginAttemptEnd, getLoginAttemptSlowTries, getSignInState, getSignInsWithStoppedLoginAttempts, getSubjectsNeedingLogin,
+  getSubjectsWithTvEverywhereLoginEnds, getSubjectsWithTvEverywhereLoginStops, isHealthStateLoaded, isLoginAttemptStanding, isLoginAttemptStop,
+  liftTvEverywhereLoginEnd, liftTvEverywhereLoginEndForRetry, listDeliveredSizeSources, loadHealthState, markSignInNeedsLogin, markSignInVerified, markSourceFailed,
+  markSourcePlayed, noteChromeLaunchVersion, noteTvEverywhereLoginProvider, raiseDeliveredSize, readChannelTune, readSourceBand, readSourceDelivery,
+  recordDeliveredFrameRate, recordDeliveredSize, recordLoginAttempt, recordSourceDelivery, recordTvEverywhereLoginStart, subscribeToHealth } from "./health.ts";
 import { SERVICE_ASKS, sameSignInSubject } from "../types/index.ts";
 import { SIGN_INS, getSignInForDomain } from "../providers/index.ts";
 import type { SignIn, SignInSubject } from "../types/index.ts";
@@ -41,7 +41,7 @@ const BASE_TIME_MS = 1700000000000;
 const FLUSH_DELAY_MS = 2000;
 
 // The schema version health.ts writes, restated here because it is private to health.ts. A row writing a file at this version reads it with no migration run.
-const CURRENT_SCHEMA_VERSION = 8;
+const CURRENT_SCHEMA_VERSION = 9;
 
 // The source a row's tune reaches, unless the row names its own.
 const SOURCE = "first-source";
@@ -3454,6 +3454,63 @@ describe("a source's band and its lapse", () => {
   });
 });
 
+describe("Chrome's version", () => {
+
+  let clock: TestClock;
+  let dispose: () => Promise<void>;
+
+  beforeEach(async () => {
+
+    clock = new TestClock(BASE_TIME_MS);
+    dispose = await useHealthStoreOnClock(clock);
+  });
+
+  afterEach(async () => {
+
+    await dispose();
+  });
+
+  /**
+   * Lands every write made so far and reads the Chrome version record health.json holds.
+   * @returns The record as the file holds it, or undefined when the file holds none.
+   */
+  async function persistedChrome(): Promise<unknown> {
+
+    await flushHealthStateNow();
+
+    return (JSON.parse(await readFile(getHealthFilePath(), "utf8")) as { chrome?: unknown }).chrome;
+  }
+
+  test("a first launch saves its version with no previous one and logs nothing, the same version saves nothing, and a new version after a restart saves the " +
+    "previous one and the date and logs once", async (t) => {
+
+    const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+
+    // Each load counts a change of its own, which a flush lands before the note, so the write each read below finds is the one the note asked for.
+    await flushHealthStateNow();
+    noteChromeLaunchVersion("Chrome/150.0.0.0");
+
+    assert.deepEqual(await persistedChrome(), { version: "Chrome/150.0.0.0" }, "a launch with no saved version saves its own with no previous one");
+
+    noteChromeLaunchVersion("Chrome/150.0.0.0");
+
+    assert.equal(await flushHealthStateNow(), false, "a launch on the saved version leaves nothing to write");
+
+    // A restart reads the record back, so the launch after it compares against the version the run before it saved.
+    await loadHealthState(null, clock);
+    await flushHealthStateNow();
+    clock.advance(60000);
+    noteChromeLaunchVersion("Chrome/151.0.0.0");
+
+    const upgraded = { upgrade: { at: BASE_TIME_MS + 60000, from: "Chrome/150.0.0.0" }, version: "Chrome/151.0.0.0" };
+
+    assert.deepEqual(await persistedChrome(), upgraded, "a launch on a new version saves it with the previous one and the instant of the launch");
+    assert.deepEqual(getChromeVersionRecord(), upgraded, "and the record reads back as saved");
+    assert.deepEqual(info.mock.calls.map((call) => call.arguments), [[ "Chrome was upgraded from %s to %s.", "Chrome/150.0.0.0", "Chrome/151.0.0.0" ]],
+      "one line names the previous version and the new one, and only the upgrade logs");
+  });
+});
+
 describe("schema steps over the channel records", () => {
 
   let clock: TestClock;
@@ -3645,8 +3702,11 @@ describe("the schema 8 step over the sign-in state", () => {
   const NEEDS_LOGIN = { status: "needsLogin", timestamp: STAMPED } as const;
   const NEEDS_LOGIN_ASKING = { ask: "zipCode", status: "needsLogin", timestamp: STAMPED } as const;
 
-  // The step's description, which the audit trail records last.
+  // The step's description, which the audit trail records ahead of the schema 9 step's.
   const STEP_8 = "File sign-in state by sign-in record and site, and automatic login attempt records by sign-in record";
+
+  // The schema 9 step's description, which the audit trail records last, since every file this suite loads predates it.
+  const STEP_9 = "Add the Chrome version record";
 
   // Each record's v6 state in turn, an entry verified, one needing login with an ask and a bare number, beside the state each loads as.
   const RECORD_STATES = [ [ VERIFIED, VERIFIED ], [ NEEDS_LOGIN_ASKING, NEEDS_LOGIN_ASKING ], [ STAMPED, VERIFIED ] ] as const;
@@ -3740,10 +3800,10 @@ describe("the schema 8 step over the sign-in state", () => {
 
       const written = JSON.parse(await readFile(getHealthFilePath(), "utf8")) as WrittenHealth & { migrationsApplied: string[]; schemaVersion: number };
 
-      assert.deepEqual(Object.keys(written).toSorted(), [ "deliveredSizes", "migrationsApplied", "schemaVersion", "signIns", "sites", "sources" ],
+      assert.deepEqual(Object.keys(written).toSorted(), [ "chrome", "deliveredSizes", "migrationsApplied", "schemaVersion", "signIns", "sites", "sources" ],
         "the write carries the new maps and no legacy one");
-      assert.equal(written.schemaVersion, 8, "stamped 8");
-      assert.equal(written.migrationsApplied.at(-1), STEP_8, "with step 8 last in the trail");
+      assert.equal(written.schemaVersion, CURRENT_SCHEMA_VERSION, "stamped with the current version");
+      assert.deepEqual(written.migrationsApplied.slice(-2), [ STEP_8, STEP_9 ], "with step 8 and then step 9 last in the trail");
       assert.deepEqual(written.signIns, Object.fromEntries(SIGN_INS.map((signIn, index) => [ signIn.id,
         { ...((ATTEMPTS[index] === undefined) ? {} : { attempt: ATTEMPTS[index] }), state: FILED.signIns[signIn.id] } ])),
       "each record's entry holds its state, and its attempt record only where it held one");
@@ -3795,7 +3855,8 @@ describe("the schema 8 step over the sign-in state", () => {
     const written = JSON.parse(await readFile(getHealthFilePath(), "utf8")) as WrittenHealth & { migrationsApplied: string[]; schemaVersion: number };
 
     assert.deepEqual(written.sources, BOUND_SOURCES, "each source stands as written, its binding under the current name it held");
-    assert.deepEqual(written.migrationsApplied, [ BINDING_STEP, STEP_8 ], "the trail gains the schema 8 step alone");
+    assert.deepEqual(written.migrationsApplied, [ BINDING_STEP, STEP_8, STEP_9 ],
+      "the trail gains the schema 8 step and then the schema 9 step, with no second run of the schema 7 step");
     assert.equal(written.schemaVersion, CURRENT_SCHEMA_VERSION, "stamped with the current version");
   });
 
@@ -3814,13 +3875,13 @@ describe("the schema 8 step over the sign-in state", () => {
 
     assert.deepEqual(written.sources, { former: { ...former, binding: tuningOf({ ...CHANNEL, profile: "embeddedPlayer" }) } },
       "the binding names the profile's current name");
-    assert.deepEqual(written.migrationsApplied, [ BINDING_STEP, STEP_8 ], "the trail holds the schema 7 step and then the schema 8 step");
+    assert.deepEqual(written.migrationsApplied, [ BINDING_STEP, STEP_8, STEP_9 ], "the trail holds the schema 7 step, the schema 8 step and the schema 9 step in order");
   });
 
-  test("reads a file written at schema 8 with no step run, its state loading and its bindings, trail and stamp standing", async () => {
+  test("reads a file written at the current schema with no step run, its state loading and its bindings, trail and stamp standing", async () => {
 
-    await writeFile(getHealthFilePath(), JSON.stringify({ deliveredSizes: {}, migrationsApplied: [ BINDING_STEP, STEP_8 ], schemaVersion: CURRENT_SCHEMA_VERSION,
-      signIns: {}, sites: { "nbc.com": { state: VERIFIED } }, sources: BOUND_SOURCES }), "utf8");
+    await writeFile(getHealthFilePath(), JSON.stringify({ chrome: null, deliveredSizes: {}, migrationsApplied: [ BINDING_STEP, STEP_8, STEP_9 ],
+      schemaVersion: CURRENT_SCHEMA_VERSION, signIns: {}, sites: { "nbc.com": { state: VERIFIED } }, sources: BOUND_SOURCES }), "utf8");
     await loadHealthState(null, clock);
 
     const { signIns, sites } = readFiled();
@@ -3832,7 +3893,7 @@ describe("the schema 8 step over the sign-in state", () => {
     const written = JSON.parse(await readFile(getHealthFilePath(), "utf8")) as WrittenHealth & { migrationsApplied: string[]; schemaVersion: number };
 
     assert.deepEqual(written.sources, BOUND_SOURCES, "each source stands as written");
-    assert.deepEqual(written.migrationsApplied, [ BINDING_STEP, STEP_8 ], "and so does the trail");
+    assert.deepEqual(written.migrationsApplied, [ BINDING_STEP, STEP_8, STEP_9 ], "and so does the trail");
     assert.equal(written.schemaVersion, CURRENT_SCHEMA_VERSION, "and the stamp");
   });
 
@@ -3846,7 +3907,7 @@ describe("the schema 8 step over the sign-in state", () => {
       const once = JSON.parse(await readFile(getHealthFilePath(), "utf8")) as WrittenHealth & { migrationsApplied: string[] };
 
       await writeFile(getHealthFilePath(), JSON.stringify({ ...once, domains: V6_FILE.domains, loginAttempts: V6_FILE.loginAttempts,
-        migrationsApplied: once.migrationsApplied.slice(0, -1), schemaVersion: 7 }), "utf8");
+        migrationsApplied: once.migrationsApplied.slice(0, -2), schemaVersion: 7 }), "utf8");
       await loadHealthState(null, clock);
       await flushHealthStateNow();
 

@@ -477,7 +477,7 @@ export function renderLoginAlert(entries: readonly LoginAlertEntry[]): LoginAler
 
   if(entries.length === 0) {
 
-    return { badge: "", lines: html(), menu: html(), serviceLogins };
+    return { badge: "", count: 0, lines: html(), menu: html(), serviceLogins };
   }
 
   const count = entries.length;
@@ -489,7 +489,7 @@ export function renderLoginAlert(entries: readonly LoginAlertEntry[]): LoginAler
   const lines = joinMarkup(entries.map((entry) => renderServiceRow({ closesDropdown: false, entry, link: setUpLinkOf(entry), words: lineWordsOf(entry) })));
   const menu = joinMarkup(entries.map((entry) => renderServiceRow({ closesDropdown: true, entry, link: html(), words: html() })));
 
-  return { badge, lines, menu, serviceLogins };
+  return { badge, count, lines, menu, serviceLogins };
 }
 
 /**

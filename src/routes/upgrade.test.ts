@@ -2,12 +2,14 @@
  *
  * upgrade.test.ts: Unit tests for the upgrade routes in upgrade.ts. setupUpgradeEndpoint registers GET /upgrade/info and POST /upgrade.
  *
- * Two servers are booted. The first runs on the real dependencies and covers only the GET /upgrade/info JSON envelope, including both the success and failure
+ * The GET rows share one server, which runs on the real dependencies and covers only the GET /upgrade/info JSON envelope, including both the success and failure
  * branches of fetchLatestVersion, mocked at the fetch boundary.
  *
- * The whole POST decision tree lives on the second server, which runs on an injected UpgradeDeps: the non-upgradeable guard, the dispatch of the detected
- * InstallInfo, both UpgradeStep kinds, and the failed-command path, each with its own shutdown expectation. Injecting the boundary is what makes those branches
- * testable at all - running them for real would invoke a package manager and exit the process. Actually installing anything remains e2e territory.
+ * The whole POST decision tree runs on an injected UpgradeDeps: the non-upgradeable guard, the refusals while an upgrade waits on its restart and while an
+ * install runs, the dispatch of the detected InstallInfo, both UpgradeStep kinds, and the failed-command path, each with its own shutdown expectation. Each POST
+ * row boots a server of its own, because the route's mark of a running install outlives a successful one, so a server shared across rows would refuse every
+ * row after the first success. Injecting the boundary is what makes those branches testable at all - running them for real would invoke a package manager and
+ * exit the process. Actually installing anything remains e2e territory.
  *
  * The shutdown the real dependencies wire, scheduleShutdownAfterUpgrade, runs on the recording rig from responseExit.helpers.ts, so its rows read the message
  * and the relaunch option the upgrade hands the exit sequence on a virtual clock, and no step of the real sequence runs. The wiring itself is read by identity
@@ -17,10 +19,14 @@ import { LOG, isRunningAsService } from "../utils/index.ts";
 import { after, afterEach, before, beforeEach, describe, mock, test } from "node:test";
 import { closeServer, firstOf } from "../testing.helpers.ts";
 import { defaultUpgradeDeps, scheduleShutdownAfterUpgrade, setupUpgradeEndpoint } from "./upgrade.ts";
+import { markUpgradeRestartOwed, readOwedUpgrade } from "./root/overviewFacts.ts";
 import type { AddressInfo } from "node:net";
 import type { InstallInfo } from "../upgrade/detection.ts";
+import type { Nullable } from "../types/index.ts";
+import type { OwedUpgrade } from "./root/overviewFacts.ts";
 import { RESPONSE_FLUSH_DELAY_MS } from "./responseExit.ts";
 import type { Server } from "node:http";
+import { UPGRADE_INSTALLED_SENTENCE } from "./root/overview.shared.ts";
 import type { UpgradeDeps } from "./upgrade.ts";
 import type { UpgradeStep } from "../upgrade/lifecycle.ts";
 import assert from "node:assert/strict";
@@ -205,18 +211,22 @@ describe("setupUpgradeEndpoint - GET /upgrade/info", () => {
   });
 });
 
-/* The deps-injected POST coverage. setupUpgradeEndpoint takes its detection, upgrade dispatch, service probe, and shutdown as an injected UpgradeDeps parameter,
- * so the whole POST decision tree runs against a real Express server without a package manager ever being invoked and without the process exiting. The scenario
- * lives in one mutable state object the deps read through, mirroring health.test.ts's mockState: beforeEach restores the defaults and each test overrides only
- * the field its branch turns on.
+/* The deps-injected POST coverage. setupUpgradeEndpoint takes its detection, upgrade dispatch, service probe, shutdown and owed restart as an injected
+ * UpgradeDeps parameter, so the whole POST decision tree runs against a real Express server without a package manager ever being invoked and without the process
+ * exiting. The scenario lives in one mutable state object the deps read through, mirroring health.test.ts's mockState: beforeEach restores the defaults and each
+ * test overrides only the field its branch turns on. The owed restart the mark notes is the one the read answers, as the facts' module keeps them, and a step
+ * may be a pending promise, so a row holds an install running while it posts again.
  */
 interface MockUpgradeState {
 
+  dispatched: PromiseWithResolvers<undefined>;
   info: InstallInfo;
   isService: boolean;
+  owed: Nullable<OwedUpgrade>;
   performCalls: InstallInfo[];
+  restartsOwed: number;
   shutdowns: number;
-  step: UpgradeStep;
+  step: Promise<UpgradeStep> | UpgradeStep;
 }
 
 let mockUpgrade: MockUpgradeState;
@@ -225,12 +235,19 @@ const injectedDeps: UpgradeDeps = {
 
   detect: (): InstallInfo => mockUpgrade.info,
   isRunningAsService: (): boolean => mockUpgrade.isService,
+  noteRestartOwed: (): void => {
+
+    mockUpgrade.restartsOwed++;
+    mockUpgrade.owed ??= { release: null };
+  },
   performUpgrade: async (info: InstallInfo): Promise<UpgradeStep> => {
 
     mockUpgrade.performCalls.push(info);
+    mockUpgrade.dispatched.resolve(undefined);
 
     return mockUpgrade.step;
   },
+  readOwedUpgrade: (): Nullable<OwedUpgrade> => mockUpgrade.owed,
   scheduleShutdown: (): void => {
 
     mockUpgrade.shutdowns++;
@@ -263,22 +280,19 @@ describe("setupUpgradeEndpoint - POST /upgrade against injected deps", () => {
   let injectedServer: Server;
   let injectedPort = 0;
 
-  before(async () => {
+  beforeEach(async () => {
 
     const created = await makeServer(injectedDeps);
 
     injectedServer = created.server;
     injectedPort = created.port;
+    mockUpgrade = { dispatched: Promise.withResolvers<undefined>(), info: makeInstallInfo(), isService: false, owed: null, performCalls: [], restartsOwed: 0,
+      shutdowns: 0, step: { kind: "ran", success: true } };
   });
 
-  after(async () => {
+  afterEach(async () => {
 
     await closeServer(injectedServer);
-  });
-
-  beforeEach(() => {
-
-    mockUpgrade = { info: makeInstallInfo(), isService: false, performCalls: [], shutdowns: 0, step: { kind: "ran", success: true } };
   });
 
   function postUpgrade(): Promise<Response> {
@@ -368,6 +382,7 @@ describe("setupUpgradeEndpoint - POST /upgrade against injected deps", () => {
     assert.equal(body.willRestart, true);
     assert.equal(body.message, "Upgrade complete.");
     assert.equal(mockUpgrade.shutdowns, 1);
+    assert.equal(mockUpgrade.restartsOwed, 0, "a server that restarts by itself owes no restart");
   });
 
   test("an in-process success outside a service manager stays up", async () => {
@@ -380,6 +395,7 @@ describe("setupUpgradeEndpoint - POST /upgrade against injected deps", () => {
     assert.equal(body.success, true);
     assert.equal(body.willRestart, false);
     assert.equal(mockUpgrade.shutdowns, 0, "a manual install is never shut down out from under the user");
+    assert.equal(mockUpgrade.restartsOwed, 1, "and the server holds the restart it owes");
   });
 
   test("an in-process failure answers on the error envelope and stays up", async (t) => {
@@ -399,6 +415,65 @@ describe("setupUpgradeEndpoint - POST /upgrade against injected deps", () => {
     assert.equal(body.success, false);
     assert.match(body.error ?? "", /the upgrade command reported a failure/);
     assert.equal(mockUpgrade.shutdowns, 0, "a failed upgrade never takes the running version down");
+  });
+
+  test("refuses an upgrade while an earlier one waits on its restart with Needs attention's sentence, reaching no install", async () => {
+
+    // The release that upgrade installed is the one this server would install again, so a What's new left open across the mark, or a direct request, runs no
+    // second install.
+    mockUpgrade.owed = { release: "99.0.0" };
+
+    const res = await postUpgrade();
+    const body = await res.json() as UpgradePostResponse;
+
+    assert.equal(res.status, 409);
+    assert.equal(body.error, UPGRADE_INSTALLED_SENTENCE, "the refusal says the upgrade is installed");
+    assert.equal(mockUpgrade.performCalls.length, 0, "and no install is dispatched");
+  });
+
+  test("refuses an upgrade while the first install runs, and takes one once that install has failed", async (t) => {
+
+    // A second press while the first install runs would run the package manager twice at once. A failed install installed nothing, so it lifts the refusal.
+    t.mock.method(LOG, "error", () => { /* Captured via the mock. */ });
+
+    const running = Promise.withResolvers<UpgradeStep>();
+
+    mockUpgrade.step = running.promise;
+
+    const first = postUpgrade();
+
+    await mockUpgrade.dispatched.promise;
+
+    const second = await postUpgrade();
+    const refusal = await second.json() as UpgradePostResponse;
+
+    assert.equal(second.status, 409);
+    assert.equal(refusal.error, "An upgrade is already running.", "the second request is refused while the first install runs");
+    assert.equal(mockUpgrade.performCalls.length, 1, "and dispatches no install beside it");
+
+    running.resolve({ kind: "ran", success: false });
+
+    assert.equal((await first).status, 500, "precondition: the first install failed");
+
+    mockUpgrade.step = { kind: "ran", success: true };
+
+    const retry = await postUpgrade();
+
+    assert.equal(retry.status, 200, "an upgrade after the failed install is taken");
+    assert.equal(mockUpgrade.performCalls.length, 2, "and dispatches its install");
+  });
+
+  test("an upgrade after one that installed with no restart of its own reads the owed sentence", async () => {
+
+    // The install finished, so the press reads what it left, the restart it owes, rather than an install that still runs.
+    assert.equal((await postUpgrade()).status, 200, "precondition: the first upgrade installed, outside a service manager");
+
+    const res = await postUpgrade();
+    const body = await res.json() as UpgradePostResponse;
+
+    assert.equal(res.status, 409);
+    assert.equal(body.error, UPGRADE_INSTALLED_SENTENCE, "the refusal says the upgrade is installed");
+    assert.equal(mockUpgrade.performCalls.length, 1, "and no second install is dispatched");
   });
 });
 
@@ -430,5 +505,7 @@ describe("scheduleShutdownAfterUpgrade", () => {
 
     assert.equal(defaultUpgradeDeps.scheduleShutdown, scheduleShutdownAfterUpgrade, "the default dependencies' shutdown is the upgrade's own exit");
     assert.equal(defaultUpgradeDeps.isRunningAsService, isRunningAsService, "the default dependencies' service probe is the utilities' own");
+    assert.equal(defaultUpgradeDeps.noteRestartOwed, markUpgradeRestartOwed, "the default dependencies' mark of an owed restart is the facts' own");
+    assert.equal(defaultUpgradeDeps.readOwedUpgrade, readOwedUpgrade, "and their read of it is the facts' own");
   });
 });

@@ -3,8 +3,8 @@
  * statusEmitter.test.ts: Unit tests for the SSE status emitter. statusEmitter.ts owns the singleton EventEmitter that broadcasts stream and system status to connected
  * SSE clients. The module keeps current state in a Map of stream statuses by ID and a cached system status, so new clients receive a snapshot on connect. The
  * tests lock the snapshot/event contract: emit-then-snapshot reflects the latest state, removed streams stop appearing, the zombie-update guard rejects
- * status for removed streams, and the systemStatusChanged dedupe emits only when a field the page header renders changes - the fields RenderedSystemStatus
- * declares - so a status that differs only in what no client renders stays off the wire.
+ * status for removed streams, and the systemStatusChanged dedupe emits only when a field the page renders changes - the fields RenderedSystemStatus declares -
+ * so a status that differs only in what no client renders stays off the wire.
  */
 import type { StatusEventType, StreamStatus, SystemStatus } from "./statusEmitter.shared.ts";
 import { createInitialStreamStatus, emitChannelUpdate, emitLoginAlert, emitLoginCheck, emitStreamAdded, emitStreamHealthChanged,
@@ -64,14 +64,14 @@ function makeStreamStatus(overrides: Partial<StreamStatus> = {}): StreamStatus {
 }
 
 /* makeSystemStatus mirrors the SystemStatus shape used by emitSystemStatusChanged and getStatusSnapshot. We expose individual overrides so tests can tweak the
- * fields the dedupe compares, the ones the page header renders, without rebuilding the rest.
+ * fields the dedupe compares, the ones the page renders, without rebuilding the rest.
  */
 function makeSystemStatus(overrides: { browser?: Partial<SystemStatus["browser"]>; streams?: Partial<SystemStatus["streams"]> } = {}): SystemStatus {
 
   return {
 
     browser: { captureImpaired: false, connected: false, pageCount: 0, ...overrides.browser },
-    memory: { heapUsed: 0, rss: 0 },
+    memory: 0,
     streams: { active: 0, limit: 10, ...overrides.streams },
     uptime: 0
   };
@@ -329,8 +329,9 @@ describe("emitSystemStatusChanged", () => {
 
   test("does NOT emit when nothing meaningful changed (dedup)", () => {
 
-    // The dedupe compares the fields the page header renders. A status equal to the cached one in every such field fires no event, which keeps a status that
-    // differs only in what no client renders off the wire.
+    // The dedupe compares the fields the page renders from the status: Chrome's connection and capture mark, the memory in whole megabytes, the active streams
+    // and the limit. A status equal to the cached one in every such field fires no event, which keeps a status that differs only in what no client renders off
+    // the wire.
     emitSystemStatusChanged(makeSystemStatus({ browser: { connected: true }, streams: { active: 1 } }));
 
     const events: { event: StatusEventType; data: unknown }[] = [];
@@ -414,8 +415,7 @@ describe("emitSystemStatusChanged", () => {
   test("emits when only the stream limit changes, carrying the new limit to the snapshot, and keeps what no client renders off the wire", () => {
 
     /* The header renders the limit beside the active count, so a status that changes only the limit must reach every client and the snapshot a connecting
-     * client receives. An identical repeat must not, and neither must a status that differs only in the page count, the memory figures or the uptime, which no
-     * client renders.
+     * client receives. An identical repeat must not, and neither must a status that differs only in the page count or the uptime, which the dedupe leaves out.
      */
     emitSystemStatusChanged(makeSystemStatus({ browser: { connected: true }, streams: { active: 1, limit: 10 } }));
 
@@ -436,10 +436,36 @@ describe("emitSystemStatusChanged", () => {
 
     assert.equal(systemEvents().length, 1, "an identical repeat is suppressed");
 
-    emitSystemStatusChanged({ ...makeSystemStatus({ browser: { connected: true, pageCount: 4 }, streams: { active: 1, limit: 11 } }), memory: { heapUsed: 7, rss: 9 },
-      uptime: 120 });
+    emitSystemStatusChanged({ ...makeSystemStatus({ browser: { connected: true, pageCount: 4 }, streams: { active: 1, limit: 11 } }), uptime: 120 });
 
     assert.equal(systemEvents().length, 1, "a status that differs only in what no client renders is suppressed");
+
+    unsubscribe();
+  });
+
+  test("emits when only the memory moves a whole megabyte, and dedupes the repeat", () => {
+
+    /* The Overview's System card shows the memory in whole megabytes, and the streams route sends the system status each minute while a page holds the stream,
+     * so a status that differs from the cached one only in its memory must reach the page, and its repeat must not, or each minute's send would wake every
+     * client with nothing new.
+     */
+    emitSystemStatusChanged({ ...makeSystemStatus({ browser: { connected: true } }), memory: 100 });
+
+    const events: { event: StatusEventType; data: unknown }[] = [];
+    const unsubscribe = subscribeToStatus((event, data) => {
+
+      events.push({ data, event });
+    });
+    const grown = { ...makeSystemStatus({ browser: { connected: true } }), memory: 101 };
+    const systemEvents = (): unknown[] => events.filter((e) => e.event === "systemStatusChanged").map((e) => e.data);
+
+    emitSystemStatusChanged(grown);
+
+    assert.deepEqual(systemEvents(), [grown], "a whole megabyte more emits one event carrying it");
+
+    emitSystemStatusChanged({ ...makeSystemStatus({ browser: { connected: true } }), memory: 101 });
+
+    assert.equal(systemEvents().length, 1, "and its repeat is suppressed");
 
     unsubscribe();
   });

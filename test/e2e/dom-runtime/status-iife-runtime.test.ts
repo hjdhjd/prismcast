@@ -104,10 +104,10 @@ describe("status/stream: the actions the status display registers", () => {
       ".getAttribute('aria-expanded'), focused: document.activeElement === " + button + " })"), { details: 1, expanded: "true", focused: true });
   });
 
-  test("window.copyOverviewPlaylistUrl reaches the handler body and delegates to ctx.externals.copyToClipboard", async () => {
+  test("a press of Connect a player's Copy reaches copyOverviewAddress and delegates to ctx.externals.copyToClipboard", async () => {
 
-    /* A press of the Overview's Copy button reaches copyOverviewPlaylistUrl through the dispatcher, and the handler must hand the playlist address to the kit's
-     * copyToClipboard the status display wired as its collaborator.
+    /* A press of the Overview's Copy button reaches copyOverviewAddress through the dispatcher, and the handler must hand the address its button names to the
+     * kit's copyToClipboard the status display wired as its collaborator.
      *
      * The page's own copyToClipboard runs under the double of the clipboard it writes to, which records each write, so the row reads the text the handler handed
      * it and the success message it showed for that text.
@@ -130,12 +130,12 @@ describe("status/stream: the actions the status display registers", () => {
       "existing.textContent = 'http://example.test/playlist.m3u';"
     ].join("\n"));
 
-    ctx.evaluate("document.querySelector('[data-click-action=\"" + ACTIONS.copyOverviewPlaylistUrl + "\"]').click()");
+    ctx.evaluate("document.querySelector('[data-click-action=\"" + ACTIONS.copyOverviewAddress + "\"][data-address=\"playlist\"]').click()");
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessClipboardWrites") as string[];
 
-    assert.equal(calls.length, 1, "copyOverviewPlaylistUrl should delegate exactly once to copyToClipboard");
+    assert.equal(calls.length, 1, "copyOverviewAddress should delegate exactly once to copyToClipboard");
 
     const [firstCall] = calls;
 
@@ -168,8 +168,10 @@ describe("status/stream: the header's menus, each a popover its button names", (
 
   test("once the last stream ends, the count names no list, so a press on it opens nothing", async () => {
 
+    // The server's stream opens on its snapshot, which names every stream running, so the stream's arrival and its end follow one.
     await using ctx = await openLandingPage();
 
+    ctx.evaluate("window.harnessDispatch('snapshot', { streams: [], system: " + systemStatus(0) + " })");
     ctx.evaluate("window.harnessDispatch('streamAdded', " + streamPayload("x", { channel: "NBC" }) + ")");
     ctx.evaluate("window.harnessDispatch('systemStatusChanged', " + systemStatus(1) + ")");
 
@@ -297,12 +299,15 @@ describe("status/stream: the active stream count", () => {
 
     /* The restart dialog and the upgrade read the stream count through the reader the status display registers, and neither can be trusted further than the
      * reader itself. The row reaches the count the only way available: the state the reader counts is the status display's own, so the test drives it through
-     * the stream events the display hears rather than reaching around them.
+     * the stream events the display hears rather than reaching around them, a snapshot with no streams first, as the server's stream opens on its snapshot.
      *
      * Tracking matters as much as the initial reading. The reader counts the live state rather than a value captured as the display started, so a snapshot
      * taken once would satisfy the first assertion and still be wrong for every later one. Adding and then removing streams is what separates the two.
      */
     await using ctx = await openLandingPage();
+
+    ctx.evaluate("window.harnessDispatch('snapshot', { streams: [], system: { browser: { captureImpaired: false, connected: true }, memory: 0, " +
+      "streams: { active: 0, limit: 10 } } })");
 
     assert.equal(ctx.evaluate("typeof window.harnessExports.readStreamCount()"), "number", "the count reads as a number");
     assert.equal(ctx.evaluate("window.harnessExports.readStreamCount()"), 0, "a page with no streams reports zero");

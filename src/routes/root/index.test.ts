@@ -1,19 +1,16 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * index.test.ts: Unit tests for the landing page route handler. The module exports setupRootEndpoint, which registers three Express routes plus internal HTML
- * generators for the page header, version display, and changelog modal, and renderVersionHtml, the pure renderer behind the version display. We attach the setup
- * to a real Express app on an OS-assigned port and exercise the routes via HTTP, then assert the rendered HTML body and the JSON envelopes returned by the version
- * endpoints have the expected shape. The renderer is exercised directly, since only a pure call can supply the crafted version strings the network path never
- * produces. The health store is established on a test clock, so a row can render the page while a provider's sign-in needs login and read the login alert the
- * page carries.
+ * generators for the page header and the changelog modal. We attach the setup to a real Express app on an OS-assigned port and exercise the routes via HTTP, then
+ * assert the rendered HTML body and the JSON envelopes returned by the version endpoints have the expected shape. The health store is established on a test
+ * clock, so a row can render the page while a provider's sign-in needs login and read the login alert the page carries.
  */
 import { LOAD_NOTICE_CLASS, LOAD_PENDING_ATTRIBUTE } from "./loadNotice.shared.ts";
+import { MAIN_TABS, MAIN_TAB_GROUP } from "./tabGroups.shared.ts";
 import { after, before, describe, test } from "node:test";
 import { clearSignInNeedsLogin, markSignInNeedsLogin } from "../../config/health.ts";
-import { renderVersionHtml, setupRootEndpoint } from "./index.ts";
 import { ACTIONS } from "../clientActions.shared.ts";
 import type { AddressInfo } from "node:net";
-import { MAIN_TAB_GROUP } from "./tabGroups.shared.ts";
 import { QUESTION_IDS } from "./question.shared.ts";
 import { SHEETS } from "../styles/sheets.ts";
 import type { Server } from "node:http";
@@ -24,6 +21,7 @@ import { closeServer } from "../../testing.helpers.ts";
 import express from "express";
 import { readPageModules } from "../../webui/browserModules.helpers.ts";
 import { renderLoginAlert } from "./loginAlert.ts";
+import { setupRootEndpoint } from "./index.ts";
 import { useHealthStoreOnClock } from "../../config/health.helpers.ts";
 
 // The reference instant the health store's clock starts at.
@@ -149,9 +147,10 @@ describe("setupRootEndpoint", () => {
     assert.equal(res.headers.get("cache-control"), "no-cache");
   });
 
-  test("includes the header with logo, title, and version display", async () => {
+  test("includes the header with logo and title, and the Overview's version display", async () => {
 
-    // The bar is the page's header element. Its static pieces, the brand's logo image and name and the version container, are non-conditional.
+    // The bar is the page's header element. Its static pieces, the brand's logo image and name, are non-conditional, and so is the version container the
+    // Overview's System card holds.
     const body = await (await fetch(urlFor("/"))).text();
 
     assert.match(body, /<header class="header">/, "the bar is the page's header element");
@@ -176,23 +175,25 @@ describe("setupRootEndpoint", () => {
     }
   });
 
-  test("renders the theme control once, as the last of the status group after the stream count, and none in the links' group", async () => {
+  test("renders the theme control once, as the last of the status group after the stream count, and the links in the footer rather than the bar", async () => {
 
-    /* The links' group runs to the tab bar's opening tag, which stands inside the bar after it, and the status group to the bar's close, so the control's button
-     * closing just ahead of the status group's closing tags is the last thing the group holds, in the box it shares with the stream count.
+    /* The status group runs to the bar's close, so the control's button closing just ahead of the status group's closing tags is the last thing the group holds,
+     * in the box it shares with the stream count. The links stand in the footer each tab's panel closes with, and the bar holds none.
      */
     const markup = pageMarkup(await (await fetch(urlFor("/"))).text());
-    const links = markup.slice(markup.indexOf("<div class=\"header-links\">"), markup.indexOf("<div class=\"tab-bar\""));
+    const bar = markup.slice(markup.indexOf("<header class=\"header\">"), markup.indexOf("</header>"));
+    const footer = markup.slice(markup.indexOf("<footer class=\"page-footer\">"), markup.indexOf("</footer>"));
     const status = markup.slice(markup.indexOf("<div id=\"system-status\""), markup.indexOf("</header>"));
     const count = status.indexOf(" id=\"stream-count\"");
     const control = status.indexOf("<button type=\"button\" id=\"theme-toggle\"");
 
     assert.equal((markup.match(/ id="theme-toggle"/g) ?? []).length, 1, "the page renders one theme control");
-    assert.ok(links.startsWith("<div class=\"header-links\">") && links.includes(">More by HJD</a>") && (status.length > 0),
-      "precondition: the page renders the links' group and the status group");
+    assert.ok(footer.startsWith("<footer class=\"page-footer\">") && footer.includes(">GitHub</a>") && footer.includes(">More by HJD</a>") && (status.length > 0),
+      "precondition: the page renders the footer's links and the status group");
     assert.ok((count !== -1) && (control > count), "the control follows the stream count inside the status group");
     assert.match(status.slice(status.indexOf("</button>", control)), /^<\/button>\s*<\/div>\s*<\/div>\s*$/, "the control's button is the last thing the group holds");
-    assert.equal([ "theme-toggle", "theme-choice" ].some((needle) => links.includes(needle)), false, "the links' group holds no theme control");
+    assert.equal([ "GitHub", "More by HJD" ].some((needle) => bar.includes(needle)), false, "the bar holds no link");
+    assert.equal((markup.match(/<footer class="page-footer">/g) ?? []).length, MAIN_TABS.length, "each tab's panel closes with the footer");
   });
 
   test("includes the system status bar with health and stream count placeholders", async () => {
@@ -205,10 +206,10 @@ describe("setupRootEndpoint", () => {
     assert.match(body, /id="stream-count"/);
   });
 
-  test("renders the browser health indicator as a button opening the panel that explains it, its state line naming the Connecting state", async () => {
+  test("renders the browser health indicator as a button opening the panel that explains it, its one line naming the Connecting state", async () => {
 
     // The indicator's dot and text sit inside the button that names the panel, a popover, so a tap on the dot or the text opens it, and the server renders the
-    // Connecting state in the indicator and in the panel's state line, which the status display rewrites with each state it writes.
+    // Connecting state in the indicator and in the panel's one line, which the status display rewrites with each state it writes.
     const body = await (await fetch(urlFor("/"))).text();
     const button = "<button type=\"button\" id=\"health-popover-toggle\" aria-label=\"PrismCast Chrome browser health\" popovertarget=\"health-popover-menu\">" +
       "<span id=\"system-health\"><span class=\"status-dot\" data-health=\"connecting\">&#9679;</span> Connecting...</span></button>";
@@ -216,16 +217,13 @@ describe("setupRootEndpoint", () => {
     const text = menu.replaceAll(/<[^>]*>/g, "").split("\n").filter((line) => line.length > 0);
 
     assert.ok(body.includes("<div class=\"dropdown health-popover\">\n" + button), "the health dropdown opens with its button holding the indicator");
-    assert.ok(menu.includes("Current status: <span id=\"health-popover-state\">Connecting</span>"), "the state line names the Connecting state");
-    // The markup is read with its tags taken out, so each legend row opens with its dot's character reference.
-    assert.deepEqual(text, [ "PrismCast Chrome browser health", "Current status: Connecting", "&#9679;Chrome is connected and ready to capture.",
-      "&#9679;Chrome could not start a capture, and new tunes are refused until it relaunches.", "&#9679;Chrome is offline, or this page's live updates have paused.",
-      "&#9679;This page is connecting to PrismCast." ],
-    "the panel reads its title, its state line and what each color means");
+    assert.ok(menu.includes("<span id=\"health-popover-state\">Connecting</span>"), "the line names the Connecting state");
+    // The markup is read with its tags taken out, so the line opens with its dot's character reference.
+    assert.deepEqual(text, [ "Chrome browser", "&#9679;Connecting. This page is connecting to PrismCast." ], "the panel reads its title and the one line of its state");
 
-    // Each legend row's dot names the state whose color it explains, which the stylesheet draws, so the menu carries no color of its own.
-    assert.deepEqual(Array.from(menu.matchAll(/<span class="status-dot"([^>]*)>&#9679;<\/span>/g), ([ , attributes ]) => attributes),
-      [ " data-health=\"healthy\"", " data-health=\"recovering\"", " data-health=\"error\"", " data-health=\"connecting\"" ], "each legend row's dot names its state");
+    // The line's dot names the state it shows, which the stylesheet draws, so the menu carries no color of its own.
+    assert.deepEqual(Array.from(menu.matchAll(/<span class="status-dot"([^>]*)>&#9679;<\/span>/g), ([ , attributes ]) => attributes), [" data-health=\"connecting\""],
+      "the line's dot names its state");
   });
 
   test("renders the login alert first in the status group with an empty badge and menu while no sign-in needs login", async () => {
@@ -432,10 +430,13 @@ describe("setupRootEndpoint", () => {
 
   test("renders the same HTML body on repeated requests (deterministic page generation)", async () => {
 
-    // The route handler should be deterministic for a given runtime configuration. Two back-to-back requests should produce identical body text. This locks
-    // out accidental Date.now() or random number creep in the page generator.
-    const a = await (await fetch(urlFor("/"))).text();
-    const b = await (await fetch(urlFor("/"))).text();
+    /* The route handler should be deterministic for a given runtime configuration. Two back-to-back requests should produce identical body text. This locks
+     * out accidental Date.now() or random number creep in the page generator. The Overview reads the process's own running time and memory as the page renders,
+     * so the row sets those readings aside and compares the rest.
+     */
+    const steady = (page: string): string => page.replace(/<span class="overview-(?:memory|uptime)">[^<]*<\/span>/g, "");
+    const a = steady(await (await fetch(urlFor("/"))).text());
+    const b = steady(await (await fetch(urlFor("/"))).text());
 
     assert.equal(a, b, "two identical requests should produce identical pages");
   });
@@ -478,63 +479,5 @@ describe("setupRootEndpoint", () => {
     assert.deepEqual(Array.from(offenders).sort(), [],
       "every modifier/action attribute must use a supported event type (click/change/keydown/submit); offenders: " +
       JSON.stringify(Array.from(offenders).sort()));
-  });
-});
-
-describe("renderVersionHtml", () => {
-
-  // A version string carrying markup is the whole point of the renderer being pure: the latest version arrives from the npm registry, and a registry response
-  // that carried this payload would inject it straight into the page header if the renderer trusted the string. The network path never has to produce it for
-  // the escaping to be worth asserting.
-  const HOSTILE_VERSION = "1.2.3<img src=x onerror=1>";
-
-  test("escapes the current version on the no-update branch", () => {
-
-    const html = renderVersionHtml(HOSTILE_VERSION, { latestVersion: null, updateAvailable: false });
-
-    assert.match(html, /&lt;img src=x onerror=1&gt;/, "the markup in the current version must be entity-encoded");
-    assert.doesNotMatch(html, /<img/, "no raw tag may reach the rendered markup");
-  });
-
-  test("escapes both the current version and the latest version on the update branch", () => {
-
-    const html = renderVersionHtml(HOSTILE_VERSION, { latestVersion: HOSTILE_VERSION, updateAvailable: true });
-
-    // Both interpolation sites sit inside the same anchor, so a single unescaped one is enough to break out of the text node. We count the encoded form to
-    // confirm both were escaped rather than just the first.
-    assert.equal((html.match(/&lt;img src=x onerror=1&gt;/g) ?? []).length, 2, "both version strings must be entity-encoded");
-    assert.doesNotMatch(html, /<img/, "no raw tag may reach the rendered markup");
-  });
-
-  test("renders the update anchor with both versions when an update is available", () => {
-
-    // Ordinary semantic versions contain no reserved characters, so escaping is the identity function on them and the markup is exactly what the page header
-    // renders. This is the parity half of the escaping rows: escaping must not alter the shape of the normal case.
-    const html = renderVersionHtml("1.0.0", { latestVersion: "1.1.0", updateAvailable: true });
-
-    assert.match(html, /<span class="version-container">/, "the update branch renders the plain container");
-    assert.match(html, /class="version version-update"/, "the update branch carries the version-update class");
-    assert.match(html, /v1\.0\.0 &rarr; v1\.1\.0/, "both versions render with the arrow separator");
-    assert.match(html, /class="version-check"/, "the refresh button renders on the update branch");
-  });
-
-  test("renders the current-version anchor and no arrow when no update is available", () => {
-
-    const html = renderVersionHtml("1.0.0", { latestVersion: null, updateAvailable: false });
-
-    assert.match(html, /<span class="version-container" id="version-display">/, "the no-update branch renders the identified container");
-    assert.match(html, />v1\.0\.0<\/a>/, "the running version renders as the anchor text");
-    assert.doesNotMatch(html, /&rarr;/, "no arrow separator without an update");
-    assert.doesNotMatch(html, /version-update/, "no update class without an update");
-  });
-
-  test("renders the no-update branch when updateAvailable is true but no latest version was recorded", () => {
-
-    // Boundary: the branch reads the flag and the version together, so a truthy flag with a null version falls through to the current-version form rather than
-    // rendering an anchor that ends in "v null".
-    const html = renderVersionHtml("1.0.0", { latestVersion: null, updateAvailable: true });
-
-    assert.match(html, /id="version-display"/, "a missing latest version falls through to the no-update branch");
-    assert.doesNotMatch(html, /&rarr;/, "no arrow separator without a latest version");
   });
 });

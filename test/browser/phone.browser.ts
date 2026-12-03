@@ -430,7 +430,8 @@ describe("the page at a phone's width in Chrome", () => {
        * read. Each kind of toast shows, one with an action and one marked as work in progress. Each dialog is shown modal on its own. The dialogs the page
        * holds at its own level, apart from every tab's surface, are each read whole as a person meets them: What's new opened by the version link, with its list
        * from an answer given here as the changelog route answers it, since the route reads the project's releases over the network; the page's question with the
-       * words a question writes into it; and Restart Required and Service Login with the words the server renders in them.
+       * words a question writes into it; and Restart Required and Service Login with the words the server renders in them. The Overview opens on its status
+       * line, so its title is a screen reader's alone, which the measurement reads as no box.
        */
       await using row = await openRow(chrome());
       const changelog: Changelog = { displayVersion: "2.0.0", items: [ "Every tab in the new look, at every width from a phone's to a wide window's.",
@@ -645,8 +646,10 @@ describe("the page at a phone's width in Chrome", () => {
         /* eslint-enable no-await-in-loop */
       }
 
-      // What's new, opened by the version link with its list and its Upgrade, then the page's question as the Import Channels question asks it.
-      await row.page.click("[data-click-action=\"" + ACTIONS.openChangelogModal + "\"]");
+      // What's new, opened by the version link the Overview's System card holds, with its list and its Upgrade, then the page's question as the Import Channels
+      // question asks it.
+      await row.page.click(".tab-btn[data-category=\"overview\"]");
+      await row.page.click(".version-container [data-click-action=\"" + ACTIONS.openChangelogModal + "\"]");
       await row.page.waitForSelector("#changelog-modal .changelog-content:not([hidden])");
       findings.push(...(await measure(row, measured, { clearOfTabBar: false, selectors: ["#changelog-modal"] })).map((finding) => "changelog-modal: " + finding));
       await row.page.keyboard.press("Escape");
@@ -1376,21 +1379,28 @@ describe("the page at a phone's width in Chrome", () => {
 
     assert.equal(await row.page.$$eval("#streams-tbody .stream-row", (rows) => rows.length), streams.length, "precondition: the streams table holds each stream");
     assert.equal(await row.page.$$eval("#streams-tbody .details-source", (lines) => lines.length), 2, "precondition: a stream's details list the sources it tried");
-    found.push(...(await measure(row, measured, { clearOfTabBar: false, selectors: [ "#login-alert-lines", "#streams-container", "#panel-overview > .section" ] }))
-      .map((finding) => "Overview: " + finding));
+    found.push(...(await measure(row, measured, { clearOfTabBar: false, selectors: [ "#overview-status", "#overview-get-started", "#overview-attention",
+      "#panel-overview .overview-section" ] })).map((finding) => "Overview: " + finding));
     found.push(...await apart(row, "Overview", "#login-alert-lines .login-alert-row"));
     found.push(...await apart(row, "Overview", "#streams-tbody .stream-row"));
 
-    // The long channel name keeps at least half its card's width and each login line's dot stands on its name's first line, since a name narrowed to a few words
-    // a line and a dot alone above its name are squeezes the measurement does not read.
+    /* The long channel name keeps at least half its card's width, its row's show, running time and clients stand on a line beneath its name, and each login
+     * line's dot stands on its name's first line, since a name narrowed to a few words a line, a row's facts squeezed beside its name and a dot alone above its
+     * name are squeezes the measurement does not read.
+     */
     found.push(...await row.page.evaluate((name) => {
 
       const card = document.getElementById("streams-container");
       const text = Array.from(document.querySelectorAll("#streams-tbody .stream-row .channel-text")).find((each) => each.textContent === name);
       const width = text?.getBoundingClientRect().width ?? 0;
+      const stream = text?.closest(".stream-row");
+      const nameBottom = stream?.querySelector(".stream-info")?.getBoundingClientRect().bottom ?? 0;
+      const beside = [ ".stream-show", ".stream-duration", ".stream-clients" ].filter((cell) => ((stream?.querySelector(cell)?.getBoundingClientRect().top ??
+        0) + 0.5) < nameBottom);
 
-      return (!card || (width < (card.getBoundingClientRect().width / 2))) ?
-        ["Overview: the long channel name is narrowed to " + String(Math.round(width)) + " pixels, under half its card's width."] : [];
+      return [ ...((!card || (width < (card.getBoundingClientRect().width / 2))) ?
+        ["Overview: the long channel name is narrowed to " + String(Math.round(width)) + " pixels, under half its card's width."] : []),
+      ...beside.map((cell) => "Overview: the long channel's " + cell + " stands beside its name rather than beneath it.") ];
     }, LONG_CHANNEL));
     found.push(...(await loginDotsApart(row)).map((finding) => "Overview: " + finding));
 

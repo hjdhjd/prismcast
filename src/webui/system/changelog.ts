@@ -1,24 +1,27 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * changelog.ts: The header's version display: the changelog its version opens, which offers the upgrade when one is available, and the check for updates its
- * refresh button runs.
+ * changelog.ts: What's new, which the System card's version and Needs attention's update row open and which offers the upgrade when one is available, and the
+ * check for updates the System card's Check runs.
  */
 import type { Changelog, VersionCheck } from "../../routes/root/version.shared.ts";
 import { elementIn, pageElement, placeMarkup } from "../kit/dom.ts";
 import { escapeHtml, html, joinMarkup } from "../../utils/markup.shared.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import { UPGRADE_INSTALLED_SENTENCE } from "../../routes/root/overview.shared.ts";
 import { modalDialog } from "../kit/modal.ts";
 import { readBody } from "../kit/answers.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
+import { showToast } from "../kit/toast.ts";
 
-// How long the refresh button shows the outcome of a check that found no update or failed, in milliseconds.
+// How long the Check button shows the outcome of a check that found no update or failed, in milliseconds.
 const CHECK_OUTCOME_MS = 2000;
 
 /**
- * Opens the changelog and fills it with the changes of the version an update would bring, or of the running one, through the one escaper the server and the page
- * share. The upgrade button shows when an update is available. The dialog goes on the page's dialog stack once its loading state is drawn, so its first focus
- * lands on a control it shows, and its close gives the focus back to the control that opened it.
- * @param opener - The control that opened it, the header's version link.
+ * Opens the changelog and fills it with the changes of the release an upgrade from the page installed while its restart is owed, of the version an update would
+ * bring, or of the running one, through the one escaper the server and the page share. The upgrade button shows while an update is on offer, which none is
+ * while a restart is owed. The dialog goes on the page's dialog stack once its loading state is drawn, so its first focus lands on a control it shows, and its
+ * close gives the focus back to the control that opened it.
+ * @param opener - The control that opened it: the System card's What's new, or an update row's.
  */
 export async function openChangelogModal(opener?: HTMLElement): Promise<void> {
 
@@ -74,8 +77,9 @@ export function closeChangelogModal(): void {
 }
 
 /**
- * Checks for an update. A newer version shows on the version display in place, from the running version to the new one, and a check that finds none or fails
- * marks the refresh button for a moment.
+ * Checks for an update. A newer version reaches every open page through the Overview's facts, which the check's result refreshes, so the System card and Needs
+ * attention say it, and a check that finds none or fails marks the Check button for a moment. While an upgrade from the page waits on its restart, the check
+ * finds no update and says the upgrade is installed in a toast rather than marking the button up to date, since the running release is the earlier one.
  */
 export async function checkForUpdates(): Promise<void> {
 
@@ -95,15 +99,14 @@ export async function checkForUpdates(): Promise<void> {
 
     button.classList.remove("checking");
 
-    if(check.updateAvailable && check.latestVersion) {
+    if(check.updateAvailable) {
 
-      const version = pageElement(".version-container .version", HTMLElement);
+      return;
+    }
 
-      if(!version.classList.contains("version-update")) {
+    if(check.upgradeRestartOwed) {
 
-        version.textContent = "v" + String(check.currentVersion) + " → v" + check.latestVersion;
-        version.classList.add("version-update");
-      }
+      showToast(UPGRADE_INSTALLED_SENTENCE, { type: "info" });
 
       return;
     }
@@ -115,7 +118,7 @@ export async function checkForUpdates(): Promise<void> {
     }, CHECK_OUTCOME_MS);
   } catch(error) {
 
-    // eslint-disable-next-line no-console -- The refresh button marks the failure, so the console alone carries why.
+    // eslint-disable-next-line no-console -- The Check button marks the failure, so the console alone carries why.
     console.error("Update check failed.", error);
     button.classList.remove("checking");
     button.classList.add("check-error");
@@ -127,7 +130,7 @@ export async function checkForUpdates(): Promise<void> {
 }
 
 /**
- * Starts the version display: the actions of its version, its refresh button and the changelog's Close.
+ * Starts What's new and the check for updates: the actions of What's new, the Check button and the changelog's Close.
  */
 export function startChangelog(): void {
 

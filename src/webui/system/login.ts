@@ -14,8 +14,8 @@ import { registerAction } from "../kit/actionRegistry.ts";
 import { showToast } from "../kit/toast.ts";
 
 /* The client is one object, as the channel table is, whose methods start a login, dismiss a login alert and end login mode. The status poll's handle and the
- * helpers those methods share are this module's own, and the one member of the client another module reaches is the exported endLoginMode, the end request the
- * box's Done sends. A login it starts shows the login box over whichever tab is showing, and the status poll hides the box when the session ends elsewhere, by a
+ * helpers those methods share are this module's own, and endLoginMode is the module's exported end request, which the box's Done sends through the client's
+ * end. A login it starts shows the login box over whichever tab is showing, and the status poll hides the box when the session ends elsewhere, by a
  * closed login tab or its timeout. The poll's handle is the client's one piece of state. A login start that opens the login box goes through the one start, a
  * channel's Log in and the login alert's alike, so each takes the same answers and opens the same box; Service Setup's login step keeps its own path, showing its
  * wizard's waiting step in place of the box, and ends login mode through endLoginMode, so every end says why when it does not go through.

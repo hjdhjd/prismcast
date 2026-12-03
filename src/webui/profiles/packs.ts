@@ -12,7 +12,7 @@ import type { Nullable } from "../../types/common.shared.ts";
 import { PROFILE_EXPORT_DIALOG_ID } from "../../routes/config/services.shared.ts";
 import { applyProfilePanel } from "./panel.ts";
 import { modalDialog } from "../kit/modal.ts";
-import { plural } from "../kit/words.ts";
+import { plural } from "../../utils/words.shared.ts";
 import { queueServicesSave } from "../services/saveQueue.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 import { showToast } from "../kit/toast.ts";

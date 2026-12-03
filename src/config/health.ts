@@ -1,7 +1,8 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * health.ts: Source health, sign-in state, and delivered-size state persistence for PrismCast.
+ * health.ts: Source health, sign-in state, delivered-size state and Chrome's version persistence for PrismCast.
  */
+import type { ChromeVersionRecord, SourceBand } from "./health.shared.ts";
 import { DELTA_ELIGIBLE_BINDING_KEYS, SERVICE_ASKS, largerSize, pixelArea, sameSize } from "../types/index.ts";
 import { LOG, assertNever, getPackageVersion, isPlainObject, ownEntry, runOutsideStreamContext } from "../utils/index.ts";
 import type { Nullable, PixelSize, ResolvedChannel, ServiceAsk, SignIn, SignInSubject } from "../types/index.ts";
@@ -9,7 +10,6 @@ import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
 import type { Clock } from "homebridge-plugin-utils";
 import { EventEmitter } from "node:events";
 import type { Migration } from "./persistence.ts";
-import type { SourceBand } from "./health.shared.ts";
 import { createFileStore } from "./persistence.ts";
 import { getHealthFilePath } from "./paths.ts";
 import { getSignInForDomain } from "../providers/index.ts";
@@ -117,6 +117,14 @@ import { tuningOf } from "./channelIdentity.ts";
  *    Downgrade note: a binary of schema 8 that predates the entry drops it at its next write, so one more TV Everywhere login runs at the next lapse. One that
  *    predates the end's instant, version and retries drops those at its next write, so the next upgrade reads each end it kept as another version's and retries
  *    it at once.
+ *
+ * 6. Chrome's version - the version the last launch reported, with the last upgrade a launch saw: the version kept before it and when. Chrome upgrades
+ *    itself and can change whenever PrismCast starts it, so each launch notes its version here and the record outlives a restart, which is what lets a later
+ *    launch know an upgrade happened. No TTL applies, since a version stands until a launch reports another, and a launch reporting the kept version changes
+ *    nothing.
+ *
+ *    Downgrade note: an older binary writing a v9 health file emits only the maps it knows, so it drops the record, and the next upgrade's first launch keeps its
+ *    version with no upgrade, as a first launch does.
  *
  * State is persisted to health.json in the data directory with a 2-second debounce to avoid excessive writes during rapid tune attempts. In the file a sign-in
  * record holds one entry under its id in the signIns map, its state, its attempt record and its link entry, and a site one entry under its domain in the sites
@@ -381,6 +389,10 @@ interface SiteContainer {
 }
 
 interface HealthState {
+
+  // The version of Chrome the last launch reported, with the last upgrade a launch saw, or null until a launch has reported one. A version stands until a launch
+  // reports another, so no TTL reaches it.
+  chrome: Nullable<ChromeVersionRecord>;
 
   // The delivered-size records, keyed by source key. They carry no timestamp, so no TTL reaches them.
   deliveredSizes: Record<string, DeliveredSizeEntry>;
@@ -767,6 +779,9 @@ const siteLinks = new Map<string, LinkEntry>();
 const linksOf = (subject: SignInSubject): readonly [Map<string, LinkEntry>, string] => (subject.kind === "signIn") ? [ signInLinks, subject.id ] :
   [ siteLinks, subject.domain ];
 
+// The version of Chrome the last launch reported, with the last upgrade a launch saw, or null until a launch has reported one. A launch's note replaces it whole.
+let chromeVersion: Nullable<ChromeVersionRecord> = null;
+
 /* Each source's lapse one-shot, keyed by source key, armed at the next moment the source's band or results move with no write. A write arms its source's again,
  * the removal of a source's entry disposes it, and a load disposes every one before it reads.
  */
@@ -796,11 +811,12 @@ let healthStateLoaded = false;
 
 /* The change version and the persisted version, which let an immediate write skip when nothing changed since the last write landed, and tell recordLoginAttempt
  * whether a landed write copied the maps at or after its record. The change version counts the changes the maps have taken: every arm of the debounce bumps it,
- * every result, delivery, sign-in state change, delivered-size record, and lift or end of an attempt record arms one, an attempt record, written at once rather
- * than armed, bumps it as an arm does, and the load bumps it too, because the load re-derives the file in memory. The prune and the read-path deletions arm
- * nothing, so they reach disk with the next write, each deleting an entry the next load or read deletes again. The persisted version is the change version the
- * last landed write read as it copied the maps, and null until a write has landed, so an immediate write made before any has landed reaches the load gate
- * rather than skipping on a comparison. A failed write never advances it, so the versions stay apart and the next immediate write retries the write.
+ * every result, delivery, sign-in state change, delivered-size record, lift or end of an attempt record, and change of Chrome's version arms one, an attempt
+ * record, written at once rather than armed, bumps it as an arm does, and the load bumps it too, because the load re-derives the file in memory. The prune and
+ * the read-path deletions arm nothing, so they reach disk with the next write, each deleting an entry the next load or read deletes again. The persisted
+ * version is the change version the last landed write read as it copied the maps, and null until a write has landed, so an immediate write made before any has
+ * landed reaches the load gate rather than skipping on a comparison. A failed write never advances it, so the versions stay apart and the next immediate write
+ * retries the write.
  */
 let healthVersion = 0;
 let persistedVersion: Nullable<number> = null;
@@ -861,8 +877,9 @@ const pruneExpiredEntries = (): void => {
  *       and delivery under the binding its channel composes under the current names.
  *   8 - Sign-in state by subject. A top-level signIns map holds one entry per sign-in record, by its id, with its state and its attempt record, and a top-level
  *       sites map one entry per site, by its domain, with its state, in place of the domains and loginAttempts maps.
+ *   9 - Chrome's version. A top-level chrome record holds the version the last launch reported and the last upgrade a launch saw.
  */
-const CURRENT_HEALTH_SCHEMA_VERSION = 8;
+const CURRENT_HEALTH_SCHEMA_VERSION = 9;
 
 /**
  * Reads a v4 channel record as the result it becomes on the source it names, or null when the record cannot say where or when its tune ended: a source, domain or
@@ -1079,6 +1096,18 @@ const healthMigrations: Record<number, Migration<HealthState>> = {
       delete legacy.loginAttempts;
     },
     description: "File sign-in state by sign-in record and site, and automatic login attempt records by sign-in record"
+  },
+
+  9: {
+
+    apply: (data: HealthState): void => {
+
+      /* Cast to the pre-migration shape: a v8 file predates the record. The parser defaults it too, so over a parsed file this step's lasting effect is the
+       * version stamp and the audit-trail entry, and the assignment states the shape the step adds beside the step that adds it.
+       */
+      (data as Partial<HealthState>).chrome ??= null;
+    },
+    description: "Add the Chrome version record"
   }
 };
 
@@ -1087,18 +1116,35 @@ const healthMigrations: Record<number, Migration<HealthState>> = {
  */
 const mapOrEmpty = <T>(value: Record<string, T> | undefined): Record<string, T> => isPlainObject(value) ? value : {};
 
+/* Reads the Chrome version record of a parsed health.json: its version where it is a non-empty string, and its upgrade where the upgrade names a version and a
+ * finite instant. Any other value reads as no record, and a malformed upgrade as none beside a readable version, so a hand edit never stops a launch's note.
+ */
+const adoptChromeVersion = (value: unknown): Nullable<ChromeVersionRecord> => {
+
+  if(!isPlainObject(value) || !isEntryText(value["version"])) {
+
+    return null;
+  }
+
+  const version = value["version"];
+  const upgrade = value["upgrade"];
+
+  return (isPlainObject(upgrade) && isEntryText(upgrade["from"]) && isTimestamp(upgrade["at"])) ?
+    { upgrade: { at: upgrade["at"], from: upgrade["from"] }, version } : { version };
+};
+
 /* Transactional store for health.json. The parser tolerates the absence of any top-level data field so older files (and partial writes from prior versions
- * predating those keys) load cleanly, and reads a map that is not a plain object as an empty one, so no migration or load step throws on it. Legacy bare-number
- * sign-in states pass through the parser unmodified - the framework runs migrations after parse, so the v1 to v2 migration is what transforms them - and so do
- * a file's legacy maps, which the schema steps read. The beforeWrite hook emits framework metadata alongside the data; data fields are emitted unconditionally
- * since the runtime always populates them on every flush, and a legacy map is never emitted.
+ * predating those keys) load cleanly, and reads a map that is not a plain object as an empty one and a Chrome version record it cannot read as none, so no
+ * migration or load step throws on it. Legacy bare-number sign-in states pass through the parser unmodified - the framework runs migrations after parse, so the
+ * v1 to v2 migration is what transforms them - and so do a file's legacy maps, which the schema steps read. The beforeWrite hook emits framework metadata
+ * alongside the data; data fields are emitted unconditionally since the runtime always populates them on every flush, and a legacy map is never emitted.
  */
 const healthStore = createFileStore<HealthState>({
 
   beforeWrite: (data: HealthState): unknown => {
 
-    const output: Record<string, unknown> = { deliveredSizes: data.deliveredSizes, schemaVersion: data.schemaVersion, signIns: data.signIns, sites: data.sites,
-      sources: data.sources };
+    const output: Record<string, unknown> = { chrome: data.chrome, deliveredSizes: data.deliveredSizes, schemaVersion: data.schemaVersion, signIns: data.signIns,
+      sites: data.sites, sources: data.sources };
 
     if(data.migrationsApplied.length > 0) {
 
@@ -1108,8 +1154,8 @@ const healthStore = createFileStore<HealthState>({
     return output;
   },
   currentSchemaVersion: CURRENT_HEALTH_SCHEMA_VERSION,
-  defaultValue: (): HealthState => ({ deliveredSizes: {}, migrationsApplied: [], schemaVersion: CURRENT_HEALTH_SCHEMA_VERSION, signIns: {}, sites: {},
-    sources: {} }),
+  defaultValue: (): HealthState => ({ chrome: null, deliveredSizes: {}, migrationsApplied: [], schemaVersion: CURRENT_HEALTH_SCHEMA_VERSION, signIns: {},
+    sites: {}, sources: {} }),
   getSchemaVersion: (data: HealthState): number => data.schemaVersion,
   label: "health state",
   migrations: healthMigrations,
@@ -1139,6 +1185,7 @@ const healthStore = createFileStore<HealthState>({
 
     const state: LegacyHealthState = {
 
+      chrome: adoptChromeVersion(parsed.chrome),
       deliveredSizes: mapOrEmpty(parsed.deliveredSizes),
       migrationsApplied,
       schemaVersion,
@@ -1228,6 +1275,7 @@ export async function loadHealthState(definedSourceKeys: Nullable<ReadonlySet<st
   loginAttempts.clear();
   signInLinks.clear();
   siteLinks.clear();
+  chromeVersion = null;
 
   /* A read that failed, or found no usable copy of the file, leaves the maps empty and the write chokepoint shut, for the reason healthStateLoaded states. A mark
    * made from here on lives in memory alone, and the file is left as it is for a person, after the store's own line about the read. A later load that reads the
@@ -1241,6 +1289,8 @@ export async function loadHealthState(definedSourceKeys: Nullable<ReadonlySet<st
 
     return;
   }
+
+  chromeVersion = result.data.chrome;
 
   for(const [ key, value ] of Object.entries(result.data.sources)) {
 
@@ -1378,6 +1428,7 @@ async function writeHealthState(): Promise<boolean> {
   await healthStore.mutate((state) => {
 
     writtenVersion = healthVersion;
+    state.chrome = chromeVersion;
     state.deliveredSizes = Object.fromEntries(deliveredSizes);
     state.signIns = composeSignInEntries();
     state.sites = composeSiteEntries();
@@ -1392,9 +1443,9 @@ async function writeHealthState(): Promise<boolean> {
 /**
  * Arms the debounced write of the in-memory health state to health.json. Debounced - multiple calls within FLUSH_DELAY are coalesced into a single write, and the
  * registry's replace-on-register rule under one key is the debounce itself: a second arm inside the window retires the first. Every result, delivery, sign-in
- * state change, delivered-size record, and lift or end of an attempt record arms through here, so the arm is where each of them bumps the change version; the
- * prune and the read-path deletions arm nothing and reach disk with the next write. The write the timer starts becomes the module's pending write, which every
- * immediate write awaits, and the store's serialization queue runs it behind any write still in flight.
+ * state change, delivered-size record, lift or end of an attempt record, and change of Chrome's version arms through here, so the arm is where each of them
+ * bumps the change version; the prune and the read-path deletions arm nothing and reach disk with the next write. The write the timer starts becomes the
+ * module's pending write, which every immediate write awaits, and the store's serialization queue runs it behind any write still in flight.
  */
 function flushHealthState(): void {
 
@@ -1866,6 +1917,39 @@ Nullable<{ source: string; status: HealthStatus; timestamp: number }> {
   }
 
   return newest ? { source: newest.source, status: (newest.result.outcome === "played") ? "success" : "failed", timestamp: newest.result.at } : null;
+}
+
+/**
+ * Reads whether any tune was made and whether any played, from every source's results: a result of any outcome is a tune made, and a played result a tune that
+ * played. A result past HEALTH_TTL counts for neither, so each answer lapses as the results it read do. Emits no health event.
+ * @returns Whether any tune was made, and whether any played.
+ */
+export function readTuneHistory(): { readonly made: boolean; readonly played: boolean } {
+
+  const now = healthClock.now();
+
+  let made = false;
+
+  for(const { results } of sourceHealth.values()) {
+
+    for(const { at, outcome } of results) {
+
+      if(isHealthExpired(at, now)) {
+
+        continue;
+      }
+
+      // A played result answers that a tune was made and that one played, so the walk ends at the first one.
+      if(outcome === "played") {
+
+        return { made: true, played: true };
+      }
+
+      made = true;
+    }
+  }
+
+  return { made, played: false };
 }
 
 /**
@@ -2509,6 +2593,44 @@ export function getSubjectsWithTvEverywhereLoginEnds(): SignInSubject[] {
 export function isHealthStateLoaded(): boolean {
 
   return healthStateLoaded;
+}
+
+/**
+ * Notes the version of the Chrome a launch brought up against the one health.json keeps. The kept version changes nothing and writes nothing. With none kept,
+ * as at the first launch after an install, the launch keeps its version with no upgrade and logs nothing, having nothing to compare. Any other version
+ * replaces the kept one with the upgrade from it, stamped on the store's clock, and one line logs the kept version and the new one. The record reaches
+ * health.json with the debounce, and emits no health event.
+ * @param version - The version the launch reported.
+ */
+export function noteChromeLaunchVersion(version: string): void {
+
+  const kept = chromeVersion;
+
+  if(kept?.version === version) {
+
+    return;
+  }
+
+  if(kept === null) {
+
+    chromeVersion = { version };
+  } else {
+
+    chromeVersion = { upgrade: { at: healthClock.now(), from: kept.version }, version };
+
+    LOG.info("Chrome was upgraded from %s to %s.", kept.version, version);
+  }
+
+  flushHealthState();
+}
+
+/**
+ * Returns the version of Chrome the last launch reported, with the last upgrade a launch saw, as health.json keeps them.
+ * @returns The record, or null until a launch has reported a version.
+ */
+export function getChromeVersionRecord(): Nullable<ChromeVersionRecord> {
+
+  return chromeVersion;
 }
 
 /**

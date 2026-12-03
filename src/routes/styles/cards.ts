@@ -27,15 +27,15 @@ export function generateCardStyles(): string {
 
     /* A card is the card surface ringed by the hairline over a near shade and a far one, at the card radius, which clips what the card holds. A surface joins it
      * by the card class wherever its own rule would otherwise restate the look, or by its own name here where its markup is held whole: the channel table's
-     * scroll box and a reference table's, which each scroll what they hold rather than clipping it, the log viewer, which scrolls its lines too and takes the
-     * card's corners and ring on the dark surface its own rule gives it, and the Overview's login lines while they hold a line.
+     * scroll box and a reference table's, which each scroll what they hold rather than clipping it, and the log viewer, which scrolls its lines too and takes the
+     * card's corners and ring on the dark surface its own rule gives it.
      */
     ".card { overflow: hidden; }",
-    ".card, .channel-table-wrapper, .table-scroll, .log-viewer, #login-alert-lines:not(:empty) { border-radius: var(--radius-card); " +
+    ".card, .channel-table-wrapper, .table-scroll, .log-viewer { border-radius: var(--radius-card); " +
       "box-shadow: 0 0 0 1px var(--border-hairline), 0 1px 2px var(--shadow-card-near), 0 6px 20px var(--shadow-card-far); }",
-    ".card, .channel-table-wrapper, .table-scroll, #login-alert-lines:not(:empty) { background: var(--surface-card); }",
+    ".card, .channel-table-wrapper, .table-scroll { background: var(--surface-card); }",
 
-    // A login row, which the bar's login menu, the Overview's lines and a source panel each draw: the service, its words and its buttons on one line.
+    // A login row, which the bar's login menu, the Overview's Needs attention and a source panel each draw: the service, its words and its buttons on one line.
     ".login-alert-row { display: flex; align-items: center; gap: 12px; padding: 6px 12px; font-size: var(--type-control); white-space: nowrap; }",
     ".login-alert-service { color: var(--text-primary); font-weight: 600; }",
     ".login-alert-actions { display: inline-flex; gap: 6px; margin-left: auto; }",

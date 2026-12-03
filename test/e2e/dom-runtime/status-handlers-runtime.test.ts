@@ -53,7 +53,7 @@ const { generateBadge } = await import("../../../src/routes/components.shared.ts
 const NATIVE_BANDWIDTH = 5000000;
 
 // The login alert's view while the alert names no service, the view the server sends after the last dismissal.
-const EMPTY_LOGIN_ALERT: LoginAlertView = { badge: "", lines: html(), menu: html(), serviceLogins: {} };
+const EMPTY_LOGIN_ALERT: LoginAlertView = { badge: "", count: 0, lines: html(), menu: html(), serviceLogins: {} };
 
 /**
  * Recorded invocation log for the stubbed externals. Tests inspect this to assert that handlers delegated to the right collaborator with the right arguments.
@@ -329,10 +329,14 @@ describe("status/handlers: createInitialState", () => {
       hiddenSince: 0,
       lastStatusEventTime: 0,
       loginCheckToasts: new Map(),
+      loginCount: 0,
+      overviewFacts: null,
       popoverRenderPending: false,
       streamData: {},
+      streamsKnown: false,
       systemData: null,
-      tableRenderPending: false
+      tableRenderPending: false,
+      uptime: null
     });
   });
 
@@ -728,38 +732,32 @@ describe("status/handlers: formatClients (pure)", () => {
   });
 });
 
-describe("status/handlers: renderHealthCellContent (pure)", () => {
+describe("status/handlers: renderHealthCellContent and formatClientCount (pure)", () => {
 
-  test("no client indicator when clientCount is 0; just the badge", () => {
+  test("no client count when clientCount is 0, and the health cell holds just the badge", () => {
 
-    /* The client-count chip is gated on clientCount > 0. Asserting the negative case ensures an empty stream doesn't render a stray '&#9673; 0' marker.
+    /* The clients cell's words are gated on clientCount > 0. Asserting the negative case ensures an empty stream doesn't render a stray '0 clients'.
      */
-    const html = handlers.renderHealthCellContent(makeStream({ clientCount: 0 }));
+    const stream = makeStream({ clientCount: 0 });
 
-    assert.ok(!html.includes("client-count"), "no client-count chip when clientCount is 0");
-    assert.match(html, /Healthy/);
+    assert.equal(handlers.formatClientCount(stream), "", "no client count when clientCount is 0");
+    assert.match(handlers.renderHealthCellContent(stream), /Healthy/);
   });
 
-  test("singular 'client' tooltip on the chip when clientCount is 1", () => {
+  test("singular 'client' when clientCount is 1", () => {
 
-    /* The title attribute carries the count + 'client'/'clients'. Asserting the singular case covers the agreement branch.
-     */
-    const html = handlers.renderHealthCellContent(makeStream({ clientCount: 1 }));
-
-    assert.match(html, /title="1 client"/);
-    assert.match(html, /class="client-count"/);
+    // The words carry the count + 'client'/'clients'. Asserting the singular case covers the agreement branch.
+    assert.equal(handlers.formatClientCount(makeStream({ clientCount: 1 })), "1 client");
   });
 
-  test("plural 'clients' tooltip when clientCount is greater than 1", () => {
+  test("plural 'clients' when clientCount is greater than 1", () => {
 
-    const html = handlers.renderHealthCellContent(makeStream({ clientCount: 4 }));
-
-    assert.match(html, /title="4 clients"/);
+    assert.equal(handlers.formatClientCount(makeStream({ clientCount: 4 })), "4 clients");
   });
 
   test("recovering streams pick up the level-specific label via getHealthBadge", () => {
 
-    /* The renderer composes the chip and the badge. We assert the composition - a recovering stream at level 3 must surface 'Reloading player' inside the cell.
+    /* The renderer draws the badge. We assert it - a recovering stream at level 3 must surface 'Reloading player' inside the cell.
      */
     const html = handlers.renderHealthCellContent(makeStream({ escalationLevel: 3, health: "recovering" }));
 
@@ -1034,7 +1032,7 @@ describe("status/handlers: updateSystemStatus (DOM mutator)", () => {
 
       await using ctx = await createDomTestContext();
       const harness = makeHandlerContext(asDomDocument(ctx), { state: { systemData: { browser: { captureImpaired: false, connected: true },
-        streams: { active: 0, limit: 5 } } } });
+        memory: 0, streams: { active: 0, limit: 5 } } } });
 
       handlers.updateSystemStatus(harness.ctx);
 
@@ -1056,7 +1054,7 @@ describe("status/handlers: updateSystemStatus (DOM mutator)", () => {
 
       await using ctx = await createDomTestContext();
       const harness = makeHandlerContext(asDomDocument(ctx), { state: { systemData: { browser: { captureImpaired: false, connected: false },
-        streams: { active: 0, limit: 5 } } } });
+        memory: 0, streams: { active: 0, limit: 5 } } } });
 
       handlers.updateSystemStatus(harness.ctx);
 
@@ -1077,7 +1075,7 @@ describe("status/handlers: updateSystemStatus (DOM mutator)", () => {
 
       await using ctx = await createDomTestContext();
       const harness = makeHandlerContext(asDomDocument(ctx), { state: { systemData: { browser: { captureImpaired: true, connected: true },
-        streams: { active: 1, limit: 5 } } } });
+        memory: 0, streams: { active: 1, limit: 5 } } } });
 
       handlers.updateSystemStatus(harness.ctx);
 
@@ -1103,7 +1101,7 @@ describe("status/handlers: updateSystemStatus (DOM mutator)", () => {
 
       await using ctx = await createDomTestContext();
       const harness = makeHandlerContext(asDomDocument(ctx), { state: { systemData: { browser: { captureImpaired: true, connected: false },
-        streams: { active: 0, limit: 5 } } } });
+        memory: 0, streams: { active: 0, limit: 5 } } } });
 
       handlers.updateSystemStatus(harness.ctx);
 
@@ -1121,7 +1119,7 @@ describe("status/handlers: updateSystemStatus (DOM mutator)", () => {
 
       await using ctx = await createDomTestContext();
       const harness = makeHandlerContext(asDomDocument(ctx), { state: { systemData: { browser: { captureImpaired: false, connected: true },
-        streams: { active: 3, limit: 8 } } } });
+        memory: 0, streams: { active: 3, limit: 8 } } } });
 
       handlers.updateSystemStatus(harness.ctx);
 
@@ -1145,7 +1143,7 @@ describe("status/handlers: updateSystemStatus (DOM mutator)", () => {
       asDomDocument(ctx).getElementById("stream-popover-menu")?.showPopover();
 
       const harness = makeHandlerContext(asDomDocument(ctx), { state: { systemData: { browser: { captureImpaired: false, connected: true },
-        streams: { active: 0, limit: 5 } } } });
+        memory: 0, streams: { active: 0, limit: 5 } } } });
 
       handlers.updateSystemStatus(harness.ctx);
 
@@ -1154,20 +1152,22 @@ describe("status/handlers: updateSystemStatus (DOM mutator)", () => {
     })();
   });
 
-  // Each browser state the indicator shows, with the health state its dot names and the name the health panel's state line takes for it.
-  for(const { browser, health, name } of [
-    { browser: { captureImpaired: false, connected: true }, health: "healthy", name: "Ready" },
-    { browser: { captureImpaired: false, connected: false }, health: "error", name: "Chrome offline" },
-    { browser: { captureImpaired: true, connected: true }, health: "recovering", name: "Chrome relaunch pending" }
+  // Each browser state the indicator shows, with the health state its dot names and the name and sentence the health panel's one line takes for it, as the
+  // Overview names the same states.
+  for(const { browser, health, name, sentence } of [
+    { browser: { captureImpaired: false, connected: true }, health: "healthy", name: "Ready", sentence: "Chrome is connected and ready to capture." },
+    { browser: { captureImpaired: false, connected: false }, health: "error", name: "Offline", sentence: "PrismCast has no running Chrome to capture with." },
+    { browser: { captureImpaired: true, connected: true }, health: "recovering", name: "Relaunch pending",
+      sentence: "Chrome could not start a capture, and new tunes are refused until it relaunches." }
   ]) {
 
-    test("names the " + name + " state in the health panel's state line as it writes the indicator's dot", () => {
+    test("names the " + name + " state in the health panel's line as it writes the indicator's dot", () => {
 
       // The server renders the line as Connecting, so a write that missed the line would leave it reading Connecting beside a dot that has moved on.
       return (async (): Promise<void> => {
 
         await using ctx = await createDomTestContext();
-        const harness = makeHandlerContext(asDomDocument(ctx), { state: { systemData: { browser, streams: { active: 0, limit: 5 } } } });
+        const harness = makeHandlerContext(asDomDocument(ctx), { state: { systemData: { browser, memory: 0, streams: { active: 0, limit: 5 } } } });
 
         assert.equal(ctx.document.getElementById("health-popover-state")?.textContent, "Connecting", "precondition: the server renders the Connecting state");
 
@@ -1175,9 +1175,11 @@ describe("status/handlers: updateSystemStatus (DOM mutator)", () => {
 
         assert.ok((ctx.document.getElementById("system-health")?.innerHTML ?? "").startsWith("<span class=\"status-dot\" data-health=\"" + health + "\">"),
           "the indicator's dot names the state whose color it takes");
-        assert.equal(ctx.document.getElementById("health-popover-state")?.textContent, name, "the state line names the state");
-        assert.equal(ctx.document.getElementById("health-popover-state")?.parentElement?.textContent, "Current status: " + name,
-          "the line reads its label, then the state");
+        assert.equal(ctx.document.getElementById("health-popover-state")?.textContent, name, "the line names the state");
+        assert.equal(ctx.document.getElementById("health-popover-line")?.querySelector(".status-dot")?.getAttribute("data-health"), health,
+          "the line's dot names the state");
+        assert.equal(ctx.document.getElementById("health-popover-line")?.textContent, "●" + name + ". " + sentence,
+          "the line reads its dot, the state and what it means");
       })();
     });
   }
@@ -1388,7 +1390,7 @@ describe("status/handlers: renderStreamsTable (DOM mutator)", () => {
       const tbody = ctx.document.getElementById("streams-tbody");
 
       assert.match(tbody?.innerHTML ?? "", /class="empty-row"/);
-      assert.match(tbody?.innerHTML ?? "", /No active streams/);
+      assert.match(tbody?.innerHTML ?? "", /No streams are playing/);
     })();
   });
 
@@ -2358,7 +2360,7 @@ describe("status/handlers: handleSnapshot (SSE handler)", () => {
       const snapshot: SnapshotView = {
 
         streams: [makeStream({ channel: "NBC", id: "1" })],
-        system: { browser: { captureImpaired: false, connected: true }, streams: { active: 1, limit: 5 } }
+        system: { browser: { captureImpaired: false, connected: true }, memory: 0, streams: { active: 1, limit: 5 } }
       };
 
       handlers.handleSnapshot(snapshot, harness.ctx);
@@ -2387,7 +2389,7 @@ describe("status/handlers: handleSnapshot (SSE handler)", () => {
 
         channelPatch,
         streams: [],
-        system: { browser: { captureImpaired: false, connected: true }, streams: { active: 0, limit: 5 } }
+        system: { browser: { captureImpaired: false, connected: true }, memory: 0, streams: { active: 0, limit: 5 } }
       };
 
       handlers.handleSnapshot(snapshot, harness.ctx);
@@ -2406,7 +2408,7 @@ describe("status/handlers: handleSnapshot (SSE handler)", () => {
       const snapshot: SnapshotView = {
 
         streams: [],
-        system: { browser: { captureImpaired: false, connected: true }, streams: { active: 0, limit: 5 } }
+        system: { browser: { captureImpaired: false, connected: true }, memory: 0, streams: { active: 0, limit: 5 } }
       };
 
       handlers.handleSnapshot(snapshot, harness.ctx);
@@ -2423,7 +2425,7 @@ describe("status/handlers: handleSnapshot (SSE handler)", () => {
       await using ctx = await createDomTestContext();
       const harness = makeHandlerContext(asDomDocument(ctx));
       const view = renderLoginAlert([{ name: "Fios TV", tag: "fios" }]);
-      const system = { browser: { captureImpaired: false, connected: true }, streams: { active: 0, limit: 5 } };
+      const system = { browser: { captureImpaired: false, connected: true }, memory: 0, streams: { active: 0, limit: 5 } };
 
       handlers.handleSnapshot({ loginAlert: view, streams: [], system }, harness.ctx);
 
@@ -2440,7 +2442,7 @@ describe("status/handlers: handleSnapshot (SSE handler)", () => {
    * dismissed, its hold dropped and the Browse window's login card told the check ended, a listed check holding nothing shows its Checking through
    * handleLoginCheck, and a hold the list keeps is left as it is.
    */
-  const SYSTEM = { browser: { captureImpaired: false, connected: true }, streams: { active: 0, limit: 5 } };
+  const SYSTEM = { browser: { captureImpaired: false, connected: true }, memory: 0, streams: { active: 0, limit: 5 } };
   const FIOS_CHECKING = renderLoginCheck({ service: "fios", state: "checking" });
 
   test("drops a held login check pop-up the snapshot does not list, its hold gone, so a later snapshot listing the service shows it", () => {
@@ -2750,7 +2752,7 @@ describe("status/handlers: handleSystemStatusChanged (SSE handler)", () => {
       await using ctx = await createDomTestContext();
       const harness = makeHandlerContext(asDomDocument(ctx));
 
-      handlers.handleSystemStatusChanged({ browser: { captureImpaired: false, connected: false }, streams: { active: 2, limit: 10 } }, harness.ctx);
+      handlers.handleSystemStatusChanged({ browser: { captureImpaired: false, connected: false }, memory: 0, streams: { active: 2, limit: 10 } }, harness.ctx);
 
       assert.equal(harness.ctx.state.systemData?.browser.connected, false);
       assert.match(ctx.document.getElementById("system-health")?.innerHTML ?? "", /Chrome offline/);
@@ -2961,8 +2963,7 @@ describe("status/handlers: handleSseError (SSE handler)", () => {
 
   test("replaces the system-health badge with the offline color and 'Updates paused' label", () => {
 
-    // The health panel's legend gives the offline color to an offline browser and to paused live updates alike, so the paused dot names the error state, as
-    // the offline one does.
+    // An offline browser and paused live updates take the same offline color, so the paused dot names the error state, as the offline one does.
     return (async (): Promise<void> => {
 
       await using ctx = await createDomTestContext();
@@ -2973,11 +2974,11 @@ describe("status/handlers: handleSseError (SSE handler)", () => {
       const health = ctx.document.getElementById("system-health");
 
       assert.match(health?.innerHTML ?? "", /Updates paused/);
-      assert.equal(health?.querySelector(".status-dot")?.getAttribute("data-health"), "error", "the dot takes the offline color its legend states");
+      assert.equal(health?.querySelector(".status-dot")?.getAttribute("data-health"), "error", "the dot takes the offline color");
     })();
   });
 
-  test("names the Updates paused state in the health panel's state line as it writes the indicator", () => {
+  test("names the Updates paused state in the health panel's line as it writes the indicator", () => {
 
     // The paused state is the only one the error path writes, and the panel names it with the same write, so the line never reads a state the dot has left.
     return (async (): Promise<void> => {
@@ -2987,9 +2988,9 @@ describe("status/handlers: handleSseError (SSE handler)", () => {
 
       handlers.handleSseError(harness.ctx);
 
-      assert.equal(ctx.document.getElementById("health-popover-state")?.textContent, "Updates paused", "the state line names the paused state");
-      assert.equal(ctx.document.getElementById("health-popover-state")?.parentElement?.textContent, "Current status: Updates paused",
-        "the line reads its label, then the state");
+      assert.equal(ctx.document.getElementById("health-popover-state")?.textContent, "Updates paused", "the line names the paused state");
+      assert.equal(ctx.document.getElementById("health-popover-line")?.textContent, "●Updates paused. This page's live updates have paused.",
+        "the line reads its dot, the state and what it means");
     })();
   });
 
@@ -3012,16 +3013,16 @@ describe("status/handlers: handleSseError (SSE handler)", () => {
   });
 });
 
-describe("status/handlers: copyOverviewPlaylistUrl (action handler)", () => {
+describe("status/handlers: copyOverviewAddress (action handler)", () => {
 
-  test("delegates to externals.copyToClipboard with the textContent of #overview-playlist-url", () => {
+  test("delegates to externals.copyToClipboard with the textContent of the address its button names", () => {
 
     return (async (): Promise<void> => {
 
       await using ctx = await createDomTestContext();
       const harness = makeHandlerContext(asDomDocument(ctx));
 
-      handlers.copyOverviewPlaylistUrl(harness.ctx);
+      handlers.copyOverviewAddress("playlist", harness.ctx);
 
       assert.equal(harness.recorder.copyToClipboardCalls.length, 1);
 
@@ -3032,7 +3033,7 @@ describe("status/handlers: copyOverviewPlaylistUrl (action handler)", () => {
     })();
   });
 
-  test("no-op when the overview-playlist-url element is absent", () => {
+  test("no-op when the address's element is absent", () => {
 
     return (async (): Promise<void> => {
 
@@ -3042,7 +3043,7 @@ describe("status/handlers: copyOverviewPlaylistUrl (action handler)", () => {
 
       const harness = makeHandlerContext(asDomDocument(ctx));
 
-      handlers.copyOverviewPlaylistUrl(harness.ctx);
+      handlers.copyOverviewAddress("playlist", harness.ctx);
 
       assert.equal(harness.recorder.copyToClipboardCalls.length, 0,
         "missing element must NOT trigger a clipboard write");
@@ -3357,10 +3358,11 @@ describe("status/handlers: module export inventory", () => {
   const EXPECTED_EXPORTS: readonly string[] = [
     "applyLoginAlert",
     "buildStreamPopoverContent",
-    "copyOverviewPlaylistUrl",
+    "copyOverviewAddress",
     "createInitialState",
     "formatAutoRecovery",
     "formatBytes",
+    "formatClientCount",
     "formatClients",
     "formatDuration",
     "formatLastIssue",
@@ -3372,6 +3374,7 @@ describe("status/handlers: module export inventory", () => {
     "handleChannelUpdate",
     "handleLoginAlert",
     "handleLoginCheck",
+    "handleOverviewFacts",
     "handleSnapshot",
     "handleSseError",
     "handleStreamAdded",
@@ -3387,6 +3390,7 @@ describe("status/handlers: module export inventory", () => {
     "renderStreamsTable",
     "schedulePopoverRender",
     "scheduleTableRender",
+    "streamChannelText",
     "toggleStreamDetails",
     "updateDurations",
     "updateStreamPopover",

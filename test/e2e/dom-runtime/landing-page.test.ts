@@ -34,8 +34,8 @@ const RETRY_MARK = "prismcast-load-retry";
 const EMPTY_ENTRY = "export const pageController = new AbortController();\n";
 
 // The status stream's event types the page listens for: the server's wire events and the stream's heartbeat.
-const STATUS_EVENTS = [ "channelUpdate", "heartbeat", "loginAlert", "loginCheck", "snapshot", "streamAdded", "streamHealthChanged", "streamRemoved",
-  "systemStatusChanged" ];
+const STATUS_EVENTS = [ "channelUpdate", "heartbeat", "loginAlert", "loginCheck", "overviewFacts", "snapshot", "streamAdded", "streamHealthChanged",
+  "streamRemoved", "systemStatusChanged" ];
 
 /**
  * Reads whether each status stream the page has opened was closed, in the order the page opened them, from the EventSource double's record of every stream.
@@ -157,6 +157,9 @@ describe("the landing page whole, once its entry has run", () => {
 
     assert.deepEqual(listeners, Object.fromEntries(STATUS_EVENTS.map((type) => [ type, 1 ])), "the page listens once for each event type");
 
+    // The server's stream opens on its snapshot, which names every stream running, so the page's count is known from it.
+    ctx.evaluate("window.harnessDispatch('snapshot', { streams: [], system: { browser: { captureImpaired: false, connected: true }, memory: 0, " +
+      "streams: { active: 0, limit: 10 } } });");
     ctx.evaluate("window.harnessDispatch('streamAdded', { clientCount: 0, clients: [], duration: 0, health: 'healthy', id: 'landing-stream', memoryBytes: 0, " +
       "pageReloadsInWindow: 0, recoveryAttempts: 0, startTime: new Date().toISOString(), url: 'https://example.test/watch' });");
 

@@ -4,17 +4,18 @@
  * the keys and the toast host.
  */
 import { CHANNELS_SUBTAB_GROUP, MAIN_TAB_GROUP } from "../../routes/root/tabGroups.shared.ts";
+import { findCounterpart, tabStops } from "./focus.ts";
 import { placeToastHost, releaseToastHost } from "./toast.ts";
 import { DIALOG_ESCAPE_ATTRIBUTE } from "../../routes/components.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { TAB_ACTIVATED } from "./tabActivated.ts";
 import { dropdowns } from "./dropdowns.ts";
-import { tabStops } from "./focus.ts";
 
-/* The stack holds each dialog a caller opened with the control its close gives the focus back to, for a question a dialog asks, that dialog, and what runs as the
- * entry leaves the stack, by its close or with its section, so a question settles however it goes. The caller passes
+/* The stack holds each dialog a caller opened with the control its close gives the focus back to and the place that control stood in, for a question a dialog
+ * asks, that dialog, and what runs as the entry leaves the stack, by its close or with its section, so a question settles however it goes. The caller passes
  * the opener because the focused element cannot name it, a Safari button press focusing nothing, and a control inside a menu is stored as its menu's opener,
- * because the menu has hidden the control by the time the dialog closes.
+ * because the menu has hidden the control by the time the dialog closes. The place is the opener's nearest ancestor carrying an id, read as the dialog opens,
+ * where the close looks first for the opener's counterpart once a rebuild has taken the opener off the page.
  *
  * A dialog is shown with showModal() only while it stands on the page and no inactive tab panel or channels subtab panel holds it, read from the structure, because
  * a modal dialog the page does not render leaves the whole page inert. A dialog whose panel hides is closed and keeps its entry, so it shows again as its panel
@@ -43,7 +44,8 @@ export interface DialogOpenOptions {
 }
 
 /**
- * A dialog a caller opened: the dialog, what runs as it leaves the stack, the control its close gives the focus back to, and the dialog that asked it.
+ * A dialog a caller opened: the dialog, what runs as it leaves the stack, the control its close gives the focus back to, the dialog that asked it, and the place
+ * the control stood in as the dialog opened.
  */
 interface StackEntry {
 
@@ -51,6 +53,7 @@ interface StackEntry {
   readonly onLeave: Nullable<() => void>;
   readonly opener: Nullable<HTMLElement>;
   readonly owner: Nullable<HTMLDialogElement>;
+  readonly place: Nullable<Element>;
 }
 
 // Each dialog a caller opened and has not closed, lowest first.
@@ -223,8 +226,10 @@ function reconcile(before: Nullable<HTMLDialogElement>): void {
 /**
  * Closes a dialog and takes it off the stack, each question it asked closing first. The focus goes back to its opener only when the dialog was the served one,
  * because a dialog closing beneath the served one has no focus to give back. The opener takes it before the stack reads the next served dialog, so a dialog beneath
- * holding the opener keeps its scroll rather than first focusing its first control. An opener a rebuild took off the page gets no focus, and the next served
- * dialog takes the one the stack gives it.
+ * holding the opener keeps its scroll rather than first focusing its first control. An opener a rebuild took off the page hands the focus to its counterpart the
+ * page shows, by the kit's rule with the action alone never counting, so the Cancel of a stream's Stop lands on that stream's new Stop and never on another's:
+ * the close looks in the place the opener stood in first, since the bar stands before the panels and holds controls of the same action and address, and then in
+ * the whole page. With no counterpart shown the next served dialog takes the focus the stack gives it.
  * @param dialog - The dialog.
  */
 function closeDialog(dialog: HTMLDialogElement): void {
@@ -247,9 +252,11 @@ function closeDialog(dialog: HTMLDialogElement): void {
   hide(dialog);
   entry.onLeave?.();
 
-  if((before === dialog) && entry.opener?.isConnected) {
+  if((before === dialog) && entry.opener) {
 
-    entry.opener.focus();
+    const { opener, place } = entry;
+
+    (opener.isConnected ? opener : findCounterpart(opener, { within: place ? [ place, document ] : [document] }))?.focus();
   }
 
   reconcile(before);
@@ -322,8 +329,9 @@ function openDialog(dialog: HTMLDialogElement, { onLeave, opener = null, owner }
   }
 
   const before = servedDialog();
+  const held = dropdowns.openerOf(opener);
 
-  stack.push({ dialog, onLeave: onLeave ?? null, opener: dropdowns.openerOf(opener), owner: owner ?? null });
+  stack.push({ dialog, onLeave: onLeave ?? null, opener: held, owner: owner ?? null, place: held?.parentElement?.closest("[id]") ?? null });
   dropdowns.close();
   reconcile(before);
 }

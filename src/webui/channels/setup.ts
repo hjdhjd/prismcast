@@ -20,7 +20,7 @@ import { createWizardController } from "../kit/wizard.ts";
 import { endLoginMode } from "../system/login.ts";
 import { formatNewStreamsWarning } from "../../routes/root/loginVocabulary.shared.ts";
 import { modalDialog } from "../kit/modal.ts";
-import { plural } from "../kit/words.ts";
+import { plural } from "../../utils/words.shared.ts";
 import { readPageData } from "../kit/pageData.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 

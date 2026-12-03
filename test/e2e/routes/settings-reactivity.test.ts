@@ -253,12 +253,17 @@ describe("POST /config - the pending view the response carries and the page rend
 
 describe("POST /config - a saved stream limit reaches the page header", () => {
 
-  test("a save that changes the stream limit emits one status event carrying it, and a save that changes nothing the header renders emits none", async () => {
+  test("a save that changes the stream limit emits one status event carrying it, and a save that changes nothing the header renders emits none", async (t) => {
 
     /* The harness publishes no browser, so each save's status composition reaches the dedupe before its first await and the save's event lands before its
      * response: the row needs no wait. The first save seeds the status cache, whatever an earlier row in this process left there; the second changes a live
-     * setting the header does not render; the third changes the limit.
+     * setting the header does not render; the third changes the limit. The dedupe compares the memory in whole megabytes as well, which the process reads as it
+     * composes each status, so the row holds that reading still for its span, and a move of the process's own memory between the saves sends no event of its own.
      */
+    const usage = process.memoryUsage();
+
+    t.mock.method(process, "memoryUsage", () => usage);
+
     await using ctx = await createIntegrationContext();
     const app = await boot(ctx);
 

@@ -5,6 +5,7 @@
  */
 import { CHEVRON, CHEVRON_OPEN } from "./marks.ts";
 import { MEDIA } from "./widths.ts";
+import { SCREEN_READER_ONLY } from "./base.ts";
 
 /**
  * Generates the rules of the channel forms and the channel wizards in the pages layer.
@@ -64,7 +65,7 @@ export function generateChannelFormStyles(): string {
     ".provider-pill.active::before, .tag-checkbox:checked + .badge-tag::before { content: \"\"; width: 8px; height: 4px; border: solid currentColor; " +
       "border-width: 0 0 2px 2px; transform: translateY(-2px) rotate(-45deg); }",
     ".tag-checkbox-label { position: relative; display: inline-flex; }",
-    ".tag-checkbox { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }",
+    ".tag-checkbox { " + SCREEN_READER_ONLY + " }",
     ".tag-checkbox:focus-visible + .badge-tag { outline: 2px solid var(--focus-ring); outline-offset: 2px; }",
 
     /* The Profile Reference panel shows while its expanded class stands, as a panel at the add form's measure: each category under its title and description,

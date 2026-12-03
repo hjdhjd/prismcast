@@ -13,14 +13,17 @@ import type { Markup } from "../../utils/markup.shared.ts";
 export const LOGIN_ALERT_MENU = "login-alert-menu";
 
 /**
- * The login alert as the page shows it: strings the server renders, the alert's each empty while the alert names no service, and the Services tab's login
- * buttons, which every view carries. The badge is text with no surrounding whitespace, so the element holding it is empty exactly when the badge is; the menu,
- * the lines and the buttons are HTML.
+ * The login alert as the page shows it: strings the server renders, the alert's each empty while the alert names no service, with how many services it names,
+ * and the Services tab's login buttons, which every view carries. The badge is text with no surrounding whitespace, so the element holding it is empty exactly
+ * when the badge is; the menu, the lines and the buttons are HTML.
  */
 export interface LoginAlertView {
 
   // The header badge's text: the count of services that need login, in words. The stylesheet draws the badge's dot, so the text carries no sign of its own.
   readonly badge: string;
+
+  // How many services the alert names, each a line of the Overview's Needs attention, which the Overview's status line counts with that list's other rows.
+  readonly count: number;
 
   // The Overview's lines, one warning per service with its buttons: a Log in, and a Dismiss unless a sign-in record's entry carries a stop.
   readonly lines: Markup;

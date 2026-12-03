@@ -1,27 +1,19 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * content.test.ts: Unit tests for the tab content HTML generators on the landing page. The module exports one generator per tab (Overview, Help, API
- * Reference, Channels, Logs, Settings) plus several internal helpers. Each tab is a pure HTML-string generator with no DOM, so we lock in structural
+ * content.test.ts: Unit tests for the tab content HTML generators on the landing page. The module exports one generator per tab (Help, API Reference,
+ * Channels, Logs, Settings) plus several internal helpers. Each tab is a pure HTML-string generator with no DOM, so we lock in structural
  * properties (presence of the major sections, absence of template-literal artifacts) rather than running any real DOM logic. Settings' footer reads
  * configuration state during generation (it needs the data directory initialized via getConfigFilePath), so we initialize a per-suite temp data directory
  * in before(); the Logs tab does not read configuration state.
  */
 import { after, before, describe, test } from "node:test";
-import { escapeHtml, html } from "../../utils/index.ts";
-import { generateApiReferenceContent, generateChannelsTabContent, generateConfigContent, generateHelpContent, generateLogsContent,
-  generateOverviewContent } from "./content.ts";
+import { generateApiReferenceContent, generateChannelsTabContent, generateConfigContent, generateHelpContent, generateLogsContent } from "./content.ts";
 import { mkdtempSync, rmSync } from "node:fs";
 import { ACTIONS } from "../clientActions.shared.ts";
 import { CONFIG } from "../../config/index.ts";
-import type { LoginAlertView } from "./loginAlert.shared.ts";
 import assert from "node:assert/strict";
-import { getProviderModuleInfo } from "../../browser/channelSelection.ts";
 import { initializeDataDir } from "../../config/paths.ts";
-import { renderLoginAlert } from "./loginAlert.ts";
 import { tmpdir } from "node:os";
-
-// The login alert's view while no service needs login, the view the Overview renders with in every row that is not about the alert.
-const NO_LOGIN_ALERT: LoginAlertView = { badge: "", lines: html(), menu: html(), serviceLogins: {} };
 
 let sharedTempDir = "";
 
@@ -71,216 +63,6 @@ function renderConfigContentWithService(service: string | undefined): string {
     assign(original);
   }
 }
-
-describe("generateOverviewContent", () => {
-
-  test("returns a non-empty HTML string with multiple section blocks", () => {
-
-    // Overview is the largest tab by content - a series of <h3>-led sections covering the user guide. A length floor of 2000 catches an empty/truncated
-    // generator without locking in a brittle exact byte count.
-    const html = generateOverviewContent("http://localhost:5589", NO_LOGIN_ALERT);
-
-    assert.equal(typeof html, "string");
-    assert.ok(html.length > 2000, "Overview should be substantial; got " + String(html.length));
-
-    const sectionCount = (html.match(/<h3>/g) ?? []).length;
-
-    assert.ok(sectionCount >= 5, "should have at least 5 h3 sections; got " + String(sectionCount));
-  });
-
-  test("includes the active streams section table", () => {
-
-    // generateActiveStreamsSection puts a #streams-container with a tbody#streams-tbody and an empty-row placeholder. The status display populates this on
-    // load. The tab must render the placeholder so the SSE handler has a target.
-    const html = generateOverviewContent("http://localhost:5589", NO_LOGIN_ALERT);
-
-    assert.match(html, /id="streams-container"/);
-    assert.match(html, /id="streams-tbody"/);
-    assert.match(html, /No active streams/);
-  });
-
-  test("opens with the login alert's lines, above the active streams", () => {
-
-    // The lines container is the tab's first element whatever the view holds, so the status display always has a target to write a change into, and a view
-    // naming a service renders its lines inside it ahead of the streams.
-    const view = renderLoginAlert([{ name: "Fios TV", tag: "fios" }]);
-    const html = generateOverviewContent("http://localhost:5589", view);
-
-    assert.ok(html.startsWith("<div id=\"login-alert-lines\">" + view.lines + "</div>"), "the tab opens with the view's lines");
-    assert.ok(html.indexOf(view.lines) < html.indexOf("id=\"streams-container\""), "the lines sit above the active streams");
-    assert.ok(generateOverviewContent("http://localhost:5589", NO_LOGIN_ALERT).startsWith("<div id=\"login-alert-lines\"></div>"),
-      "an empty view leaves the container empty and first");
-  });
-
-  test("opens the Channel Login section with the paragraph on the login alert", () => {
-
-    const html = generateOverviewContent("http://localhost:5589", NO_LOGIN_ALERT);
-    const paragraph = "<h3>Channel Login</h3>\n<p>When a service needs you to log in, PrismCast shows an alert at the top of every page and above the " +
-      "Overview's streams. \nClick its Log in button to open that service in PrismCast's Chrome window.</p>";
-
-    assert.ok(html.includes(paragraph), "the section's first paragraph says where the alert shows and what its Log in opens");
-  });
-
-  test("follows the Channel Login section's first paragraph with the one on saved logins and automatic login", () => {
-
-    const html = generateOverviewContent("http://localhost:5589", NO_LOGIN_ALERT);
-    const first = html.indexOf("Click its Log in button to open that service in PrismCast's Chrome window.</p>");
-    const next = html.indexOf("<p>", first);
-
-    // A row's sentences are written across source lines the generator joins with newlines, so the reading collapses each run of whitespace before it looks.
-    const paragraph = html.slice(next, html.indexOf("</p>", next)).replace(/\s+/g, " ");
-
-    assert.ok(first > 0, "the section's first paragraph stands");
-    assert.ok(paragraph.startsWith("<p>PrismCast can also log a service back in on its own"), "the paragraph after it is the automatic login's");
-
-    for(const words of [ "Chrome's basic protection", "a backup or copy of that folder, a Docker volume", "off for every service",
-      "until you turn on the service's <strong>Automatic login</strong> switch on the <a href=\"#channels/services\">Services tab</a>",
-      "The note beside each switch sums up what PrismCast does for that service",
-      "HBO Max, Cox, DirecTV, Disney+, Hulu, Paramount+, Sling TV and Xfinity", "tries again later when the service's login page was too slow to load",
-      "makes no other until a login is confirmed", "automatic login ticks that box the way you do when you sign in", "leaves every other box on the form alone",
-      "When HBO Max asks you to agree to its terms before you sign in", "automatic login agrees the way you do",
-      "On Xfinity, automatic login also ticks Keep me signed in", "While automatic login is on for Disney+, Hulu, DirecTV or Xfinity",
-      "third-party scripts included, can ask Chrome for that login without a prompt", "once nothing has streamed for five minutes",
-      "Chrome does not fill their login pages on its own", "at once when the running Chrome started with any of them on", "stops its attempts at once",
-      "until the quiet restart after it is off for all of them" ]) {
-
-      assert.ok(paragraph.includes(words), "the paragraph says " + JSON.stringify(words));
-    }
-
-    assert.ok(!paragraph.includes("depends on PrismCast asking Chrome"), "the paragraph says what the prompt-free answers mean for the reader");
-
-    for(const route of [ "config.json", "automaticLoginServices", "No setting on the Configuration tab turns it on", "import it there" ]) {
-
-      assert.ok(!paragraph.includes(route), "the paragraph sends no one to " + JSON.stringify(route) + " to turn automatic login on");
-    }
-  });
-
-  test("follows the Channel Login section's Dismiss sentence with the ones on a stopped row, a channel website's row and the link to a switch", () => {
-
-    // A row's sentences are written across source lines the generator joins with newlines, so the reading collapses each run of whitespace before it looks.
-    const html = generateOverviewContent("http://localhost:5589", NO_LOGIN_ALERT).replace(/\s+/g, " ");
-
-    assert.ok(html.includes("If you do not want to log in to a service the alert names, click its <strong>Dismiss</strong>. When automatic login stops at a step " +
-      "it cannot complete, the alert says why, and a service's row offers <strong>Log in</strong> alone until a login is confirmed, while a channel website's " +
-      "row keeps its <strong>Dismiss</strong>. A line that automatic login could handle while its switch is off links to that switch on the Services tab.</p>"),
-    "the paragraph says a stopped service's row offers Log in alone, a channel website's row keeps its Dismiss, and a line links to a switch that is off");
-  });
-
-  test("follows the paragraph on a stopped automatic login with the one on signing in to a channel website through a TV provider", () => {
-
-    // A row's sentences are written across source lines the generator joins with newlines, so the reading collapses each run of whitespace before it looks.
-    const html = generateOverviewContent("http://localhost:5589", NO_LOGIN_ALERT).replace(/\s+/g, " ");
-    const after = html.indexOf("automatic login runs again the next time the login lapses.</p>");
-    const next = html.indexOf("<p>", after);
-    const paragraph = html.slice(next, html.indexOf("</p>", next) + "</p>".length);
-
-    assert.ok(after > 0, "precondition: the paragraph on a stopped automatic login stands");
-    assert.ok(paragraph.startsWith("<p>PrismCast can also sign you in to a channel website you watch through your TV provider, such as CNN.com or Food Network"),
-      "the paragraph after it is the channel website's");
-
-    for(const words of [ "whether for the first time or after its link lapses",
-      "turn on the <strong>Automatic TV Everywhere login</strong> switch on Channel Website's row of the <a href=\"#channels/services\">Services tab</a>",
-      "one switch covers every channel website", "About once a day, while nothing is playing, PrismCast checks the channel websites it has signed you in to",
-      "signs you in again where a site has dropped its link", "Some sites cannot be checked this way", "only when a tune finds the site asking",
-      "or fails when it has none to try", "tries to sign you in for the next tune", "To sign you in, PrismCast works in the background",
-      "the only thing it ever types is your TV provider's name", "over your service in its list",
-      "When a site asks whether one of your services is your TV provider, PrismCast answers yes for the service it is trying and no for any other.",
-      "declines a cookie banner it recognizes", "waits briefly for anything else in the way to clear, and stops if it does not",
-      "stops wherever the site's own page asks for a password or email", "chooses your Google account when Google shows only one",
-      "where the site's row keeps its <strong>Dismiss</strong>", "PrismCast tries that site again on its own while nothing is playing: an hour later, then six " +
-      "hours later, then once a day, and right away after you update PrismCast, until the site is linked or you log in to it yourself",
-      "Fox One the same way once its own <strong>Automatic TV Everywhere login</strong> switch is on" ]) {
-
-      assert.ok(paragraph.includes(words), "the paragraph says " + JSON.stringify(words));
-    }
-  });
-
-  test("says that after Done the service's login is checked with a fresh read of its guide or its page", () => {
-
-    // A row's sentences are written across source lines the generator joins with newlines, so the reading collapses each run of whitespace before it looks.
-    const html = generateOverviewContent("http://localhost:5589", NO_LOGIN_ALERT).replace(/\s+/g, " ");
-
-    assert.ok(html.includes("After you click Done, PrismCast checks the service's login with a fresh read of its guide or its page and shows the result."),
-      "the sentence after Done names the read of the guide and of the page");
-    assert.ok(!html.includes("with a fresh guide read"), "and names no guide read alone");
-  });
-
-  test("interpolates the baseUrl into the playlist URL exactly once for the copy-target span", () => {
-
-    // The Quick Start section uses #overview-playlist-url to mark the copy-to-clipboard target. The baseUrl appears literally in the rendered HTML.
-    const baseUrl = "https://prismcast.example.test:5589";
-    const html = generateOverviewContent(baseUrl, NO_LOGIN_ALERT);
-
-    assert.match(html, /id="overview-playlist-url"/);
-    assert.ok(html.includes(baseUrl + "/playlist"), "baseUrl + /playlist should appear verbatim");
-    assert.ok(html.includes(baseUrl + "/hls/nbc/stream.m3u8"), "baseUrl + sample HLS URL should appear");
-  });
-
-  test("includes the Plex Integration block naming the configured HDHomeRun port", () => {
-
-    // The Plex section tells the user the address to enter, so it renders the port the running configuration names. The row moves the port off its default, so a
-    // section that printed a fixed port would name the wrong one.
-    const original = CONFIG.hdhr.port;
-
-    CONFIG.hdhr.port = 5104;
-
-    try {
-
-      const html = generateOverviewContent("http://localhost:5589", NO_LOGIN_ALERT);
-
-      assert.match(html, /<h3>Plex Integration<\/h3>/);
-      assert.ok(html.includes("with port 5104 (e.g., <code>192.168.1.100:5104</code>)"), "the address the section gives names the configured HDHomeRun port");
-    } finally {
-
-      CONFIG.hdhr.port = original;
-    }
-  });
-
-  test("includes the Tuning Speed section with the documented timing tiers", () => {
-
-    const html = generateOverviewContent("http://localhost:5589", NO_LOGIN_ALERT);
-
-    assert.match(html, /Tuning Speed/);
-    assert.match(html, /Direct URL Channels/);
-    assert.match(html, /Guide-Based Services/);
-  });
-
-  test("lists three or more services slow to initialize as an English list in the Tuning Speed notes", () => {
-
-    // The slow services come from the provider registry, and the list form shows only with three or more of them, which the first assertion holds. The
-    // expected list is built by hand, commas between the names and "and" before the last, so a join of every name with "and" fails it.
-    const labels = getProviderModuleInfo().filter((p) => p.noDirectTuneOptimization).map((p) => escapeHtml(p.label)).sort();
-
-    assert.ok(labels.length >= 3, "the registry names three or more services slow to initialize; got " + String(labels.length));
-
-    const list = labels.slice(0, -1).join(", ") + ", and " + String(labels.at(-1));
-    const html = generateOverviewContent("http://localhost:5589", NO_LOGIN_ALERT);
-
-    assert.ok(html.includes("Note: " + list + " players are slow to initialize"), "the note lists the slow services");
-    assert.ok(html.includes(" " + list + " do not benefit from this optimization"), "the Subsequent Tunes sentence lists them the same way");
-  });
-
-  test("does not produce template-literal artifacts in the rendered HTML", () => {
-
-    /* Sanity check for these rendering artifacts. The first assertion matches only the literal text "${undefined}" in the output...it does not catch an undefined
-     * value joined with + or passed through join, which renders as the bare word "undefined". The second catches [object Object] from an object coerced into a
-     * string.
-     */
-    const html = generateOverviewContent("http://localhost:5589", NO_LOGIN_ALERT);
-
-    assert.doesNotMatch(html, /\$\{undefined\}/);
-    assert.doesNotMatch(html, /\[object Object\]/);
-  });
-
-  test("returns identical output for the same baseUrl input (deterministic)", () => {
-
-    // Provider info lookup and label sorting should be deterministic for any given baseUrl.
-    const a = generateOverviewContent("http://localhost:5589", NO_LOGIN_ALERT);
-    const b = generateOverviewContent("http://localhost:5589", NO_LOGIN_ALERT);
-
-    assert.equal(a, b, "two calls with the same input must produce byte-identical output");
-  });
-});
 
 describe("generateHelpContent", () => {
 
@@ -463,21 +245,9 @@ describe("the page's words for the service list and channel sources", () => {
   // A string as the page reads it, its tags gone and its white space run together, so a row reads a sentence and not how the source breaks it.
   const words = (html: string): string => html.replace(/<[^>]+>/g, "").replace(/\s+/g, " ");
 
-  test("the help ranks services on the Services tab and opens a channel's Sources, and names no filter or dropdown", () => {
+  test("the help names no filter or dropdown", () => {
 
-    const overview = generateOverviewContent("http://localhost:5589", NO_LOGIN_ALERT);
-    const channelWords = words(overview) + words(generateHelpContent());
-
-    assert.ok(channelWords.includes("Optionally, go to the Services tab of the Channels tab and rank the streaming services you subscribe to. This controls which " +
-      "channels Channels DVR sees in the playlist."));
-    assert.ok(overview.includes("<a href=\"#channels/services\">Services tab</a>"), "the words link to the tab they name");
-    assert.ok(channelWords.includes("Click the login icon next to the channel, then Log in beside the source you want."));
-    assert.ok(channelWords.includes("A browser window will open with that source's page."));
-    assert.ok(channelWords.includes("Some channels (Comedy Central, Fox, NBC, etc.) are available from several sources. Click a channel's Sources in the table to give " +
-      "it an order of its own, switch a source off, or add a custom source. Otherwise it follows Your Services."));
-    assert.ok(channelWords.includes("Rank the services you subscribe to on the Services tab. A channel appears in the playlist that Channels DVR imports when one of " +
-      "its sources is on your list, so set this before adding the playlist source in the Quick Start. With no list saved, each channel tunes from its usual source and " +
-      "does not fall back. You can also narrow a playlist with the ?service= query parameter on its URL."));
+    const channelWords = words(generateHelpContent());
 
     // The filter's words are cut at their opening letter, which reads the upper and the lower case alike and keeps the repository's sweep of those words clean.
     for(const gone of [ "ervice filter", "ervice Filter", "service dropdown", "Service Variants" ]) {

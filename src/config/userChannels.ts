@@ -10,7 +10,7 @@ import { CUSTOM_SOURCE_TOKEN, PREDEFINED_SUFFIX, applyServiceOrder, buildService
   setChannelSources, shortestFirst, wouldBeCustomSource } from "./services.ts";
 import type { Channel, ChannelDelta, ChannelListingEntry, ChannelMap, ChannelSortField, ChannelSourceChoice, CustomizableField, Nullable, ResolvedChannel,
   ResolvedChannelMap, SortDirection, StoredChannel, StoredChannelMap } from "../types/index.ts";
-import { LOG, containsNonPrintable, extractDomain, isPlainObject, ownEntry, sanitizeString } from "../utils/index.ts";
+import { LOG, containsNonPrintable, extractDomain, isPlainObject, ownEntry, sanitizeString, tellObserver } from "../utils/index.ts";
 import type { Migration, MigrationNote, ValidationIssue } from "./persistence.ts";
 import { PREDEFINED_CHANNELS, PREDEFINED_TAGS, getCatalogVariantKeys } from "../channels/index.ts";
 import { pickBindingFields, pickIdentity, pickIdentityFields, tuningOf } from "./channelIdentity.ts";
@@ -1763,6 +1763,21 @@ function refuseEditsInPlace(found: FoundChannels, snapshot: ChannelsFileData, da
   }
 }
 
+// The channels write's observer, injected by the composition root (app.ts) through setChannelsWriteObserver(), as the configuration write's is, so this module
+// stays free of what its consumers do with a write. Null until wired.
+let channelsWriteObserver: Nullable<() => void> = null;
+
+/**
+ * Registers the observer invoked once a write of channels.json has landed: every write behind mutateChannels, mutateChannelsRecorded and restoreChannelsWrite
+ * calls it once, after the caches that mirror the file and the service groups hold what the write left, so a consumer reads the channels through their
+ * accessors. A write that rejects calls it never. The contract is fire-and-forget: a synchronous throw is contained and logged, so it cannot fail the write.
+ * @param observer - Function to call after each write.
+ */
+export function setChannelsWriteObserver(observer: () => void): void {
+
+  channelsWriteObserver = observer;
+}
+
 // The write behind mutateChannels, mutateChannelsRecorded and restoreChannelsWrite.
 async function writeChannels(fn: (data: ChannelsFileData) => void, { recorder, restore = false }: ChannelsWriteOptions = {}): Promise<void> {
 
@@ -1829,6 +1844,8 @@ async function writeChannels(fn: (data: ChannelsFileData) => void, { recorder, r
 
   userChannelsParseError = false;
   userChannelsParseErrorMessage = undefined;
+
+  tellObserver("channels write", channelsWriteObserver);
 }
 
 /* An Undo puts back what one write changed, from a record of that write the store answers. The record is read after the normalizer and the prune, so it holds
@@ -3830,6 +3847,18 @@ export async function mutateChannelDisplayPrefs(prefs: {
 export async function markSetupCompleted(): Promise<ProcessWriteResult> {
 
   return writeProcessFields(() => ({ "channels.setupCompleted": true }));
+}
+
+/**
+ * Marks the Overview's Get started done through one process write of the flag, on the terms markSetupCompleted writes its own: the flag lands in CONFIG before
+ * this resolves, and in the file too unless the store refuses the write, which the answer reports while the flag holds until the next restart. The operation is
+ * a one-way transition, from false or absent to true, because the steps it records have all held once, and no process writer moves it back. getStartedCompleted
+ * is a state field in PROCESS_FIELDS beside setupCompleted, so the value survives filterDefaults, comes back at the next boot and travels with a settings backup.
+ * @returns Whether the file took the write.
+ */
+export async function markGetStartedCompleted(): Promise<ProcessWriteResult> {
+
+  return writeProcessFields(() => ({ "channels.getStartedCompleted": true }));
 }
 
 /**

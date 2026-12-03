@@ -32,7 +32,8 @@ describe("GET / - server-side hash/tab navigation contract", () => {
   test("server ignores URL query parameters for tab activation: GET /?tab=channels emits HTML byte-identical to GET /", async () => {
 
     /* The negative case. The server-side contract is "stable HTML regardless of URL state"; the client-side controller is responsible for hash-driven
-     * activation after page load. This test asserts that absence by comparing two responses: one with a query string, one without. They must be byte-identical.
+     * activation after page load. This test asserts that absence by comparing two responses: one with a query string, one without. They must be byte-identical
+     * past the process's own readings.
      *
      * A regression that quietly added req.query.tab handling in app.get("/") would silently shift this contract from "client-only activation" to "split
      * server+client activation," which is exactly the architectural smell the roadmap flagged. The byte-equality assertion catches that regression even when
@@ -56,7 +57,9 @@ describe("GET / - server-side hash/tab navigation contract", () => {
       assert.equal(response.status, 200, "every variant URL should return 200");
     }
 
-    const bodies = await Promise.all(responses.map(async (response) => response.text()));
+    // The Overview reads the process's own running time and memory as the page renders, so each body sets those readings aside and the rest is compared.
+    const bodies = await Promise.all(responses.map(async (response) => (await response.text())
+      .replace(/<span class="overview-(?:memory|uptime)">[^<]*<\/span>/g, "")));
 
     assert.equal(bodies[0], bodies[1], "GET /?tab=channels emits the same HTML as GET / (server does not consult req.query for tab activation)");
     assert.equal(bodies[0], bodies[2], "GET / with arbitrary query parameters emits the same HTML as GET / (server query is structurally ignored)");

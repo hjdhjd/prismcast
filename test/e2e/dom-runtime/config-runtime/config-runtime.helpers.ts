@@ -49,15 +49,18 @@ export const SERVICE_BOX_SELECTOR = "#channels-subtab-services .service-box:not(
 export const SERVICE_BOXES = JSON.stringify(SERVICE_BOX_SELECTOR);
 
 /**
- * Writes the script that moves the count of streams the page's status display tracks to a number, as the server's stream events move it: a stream added for each
- * one the count is short of, and the last one added removed for each one it is over, each delivered through the EventSource double the landing loader plants. A
- * removal reaches the restart dialog's status as a real one does.
+ * Writes the script that moves the count of streams the page's status display tracks to a number, as the server's stream moves it: the script's first run on a
+ * page sends one snapshot with no streams ahead of any stream event, as the server's stream opens on its snapshot, so the count is known from it, a count of
+ * zero among them; then a stream is added for each one the count is short of, and the last one added removed for each one it is over, each delivered through
+ * the EventSource double the landing loader plants. A removal reaches the restart dialog's status as a real one does.
  * @param count - The number of streams the display ends tracking.
  * @returns The script, for a row that runs it as one step of its own.
  */
 export function streamCountScript(count: number): string {
 
-  return "(() => { const ids = (window.harnessStreamIds ??= []); while(ids.length < " + String(count) + ") { const id = 'harness-stream-' + String(ids.length + 1); " +
+  return "(() => { if(!window.harnessStreamIds) { window.harnessStreamIds = []; window.harnessDispatch('snapshot', { streams: [], system: { browser: { " +
+    "captureImpaired: false, connected: true, pageCount: 0 }, memory: 0, streams: { active: 0, limit: 10 } } }); } const ids = window.harnessStreamIds; " +
+    "while(ids.length < " + String(count) + ") { const id = 'harness-stream-' + String(ids.length + 1); " +
     "ids.push(id); window.harnessDispatch('streamAdded', { clientCount: 0, clients: [], duration: 0, health: 'healthy', id, memoryBytes: 0, " +
     "pageReloadsInWindow: 0, recoveryAttempts: 0, startTime: new Date().toISOString(), url: 'https://example.test/watch' }); } " +
     "while(ids.length > " + String(count) + ") { window.harnessDispatch('streamRemoved', { id: ids.pop() }); } })();";
@@ -88,7 +91,7 @@ export function editSelectorData(ctx: DisposableDomTestContext, statements: stri
 }
 
 /**
- * Moves the count of streams the page's status display tracks to a number, through the stream events streamCountScript delivers.
+ * Moves the count of streams the page's status display tracks to a number, through the snapshot and the stream events streamCountScript delivers.
  * @param ctx - The page.
  * @param count - The number of streams the display ends tracking.
  */
@@ -462,10 +465,10 @@ interface FetchRoute {
   // The JSON body the answer carries.
   readonly body?: unknown;
 
-  // False for a refused answer.
+  // False for an answer that fails: a refusal where the route names no status, and a server failure where it names one of 500 or above.
   readonly ok?: boolean;
 
-  // The status the answer carries, which a row names for a server failure's answer and leaves out for every other.
+  // The status the stub answers, which the page reads to tell a server failure from a refusal.
   readonly status?: number;
 
   // True for a request that fails rather than answers.
@@ -488,8 +491,9 @@ interface SettledPage {
 }
 
 /**
- * Installs a fetch stub that answers by URL. Each route answers its body at the status it names, a refused answer when ok is false, or a failed request when
- * throws is set; a URL no route names fails the request, so a row sees every request it did not plan for.
+ * Installs a fetch stub that answers by URL. Each route answers its body at the status it names; with ok false the answer fails, as a refusal where the route
+ * names no status and as a server failure where it names one of 500 or above; and with throws set the request itself fails. A URL no route names fails the
+ * request, so a row sees every request it did not plan for.
  * @param ctx - The DOM context.
  * @param routes - The answers keyed by URL.
  */

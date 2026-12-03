@@ -10,7 +10,7 @@ import type { CaptureCorrection, DeviceIdCorrection, PageWaitCorrection, Process
 import type { Config, Nullable } from "../types/index.ts";
 import { HTTP_LOG_LEVELS, PAGE_WAIT_LIMIT_MS, VIDEO_BITRATE_MODES } from "../types/index.ts";
 import { LOG, assertNever, canonicalizeDebugPattern, displayLine, formatError, getCurrentPattern, getPackageVersion, initDebugFilter, isAnyDebugEnabled,
-  isPlainObject } from "../utils/index.ts";
+  isPlainObject, tellObserver } from "../utils/index.ts";
 import { applyConfigChanges, computeConfigDiff, partitionConfigChanges, registerConfigChangeHandler } from "./reactivity.ts";
 import { getChromeDataDir, getConfigFilePath } from "./paths.ts";
 import { getPresetViewport, getValidPresetIds } from "./presets.ts";
@@ -233,6 +233,22 @@ export function getConfigurationGap(): ConfigChangePartition {
   return partitionConfigChanges(settingsSurface, getReactivityClass);
 }
 
+// The configuration write's observer, injected by the composition root (app.ts) through setConfigurationWriteObserver(), as the service list's is, so this module
+// stays free of what its consumers do with a write. Null until wired.
+let configurationWriteObserver: Nullable<() => void> = null;
+
+/**
+ * Registers the observer invoked once a write of the configuration file has resolved: saveConfiguration and writeProcessFields each call it once per write that
+ * resolves, after CONFIG holds what the write left, whether or not the file took a process write, so a consumer reads the running configuration and the gap
+ * through their accessors. A write that rejects calls it never. The contract is fire-and-forget: a synchronous throw is contained and logged, so it cannot fail
+ * the write.
+ * @param observer - Function to call after each write.
+ */
+export function setConfigurationWriteObserver(observer: () => void): void {
+
+  configurationWriteObserver = observer;
+}
+
 /**
  * The one entry for a write to the settings surface - the settings save, the import, and the debug page all go through it. Inside the store's own mutation it
  * applies the caller's mutator to the current file, builds the candidate exactly as the next boot would read that file, and refuses an invalid candidate by
@@ -242,7 +258,7 @@ export function getConfigurationGap(): ConfigChangePartition {
  * One queue: the store's chain serializes each write's read-modify-write together with its follow-up, a save's reconcile or a process write's commit, which
  * runs while the store's queue is held, so no write reads the file while another write's reconcile or commit is running, and overlapping saves commit in the
  * order their writes landed. A config-change handler never writes the configuration, because the reconcile or the process write's commit it runs inside holds
- * the store's queue, and a write it awaited would wait on that queue and never settle.
+ * the store's queue, and a write it awaited would wait on that queue and never settle. Once the save resolves, the configuration write's observer hears it once.
  * @param mutator - Applies the caller's change to the current file in place. A throw inside it writes nothing.
  * @param io - The config store the save writes through.
  * @returns What the reconcile realized, the restart-class changes this save holds for a restart, and the changes of this save a handler refused.
@@ -252,7 +268,7 @@ export async function saveConfiguration(mutator: (current: UserConfig) => void, 
 
   // The callback runs under the store's queue against the file the store just read, so the candidate is built from exactly the configuration this save writes,
   // and the follow-up it returns reconciles that candidate once the write has landed, before the store lets the next write read the file.
-  return io.mutateConfigThen((current) => {
+  const result = await io.mutateConfigThen((current) => {
 
     mutator(current);
 
@@ -285,6 +301,10 @@ export async function saveConfiguration(mutator: (current: UserConfig) => void, 
       return reconcileConfiguration(candidate.config);
     };
   });
+
+  tellObserver("configuration write", configurationWriteObserver);
+
+  return result;
 }
 
 /**
@@ -326,7 +346,7 @@ const processWrites = new Set<Promise<ProcessWriteResult>>();
  * the last run's, so a caller may keep from each run the record of the change it made, the last run's standing for the committed run, as the disabled list's
  * write keeps the change it answers with. A handler for a process field never writes the configuration, because the commit it runs inside holds the store's
  * queue; a handler that refuses a process leaf leaves it committed regardless. The write counts as in progress from its call until it settles, which
- * settleProcessWrites reads.
+ * settleProcessWrites reads, and once it resolves and stops counting, the configuration write's observer hears it once.
  * @param fields - Answers the leaves to write, keyed by path, from the stored configuration it is handed.
  * @param io - The config store the write goes through.
  * @returns Whether the file took the write: persisted is true once the write has landed and false when the store refused it.
@@ -342,13 +362,19 @@ export async function writeProcessFields(
 
   processWrites.add(write);
 
+  let result: ProcessWriteResult;
+
   try {
 
-    return await write;
+    result = await write;
   } finally {
 
     processWrites.delete(write);
   }
+
+  tellObserver("configuration write", configurationWriteObserver);
+
+  return result;
 }
 
 /**

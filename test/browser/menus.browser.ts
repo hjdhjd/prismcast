@@ -255,18 +255,21 @@ describe("the page's menus in Chrome", () => {
       { open: false, tab: "logs" }, "a press outside closes it and still lands on the control it meets");
   });
 
-  test("a menu follows its button as the page scrolls, and flips above a button near the window's lower edge", async () => {
+  test("a menu follows its button as the table scrolls, and flips above a button near the window's lower edge", async () => {
 
+    // The Channels subtab's table scrolls in its own box, so the scroll that moves a row's button is the box's. A row a few down is scrolled to a little under the
+    // heading row the box keeps at its top, so its menu has its room beneath it and the button stays clear of the heading row as the box scrolls.
     await using row = await openRow(chrome());
 
     await loadChannels(row);
 
-    const [key] = await shownKeys(row);
-    const more = rowControl(key ?? "", "more");
+    const keys = await shownKeys(row);
+    const more = rowControl(keys[6] ?? "", "more");
 
     await row.page.$eval(more, (button) => {
 
-      button.scrollIntoView({ block: "center" });
+      button.scrollIntoView({ block: "start" });
+      button.closest(".channel-table-wrapper")?.scrollBy(0, -80);
     });
     await row.page.click(more);
 
@@ -277,7 +280,7 @@ describe("the page's menus in Chrome", () => {
 
     await row.page.evaluate(() => {
 
-      window.scrollBy(0, 60);
+      document.querySelector(".channel-table-wrapper")?.scrollBy(0, 60);
     });
 
     const scrolled = await placement(row, MORE_MENU, more);
@@ -288,18 +291,20 @@ describe("the page's menus in Chrome", () => {
 
     await row.page.keyboard.press("Escape");
 
-    // The window's lower edge is drawn just under the button, which leaves the menu no room below it.
-    const bottom = await row.page.$eval(more, (button) => {
+    // The window's lower edge is drawn just under the first row's button, with the page and the table at their tops, which leaves the menu no room below it.
+    const first = rowControl(keys[0] ?? "", "more");
+    const bottom = await row.page.$eval(first, (button) => {
 
       window.scrollTo(0, 0);
+      document.querySelector(".channel-table-wrapper")?.scrollTo(0, 0);
 
       return Math.ceil(button.getBoundingClientRect().bottom);
     });
 
     await row.page.setViewport({ height: bottom + 8, width: 1280 });
-    await row.page.click(more);
+    await row.page.click(first);
 
-    const flipped = await placement(row, MORE_MENU, more);
+    const flipped = await placement(row, MORE_MENU, first);
 
     assert.equal(flipped.open, true, "precondition: the press opens the menu");
     assert.ok(flipped.over >= 0, "near the window's lower edge the menu opens above its button, " + JSON.stringify(flipped));
@@ -312,14 +317,14 @@ describe("the page's menus in Chrome", () => {
     await loadChannels(row);
 
     // The menu opens under the lower row, so the upper row's cell stands clear of it for the press that moves it. The lower row stands a little above the window's
-    // middle, so the whole menu, a row for each tag, has its room beneath it.
+    // middle, the table scrolled in its own box, so the whole menu, a row for each tag, has its room beneath it.
     const keys = await shownKeys(row);
     const [ upper, lower ] = [ keys[0] ?? "", keys[4] ?? "" ];
 
     await row.page.$eval(rowControl(lower, "tags"), (button) => {
 
       button.scrollIntoView({ block: "center" });
-      window.scrollBy(0, 120);
+      button.closest(".channel-table-wrapper")?.scrollBy(0, 120);
     });
 
     // A press at the cell's corner, away from the button's own box, which the button's press area covers.

@@ -8,6 +8,7 @@ import { LOG } from "./logger.ts";
 import type { Nullable } from "../types/index.ts";
 import { formatError } from "./errors.ts";
 import packageJson from "../../package.json" with { type: "json" };
+import { tellObserver } from "./observer.ts";
 import { timeoutSignal } from "./delay.ts";
 
 // Package name for npm registry lookups.
@@ -46,6 +47,21 @@ let lastCheckTime = 0;
 // clocks. The registry below exists only while checking runs, so the binding is also the statement of whether it is running.
 let versionClock: Clock = systemClock;
 let updateTimers: Nullable<TimerRegistry> = null;
+
+// The update check's observer, injected by the composition root (app.ts) through setUpdateCheckObserver(), so this module stays free of what its consumers do
+// with a result. Null until wired.
+let updateCheckObserver: Nullable<() => void> = null;
+
+/**
+ * Registers the observer invoked each time an update check records the latest release, once getVersionInfo answers from it, whether the check was the periodic
+ * one or a person's. A check that found no release, or that the debounce skipped, calls it never. The contract is fire-and-forget: a synchronous throw is
+ * contained and logged, so it cannot fail the check.
+ * @param observer - Function to call after each recorded result.
+ */
+export function setUpdateCheckObserver(observer: () => void): void {
+
+  updateCheckObserver = observer;
+}
 
 /**
  * Normalizes a version string by stripping the leading 'v' prefix if present.
@@ -230,6 +246,8 @@ export async function checkForUpdates(currentVersion: string, force = false): Pr
 
     LOG.info("Update available: v%s (current: v%s).", latest, current);
   }
+
+  tellObserver("update check", updateCheckObserver);
 
   // Fetch changelog if we haven't yet, or refresh it when a new update is detected to ensure the new version's changelog is available.
   if(!cachedChangelog || isNewUpdate) {

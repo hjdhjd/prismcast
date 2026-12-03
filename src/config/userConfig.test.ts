@@ -737,6 +737,7 @@ describe("reactivity classification", () => {
     [ "channels.channelSortDirection", "live" ],
     [ "channels.channelSortField", "live" ],
     [ "channels.disabledPredefined", "live" ],
+    [ "channels.getStartedCompleted", "live" ],
     [ "channels.serviceOrder", "live" ],
     [ "channels.servicesUpgrade", "live" ],
     [ "channels.setupCompleted", "live" ],

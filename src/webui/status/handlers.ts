@@ -1,24 +1,31 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * handlers.ts: The status display's handlers: the formatters and renderers of a stream's row, its details and the header's status, the handler of each event
- * the status stream sends, and the header's controls, each a function over the display's context.
+ * the status stream sends, which keeps the Overview's live cards current as well, and the header's and the Overview's controls, each a function over the
+ * display's context.
  */
 import type { ChannelPatch, channelTable } from "../kit/channelTable.ts";
 import { HARDWARE_ACCELERATION_GLYPH, HARDWARE_ACCELERATION_TITLE, formatCaptureCodecLabel } from "../../streaming/codec.shared.ts";
 import type { LoginAlertView, LoginCheckView } from "../../routes/root/loginAlert.shared.ts";
-import type { RenderedSystemStatus, SourceAttemptStatus, StreamHealthStatus, StreamRemoval, StreamStatus } from "../../streaming/statusEmitter.shared.ts";
+import { OVERVIEW_ADDRESSES, PAGE_STATES, STREAMS_COLUMNS, STREAMS_EMPTY_ROW, formatChromeState, isOverviewAddress, readChromeState,
+  renderHealthLine } from "../../routes/root/overview.shared.ts";
+import type { OverviewReadings, UptimeReading } from "./overview.ts";
+import type { RenderedSystemStatus, SourceAttemptStatus, StreamRemoval, StreamStatus, SystemStatus } from "../../streaming/statusEmitter.shared.ts";
 import { captureSurfaceReasonLabels, clientTypeLabels, healthLabels, resolutionLabels } from "./labels.ts";
 import type { channelDisplayHtml, processServiceDisplays, serviceIconHtml } from "../kit/render.ts";
 import type { dismissToast, showToast } from "../kit/toast.ts";
 import { escapeHtml, html, joinMarkup } from "../../utils/markup.shared.ts";
 import { formatCaptureRate, formatMegabits } from "../../utils/rates.shared.ts";
 import { generateBadge, generateStatusDot } from "../../routes/components.shared.ts";
+import { renderOverview, tickOverview } from "./overview.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import { HEALTH_ATTRIBUTE } from "../../routes/theme.shared.ts";
+import type { HealthState } from "../../routes/root/overview.shared.ts";
 import { LOGIN_ALERT_MENU } from "../../routes/root/loginAlert.shared.ts";
 import { MAIN_TAB_GROUP } from "../../routes/root/tabGroups.shared.ts";
 import type { Markup } from "../../utils/markup.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
+import type { OverviewFacts } from "../../routes/root/overviewFacts.shared.ts";
 import { STREAM_MENU } from "../../routes/root/streamMenu.shared.ts";
 import type { SnapshotEvent } from "../../routes/streams.shared.ts";
 import { TAB_ACTIVATED } from "../kit/tabActivated.ts";
@@ -26,6 +33,7 @@ import type { TabActivated } from "../tabs/tabs.ts";
 import type { copyToClipboard } from "../kit/clipboard.ts";
 import type { dropdowns } from "../kit/dropdowns.ts";
 import { placeMarkup } from "../kit/dom.ts";
+import { plural } from "../../utils/words.shared.ts";
 import type { updateBrowseLoginCard } from "../channels/browse.ts";
 import type { updateRestartDialogStatus } from "../system/restart.ts";
 
@@ -47,16 +55,21 @@ type ToleratedStreamFields = "escalationLevel" | "nativeBandwidth" | "serviceNam
 export type StreamView = Omit<StreamStatus, ToleratedStreamFields> & Partial<Pick<StreamStatus, ToleratedStreamFields>>;
 
 /**
- * The snapshot event as the status display reads it: its streams, and the system state the header renders, which the status dedupe compares, so a field the
- * header starts rendering joins the dedupe's comparison by joining that type. The channel table's catch-up patch, which the channel table applies as it applies
- * any patch, the login alert's view and the Checking views of the login checks in progress are each read as optional, and a snapshot without one leaves what it
- * would have written as it stands.
+ * A system status as the status display reads it: the fields the page renders, which the status dedupe compares, so a field the page starts rendering joins the
+ * dedupe's comparison by joining that type, and the uptime the Overview counts on from, read as optional, a status without it leaving the count where it stands.
  */
-export type SnapshotView = Partial<Pick<SnapshotEvent, "loginAlert" | "loginChecks">> & {
+export type SystemView = RenderedSystemStatus & Partial<Pick<SystemStatus, "uptime">>;
+
+/**
+ * The snapshot event as the status display reads it: its streams and the system status. The channel table's catch-up patch, which the channel table applies as
+ * it applies any patch, the login alert's view, the Checking views of the login checks in progress and the Overview's facts are each read as optional, and a
+ * snapshot without one leaves what it would have written as it stands.
+ */
+export type SnapshotView = Partial<Pick<SnapshotEvent, "loginAlert" | "loginChecks" | "overviewFacts">> & {
 
   readonly channelPatch?: ChannelPatch;
   readonly streams: readonly StreamView[];
-  readonly system: RenderedSystemStatus;
+  readonly system: SystemView;
 };
 
 /**
@@ -69,18 +82,32 @@ export interface ClientState {
   hiddenSince: number;
   lastStatusEventTime: number;
   loginCheckToasts: Map<string, HTMLElement>;
+
+  // How many services the login alert names, as its last view said.
+  loginCount: number;
+
+  // The Overview's facts, as the status stream last carried them.
+  overviewFacts: Nullable<OverviewFacts>;
   popoverRenderPending: boolean;
   streamData: Record<string, StreamView>;
+
+  // Whether the open status stream's snapshot has landed, which names every stream running, so the count of the streams the display tracks is known. The
+  // snapshot handler sets it, and the stream's error and each stream the display opens clear it, since a stream that starts or ends while the status stream is
+  // down goes unseen until the next snapshot.
+  streamsKnown: boolean;
   systemData: Nullable<RenderedSystemStatus>;
   tableRenderPending: boolean;
+
+  // How long PrismCast had run as the status stream last said it.
+  uptime: Nullable<UptimeReading>;
 }
 
 /**
  * The collaborators the handlers reach, each typed as the function or the part of the object the display calls, so a row records what a handler asks of each:
  * the channel table's patch, the kit's channel display and service icon drawing, its pass that draws each service display span's icon, its menus' close, its
  * toasts, which hold and dismiss every pop-up, its clipboard, the Browse window's login card, which follows a login check, and the restart dialog, which a
- * stream's removal advances. The shared escaper is an import rather than a collaborator, because it is a pure function no row stands in for and the pure
- * formatters read it with no context.
+ * stream's removal and a snapshot advance. The shared escaper is an import rather than a collaborator, because it is a pure function no row stands in for and
+ * the pure formatters read it with no context.
  */
 export interface ClientExternals {
 
@@ -107,8 +134,9 @@ export interface HandlerContext {
 }
 
 /**
- * Builds the display's empty state: no streams, no system data, no details expanded, no login check pop-ups held, the page not hidden and the render gates open.
- * The last event's time is zero, and the status display's start-up sets it as it opens the stream, so the staleness check measures from the stream's opening.
+ * Builds the display's empty state: no streams, and their count unknown until a snapshot lands, no system data, no facts and no uptime, no details expanded,
+ * no login named and no login check pop-ups held, the page not hidden and the render gates open. The last event's time is zero, and the status display's
+ * start-up sets it as it opens the stream, so the staleness check measures from the stream's opening.
  * @returns The state.
  */
 export function createInitialState(): ClientState {
@@ -119,11 +147,32 @@ export function createInitialState(): ClientState {
     hiddenSince: 0,
     lastStatusEventTime: 0,
     loginCheckToasts: new Map(),
+    loginCount: 0,
+    overviewFacts: null,
     popoverRenderPending: false,
     streamData: {},
+    streamsKnown: false,
     systemData: null,
-    tableRenderPending: false
+    tableRenderPending: false,
+    uptime: null
   };
+}
+
+// The Overview's readings in the display's state, which its live cards are written from.
+function overviewReadings({ state }: HandlerContext): OverviewReadings {
+
+  return { facts: state.overviewFacts, logins: state.loginCount, system: state.systemData, uptime: state.uptime };
+}
+
+// Records the system status an event carries, with the uptime it carries and the instant the page heard it, which the Overview counts Running for on from.
+function noteSystemStatus(data: SystemView, ctx: HandlerContext): void {
+
+  ctx.state.systemData = data;
+
+  if(data.uptime !== undefined) {
+
+    ctx.state.uptime = { at: Date.now(), seconds: data.uptime };
+  }
 }
 
 // The IPv4 literal shape URL.hostname yields: exactly four dot-separated numeric groups.
@@ -396,20 +445,17 @@ function formatClients(s: StreamView): Markup {
   return joinMarkup(parts, ", ");
 }
 
-// Health cell HTML: client-count indicator (when clients > 0) followed by the health badge. Shared between the full-table render and the targeted-row update so
-// the two paths always produce identical health cells.
+// Health cell HTML: the health badge. Shared between the full-table render and the targeted-row update so the two paths always produce identical health cells.
 function renderHealthCellContent(s: StreamView): Markup {
 
-  let clientIndicator = html();
+  return getHealthBadge(s.health, s.escalationLevel ?? 0);
+}
 
-  if(s.clientCount > 0) {
+// Clients cell text: how many clients the stream serves, "2 clients", and nothing while it serves none. Shared between the full-table render and the
+// targeted-row update so a row's clients read alike whichever wrote them.
+function formatClientCount(s: StreamView): string {
 
-    const title = html(s.clientCount, (s.clientCount !== 1) ? " clients" : " client");
-
-    clientIndicator = html("<span class=\"client-count\" title=\"", title, "\">&#9673; ", s.clientCount, "</span> ");
-  }
-
-  return html(clientIndicator, getHealthBadge(s.health, s.escalationLevel ?? 0));
+  return (s.clientCount > 0) ? plural(s.clientCount, "client") : "";
 }
 
 /* Detail panel codec line: "{Codec}{rate}{fps} ({Mode}){suffix}". A capture stream's rate follows its codec after a comma once the status carries its video
@@ -479,24 +525,9 @@ function renderDetailStarted(s: StreamView): Markup {
 // DOM mutators. Each takes a HandlerContext (and any per-call inputs) and reads/writes ctx.document and ctx.state. Tests call them directly against happy-dom
 // or stub documents.
 
-/**
- * A state of the browser health indicator as the display writes it.
- */
-interface BrowserHealthView {
-
-  // The health state the dot names, whose color the panel's legend explains.
-  readonly health: StreamHealthStatus;
-
-  // The markup the indicator shows after the dot, empty when the dot stands alone.
-  readonly label: Markup;
-
-  // The state's name, which the health panel's state line shows.
-  readonly name: string;
-}
-
-// Write the browser health indicator and its panel's state line in the same turn, so the panel names the state the indicator shows. Every write of the
-// indicator goes through here, and a page without the indicator gets neither write.
-function writeBrowserHealth(view: BrowserHealthView, ctx: HandlerContext): void {
+// Write the browser health indicator and its panel's one line in the same turn, so the panel names the state the indicator shows. Every write of the indicator
+// goes through here, and a page without the indicator gets neither write.
+function writeBrowserHealth(state: HealthState, label: Markup, ctx: HandlerContext): void {
 
   const healthEl = ctx.document.getElementById("system-health");
 
@@ -505,20 +536,20 @@ function writeBrowserHealth(view: BrowserHealthView, ctx: HandlerContext): void 
     return;
   }
 
-  placeMarkup(healthEl, html(generateStatusDot(view.health), view.label));
+  placeMarkup(healthEl, html(generateStatusDot(state.health), label));
 
-  const stateEl = ctx.document.getElementById("health-popover-state");
+  const lineEl = ctx.document.getElementById("health-popover-line");
 
-  if(stateEl) {
+  if(lineEl) {
 
-    stateEl.textContent = view.name;
+    placeMarkup(lineEl, renderHealthLine(state));
   }
 }
 
-// Update the system-status display in the page header. Chrome's indicator shows one state at a time, in precedence order: disconnected, which outranks
-// everything else and shows a red dot with "Chrome offline"; connected but marked unable to start a capture, re-checked periodically and waiting to relaunch,
-// which shows the recovering-state dot and a "Chrome relaunch pending" label whose tooltip explains why a tune is being refused and what ends it; and connected
-// and able to start captures, which shows the plain green dot, the panel naming it Ready. A stream count summary follows it.
+/* Update the system-status display in the page header. Chrome's indicator shows the state the one reading of it names, the Overview's own: a ready Chrome as
+ * its dot alone, and every other state in words beside its dot, "Chrome offline" or "Chrome relaunch pending", the relaunch's words carrying the tooltip that
+ * says why a tune is refused and what ends it. A stream count summary follows it.
+ */
 function updateSystemStatus(ctx: HandlerContext): void {
 
   if(!ctx.state.systemData) {
@@ -534,21 +565,30 @@ function updateSystemStatus(ctx: HandlerContext): void {
     return;
   }
 
-  if(!ctx.state.systemData.browser.connected) {
+  const chrome = readChromeState(ctx.state.systemData);
+  const words = escapeHtml(formatChromeState(chrome));
 
-    writeBrowserHealth({ health: "error", label: html(" Chrome offline"), name: "Chrome offline" }, ctx);
-  } else if(ctx.state.systemData.browser.captureImpaired) {
+  switch(chrome.health) {
 
-    writeBrowserHealth({
+    case "healthy": {
 
-      health: "recovering",
-      label: html(" <span title=\"Chrome could not start a capture. It is re-checked periodically and relaunches as soon as no stream is active, and new tunes ",
-        "are refused until it can start one.\">Chrome relaunch pending</span>"),
-      name: "Chrome relaunch pending"
-    }, ctx);
-  } else {
+      writeBrowserHealth(chrome, html(), ctx);
 
-    writeBrowserHealth({ health: "healthy", label: html(), name: "Ready" }, ctx);
+      break;
+    }
+
+    case "recovering": {
+
+      writeBrowserHealth(chrome, html(" <span title=\"Chrome could not start a capture. It is re-checked periodically and relaunches as soon as no stream is active, ",
+        "and new tunes are refused until it can start one.\">", words, "</span>"), ctx);
+
+      break;
+    }
+
+    default: {
+
+      writeBrowserHealth(chrome, html(" ", words), ctx);
+    }
   }
 
   const active = ctx.state.systemData.streams.active;
@@ -660,17 +700,18 @@ function renderStreamsTable(ctx: HandlerContext): void {
 
   if(entries.length === 0) {
 
-    placeMarkup(tbody, html("<tr class=\"empty-row\"><td colspan=\"4\" class=\"empty-state\">No active streams</td></tr>"));
+    placeMarkup(tbody, STREAMS_EMPTY_ROW);
 
     return;
   }
 
-  /* The write below replaces every row, so a stream's button holding the focus goes with it. The render reads which stream's button holds the focus, when the
-   * focus sits in the table's body, and hands the focus to that stream's new button once the rows are written. A focus anywhere else stays where it is, and the
-   * focus on a stream that has ended goes to the page's body, as it does from any removed control.
+  /* The write below replaces every row, so a stream's button holding the focus goes with it. The render reads which stream's button holds the focus, its details
+   * or its Stop, when the focus sits in the table's body, and hands the focus to that stream's new button of the same kind once the rows are written. A focus
+   * anywhere else stays where it is, and the focus on a stream that has ended goes to the page's body, as it does from any removed control.
    */
   const active = ctx.document.activeElement;
   const focusedStream = (active && tbody.contains(active)) ? active.closest(".stream-row")?.getAttribute("data-stream-id") : null;
+  const focusedButton = active?.classList.contains("btn-icon-stop") ? ".btn-icon-stop" : ".stream-details-toggle";
 
   const markup: Markup[] = [];
 
@@ -700,12 +741,11 @@ function renderStreamsTable(ctx: HandlerContext): void {
       nativeBadge = html(" ", generateBadge(formatCaptureCodecLabel(s.captureCodec ?? "", true), { title: HARDWARE_ACCELERATION_TITLE, variant: "flag" }));
     }
 
-    const durationSpan = html("<span class=\"stream-duration\" id=\"duration-", safeId, "\">· ", escapeHtml(formatDuration(s.duration)), "</span>");
-
-    // A channel stream shows the source it plays from as that service's icon after its duration, the "via" words its hover title and alternative text, and names
-    // beneath its channel the source it switched from mid-stream, or else the source it fell back from when the first it tried failed. That line can outrun the
-    // cell, so its title carries the whole sentence. A stream opened by URL tried no source, so it shows its site's icon in the same place, but only when the site's
-    // entry declares one, because the icons a domain alone derives are guesses that log an error each time they fail.
+    // A channel stream shows the source it plays from as that service's icon after its name and the badge of how it plays, in the channel's cell, the "via"
+    // words its hover title and alternative text, and names beneath its channel the source it switched from mid-stream, or else the source it fell back from
+    // when the first it tried failed. That line can outrun the cell, so its title carries the whole sentence. A stream opened by URL tried no source, so it shows
+    // its site's icon in the same place, but only when the site's entry declares one, because the icons a domain alone derives are guesses that log an error
+    // each time they fail.
     const played = findPlayedSource(s);
     const fallbackText = streamFallbackText(s);
     const siteLabel = (s.serviceName ?? "") || getDomain(s.url);
@@ -715,18 +755,22 @@ function renderStreamsTable(ctx: HandlerContext): void {
       iconUrl: via.iconUrl, label: "via " + via.label, name: via.label, textClass: SOURCE_TEXT_CLASS }), "</span>") : "";
     const fallbackLine = fallbackText ? html("<div class=\"stream-fallback\" title=\"", escapeHtml(fallbackText), "\">", escapeHtml(fallbackText), "</div>") : "";
 
-    markup.push(html("<td class=\"stream-info\">", channelDisplay, nativeBadge, " ", durationSpan, sourceIcon, fallbackLine, "</td>"));
-
-    const showDisplay = escapeHtml(s.showName ?? "");
-
-    markup.push(html("<td class=\"stream-show\">", showDisplay, "</td>"));
+    // The show, the running time and the clients each stand in a cell of their own, so a phone's width wraps them onto a line under the channel's name.
+    markup.push(html("<td class=\"stream-info\">", channelDisplay, nativeBadge, sourceIcon, fallbackLine, "</td>"));
+    markup.push(html("<td class=\"stream-show\">", escapeHtml(s.showName ?? ""), "</td>"));
+    markup.push(html("<td class=\"stream-duration\" id=\"duration-", safeId, "\">", escapeHtml(formatDuration(s.duration)), "</td>"));
+    markup.push(html("<td class=\"stream-clients\">", escapeHtml(formatClientCount(s)), "</td>"));
     markup.push(html("<td class=\"stream-health\">", renderHealthCellContent(s), "</td>"));
+
+    // Stop stream ends the row, a quiet button of its own action, so a press on it asks before it stops the stream and never opens the row's details.
+    markup.push(html("<td class=\"stream-stop\"><button type=\"button\" class=\"btn-icon btn-icon-stop\" data-click-action=\"", ACTIONS.stopStream,
+      "\" data-stream-id=\"", safeId, "\" aria-label=\"", escapeHtml("Stop " + streamChannelText(s)), "\" title=\"Stop stream\"></button></td>"));
     markup.push(html("</tr>"));
 
     if(isExpanded) {
 
       markup.push(html("<tr id=\"stream-details-", safeId, "\" class=\"stream-details\" data-id=\"", safeId, "\">"));
-      markup.push(html("<td colspan=\"4\">"));
+      markup.push(html("<td colspan=\"", STREAMS_COLUMNS, "\">"));
       markup.push(html("<div class=\"details-content\">"));
       markup.push(html("<div class=\"details-header\">"));
 
@@ -773,13 +817,14 @@ function renderStreamsTable(ctx: HandlerContext): void {
 
   if(focusedStream) {
 
-    tbody.querySelector<HTMLElement>(".stream-row[data-stream-id=\"" + focusedStream + "\"] .stream-details-toggle")?.focus({ preventScroll: true });
+    tbody.querySelector<HTMLElement>(".stream-row[data-stream-id=\"" + focusedStream + "\"] " + focusedButton)?.focus({ preventScroll: true });
   }
 }
 
 // Targeted update for a single stream row. Updates only the cells that change between health ticks (health badge, show name, client count, row tint, and detail
 // panel metrics if expanded). Leaves the logo, channel name, and native/hardware badge in the stream-info cell untouched so image elements are never destroyed
-// and recreated. Falls back to a full table render if the row does not exist yet (e.g., race between streamAdded and streamHealthChanged).
+// and recreated, and the running time to the tick. Falls back to a full table render if the row does not exist yet (e.g., race between streamAdded and
+// streamHealthChanged).
 function updateStreamRow(s: StreamView, ctx: HandlerContext): void {
 
   const row = ctx.document.querySelector<HTMLElement>(".stream-row[data-id=\"" + String(s.id) + "\"]");
@@ -805,6 +850,13 @@ function updateStreamRow(s: StreamView, ctx: HandlerContext): void {
   if(showCell) {
 
     showCell.textContent = s.showName ?? "";
+  }
+
+  const clientsCell = row.querySelector(".stream-clients");
+
+  if(clientsCell) {
+
+    clientsCell.textContent = formatClientCount(s);
   }
 
   if(ctx.state.expandedStreams[s.id]) {
@@ -859,7 +911,7 @@ function toggleStreamDetails(id: number | string, ctx: HandlerContext): void {
 }
 
 // Refresh all stream-duration cells. Computed from the immutable startTime so the displayed duration is always accurate regardless of any staleness in
-// server-sent updates. Also schedules a popover refresh so the popover's duration column ticks alongside the table.
+// server-sent updates. Also schedules a popover refresh so the popover's duration column ticks alongside the table, and counts the Overview's running time on.
 function updateDurations(ctx: HandlerContext): void {
 
   const now = Date.now();
@@ -871,11 +923,12 @@ function updateDurations(ctx: HandlerContext): void {
 
     if(el) {
 
-      el.textContent = "· " + formatDuration(durationSec);
+      el.textContent = formatDuration(durationSec);
     }
   }
 
   schedulePopoverRender(ctx);
+  tickOverview(ctx.document, ctx.state.uptime);
 }
 
 /* Write the login alert's view into its places: the header badge's text, the badge menu's rows, the Overview's lines and each Services tab row's login button,
@@ -919,6 +972,10 @@ function applyLoginAlert(view: LoginAlertView, ctx: HandlerContext): void {
     placeMarkup(lines, view.lines);
   }
 
+  // The Overview's status line counts the lines with Needs attention's other rows, so it follows the view.
+  ctx.state.loginCount = view.count;
+  renderOverview(ctx.document, overviewReadings(ctx));
+
   // Each Services tab row's login button takes its new render, and a button whose render is unchanged stays as it is. The render is parsed before it is
   // compared, because the page writes markup back in its own form. A button that held the focus as its own login's change replaced it hands the focus to its
   // replacement, as when the login box closes back onto the button that started it and the login then turns it green.
@@ -950,11 +1007,13 @@ function applyLoginAlert(view: LoginAlertView, ctx: HandlerContext): void {
 // SSE handlers. Each takes an event's data, which the status display's start-up reads as its wire type, and the HandlerContext; the handlers themselves are
 // pure logic. Channel row state is owned by the server - every reactive update arrives as a channelUpdate patch and is applied via channelTable.applyPatch.
 
-// Snapshot handler. Replaces all client state with the snapshot's contents and re-renders everything, then applies the optional channel table patch and login
-// alert view, and reconciles the login check pop-ups through reconcileLoginChecks.
+// Snapshot handler. Replaces all client state with the snapshot's contents, marks the stream count known and re-renders everything, brings the restart dialog up
+// to the streams it names, then applies the optional channel table patch and login alert view, reconciles the login check pop-ups through reconcileLoginChecks,
+// and writes the Overview's live cards from the facts it carries.
 function handleSnapshot(data: SnapshotView, ctx: HandlerContext): void {
 
-  ctx.state.systemData = data.system;
+  noteSystemStatus(data.system, ctx);
+  ctx.state.overviewFacts = data.overviewFacts ?? ctx.state.overviewFacts;
   ctx.state.streamData = {};
 
   for(const stream of data.streams) {
@@ -962,9 +1021,14 @@ function handleSnapshot(data: SnapshotView, ctx: HandlerContext): void {
     ctx.state.streamData[stream.id] = stream;
   }
 
+  ctx.state.streamsKnown = true;
   updateSystemStatus(ctx);
   renderStreamsTable(ctx);
   updateStreamPopover(ctx);
+
+  // The snapshot names every stream running, so a restart waiting in its dialog while the count was unknown, before the first snapshot or across a lost stream,
+  // starts once the snapshot shows none.
+  ctx.externals.updateRestartDialogStatus();
 
   // Channel table catch-up. The server includes a patch covering any rows whose state may have changed during the SSE disconnect gap; routing it through the
   // same applyPatch primitive as live channelUpdate events keeps presentation logic in one place.
@@ -984,6 +1048,8 @@ function handleSnapshot(data: SnapshotView, ctx: HandlerContext): void {
 
     reconcileLoginChecks(data.loginChecks, ctx);
   }
+
+  renderOverview(ctx.document, overviewReadings(ctx));
 }
 
 // streamAdded handler. Inserts the new stream into streamData and triggers a full table render plus popover refresh.
@@ -1041,11 +1107,19 @@ function handleStreamHealthChanged(data: StreamView, ctx: HandlerContext): void 
   schedulePopoverRender(ctx);
 }
 
-// systemStatusChanged handler. Replaces systemData and refreshes the header.
-function handleSystemStatusChanged(data: RenderedSystemStatus, ctx: HandlerContext): void {
+// systemStatusChanged handler. Replaces systemData and the uptime the Overview counts on from, and refreshes the header and the Overview's live cards.
+function handleSystemStatusChanged(data: SystemView, ctx: HandlerContext): void {
 
-  ctx.state.systemData = data;
+  noteSystemStatus(data, ctx);
   updateSystemStatus(ctx);
+  renderOverview(ctx.document, overviewReadings(ctx));
+}
+
+// overviewFacts handler. Replaces the Overview's facts and writes its live cards from them.
+function handleOverviewFacts(data: OverviewFacts, ctx: HandlerContext): void {
+
+  ctx.state.overviewFacts = data;
+  renderOverview(ctx.document, overviewReadings(ctx));
 }
 
 // channelUpdate handler. Forwards the patch to the kit's channel table, which applies whichever of its fields a patch carries.
@@ -1127,25 +1201,28 @@ function reconcileLoginChecks(views: readonly LoginCheckView[], ctx: HandlerCont
   }
 }
 
-// onerror handler for the EventSource. Replaces the system-health badge with an offline-color dot and "Updates paused" label, and the health panel's state line
-// with the same state, so operators see the connection problem immediately. The dot names the error state, whose color the panel's legend gives to an offline
-// browser or paused live updates.
+// onerror handler for the EventSource. Replaces the system-health badge with an offline-color dot and "Updates paused" label, and the health panel's line with
+// the same state, so operators see the connection problem immediately, and marks the stream count unknown, since a stream that starts or ends while the status
+// stream is down goes unseen until the next snapshot.
 function handleSseError(ctx: HandlerContext): void {
 
-  writeBrowserHealth({ health: "error", label: html(" Updates paused"), name: "Updates paused" }, ctx);
+  ctx.state.streamsKnown = false;
+  writeBrowserHealth(PAGE_STATES.paused, html(" ", escapeHtml(PAGE_STATES.paused.name)), ctx);
 }
 
 // The header's controls, each the handler of an action the status display's start-up registers, and its lifecycle helpers, which the start-up calls. The
 // header's menus are popovers their buttons invoke, so the stream list's rows are drawn as it shows, through the hook the start-up registers for it.
 
-// Copy the Quick Start playlist URL to the clipboard. Triggered by the project-wide action dispatcher via data-click-action on the Copy button.
-function copyOverviewPlaylistUrl(ctx: HandlerContext): void {
+// Copy an address Connect a player offers to the clipboard, the one its Copy button names. Triggered by the project-wide action dispatcher via data-click-action
+// on each Copy button and on Get started's Copy playlist URL.
+function copyOverviewAddress(name: string, ctx: HandlerContext): void {
 
-  const urlEl = ctx.document.getElementById("overview-playlist-url");
+  const address = isOverviewAddress(name) ? OVERVIEW_ADDRESSES[name] : null;
+  const element = address ? ctx.document.getElementById(address.id) : null;
 
-  if(urlEl) {
+  if(address && element) {
 
-    void ctx.externals.copyToClipboard(urlEl.textContent, "Playlist URL copied to clipboard.");
+    void ctx.externals.copyToClipboard(element.textContent, address.copied);
   }
 }
 
@@ -1243,7 +1320,8 @@ export {
 
   applyLoginAlert,
   buildStreamPopoverContent,
-  copyOverviewPlaylistUrl,
+  copyOverviewAddress,
+  formatClientCount,
   formatAutoRecovery,
   formatBytes,
   formatClients,
@@ -1257,6 +1335,7 @@ export {
   handleChannelUpdate,
   handleLoginAlert,
   handleLoginCheck,
+  handleOverviewFacts,
   handleSnapshot,
   handleSseError,
   handleStreamAdded,
@@ -1272,6 +1351,7 @@ export {
   renderStreamsTable,
   schedulePopoverRender,
   scheduleTableRender,
+  streamChannelText,
   toggleStreamDetails,
   updateDurations,
   updateStreamPopover,

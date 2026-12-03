@@ -3,8 +3,8 @@
  * channels.browser.ts: The Channels tab's table and its editor in the installed Google Chrome, where the page's own stylesheet decides what shows. The rows hold
  * what the page does that turns on a row or a control the sheet hides: the focus a carry hands to the nearest shown row, by a kit call, a Disable, a tag save and
  * an editor save under the Tags filter, the tag menu closing beside a row the filter hides, the Actions column's width and its heading's fill over a heading
- * beneath it, a cell Tab reaches standing clear of the column, the add form's Show Advanced Options labels, the editor's Reset and Revert on their own tabs and a
- * control Tab reaches standing above its foot, and the table at a phone's width.
+ * beneath it, the headings in view once the table scrolls, a cell Tab reaches standing clear of the column, the add form's Show Advanced Options labels, the
+ * editor's Reset and Revert on their own tabs and a control Tab reaches standing above its foot, and the table at a phone's width.
  *
  * The page is served over the page-test catalog (test/helpers/catalog.helpers.ts), so the table holds the ae, abc, cnn and nbc rows in that order, and every
  * PrismCast value import is dynamic, after the swap. A row reaches a kit function the page calls from inside its own flows through pageModule, which imports the
@@ -578,6 +578,73 @@ describe("the channel table's Actions column in Chrome", () => {
     assert.ok(reading?.fixed && reading.beneath, "precondition: the Tags heading stands beneath the fixed Actions heading, " + JSON.stringify(reading));
     assert.equal(reading.heading, reading.cell, "the Actions heading carries the fill its cells carry");
     assert.equal(reading.heading, reading.card, "the Actions heading carries the card's own surface, which hides the headings passing beneath it");
+  });
+});
+
+describe("the channel table's headings in Chrome", () => {
+
+  test("at an upright tablet's width, with the table scrolled to its last row and sideways, its headings stay in view", async () => {
+
+    /* Channels of the user's own run the table past the room the window leaves it, and every column Table options has on shows, so the table is wider than the
+     * window. The last row is scrolled into view, which scrolls whatever holds the table, and the card is scrolled sideways, as a finger or a wheel leaves it.
+     * Each heading whose middle stands in the card's view, the Actions heading among them, must then be what the page draws at its middle, neither scrolled away
+     * nor beneath the bar.
+     */
+    await using row = await openRow(chrome());
+
+    await mutateChannels((data) => {
+
+      for(let index = 1; index <= 40; index++) {
+
+        data.channels["extra-" + String(index)] = { name: "Extra Channel " + String(index), url: "https://example.test/extra-" + String(index) };
+      }
+    });
+    await row.page.setViewport({ height: 1180, width: 820 });
+    await row.load("/#channels");
+    await showEveryColumn(row);
+    await settleFrames(row);
+
+    await row.page.evaluate(() => {
+
+      const card = document.querySelector(".channel-table-wrapper");
+
+      document.querySelector(".channel-table tbody tr:last-child")?.scrollIntoView({ block: "end" });
+      card?.scrollBy({ left: card.clientWidth / 2 });
+    });
+    await settleFrames(row);
+
+    const reading = await row.page.evaluate(() => {
+
+      const card = document.querySelector(".channel-table-wrapper")?.getBoundingClientRect();
+      const actions = document.querySelector(".channel-table th.col-actions")?.getBoundingClientRect();
+
+      if(!card || !actions) {
+
+        return null;
+      }
+
+      // The headings whose middle stands in the card's view and clear of the Actions heading, which the others pass beneath, with the Actions heading itself.
+      const headings = Array.from(document.querySelectorAll<HTMLElement>(".channel-table thead th")).filter((heading) => {
+
+        const box = heading.getBoundingClientRect();
+        const middle = box.left + (box.width / 2);
+
+        return (box.width > 0) && (heading.classList.contains("col-actions") || ((middle > card.left) && (middle < actions.left)));
+      });
+      const hidden = headings.filter((heading) => {
+
+        const box = heading.getBoundingClientRect();
+        const hit = document.elementFromPoint(box.left + (box.width / 2), box.top + (box.height / 2));
+
+        return (hit === null) || !heading.contains(hit);
+      }).map((heading) => heading.className || heading.textContent);
+
+      return { hidden, read: headings.length, scrolledSideways: (document.querySelector(".channel-table-wrapper")?.scrollLeft ?? 0) > 0 };
+    });
+
+    assert.ok(reading && (reading.read > 1) && reading.scrolledSideways, "precondition: the card scrolls the table sideways and shows headings, " +
+      JSON.stringify(reading));
+    assert.deepEqual(reading.hidden, [], "every heading in the card's view stays in view after the scroll");
   });
 });
 

@@ -915,6 +915,19 @@ export async function openLoginPage(browser: Browser, open: typeof openSharedWin
 // so login runs on the system clock the port defaults to.
 setLoginDeps({ getBrowserInstance, openLoginPage, prepareLoginPage, restartBrowserIfImpairedAndIdle, syncWindowVisibility });
 
+// The bytes in a megabyte, the unit the system status carries the process's memory in.
+const BYTES_PER_MEGABYTE = 1048576;
+
+/**
+ * Reads the process's own figures a system status carries: its resident memory in whole megabytes and how long it has run, in seconds. Neither moves the status
+ * dedupe on its own beyond a whole megabyte, so the status a connecting page receives overlays a fresh reading of each on the one the dedupe last let through.
+ * @returns The memory and the uptime.
+ */
+export function readProcessStatus(): Pick<SystemStatus, "memory" | "uptime"> {
+
+  return { memory: Math.round(process.memoryUsage().rss / BYTES_PER_MEGABYTE), uptime: getProcessUptime() };
+}
+
 /**
  * The facts a system status is composed from: the browser and capture state, and the process and registry readings taken beside them. One shape, read by
  * emitCurrentSystemStatus and composed by composeSystemStatus, so the payload is a pure function of stated facts.
@@ -927,8 +940,8 @@ interface SystemStatusFacts {
   // Whether the published browser carries the capture-impairment mark.
   readonly captureImpaired: boolean;
 
-  // The process's memory readings.
-  readonly memory: Pick<NodeJS.MemoryUsage, "heapUsed" | "rss">;
+  // The process's resident memory, in whole megabytes.
+  readonly memory: number;
 
   // How many pages the browser has open, zero when it was not connected or the count could not be read.
   readonly pageCount: number;
@@ -941,8 +954,7 @@ interface SystemStatusFacts {
 }
 
 /**
- * Composes the system status the SSE bus carries. A browser reads as connected only when one is published and its connection is live, and the memory readings
- * carry only the figures the status reports.
+ * Composes the system status the SSE bus carries. A browser reads as connected only when one is published and its connection is live.
  * @param facts - The browser and capture state and the process and registry readings, read at the moment the status is composed.
  * @returns The system status.
  */
@@ -951,7 +963,7 @@ export function composeSystemStatus(facts: SystemStatusFacts): SystemStatus {
   return {
 
     browser: { captureImpaired: facts.captureImpaired, connected: facts.browser?.connected ?? false, pageCount: facts.pageCount },
-    memory: { heapUsed: facts.memory.heapUsed, rss: facts.memory.rss },
+    memory: facts.memory,
     streams: { active: facts.streams.active, limit: facts.streams.limit },
     uptime: facts.uptime
   };
@@ -986,8 +998,8 @@ export async function emitCurrentSystemStatus(): Promise<void> {
    * the mark's own emit would broadcast false over the cached true and the dedupe would honor it. Reading here makes every emit describe the state at the moment
    * consumers receive it, so the later of two racing emits is also the truer one.
    */
-  emitSystemStatusChanged(composeSystemStatus({ browser, captureImpaired: getCaptureImpairment() !== null, memory: process.memoryUsage(), pageCount,
-    streams: { active: getStreamCount(), limit: CONFIG.streaming.maxConcurrentStreams }, uptime: getProcessUptime() }));
+  emitSystemStatusChanged(composeSystemStatus({ ...readProcessStatus(), browser, captureImpaired: getCaptureImpairment() !== null, pageCount,
+    streams: { active: getStreamCount(), limit: CONFIG.streaming.maxConcurrentStreams } }));
 }
 
 /**
@@ -2516,10 +2528,10 @@ async function detectBrowserCapabilities(browser: Browser): Promise<void> {
 
 /* The browser adapter: the lifecycle core of the shared Chrome as one object, built from stated ports. Its Chrome-facing ports are the mechanics of starting,
  * probing and ending one Chrome on this machine, which this module exports as defaultBrowserAdapterPorts; its cross-layer ports are the collaborators from the
- * layers above this one - the capture probe, the capture re-check, the stream terminator, the ready observer, the capture-restored observer and the quiet
- * observer - which the composition root hands in, so the browser layer imports none of them and the dependency runs one way. app.ts builds the one production
- * instance and installs it before the warm-up launch, and the exported functions below reach it through that installed instance. A suite builds an adapter over
- * recording ports and drives a launch, a restart or a close without a Chrome.
+ * layers above this one - the capture probe, the capture re-check, the stream terminator, the ready observer, the capture-restored observer, the quiet
+ * observer and the version observer - which the composition root hands in, so the browser layer imports none of them and the dependency runs one way. app.ts
+ * builds the one production instance and installs it before the warm-up launch, and the exported functions below reach it through that installed instance. A
+ * suite builds an adapter over recording ports and drives a launch, a restart or a close without a Chrome.
  *
  * The supervisor, the launch sequence, the restart chain, the disconnect and close paths and the instance metadata live inside the adapter. Page tracking, the
  * window sync, the user agent and the shutdown flag are process-wide, so they stay module state the adapter reaches, and the restart owner the check keeps is
@@ -2644,6 +2656,13 @@ export interface BrowserAdapterPorts extends BrowserAdapterChromePorts {
    * cleans up exactly as they do. Its optional clock parameter is left off this type because the browser layer takes the streaming layer's default.
    */
   readonly streamTerminator: (streamId: number, channelName: string, reason: string) => void;
+
+  /* Told once each launch has read the version its Chrome reports, at the read, with that version, whatever the rest of the launch then meets. The read
+   * follows the extension's handshake, so the version is the one the installed Chrome reports, and a launch failing ahead of the read tells nothing. The
+   * observer returns at once: at the root it notes the version against the one health.json keeps, which keeps and logs an upgrade, and refreshes the
+   * Overview's facts, so a Chrome upgrade that breaks capture is still logged and kept, and an open page reads the new version.
+   */
+  readonly versionObserver: (chromeVersion: string) => void;
 }
 
 /**
@@ -2778,11 +2797,12 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
   }
 
   /**
-   * The supervisor's `launch` port: spawns Chrome, runs the readiness gate, performs post-launch initialization (display detection, version/UA capture, notifying
-   * the browser-ready observer), and resolves ONLY with a capture-ready browser. It builds into a local instance and publishes nothing - the supervisor owns
-   * publication and transitions to "ready" only after this resolves. A launch that fails the gate tears down its own Chrome here and throws, so a broken instance is
-   * never handed up; the supervisor counts the failure and decides whether to relaunch immediately or cool down. The gate throws rather than logging a failed
-   * extension load as a warning and serving the broken browser anyway, so only a verified-capturing instance is ever published.
+   * The supervisor's `launch` port: spawns Chrome, runs the readiness gate, performs post-launch initialization (display detection, version/UA capture, telling
+   * the version observer at the version's read and the browser-ready observer at the end), and resolves ONLY with a capture-ready browser. It builds into a
+   * local instance and publishes nothing - the supervisor owns publication and transitions to "ready" only after this resolves. A launch that fails the gate
+   * tears down its own Chrome here and throws, so a broken instance is never handed up; the supervisor counts the failure and decides whether to relaunch
+   * immediately or cool down. The gate throws rather than logging a failed extension load as a warning and serving the broken browser anyway, so only a
+   * verified-capturing instance is ever published.
    * @returns The capture-ready browser instance.
    * @throws If the launch or the readiness gate fails.
    */
@@ -2891,10 +2911,12 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
       LOG.debug("timing:browser", "Capture extension connected in %dms. (+%sms)", handshakeElapsed(), browserElapsed());
 
       // The version is read once the handshake has proven the connection and noted to the capability cache before anything reads that cache, so an answer
-      // detected on another Chrome version is dropped ahead of this launch's own detection and one detected on this version is kept.
+      // detected on another Chrome version is dropped ahead of this launch's own detection and one detected on this version is kept. The version observer is
+      // told at the read, so a launch that fails after it still notes the version the installed Chrome reported.
       const chromeVersion = await withEvaluateBound(() => browser.version(), bound);
 
       noteChromeVersion(chromeVersion);
+      tellObserver("chrome-version", ports.versionObserver, chromeVersion);
 
       // From the handshake on, a recording context that closes marks this browser impaired. A document lost before the browser is published marks nothing, because
       // the supervisor takes a mark only in the ready state, and the first capture's classify-and-probe path is what covers it.

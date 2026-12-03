@@ -17,13 +17,15 @@ import { resolveSiteIcon } from "../config/profiles.ts";
  * opaque - statusEmitter is a transport for what its senders send, the health bridge's channel-table patch and the logo population's logos, a patch carrying the
  * logos map alone, each applied by channelTable.applyPatch, whose shapes are ChannelUpdate in routes/config/channels/table.shared.ts. The loginAlert and
  * loginCheck payloads are opaque for the same reason: their shapes are LoginAlertView and LoginCheckView in routes/root/loginAlert.shared.ts, and
- * routes/root/loginAlert.ts renders each and decides when the alert changed.
+ * routes/root/loginAlert.ts renders each and decides when the alert changed. So is the overviewFacts payload, OverviewFacts in
+ * routes/root/overviewFacts.shared.ts, which routes/root/overviewFacts.ts composes and sends only when the facts changed.
  */
 interface StatusEmitterEventMap {
 
   channelUpdate: [patch: unknown];
   loginAlert: [view: unknown];
   loginCheck: [view: unknown];
+  overviewFacts: [facts: unknown];
   streamAdded: [status: StreamStatus];
   streamHealthChanged: [status: StreamStatus];
   streamRemoved: [removal: StreamRemoval];
@@ -191,22 +193,23 @@ export function emitStreamHealthChanged(status: StreamStatus): void {
 }
 
 /**
- * Projects a system status onto the fields the page header renders. The return type is RenderedSystemStatus, so a field added to that type cannot compile until
- * this projection fills it.
+ * Projects a system status onto the fields the page renders. The return type is RenderedSystemStatus, so a field added to that type cannot compile until this
+ * projection fills it.
  * @param status - The system status.
- * @returns The fields the header renders.
+ * @returns The fields the page renders.
  */
 function projectRenderedStatus(status: SystemStatus): RenderedSystemStatus {
 
   return {
 
     browser: { captureImpaired: status.browser.captureImpaired, connected: status.browser.connected },
+    memory: status.memory,
     streams: { active: status.streams.active, limit: status.streams.limit }
   };
 }
 
 /**
- * Reports whether a status differs from the cached one in anything the page header renders, comparing their projections so the comparison reads every field the
+ * Reports whether a status differs from the cached one in anything the page renders, comparing their projections so the comparison reads every field the
  * projection carries. It takes a non-nullable previous so the emit's own null case stays a plain guard rather than a chain of optional accesses.
  * @param previous - The status already cached.
  * @param next - The status about to replace it.
@@ -218,12 +221,12 @@ function isRenderedStateChanged(previous: SystemStatus, next: SystemStatus): boo
 }
 
 /**
- * Emits a system status changed event when the status changes a field the page header renders, caching it for the snapshot a connecting client receives.
+ * Emits a system status changed event when the status changes a field the page renders, caching it for the snapshot a connecting client receives.
  * @param status - The updated system status.
  */
 export function emitSystemStatusChanged(status: SystemStatus): void {
 
-  // The first emit has no cache to compare against, so it always fires; after that only a change to a field the header renders is worth waking every subscriber
+  // The first emit has no cache to compare against, so it always fires; after that only a change to a field the page renders is worth waking every subscriber
   // for, which keeps a status that differs only in what no client renders off the wire.
   const previous = cachedSystemStatus;
 
@@ -246,7 +249,7 @@ export function getStatusSnapshot(): StatusSnapshot {
     system: cachedSystemStatus ?? {
 
       browser: { captureImpaired: false, connected: false, pageCount: 0 },
-      memory: { heapUsed: 0, rss: 0 },
+      memory: 0,
       streams: { active: 0, limit: CONFIG.streaming.maxConcurrentStreams },
       uptime: 0
     }
@@ -304,6 +307,16 @@ export function emitLoginCheck(view: unknown): void {
 }
 
 /**
+ * Emits the Overview's facts, which every open page reads its dashboard from. A bare transport: the facts' refresh emits only facts that differ from the last
+ * ones it emitted.
+ * @param facts - The Overview's facts.
+ */
+export function emitOverviewFacts(facts: unknown): void {
+
+  statusEmitter.emit("overviewFacts", facts);
+}
+
+/**
  * Subscribes a callback to receive all status events. Returns an unsubscribe function.
  * @param callback - Function to call when a status event is emitted.
  * @returns A function to unsubscribe the callback.
@@ -315,6 +328,7 @@ export function subscribeToStatus(
   const channelUpdateHandler = (data: unknown): void => { callback("channelUpdate", data); };
   const loginAlertHandler = (data: unknown): void => { callback("loginAlert", data); };
   const loginCheckHandler = (data: unknown): void => { callback("loginCheck", data); };
+  const overviewFactsHandler = (data: unknown): void => { callback("overviewFacts", data); };
   const streamAddedHandler = (data: StreamStatus): void => { callback("streamAdded", data); };
   const streamRemovedHandler = (data: StreamRemoval): void => { callback("streamRemoved", data); };
   const streamHealthChangedHandler = (data: StreamStatus): void => { callback("streamHealthChanged", data); };
@@ -323,6 +337,7 @@ export function subscribeToStatus(
   statusEmitter.on("channelUpdate", channelUpdateHandler);
   statusEmitter.on("loginAlert", loginAlertHandler);
   statusEmitter.on("loginCheck", loginCheckHandler);
+  statusEmitter.on("overviewFacts", overviewFactsHandler);
   statusEmitter.on("streamAdded", streamAddedHandler);
   statusEmitter.on("streamRemoved", streamRemovedHandler);
   statusEmitter.on("streamHealthChanged", streamHealthChangedHandler);
@@ -333,6 +348,7 @@ export function subscribeToStatus(
     statusEmitter.off("channelUpdate", channelUpdateHandler);
     statusEmitter.off("loginAlert", loginAlertHandler);
     statusEmitter.off("loginCheck", loginCheckHandler);
+    statusEmitter.off("overviewFacts", overviewFactsHandler);
     statusEmitter.off("streamAdded", streamAddedHandler);
     statusEmitter.off("streamRemoved", streamRemovedHandler);
     statusEmitter.off("streamHealthChanged", streamHealthChangedHandler);

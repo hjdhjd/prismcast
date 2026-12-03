@@ -8,7 +8,7 @@ import { elementIn, pageElement, placeMarkup } from "../kit/dom.ts";
 import { escapeHtml, html, joinMarkup } from "../../utils/markup.shared.ts";
 import { selectorData, updateSelectorSuggestions } from "./suggestions.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
-import { plural } from "../kit/words.ts";
+import { plural } from "../../utils/words.shared.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 
 /**

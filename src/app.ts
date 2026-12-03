@@ -2,13 +2,13 @@
  *
  * app.ts: Express application builder for PrismCast.
  */
-import { CONFIG, displayConfiguration, initializeConfiguration, validateConfiguration } from "./config/index.ts";
+import { CONFIG, displayConfiguration, initializeConfiguration, setConfigurationWriteObserver, validateConfiguration } from "./config/index.ts";
 import type { ChangeRejection, ConfigChange } from "./config/reactivity.ts";
 import type { Config, LoggingConfig, Nullable } from "./types/index.ts";
 import type { Express, Request, RequestHandler, Response } from "express";
 import type { IncomingMessage, Server } from "node:http";
 import { LOG, assertNever, createMorganStream, formatError, formatTimestamp, getCurrentPattern, getPackageVersion, isDebugLogging, resolveFFmpegPath,
-  setConsoleLogging, startUpdateChecking, stopUpdateChecking } from "./utils/index.ts";
+  setConsoleLogging, setUpdateCheckObserver, startUpdateChecking, stopUpdateChecking } from "./utils/index.ts";
 import { applyServiceOrderPicks, armFlaggedRowReading, checkLinkedSites, requestLoginCheck, resumeRequestedReads, setAutomaticLoginCheckObserver,
   setLoginCheckObserver, startPrecaching } from "./browser/precaching.ts";
 import { armSessionRenewal, resumeSessionRenewal } from "./browser/sessionRenewal.ts";
@@ -20,12 +20,15 @@ import { createBrowserAdapter, defaultBrowserAdapterPorts, ensureDataDirectory, 
 import { ensureAllMigrated, snapshotAllForRelease } from "./config/persistence.ts";
 import { ensureLearnedPrerollVariants, generatePreroll } from "./streaming/preroll.ts";
 import { getDebugEnv, getLogFilePath } from "./config/paths.ts";
-import { getDefinedSourceKeys, initializeUserChannels } from "./config/userChannels.ts";
+import { getDefinedSourceKeys, initializeUserChannels, setChannelsWriteObserver } from "./config/userChannels.ts";
 import { initializeFileLogger, setMaxLogSize } from "./utils/fileLogger.ts";
+import { initializeUserProfiles, subscribeToProfileWrites } from "./config/userProfiles.ts";
 import { installAutomaticLoginTrigger, noteAutomaticLoginCheck, setAutomaticLoginStopObserver } from "./browser/automaticLogin.ts";
 import { installLoginAlertBridge, refreshLoginAlert, reportLoginCheck } from "./routes/root/loginAlert.ts";
+import { installOverviewFactsBridge, refreshOverviewFacts } from "./routes/root/overviewFacts.ts";
 import { installTvEverywhereLoginTrigger, noteTvEverywhereLoginWindowEnd, retryTvEverywhereLogins,
   setTvEverywhereLoginStopObserver } from "./browser/tvEverywhereLogin.ts";
+import { loadHealthState, noteChromeLaunchVersion } from "./config/health.ts";
 import { recheckCaptureCapability, verifyCaptureSystem } from "./streaming/setup.ts";
 import { requestCookieCarry, startCookieCarrying, stopCookieCarrying } from "./browser/cookieCarry.ts";
 import { runExitSequence, setBackgroundServices, setMainServer } from "./exitSequence.ts";
@@ -41,10 +44,8 @@ import { claimInstanceSlot } from "./instanceSlot.ts";
 import compression from "compression";
 import express from "express";
 import { getAllStreams } from "./streaming/registry.ts";
-import { initializeUserProfiles } from "./config/userProfiles.ts";
 import { installHealthBridge } from "./routes/config/channels/healthBridge.ts";
 import { installRequestPipeline } from "./routes/requestPipeline.ts";
-import { loadHealthState } from "./config/health.ts";
 import { loadProviderLineups } from "./config/providerLineups.ts";
 import { loadResumeState } from "./streaming/hlsResume.ts";
 import morgan from "morgan";
@@ -799,6 +800,19 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
   setServiceOrderObserver((change): void => { refreshLoginAlert(); applyServiceOrderPicks(change); });
   setAutomaticLoginListObserver(refreshLoginAlert);
 
+  /* Install the Overview's facts' bridge after the login alert's, on the same terms: it seeds the last facts from the stores loaded above, the facts a connecting
+   * page's snapshot carries, and keeps every open page's facts current as health events move tune results and sign-in states. A write of the configuration file,
+   * a write of channels.json, a write of profiles.json and an update check's result each change facts too, so each one's observer refreshes them. The configuration
+   * write's observer hears every write of the service list once it has landed, a reorder among them, so the service list's own observer stays the alert's alone.
+   * The profile write's listeners run in the order they subscribed, so the service list's rebuild of its groups, which subscribes as its module loads, has run
+   * by the time the facts count the channels it makes available.
+   */
+  installOverviewFactsBridge();
+  setConfigurationWriteObserver(refreshOverviewFacts);
+  setChannelsWriteObserver(refreshOverviewFacts);
+  subscribeToProfileWrites(refreshOverviewFacts);
+  setUpdateCheckObserver(refreshOverviewFacts);
+
   /* Wire the login-end observer: when login mode ends, the precache scheduler checks the login of the service the session was opened for, or of the sign-in
    * record the address of its page resolves to when it named none, whatever that record's login state - a provider's with a fresh read of its guide and a
    * sign-in row's with a reading of its page - or with a reading of the site's own page for a site no record holds, whatever the site's state, and the session
@@ -825,31 +839,34 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
 
   /* Wire the automatic login after the login alert's bridge, so the health state it reads is loaded and the alert it refreshes is installed. The trigger turns
    * each needs-login mark into a request for an attempt, so no site that raises a mark learns of the automatic login. Each stop an attempt or its check writes
-   * refreshes the alert, whose line then carries the stop's words, so the automatic login stays free of the page. An automatic login's check reports to the
-   * automatic login alone, so the page that shows a person's checks hears nothing of it and the precache scheduler stays free of what the check's answer means.
+   * refreshes the alert, whose line then carries the stop's words, and then the Overview's facts, whose services read what the alert names, since a stop moves
+   * no health event, so the automatic login stays free of the page. An automatic login's check reports to the automatic login alone, so the page that shows a
+   * person's checks hears nothing of it and the precache scheduler stays free of what the check's answer means.
    */
   installAutomaticLoginTrigger();
-  setAutomaticLoginStopObserver(refreshLoginAlert);
+  setAutomaticLoginStopObserver((): void => { refreshLoginAlert(); refreshOverviewFacts(); });
   setAutomaticLoginCheckObserver(noteAutomaticLoginCheck);
 
   /* Wire the TV Everywhere login beside it, on the same terms: its trigger turns the mark of a channel website at its TV provider link, or of a sign-in record
    * declaring its TV provider link, Fox One's, into an attempt at linking, and each stop it writes, and each walk of its retries that lifts an end, refreshes the
-   * alert. Its check of a provider is a guide read, so no check observer reaches it.
+   * alert and then the Overview's facts. Its check of a provider is a guide read, so no check observer reaches it.
    */
   installTvEverywhereLoginTrigger();
-  setTvEverywhereLoginStopObserver(refreshLoginAlert);
+  setTvEverywhereLoginStopObserver((): void => { refreshLoginAlert(); refreshOverviewFacts(); });
 
   /* Build and install the browser adapter: its Chrome-facing ports are the browser module's production set, and the root hands it the collaborators from the
    * layers above that module - the capture-readiness probe every launch gate runs, the capture re-check the restart tick runs on a marked browser whose streams
    * hold its relaunch off, the stream terminator a readiness loss tears streams down through, the ready observer, with which each launch that yields a
-   * capture-ready browser forgets the stream limits the last browser learned, requests a precache cycle over every enabled service, since a new browser starts with
-   * every provider cache empty, arms the startup pass that reads again the page of each sign-in row flagged as needing login, asks for its startup pictures,
-   * and arms the session renewal of every provider whose short-lived sign-in needs one, the capture-restored observer, with which an impairment cleared in
-   * place resumes the requested guide reads the impaired browser held, since no launch follows that clear, and the quiet observer, with which each restart tick
-   * that reads the browser quiet runs the background check of linked channel websites and the walk of the TV Everywhere login's retries. Composition-root
-   * wiring - the browser module imports none of those layers, so the dependency runs one way. The observers' bodies keep their no-argument signatures apart from
-   * the injected-dependencies parameters of startPrecaching, armFlaggedRowReading, armSessionRenewal, resumeRequestedReads, checkLinkedSites and
-   * retryTvEverywhereLogins, and the install precedes the warm-up launch below, the first thing to reach the adapter.
+   * capture-ready browser refreshes the Overview's facts, forgets the stream limits the last browser learned, requests a precache cycle over every enabled
+   * service, since a new browser starts with every provider cache empty, arms the startup pass that reads again the page of each sign-in row flagged as needing
+   * login, asks for its startup pictures, and arms the session renewal of every provider whose short-lived sign-in needs one, the capture-restored observer, with
+   * which an impairment cleared in place resumes the requested guide reads the impaired browser held, since no launch follows that clear, the quiet observer,
+   * with which each restart tick that reads the browser quiet runs the background check of linked channel websites and the walk of the TV Everywhere login's
+   * retries, and the version observer, with which each launch notes its Chrome's version at the read, ahead of the capture probe, so an upgrade that breaks
+   * capture is still kept and logged, and refreshes the Overview's facts. Composition-root wiring - the browser module imports none of those layers, so the
+   * dependency runs one way. The version observer takes the version the launch read and the others take nothing, and each body calls startPrecaching,
+   * armFlaggedRowReading, armSessionRenewal, resumeRequestedReads, checkLinkedSites and retryTvEverywhereLogins without their injected-dependencies parameters.
+   * The install precedes the warm-up launch below, the first thing to reach the adapter.
    */
   installBrowserAdapter(createBrowserAdapter({
 
@@ -869,6 +886,9 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
     },
     readyObserver: (): void => {
 
+      // A ready launch refreshes the Overview's facts, which the version observer already moved to this launch's Chrome at the read, so it sends nothing new.
+      refreshOverviewFacts();
+
       // A new browser holds no stream on any service, so each launch forgets the stream limits the last one learned and learns each again from its screen.
       clearStreamLimits();
       startPrecaching();
@@ -886,7 +906,13 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
       armSessionRenewal();
     },
     recheckCapture: recheckCaptureCapability,
-    streamTerminator: terminateStream
+    streamTerminator: terminateStream,
+    versionObserver: (chromeVersion): void => {
+
+      // Each launch notes its Chrome's version against the one health.json keeps, which logs an upgrade, and the Overview's facts carry the version it leaves.
+      noteChromeLaunchVersion(chromeVersion);
+      refreshOverviewFacts();
+    }
   }));
 
   // Run the cross-store consistency probe now that every store is loaded. It logs each foreign-key-style inconsistency spanning multiple stores that an operator

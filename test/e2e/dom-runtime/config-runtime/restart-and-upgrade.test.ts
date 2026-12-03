@@ -151,34 +151,26 @@ describe("system/changelog: openChangelogModal and closeChangelogModal", () => {
 
 describe("system/changelog: checkForUpdates", () => {
 
-  test("POSTs /version/check; on update available, mutates the .version link to show old → new", async () => {
+  test("POSTs /version/check, and on an update found ends the Check's busy mark", async () => {
 
-    /* The handler updates the .version anchor's text to "v<old> -> v<new>" and adds the .version-update class. We synthesize a clean version anchor (the page may
-     * or may not render one depending on update state) and confirm the mutation.
+    /* The Overview's System card holds the Check, and a found update reaches every open page through the facts the check's result refreshes, so the handler
+     * itself writes no version: it ends its busy mark and marks the Check up to date only when the check found nothing newer. The row reads the request and the
+     * busy mark's end. It reads no up-to-date mark, because the tier runs every timer at its flush, the mark's own timed removal among them, so a found update
+     * the page marked up to date reads the same as one it left unmarked.
      */
     await using ctx = await openLandingPage();
-
-    /* Replace any rendered version-container so we control the start state. The handler queries .version-container .version (anchor) and .version-check (button).
-     */
-    ctx.evaluate(
-      "document.querySelectorAll('.version-container').forEach((el) => el.remove());" +
-      "document.body.insertAdjacentHTML('beforeend', " +
-      "'<div class=\"version-container\"><a class=\"version\" href=\"#\">v1.0.0</a> <button class=\"version-check\">Check</button></div>');"
-    );
 
     installFetchSpy(ctx, { currentVersion: "1.0.0", latestVersion: "1.1.0", updateAvailable: true });
     ctx.evaluate("window.harnessExports.checkForUpdates()");
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
+    const check = ctx.document.querySelector(".version-check");
 
     assert.equal(calls[0]!.url, "/version/check");
     assert.equal(calls[0]!.method, "POST");
-
-    const link = ctx.document.querySelector(".version-container .version");
-
-    assert.match(link?.textContent ?? "", /v1\.0\.0\s*→\s*v1\.1\.0/, "version link must show old → new with the unicode arrow");
-    assert.equal(link?.classList.contains("version-update"), true, ".version-update class must be added on update detection");
+    assert.ok(check, "precondition: the System card renders the Check");
+    assert.equal(check.classList.contains("checking"), false, "the busy mark ends");
   });
 });
 
@@ -575,6 +567,22 @@ describe("system/upgrade: startUpgrade", () => {
     assert.deepEqual(readToastExits(ctx), [ upgrading, { leaving: true, text: "Restarting server..." },
       { leaving: false, text: "Server did not restart within 30 seconds. Please check the server manually." } ],
     "the wait's give-up dismisses the Upgrading toast and its own as its sentence shows");
+  });
+
+  test("an upgrade the server refuses at the conflict status dismisses the Upgrading toast and shows the server's sentence alone, as information", async () => {
+
+    // The route refuses at the conflict status while an upgrade already runs, so nothing failed and the sentence shows as it came, with no failure's words.
+    await using ctx = await openLandingPage();
+
+    setStreamCount(ctx, 0);
+    routeFetch(ctx, { "/upgrade": { body: { error: "An upgrade is already running.", success: false }, ok: false, status: 409 },
+      "/upgrade/info": { body: { upgradeable: true } } });
+    ctx.evaluate("window.harnessExports.startUpgrade()");
+    await ctx.flushAsync();
+
+    assert.deepEqual(settled(ctx).toasts, [ { text: "Upgrading PrismCast...", type: "info" }, { text: "An upgrade is already running.", type: "info" } ],
+      "the server's sentence shows alone, as information");
+    assert.equal(readToastExits(ctx)[0]?.leaving, true, "and the Upgrading toast is dismissed as it shows");
   });
 
   test("an information read the server fails shows the server's sentence whole and goes no further", async () => {

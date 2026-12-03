@@ -37,7 +37,11 @@ const PAGES = [ "/", "/debug" ];
 /* Rules whose declarations lose on every element the pages render, and stay anyway. Each row names the selector and why the loss is expected rather than a
  * defect, so a new survivor cannot hide behind a blanket allowance.
  */
-const EXEMPTIONS: readonly { readonly reason: string; readonly selector: string }[] = [];
+const EXEMPTIONS: readonly { readonly reason: string; readonly selector: string }[] = [
+
+  { reason: "The muted dot draws the page's own Connecting state, which the bar shows only until the status stream's first event, before the pages are judged.",
+    selector: ".status-dot" }
+];
 
 /**
  * One source declaration as a page's walk judged it: the rule that writes it, its property, value and importance, the layer and the conditions it is written

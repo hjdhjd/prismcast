@@ -903,8 +903,9 @@ describe("the login alert's refreshes", () => {
     assert.ok((bridge >= 0) && (adapter > bridge) && (loginEnd >= 0), "precondition: the composition root installs the bridge, the adapter and the login-end observer");
 
     // Each trigger comes after the bridge, so the alert its stops refresh is installed, and before the adapter's install, so no launch can raise a mark ahead of it.
-    for(const wiring of [ "installAutomaticLoginTrigger();", "setAutomaticLoginStopObserver(refreshLoginAlert);", "installTvEverywhereLoginTrigger();",
-      "setTvEverywhereLoginStopObserver(refreshLoginAlert);" ]) {
+    // Each stop refreshes the alert and then the Overview's facts, whose services read what the alert names.
+    for(const wiring of [ "installAutomaticLoginTrigger();", "setAutomaticLoginStopObserver((): void => { refreshLoginAlert(); refreshOverviewFacts(); });",
+      "installTvEverywhereLoginTrigger();", "setTvEverywhereLoginStopObserver((): void => { refreshLoginAlert(); refreshOverviewFacts(); });" ]) {
 
       const at = app.indexOf(wiring);
 
