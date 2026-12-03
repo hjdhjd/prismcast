@@ -5,7 +5,8 @@
  * "prismcast.log"). We seed a raw log fixture at that path and assert the parse contract: an info line (no level bracket) maps to level "info", a [WARN]/[ERROR]
  * line maps to the matching level, a [DEBUG:category] line maps to level "debug" and surfaces the category as categoryTag, a line that does not open with a
  * timestamp joins the entry above it after a newline so a multi-line entry reads back whole, and such a line with no entry above it is dropped. total counts
- * entries, however many file lines each spans.
+ * entries, however many file lines each spans. A seed holding more entries than the ceiling reads back the count each request answers with: the default, the
+ * default again past the ceiling, and the log viewer's own.
  *
  * The file logger (src/utils/fileLogger.ts) is initialized only by app.ts's startup path via initializeFileLogger(); bootApp deliberately does not call it, so
  * the logger stays in its startup window and no runtime log lines are appended to the seeded file during the test. That makes the parsed set exactly the fixture, so the
@@ -17,9 +18,11 @@
  * sendErrorResponse's numeric-status overload, so the wire shape is the fixed { entries, error, filtered, mode, total } plus the canonical success:false marker
  * at HTTP 500. Sibling suites (streams.test.ts, settings-preservation.test.ts) seed the registry / config; this suite seeds the log file on disk instead.
  */
+import { DEFAULT_LOG_ENTRIES, MAX_LOG_ENTRIES } from "../../../src/routes/logs.ts";
 import { bootApp, createIntegrationContext, initializePersistence, pathInDataDir } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
 import { mkdir, writeFile } from "node:fs/promises";
+import { LOG_VIEWER_ENTRIES } from "../../../src/routes/logs.shared.ts";
 import assert from "node:assert/strict";
 import { setConsoleLogging } from "../../../src/utils/logger.ts";
 
@@ -191,6 +194,39 @@ describe("GET /logs?lines=1 - last-N slice", () => {
     assert.equal(last.level, "debug", "slice(-1) returns the last parsed entry, which is the debug line");
     assert.equal(last.categoryTag, "tuning:hulu", "the sliced entry retains its extracted categoryTag");
     assert.equal(last.message, "A hulu tuning debug line.", "the sliced entry is the debug line the fixture ends on");
+  });
+});
+
+describe("GET /logs - the counts a request answers", () => {
+
+  test("an unqualified request answers the default count of entries, one past the ceiling answers the default as well, and the log viewer's request answers " +
+    "its own count", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    setConsoleLogging(false);
+
+    await initializePersistence(ctx);
+
+    const { urlFor } = await bootApp(ctx);
+
+    // The file holds more entries than the ceiling, each its own timestamped line, so every count a request answers with has entries enough to fill it.
+    await writeFile(pathInDataDir(ctx, "prismcast.log"), Array.from({ length: MAX_LOG_ENTRIES + 1 }, (_entry, index) => "[2026/07/04 10:15:30.100] Entry " +
+      String(index) + ".").join("\n") + "\n", "utf8");
+
+    // How many entries a request answers with.
+    const answered = async (query: string): Promise<number> => {
+
+      const response = await fetch(urlFor("/logs" + query));
+
+      assert.equal(response.status, 200, "the request for " + ((query === "") ? "no count" : query) + " responds 200");
+
+      return (await response.json() as LogsResponse).entries.length;
+    };
+
+    assert.deepEqual({ pastCeiling: await answered("?lines=" + String(MAX_LOG_ENTRIES + 1)), unqualified: await answered(""),
+      viewer: await answered("?lines=" + String(LOG_VIEWER_ENTRIES)) }, { pastCeiling: DEFAULT_LOG_ENTRIES, unqualified: DEFAULT_LOG_ENTRIES,
+      viewer: LOG_VIEWER_ENTRIES }, "an unqualified request and one past the ceiling each answer the default count, and the log viewer's request its own");
   });
 });
 

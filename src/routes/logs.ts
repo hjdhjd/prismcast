@@ -210,6 +210,16 @@ async function readLogEntries(lines: number, levelFilter: Nullable<LogLevelFilte
  */
 
 /**
+ * The count of parsed log entries a request answers with when it names no count, or one outside the bounds.
+ */
+export const DEFAULT_LOG_ENTRIES = 100;
+
+/**
+ * The most parsed log entries one request answers with, which bounds how much of the log a single JSON answer carries.
+ */
+export const MAX_LOG_ENTRIES = 1000;
+
+/**
  * Creates the logs endpoint for viewing application log entries.
  * @param app - The Express application.
  * @param clock - The clock the log stream's heartbeat arms on. The route aggregator omits it and takes the system clock.
@@ -218,11 +228,9 @@ export function setupLogsEndpoint(app: Express, clock: Clock = systemClock): voi
 
   app.get("/logs", async (req: Request, res: Response): Promise<void> => {
 
-    // Parse query parameters.
+    // Parse query parameters. A count that is no number, or one outside the bounds, answers the default.
     const linesParam = parseInt(req.query["lines"] as string, 10);
-    // The 1000-line ceiling bounds how much log content a single request can pull into a JSON response; 100 is the default because it matches the log
-    // viewer's initial page size, so an unqualified request returns exactly what the UI renders on first load.
-    const lines = (!Number.isNaN(linesParam) && (linesParam > 0) && (linesParam <= 1000)) ? linesParam : 100;
+    const lines = (!Number.isNaN(linesParam) && (linesParam > 0) && (linesParam <= MAX_LOG_ENTRIES)) ? linesParam : DEFAULT_LOG_ENTRIES;
     const level = req.query["level"];
 
     if(rejectUnrecognizedLevel(level, res)) {
@@ -234,7 +242,7 @@ export function setupLogsEndpoint(app: Express, clock: Clock = systemClock): voi
 
       const logsResponse = await readLogEntries(lines, isLogLevelFilter(level) ? level : null);
 
-      // GET /logs success path is a data response, not an envelope - the client (loadLogs in routes/root/content.ts) consumes `data.mode` and `data.entries`
+      // GET /logs success path is a data response, not an envelope - the client (loadLogs in webui/logs/logs.ts) consumes `data.mode` and `data.entries`
       // directly. We deliberately do not wrap with sendSuccess here, since adding `success: true` would change the response contract from "data shape" to
       // "envelope shape" on a read-only endpoint without any consumer needing the marker. The error path below DOES carry the envelope marker because that is
       // the disambiguator clients (and the cross-tree drift sweep at test/e2e/routes/error-envelope.test.ts) use to detect failure responses across the surface.

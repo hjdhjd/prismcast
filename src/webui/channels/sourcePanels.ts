@@ -3,7 +3,7 @@
  * sourcePanels.ts: A channel row's Log in and Channel health panels, one panel every row shares, which a row's icon opens.
  */
 import { attributeOf, elementIn, placeMarkup } from "../kit/dom.ts";
-import { failureSentence, readAnswer, refusalSentence, thrownMessage } from "../kit/answers.ts";
+import { failureOutcomes, readAnswer, requestOutcome } from "../kit/answers.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import { CHANNEL_MENU_IDS } from "../../routes/config/channels/menus.shared.ts";
 import type { LoginPanel } from "../../routes/config/channels/endpoints/service.shared.ts";
@@ -12,7 +12,6 @@ import { channelTable } from "../kit/channelTable.ts";
 import { dropdowns } from "../kit/dropdowns.ts";
 import { processServiceDisplays } from "../kit/render.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
-import { showToast } from "../kit/toast.ts";
 
 /* The panel is one menu every row shares, rendered after the table rather than in a row, so a patch rebuilding the row while it is open leaves it open with what
  * it holds, standing beside the rebuilt row's icon. The record of what it shows names the channel and the view rather than resting on the icon, which that rebuild
@@ -109,41 +108,36 @@ export function toggleChannelLoginPanel(button: HTMLElement, event: Event): void
  */
 async function loadLoginPanel(panel: HTMLElement, shown: ShownSourcePanel): Promise<void> {
 
-  const failure = "Failed to load the login panel";
+  const outcomes = failureOutcomes("Failed to load the login panel");
 
-  try {
+  // A step acts only while the panel shows what it opened under, so an answer for a panel since moved or closed fills nothing and says nothing.
+  const whileShown = <Value>(step: (value: Value) => void) => (value: Value): void => {
 
-    const answer = await readAnswer<LoginPanel>(await fetch("/config/channels/" + encodeURIComponent(shown.key) + "/login-panel"));
+    if(shownSourcePanel === shown) {
 
-    if(shownSourcePanel !== shown) {
-
-      return;
+      step(value);
     }
+  };
 
-    if(!answer.success) {
+  await requestOutcome<LoginPanel>(async () => readAnswer(await fetch("/config/channels/" + encodeURIComponent(shown.key) + "/login-panel")), {
+
+    fail: whileShown((error) => {
 
       panel.hidePopover();
-      showToast(refusalSentence(failure, answer), { type: "error" });
+      outcomes.fail(error);
+    }),
+    land: whileShown((answer) => {
 
-      return;
-    }
+      placeMarkup(elementIn(panel, ".source-panel-login", HTMLElement), answer.panelHtml);
+      processServiceDisplays();
+      focusSourcePanel(panel);
+    }),
+    refuse: whileShown((answer) => {
 
-    placeMarkup(elementIn(panel, ".source-panel-login", HTMLElement), answer.panelHtml);
-    processServiceDisplays();
-    focusSourcePanel(panel);
-  } catch(error) {
-
-    // eslint-disable-next-line no-console -- The toast says the panel did not load, so the console alone carries what failed.
-    console.error("The login panel failed to load.", error);
-
-    if(shownSourcePanel !== shown) {
-
-      return;
-    }
-
-    panel.hidePopover();
-    showToast(failureSentence(failure, thrownMessage(error)), { type: "error" });
-  }
+      panel.hidePopover();
+      outcomes.refuse(answer);
+    })
+  });
 }
 
 // Place the panel's own focus, each view's on every open: the health view's way to the channel's sources, and the login view's first Log in once its rows have

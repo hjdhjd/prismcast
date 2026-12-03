@@ -632,6 +632,19 @@ describe("system/upgrade: startUpgrade", () => {
 
     assert.deepEqual(settled(ctx).toasts, [{ text: "Failed to get upgrade info: The installation could not be read", type: "error" }]);
   });
+
+  test("an information read whose request fails says the upgrade failed and why, and goes no further", async () => {
+
+    // Every other request rejects as well, so an upgrade that went on past the read would show its own toast beside this one.
+    await using ctx = await openLandingPage();
+
+    setStreamCount(ctx, 0);
+    routeFetch(ctx, { "/upgrade/info": { throws: true } });
+    ctx.evaluate("window.harnessExports.startUpgrade()");
+    await ctx.flushAsync();
+
+    assert.deepEqual(settled(ctx).toasts, [{ text: "Upgrade failed: The request failed.", type: "error" }]);
+  });
 });
 
 describe("system/outcome: a save or import outcome placed from the server's response", () => {
@@ -807,6 +820,34 @@ describe("system/restart: every restart path settles the way its opener would", 
         { reloads: 0, stored: null, toasts: [ restarting, { text: sentence, type: "error" } ] });
     });
   }
+
+  test("Restart Now and the restart at zero streams, each taken by the server, start the restart wait under its Restarting toast", async () => {
+
+    // A save's dialog holds the restart over running streams, and each page starts it one way: Restart Now on one, the last stream's end on the other. The
+    // wait's poll is the row's to run, so each page reads what the restart's start leaves.
+    const restart = async (act: string): Promise<ReturnType<typeof settled>> => {
+
+      await using ctx = await openLandingPage();
+
+      stubReloadAndPoll(ctx);
+      setStreamCount(ctx, 2);
+      routeFetch(ctx, { "/config": { body: saveResponse({ activeStreams: 2, deferred: true, willRestart: true }) }, "/config/restart-now": { body: { success: true } },
+        "/health": { throws: true } });
+      await sendThrough(ctx, "save");
+
+      assert.equal(dialogOpen(ctx, "restart-dialog"), true, "precondition: the dialog is open");
+
+      ctx.evaluate(act);
+      await ctx.flushAsync();
+
+      return settled(ctx);
+    };
+    const waiting = { reloads: 0, stored: null, toasts: [{ text: "Restarting server...", type: "info" }] };
+
+    assert.deepEqual({ forced: await restart("window.harnessExports.forceRestart()"),
+      zero: await restart(streamCountScript(0) + " window.harnessExports.updateRestartDialogStatus()") }, { forced: waiting, zero: waiting },
+    "each restart the server takes starts the wait, its Restarting toast showing alone, with no reload and nothing stored");
+  });
 
   test("an upgrade's restart wait that times out toasts in place on the thirtieth failed poll", async () => {
 

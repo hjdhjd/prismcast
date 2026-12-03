@@ -2,7 +2,7 @@
  *
  * displayPrefs.ts: The one save of the channel table's display preferences to the server.
  */
-import { failureOutcomes, postJson, showPersistenceWarning } from "./answers.ts";
+import { failureOutcomes, postJson, requestOutcome, showPersistenceWarning } from "./answers.ts";
 
 /**
  * The outcome of a save of the display preferences: saved, refused by the server, or failed, the last when the request never answered or its answer is not JSON.
@@ -21,24 +21,25 @@ export async function persistDisplayPrefs(body: Readonly<Record<string, unknown>
 
   const outcomes = failureOutcomes("Failed to save the display preferences");
 
-  try {
+  return requestOutcome<object, DisplayPrefsOutcome>(async () => postJson("/config/channels/display-prefs", body), {
 
-    const result = await postJson("/config/channels/display-prefs", body);
+    fail: (error) => {
 
-    if(!result.success) {
+      outcomes.fail(error);
 
-      outcomes.refuse(result);
+      return "failed";
+    },
+    land: (answer) => {
+
+      showPersistenceWarning(answer);
+
+      return "saved";
+    },
+    refuse: (answer) => {
+
+      outcomes.refuse(answer);
 
       return "refused";
     }
-
-    showPersistenceWarning(result);
-
-    return "saved";
-  } catch(error) {
-
-    outcomes.fail(error);
-
-    return "failed";
-  }
+  });
 }

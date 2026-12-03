@@ -67,7 +67,7 @@ export interface ChannelTablePatch {
 export type ChannelLogosUpdate = Required<Pick<ChannelTablePatch, "logos">>;
 
 /**
- * A channel update the status stream carries: the health bridge's full patch, or the logos the logo population found.
+ * A channel update the status stream carries: a full channel table patch, or a patch carrying the logos map alone.
  */
 export type ChannelUpdate = ChannelLogosUpdate | ChannelTablePatch;
 

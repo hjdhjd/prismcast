@@ -6,7 +6,8 @@
  * This module is the single source of truth for that envelope across the entire /config tree (settings, profiles, channels). Endpoint handlers construct a typed
  * SuccessPayload or call one of the sendXError helpers, and this module handles the JSON serialization, patch construction, and tag-bundle attachment. Keeping
  * this logic in one place ensures every endpoint agrees on the response shape and that future additions (new bundle fields, new patch variants) require a change
- * in one file.
+ * in one file. A channel table patch an answer carries reaches every open page as well, on the status stream, so each page's channel table shows a change saved
+ * on another.
  *
  * The envelope reaches beyond /config. The auth routes answer through it, and the request pipeline installs this module's client error handler for every route, so a
  * request the router or the body parsers refuse is answered in the same envelope at its own status. The pipeline also hands the parsers this module's recorder, which
@@ -26,6 +27,7 @@ import { ConfigurationRejectedError } from "../../../config/index.ts";
 import { FileStoreRefusalError } from "../../../config/persistence.ts";
 import type { Nullable } from "../../../types/index.ts";
 import { PLAYLIST_HINT } from "../channels/http/playlistHint.shared.ts";
+import { emitChannelUpdate } from "../../../streaming/statusEmitter.ts";
 
 // The sentence a route answers beside a success when a process write it made applies to the running configuration but the file refused it.
 export const UNSAVED_CHANGE_WARNING = "This change is in effect, but the settings file could not be saved, so it will revert when PrismCast restarts.";
@@ -72,6 +74,8 @@ export interface SuccessPayload {
 /**
  * Sends a success response with the standardized envelope. Derives the channel table patch from affectedKeys when provided, attaches the tag UI bundle when
  * requested, and merges endpoint-specific data into the response body. Reserved envelope fields are written last so they always win over data-field collisions.
+ * A patch the answer carries also goes to every open page on the status stream once the answer is written, the same patch, so a channel saved on one page shows
+ * on every other, each page applying it through the order of renders it keeps.
  * @param res - The Express response object.
  * @param payload - The fields to include in the response.
  */
@@ -102,6 +106,11 @@ export function sendSuccess(res: Response, payload: SuccessPayload = {}): void {
   };
 
   res.json(body);
+
+  if(patch !== undefined) {
+
+    emitChannelUpdate(patch);
+  }
 }
 
 /**

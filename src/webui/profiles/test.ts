@@ -5,7 +5,7 @@
  */
 import type { ProfileTestEnd, SelectorCheck } from "../../routes/config/services.shared.ts";
 import { escapeHtml, html, joinMarkup } from "../../utils/markup.shared.ts";
-import { failureSentence, postJson, readAnswer, refusalSentence, requestAnswer, thrownMessage } from "../kit/answers.ts";
+import { failureSentence, postJson, readAnswer, refusalSentence, requestAnswer, requestOutcome, thrownMessage } from "../kit/answers.ts";
 import { pageElement, placeMarkup } from "../kit/dom.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { Markup } from "../../utils/markup.shared.ts";
@@ -63,41 +63,40 @@ export async function checkSelectors(): Promise<void> {
     announce(results, { priority: "high", words: sentence });
   };
 
-  try {
+  await requestOutcome<SelectorCheck>(async () => postJson("/config/profiles/test/check", { selectors: testSelectors }), {
 
-    const answer = await postJson<SelectorCheck>("/config/profiles/test/check", { selectors: testSelectors });
+    fail: (error) => {
 
-    if(!answer.success) {
+      // eslint-disable-next-line no-console -- The dialog says why the check failed, so the console alone carries the whole error.
+      console.error("Selector check request failed.", error);
+      showFailure(failureSentence("Check request failed", thrownMessage(error)));
+    },
+    land: (answer) => {
+
+      const markup: Markup[] = [html("<table class=\"selector-check-table\">")];
+      const heard: string[] = [];
+
+      // A selector that found elements reads as a success chip, and one that found none or is not a selector as an error chip, each saying what the check read,
+      // and a screen reader hears the row in the table's own words.
+      for(const [ name, result ] of Object.entries(answer.results)) {
+
+        const words = result.valid ? String(result.count) + " element(s)" : "Invalid selector";
+
+        markup.push(html("<tr><td>", escapeHtml(name), "</td>"));
+        markup.push(html("<td>", generateStatusChip({ kind: (result.valid && (result.count > 0)) ? "success" : "error", label: words }), "</td></tr>"));
+        heard.push(name + ": " + words + ".");
+      }
+
+      markup.push(html("</table>"));
+      placeMarkup(results, joinMarkup(markup));
+      results.hidden = false;
+      announce(results, { words: heard.join(" ") });
+    },
+    refuse: (answer) => {
 
       showFailure(refusalSentence("Check failed", answer));
-
-      return;
     }
-
-    const markup: Markup[] = [html("<table class=\"selector-check-table\">")];
-    const heard: string[] = [];
-
-    // A selector that found elements reads as a success chip, and one that found none or is not a selector as an error chip, each saying what the check read, and
-    // a screen reader hears the row in the table's own words.
-    for(const [ name, result ] of Object.entries(answer.results)) {
-
-      const words = result.valid ? String(result.count) + " element(s)" : "Invalid selector";
-
-      markup.push(html("<tr><td>", escapeHtml(name), "</td>"));
-      markup.push(html("<td>", generateStatusChip({ kind: (result.valid && (result.count > 0)) ? "success" : "error", label: words }), "</td></tr>"));
-      heard.push(name + ": " + words + ".");
-    }
-
-    markup.push(html("</table>"));
-    placeMarkup(results, joinMarkup(markup));
-    results.hidden = false;
-    announce(results, { words: heard.join(" ") });
-  } catch(error) {
-
-    // eslint-disable-next-line no-console -- The dialog says why the check failed, so the console alone carries the whole error.
-    console.error("Selector check request failed.", error);
-    showFailure(failureSentence("Check request failed", thrownMessage(error)));
-  }
+  });
 }
 
 /**

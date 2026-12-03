@@ -38,6 +38,7 @@ const { QUESTION_IDS } = await import("../../../src/routes/root/question.shared.
 const { readTopLayer } = await import("../../../src/testing.helpers.ts");
 const { UNKNOWN_SORT_FIELD_MESSAGE } = await import("../../../src/config/channelSort.ts");
 const { UNKNOWN_COLUMN_MESSAGE } = await import("../../../src/routes/config/channels/endpoints/prefs.ts");
+const { UNSAVED_CHANGE_WARNING } = await import("../../../src/routes/config/http/envelope.ts");
 const { checkThrowingSetupClosesPage, openLandingPage } = await import("../../helpers/dom.helpers.ts");
 const { patchJson } = await import("../../helpers/integration.helpers.ts");
 const { buildChannelTablePatch } = await import("../../../src/routes/config/channels/table.ts");
@@ -555,6 +556,21 @@ describe("kit/displayPrefs: persistDisplayPrefs", () => {
         assert.equal(ctx.evaluate("window.harnessOutcome"), outcome, "the call should resolve to the save's outcome");
       });
   }
+
+  test("a save the server takes while the settings file does not shows the unsaved-change warning as a warning toast and resolves to 'saved'", async () => {
+
+    // The route answers a save the settings file refused with the envelope's unsaved-change sentence, so a change that reverts at a restart says so.
+    await using ctx = await openLandingPage();
+
+    ctx.evaluate("window.fetch = () => Promise.resolve({ json: () => Promise.resolve(" + JSON.stringify({ persistenceWarning: UNSAVED_CHANGE_WARNING, success: true }) +
+      "), ok: true });");
+    ctx.evaluate("window.harnessExports.persistDisplayPrefs({ visibleColumns: ['channelNumber'] }).then((outcome) => { window.harnessOutcome = outcome; });");
+    await ctx.flushAsync();
+
+    assert.deepEqual(ctx.evaluateJson("Array.from(document.querySelectorAll('#toast-container .toast'), (toast) => ({ text: toast.firstChild.textContent, " +
+      "warning: toast.classList.contains('warning') }))"), [{ text: UNSAVED_CHANGE_WARNING, warning: true }], "the warning should show as a warning toast");
+    assert.equal(ctx.evaluate("window.harnessOutcome"), "saved", "the call should resolve to 'saved'");
+  });
 });
 
 describe("kit/subtabs: createSubtabSwitch", () => {

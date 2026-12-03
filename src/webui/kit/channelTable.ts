@@ -604,22 +604,21 @@ export const channelTable: ChannelTable = {
   },
 
   // The tag column filter, a view filter that shows or hides rows by their data-channel-tags attribute, kept for the page's life alone and reset at each load. Every
-  // tag checkbox starts checked, showing every row, and unchecking a tag hides each row holding none of the tags still checked.
+  // tag checkbox starts checked, showing every row, and unchecking a tag hides each row whose every tag has its box unchecked. A tag the page holds no box for,
+  // which a patch from another page can carry, counts as checked, as every box starts, so a row holding it stays shown until a reload draws its box.
   applyTagColumnFilter(): void {
 
-    const checkedTags: string[] = [];
-    let allChecked = true;
+    const uncheckedTags = new Set<string>();
 
     for(const checkbox of document.querySelectorAll(".tag-filter-checkbox")) {
 
-      if((checkbox instanceof HTMLInputElement) && checkbox.checked) {
+      if((checkbox instanceof HTMLInputElement) && !checkbox.checked) {
 
-        checkedTags.push(attributeOf(checkbox, "data-tag"));
-      } else {
-
-        allChecked = false;
+        uncheckedTags.add(attributeOf(checkbox, "data-tag"));
       }
     }
+
+    const allChecked = uncheckedTags.size === 0;
 
     for(const row of document.querySelectorAll("tr[id^=\"display-row-\"]")) {
 
@@ -633,7 +632,7 @@ export const channelTable: ChannelTable = {
       const tags = row.getAttribute("data-channel-tags");
       const channelTags = tags ? tags.split(",") : [];
 
-      row.classList.toggle("tag-filtered", !channelTags.some((channelTag) => checkedTags.includes(channelTag)));
+      row.classList.toggle("tag-filtered", channelTags.every((channelTag) => uncheckedTags.has(channelTag)));
     }
 
     // The playlist hint shows while the filter is on, so a user can press it to see the playlist address the filter names.

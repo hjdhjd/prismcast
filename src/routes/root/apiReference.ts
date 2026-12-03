@@ -3,11 +3,13 @@
  * apiReference.ts: The API Reference as data: one table of the documented routes, each group's heading, index line and introduction, the example after the
  * last group, the list of the routes the reference leaves out, and the renderer that composes the reference's blocks, the pieces of Help's API section, from them.
  */
+import { DEFAULT_LOG_ENTRIES, MAX_LOG_ENTRIES } from "../logs.ts";
 import { escapeHtml, html, joinMarkup } from "../../utils/index.ts";
 import type { HelpPiecesOf } from "./help/outline.shared.ts";
 import type { Markup } from "../../utils/index.ts";
 import type { Nullable } from "../../types/index.ts";
 import { REACTIVITY_BADGES } from "../config/vocabulary.ts";
+import { REQUEST_BODY_LIMIT_BYTES } from "../requestPipeline.ts";
 import { getProviderModuleInfo } from "../../browser/channelSelection.ts";
 
 /* Every route the app registers is documented by a row of the table or named in the list of internal routes, and an integration row holds the two against
@@ -241,8 +243,8 @@ export function apiRoutes(): readonly ApiRoute[] {
     // Diagnostics.
     { description: html("Health check returning JSON with Chrome's status, memory usage, stream counts, and settings."), group: "api-diagnostics", linked: true,
       method: "GET", path: "/health" },
-    { description: html("Recent log entries as JSON. Query params: <code>?lines=N</code> (default 100, max 1000), <code>?level=error|warn|info</code>"),
-      group: "api-diagnostics", linked: true, method: "GET", path: "/logs" },
+    { description: html("Recent log entries as JSON. Query params: <code>?lines=N</code> (default ", DEFAULT_LOG_ENTRIES, ", max ", MAX_LOG_ENTRIES,
+      "), <code>?level=error|warn|info</code>"), group: "api-diagnostics", linked: true, method: "GET", path: "/logs" },
     { description: html("Server-Sent Events stream for real-time log entries. Query param: <code>?level=error|warn|info</code>"), group: "api-diagnostics",
       method: "GET", path: "/logs/stream" }
   ];
@@ -364,8 +366,8 @@ export function generateApiReferenceBlocks(): ApiReferenceBlock[] {
   const index = joinMarkup([
 
     "<div class=\"section\">",
-    html("<p>PrismCast provides a RESTful HTTP API for streaming, management, and diagnostics. Request bodies are JSON of up to 10 MB, and a route that reads a ",
-      "body refuses a request without one with status 400.</p>"),
+    html("<p>PrismCast provides a RESTful HTTP API for streaming, management, and diagnostics. Request bodies are JSON of up to ",
+      REQUEST_BODY_LIMIT_BYTES / (1024 * 1024), " MB, and a route that reads a body refuses a request without one with status 400.</p>"),
     "<div class=\"api-index\">",
     ...API_GROUPS.map((group) => joinMarkup([
 

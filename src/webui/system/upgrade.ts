@@ -2,7 +2,7 @@
  *
  * upgrade.ts: The in-place upgrade the changelog's Upgrade button starts, asked first in the page's question dialog while streams may be running.
  */
-import { CONFLICT_STATUS, extractErrorMessage, failureSentence, readAnswer, readBody, refusalSentence, thrownMessage } from "../kit/answers.ts";
+import { CONFLICT_STATUS, extractErrorMessage, failureSentence, readAnswer, readBody, refusalSentence, requestOutcome, thrownMessage } from "../kit/answers.ts";
 import { UNKNOWN_STREAM_COUNT_OPENING, readStreamCount, settleInPlace, waitForServerRestart } from "./restart.ts";
 import type { UpgradeInfo, UpgradeOutcome } from "../../routes/upgrade.shared.ts";
 import { dismissToast, showToast } from "../kit/toast.ts";
@@ -62,6 +62,8 @@ async function upgradeAgreed(opener: Nullable<HTMLElement>): Promise<boolean> {
  * The Upgrading toast stays until it is closed, so the upgrade holds it and dismisses it as the refusal, the failure or the give-up it waits on arrives: a
  * refused upgrade, a thrown request, or a restart wait that gives up. Each then settles in place, so no refusal or failure stands beside a claim that the
  * upgrade runs. An upgrade that ran here dismisses it as its success shows, while one a helper still runs leaves it standing, since that upgrade is still running.
+ * Only the requests are tried, the information read in a try of its own around the read alone and the upgrade through requestOutcome, each failed request
+ * settling through the one failure step, so a throw in the question, a toast or the landing reaches the console as itself.
  * @param opener - The control the question's close gives the focus back to, none when absent.
  */
 export async function startUpgrade(opener: Nullable<HTMLElement> = null): Promise<void> {
@@ -82,6 +84,16 @@ export async function startUpgrade(opener: Nullable<HTMLElement> = null): Promis
     settleInPlace(message, type);
   };
 
+  // A request that fails settles with the upgrade's words, the information read's and the upgrade's alike.
+  const fail = (error: unknown): void => {
+
+    // eslint-disable-next-line no-console -- The toast says the upgrade failed, so the console alone carries what failed.
+    console.error("Upgrade request failed.", error);
+    settle(failureSentence(failure, thrownMessage(error)), "error");
+  };
+
+  let info: UpgradeInfo;
+
   try {
 
     const response = await fetch("/upgrade/info");
@@ -94,62 +106,65 @@ export async function startUpgrade(opener: Nullable<HTMLElement> = null): Promis
       return;
     }
 
-    const info = await readBody<UpgradeInfo>(response);
-
-    if(!info.upgradeable) {
-
-      closeChangelogModal();
-      showToast((info.method === "docker") ? "Docker containers cannot be upgraded in-place. Pull the latest image and recreate the container." :
-        "Manual upgrade required: " + info.upgradeCommand, { duration: OUTCOME_TOAST_MS, type: "info" });
-
-      return;
-    }
-
-    if(!(await upgradeAgreed(opener))) {
-
-      return;
-    }
-
-    closeChangelogModal();
-    upgrading = showToast("Upgrading PrismCast...", { busy: true, duration: 0, type: "info" });
-
-    const outcome = await readAnswer<UpgradeOutcome>(await fetch("/upgrade", { method: "POST" }));
-
-    if(!outcome.success) {
-
-      if(outcome.status === CONFLICT_STATUS) {
-
-        settle(extractErrorMessage(outcome, ""), "info");
-      } else {
-
-        settle(refusalSentence(failure, outcome), "error");
-      }
-
-      return;
-    }
-
-    if(outcome.willRestart) {
-
-      waitForServerRestart(settle);
-
-      return;
-    }
-
-    // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty message is no message, so it falls through as an absent one does.
-    const message = (outcome.message || "Upgrade complete. Please restart PrismCast manually.") + (outcome.logPath ? " Helper log: " + outcome.logPath : "");
-
-    if(upgrading && !outcome.logPath) {
-
-      dismissToast(upgrading);
-    }
-
-    showToast(message, outcome.logPath ? { duration: RUNNING_TOAST_MS, type: "info" } : { duration: OUTCOME_TOAST_MS, type: "success" });
+    info = await readBody<UpgradeInfo>(response);
   } catch(error) {
 
-    // eslint-disable-next-line no-console -- The toast says the upgrade failed, so the console alone carries what failed.
-    console.error("Upgrade request failed.", error);
-    settle(failureSentence(failure, thrownMessage(error)), "error");
+    fail(error);
+
+    return;
   }
+
+  if(!info.upgradeable) {
+
+    closeChangelogModal();
+    showToast((info.method === "docker") ? "Docker containers cannot be upgraded in-place. Pull the latest image and recreate the container." :
+      "Manual upgrade required: " + info.upgradeCommand, { duration: OUTCOME_TOAST_MS, type: "info" });
+
+    return;
+  }
+
+  if(!(await upgradeAgreed(opener))) {
+
+    return;
+  }
+
+  closeChangelogModal();
+  upgrading = showToast("Upgrading PrismCast...", { busy: true, duration: 0, type: "info" });
+
+  await requestOutcome<UpgradeOutcome>(async () => readAnswer(await fetch("/upgrade", { method: "POST" })), {
+
+    fail,
+    land: (outcome) => {
+
+      if(outcome.willRestart) {
+
+        waitForServerRestart(settle);
+
+        return;
+      }
+
+      // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty message is no message, so it falls through as an absent one does.
+      const message = (outcome.message || "Upgrade complete. Please restart PrismCast manually.") + (outcome.logPath ? " Helper log: " + outcome.logPath : "");
+
+      if(upgrading && !outcome.logPath) {
+
+        dismissToast(upgrading);
+      }
+
+      showToast(message, outcome.logPath ? { duration: RUNNING_TOAST_MS, type: "info" } : { duration: OUTCOME_TOAST_MS, type: "success" });
+    },
+    refuse: (refusal) => {
+
+      if(refusal.status === CONFLICT_STATUS) {
+
+        settle(extractErrorMessage(refusal, ""), "info");
+
+        return;
+      }
+
+      settle(refusalSentence(failure, refusal), "error");
+    }
+  });
 }
 
 /**

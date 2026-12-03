@@ -3,7 +3,7 @@
  * saveQueue.ts: The Services tab's save queue and what it keeps: the one queue every write placing the Services panel goes through, the list a change settles
  * before it saves, the record of the service list and the panel the server last accepted, and the placing of that panel.
  */
-import type { Answer, ErrorAnswer, PostOptions } from "../kit/answers.ts";
+import type { Answer, ErrorAnswer, PostOptions, RequestSteps } from "../kit/answers.ts";
 import type { ServiceList, ServiceListChange } from "../kit/serviceList.ts";
 import type { ServiceOrderSave, ServicesPanelRead } from "../../routes/config/channels/endpoints/service.shared.ts";
 import type { ServiceWarning, SuccessEnvelope } from "../../routes/config/http/envelope.shared.ts";
@@ -55,23 +55,14 @@ import { showToast } from "../kit/toast.ts";
  */
 
 /**
- * A write the Services tab's save queue sends: the request, given the options of its turn, what its landing does, what its refusal says and what its failed
- * request says. The queue alone reads whether the write went through: an answer whose success is true lands, any other answer is a refusal, and a request that
- * fails, past the queue's time limit among them, is a failure.
+ * A write the Services tab's save queue sends: the request, given the options of its turn, and a request's steps for each way it ends, what its landing does,
+ * what its refusal says and what its failed request says. The queue alone reads whether the write went through: an answer whose success is true lands, any other
+ * answer is a refusal, and a request that fails, past the queue's time limit among them, is a failure.
  */
-export interface ServicesSave<Fields extends object> {
-
-  // What a request that fails does.
-  readonly fail: (error: unknown) => void;
-
-  // What the answer's landing does.
-  readonly land: (answer: Fields & SuccessEnvelope) => void;
+export interface ServicesSave<Fields extends object> extends RequestSteps<Fields, void> {
 
   // Sends the request with the options of its turn.
   readonly post: (options: PostOptions) => Promise<Answer<Fields>>;
-
-  // What a refusal does.
-  readonly refuse: (answer: ErrorAnswer) => void;
 
   // Whether the write saves the service list itself, so the queue sends a list the tab still holds first, as none when absent.
   readonly savesList?: boolean;

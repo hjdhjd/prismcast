@@ -7,6 +7,7 @@ import { escapeHtml, html, joinMarkup } from "../../utils/markup.shared.ts";
 import { insertMarkup, pageElement, placeMarkup } from "../kit/dom.ts";
 import { readBody, thrownMessage } from "../kit/answers.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import { LOG_VIEWER_ENTRIES } from "../../routes/logs.shared.ts";
 import type { LogEntry } from "../../utils/logEmitter.shared.ts";
 import type { LogsResponse } from "../../routes/logs.shared.ts";
 import { MAIN_TAB_GROUP } from "../../routes/root/tabGroups.shared.ts";
@@ -123,7 +124,7 @@ async function loadLogs(view: LogView): Promise<void> {
 
   try {
 
-    const answer = await readBody<LogsResponse>(await fetch("/logs?lines=500" + ((level === "") ? "" : "&level=" + level), { signal }));
+    const answer = await readBody<LogsResponse>(await fetch("/logs?lines=" + String(LOG_VIEWER_ENTRIES) + ((level === "") ? "" : "&level=" + level), { signal }));
 
     if(signal.aborted) {
 

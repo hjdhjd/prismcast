@@ -1,7 +1,8 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * answers.ts: The page's one JSON post to a route, its one reading of a route's body and of a route's answer, and of the sentence an answer that failed carries
- * or a request that failed rejected with, its one request that says why it did not go through, and its one warning of a write the settings file did not take.
+ * or a request that failed rejected with, its one try of a request with a step for each way it ends, its one request that says why it did not go through, which
+ * answers through that try, and its one warning of a write the settings file did not take.
  */
 import type { ErrorEnvelope, SuccessEnvelope } from "../../routes/config/http/envelope.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
@@ -152,16 +153,24 @@ export function refusalSentence(failure: string, answer: ErrorAnswer): string {
 }
 
 /**
- * What a request that does not go through does, as a save queue's entry and an Undo's restore hand each way on.
+ * What each way a request ends does, each step answering what the site answers for that way.
  */
-export interface FailureOutcomes {
+export interface RequestSteps<Fields extends object, Outcome> {
 
-  // What a request that fails does.
-  readonly fail: (error: unknown) => void;
+  // What a request that fails does, with the error it rejected with.
+  readonly fail: (error: unknown) => Outcome;
+
+  // What the landed answer does.
+  readonly land: (answer: Fields & SuccessEnvelope) => Outcome;
 
   // What a refusal does.
-  readonly refuse: (answer: ErrorAnswer) => void;
+  readonly refuse: (answer: ErrorAnswer) => Outcome;
 }
+
+/**
+ * What a request that does not go through does, as a save queue's entry and an Undo's restore hand each way on: a request's steps for a failure and a refusal.
+ */
+export type FailureOutcomes = Pick<RequestSteps<object, void>, "fail" | "refuse">;
 
 /**
  * Answers each way a request does not go through with the act's words: a refusal and a failed request each show one error toast, the sentence refusalSentence
@@ -199,11 +208,13 @@ export interface RequestOptions {
 }
 
 /**
- * Sends a request and reads its answer, the page's one request that says why it did not go through. A refusal and a failed request each show one error toast by
- * failureOutcomes, unless the site shows a refusal itself, and each answers none, so the caller acts on a landed answer alone. Only the request is tried, so a
- * throw in what the caller does with a landed answer reaches the console as itself rather than as a toast saying that a request which landed failed. The route's
- * own fields are named on the call and never inferred from the request, because an answer that adds no fields of its own reads as the bare success envelope,
- * which inference cannot tell apart from the error envelope's members.
+ * Sends a request and reads its answer, the page's one request that says why it did not go through, for a site that takes the page's own failure toast, and its
+ * refusal toast unless it shows a refusal itself, and goes on with a landed answer: a refusal and a failed request each show one error toast by failureOutcomes,
+ * and each answers none, so the caller acts on a landed answer alone. A site that answers each way with steps of its own goes through requestOutcome, which this
+ * answers through, so the page tries a request in one place. Only the request is tried, so a throw in what the caller does with a landed answer reaches the
+ * console as itself rather than as a toast saying that a request which landed failed. The route's own fields are named on the call and never inferred from the
+ * request, because an answer that adds no fields of its own reads as the bare success envelope, which inference cannot tell apart from the error envelope's
+ * members.
  * @param send - Sends the request and reads its answer: a JSON post through postJson, or another method's answer through readAnswer.
  * @param options - The act's words, and the refusal's own handler where the site shows a refusal itself.
  * @returns The landed answer, or null for a refusal or a failed request.
@@ -212,6 +223,37 @@ export async function requestAnswer<Fields extends object = object>(send: () => 
   { failure, refuse }: RequestOptions): Promise<Nullable<Fields & SuccessEnvelope>> {
 
   const outcomes = failureOutcomes(failure);
+
+  return requestOutcome<Fields, Nullable<Fields & SuccessEnvelope>>(send, {
+
+    fail: (error) => {
+
+      outcomes.fail(error);
+
+      return null;
+    },
+    land: (answer) => answer,
+    refuse: (answer) => {
+
+      (refuse ?? outcomes.refuse)(answer);
+
+      return null;
+    }
+  });
+}
+
+/**
+ * Sends a request and answers what the site's step for the way it ended answers, the request for a site that answers each way with steps of its own: a sentence
+ * on a surface of its own, a silence, or a value its caller reads. A site that takes the page's own failure toast goes through requestAnswer. Only the request is
+ * tried, so a throw in a step reaches the console as itself. The route's own fields are named on the call, as requestAnswer names them, and a site whose steps
+ * answer nothing names no outcome.
+ * @param send - Sends the request and reads its answer: a JSON post through postJson, or another method's answer through readAnswer.
+ * @param steps - What each way the request ends does.
+ * @returns What the step for the way it ended answers.
+ */
+export async function requestOutcome<Fields extends object = object, Outcome = void>(send: () => Promise<Answer<NoInfer<Fields>>>,
+  { fail, land, refuse }: RequestSteps<NoInfer<Fields>, Outcome>): Promise<Outcome> {
+
   let answer: Answer<Fields>;
 
   try {
@@ -219,19 +261,10 @@ export async function requestAnswer<Fields extends object = object>(send: () => 
     answer = await send();
   } catch(error) {
 
-    outcomes.fail(error);
-
-    return null;
+    return fail(error);
   }
 
-  if(answer.success) {
-
-    return answer;
-  }
-
-  (refuse ?? outcomes.refuse)(answer);
-
-  return null;
+  return answer.success ? land(answer) : refuse(answer);
 }
 
 /**

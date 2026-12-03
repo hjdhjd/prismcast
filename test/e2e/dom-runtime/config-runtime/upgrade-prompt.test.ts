@@ -330,4 +330,23 @@ describe("the prompt's answers", () => {
       assert.equal(CONFIG.channels.servicesUpgrade, "prompt", "the state stands, so the next visit asks again");
     });
   });
+
+  test("a Keep the server refuses closes the prompt and says nothing, as one whose request fails does", async () => {
+
+    // The prompt has no X and takes no second answer while one is out, so Keep closes it however its request ends, and a close the server never took only
+    // means the next visit asks again, so nothing is said.
+    const keep = async (routes: Parameters<typeof routeFetch>[1]): Promise<void> => withPrompt(LIST, async (ctx) => {
+
+      assert.equal(dialogOpen(ctx, PROMPT), true, "precondition: the prompt is open");
+
+      routeFetch(ctx, routes);
+      ctx.evaluate("document.querySelector('" + KEEP + "').click();");
+      await ctx.flushAsync();
+
+      assert.deepEqual({ open: dialogOpen(ctx, PROMPT), toasts: settled(ctx).toasts }, { open: false, toasts: [] }, "the prompt closes and nothing is said");
+    });
+
+    await keep({ "/config/channels/services-prompt-closed": { body: { error: "The settings file could not be read.", success: false }, ok: false, status: 500 } });
+    await keep({ "/config/channels/services-prompt-closed": { throws: true } });
+  });
 });

@@ -5,7 +5,7 @@
 import { applySavedServiceOrder, queueServicesSave, readSavedServiceOrder } from "../services/saveQueue.ts";
 import { attributeOf, pageElement, placeMarkup } from "../kit/dom.ts";
 import { escapeHtml, html } from "../../utils/markup.shared.ts";
-import { extractErrorMessage, failureSentence, postJson, readAnswer, requestAnswer, showPersistenceWarning, thrownMessage } from "../kit/answers.ts";
+import { extractErrorMessage, failureSentence, postJson, readAnswer, requestAnswer, requestOutcome, showPersistenceWarning, thrownMessage } from "../kit/answers.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { Answer } from "../kit/answers.ts";
 import { CHANNEL_WEBSITE_TAG } from "../../config/services.shared.ts";
@@ -13,6 +13,7 @@ import type { Nullable } from "../../types/common.shared.ts";
 import type { ServiceList } from "../kit/serviceList.ts";
 import type { ServiceOrderSave } from "../../routes/config/channels/endpoints/service.shared.ts";
 import type { SetupService } from "../../routes/config/channels/table.shared.ts";
+import type { SuccessEnvelope } from "../../routes/config/http/envelope.shared.ts";
 import type { WizardController } from "../kit/wizard.ts";
 import { channelTable } from "../kit/channelTable.ts";
 import { createServiceList } from "../kit/serviceList.ts";
@@ -348,22 +349,24 @@ export function openSetupWizard(opener?: HTMLElement): void {
  */
 export async function skipSetup(): Promise<void> {
 
-  let answer: Nullable<Answer> = null;
+  const landed = await requestOutcome<object, Nullable<SuccessEnvelope>>(markSetupCompleted, {
 
-  try {
+    fail: (error) => {
 
-    answer = await markSetupCompleted();
-  } catch(error) {
+      // eslint-disable-next-line no-console -- The wizard closes whichever way the request ends, so the console alone says the completion was not kept.
+      console.warn("Setup completion failed to persist on skip.", error);
 
-    // eslint-disable-next-line no-console -- The wizard closes either way, so the console alone says the completion was not kept.
-    console.warn("Setup completion failed to persist on skip.", error);
-  }
+      return null;
+    },
+    land: (answer) => answer,
+    refuse: () => null
+  });
 
   wizard().close();
 
-  if(answer?.success) {
+  if(landed) {
 
-    showPersistenceWarning(answer);
+    showPersistenceWarning(landed);
   }
 }
 
@@ -372,29 +375,32 @@ export async function skipSetup(): Promise<void> {
  */
 export async function finishSetup(): Promise<void> {
 
-  try {
+  const landed = await requestOutcome<object, Nullable<SuccessEnvelope>>(markSetupCompleted, {
 
-    const answer = await markSetupCompleted();
+    fail: (error) => {
 
-    wizard().close();
+      // eslint-disable-next-line no-console -- The wizard closes whichever way the request ends, so the console alone says the request failed.
+      console.error("Setup finish request failed.", error);
 
-    if(!answer.success) {
+      return null;
+    },
+    land: (answer) => answer,
+    refuse: () => null
+  });
 
-      return;
-    }
+  wizard().close();
 
-    if(answer.patch) {
+  if(!landed) {
 
-      channelTable.applyPatch(answer.patch);
-    }
-
-    showPersistenceWarning(answer);
-  } catch(error) {
-
-    // eslint-disable-next-line no-console -- The wizard closes either way, so the console alone says the request failed.
-    console.error("Setup finish request failed.", error);
-    wizard().close();
+    return;
   }
+
+  if(landed.patch) {
+
+    channelTable.applyPatch(landed.patch);
+  }
+
+  showPersistenceWarning(landed);
 }
 
 /**

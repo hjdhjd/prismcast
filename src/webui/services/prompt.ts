@@ -3,7 +3,7 @@
  * prompt.ts: The upgrade prompt, which asks a user who has never saved a list to save one, on the page only while it is owed.
  */
 import { ORDER_SAVE_TOASTS, applySavedServiceOrder, postServiceOrder, queueServicesSave, recountLeaveNotice } from "./saveQueue.ts";
-import { extractErrorMessage, failureSentence, readAnswer, showPersistenceWarning, thrownMessage } from "../kit/answers.ts";
+import { extractErrorMessage, failureSentence, readAnswer, requestOutcome, showPersistenceWarning, thrownMessage } from "../kit/answers.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import type { ServiceList } from "../kit/serviceList.ts";
@@ -110,18 +110,19 @@ export async function keepCurrentSetup(): Promise<void> {
 
   promptAnswering = true;
 
-  let landed: Nullable<SuccessEnvelope> = null;
+  const landed = await requestOutcome<object, Nullable<SuccessEnvelope>>(async () => readAnswer(await fetch("/config/channels/services-prompt-closed",
+    { method: "POST" })), {
 
-  try {
+    fail: (error) => {
 
-    const answer = await readAnswer(await fetch("/config/channels/services-prompt-closed", { method: "POST" }));
+      // eslint-disable-next-line no-console -- A close the server never took only means the next visit asks again, so the console alone says it failed.
+      console.warn("The prompt close failed to persist.", error);
 
-    landed = answer.success ? answer : null;
-  } catch(error) {
-
-    // eslint-disable-next-line no-console -- A close the server never took only means the next visit asks again, so the console alone says it failed.
-    console.warn("The prompt close failed to persist.", error);
-  }
+      return null;
+    },
+    land: (answer) => answer,
+    refuse: () => null
+  });
 
   modalDialog.close(shownPrompt().modal);
 

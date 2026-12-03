@@ -14,11 +14,11 @@ import { resolveSiteIcon } from "../config/profiles.ts";
 
 /**
  * Typed event map for status notifications. Ensures event names and argument types are checked at compile time. The channelUpdate payload is intentionally
- * opaque - statusEmitter is a transport for what its senders send, the health bridge's channel-table patch and the logo population's logos, a patch carrying the
- * logos map alone, each applied by channelTable.applyPatch, whose shapes are ChannelUpdate in routes/config/channels/table.shared.ts. The loginAlert and
- * loginCheck payloads are opaque for the same reason: their shapes are LoginAlertView and LoginCheckView in routes/root/loginAlert.shared.ts, and
- * routes/root/loginAlert.ts renders each and decides when the alert changed. So is the overviewFacts payload, OverviewFacts in
- * routes/root/overviewFacts.shared.ts, which routes/root/overviewFacts.ts composes and sends only when the facts changed.
+ * opaque - statusEmitter is a transport for what its senders send, a channel table patch or a patch carrying the logos map alone, each applied by
+ * channelTable.applyPatch, whose shapes are ChannelUpdate in routes/config/channels/table.shared.ts. The loginAlert and loginCheck payloads are opaque for the
+ * same reason: their shapes are LoginAlertView and LoginCheckView in routes/root/loginAlert.shared.ts, and routes/root/loginAlert.ts renders each and decides
+ * when the alert changed. So is the overviewFacts payload, OverviewFacts in routes/root/overviewFacts.shared.ts, which routes/root/overviewFacts.ts composes
+ * and sends only when the facts changed.
  */
 interface StatusEmitterEventMap {
 
@@ -276,9 +276,8 @@ export function removeStreamStatus(streamId: number): void {
 }
 
 /**
- * Emits a channel table update event. The payload is what its sender built: the health bridge's channel table patch, with its rows, counts and render, or the
- * logo population's logos patch. SSE clients that have the channels tab open apply it via channelTable.applyPatch. Used for server-initiated updates that have
- * no associated client request.
+ * Emits a channel table update event to every open page, which applies it via channelTable.applyPatch. The payload is what its sender built: a channel table
+ * patch, with its rows, counts and render, or a patch carrying the logos map alone.
  * @param patch - The channel table patch to emit.
  */
 export function emitChannelUpdate(patch: unknown): void {

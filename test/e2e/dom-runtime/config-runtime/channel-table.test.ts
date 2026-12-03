@@ -9,14 +9,15 @@
 import type { CapturedFetchCall, HeldRequest } from "./config-runtime.helpers.ts";
 import { describe, test } from "node:test";
 import type { DisposableDomTestContext } from "../../../helpers/dom.helpers.ts";
+import type { Nullable } from "../../../../src/types/common.shared.ts";
 import assert from "node:assert/strict";
 import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
 usePageTestCatalog();
 
-const { EDIT_FORM_REQUEST, SERVICE_BOXES, clickRowAction, createUserChannel, dialogOpen, excludeFromHdhr, hdhrBoxChecked, heldRequestCount, hiddenOf,
-  holdRequests, installFetchSpy, isFocused, openEditForm, openEditor, releaseHeld, routeFetch, rowHdhrRendered, saveCellEditor, servedDialog, settled,
+const { EDIT_FORM_REQUEST, SERVICE_BOXES, clickRowAction, createUserChannel, dialogOpen, excludeFromHdhr, failHeld, hdhrBoxChecked, heldRequestCount,
+  hiddenOf, holdRequests, installFetchSpy, isFocused, openEditForm, openEditor, releaseHeld, routeFetch, rowHdhrRendered, saveCellEditor, servedDialog, settled,
   showChannelsTab, valueOf } = await import("./config-runtime.helpers.ts");
 const { answerQuestion, holdUndoDismissal, readQuestion } = await import("./config-runtime.helpers.ts");
 const { QUESTION_IDS } = await import("../../../../src/routes/root/question.shared.ts");
@@ -29,10 +30,33 @@ const { patchJson, postJson } = await import("../../../helpers/integration.helpe
 const { getActiveTagVocabulary, getChannelListing, mutateChannels, promoteSource } = await import("../../../../src/config/userChannels.ts");
 const { getServiceGroup, getSourceLabel, getTuneWalk } = await import("../../../../src/config/services.ts");
 const { buildChannelTablePatch } = await import("../../../../src/routes/config/channels/table.ts");
+const { subscribeToStatus } = await import("../../../../src/streaming/statusEmitter.ts");
 
 // The abc row's number button and tags button, as script expressions that find each anew in the row the page holds.
 const NUMBER_BUTTON = "document.querySelector('#display-row-abc .col-chnum .editable-cell-button')";
 const TAGS_BUTTON = "document.querySelector('#display-row-abc .col-tags .editable-cell-button')";
+
+// The edit form's save of abc and the editor's revert of abc, each a request a row holds.
+const EDIT_SAVE: HeldRequest = { method: "PUT", urlEnd: "/config/channels/abc" };
+const REVERT: HeldRequest = { method: "POST", urlEnd: "/config/channels/abc/revert" };
+
+/**
+ * Hears every channel update the booted server sends on its status stream, as every open page receives them, until the hearing is disposed.
+ * @returns The updates heard, in the order sent, and the disposal that stops hearing them.
+ */
+function heardChannelUpdates(): Disposable & { readonly heard: unknown[] } {
+
+  const heard: unknown[] = [];
+  const unsubscribe = subscribeToStatus((event, data) => {
+
+    if(event === "channelUpdate") {
+
+      heard.push(data);
+    }
+  });
+
+  return { heard, [Symbol.dispose]: unsubscribe };
+}
 
 /**
  * Records every focus call the page makes from here on in window.harnessFocusCalls: whether the element is a cell's button, and the preventScroll it asked for,
@@ -1315,6 +1339,36 @@ describe("channels: every way a channel editor closes applies the update its row
     assert.match(ctx.document.querySelector("#display-row-abc .channel-name-cell")?.textContent ?? "", /Saved Name/, "the display row should be the save's render");
   });
 
+  test("an edit save whose own status event lands ahead of its answer ends with the editor closed on the save's render, the focus on the row's Edit button and " +
+    "one toast, and asks for no edit form after the save", async () => {
+
+    /* The save is held, so the booted server renders its answer and sends its patch on the status stream as the request arrives, and the row hands the event it
+     * heard to the page through the status double before it releases the answer, as a page whose status stream outruns the save's own connection meets them.
+     */
+    await using ctx = await openLandingPage();
+
+    await openEditForm(ctx, "abc");
+    ctx.evaluate("document.getElementById('edit-name-abc').value = 'Saved Name';");
+
+    using updates = heardChannelUpdates();
+
+    holdRequests(ctx, [ EDIT_SAVE, EDIT_FORM_REQUEST ]);
+    ctx.evaluate("window.harnessExports.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-abc') }, 'edit');");
+    await ctx.flushAsync();
+
+    assert.equal(updates.heard.length, 1, "precondition: the save's patch went out on the status stream");
+
+    ctx.evaluate("window.harnessDispatch('channelUpdate', " + JSON.stringify(updates.heard[0]) + ");");
+    await releaseHeld(ctx, EDIT_SAVE);
+
+    const named = (ctx.document.querySelector("#display-row-abc .channel-name-cell")?.textContent ?? "").includes("Saved Name");
+    const onEdit = ctx.evaluate("document.activeElement === document.querySelector('#display-row-abc [data-click-action=\"" + ACTIONS.showEditForm + "\"]')");
+
+    assert.deepEqual({ editor: openEditor(ctx), forms: heldRequestCount(ctx, EDIT_FORM_REQUEST), named, onEdit, shown: hiddenOf(ctx, "display-row-abc") === false,
+      toasts: settled(ctx).toasts.length }, { editor: null, forms: 0, named: true, onEdit: true, shown: true, toasts: 1 }, "the save closes its editor on its " +
+      "render with the focus on the row's Edit button and its one toast, and asks for no edit form");
+  });
+
   test("revert from an untouched form ends with the editor closed on the revert's render", async () => {
 
     await using ctx = await openLandingPage();
@@ -1330,6 +1384,47 @@ describe("channels: every way a channel editor closes applies the update its row
     assert.equal(hiddenOf(ctx, "display-row-abc"), false, "the revert should show the display row");
     assert.equal(rowHdhrRendered(ctx, "abc"), true, "the closed editor should be the revert's render");
     assert.equal(ctx.evaluate("document.querySelector('#toast-container .toast-action')?.textContent"), "Undo", "its toast offers Undo");
+  });
+
+  test("a revert from an untouched form whose own status event lands ahead of its answer ends with the editor closed and the Undo holding the focus, whether " +
+    "the form's reload answers before the revert or after", async () => {
+
+    /* The revert is held as the save above is, its status event handed to the page first. The event finds the form untouched, so it applies the row and loads the
+     * form again, a load held in turn and released once before the revert's answer and once after it, each on a page of its own. The revert is pressed as a person
+     * presses it, so the focus stands on its button.
+     */
+    const revert = async (reloadFirst: boolean): Promise<{ editor: Nullable<string>; onUndo: boolean }> => {
+
+      await using ctx = await openLandingPage();
+
+      excludeFromHdhr(ctx, "abc");
+      await ctx.flushAsync();
+      await openEditForm(ctx, "abc");
+
+      using updates = heardChannelUpdates();
+
+      holdRequests(ctx, [ REVERT, EDIT_FORM_REQUEST ]);
+      ctx.evaluate("(() => { const button = document.querySelector('#channel-editor [data-click-action=\"" + ACTIONS.revertChannel + "\"]'); button.focus(); " +
+        "button.click(); })();");
+      await ctx.flushAsync();
+
+      assert.equal(updates.heard.length, 1, "precondition: the revert's patch went out on the status stream");
+
+      ctx.evaluate("window.harnessDispatch('channelUpdate', " + JSON.stringify(updates.heard[0]) + ");");
+      await ctx.flushAsync();
+
+      assert.equal(heldRequestCount(ctx, EDIT_FORM_REQUEST), 1, "precondition: the event loads the untouched form again");
+
+      await releaseHeld(ctx, reloadFirst ? EDIT_FORM_REQUEST : REVERT);
+      await releaseHeld(ctx, reloadFirst ? REVERT : EDIT_FORM_REQUEST);
+
+      return { editor: openEditor(ctx), onUndo: ctx.evaluate("document.activeElement?.matches('#toast-container .toast-action') && " +
+        "(document.activeElement.textContent === 'Undo')") as boolean };
+    };
+    const closed = { editor: null, onUndo: true };
+
+    assert.deepEqual({ reloadAfter: await revert(false), reloadFirst: await revert(true) }, { reloadAfter: closed, reloadFirst: closed },
+      "the revert closes its editor and its Undo holds the focus, whichever of the reload and the revert answers first");
   });
 
   test("revert from a changed form ends with the editor closed on the revert's render", async () => {
@@ -1549,6 +1644,21 @@ describe("channels/editor: the edit form the server builds when the user opens E
 
     assert.deepEqual(settled(ctx).toasts, [{ text: "Failed to load the channel editor: The edit form could not be built.", type: "error" }],
       "the refusal should show as an error toast");
+    assert.equal(hiddenOf(ctx, "display-row-abc"), false, "the display row should stay on screen");
+    assert.equal(openEditor(ctx), null, "no form should be placed");
+  });
+
+  test("a first open whose request fails shows why once and leaves the row as it was", async () => {
+
+    await using ctx = await openLandingPage();
+
+    holdRequests(ctx, [EDIT_FORM_REQUEST]);
+    clickRowAction(ctx, "display-row-abc", ACTIONS.showEditForm);
+    await ctx.flushAsync();
+    await failHeld(ctx, EDIT_FORM_REQUEST);
+
+    assert.deepEqual(settled(ctx).toasts, [{ text: "Failed to load the channel editor: The request failed.", type: "error" }],
+      "the failure should show once, as an error toast");
     assert.equal(hiddenOf(ctx, "display-row-abc"), false, "the display row should stay on screen");
     assert.equal(openEditor(ctx), null, "no form should be placed");
   });
@@ -2048,6 +2158,37 @@ describe("kit/channelTable: a row the editor hold releases takes the tag column 
     assert.equal(ctx.document.getElementById("display-row-abc")?.getAttribute("data-channel-tags"), "News", "Cancel should apply the held update");
     assert.equal(ctx.document.getElementById("display-row-abc")?.classList.contains("tag-filtered"), true, "the released row should be hidden by its new tags");
     assert.equal(openEditor(ctx), null, "its edit form should leave with the closed editor");
+  });
+});
+
+describe("kit/channelTable: the tag column filter over a row another page retagged", () => {
+
+  test("under a Tags filter with a box unchecked, a status patch whose row carries a tag the page holds no box for leaves that row shown, and a row holding " +
+    "only tags whose boxes are unchecked stays hidden", async () => {
+
+    /* Another page adds the tag Weekend after this page loaded and retags abc with it, so this page holds no box for it, and the server's patch of abc and of cnn,
+     * which holds News alone, reaches this page on the status stream while its News box is unchecked.
+     */
+    await using ctx = await openLandingPage();
+
+    const filtered = (key: string): boolean | undefined => ctx.document.getElementById("display-row-" + key)?.classList.contains("tag-filtered");
+
+    ctx.evaluate(
+      "(() => { const box = document.querySelector('.tag-filter-checkbox[data-tag=\"News\"]'); box.checked = false;" +
+      " box.dispatchEvent(new Event('change', { bubbles: true })); })();"
+    );
+
+    await postJson(ctx, "/config/tags", { tag: "Weekend" });
+    await patchJson(ctx, "/config/channels/abc", { tags: ["Weekend"] });
+
+    assert.deepEqual({ abc: filtered("abc"), cnn: filtered("cnn"), weekend: ctx.document.querySelector(".tag-filter-checkbox[data-tag=\"Weekend\"]") !== null },
+      { abc: false, cnn: true, weekend: false }, "precondition: the filter hides cnn, shows abc, and the page holds no Weekend box");
+
+    ctx.evaluate("window.harnessDispatch('channelUpdate', " + JSON.stringify(buildChannelTablePatch([ "abc", "cnn" ])) + ");");
+
+    assert.deepEqual({ abc: { filtered: filtered("abc"), tags: ctx.document.getElementById("display-row-abc")?.getAttribute("data-channel-tags") },
+      cnn: filtered("cnn") }, { abc: { filtered: false, tags: "Weekend" }, cnn: true }, "the retagged row stays shown, and the row holding News alone stays " +
+      "hidden");
   });
 });
 

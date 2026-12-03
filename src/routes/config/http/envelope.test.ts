@@ -18,6 +18,7 @@ import { LOG } from "../../../utils/index.ts";
 import { PLAYLIST_HINT } from "../channels/http/playlistHint.shared.ts";
 import assert from "node:assert/strict";
 import { makeReqRes } from "../../express.helpers.ts";
+import { subscribeToStatus } from "../../../streaming/statusEmitter.ts";
 
 /* The envelope tests use the canonical makeReqRes helper; they only inspect res / status / json from the returned tuple - the req side is unused.
  */
@@ -127,6 +128,57 @@ describe("sendSuccess", () => {
     const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
 
     assert.equal(body["patch"], patch, "explicit patch must pass through by reference");
+  });
+
+  test("an answer carrying a patch sends that patch to every open page's status stream once, after the answer, and one carrying none sends nothing", () => {
+
+    // A subscriber to the status stream hears what every open page receives, and the steps record the answer's write and each event in the order they happen.
+    const steps: string[] = [];
+    const sent: unknown[] = [];
+    const unsubscribe = subscribeToStatus((event, data) => {
+
+      if(event === "channelUpdate") {
+
+        steps.push("event");
+        sent.push(data);
+      }
+    });
+
+    try {
+
+      const patch: ChannelTablePatch = { counts: { disabled: 0, enabled: 1, ownOrders: 0, predefined: 0, total: 1, user: 1 }, hdhrCounts: { enabled: 0, total: 1 },
+        render: { order: 1, run: "broadcast-patch" }, rows: [], scopeCounts: { all: { enabled: 1, total: 1 }, east: { enabled: 0, total: 0 },
+          pacific: { enabled: 0, total: 0 } } };
+      const patched = makeReqRes();
+
+      patched.json.mock.mockImplementation((): undefined => {
+
+        steps.push("answer");
+
+        return undefined;
+      });
+      sendSuccess(patched.res, { patch });
+
+      assert.deepEqual({ sent, steps }, { sent: [patch], steps: [ "answer", "event" ] }, "the answer's own patch goes out once, after the answer is written");
+
+      steps.length = 0;
+      sent.length = 0;
+
+      const plain = makeReqRes();
+
+      plain.json.mock.mockImplementation((): undefined => {
+
+        steps.push("answer");
+
+        return undefined;
+      });
+      sendSuccess(plain.res, { message: "Saved." });
+
+      assert.deepEqual({ sent, steps }, { sent: [], steps: ["answer"] }, "an answer carrying no patch sends nothing");
+    } finally {
+
+      unsubscribe();
+    }
   });
 
   test("does not attach a patch when affectedKeys is absent or empty (no rows to update)", () => {

@@ -42,8 +42,9 @@ const { PLAYLIST_HINT } = await import("../../../src/routes/config/channels/http
 const { PROFILE_EXPORT_BUTTON_ID } = await import("../../../src/routes/config/services.shared.ts");
 const { UNKNOWN_SERVICE_MESSAGE } = await import("../../../src/routes/config/channels/endpoints/service.ts");
 const { checkThrowingSetupClosesPage, openLandingPage } = await import("../../helpers/dom.helpers.ts");
-const { answerQuestion, dialogOpen, hiddenOf, holdUndoDismissal, readAnnouncements, readQuestion, routeFetch, showChannelsTab } =
+const { answerQuestion, dialogOpen, hiddenOf, holdUndoDismissal, readAnnouncements, readQuestion, routeFetch, settled, showChannelsTab } =
   await import("./config-runtime/config-runtime.helpers.ts");
+const { UNSAVED_CHANGE_WARNING } = await import("../../../src/routes/config/http/envelope.ts");
 const { TOAST_EXIT_CLASS, generateBadge } = await import("../../../src/routes/components.shared.ts");
 const { escapeHtml } = await import("../../../src/utils/markup.shared.ts");
 const { renderLoginCheck } = await import("../../../src/routes/root/loginAlert.ts");
@@ -1043,7 +1044,7 @@ describe("profiles/wizard: saveProfile", () => {
       profile: { channelSelection: { matchSelector: ".cell", strategy: "tileClick" }, extends: "default", hideSelector: ".overlay" }
     });
 
-    installFetchSpy(ctx, { success: true });
+    installFetchSpy(ctx, { results: {}, success: true });
     ctx.evaluate("window.harnessExports.saveProfile(true)");
     await ctx.flushAsync();
     ctx.evaluate("window.harnessExports.checkSelectors()");
@@ -1268,7 +1269,7 @@ describe("profiles: profile test flow handlers", () => {
       }
     });
 
-    installFetchSpy(ctx, { success: true });
+    installFetchSpy(ctx, { results: {}, success: true });
     ctx.evaluate("window.harnessExports.startProfileTest('example.test')");
     await ctx.flushAsync();
 
@@ -1313,6 +1314,9 @@ describe("profiles: profile test flow handlers", () => {
 
     assert.deepEqual(heard().slice(beforeCheck), [{ on: "test-selector-results", priority: "normal",
       words: "matchSelector: Invalid selector. playSelector: 1 element(s)." }], "the check speaks each row in the table's words");
+    assert.deepEqual(ctx.evaluateJson("(() => { const area = document.getElementById('test-selector-results'); return { hidden: area.hidden, " +
+      "rows: area.querySelectorAll('.selector-check-table tr').length }; })()"), { hidden: false, rows: Object.keys(results).length },
+    "and the results area shows, holding a table row for each result");
 
     routeFetch(ctx, { "/config/profiles/test/check": { body: { error: "The test page has closed.", success: false }, ok: false } });
 
@@ -1347,7 +1351,7 @@ describe("profiles: profile test flow handlers", () => {
       }
     });
 
-    installFetchSpy(ctx, { success: true });
+    installFetchSpy(ctx, { results: {}, success: true });
     ctx.evaluate("window.harnessExports.startProfileTest('example.test')");
     await ctx.flushAsync();
 
@@ -3731,9 +3735,13 @@ describe("channels/setup: setup wizard handlers", () => {
     await using ctx = await setupChannelsRuntime();
 
     /* Open the wizard via the public entry point so the closure-scoped controller is in the open state when we call skipSetup. Without the open call, the
-     * close from skipSetup would still execute (closing twice is a no-op) but we want to assert the open->closed transition.
+     * close from skipSetup would still execute (closing twice is a no-op) but we want to assert the open->closed transition. The wizard stands in the Channels
+     * tab's panel, and the page shows no dialog an inactive tab holds, so the tab shows first.
      */
+    showChannelsTab(ctx);
     ctx.evaluate("window.harnessExports.openSetupWizard()");
+
+    assert.equal(dialogOpen(ctx, "setup-modal"), true, "precondition: the wizard is open");
 
     installFetchSpy(ctx, { success: true });
     ctx.evaluate("window.harnessExports.skipSetup()");
@@ -3753,25 +3761,68 @@ describe("channels/setup: setup wizard handlers", () => {
   test("finishSetup POSTs /config/channels/setup-completed, closes the wizard, and applies the returned patch via channelTable", async () => {
 
     /* The finish path: POST setup-completed, close the wizard, then apply the returned patch via channelTable.applyPatch. The total-count element already exists
-     * on the page (it's part of the channel-table summary). We override fetch to return a patch with a known total and witness the application via the rendered
-     * count text. The stub's patch carries no render, so it holds no place in the order and applies as it arrives.
+     * on the page (it's part of the channel-table summary). The spy records each request and answers a patch with a known total, and we witness the application
+     * via the rendered count text. The stub's patch carries no render, so it holds no place in the order and applies as it arrives. The wizard stands in the
+     * Channels tab's panel, and the page shows no dialog an inactive tab holds, so the tab shows first.
      */
     await using ctx = await setupChannelsRuntime();
 
+    showChannelsTab(ctx);
     ctx.evaluate("window.harnessExports.openSetupWizard()");
-    ctx.evaluate(
-      "window.fetch = () => Promise.resolve({ ok: true, json: () => Promise.resolve({" +
-      "  success: true," +
-      "  patch: { counts: { disabled: 0, enabled: 7, predefined: 5, total: 7, user: 2 }, rows: [], scopeCounts: {} }" +
-      "}) });"
-    );
 
+    assert.equal(dialogOpen(ctx, "setup-modal"), true, "precondition: the wizard is open");
+
+    installFetchSpy(ctx, { patch: { counts: { disabled: 0, enabled: 7, predefined: 5, total: 7, user: 2 }, rows: [], scopeCounts: {} }, success: true });
     ctx.evaluate("window.harnessExports.finishSetup()");
     await ctx.flushAsync();
 
+    assert.deepEqual((ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[]).map(({ method, url }) => method + " " + url),
+      ["POST /config/channels/setup-completed"], "Finish sends one POST to /config/channels/setup-completed");
     assert.equal(dialogOpen(ctx, "setup-modal"), false);
     assert.equal(ctx.document.getElementById("total-count")?.textContent, "7", "patch.counts.total must land in #total-count");
     assert.equal(ctx.document.getElementById("user-count")?.textContent, ", 2 user", "patch.counts.user must land in #user-count with the 'user' suffix");
+  });
+
+  /* Skip and Finish each end the wizard on a page of its own for each way the request ends: a refusal at a server failure's status, a request that fails, and a
+   * landing the settings file did not take, whose answer carries the unsaved-change sentence. The page goes on from the wizard however the request ends, so a
+   * refusal and a failed request say nothing to a person. Each page shows the Channels tab, whose panel holds the wizard, and reads the wizard and the toasts
+   * once the request has ended.
+   */
+  const endSetup = async (act: "finishSetup" | "skipSetup", route: Parameters<typeof routeFetch>[1][string]): Promise<{ open: boolean;
+    toasts: ReturnType<typeof settled>["toasts"]; }> => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    showChannelsTab(ctx);
+    ctx.evaluate("window.harnessExports.openSetupWizard()");
+
+    assert.equal(dialogOpen(ctx, "setup-modal"), true, "precondition: the wizard is open");
+
+    routeFetch(ctx, { "/config/channels/setup-completed": route });
+    ctx.evaluate("window.harnessExports." + act + "()");
+    await ctx.flushAsync();
+
+    return { open: dialogOpen(ctx, "setup-modal"), toasts: settled(ctx).toasts };
+  };
+  const refused = { body: { error: "The settings file could not be read.", success: false }, ok: false, status: 500 };
+  const unsaved = { body: { persistenceWarning: UNSAVED_CHANGE_WARNING, success: true } };
+
+  test("a Skip the server refuses or whose request fails closes the wizard and says nothing, and a landed Skip the settings file did not take shows the " +
+    "unsaved-change warning", async () => {
+
+    assert.deepEqual(await endSetup("skipSetup", refused), { open: false, toasts: [] }, "a refused Skip closes the wizard and says nothing");
+    assert.deepEqual(await endSetup("skipSetup", { throws: true }), { open: false, toasts: [] }, "and so does one whose request fails");
+    assert.deepEqual(await endSetup("skipSetup", unsaved), { open: false, toasts: [{ text: UNSAVED_CHANGE_WARNING, type: "warning" }] },
+      "a landed Skip the settings file did not take closes the wizard and shows the warning alone, as a warning");
+  });
+
+  test("a Finish the server refuses or whose request fails closes the wizard and says nothing, and a landed Finish the settings file did not take shows the " +
+    "unsaved-change warning", async () => {
+
+    assert.deepEqual(await endSetup("finishSetup", refused), { open: false, toasts: [] }, "a refused Finish closes the wizard and says nothing");
+    assert.deepEqual(await endSetup("finishSetup", { throws: true }), { open: false, toasts: [] }, "and so does one whose request fails");
+    assert.deepEqual(await endSetup("finishSetup", unsaved), { open: false, toasts: [{ text: UNSAVED_CHANGE_WARNING, type: "warning" }] },
+      "a landed Finish the settings file did not take closes the wizard and shows the warning alone, as a warning");
   });
 
   test("a service selection the server refuses keeps the service step and shows the refusal's reason", async () => {

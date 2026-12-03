@@ -7,6 +7,7 @@
  * logEmitter.test.ts suite; we only test the route's subscription wiring here.
  */
 import type { Express, Request, Response } from "express";
+import { MAX_LOG_ENTRIES, setupLogsEndpoint } from "./logs.ts";
 import { after, before, describe, test } from "node:test";
 import { emitLogEntry, setConsoleLogging, subscribeToLogs } from "../utils/index.ts";
 import { makeExpressStub, makeReqRes } from "./express.helpers.ts";
@@ -22,7 +23,6 @@ import express from "express";
 import { initializeDataDir } from "../config/paths.ts";
 import os from "node:os";
 import path from "node:path";
-import { setupLogsEndpoint } from "./logs.ts";
 
 // The heartbeat cadence the installer arms, as sse.test.ts declares it, so the rows below advance exactly one interval at a time.
 const HEARTBEAT_INTERVAL_MS = 30000;
@@ -121,9 +121,9 @@ describe("setupLogsEndpoint - GET /logs (file mode, no log file)", () => {
     await res.json();
   });
 
-  test("accepts the lines query parameter (boundary: clamped between 1 and 1000)", async () => {
+  test("answers a lines value inside the bounds", async () => {
 
-    // Boundary: lines=500 is in range, so the handler honors it. The empty-file case still returns no entries, but we verify no error.
+    // A count inside the bounds is answered, with no entries while the log file holds none.
     const res = await fetch(urlFor("/logs?lines=500"));
     const body = await res.json() as LogsResponse;
 
@@ -131,9 +131,9 @@ describe("setupLogsEndpoint - GET /logs (file mode, no log file)", () => {
     assert.deepEqual(body.entries, [], "no entries when log file is empty");
   });
 
-  test("falls back to default 100 when lines is not a number", async () => {
+  test("answers a lines value that is no number", async () => {
 
-    // Boundary: parseInt("abc") returns NaN, the handler falls back to 100. The empty-file case still returns no entries.
+    // A count that is no number is answered, with nothing counted while the log file holds no entry.
     const res = await fetch(urlFor("/logs?lines=abc"));
     const body = await res.json() as LogsResponse;
 
@@ -141,18 +141,19 @@ describe("setupLogsEndpoint - GET /logs (file mode, no log file)", () => {
     assert.equal(body.total, 0);
   });
 
-  test("falls back to default 100 when lines exceeds 1000 (boundary)", async () => {
+  test("answers a lines value past the ceiling", async () => {
 
-    // Boundary: the in-range check is `(linesParam > 0) && (linesParam <= 1000)`. 1001 falls outside, so the default kicks in.
-    const res = await fetch(urlFor("/logs?lines=1001"));
+    // A count one past the ceiling is answered, with nothing counted while the log file holds no entry.
+    const res = await fetch(urlFor("/logs?lines=" + String(MAX_LOG_ENTRIES + 1)));
     const body = await res.json() as LogsResponse;
 
     assert.equal(res.status, 200);
     assert.equal(body.total, 0);
   });
 
-  test("falls back to default 100 when lines is zero or negative (boundary)", async () => {
+  test("answers a lines value of zero or below", async () => {
 
+    // A count of zero and one below it are each answered.
     const a = await fetch(urlFor("/logs?lines=0"));
     const b = await fetch(urlFor("/logs?lines=-10"));
 

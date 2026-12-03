@@ -51,6 +51,7 @@ import { bootApp, createIntegrationContext, initializePersistence, postJson, reg
 import { describe, test } from "node:test";
 import type { AddressInfo } from "node:net";
 import type { IncomingMessage } from "node:http";
+import { REQUEST_BODY_LIMIT_BYTES } from "../../../src/routes/requestPipeline.ts";
 import assert from "node:assert/strict";
 import { closeServer } from "../../../src/testing.helpers.ts";
 import { defaultBootServicesDeps } from "../../../src/app.ts";
@@ -516,7 +517,7 @@ describe("HTTP error envelope - a request the router or the body parsers refuse"
     assert.deepEqual(answer.body, { error: "The request body is not valid JSON.", success: false });
   });
 
-  test("a body just over 10 MB answers 413 with its sentence", async () => {
+  test("a body one byte over the request body limit answers 413 with its sentence", async () => {
 
     await using ctx = await createIntegrationContext();
 
@@ -524,9 +525,9 @@ describe("HTTP error envelope - a request the router or the body parsers refuse"
 
     const { urlFor } = await bootApp(ctx);
 
-    // The parsers read 10 MB as 10 times 1024 times 1024 bytes, so one byte more is the smallest body they refuse for its size. The body is valid JSON, so the
-    // size alone refuses it.
-    const size = (10 * 1024 * 1024) + 1;
+    // The parsers read up to the request body limit, so one byte more is the smallest body they refuse for its size. The body is valid JSON, so the size alone
+    // refuses it.
+    const size = REQUEST_BODY_LIMIT_BYTES + 1;
     const opening = "{\"padding\":\"";
     const closing = "\"}";
     const payload = opening + "x".repeat(size - opening.length - closing.length) + closing;

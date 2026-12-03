@@ -7,7 +7,7 @@ import type { ChannelEditForm, ChannelSave } from "../../routes/config/channels/
 import { ancestorOf, attributeOf, elementIn, pageElement } from "../kit/dom.ts";
 import { channelTable, editFormBaseline, registerEditFormLoader } from "../kit/channelTable.ts";
 import { expandedSourceRows, formOf, refreshSourcesView, setSourceSettings, sourceRowsOf, suggestForSourceRow } from "./sourceRows.ts";
-import { failureOutcomes, failureSentence, readAnswer, refusalSentence, requestAnswer, thrownMessage } from "../kit/answers.ts";
+import { failureOutcomes, failureSentence, readAnswer, refusalSentence, requestAnswer, requestOutcome, thrownMessage } from "../kit/answers.ts";
 import { markTabs, stepTabBar } from "../kit/subtabs.ts";
 import { saveTagDropdownIfChanged, tagDropdownKey } from "./tagDropdown.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
@@ -299,19 +299,19 @@ async function fetchEditForm(key: string): Promise<EditFormAnswer> {
 
   const failure = "Failed to load the channel editor";
 
-  try {
+  return requestOutcome<ChannelEditForm, EditFormAnswer>(async () => readAnswer(await fetch("/config/channels/" + encodeURIComponent(key) + "/edit-form",
+    { headers: { "Accept": "application/json" } })), {
 
-    const answer = await readAnswer<ChannelEditForm>(await fetch("/config/channels/" + encodeURIComponent(key) + "/edit-form",
-      { headers: { "Accept": "application/json" } }));
+    fail: (error) => {
 
-    return answer.success ? { editor: answer.editor } : { error: refusalSentence(failure, answer) };
-  } catch(error) {
+      // eslint-disable-next-line no-console -- The toast says the editor did not load, so the console alone carries what failed.
+      console.error("Channel edit form request failed.", error);
 
-    // eslint-disable-next-line no-console -- The toast says the editor did not load, so the console alone carries what failed.
-    console.error("Channel edit form request failed.", error);
-
-    return { error: failureSentence(failure, thrownMessage(error)) };
-  }
+      return { error: failureSentence(failure, thrownMessage(error)) };
+    },
+    land: (answer) => ({ editor: answer.editor }),
+    refuse: (answer) => ({ error: refusalSentence(failure, answer) })
+  });
 }
 
 /* Set what a form just placed needs and its markup does not hold: the view, its icons, the listener that keeps a row's suggestions on its address and Next Tune
@@ -621,9 +621,9 @@ export function resetChannelField(inputId: string): void {
  * matches the values it opened with again by the time of the save, loads again first through the same open, and the edit waits for that load as it waits for any,
  * so it sends the channel's newest values rather than the render from before the update. A marked form that still holds the user's changes saves them as they stand.
  * Controls the browser would refuse are shown to the user on their own tab, because the form opts out of the browser's own check, whose bubble cannot point at a
- * control on a tab out of sight. An edit closes its editor through hideEditForm, which applies the save's patch once the form has left the shell, so the patch finds
- * the row with no editor open and applies at once, rather than loading the form of an editor the save is closing again. A new channel posts to the channel list,
- * and an edit puts to the channel's own route.
+ * control on a tab out of sight. An edit closes its editor through hideEditForm, which applies the answer's patch once the form has left the shell, so the patch
+ * finds the row with no editor open, rather than loading the form of an editor the save is closing again. A new channel posts to the channel list, and an edit
+ * puts to the channel's own route.
  */
 export async function submitChannelForm(event: SubmitPress, action: "add" | "edit"): Promise<void> {
 
@@ -730,8 +730,8 @@ export async function submitChannelForm(event: SubmitPress, action: "add" | "edi
 
 /**
  * Reverts a channel's override to its predefined defaults at once, its toast offering Undo. An editor holding unsaved edits for the channel asks Discard Changes
- * first, since the revert takes those edits with the form. The editor closes before the revert's patch applies, so the patch finds the row with no editor open and
- * applies at once, rather than loading the form of an editor the revert is closing again, and before the Undo is offered, so the toast stands on the page.
+ * first, since the revert takes those edits with the form. The editor closes before the answer's patch applies, so the patch finds the row with no editor open,
+ * rather than loading the form of an editor the revert is closing again, and before the Undo is offered, so the toast stands on the page.
  * @param key - The channel's key.
  */
 export async function revertChannel(key: string): Promise<void> {
