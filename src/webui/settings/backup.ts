@@ -17,16 +17,18 @@ import { channelTable } from "../kit/channelTable.ts";
 import { forgetUnsavedEdits } from "./fields.ts";
 import { offerChannelsUndo } from "../channels/tags.ts";
 import { pageElement } from "../kit/dom.ts";
+import { readPickedFile } from "../kit/pickedFile.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 import { settingsData } from "./data.ts";
 import { showToast } from "../kit/toast.ts";
 import { showToastAfterReload } from "../system/pendingToast.ts";
 import { undoMayFocus } from "../kit/undo.ts";
 
-/* Each import reads its file through the platform's file reader, whose load hands the file's text to the import, and clears its picker once the import has run,
- * so choosing the same file again starts another import. A configuration import settles by a reload carrying its toast, because it can change every field, the
- * grey-outs and the channel table at once, and a form left showing the values from before the import would post them back at the next save. For the same reason
- * a landed import drops the edits the tab keeps, which the reload would otherwise write back over the imported settings.
+/* Each import reads its file through the kit's picked-file reader, which hands the file's text to the import, says why with the import's words when the file
+ * cannot be read, and clears the picker however the read and the import end, so choosing the same file again starts another import. A configuration import
+ * settles by a reload carrying its toast, because it can change every field, the grey-outs and the channel table at once, and a form left showing the values
+ * from before the import would post them back at the next save. For the same reason a landed import drops the edits the tab keeps, which the reload would
+ * otherwise write back over the imported settings.
  */
 
 // How many of an M3U import's errors its toast lists before it counts the rest.
@@ -69,30 +71,6 @@ async function download(url: string, filename: string, failure: string): Promise
   window.URL.revokeObjectURL(address);
 }
 
-// Reads the file a picker chose and hands its text to an import, then clears the picker once the import has run, whether it settled or threw. A picker that chose
-// no file starts nothing.
-function readPickedFile(picker: HTMLInputElement, importText: (text: string) => Promise<void>): void {
-
-  const file = picker.files?.[0];
-
-  if(!file) {
-
-    return;
-  }
-
-  const reader = new FileReader();
-
-  reader.onload = (): void => {
-
-    void importText((typeof reader.result === "string") ? reader.result : "").finally(() => {
-
-      picker.value = "";
-    });
-  };
-
-  reader.readAsText(file);
-}
-
 /**
  * Downloads the configuration as a JSON file.
  */
@@ -127,10 +105,9 @@ function parseImportFile(text: string, failure: string): Nullable<{ readonly par
 }
 
 // Sends a configuration file's text to the import once the user agrees in the page's question dialog, since an import cannot be undone, and reads the import's
-// answer, null unless it landed. A file that is no JSON, a refusal or a request that fails says why in a toast.
-async function postConfiguration(text: string): Promise<Nullable<ConfigurationOutcome>> {
+// answer, null unless it landed. A file that is no JSON, a refusal or a request that fails says why in a toast with the import's words.
+async function postConfiguration(text: string, failure: string): Promise<Nullable<ConfigurationOutcome>> {
 
-  const failure = "Failed to import settings";
   const file = parseImportFile(text, failure);
 
   if(!file || !(await askQuestion({ act: "Import", sentence: "This replaces the current settings. " + settingsData().restartSentence, title: "Import Settings?",
@@ -148,16 +125,22 @@ async function postConfiguration(text: string): Promise<Nullable<ConfigurationOu
  * reads, outside the request's catch, so an import that landed never shows its failure sentence.
  * @param picker - The file picker.
  */
-export function importConfig(picker: HTMLInputElement): void {
+export async function importConfig(picker: HTMLInputElement): Promise<void> {
 
-  readPickedFile(picker, async (text) => {
+  const failure = "Failed to import settings";
 
-    const imported = await postConfiguration(text);
+  await readPickedFile(picker, {
 
-    if(imported) {
+    failure,
+    importText: async (text) => {
 
-      forgetUnsavedEdits();
-      applyConfigurationOutcome(imported, { fallbackMessage: "Settings imported.", settle: showToastAfterReload });
+      const imported = await postConfiguration(text, failure);
+
+      if(imported) {
+
+        forgetUnsavedEdits();
+        applyConfigurationOutcome(imported, { fallbackMessage: "Settings imported.", settle: showToastAfterReload });
+      }
     }
   });
 }
@@ -167,32 +150,37 @@ export function importConfig(picker: HTMLInputElement): void {
  * channel the user added, and places the channel table's patch.
  * @param picker - The file picker.
  */
-export function importChannels(picker: HTMLInputElement): void {
+export async function importChannels(picker: HTMLInputElement): Promise<void> {
 
-  readPickedFile(picker, async (text) => {
+  const failure = "Failed to import channels";
 
-    const failure = "Failed to import channels";
-    const file = parseImportFile(text, failure);
+  await readPickedFile(picker, {
 
-    if(!file || !(await askQuestion({ act: "Import", sentence: "This will replace all existing user channels.", title: "Import Channels?", variant: "danger",
-      wayOut: "Cancel" }).answer)) {
+    failure,
+    importText: async (text) => {
 
-      return;
-    }
+      const file = parseImportFile(text, failure);
 
-    const answer = await requestAnswer(async () => postJson("/config/channels/import", file.parsed), { failure });
+      if(!file || !(await askQuestion({ act: "Import", sentence: "This will replace all existing user channels.", title: "Import Channels?", variant: "danger",
+        wayOut: "Cancel" }).answer)) {
 
-    if(!answer) {
+        return;
+      }
 
-      return;
-    }
+      const answer = await requestAnswer(async () => postJson("/config/channels/import", file.parsed), { failure });
 
-    // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty message is no message, so it falls through as an absent one does.
-    showToast((answer.message || "Channels imported successfully.") + PLAYLIST_HINT, { type: "success" });
+      if(!answer) {
 
-    if(answer.patch) {
+        return;
+      }
 
-      channelTable.applyPatch(answer.patch);
+      // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty message is no message, so it falls through as an absent one does.
+      showToast((answer.message || "Channels imported successfully.") + PLAYLIST_HINT, { type: "success" });
+
+      if(answer.patch) {
+
+        channelTable.applyPatch(answer.patch);
+      }
     }
   });
 }
@@ -250,30 +238,34 @@ function inM3uImportMenu(element: Element): boolean {
  * the import wrote over to how it stood.
  * @param picker - The file picker.
  */
-export function importM3U(picker: HTMLInputElement): void {
+export async function importM3U(picker: HTMLInputElement): Promise<void> {
 
+  const failure = "Failed to import M3U";
   const replaceBox = document.getElementById("m3u-replace-duplicates");
   const conflictMode = ((replaceBox instanceof HTMLInputElement) && replaceBox.checked) ? "replace" : "skip";
 
-  readPickedFile(picker, async (content) => {
+  await readPickedFile(picker, {
 
-    const answer = await requestAnswer<M3uImport & UndoableAnswer>(async () => postJson("/config/channels/import-m3u", { conflictMode, content }),
-      { failure: "Failed to import M3U" });
+    failure,
+    importText: async (content) => {
 
-    if(!answer) {
+      const answer = await requestAnswer<M3uImport & UndoableAnswer>(async () => postJson("/config/channels/import-m3u", { conflictMode, content }), { failure });
 
-      return;
+      if(!answer) {
+
+        return;
+      }
+
+      const focus = undoMayFocus(inM3uImportMenu);
+
+      if(answer.patch) {
+
+        channelTable.applyPatch(answer.patch);
+      }
+
+      offerChannelsUndo(describeM3uImport(answer) + (((answer.imported > 0) || (answer.replaced > 0)) ? PLAYLIST_HINT : ""), { focus, previous: answer.previous,
+        type: "success", words: "M3U playlist import undone." });
     }
-
-    const focus = undoMayFocus(inM3uImportMenu);
-
-    if(answer.patch) {
-
-      channelTable.applyPatch(answer.patch);
-    }
-
-    offerChannelsUndo(describeM3uImport(answer) + (((answer.imported > 0) || (answer.replaced > 0)) ? PLAYLIST_HINT : ""), { focus, previous: answer.previous,
-      type: "success", words: "M3U playlist import undone." });
   });
 }
 
@@ -296,7 +288,7 @@ export function startBackup(): void {
 
     if(target instanceof HTMLInputElement) {
 
-      importChannels(target);
+      void importChannels(target);
     }
   });
 
@@ -304,7 +296,7 @@ export function startBackup(): void {
 
     if(target instanceof HTMLInputElement) {
 
-      importConfig(target);
+      void importConfig(target);
     }
   });
 
@@ -312,7 +304,7 @@ export function startBackup(): void {
 
     if(target instanceof HTMLInputElement) {
 
-      importM3U(target);
+      void importM3U(target);
     }
   });
 

@@ -7,6 +7,7 @@ import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { ChannelSelectorData } from "../../routes/config/channels/table.shared.ts";
 import type { DiscoveredChannel } from "../../types/selection.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
+import { ownEntry } from "../../utils/plainObject.shared.ts";
 import { readBody } from "../kit/answers.ts";
 import { readPageData } from "../kit/pageData.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
@@ -16,7 +17,8 @@ let data: Nullable<ChannelSelectorData> = null;
 
 /**
  * Reads the data the page suggests channel selectors from: from the page's data block the first time, and from what that read kept every time after, so the block
- * is parsed once whichever feature reads it first.
+ * is parsed once whichever feature reads it first. Its tables are keyed by hostnames and slugs, and a typed address's hostname can name a member every object
+ * inherits, constructor or __proto__, so every read of a table by a key goes through ownEntry and answers only what the server put there.
  * @returns The data.
  * @throws An Error naming the block when the page holds none.
  */
@@ -37,12 +39,12 @@ export function selectorData(): ChannelSelectorData {
  */
 function resolveProviderHostname(serviceByDomain: ChannelSelectorData["serviceByDomain"], hostname: string, alt: string): Nullable<string> {
 
-  if(serviceByDomain[hostname]) {
+  if(ownEntry(serviceByDomain, hostname)) {
 
     return hostname;
   }
 
-  if(serviceByDomain[alt]) {
+  if(ownEntry(serviceByDomain, alt)) {
 
     return alt;
   }
@@ -97,10 +99,10 @@ export function updateSelectorSuggestions(urlInputId: string, datalistId: string
   const { channelSelectorsByDomain, serviceByDomain, serviceGuideUrl } = selectorData();
   const hostname = parsed.hostname;
   const alt = hostname.startsWith("www.") ? hostname.substring(4) : "www." + hostname;
-  const exactMatch = channelSelectorsByDomain[hostname];
+  const exactMatch = ownEntry(channelSelectorsByDomain, hostname);
   const resolvedHostname = resolveProviderHostname(serviceByDomain, hostname, alt);
-  const slug = resolvedHostname ? serviceByDomain[resolvedHostname] : undefined;
-  const entries = exactMatch ?? channelSelectorsByDomain[alt] ?? (resolvedHostname ? channelSelectorsByDomain[resolvedHostname] : undefined);
+  const slug = resolvedHostname ? ownEntry(serviceByDomain, resolvedHostname) : undefined;
+  const entries = exactMatch ?? ownEntry(channelSelectorsByDomain, alt) ?? (resolvedHostname ? ownEntry(channelSelectorsByDomain, resolvedHostname) : undefined);
 
   for(const entry of entries ?? []) {
 
@@ -112,7 +114,7 @@ export function updateSelectorSuggestions(urlInputId: string, datalistId: string
   }
 
   // A hostname that matched only through a provider's other hostname suggests the provider's guide page, through a link whose press the dispatcher runs.
-  const suggestedUrl = slug ? serviceGuideUrl[slug] : undefined;
+  const suggestedUrl = slug ? ownEntry(serviceGuideUrl, slug) : undefined;
 
   if(!exactMatch && suggestedUrl) {
 

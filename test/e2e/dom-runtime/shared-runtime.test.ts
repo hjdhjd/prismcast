@@ -1345,6 +1345,21 @@ describe("kit/render: channelDisplayHtml and serviceIconHtml", () => {
     assert.equal(ctx.evaluate("window.harnessExports.serviceIconHtml({ domain: '', iconClass: 'icon-cl', iconUrl: '', mode: 'both', name: 'Hulu', " +
       "textClass: 'text-cl' })"), "<span class=\"text-cl\">Hulu</span>");
   });
+
+  test("serviceIconHtml's tile holds the first character a person reads in the name, a flag, a joined emoji or a letter with its combining mark whole, and " +
+    "nothing for an empty name", async () => {
+
+    // Each name after the plain one opens on a character its code units or its code points split: a flag is two regional indicators, the row's joined emoji is
+    // a person and a computer with a zero-width joiner between them, and the e carries a combining acute accent of its own.
+    await using ctx = await openLandingPage();
+
+    const names = [ "Sling", "\u{1F1FA}\u{1F1F3} News", "\u{1F9D1}\u200D\u{1F4BB} Tech", "e\u0301clair", "" ];
+    const initials = ctx.evaluateJson("(" + JSON.stringify(names) + ").map((name) => { const holder = document.createElement('span'); " +
+      "holder.innerHTML = window.harnessExports.serviceIconHtml({ domain: '', iconClass: 'icon-cl', iconUrl: '', mode: 'logo', name, textClass: 'text-cl' }); " +
+      "return holder.querySelector('.provider-icon-tile').textContent; })");
+
+    assert.deepEqual(initials, [ "S", "\u{1F1FA}\u{1F1F3}", "\u{1F9D1}\u200D\u{1F4BB}", "e\u0301", "" ], "each tile holds the name's first whole character");
+  });
 });
 
 describe("kit/render: the image fallback", () => {

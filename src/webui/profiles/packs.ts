@@ -11,9 +11,11 @@ import type { Markup } from "../../utils/markup.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { PROFILE_EXPORT_DIALOG_ID } from "../../routes/config/services.shared.ts";
 import { applyProfilePanel } from "./panel.ts";
+import { isPlainObject } from "../../utils/plainObject.shared.ts";
 import { modalDialog } from "../kit/modal.ts";
 import { plural } from "../../utils/words.shared.ts";
 import { queueServicesSave } from "../services/saveQueue.ts";
+import { readPickedFile } from "../kit/pickedFile.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 import { showToast } from "../kit/toast.ts";
 
@@ -28,18 +30,30 @@ interface PackFile {
   readonly profiles?: object;
 }
 
+// The pack import's words, which a file that cannot be read and an import that does not go through each open their sentence with.
+const IMPORT_FAILURE = "Import failed";
+
 // The pack the import's preview shows, which its Import sends whole, or null while no preview is open.
 let pendingImport: Nullable<PackFile> = null;
 
 /**
- * Reads a pack file's text.
+ * Reads a pack file's text as a pack, refusing a file whose JSON is no object.
  * @param text - The file's text.
  * @returns The pack.
+ * @throws A SyntaxError when the text is no JSON, and an Error when its JSON is no object.
  */
 function readPackFile(text: string): PackFile {
 
-  // A pack file is the JSON a pack export writes, so its parsed value is read as that shape here alone, and a file of another shape fails as its first read does.
-  return JSON.parse(text) as PackFile;
+  // A pack file is the JSON object a pack export writes, so a parsed value that is no plain object, null among them, is refused here, the one place a file's text
+  // becomes a pack, and an object is read as that shape here alone, one of another shape failing as its first read does.
+  const parsed: unknown = JSON.parse(text);
+
+  if(!isPlainObject(parsed)) {
+
+    throw new Error("A service pack file holds a JSON object.");
+  }
+
+  return parsed;
 }
 
 /**
@@ -53,8 +67,61 @@ function countOf(field: object | undefined): number {
 }
 
 /**
- * Imports a service pack from a file the user picks: the pack's name and counts are previewed in the import dialog, with the choice of its channels when it holds
- * any, and nothing is sent until the preview's Import. A file that is no JSON says so.
+ * Previews a pack file's text in the import dialog: the pack's name and counts, with the choice of its channels when it holds any. Only the read of the text as a
+ * pack is tried, so a file that is no JSON, or whose JSON is no object, says so, and a throw in the preview reaches the console as itself.
+ * @param text - The file's text.
+ * @param opener - The control the preview's close gives the focus back to.
+ */
+function previewPack(text: string, opener?: HTMLElement): void {
+
+  let pack: PackFile;
+
+  try {
+
+    pack = readPackFile(text);
+  } catch(error) {
+
+    // eslint-disable-next-line no-console -- The toast says the file is no pack, so the console alone carries why.
+    console.error("Service pack JSON failed to parse.", error);
+    showToast("Invalid JSON file.", { type: "error" });
+
+    return;
+  }
+
+  pendingImport = pack;
+
+  const profileCount = countOf(pack.profiles);
+  const domainCount = countOf(pack.domains);
+  const channelCount = countOf(pack.channels);
+  const markup: Markup[] = [html("<table class=\"import-summary-table\">")];
+
+  markup.push(html("<tr><td class=\"import-summary-label\">Pack name</td>"));
+  // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty name names nothing, so the pack reads as unnamed as it does with none.
+  markup.push(html("<td>", escapeHtml(pack.name || "Unnamed"), "</td></tr>"));
+  markup.push(html("<tr><td class=\"import-summary-label\">Profiles</td>"));
+  markup.push(html("<td>", escapeHtml(plural(profileCount, "profile")), "</td></tr>"));
+  markup.push(html("<tr><td class=\"import-summary-label\">Domains</td>"));
+  markup.push(html("<td>", escapeHtml(plural(domainCount, "domain")), "</td></tr>"));
+  markup.push(html("<tr><td class=\"import-summary-label\">Channels</td>"));
+  markup.push(html("<td>", escapeHtml(plural(channelCount, "channel")), "</td></tr>"));
+  markup.push(html("</table>"));
+
+  if(channelCount > 0) {
+
+    markup.push(html("<div class=\"export-divider\"></div>"));
+    markup.push(html("<label class=\"export-option-label\">"));
+    markup.push(html("<input type=\"checkbox\" id=\"import-include-channels\" checked> Include ", escapeHtml(plural(channelCount, "channel")), "</label>"));
+    markup.push(html("<div class=\"export-hint\">Import the channel definitions from this pack. Uncheck to import only the service profiles and domains.</div>"));
+  }
+
+  placeMarkup(pageElement("#import-modal-body", HTMLElement), joinMarkup(markup));
+  modalDialog.open(pageElement("#import-modal", HTMLDialogElement), { opener });
+}
+
+/**
+ * Imports a service pack from a file the user picks through the kit's picked-file reader: the pack's name and counts are previewed in the import dialog, with the
+ * choice of its channels when it holds any, and nothing is sent until the preview's Import. A file that cannot be read says so with the import's words, and a
+ * file that is no JSON, or whose JSON is no object, says so.
  * @param opener - The control the preview's close gives the focus back to.
  */
 export function startServiceImport(opener?: HTMLElement): void {
@@ -65,58 +132,14 @@ export function startServiceImport(opener?: HTMLElement): void {
   input.accept = ".json,application/json";
   input.onchange = (): void => {
 
-    const file = input.files?.[0];
+    void readPickedFile(input, {
 
-    if(!file) {
+      failure: IMPORT_FAILURE,
+      importText: (text) => {
 
-      return;
-    }
-
-    const reader = new FileReader();
-
-    reader.onload = (): void => {
-
-      try {
-
-        const pack = readPackFile((typeof reader.result === "string") ? reader.result : "");
-
-        pendingImport = pack;
-
-        const profileCount = countOf(pack.profiles);
-        const domainCount = countOf(pack.domains);
-        const channelCount = countOf(pack.channels);
-        const markup: Markup[] = [html("<table class=\"import-summary-table\">")];
-
-        markup.push(html("<tr><td class=\"import-summary-label\">Pack name</td>"));
-        // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- An empty name names nothing, so the pack reads as unnamed as it does with none.
-        markup.push(html("<td>", escapeHtml(pack.name || "Unnamed"), "</td></tr>"));
-        markup.push(html("<tr><td class=\"import-summary-label\">Profiles</td>"));
-        markup.push(html("<td>", escapeHtml(plural(profileCount, "profile")), "</td></tr>"));
-        markup.push(html("<tr><td class=\"import-summary-label\">Domains</td>"));
-        markup.push(html("<td>", escapeHtml(plural(domainCount, "domain")), "</td></tr>"));
-        markup.push(html("<tr><td class=\"import-summary-label\">Channels</td>"));
-        markup.push(html("<td>", escapeHtml(plural(channelCount, "channel")), "</td></tr>"));
-        markup.push(html("</table>"));
-
-        if(channelCount > 0) {
-
-          markup.push(html("<div class=\"export-divider\"></div>"));
-          markup.push(html("<label class=\"export-option-label\">"));
-          markup.push(html("<input type=\"checkbox\" id=\"import-include-channels\" checked> Include ", escapeHtml(plural(channelCount, "channel")), "</label>"));
-          markup.push(html("<div class=\"export-hint\">Import the channel definitions from this pack. Uncheck to import only the service profiles and domains.</div>"));
-        }
-
-        placeMarkup(pageElement("#import-modal-body", HTMLElement), joinMarkup(markup));
-        modalDialog.open(pageElement("#import-modal", HTMLDialogElement), { opener });
-      } catch(error) {
-
-        // eslint-disable-next-line no-console -- The toast says the file is no pack, so the console alone carries why.
-        console.error("Service pack JSON failed to parse.", error);
-        showToast("Invalid JSON file.", { type: "error" });
+        previewPack(text, opener);
       }
-    };
-
-    reader.readAsText(file);
+    });
   };
 
   input.click();
@@ -146,7 +169,7 @@ export async function executeImport(): Promise<void> {
   const includeChannels = document.getElementById("import-include-channels");
   const body = { ...pendingImport, ...(((includeChannels instanceof HTMLInputElement) && !includeChannels.checked) ? { skipChannels: true } : {}) };
 
-  const failed = failureOutcomes("Import failed");
+  const failed = failureOutcomes(IMPORT_FAILURE);
 
   await queueServicesSave<PackImport>({
 

@@ -1,11 +1,11 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * plainObject.test.ts: Unit tests for the own-entry reader. Every lookup by a key that comes from user data reads through it, so the rows read each answer it
+ * plainObject.shared.test.ts: Unit tests for the own-entry reader. Every lookup by a key that comes from user data reads through it, so the rows read each answer it
  * gives: the entry a record holds as its own, nothing for a key the record lacks, and nothing for a name every object inherits.
  */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { ownEntry } from "./plainObject.ts";
+import { ownEntry } from "./plainObject.shared.ts";
 
 describe("ownEntry", () => {
 

@@ -13,7 +13,7 @@ import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
 usePageTestCatalog();
 
-const { answerQuestion, createUserChannel, dialogOpen, editSelectorData, failHeld, hiddenOf, holdRequests, holdUndoDismissal, installFetchSpy,
+const { INHERITED_HOSTS, answerQuestion, createUserChannel, dialogOpen, editSelectorData, failHeld, hiddenOf, holdRequests, holdUndoDismissal, installFetchSpy,
   isFocused, openEditForm, readQuestion, releaseHeld, routeFetch, settled, showChannelsTab, valueOf } = await import("./config-runtime.helpers.ts");
 const { openLandingPage } = await import("../../../helpers/dom.helpers.ts");
 const { ACTIONS } = await import("../../../../src/routes/clientActions.shared.ts");
@@ -351,6 +351,116 @@ describe("channels/suggestions: the add form's hint for a URL on a predefined ch
     assert.equal(ctx.evaluate("(() => { const event = new MouseEvent('click', { bubbles: true, cancelable: true }); " + link + ".dispatchEvent(event); " +
       "return event.defaultPrevented; })()"), true, "a click on it is prevented");
     assert.equal(dialogOpen(ctx, "browse-modal"), true, "and opens Browse");
+  });
+});
+
+describe("channels/suggestions: the add form's reads of the page's data by its address's host", () => {
+
+  // Plants what the page's data block holds for the rows' hosts, a known host's entry carrying a station ID, and answers the discovery route a service's host
+  // asks with no channel, so the list holds the page's data alone.
+  const plantData = (ctx: DisposableDomTestContext): void => {
+
+    editSelectorData(ctx, "data.channelSelectorsByDomain = { 'watch.sling.com': [{ label: 'Guide', value: 'guide' }], 'www.hulu.com': [{ label: 'Planted', " +
+      "stationId: '10001', value: 'planted' }] }; data.predefinedByDomain = { 'hulu.com': [{ name: 'Planted', serviceCount: 2 }] }; data.serviceByDomain = { " +
+      "'watch.sling.com': 'sling', 'www.hulu.com': 'hulu' }; data.serviceGuideUrl = { hulu: 'https://www.hulu.com/live', " +
+      "sling: 'https://watch.sling.com/dashboard/grid_guide' };");
+    ctx.evaluate("(() => { const send = window.fetch; window.fetch = (url, opts) => String(url).startsWith('/services/') ? " +
+      "Promise.resolve({ ok: true, json: () => Promise.resolve([]) }) : send(url, opts); })();");
+  };
+
+  // Types into one of the add form's fields as a person does: its address or its channel selector, each read as its input is heard.
+  const type = (ctx: DisposableDomTestContext, id: string, value: string): void => {
+
+    ctx.evaluate("(() => { const field = document.getElementById(" + JSON.stringify(id) + "); field.value = " + JSON.stringify(value) + "; " +
+      "field.dispatchEvent(new Event('input', { bubbles: true })); })();");
+  };
+
+  // Reads what the add form shows for its address and its selector: the selector list, the hint below the address and the predefined channels' hint, each null
+  // while hidden, and the station ID.
+  const readForm = (ctx: DisposableDomTestContext): unknown => ctx.evaluateJson("(() => { const hint = document.getElementById('add-url-url-hint'); " +
+    "const predefined = document.getElementById('add-predefined-hint'); return { hint: hint.hidden ? null : hint.textContent, " +
+    "options: Array.from(document.querySelectorAll('#add-selectorList option'), (option) => option.value), " +
+    "predefined: predefined.hidden ? null : predefined.textContent, station: document.getElementById('add-stationId').value }; })()");
+
+  // The predefined channels' hint for the known host's site, as a person reads it.
+  const PREDEFINED = "Planted (2 sources) available as a predefined channel. Browse predefined channels";
+
+  test("an address whose host names a member every object inherits suggests nothing, names no predefined channel and fills no station ID, with no error " +
+    "reported", async () => {
+
+    // The page's data holds no such host, so each reads as a host the data does not hold. The recorder hears every error the page reports from the first host on.
+    await using ctx = await openLandingPage();
+
+    plantData(ctx);
+    ctx.evaluate("window.harnessFailures = []; window.addEventListener('error', (event) => { window.harnessFailures.push(String(event.error ?? event.message)); }); " +
+      "console.error = (...args) => { window.harnessFailures.push(args.map(String).join(' ')); };");
+
+    for(const host of INHERITED_HOSTS) {
+
+      type(ctx, "add-url", "https://" + host + "/");
+      type(ctx, "add-channelSelector", "planted");
+
+      assert.deepEqual(readForm(ctx), { hint: null, options: [], predefined: null, station: "" }, host + " suggests nothing, names no predefined channel and " +
+        "fills no station ID");
+    }
+
+    assert.deepEqual(ctx.evaluateJson("window.harnessFailures"), [], "the page reports no error");
+  });
+
+  test("an address on a known host fills the list and the station ID from its entries and names its predefined channel, and its www variant and a provider's " +
+    "base host fill the list from their host's entries with the service's guide", async () => {
+
+    await using ctx = await openLandingPage();
+
+    plantData(ctx);
+    type(ctx, "add-url", "https://www.hulu.com/live");
+    type(ctx, "add-channelSelector", "planted");
+    await ctx.flushAsync();
+
+    assert.deepEqual(readForm(ctx), { hint: null, options: ["planted"], predefined: PREDEFINED, station: "10001" },
+      "the known host's entries fill the list and the station ID, and its predefined channel is named");
+
+    type(ctx, "add-url", "https://hulu.com/live");
+    await ctx.flushAsync();
+
+    assert.deepEqual(readForm(ctx), { hint: "Did you mean https://www.hulu.com/live?", options: ["planted"], predefined: PREDEFINED, station: "10001" },
+      "the www variant's entries fill the list, with its service's guide");
+
+    type(ctx, "add-url", "https://sling.com/near");
+    await ctx.flushAsync();
+
+    assert.deepEqual(readForm(ctx), { hint: "Did you mean https://watch.sling.com/dashboard/grid_guide?", options: ["guide"], predefined: null, station: "10001" },
+      "the provider host's entries fill the list for its base host, with its service's guide");
+  });
+
+  test("an address on a site that is no provider's fills the list from its own host's entries ahead of its www variant's, and from the www variant's when its " +
+    "own host holds none, with no guide", async () => {
+
+    // No host the row plants selectors under is a key of serviceByDomain, so no provider host's entries stand behind the exact and www reads, and each list
+    // comes from those reads alone.
+    await using ctx = await openLandingPage();
+
+    plantData(ctx);
+    editSelectorData(ctx, "Object.assign(data.channelSelectorsByDomain, { 'example.org': [{ label: 'Bare', value: 'bare-org' }], 'www.example.com': [{ " +
+      "label: 'Prefixed', value: 'www-com' }], 'www.example.org': [{ label: 'Prefixed', value: 'www-org' }] });");
+
+    type(ctx, "add-url", "https://example.com/live");
+    await ctx.flushAsync();
+
+    assert.deepEqual(readForm(ctx), { hint: null, options: ["www-com"], predefined: null, station: "" },
+      "a host with no entries of its own fills the list from its www variant's, with no guide");
+
+    type(ctx, "add-url", "https://example.org/live");
+    await ctx.flushAsync();
+
+    assert.deepEqual(readForm(ctx), { hint: null, options: ["bare-org"], predefined: null, station: "" },
+      "a host with entries of its own fills the list from them, ahead of its www variant's");
+
+    type(ctx, "add-url", "https://www.example.org/live");
+    await ctx.flushAsync();
+
+    assert.deepEqual(readForm(ctx), { hint: null, options: ["www-org"], predefined: null, station: "" },
+      "and a www host with entries of its own fills the list from them, ahead of its bare host's");
   });
 });
 

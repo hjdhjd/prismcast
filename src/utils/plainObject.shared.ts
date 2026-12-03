@@ -1,6 +1,7 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * plainObject.ts: Plain-object helpers for PrismCast: the plain-object predicate, isPlainObject, and the own-entry reader, ownEntry.
+ * plainObject.shared.ts: Plain-object helpers for PrismCast, which the server and the page run: the plain-object predicate, isPlainObject, and the own-entry
+ * reader, ownEntry.
  */
 
 /**
@@ -22,9 +23,9 @@ export function isPlainObject(value: unknown): value is Record<string, unknown> 
 }
 
 /**
- * Reads a record's entry under a key only when the record holds that key as its own. A key that comes from user data - a channel key, a profile name, a request
- * field - can name a member every object inherits, such as constructor or toString, which bracket access would answer as though the record held it, so a lookup
- * by such a key reads through here and an inherited name answers no entry.
+ * Reads a record's entry under a key only when the record holds that key as its own. A key that comes from user data - a channel key, a profile name, an address's
+ * hostname, a request field - can name a member every object inherits, such as constructor or toString, which bracket access would answer as though the record
+ * held it, so a lookup by such a key reads through here and an inherited name answers no entry.
  * @param record - The record to read.
  * @param key - The key to look up.
  * @returns The record's own entry under the key, or undefined when the record holds none.

@@ -14,8 +14,9 @@ import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
 usePageTestCatalog();
 
-const { EDIT_FORM_REQUEST, dialogOpen, editSelectorData, excludeFromHdhr, holdRequests, installFetchSpy, installHoldRig, isFocused, openEditForm, openEditor,
-  pointerEvent, readAnnouncements, releaseHeld, routeFetch, rowTop, servedDialog, settled, showChannelsTab, valueOf } = await import("./config-runtime.helpers.ts");
+const { EDIT_FORM_REQUEST, INHERITED_HOSTS, dialogOpen, editSelectorData, excludeFromHdhr, holdRequests, installFetchSpy, installHoldRig, isFocused, openEditForm,
+  openEditor, pointerEvent, readAnnouncements, releaseHeld, routeFetch, rowTop, servedDialog, settled, showChannelsTab, valueOf } =
+  await import("./config-runtime.helpers.ts");
 const { openLandingPage } = await import("../../../helpers/dom.helpers.ts");
 const { QUESTION_IDS } = await import("../../../../src/routes/root/question.shared.ts");
 const { ACTIONS } = await import("../../../../src/routes/clientActions.shared.ts");
@@ -1507,6 +1508,17 @@ describe("a row's suggestions", () => {
   const options = (ctx: DisposableDomTestContext, key: string): string[] => ctx.evaluateJson("Array.from(document.getElementById('edit-" + key +
     "-selectorList').querySelectorAll('option')).map((option) => option.value)") as string[];
 
+  // Types an address into a row's URL as a person does. The input's suggestions fill as it is heard, so a row reads the list and the hint at once.
+  const typeUrl = (ctx: DisposableDomTestContext, key: string, url: string): void => {
+
+    ctx.evaluate("(() => { const url = document.getElementById(" + JSON.stringify("edit-url-" + key) + "); url.value = " + JSON.stringify(url) + "; " +
+      "url.dispatchEvent(new Event('input', { bubbles: true })); })();");
+  };
+
+  // Reads a row's hint below its URL as a person sees it: its words, and whether it is hidden.
+  const hintOf = (ctx: DisposableDomTestContext, key: string): unknown => ctx.evaluateJson("(() => { const hint = document.getElementById(" +
+    JSON.stringify("edit-url-" + key + "-url-hint") + "); return { hidden: hint.hidden, text: hint.textContent }; })()");
+
   test("a row asks nothing until it first opens, fills its list then, and follows its URL's input with the hint for a near match", async () => {
 
     await using ctx = await openLandingPage();
@@ -1605,6 +1617,54 @@ describe("a row's suggestions", () => {
     assert.deepEqual(ctx.evaluateJson("window.harnessFailures"), [], "the page reports no error");
     assert.equal(valueOf(ctx, "edit-url-+custom"), "https://watch.sling.com/dashboard/grid_guide", "the custom source's URL takes the guide page");
     assert.deepEqual(ctx.evaluateJson("[ " + hint + ".textContent, " + hint + ".hidden ]"), [ "", true ], "the hint empties and hides");
+  });
+
+  test("a URL whose host names a member every object inherits suggests nothing and offers no guide, with no error reported", async () => {
+
+    // The page's data holds no such host, so each reads as a host the data does not hold. The recorder hears every error the page reports from the first host on.
+    await using ctx = await openLandingPage();
+
+    await openEditForm(ctx, "abc");
+    plantSelectors(ctx);
+    pressRow(ctx, "abc-hulu", "settings");
+    await ctx.flushAsync();
+    ctx.evaluate("window.harnessFailures = []; window.addEventListener('error', (event) => { window.harnessFailures.push(String(event.error ?? event.message)); }); " +
+      "console.error = (...args) => { window.harnessFailures.push(args.map(String).join(' ')); };");
+
+    for(const host of INHERITED_HOSTS) {
+
+      typeUrl(ctx, "abc-hulu", "https://" + host + "/");
+
+      assert.deepEqual({ hint: hintOf(ctx, "abc-hulu"), options: options(ctx, "abc-hulu") }, { hint: { hidden: true, text: "" }, options: [] },
+        host + " suggests nothing and offers no guide");
+    }
+
+    assert.deepEqual(ctx.evaluateJson("window.harnessFailures"), [], "the page reports no error");
+    assert.equal(ctx.evaluate("window.harnessDiscoveries"), 1, "and no host asks the discovery route for a service");
+  });
+
+  test("a URL on a known host's www variant, or on a provider's base host, fills the list from that host's entries and offers its service's guide", async () => {
+
+    await using ctx = await openLandingPage();
+
+    await openEditForm(ctx, "abc");
+    plantSelectors(ctx);
+    editSelectorData(ctx, "data.channelSelectorsByDomain['watch.sling.com'] = [{ label: 'Guide', value: 'guide' }];");
+    pressRow(ctx, "abc-hulu", "settings");
+    await ctx.flushAsync();
+    typeUrl(ctx, "abc-hulu", "https://hulu.com/live");
+    await ctx.flushAsync();
+
+    assert.deepEqual({ hint: hintOf(ctx, "abc-hulu"), options: options(ctx, "abc-hulu") },
+      { hint: { hidden: false, text: "Did you mean https://www.hulu.com/live?" }, options: [ "planted", "discovered" ] },
+      "the www variant's entries fill the list, and its service's guide shows");
+
+    typeUrl(ctx, "abc-hulu", "https://sling.com/near");
+    await ctx.flushAsync();
+
+    assert.deepEqual({ hint: hintOf(ctx, "abc-hulu"), options: options(ctx, "abc-hulu") },
+      { hint: { hidden: false, text: "Did you mean https://watch.sling.com/dashboard/grid_guide?" }, options: [ "guide", "discovered" ] },
+      "the provider host's entries fill the list for its base host, and its service's guide shows");
   });
 
   test("an input on another field asks nothing", async () => {

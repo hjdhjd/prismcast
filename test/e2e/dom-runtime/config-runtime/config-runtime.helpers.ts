@@ -93,6 +93,13 @@ export function editSelectorData(ctx: DisposableDomTestContext, statements: stri
 }
 
 /**
+ * The hosts an address can carry whose reads of the selector data name a member every object inherits: constructor and __proto__, the lowercase names every
+ * object inherits, since the address parser lowercases a host, and www.constructor, whose www variant is constructor. A table read by one of them answers the
+ * inherited member unless the read takes only the table's own entries.
+ */
+export const INHERITED_HOSTS = [ "constructor", "www.constructor", "__proto__" ] as const;
+
+/**
  * Moves the count of streams the page's status display tracks to a number, through the snapshot and the stream events streamCountScript delivers.
  * @param ctx - The page.
  * @param count - The number of streams the display ends tracking.

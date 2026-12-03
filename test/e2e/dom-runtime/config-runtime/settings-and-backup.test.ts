@@ -1050,8 +1050,8 @@ describe("settings/backup: importConfig", () => {
 
     installFetchSpy(ctx, saveResponse());
 
-    /* FileReader is happy-dom-provided. We construct a synthetic File-like with text content, hand it to importConfig as the input.files[0]. The cleanest way is
-     * to register a fake input element with .files set to a single Blob - happy-dom's FileReader.readAsText accepts this.
+    /* The import reads the picked file through the file's own text(), which happy-dom's File provides. We hand importConfig a plain object standing in for the
+     * picker, its files holding one File with the text and its value the one the import clears.
      */
     ctx.evaluate(
       "const input = { files: [ new File(['{ \"foo\": 1 }'], 'cfg.json', { type: 'application/json' }) ], value: 'unset' };" +
@@ -1149,6 +1149,106 @@ describe("the channel imports' toasts", () => {
     await ctx.flushAsync();
 
     assert.equal(toasts().at(-1)?.includes(PLAYLIST_HINT), false, "an M3U import that changed no channel carries no hint");
+  });
+});
+
+describe("an import's picked file", () => {
+
+  // The settings, channel and playlist imports, each with the words its failure sentence opens with and bytes its read would import.
+  const IMPORTS = [
+    { bytes: "{}", failure: "Failed to import settings", name: "importConfig" },
+    { bytes: "{}", failure: "Failed to import channels", name: "importChannels" },
+    { bytes: "#EXTM3U", failure: "Failed to import M3U", name: "importM3U" }
+  ] as const;
+
+  // Hands an import, by its export's name, a picker holding the file a script expression makes, the picker kept in window.harnessPickers in the order handed.
+  const pick = (ctx: DisposableDomTestContext, name: string, file: string): void => {
+
+    ctx.evaluate("(() => { const picker = { files: [" + file + "], value: 'unset' }; window.harnessPickers = [ ...(window.harnessPickers ?? []), picker ]; " +
+      "window.harnessExports." + name + "(picker); })();");
+  };
+
+  test("a file that cannot be read says so with each import's words and the reason, asks and sends nothing, and clears its picker", async () => {
+
+    // Each file's bytes are an import a read would go on with, so only a read that failed leaves the import unasked and unsent.
+    await using ctx = await openLandingPage();
+
+    installFetchSpy(ctx);
+    ctx.evaluate("window.harnessConsole = []; console.error = (...args) => { window.harnessConsole.push(String(args[0])); };");
+
+    for(const { bytes, name } of IMPORTS) {
+
+      pick(ctx, name, "(() => { const file = new File([" + JSON.stringify(bytes) + "], 'picked'); file.text = () => " +
+        "Promise.reject(new Error('The file could not be read.')); return file; })()");
+    }
+
+    await ctx.flushAsync();
+
+    assert.deepEqual(settled(ctx).toasts, IMPORTS.map(({ failure }) => ({ text: failure + ": The file could not be read.", type: "error" })),
+      "each import says why it read nothing");
+    assert.deepEqual(ctx.evaluateJson("window.harnessConsole"), IMPORTS.map(({ failure }) => failure + "."), "and writes its failure to the console");
+    assert.deepEqual(ctx.evaluateJson("window.harnessFetchCalls"), [], "no import sends a request");
+    assert.equal(readQuestion(ctx).open, false, "or asks its question");
+    assert.deepEqual(ctx.evaluateJson("window.harnessPickers.map((picker) => picker.value)"), IMPORTS.map(() => ""), "and each picker clears");
+  });
+
+  test("a picker that chose no file starts nothing", async () => {
+
+    await using ctx = await openLandingPage();
+
+    installFetchSpy(ctx);
+
+    for(const { name } of IMPORTS) {
+
+      ctx.evaluate("window.harnessExports." + name + "({ files: [], value: 'unset' });");
+    }
+
+    await ctx.flushAsync();
+
+    assert.deepEqual(settled(ctx).toasts, [], "no toast shows");
+    assert.deepEqual(ctx.evaluateJson("window.harnessFetchCalls"), [], "no request is sent");
+    assert.equal(readQuestion(ctx).open, false, "and no question is asked");
+  });
+
+  test("a settings or channel file that is no JSON says so with its import's words and the parse's reason, asks and sends nothing, and clears its picker",
+    async () => {
+
+      await using ctx = await openLandingPage();
+
+      const reason = ctx.evaluate("(() => { try { JSON.parse('not json'); } catch(error) { return error.message; } })()") as string;
+      const imports = IMPORTS.filter(({ name }) => name !== "importM3U");
+
+      installFetchSpy(ctx);
+
+      for(const { name } of imports) {
+
+        pick(ctx, name, "new File(['not json'], 'picked.json', { type: 'application/json' })");
+      }
+
+      await ctx.flushAsync();
+
+      assert.deepEqual(settled(ctx).toasts, imports.map(({ failure }) => ({ text: failure + ": " + reason, type: "error" })), "each import says the file is no JSON");
+      assert.deepEqual(ctx.evaluateJson("window.harnessFetchCalls"), [], "no import sends a request");
+      assert.equal(readQuestion(ctx).open, false, "or asks its question");
+      assert.deepEqual(ctx.evaluateJson("window.harnessPickers.map((picker) => picker.value)"), imports.map(() => ""), "and each picker clears");
+    });
+
+  test("a picker clears after an import that threw, the throw reaching the import's caller as itself and no failure sentence showing", async () => {
+
+    // The channel import's read and its request each go through, and the channel table's patch throws as the landed answer places it.
+    await using ctx = await openLandingPage();
+
+    routeFetch(ctx, { "/config/channels/import": { body: { message: "Channels imported.", patch: { counts: {} }, success: true } } });
+    ctx.evaluate("window.harnessExports.channelTable.applyPatch = () => { throw new Error('The patch failed to apply.'); }; window.harnessOutcome = 'pending'; " +
+      "window.harnessPicker = { files: [ new File(['{}'], 'channels.json', { type: 'application/json' }) ], value: 'unset' }; " +
+      "window.harnessExports.importChannels(window.harnessPicker).then(() => { window.harnessOutcome = 'settled'; }, (error) => { " +
+      "window.harnessOutcome = error.message; });");
+    await ctx.flushAsync();
+    await answerQuestion(ctx, "act");
+
+    assert.equal(ctx.evaluate("window.harnessOutcome"), "The patch failed to apply.", "the import's throw reaches its caller as itself");
+    assert.deepEqual(settled(ctx).toasts, [{ text: "Channels imported." + PLAYLIST_HINT, type: "success" }], "and no failure sentence shows");
+    assert.equal(ctx.evaluate("window.harnessPicker.value"), "", "and the picker clears");
   });
 });
 

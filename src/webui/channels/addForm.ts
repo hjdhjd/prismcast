@@ -8,6 +8,7 @@ import { elementIn, pageElement, placeMarkup } from "../kit/dom.ts";
 import { escapeHtml, html, joinMarkup } from "../../utils/markup.shared.ts";
 import { selectorData, updateSelectorSuggestions } from "./suggestions.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import { ownEntry } from "../../utils/plainObject.shared.ts";
 import { plural } from "../../utils/words.shared.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 
@@ -191,7 +192,7 @@ function followAddress(urlInput: HTMLInputElement): void {
 
   const parts = parsed.hostname.split(".");
   const conciseDomain = (parts.length > 2) ? parts.slice(-2).join(".") : parsed.hostname;
-  const matches = selectorData().predefinedByDomain[conciseDomain];
+  const matches = ownEntry(selectorData().predefinedByDomain, conciseDomain);
 
   if(!matches || (matches.length === 0)) {
 
@@ -231,7 +232,7 @@ function fillStationId(selectorInput: HTMLInputElement, stationInput: HTMLInputE
     return;
   }
 
-  const entries = selectorData().channelSelectorsByDomain[parsed.hostname];
+  const entries = ownEntry(selectorData().channelSelectorsByDomain, parsed.hostname);
 
   if(!entries) {
 

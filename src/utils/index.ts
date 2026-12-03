@@ -24,7 +24,7 @@ export * from "./network.ts";
 export * from "./never.ts";
 export * from "./observer.ts";
 export * from "./pid.ts";
-export * from "./plainObject.ts";
+export * from "./plainObject.shared.ts";
 export * from "./platform.ts";
 export * from "./processInspector.ts";
 export * from "./rates.shared.ts";

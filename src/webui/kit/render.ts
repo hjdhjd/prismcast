@@ -26,6 +26,9 @@ const SERVICE_ICON_CLASS_SMALL = html("provider-icon-sm");
 const SERVICE_TEXT_CLASS = html("provider-icon-text");
 const SERVICE_TEXT_CLASS_SMALL = html("provider-icon-text-sm");
 
+// The reader of a name's characters as a person reads them, built once because the channel table draws a service's tile on every row.
+const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
 /**
  * How a channel or service is drawn: its image with its name hidden as the image's fallback, its image and its name side by side, or its name alone.
  */
@@ -155,6 +158,17 @@ export function startImageFallback(signal: AbortSignal): void {
 }
 
 /**
+ * Reads the first character a person reads in a name, which a service's tile shows: a whole grapheme, so a flag, a joined emoji or a letter with its combining
+ * mark stands whole where a code unit or a code point would split it.
+ * @param name - The name.
+ * @returns The first character, or the empty string for a name with none.
+ */
+function initialOf(name: string): string {
+
+  return GRAPHEMES.segment(name).containing(0)?.segment ?? "";
+}
+
+/**
  * Draws a service's icon and name, as channelDisplayHtml draws a channel's. The icon's source runs from the configured icon, when one is given, through the
  * domain's Apple touch icon to its favicon, the addresses after the first held in the image's data-fallbacks attribute for the fallback. In logo mode a service
  * is its icon alone, so where no icon can show the name's initial stands in a tile titled with the label: at once with no domain to draw from, and as the hidden
@@ -177,7 +191,7 @@ export function serviceIconHtml({ domain, eager = false, iconClass, iconUrl = ""
   }
 
   const tile = (hidden: boolean): Markup => html("<span class=\"provider-icon-tile\" title=\"", safeLabel, "\"", hidden ? " hidden" : "", ">",
-    escapeHtml(name.charAt(0)), "</span>");
+    escapeHtml(initialOf(name)), "</span>");
 
   if(!domain) {
 

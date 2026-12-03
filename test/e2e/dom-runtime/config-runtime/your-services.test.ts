@@ -6,11 +6,11 @@
  * a page context.
  */
 import type { CapturedFetchCall, HeardAnnouncement, HeldRequest } from "./config-runtime.helpers.ts";
+import { setTimeout as delay, setImmediate as immediate } from "node:timers/promises";
 import { describe, test } from "node:test";
 import type { DisposableDomTestContext } from "../../../helpers/dom.helpers.ts";
 import type { Nullable } from "../../../../src/types/common.shared.ts";
 import assert from "node:assert/strict";
-import { setTimeout as delay } from "node:timers/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
@@ -21,6 +21,7 @@ usePageTestCatalog();
 const { answerListSaves, failHeld, heldRequestCount, holdRequests, holdUndoDismissal, installFetchSpy, installHoldRig, installSettleRig, openEditForm, pointerEvent,
   readAnnouncements, readGlides, releaseHeld, routeFetch, rowTop, runSettle, servedDialog, settleTimers, settled } = await import("./config-runtime.helpers.ts");
 const { dispatchPageTransition, openLandingPage, setPageHidden } = await import("../../../helpers/dom.helpers.ts");
+const { assertNoUnhandledRejections } = await import("../../../../src/testing.helpers.ts");
 const { ACTIONS } = await import("../../../../src/routes/clientActions.shared.ts");
 const { ANCHOR_NEEDS_LIST_MESSAGE, RANKING_NEEDS_LIST_MESSAGE, UNKNOWN_SERVICE_MESSAGE } = await import("../../../../src/routes/config/channels/endpoints/service.ts");
 const { generateServiceList, generateServicesPanel, offeredServiceOrder } = await import("../../../../src/routes/config/channels/servicesPanel.ts");
@@ -362,19 +363,28 @@ async function giveOwnOrder(ctx: DisposableDomTestContext): Promise<void> {
 }
 
 /**
- * Hands the page's service pack import a pack, with the Custom Profiles subtab showing, since a modal in a hidden subtab holds nothing. The picker's file arrives
- * through the input the page creates, so this holds that input and hands it the pack.
+ * Hands the page's service pack import the files its picker chose, with the Custom Profiles subtab showing, since a modal in a hidden subtab holds nothing. The
+ * picker's files arrive through the input the page creates, so this holds that input and hands it the files.
+ * @param ctx - The page, its start-ups run.
+ * @param files - The script expression of the picker's files, an array.
+ */
+async function pickPackFiles(ctx: DisposableDomTestContext, files: string): Promise<void> {
+
+  ctx.evaluate("document.documentElement.setAttribute('data-active-tab', 'channels'); window.harnessExports.switchChannelsSubtab('custom-profiles', false);");
+  ctx.evaluate("(() => { const create = document.createElement.bind(document); document.createElement = (name) => { const element = create(name); " +
+    "if(name === 'input') window.harnessInput = element; return element; }; window.harnessExports.startServiceImport(); document.createElement = create; })();");
+  ctx.evaluate("Object.defineProperty(window.harnessInput, 'files', { value: " + files + " }); window.harnessInput.onchange();");
+  await ctx.flushAsync();
+}
+
+/**
+ * Hands the page's service pack import a pack, as pickPackFiles hands it a picker's files.
  * @param ctx - The page, its start-ups run.
  * @param pack - The pack's text.
  */
 async function pickPack(ctx: DisposableDomTestContext, pack: string): Promise<void> {
 
-  ctx.evaluate("document.documentElement.setAttribute('data-active-tab', 'channels'); window.harnessExports.switchChannelsSubtab('custom-profiles', false);");
-  ctx.evaluate("(() => { const create = document.createElement.bind(document); document.createElement = (name) => { const element = create(name); " +
-    "if(name === 'input') window.harnessInput = element; return element; }; window.harnessExports.startServiceImport(); document.createElement = create; })();");
-  ctx.evaluate("Object.defineProperty(window.harnessInput, 'files', { value: [ new File([" + JSON.stringify(pack) + "], 'pack.json', " +
-    "{ type: 'application/json' }) ] }); window.harnessInput.onchange();");
-  await ctx.flushAsync();
+  await pickPackFiles(ctx, "[ new File([" + JSON.stringify(pack) + "], 'pack.json', { type: 'application/json' }) ]");
 }
 
 /**
@@ -3565,6 +3575,80 @@ describe("a profile write on an open page", () => {
     assert.ok(rowsIn(ctx, "other").includes("myservice"), "the panel offers the service the pack brought");
     assert.equal(ctx.evaluate(one(".service-row[data-tag=\"myservice\"] .provider-display") + ".getAttribute('data-processed')"), "1",
       "the placed panel takes the icon pass");
+  });
+});
+
+describe("a service pack's picked file", () => {
+
+  test("a pack file that cannot be read says so with the pack import's words and the reason, and previews nothing", async () => {
+
+    // The file's bytes are a pack a read would preview, so only a read that failed leaves the preview closed, and its sentence carries the reason it failed with.
+    await using ctx = await openLandingPage();
+
+    await pickPackFiles(ctx, "(() => { const file = new File(['{ \"name\": \"Pack\" }'], 'pack.json', { type: 'application/json' }); file.text = () => " +
+      "Promise.reject(new Error('The file could not be read.')); return [file]; })()");
+
+    assert.deepEqual(settled(ctx).toasts, [{ text: "Import failed: The file could not be read.", type: "error" }], "the import says why it read nothing");
+    assert.equal(servedDialog(ctx), null, "and previews nothing");
+  });
+
+  test("a pack file that is no JSON says so, and previews nothing", async () => {
+
+    await using ctx = await openLandingPage();
+
+    await pickPack(ctx, "not json");
+
+    assert.deepEqual(settled(ctx).toasts, [{ text: "Invalid JSON file.", type: "error" }], "the import says the file is no JSON");
+    assert.equal(servedDialog(ctx), null, "and previews nothing");
+  });
+
+  // The JSON a file can hold that is no object, each with the words its row names it by.
+  const NOT_OBJECTS = [ [ "null", "null" ], [ "an array", "[]" ], [ "a string", "\"text\"" ], [ "a number", "3" ], [ "a boolean", "false" ] ] as const;
+
+  for(const [ kind, text ] of NOT_OBJECTS) {
+
+    test("a pack file whose JSON is " + kind + " is refused as a file that is no JSON is, and previews nothing, with no error reported and no rejection left " +
+      "unhandled", async () => {
+
+      // This tier's window raises no unhandledrejection event, so a rejection the page leaves unhandled is heard on the process, and a macrotask passes before
+      // the guard's read so any such rejection has been emitted.
+      await using ctx = await openLandingPage();
+
+      const restore = assertNoUnhandledRejections();
+
+      ctx.evaluate("window.harnessFailures = []; window.addEventListener('error', (event) => { window.harnessFailures.push(String(event.error ?? event.message)); });");
+      await pickPack(ctx, text);
+      await immediate();
+      restore();
+
+      assert.deepEqual(settled(ctx).toasts, [{ text: "Invalid JSON file.", type: "error" }], "the import says the file is no JSON");
+      assert.equal(servedDialog(ctx), null, "and previews nothing");
+      assert.deepEqual(ctx.evaluateJson("window.harnessFailures"), [], "the page reports no error");
+    });
+  }
+
+  test("a pack file whose JSON is an empty object previews an unnamed pack with no profile, no domain and no channel", async () => {
+
+    await using ctx = await openLandingPage();
+
+    await pickPack(ctx, "{}");
+
+    assert.deepEqual(settled(ctx).toasts, [], "no toast shows");
+    assert.equal(servedDialog(ctx), "import-modal", "the preview opens");
+    assert.deepEqual(ctx.evaluateJson("Array.from(document.querySelectorAll('#import-modal-body .import-summary-table tr'), (row) => " +
+      "Array.from(row.querySelectorAll('td'), (cell) => cell.textContent))"), [ [ "Pack name", "Unnamed" ], [ "Profiles", "0 profiles" ],
+      [ "Domains", "0 domains" ], [ "Channels", "0 channels" ] ], "naming an unnamed pack with no profile, no domain and no channel");
+    assert.equal(ctx.evaluate("document.getElementById('import-include-channels') === null"), true, "and offering no choice of its channels");
+  });
+
+  test("a picker that chose no file starts nothing", async () => {
+
+    await using ctx = await openLandingPage();
+
+    await pickPackFiles(ctx, "[]");
+
+    assert.deepEqual(settled(ctx).toasts, [], "no toast shows");
+    assert.equal(servedDialog(ctx), null, "and nothing is previewed");
   });
 });
 
