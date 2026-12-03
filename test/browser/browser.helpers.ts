@@ -18,10 +18,16 @@
  * carries from one row to the next. The page's console errors, page errors and failed requests are collected from the page's creation, and a clean load reads
  * those of the app's own origin, because a request to another host fails by design.
  *
- * Disposal is structural: a row's disposal closes its browser context, then its listener, then its data directory, and the file's after hook closes Chrome,
- * waits for its crash handler to exit and removes its temporary directories, then restores the static route's default and removes the emitted tree, after a
- * failing row too. A launch that fails rejects with a sentence naming the installed Google Chrome, so a machine without it fails the file rather than skipping
- * it.
+ * Every refusal the page's Content-Security-Policy reports while the row runs, whichever document of the row's page raised it, is kept in this process, and a row
+ * whose record still holds one when it is disposed fails, naming each, so every row guards against a part of the page the policy refuses. A refusal raised
+ * after the row's last wait can be lost as the browser context closes, so the record speaks for what the row waited on. A refusal's console error names the
+ * script that caused it rather than the page, which the own-origin reading above passes over, so the record is the reading a refusal needs. A row that asserts a
+ * refusal takes its refusals from the record first.
+ *
+ * Disposal is structural: a row's disposal closes its browser context, judges the record, then closes its listener and its data directory whatever the record
+ * held, and the file's after hook closes Chrome, waits for its crash handler to exit and removes its temporary directories, then restores the static route's
+ * default and removes the emitted tree, after a failing row too. A launch that fails rejects with a sentence naming the installed Google Chrome, so a machine
+ * without it fails the file rather than skipping it.
  */
 import type { Browser, JSHandle, Page } from "puppeteer-core";
 import { after, before } from "node:test";
@@ -40,6 +46,7 @@ import { once } from "node:events";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { randomUUID } from "node:crypto";
 
 /**
  * Reads the controls Tab reaches inside an element of a page, in document order: the kit's own selector of every element that can take a place in the tab
@@ -75,6 +82,9 @@ const HOST_RESOLVER_RULES = "MAP * ~NOTFOUND, EXCLUDE 127.0.0.1";
 // How long a disposal waits for Chrome's crash handler to exit once the browser has closed, which it does within a fraction of a second.
 const CRASH_HANDLER_EXIT_MS = 10000;
 
+// The name of the function a row's page calls with each refusal its policy reports, which hands the refusal to the row's record in this process.
+const VIOLATION_BINDING = "prismcastBrowserCheckViolation";
+
 // The repository the build project is emitted from, and the TypeScript compiler it carries.
 const REPOSITORY_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const TSC = path.join(REPOSITORY_ROOT, "node_modules", "typescript", "bin", "tsc");
@@ -108,7 +118,19 @@ export interface PageIssues {
 }
 
 /**
- * One row's app and page. Disposal closes the browser context, then the app's listener, then its data directory.
+ * A refusal the page's Content-Security-Policy reported: the address it refused, "inline" for a script, handler or style written in the page, the directive that
+ * refused it, and the address of the document it was refused on.
+ */
+export interface PolicyViolation {
+
+  readonly blocked: string;
+  readonly directive: string;
+  readonly document: string;
+}
+
+/**
+ * One row's app and page. Disposal closes the browser context, then fails the row when its record of refusals holds one, then closes the app's listener and its
+ * data directory.
  */
 export interface BrowserRow extends AsyncDisposable {
 
@@ -143,6 +165,13 @@ export interface BrowserRow extends AsyncDisposable {
    * @returns The issues of the app's origin.
    */
   ownIssues(): PageIssues;
+
+  /**
+   * Takes every refusal the record holds, in the order the page reported them, and leaves the record empty, so a row that asserts a refusal reads what it caused
+   * and its disposal judges only what came after.
+   * @returns The refusals.
+   */
+  takeViolations(): readonly PolicyViolation[];
 }
 
 /**
@@ -320,8 +349,8 @@ export async function chromeMajorVersion(chrome: Chrome): Promise<number> {
 
 /**
  * Opens a row: a fresh data directory with the configuration and the stores read from it, the app listening on loopback with the setup wizard recorded as seen
- * unless the row asks for a first visit, and a page in a browser context of its own whose issues are collected from its creation. The page loads nothing until
- * the row asks.
+ * unless the row asks for a first visit, and a page in a browser context of its own whose issues are collected from its creation and whose policy's refusals are
+ * recorded from the creation of each document it loads. The page loads nothing until the row asks.
  * @param chrome - The file's Chrome.
  * @param options - The row's options.
  * @param options.unseenWizard - When true, leaves the setup wizard unseen, as a first visit finds it, so the page opens the wizard as it loads. Defaults to false.
@@ -330,7 +359,7 @@ export async function chromeMajorVersion(chrome: Chrome): Promise<number> {
 export async function openRow(chrome: Chrome, { unseenWizard = false }: { readonly unseenWizard?: boolean } = {}): Promise<BrowserRow> {
 
   // The row's resources are held on this stack until it is handed back, so a failure on the way disposes them. The stack drains last in first out, so the
-  // browser context closes before the listener and the data directory go.
+  // browser context closes, and with it every refusal its page reports, before the record is judged and the listener and the data directory go.
   await using stack = new AsyncDisposableStack();
 
   const ctx = stack.use(await createIntegrationContext());
@@ -351,6 +380,19 @@ export async function openRow(chrome: Chrome, { unseenWizard = false }: { readon
     }
   }
 
+  // The record of the policy's refusals, judged once the browser context has closed, so a refusal on any document the row loaded, its last or an earlier one,
+  // fails the row unless the row took it.
+  const violations: PolicyViolation[] = [];
+
+  stack.defer(() => {
+
+    if(violations.length > 0) {
+
+      throw new Error("The page's Content-Security-Policy refused what no row took: " + violations.map(({ blocked, directive, document }) => directive + " refused " +
+        blocked + " on " + document).join("; ") + ".");
+    }
+  });
+
   const context = await chrome.browser.createBrowserContext();
 
   stack.defer(async () => context.close());
@@ -360,6 +402,23 @@ export async function openRow(chrome: Chrome, { unseenWizard = false }: { readon
   const consoleErrors: { text: string; url: string }[] = [];
   const failedRequests: { reason: string; url: string }[] = [];
   const pageErrors: string[] = [];
+
+  /* Each refusal reaches the record through a function the page calls, which runs in this process, so the record holds every document's refusals across each
+   * navigation and reload, where a record kept in the page would hold only the last document's. The listener is installed as each document is created, ahead
+   * of the page's own scripts, so a refusal during a load is heard too.
+   */
+  await page.exposeFunction(VIOLATION_BINDING, (directive: string, blocked: string, document: string): void => {
+
+    violations.push({ blocked, directive, document });
+  });
+  await page.evaluateOnNewDocument((binding) => {
+
+    document.addEventListener("securitypolicyviolation", (event) => {
+
+      void (window as unknown as Record<string, (directive: string, blocked: string, document: string) => Promise<void>>)[binding]?.(event.effectiveDirective,
+        event.blockedURI, event.documentURI);
+    });
+  }, VIOLATION_BINDING);
 
   page.on("console", (message) => {
 
@@ -425,6 +484,12 @@ export async function openRow(chrome: Chrome, { unseenWizard = false }: { readon
 
     page,
     port: booted.port,
+
+    takeViolations(): readonly PolicyViolation[] {
+
+      return violations.splice(0);
+    },
+
     urlFor: booted.urlFor,
 
     async [Symbol.asyncDispose](): Promise<void> {
@@ -436,7 +501,8 @@ export async function openRow(chrome: Chrome, { unseenWizard = false }: { readon
 
 /**
  * Asserts a row's page loaded clean in a supported Chrome: no console error, no page error and no failed request of the app's own origin, in Chrome
- * CHROME_FLOOR or later.
+ * CHROME_FLOOR or later, and Chrome's own read of the manifest the page links, the installable app's, at its address and with no error. Chrome fetches a
+ * manifest only when asked for it, so the ask is what puts that fetch under the page's policy.
  * @param chrome - The file's Chrome.
  * @param row - The row whose page has loaded.
  */
@@ -445,7 +511,61 @@ export async function assertCleanLoad(chrome: Chrome, row: BrowserRow): Promise<
   const major = await chromeMajorVersion(chrome);
 
   assert.ok(major >= CHROME_FLOOR, "the installed Chrome is " + String(CHROME_FLOOR) + " or later; it reports " + String(major));
+
+  const linked = await row.page.evaluate(() => document.querySelector<HTMLLinkElement>("link[rel=\"manifest\"]")?.href ?? "");
+
+  await using session = await row.page.createCDPSession();
+
+  const { errors, url } = await session.send("Page.getAppManifest");
+
+  assert.ok(linked.length > 0, "precondition: the page links its manifest");
+  assert.deepEqual({ errors, url }, { errors: [], url: linked }, "Chrome reads the manifest the page links at its address, with no error");
   assert.deepEqual(row.ownIssues(), { consoleErrors: [], failedRequests: [], pageErrors: [] }, "the page reports nothing wrong of its own origin");
+}
+
+/**
+ * Plants rules on a row's page as a stylesheet of the page's own origin, which the policy admits where it refuses a style element. Chrome answers the sheet's
+ * one address itself, as text/css, through a fetch pattern of the DevTools protocol, so the request never reaches the app, and the page links the address and
+ * waits for the sheet's load. The pattern stands until the row's browser context closes, so a later read of the link's address, the fetch the cascade rows'
+ * judge makes among them, is answered with the same rules.
+ * @param row - The row, its page loaded.
+ * @param rules - The stylesheet's text.
+ * @returns The selector of the planted link.
+ * @throws An Error naming the address when the sheet does not load.
+ */
+export async function plantStylesheet(row: BrowserRow, rules: string): Promise<string> {
+
+  const id = "planted-sheet-" + randomUUID();
+  const address = row.urlFor("/" + id + ".css");
+  const session = await row.page.createCDPSession();
+
+  session.on("Fetch.requestPaused", ({ requestId }) => {
+
+    void session.send("Fetch.fulfillRequest", { body: Buffer.from(rules).toString("base64"), requestId, responseCode: 200,
+      responseHeaders: [{ name: "Content-Type", value: "text/css" }] });
+  });
+
+  await session.send("Fetch.enable", { patterns: [{ urlPattern: address }] });
+
+  const loaded = await row.page.evaluate(async (href, linkId) => {
+
+    const link = document.createElement("link");
+    const { promise, resolve } = Promise.withResolvers<boolean>();
+
+    link.addEventListener("load", () => { resolve(true); }, { once: true });
+    link.addEventListener("error", () => { resolve(false); }, { once: true });
+    Object.assign(link, { href, id: linkId, rel: "stylesheet" });
+    document.head.append(link);
+
+    return promise;
+  }, address, id);
+
+  if(!loaded) {
+
+    throw new Error("The stylesheet planted at " + address + " did not load.");
+  }
+
+  return "link#" + id;
 }
 
 /**

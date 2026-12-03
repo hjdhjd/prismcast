@@ -397,8 +397,9 @@ describe("sendValidationError", () => {
 
   test("does NOT crash when the response double is non-fluent (does not return self)", () => {
 
-    // Defensive: verify sendValidationError tolerates a response whose terminal setters return undefined. This minimal inline double chains through status(),
-    // where sendValidationError chains, and returns undefined from the terminal json() and send(), so the row checks that nothing reads the terminal result.
+    // Defensive: verify sendValidationError tolerates a response whose terminal setters return undefined. This minimal inline double chains through status()
+    // and type(), where sendValidationError chains, and returns undefined from the terminal json() and send(), so the row checks that nothing reads the terminal
+    // result.
     const captured = { body: undefined as unknown, status: 0 };
 
     const res = {
@@ -410,7 +411,8 @@ describe("sendValidationError", () => {
         captured.status = s;
 
         return res;
-      }
+      },
+      type: () => res
     } as unknown as Response;
 
     assert.doesNotThrow(() => {

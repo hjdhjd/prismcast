@@ -7,7 +7,7 @@ import type { ChangeRejection, ConfigChange, ConfigChangeHandler } from "../conf
 import type { Config, Nullable, PixelSize } from "../types/index.ts";
 import type { Express, Request, Response } from "express";
 import type { HLSState, StreamRegistryEntry } from "./registry.ts";
-import { LOG, formatProseDuration, formatResolution, resolvePrerollFFmpegPath, runOutsideStreamContext, timeoutSignal } from "../utils/index.ts";
+import { LOG, formatProseDuration, formatResolution, resolvePrerollFFmpegPath, runOutsideStreamContext, sendTextError, timeoutSignal } from "../utils/index.ts";
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
 import { createMP4BoxParser, offsetMoofTimestamps, parseMoovTrackInfo } from "./mp4Parser.ts";
 import { deriveCodecLevel, getCaptureProfileArguments, getEffectiveCaptureCodec, keyFrameIntervalSecondsFor } from "./codec.ts";
@@ -1427,7 +1427,7 @@ export function setupPrerollRoutes(app: Express): void {
 
     if(!variant) {
 
-      res.status(404).send("Preroll not available.");
+      sendTextError(res, 404, "Preroll not available.");
 
       return;
     }
@@ -1445,7 +1445,7 @@ export function setupPrerollRoutes(app: Express): void {
 
     if(!variant) {
 
-      res.status(404).send("Preroll not available.");
+      sendTextError(res, 404, "Preroll not available.");
 
       return;
     }
@@ -1458,7 +1458,7 @@ export function setupPrerollRoutes(app: Express): void {
 
     if(!match) {
 
-      res.status(404).send("Preroll not available.");
+      sendTextError(res, 404, "Preroll not available.");
 
       return;
     }
@@ -1467,7 +1467,7 @@ export function setupPrerollRoutes(app: Express): void {
 
     if(!Number.isSafeInteger(index) || (index < 0)) {
 
-      res.status(404).send("Preroll segment not found.");
+      sendTextError(res, 404, "Preroll segment not found.");
 
       return;
     }

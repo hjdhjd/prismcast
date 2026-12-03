@@ -29,15 +29,24 @@ describe("the browser check's Chrome", () => {
     await row.load("/health");
 
     /* The other host is localhost at the app's own port, a name the machine itself resolves to the app's listener, so the request would answer if Chrome made the
-     * lookup: its failure is the resolver rule's alone, and nothing leaves the machine whatever the outcome. The request is opaque, so the cross-origin answer is
-     * no reason for it to fail.
+     * lookup: its failure is the resolver rule's alone, and nothing leaves the machine whatever the outcome. The page's policy refuses a fetch of another host
+     * before any lookup, so the request is an image's, which the policy admits from any host, as it admits a service icon or a channel logo.
      */
-    const request = async (url: string): Promise<string> => row.page.evaluate(async (target) => fetch(target, { mode: "no-cors" }).then(() => "answered",
-      (error: unknown) => ((error instanceof Error) ? error.name : "thrown")), url);
-    const otherHost = "http://localhost:" + String(row.port) + "/health";
+    const request = async (url: string): Promise<string> => row.page.evaluate(async (target) => {
 
-    assert.equal(await request(row.urlFor("/health")), "answered", "the request to the app's address answers");
-    assert.equal(await request(otherHost), "TypeError", "the request to another host fails");
+      const image = new Image();
+      const { promise, resolve } = Promise.withResolvers<string>();
+
+      image.addEventListener("load", () => { resolve("answered"); }, { once: true });
+      image.addEventListener("error", () => { resolve("failed"); }, { once: true });
+      image.src = target;
+
+      return promise;
+    }, url);
+    const otherHost = "http://localhost:" + String(row.port) + "/logo.svg";
+
+    assert.equal(await request(row.urlFor("/logo.svg")), "answered", "the request to the app's address answers");
+    assert.equal(await request(otherHost), "failed", "the request to another host fails");
     assert.deepEqual(row.issues.failedRequests.filter(({ url }) => url === otherHost), [{ reason: "net::ERR_NAME_NOT_RESOLVED", url: otherHost }],
       "its lookup is the one that fails");
   });

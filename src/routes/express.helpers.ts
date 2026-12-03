@@ -149,7 +149,7 @@ export interface MakeReqResInput {
 /**
  * The shape returned by makeReqRes. The req and res are typed as Express's Request and Response - tests cast to those interfaces at the boundary so route
  * handler signatures bind without complaint. The mock.fn spies expose their .mock.calls history so tests can inspect captured arguments. The set covers the
- * Response surface that production handlers in this codebase actually call: status, json, send, sendStatus, end, flushHeaders, write, setHeader. The req-side
+ * Response surface that production handlers in this codebase actually call: status, type, json, send, sendStatus, end, flushHeaders, write, setHeader. The req-side
  * `on` spy records every (event, listener) registration so handlers that wire `req.on("close", fn)` for cleanup can be driven from the test by calling
  * `triggerReqEvent("close")`.
  */
@@ -166,14 +166,16 @@ export interface MakeReqResResult {
   setHeader: ReturnType<typeof mock.fn>;
   status: ReturnType<typeof mock.fn>;
   triggerReqEvent: (event: string, ...args: unknown[]) => number;
+  type: ReturnType<typeof mock.fn>;
   write: ReturnType<typeof mock.fn>;
 }
 
 /**
  * Builds a synthetic Express req/res pair for direct-handler tests. The req carries body/params/query/headers/ip/protocol/get/socket wired from the input and
- * a settable destroyed flag that starts false; the res exposes mock.fn-based spies for the Response surface enumerated in MakeReqResResult. status() returns
- * the same res so res.status(400).json({...}) chains correctly. The req's get(name) lookup lowercases the queried name before matching, but the headers
- * object's keys are compared as given, so callers must supply header keys already in lowercase for the lookup to fully match Express semantics.
+ * a settable destroyed flag that starts false; the res exposes mock.fn-based spies for the Response surface enumerated in MakeReqResResult. status() and type()
+ * return the same res so res.status(400).json({...}) and res.status(404).type("text/plain").send(...) chain correctly. The req's get(name) lookup lowercases the
+ * queried name before matching, but the headers object's keys are compared as given, so callers must supply header keys already in lowercase for the lookup to
+ * fully match Express semantics.
  *
  * This is the single source of truth for "fake an Express req/res in a unit test." Tests that only need the request part (e.g., tests of route-detection logic
  * that read req.protocol or req.headers) destructure { req }; tests that need handler-response inspection destructure { req, res, json, status, send,
@@ -194,14 +196,15 @@ export function makeReqRes(input: MakeReqResInput = {}): MakeReqResResult {
   const setHeader = mock.fn((): unknown => undefined);
   const write = mock.fn((): boolean => true);
 
-  // status() returns res so handlers can chain res.status(N).json({...}); the remaining spies return undefined, including sendStatus, which callers invoke as a
-  // terminal res.sendStatus(N) that needs no return value. We declare status after res so its body can close over res by name. The "as unknown as Response"
-  // cast on res is a deliberate escape hatch: most spies return undefined instead of chaining, and only status() reconstructs the res.status(N).json(...) chain
-  // tests actually rely on.
+  // status() and type() return res so handlers can chain res.status(N).json({...}) and res.status(N).type(T).send(...); the remaining spies return undefined,
+  // including sendStatus, which callers invoke as a terminal res.sendStatus(N) that needs no return value. We declare status and type after res so their bodies
+  // can close over res by name. The "as unknown as Response" cast on res is a deliberate escape hatch: most spies return undefined instead of chaining, and only
+  // status() and type() reconstruct the chains tests actually rely on.
   const res = { headersSent: false } as unknown as Response;
   const status = mock.fn((): Response => res);
+  const type = mock.fn((): Response => res);
 
-  Object.assign(res, { end, flushHeaders, json, send, sendStatus, setHeader, status, write });
+  Object.assign(res, { end, flushHeaders, json, send, sendStatus, setHeader, status, type, write });
 
   // The on() spy captures every (event, listener) pair so tests can drive synthetic events like req.on("close", ...) - production handlers register a close
   // listener for cancellation cleanup, and the test boundary needs a way to invoke it. We keep the registration table inside the closure so it lives alongside
@@ -244,5 +247,5 @@ export function makeReqRes(input: MakeReqResInput = {}): MakeReqResResult {
     return listeners.length;
   }
 
-  return { end, flushHeaders, json, on, req, res, send, sendStatus, setHeader, status, triggerReqEvent, write };
+  return { end, flushHeaders, json, on, req, res, send, sendStatus, setHeader, status, triggerReqEvent, type, write };
 }

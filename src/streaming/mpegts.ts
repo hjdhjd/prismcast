@@ -2,7 +2,7 @@
  *
  * mpegts.ts: MPEG-TS streaming handler for PrismCast.
  */
-import { LOG, formatError, resolveFFmpegPath, spawnMpegTsRemuxer } from "../utils/index.ts";
+import { LOG, formatError, resolveFFmpegPath, sendTextError, spawnMpegTsRemuxer } from "../utils/index.ts";
 import type { Request, Response } from "express";
 import { StreamSetupError, isBrowserRefusal } from "./setup.ts";
 import { claimPretunedStream, getStream, updateLastAccess } from "./registry.ts";
@@ -69,7 +69,7 @@ export async function handleMpegTsStream(req: Request, res: Response): Promise<v
 
   if(!channelName) {
 
-    res.status(400).send("Channel name is required.");
+    sendTextError(res, 400, "Channel name is required.");
 
     return;
   }
@@ -263,7 +263,7 @@ async function serveMpegTsStream(streamId: number, channelName: string, req: Req
       }
 
       res.setHeader("Retry-After", "5");
-      res.status(503).send("Stream is starting. Please retry.");
+      sendTextError(res, 503, "Stream is starting. Please retry.");
     } else {
 
       LOG.warn("MPEG-TS init segment timeout for %s.", channelName);
@@ -299,7 +299,7 @@ async function serveMpegTsStream(streamId: number, channelName: string, req: Req
 
     if(!res.headersSent) {
 
-      res.status(500).send("Stream no longer available.");
+      sendTextError(res, 500, "Stream no longer available.");
     } else {
 
       res.end();
@@ -354,7 +354,7 @@ async function serveMpegTsStream(streamId: number, channelName: string, req: Req
 
     if(!res.headersSent) {
 
-      res.status(500).send("Stream no longer available.");
+      sendTextError(res, 500, "Stream no longer available.");
     } else {
 
       res.end();

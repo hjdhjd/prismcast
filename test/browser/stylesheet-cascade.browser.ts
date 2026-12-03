@@ -23,7 +23,7 @@
  * and every name a rule reads, a keyframes rule's, a position-try rule's, an anchor's or a container's, and every condition must point at something Chrome holds.
  */
 import { describe, test } from "node:test";
-import { openRow, useChrome } from "./browser.helpers.ts";
+import { openRow, plantStylesheet, useChrome } from "./browser.helpers.ts";
 import type { BrowserRow } from "./browser.helpers.ts";
 import type { Protocol } from "puppeteer-core";
 import assert from "node:assert/strict";
@@ -842,11 +842,11 @@ describe("the served stylesheets against the cascade in Chrome", () => {
     await using row = await openRow(chrome());
 
     await row.load("/");
+    await plantStylesheet(row, ".planted-cascade-probe { color: rgb(1, 2, 3); } .planted-cascade-probe { color: rgb(4, 5, 6); } " +
+      "@layer planted-early, planted-late; @layer planted-late { .planted-layer-probe { color: rgb(7, 8, 9); } } " +
+      "@layer planted-early { div.planted-layer-probe { color: rgb(10, 11, 12); } }");
     await row.page.evaluate(() => {
 
-      document.head.insertAdjacentHTML("beforeend", "<style>.planted-cascade-probe { color: rgb(1, 2, 3); } .planted-cascade-probe { color: rgb(4, 5, 6); } " +
-        "@layer planted-early, planted-late; @layer planted-late { .planted-layer-probe { color: rgb(7, 8, 9); } } " +
-        "@layer planted-early { div.planted-layer-probe { color: rgb(10, 11, 12); } }</style>");
       document.body.insertAdjacentHTML("beforeend", "<div class=\"planted-cascade-probe\">probe</div><div class=\"planted-layer-probe\">probe</div>");
     });
 
@@ -1137,14 +1137,11 @@ describe("the served stylesheets against what Chrome keeps of them", () => {
     await using row = await openRow(chrome());
 
     await row.load("/");
-    await row.page.evaluate(() => {
 
-      document.head.insertAdjacentHTML("beforeend", "<style id=\"planted-sheet-probe\">.planted-sheet-probe { colr: red; } .planted-sheet-probe. { color: red; } " +
-        ".planted-sheet-probe { border-top: 1px soild var(--border-hairline); } .planted-sheet-probe { animation: planted-sheet-missing 1s; " +
-        "position-try-fallbacks: flip-block, --planted-sheet-missing flip-inline; } .planted-sheet-probe { color: var(--text-primary); }</style>");
-    });
-
-    const { findings } = await judgeSheet(row, "style#planted-sheet-probe");
+    const planted = await plantStylesheet(row, ".planted-sheet-probe { colr: red; } .planted-sheet-probe. { color: red; } " +
+      ".planted-sheet-probe { border-top: 1px soild var(--border-hairline); } .planted-sheet-probe { animation: planted-sheet-missing 1s; " +
+      "position-try-fallbacks: flip-block, --planted-sheet-missing flip-inline; } .planted-sheet-probe { color: var(--text-primary); }");
+    const { findings } = await judgeSheet(row, planted);
     const border = await row.page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--border-hairline").trim());
 
     assert.deepEqual(findings, [

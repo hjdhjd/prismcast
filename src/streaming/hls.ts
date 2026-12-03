@@ -8,7 +8,7 @@ import type { FMP4SegmenterOptions, SegmenterContinuity } from "./fmp4Segmenter.
 import type { FixableEnding, MonitorCallbacks, StreamEndKind } from "./monitor.ts";
 import type { HLSState, SetupFailureStatus, SourceAttempt, StreamRegistryEntry } from "./registry.ts";
 import { LOG, extractDomain, formatCaptureRate, formatError, formatMegabits, formatResolution, formatResolutionLabel, getAbortController, getAbortSignal, ownEntry,
-  readTextField, registerAbortController, runWithStreamContext, startTimer, withEvaluateBound } from "../utils/index.ts";
+  readTextField, registerAbortController, runWithStreamContext, sendTextError, startTimer, withEvaluateBound } from "../utils/index.ts";
 import type { Nullable, PixelSize, ResolvedChannel, ResolvedSiteProfile, SignInSubject } from "../types/index.ts";
 import type { Request, Response } from "express";
 import type { ResumeData, ResumePosition } from "./hlsResume.ts";
@@ -160,7 +160,8 @@ export type TuneSources = readonly [TuneSource, ...TuneSource[]];
 /**
  * Result of channel validation. On success, contains the sources the tune walks, in order, each resolved once here. Each attempt's selector write, sign-in
  * guidance and health result read the source it tunes, so a reorder while the tune runs moves none of them. On failure, contains the HTTP error details. The body
- * field carries a plain string (for text error responses) or an object (for JSON error responses), so callers can use typeof to pick res.send() vs res.json().
+ * field carries a plain string (for text error responses) or an object (for JSON error responses), so callers can use typeof to pick a plain-text answer or a JSON
+ * one.
  */
 export type ValidateChannelResult =
   { sources: TuneSources; valid: true } |
@@ -252,7 +253,7 @@ export function readTuneRequest(req: Request, res: Response): TuneRequest | unde
 
   if(fallbackOff === undefined) {
 
-    res.status(400).send(FALLBACK_OPTION_REFUSAL);
+    sendTextError(res, 400, FALLBACK_OPTION_REFUSAL);
 
     return undefined;
   }
@@ -336,7 +337,7 @@ export function validateChannel(channelName: string, { fallbackOff = false, prof
 }
 
 /**
- * Sends a validation error response to the client. Handles both plain text bodies (via res.send) and object bodies (via res.json).
+ * Sends a validation error response to the client: a string body as plain text through sendTextError, and an object body as JSON through res.json.
  * @param validation - The failed validation result.
  * @param res - Express response object.
  */
@@ -347,7 +348,7 @@ export function sendValidationError(validation: { body: Record<string, string> |
     res.status(validation.statusCode).json(validation.body);
   } else {
 
-    res.status(validation.statusCode).send(validation.body);
+    sendTextError(res, validation.statusCode, validation.body);
   }
 }
 
@@ -394,7 +395,7 @@ export function sendSetupFailure(failure: SetupFailureStatus, res: Response): vo
     res.setHeader("X-HDHomeRun-Error", "All Tuners In Use");
   }
 
-  res.status(failure.statusCode).send(failure.userMessage);
+  sendTextError(res, failure.statusCode, failure.userMessage);
 }
 
 // Capacity Reservation.
@@ -612,7 +613,7 @@ export async function handleHLSPlaylist(req: Request, res: Response): Promise<vo
 
   if(!channelName) {
 
-    res.status(400).send("Channel name is required.");
+    sendTextError(res, 400, "Channel name is required.");
 
     return;
   }
@@ -648,7 +649,7 @@ export function handleHLSSegment(req: Request, res: Response): void {
 
   if(!channelName || !segmentName) {
 
-    res.status(400).send("Channel name and segment name are required.");
+    sendTextError(res, 400, "Channel name and segment name are required.");
 
     return;
   }
@@ -657,7 +658,7 @@ export function handleHLSSegment(req: Request, res: Response): void {
 
   if(streamId === undefined) {
 
-    res.status(404).send("Stream not found.");
+    sendTextError(res, 404, "Stream not found.");
 
     return;
   }
@@ -669,7 +670,7 @@ export function handleHLSSegment(req: Request, res: Response): void {
 
     if(!initSegment) {
 
-      res.status(404).send("Init segment not found.");
+      sendTextError(res, 404, "Init segment not found.");
 
       return;
     }
@@ -687,7 +688,7 @@ export function handleHLSSegment(req: Request, res: Response): void {
 
   if(!segment) {
 
-    res.status(404).send("Segment not found.");
+    sendTextError(res, 404, "Segment not found.");
 
     return;
   }
@@ -718,7 +719,7 @@ export function handleHLSVariantPlaylist(req: Request, res: Response): void {
 
   if(!channelName || !playlistName) {
 
-    res.status(400).send("Channel name and playlist name are required.");
+    sendTextError(res, 400, "Channel name and playlist name are required.");
 
     return;
   }
@@ -727,7 +728,7 @@ export function handleHLSVariantPlaylist(req: Request, res: Response): void {
 
   if(streamId === undefined) {
 
-    res.status(404).send("Stream not found.");
+    sendTextError(res, 404, "Stream not found.");
 
     return;
   }
@@ -744,7 +745,7 @@ export function handleHLSVariantPlaylist(req: Request, res: Response): void {
 
   if(!playlist) {
 
-    res.status(404).send("Playlist not found.");
+    sendTextError(res, 404, "Playlist not found.");
 
     return;
   }
@@ -773,7 +774,7 @@ export async function handlePlayStream(req: Request, res: Response): Promise<voi
 
   if(!url) {
 
-    res.status(400).send("The url query parameter is required.");
+    sendTextError(res, 400, "The url query parameter is required.");
 
     return;
   }
@@ -819,7 +820,7 @@ export async function handlePlayStream(req: Request, res: Response): Promise<voi
   if(!validation.valid) {
 
     LOG.error("Invalid URL requested: %s - %s.", url, validation.reason ?? "Unknown error");
-    res.status(400).send(validation.reason ?? "Invalid URL.");
+    sendTextError(res, 400, validation.reason ?? "Invalid URL.");
 
     return;
   }
@@ -835,7 +836,7 @@ export async function handlePlayStream(req: Request, res: Response): Promise<voi
 
     if(newStreamId === null) {
 
-      res.status(500).send("Stream terminated during startup.");
+      sendTextError(res, 500, "Stream terminated during startup.");
 
       return;
     }
@@ -905,7 +906,7 @@ async function sendPlaylistResponse(streamId: number, clientAddress: string, res
 
   if(!playlist) {
 
-    res.status(404).send("Stream not found.");
+    sendTextError(res, 404, "Stream not found.");
 
     return;
   }
@@ -4443,7 +4444,7 @@ async function startHLSStream(channelName: string, { fallbackOff, profileOverrid
   // otherwise, and its client moves on rather than waiting on a response that never comes.
   if(streamId === null) {
 
-    res.status(404).send("Stream not found.");
+    sendTextError(res, 404, "Stream not found.");
   }
 
   return streamId;

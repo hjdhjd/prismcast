@@ -1,6 +1,6 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * httpErrors.ts: The request error handler every PrismCast Express application installs.
+ * httpErrors.ts: The request error handler every PrismCast Express application installs, and the plain-text answer a stream route refuses a request with.
  */
 import type { NextFunction, Request, Response } from "express";
 import { LOG } from "./logger.ts";
@@ -29,4 +29,17 @@ export function handleRequestError(error: unknown, req: Request, res: Response, 
   }
 
   res.status(500).send("Internal server error.");
+}
+
+/**
+ * Answers a request with a status and a sentence typed as plain text. A refusal's sentence can carry a channel's name or a request's address, so it goes out as
+ * text a browser opening the address shows as written and never draws as a page, whatever the sentence holds. Every string refusal of the stream routes answers
+ * through here.
+ * @param res - The response to answer on.
+ * @param statusCode - The status to answer with.
+ * @param sentence - The sentence the body carries.
+ */
+export function sendTextError(res: Response, statusCode: number, sentence: string): void {
+
+  res.status(statusCode).type("text/plain").send(sentence);
 }

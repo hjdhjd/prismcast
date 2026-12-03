@@ -360,7 +360,8 @@ describe("HLS segment serving from registry-backed state", () => {
 
     /* The empty-parameter guard fires before any registry lookup. Express's path-to-regexp never produces an empty :name or :segment over the wire - a URL with an
      * empty path segment simply fails to match the route - so this branch is only reachable by invoking the exported handler directly. We drive it with minimal
-     * Request/Response doubles that capture the status and body the guard writes; the cast is confined to the two members the guard touches.
+     * Request/Response doubles that capture the status and body the guard writes; the cast is confined to the members the guard touches, the response's type
+     * chaining as its status does.
      */
     const captured: { body: unknown; status: number } = { body: undefined, status: 0 };
     const res = {
@@ -369,6 +370,10 @@ describe("HLS segment serving from registry-backed state", () => {
       status(code: number): Response {
 
         captured.status = code;
+
+        return res;
+      },
+      type(): Response {
 
         return res;
       }

@@ -14,7 +14,7 @@ import type * as HandlersModule from "../../src/webui/status/handlers.ts";
 import type * as RenderModule from "../../src/webui/kit/render.ts";
 import type { AccessibleReading, BrowserRow } from "./browser.helpers.ts";
 import { MENU_EDGE_ROOM, MENU_GAP } from "../../src/routes/styles/menus.ts";
-import { PHONE, openRow, pageModule, readAccessible, settleFrames, showEveryColumn, useChrome } from "./browser.helpers.ts";
+import { PHONE, openRow, pageModule, plantStylesheet, readAccessible, settleFrames, showEveryColumn, useChrome } from "./browser.helpers.ts";
 import { createInitialStreamStatus, emitChannelUpdate, emitStreamAdded, emitStreamRemoved, emitSystemStatusChanged, getStatusSnapshot } from
   "../../src/streaming/statusEmitter.ts";
 import { describe, test } from "node:test";
@@ -725,11 +725,8 @@ describe("the page's menus in Chrome", () => {
     await using row = await openRow(chrome());
 
     await loadChannels(row);
-    await row.page.evaluate(() => {
-
-      document.head.insertAdjacentHTML("beforeend", "<style>.dropdown-menu { position-area: bottom span-all; position-try-order: normal; " +
-        "position-try-fallbacks: --own-placement-apart; } @position-try --own-placement-apart { position-area: span-all; margin: 0; }</style>");
-    });
+    await plantStylesheet(row, ".dropdown-menu { position-area: bottom span-all; position-try-order: normal; position-try-fallbacks: --own-placement-apart; } " +
+      "@position-try --own-placement-apart { position-area: span-all; margin: 0; }");
 
     const keys = await shownKeys(row);
     const middle = keys[Math.floor(keys.length / 2)] ?? "";

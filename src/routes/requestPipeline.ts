@@ -13,14 +13,19 @@ import { handleRequestError } from "../utils/index.ts";
 const REQUEST_BODY_LIMIT_BYTES = 10 * 1024 * 1024;
 
 /**
- * Installs the request pipeline on an Express application: the body parsers, then the routes the setup function registers, then the error handling. Every
- * application whose routes read a body takes requests through it - the main application with every route, the e2e harness the same way, and a unit suite's app
- * with only the routes it mounts - so each one parses, routes and answers its errors in one order. The pipeline closes with the error handling, so nothing may be
- * mounted on the application after it: a route or middleware mounted later would hand its errors to Express's own handler rather than PrismCast's.
+ * Installs the request pipeline on an Express application: Express's banner turned off, the body parsers, then the routes the setup function registers, then
+ * the error handling. Every application whose routes read a body takes requests through it - the main application with every route, the e2e harness the same
+ * way, and a unit suite's app with only the routes it mounts - so each one parses, routes and answers its errors in one order. The pipeline closes with the error
+ * handling, so nothing may be mounted on the application after it: a route or middleware mounted later would hand its errors to Express's own handler rather
+ * than PrismCast's.
  * @param app - The Express application.
  * @param setup - Registers the routes the application serves, called once between the body parsers and the error handling.
  */
 export function installRequestPipeline(app: Express, setup: (app: Express) => void): void {
+
+  // Express names itself on every answer through its X-Powered-By header unless the application's setting turns it off, which tells anyone who asks what the
+  // server runs and helps no client, so the application answers without it, a stream's answers among them.
+  app.disable("x-powered-by");
 
   // The urlencoded parser reads the debug page's form post, and the JSON parser reads every other body the routes take, the configuration page's included. Each
   // reads up to the one limit and hands the bytes it read to recordEmptyRequestBody before it parses them, which records a read of zero bytes: a parser makes
