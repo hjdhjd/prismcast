@@ -1571,7 +1571,7 @@ describe("kit/modal: modalDialog", () => {
     assert.equal(ctx.evaluate("window.harnessXClicks.m1"), 1, "the Escape reaches the dialog's X");
   });
 
-  test("an opener a rebuild took off the page gets no focus", async () => {
+  test("an opener that left the page with nothing in its place gets no focus", async () => {
 
     await using ctx = await openLandingPage();
 

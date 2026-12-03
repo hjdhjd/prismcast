@@ -159,8 +159,8 @@ export function generateCustomProfilesPanel(): Markup {
   // Compute channel counts per profile key.
   const channelCounts = countChannelsByProfile(new Set(profileKeys));
 
-  // Service table, drawn as the channel table is in a card of the same class, which scrolls it sideways rather than widening the page when its columns are wider.
-  // The profile's key reads in the mono stack, its service in the heading color and its base in the muted text.
+  // Service table, in a card of the channel table's class, which draws it in the channel table's look and scrolls it sideways rather than widening the page when
+  // its columns are wider. The profile's key reads in the mono stack, its service in the heading color and its base in the muted text.
   lines.push(html("<div class=\"channel-table-wrapper profiles-table\">"));
   lines.push(html("<table class=\"channel-table\">"));
   lines.push(html("<thead><tr>"));

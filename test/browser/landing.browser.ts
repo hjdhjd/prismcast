@@ -5,9 +5,9 @@
  * channel's tint on a table no rule stripes, a column Table options turns off, the dimmed rows told apart, the marks a focused tag pill, a changed field and a
  * customized row draw, a ranked row's grip alone holding a touch, a Services row located from a login line under reduced motion, a setting saved through the
  * page, the Advanced sections' open state, the log viewer's stream and its height in the window, the login alert hidden while it names no service, the save
- * bar on each Settings subtab, every element carrying the hidden attribute left unrendered, the focus ring on every control Tab reaches, each health
- * state's color on the status display's dots and rows, the health indicator's dot and words centred in its pill, and the theme control's choice with the mode
- * it resolves the page to.
+ * bar on each Settings subtab and the room the page keeps clear for it, every element carrying the hidden attribute left unrendered, the focus ring on every
+ * control Tab reaches, each health state's color on the status display's dots and rows, the health indicator's dot and words centred in its pill, and the theme
+ * control's choice with the mode it resolves the page to.
  * Each row asserts the page as it stands and reads no script's text, so the same rows judge the page whatever form its scripts take.
  */
 import type * as HandlersModule from "../../src/webui/status/handlers.ts";
@@ -22,6 +22,7 @@ import { ACTIONS } from "../../src/routes/clientActions.shared.ts";
 import type { BrowserRow } from "./browser.helpers.ts";
 import { CHANNEL_MENU_IDS } from "../../src/routes/config/channels/menus.shared.ts";
 import type { KeyInput } from "puppeteer-core";
+import { SAVE_BAR_RING_ROOM } from "../../src/routes/styles/configuration.ts";
 import { STREAM_HEALTH_COLORS } from "../../src/routes/theme.shared.ts";
 import assert from "node:assert/strict";
 import { createInitialStreamStatus } from "../../src/streaming/statusEmitter.ts";
@@ -1063,6 +1064,40 @@ describe("the landing page in Chrome", () => {
 
     await press("settings");
     assert.equal(await shown(), true, "non-backup subtab must restore the settings-buttons row");
+  });
+
+  test("with Settings' General showing the page keeps clear at the window's foot the save bar's height, its offset and the ring's room, and keeps no room " +
+    "there on Backup or on another tab", async () => {
+
+    /* The page scrolls the form, so the room a control the keys reach keeps above the save bar is the page's own bottom scroll padding: the bar's measured
+     * height, its distance above the window's foot and the ring's room, while the bar shows. Backup hides the bar and another tab holds no form, so the page
+     * keeps no room at the window's foot on Backup or on another tab. The padding's initial value, auto, keeps no room.
+     */
+    await using row = await openRow(chrome());
+
+    const room = async (): Promise<{ bar: number; offset: number; padding: number }> => row.page.evaluate(() => {
+
+      const bar = document.getElementById("settings-buttons");
+      const padding = getComputedStyle(document.documentElement).scrollPaddingBottom;
+
+      return { bar: bar?.getBoundingClientRect().height ?? 0, offset: bar ? parseFloat(getComputedStyle(bar).bottom) : Number.NaN,
+        padding: (padding === "auto") ? 0 : parseFloat(padding) };
+    });
+
+    await row.load("/#config/settings");
+    await settleFrames(row);
+
+    const general = await room();
+
+    assert.ok(general.bar > 0, "precondition: General shows the save bar, " + JSON.stringify(general));
+    assert.ok(Math.abs(general.padding - (general.bar + general.offset + parseFloat(SAVE_BAR_RING_ROOM))) < 0.5, "with General showing the page keeps the " +
+      "save bar's height, its offset and the ring's room clear at the window's foot, " + JSON.stringify(general));
+
+    await row.page.click(".subtab-btn[data-subtab=\"backup\"]");
+    assert.equal((await room()).padding, 0, "on Backup the page keeps no room at the window's foot");
+
+    await row.page.click(".tab-btn[data-category=\"overview\"]");
+    assert.equal((await room()).padding, 0, "on another tab the page keeps no room at the window's foot");
   });
 
   test("every element carrying the hidden attribute stays unrendered on each tab and subtab, with Edit Channel, the source panel and each dialog open, and on the " +

@@ -14,8 +14,8 @@ import { safeStorageGet } from "../kit/storage.ts";
 /* Each group's selection is an attribute on the root element, which the stylesheet reads to show the selected panel and mark the selected button, so the entry
  * records every group's selection before the first paint and the page draws the selected tabs in its first frame. The switchers read the selection from there
  * and never resolve it again. The selection reads the address as the address listener does, through the one reading in address.ts, so a load at an address
- * shows what Back or Forward to it would. Recording the main tab is also what tells the stylesheet the page loaded, so the start-up removes the load notice
- * only once it has, and a selection that throws leaves the notice showing.
+ * that names a view shows what Back or Forward to it would. Recording the main tab is also what tells the stylesheet the page loaded, so the start-up removes
+ * the load notice only once it has, and a selection that throws leaves the notice showing.
  */
 
 /**

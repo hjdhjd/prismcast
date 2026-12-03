@@ -1945,7 +1945,7 @@ describe("generateChannelsPanel - prose elements render as single lines", () => 
 
 describe("generateChannelsPanel - the table's wrapper and the channel editor's shell", () => {
 
-  test("the table opens directly inside its scrolling wrapper, and one empty editor shell sits outside it, with an X and no footer", async () => {
+  test("the table opens directly inside its wrapper, and one empty editor shell sits outside it, with an X and no footer", async () => {
 
     /* The dialog holds no row and no column count, so the table carries nothing for an editor, and the shell stays empty until a channel's form lands. The form carries
      * its own footer, so the shell's content closes directly into the dialog, which is the box. The panel joins its lines with "\n", so each of these tags sits on a

@@ -53,11 +53,10 @@ import { startUpgradeButton } from "./system/upgrade.ts";
  * copy of its panel. The channel table's features follow, in the order their listeners run, since each runs in the order it was added: the channel editor and
  * its Sources tab, the edits in a row's own cells, the inline tag menu and the source panels, then the Services tab, its reset, its controls that save as they
  * change and its row locator, then the channel actions, the columns, the add form and the selector suggestions it and the editor offer, and the upgrade prompt,
- * which opens as its start-up ends. The Settings tab's features and the page's own flows follow
- * in the same way: the Advanced subtab's sections kept open, the subtab bar, the toast queued before a reload, the login client, the settings fields and the
- * quality presets, whose listeners stand in that order, the save, the backup, Help with its list and search, the restart dialog, the version display and the
- * upgrade. The status display starts
- * after them, above the restart dialog and the Browse window it reaches. The row step runs last, once every feature has started and the Services tab's rows stand.
+ * which opens as its start-up ends. The Settings tab's features and the page's own flows follow in the same way: the Advanced subtab's sections kept open, the subtab
+ * bar, the toast queued before a reload, the login client, the settings fields and the quality presets, whose listeners stand in that order, the save, the backup, Help
+ * with its list and search, the restart dialog, the version display and the upgrade. The status display starts after them, above the restart dialog and the Browse window
+ * it reaches. The row step runs last, once every feature has started and the Services tab's rows stand.
  *
  * The kit's runner runs each start-up so that one that throws leaves every start-up after it running. The entry evaluates in one turn, with no top-level await,
  * because the browser waits for nothing more before it dispatches DOMContentLoaded.

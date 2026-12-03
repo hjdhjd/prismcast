@@ -1803,8 +1803,8 @@ export function generateChannelsPanel(): Markup {
   // Profile reference section (hidden by default, toggled via link in profile dropdown hint).
   lines.push(generateProfileReference(profiles));
 
-  // Channels table. Disabled predefined channels are hidden by default and revealed via the "Show disabled" toggle. The wrapper div enables horizontal scrolling on
-  // small screens. Table classes dynamically include hide-col-* for each hidden optional column.
+  // Channels table. Disabled predefined channels are hidden by default and revealed via the "Show disabled" toggle. Table classes dynamically include hide-col-*
+  // for each hidden optional column.
   const visibleCols = new Set(CONFIG.channels.visibleColumns);
   const tableClasses = [ html("channel-table"), html("hide-disabled") ];
 
@@ -1822,8 +1822,12 @@ export function generateChannelsPanel(): Markup {
   // The Services link, in the place a list save's answer puts a new one.
   lines.push(html("<div class=\"services-link-row\" id=\"services-link-row\">", generateServicesLink(), "</div>"));
 
-  // Channels table, in the card that scrolls it sideways when it is wider than the page. Its menus are popovers, which the top layer draws outside the card's
-  // clipping.
+  /* The channel table in its card, which clips the table to its corners and scrolls nothing, so a table wider than the window widens the page, which pans it,
+   * and its heading cells stick under the bar as the page scrolls. Its menus are popovers, which the top layer draws outside the card's clipping. The cap
+   * before the card is an empty element the stylesheet draws, sticking with the heading row so the row keeps the card's top corners, and assistive technology
+   * passes it over.
+   */
+  lines.push(html("<div class=\"channel-table-cap\" aria-hidden=\"true\"></div>"));
   lines.push(html("<div class=\"channel-table-wrapper\">"));
   lines.push(html("<table class=\"", joinMarkup(tableClasses, " "), "\" data-sort-field=\"", escapeHtml(sortField), "\" data-sort-dir=\"", escapeHtml(sortDir), "\">"));
   lines.push(html("<thead>"));

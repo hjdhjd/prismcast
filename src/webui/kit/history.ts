@@ -42,7 +42,8 @@ export function writeAddress(hash: string, { replace = false }: AddressWriteOpti
 
 /**
  * Opens the view a press asks for: writes its address as a history entry and shows the view from its top, as a navigation to a page of its own would, a press
- * on the view already showing among them. Back and Forward open no view here, so the browser's own scroll restoration keeps the scroll each entry left.
+ * on the view already showing among them. Back and Forward open no view here, and leave the scroll to the browser's own restoration, which Chrome makes before
+ * the page shows the entry's view, so the scroll it restores is clamped to the height of the view Back leaves.
  * @param hash - The view's address, its "#" included.
  */
 export function openAddress(hash: string): void {

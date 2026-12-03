@@ -3,9 +3,8 @@
  * content.test.ts: Unit tests for the tab content HTML generators on the landing page. The module exports one generator per tab (Channels, Logs, Settings)
  * plus several internal helpers, and the API Reference, which Help's API section shows, is read through Help's renderer. Each tab is a pure HTML-string
  * generator with no DOM, so we lock in structural properties (presence of the major sections, absence of template-literal artifacts) rather than running any
- * real DOM logic. Settings' footer reads
- * configuration state during generation (it needs the data directory initialized via getConfigFilePath), so we initialize a per-suite temp data directory
- * in before(); the Logs tab does not read configuration state.
+ * real DOM logic. Settings' footer reads configuration state during generation (it needs the data directory initialized via getConfigFilePath), so we initialize a
+ * per-suite temp data directory in before(); the Logs tab does not read configuration state.
  */
 import { after, before, describe, test } from "node:test";
 import { generateChannelsTabContent, generateConfigContent, generateLogsContent } from "./content.ts";

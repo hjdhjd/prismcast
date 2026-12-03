@@ -2,11 +2,12 @@
  *
  * menus.browser.ts: The page's menus in the installed Google Chrome. The rows hold what the DOM tier's stand-in leaves to the browser: a press outside that closes
  * a menu and still lands, the anchor placement that keeps a menu beside its button through a scroll and flips it for want of room, a row menu moved to another row
- * by one press and closed by a second, by a pointer and by a key, a menu kept beside a row a patch rebuilt, the first focus a key's open places, and a menu kept
- * inside the window, on the side of its button with more room, in a short window, in a wide one and at a phone's width, the bar's streams list among them with
- * long names, a menu on a phone held sideways that stops short of the tab bar under its button and takes the room above its button when it opens there, and the
- * shared rule's own placement holding no menu the page holds when each tries it first, as Safari tries it. Every row reads the page as it stands, and opens its
- * menus by presses through Chrome's own keyboard and pointer but the streams list's row and the row of each menu's own placement, which press in the page.
+ * by one press and closed by a second, by a pointer and by a key, a menu opened and a sort pressed from a heading stuck under the bar, a menu kept beside a row a
+ * patch rebuilt, the first focus a key's open places, and a menu kept inside the window, on the side of its button with more room, in a short window, in a wide
+ * one and at a phone's width, the bar's streams list among them with long names, a menu on a phone held sideways that stops short of the tab bar under its button
+ * and takes the room above its button when it opens there, and the shared rule's own placement holding no menu the page holds when each tries it first, as Safari
+ * tries it. Every row reads the page as it stands, and opens its menus by presses through Chrome's own keyboard and pointer but the streams list's row and the row
+ * of each menu's own placement, which press in the page.
  */
 import type * as HandlersModule from "../../src/webui/status/handlers.ts";
 import type * as RenderModule from "../../src/webui/kit/render.ts";
@@ -257,8 +258,10 @@ describe("the page's menus in Chrome", () => {
 
   test("a menu follows its button as the table scrolls, and flips above a button near the window's lower edge", async () => {
 
-    // The Channels subtab's table scrolls in its own box, so the scroll that moves a row's button is the box's. A row a few down is scrolled to a little under the
-    // heading row the box keeps at its top, so its menu has its room beneath it and the button stays clear of the heading row as the box scrolls.
+    /* The page scrolls the Channels subtab's table, so the scroll that moves a row's button is the page's, and the heading row stays stuck under the bar as it
+     * does. A row a few down is scrolled to just under the heading row, well above the window's middle, so its menu has its room beneath it, and the page then
+     * scrolls back, which moves the button down, clear of the heading row.
+     */
     await using row = await openRow(chrome());
 
     await loadChannels(row);
@@ -266,11 +269,19 @@ describe("the page's menus in Chrome", () => {
     const keys = await shownKeys(row);
     const more = rowControl(keys[6] ?? "", "more");
 
-    await row.page.$eval(more, (button) => {
+    const stood = await row.page.$eval(more, (button) => {
 
-      button.scrollIntoView({ block: "start" });
-      button.closest(".channel-table-wrapper")?.scrollBy(0, -80);
+      const bar = (): number => document.querySelector(".header")?.getBoundingClientRect().bottom ?? 0;
+      const heading = document.querySelector(".channel-table thead th");
+
+      window.scrollBy({ behavior: "instant", left: 0, top: button.getBoundingClientRect().top - bar() - (heading?.getBoundingClientRect().height ?? 0) - 12 });
+
+      return { bar: bar(), heading: heading?.getBoundingClientRect().top ?? 0, middle: window.innerHeight / 2, top: button.getBoundingClientRect().top };
     });
+
+    assert.ok((Math.abs(stood.heading - stood.bar) < 0.5) && (stood.top < (stood.middle / 2)), "precondition: the button stands just under the heading row " +
+      "stuck under the bar, well above the window's middle, " + JSON.stringify(stood));
+
     await row.page.click(more);
 
     const opened = await placement(row, MORE_MENU, more);
@@ -280,7 +291,7 @@ describe("the page's menus in Chrome", () => {
 
     await row.page.evaluate(() => {
 
-      document.querySelector(".channel-table-wrapper")?.scrollBy(0, 60);
+      window.scrollBy({ behavior: "instant", left: 0, top: -60 });
     });
 
     const scrolled = await placement(row, MORE_MENU, more);
@@ -291,12 +302,11 @@ describe("the page's menus in Chrome", () => {
 
     await row.page.keyboard.press("Escape");
 
-    // The window's lower edge is drawn just under the first row's button, with the page and the table at their tops, which leaves the menu no room below it.
+    // The window's lower edge is drawn just under the first row's button, with the page at its top, which leaves the menu no room below it.
     const first = rowControl(keys[0] ?? "", "more");
     const bottom = await row.page.$eval(first, (button) => {
 
       window.scrollTo(0, 0);
-      document.querySelector(".channel-table-wrapper")?.scrollTo(0, 0);
 
       return Math.ceil(button.getBoundingClientRect().bottom);
     });
@@ -316,16 +326,24 @@ describe("the page's menus in Chrome", () => {
 
     await loadChannels(row);
 
-    // The menu opens under the lower row, so the upper row's cell stands clear of it for the press that moves it. The lower row stands a little above the window's
-    // middle, the table scrolled in its own box, so the whole menu, a row for each tag, has its room beneath it.
+    /* The menu opens under the lower row, so the upper row's cell stands clear of it for the press that moves it. The page scrolls the lower row's button well
+     * above the window's middle, so the whole menu, a row for each tag, has its room beneath it, and the upper row's button stands clear of the heading row.
+     */
     const keys = await shownKeys(row);
     const [ upper, lower ] = [ keys[0] ?? "", keys[4] ?? "" ];
 
-    await row.page.$eval(rowControl(lower, "tags"), (button) => {
+    await standControl(row, rowControl(lower, "tags"), { height: 0.35, inline: "nearest" });
 
-      button.scrollIntoView({ block: "center" });
-      button.closest(".channel-table-wrapper")?.scrollBy(0, 120);
-    });
+    const stood = await row.page.evaluate((upperButton, lowerButton) => ({
+
+      heading: document.querySelector(".channel-table thead th")?.getBoundingClientRect().bottom ?? 0,
+      lower: document.querySelector(lowerButton)?.getBoundingClientRect().bottom ?? 0,
+      middle: window.innerHeight / 2,
+      upper: document.querySelector(upperButton)?.getBoundingClientRect().top ?? 0
+    }), rowControl(upper, "tags"), rowControl(lower, "tags"));
+
+    assert.ok((stood.upper > stood.heading) && (stood.lower < (stood.middle - 40)), "precondition: the upper button stands clear of the heading row and the " +
+      "lower one well above the window's middle, " + JSON.stringify(stood));
 
     // A press at the cell's corner, away from the button's own box, which the button's press area covers.
     const corner = await row.page.$eval("#display-row-" + lower + " .col-tags", (cell) => {
@@ -385,6 +403,70 @@ describe("the page's menus in Chrome", () => {
     await row.page.click("#tag-filter-toggle");
 
     assert.deepEqual(await sort(), before, "and so do presses inside the menu");
+  });
+
+  test("a menu opened from a heading stuck under the bar opens at its button, and a sort pressed from one sorts", async () => {
+
+    /* The page is scrolled past the card's top, so the heading row stands stuck under the bar. The Tags filter's button and Table options are each pressed
+     * where the page draws them, and each menu opens under its button at the drawn distance; then the Name heading's label is pressed where the page draws it,
+     * and the table sorts by it.
+     */
+    await using row = await openRow(chrome());
+
+    await loadChannels(row);
+    await row.page.evaluate(() => {
+
+      const card = document.querySelector(".channel-table-wrapper")?.getBoundingClientRect();
+
+      window.scrollBy({ behavior: "instant", left: 0, top: (card?.top ?? 0) - (document.querySelector(".header")?.getBoundingClientRect().bottom ?? 0) + 300 });
+    });
+    await settleFrames(row);
+
+    // Reads where a control the heading row holds stands, whether the page draws it at its middle, and whether its heading stands stuck under the bar.
+    const stuckControl = async (control: string): Promise<{ drawn: boolean; stuck: boolean; x: number; y: number }> => row.page.$eval(control, (element) => {
+
+      const box = element.getBoundingClientRect();
+      const heading = element.closest("th")?.getBoundingClientRect();
+      const hit = document.elementFromPoint(box.left + (box.width / 2), box.top + (box.height / 2));
+
+      return { drawn: (hit !== null) && element.contains(hit),
+        stuck: Math.abs((heading?.top ?? 0) - (document.querySelector(".header")?.getBoundingClientRect().bottom ?? 0)) < 0.5, x: box.left + (box.width / 2),
+        y: box.top + (box.height / 2) };
+    });
+
+    for(const [ menu, control ] of [ [ CHANNEL_MENU_IDS.tagFilter, TAG_FILTER ], [ "column-picker-menu", ".btn-col-picker" ] ] as const) {
+
+      /* eslint-disable no-await-in-loop -- Each menu opens on the page the one before it left. */
+      const at = await stuckControl(control);
+
+      assert.ok(at.stuck && at.drawn, "precondition: " + control + " stands in the heading row stuck under the bar, " + JSON.stringify(at));
+
+      await row.page.mouse.click(at.x, at.y);
+
+      const opened = await placement(row, menu, control);
+
+      assert.deepEqual({ open: opened.open, sides: opened.sides, under: opened.under }, { open: true, sides: true, under: MENU_GAP },
+        "the " + menu + " menu opens under its button at the drawn distance");
+
+      await row.page.keyboard.press("Escape");
+      /* eslint-enable no-await-in-loop */
+    }
+
+    const sort = async (): Promise<(string | null)[]> => row.page.$eval(".channel-table", (table) => [ table.getAttribute("data-sort-field"),
+      table.getAttribute("data-sort-dir"), table.querySelector("th.col-name")?.getAttribute("aria-sort") ?? null ]);
+    const label = await stuckControl(".channel-table th.col-name .sort-label");
+    const before = await sort();
+
+    assert.ok(label.stuck && label.drawn, "precondition: the Name heading's label stands stuck under the bar, " + JSON.stringify(label));
+
+    await row.page.mouse.click(label.x, label.y);
+    await settleFrames(row);
+
+    const after = await sort();
+
+    assert.notDeepEqual(after, before, "the press sorts the table");
+    assert.equal(after[0], "name", "by the Name column, " + JSON.stringify({ after, before }));
+    assert.equal(after[2], (after[1] === "asc") ? "ascending" : "descending", "and the Name heading names the order");
   });
 
   test("a patch rebuilds the row under the open tag menu and under the open More menu, and each stands open beside the rebuilt row's control", async () => {

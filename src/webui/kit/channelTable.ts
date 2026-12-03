@@ -6,6 +6,7 @@
 import { ancestorOf, attributeOf, elementIn, pageElement, placeMarkup } from "./dom.ts";
 import { channelDisplayHtml, processServiceDisplays } from "./render.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import { BAR_HEIGHT_PROPERTY } from "../../routes/config/vocabulary.shared.ts";
 import type { ChannelSortEntry } from "../../config/channelSort.shared.ts";
 import type { ChannelTablePatch } from "../../routes/config/channels/table.shared.ts";
 import type { Markup } from "../../utils/markup.shared.ts";
@@ -13,6 +14,7 @@ import type { Nullable } from "../../types/common.shared.ts";
 import { compareChannels } from "../../config/channelSort.shared.ts";
 import { dropdowns } from "./dropdowns.ts";
 import { html } from "../../utils/markup.shared.ts";
+import { keepHeightProperty } from "./heightProperty.ts";
 import { modalDialog } from "./modal.ts";
 import { ownOrderLabel } from "../../routes/config/channels/servicesPanel.shared.ts";
 import { persistDisplayPrefs } from "./displayPrefs.ts";
@@ -997,9 +999,13 @@ export const channelTable: ChannelTable = {
 };
 
 /**
- * Starts the channel table: the actions its tag column filter and its sortable headers run.
+ * Starts the channel table: the measure of the bar's height, which the table's heading cells stick under as the page scrolls, written on the root, and the
+ * actions its tag column filter and its sortable headers run.
+ * @param signal - The page's signal, which owns the bar's measure.
  */
-export function startChannelTable(): void {
+export function startChannelTable(signal: AbortSignal): void {
+
+  keepHeightProperty(pageElement(".header", HTMLElement), { holder: document.documentElement, property: BAR_HEIGHT_PROPERTY, signal });
 
   registerAction(ACTIONS.applyTagColumnFilter, () => {
 

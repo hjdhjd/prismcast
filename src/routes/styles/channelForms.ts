@@ -8,6 +8,21 @@ import { MEDIA } from "./widths.ts";
 import { SCREEN_READER_ONLY } from "./base.ts";
 
 /**
+ * The widest the add form's card draws its content at, which the Profile Reference panel takes too.
+ */
+export const ADD_FORM_MEASURE = "880px";
+
+/**
+ * The padding the add form's card keeps inside each side, which draws the card that much wider than its measure on each side.
+ */
+export const ADD_FORM_SIDE_PADDING = "18px";
+
+/**
+ * The padding the Profile Reference panel keeps inside each side, which draws the panel that much wider than its measure on each side.
+ */
+export const PROFILE_REFERENCE_SIDE_PADDING = "16px";
+
+/**
  * Generates the rules of the channel forms and the channel wizards in the pages layer.
  * @returns CSS rules as a string.
  */
@@ -39,7 +54,7 @@ export function generateChannelFormStyles(): string {
     ".form-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }",
 
     // The add form is a card at the drawn measure under its title, and its buttons stand at the card's end, the act last.
-    ".channel-form.card { max-width: 880px; margin: 0 0 22px; padding: 16px 18px 18px; }",
+    ".channel-form.card { max-width: " + ADD_FORM_MEASURE + "; margin: 0 0 22px; padding: 16px " + ADD_FORM_SIDE_PADDING + " 18px; }",
     ".channel-form.card h3 { margin: 0; color: var(--text-heading); font-size: var(--type-body); font-weight: 650; }",
     ".channel-form.card .form-buttons { justify-content: flex-end; margin-top: 18px; }",
 
@@ -71,8 +86,9 @@ export function generateChannelFormStyles(): string {
     /* The Profile Reference panel shows while its expanded class stands, as a panel at the add form's measure: each category under its title and description,
      * each profile's name in the mono stack above what it does, and the guide to a channel selector set apart by a hairline.
      */
-    ".profile-reference { display: none; max-width: 880px; margin: 0 0 22px; padding: 14px 16px 16px; border-radius: var(--radius-xl); " +
-      "background: var(--surface-overlay); box-shadow: 0 0 0 1px var(--border-hairline), 0 2px 6px var(--shadow-float-near), 0 12px 40px var(--shadow-float-far); }",
+    ".profile-reference { display: none; max-width: " + ADD_FORM_MEASURE + "; margin: 0 0 22px; padding: 14px " + PROFILE_REFERENCE_SIDE_PADDING + " 16px; " +
+      "border-radius: var(--radius-xl); background: var(--surface-overlay); " +
+      "box-shadow: 0 0 0 1px var(--border-hairline), 0 2px 6px var(--shadow-float-near), 0 12px 40px var(--shadow-float-far); }",
     ".profile-reference.profile-reference-expanded { display: block; }",
     ".profile-reference-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }",
     ".profile-reference h3 { margin: 0; color: var(--text-heading); font-size: var(--type-row); font-weight: 650; }",

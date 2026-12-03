@@ -27,8 +27,8 @@ export function generateCardStyles(): string {
 
     /* A card is the card surface ringed by the hairline over a near shade and a far one, at the card radius, which clips what the card holds. A surface joins it
      * by the card class wherever its own rule would otherwise restate the look, or by its own name here where its markup is held whole: the channel table's
-     * scroll box and a reference table's, which each scroll what they hold rather than clipping it, and the log viewer, which scrolls its lines too and takes the
-     * card's corners and ring on the dark surface its own rule gives it.
+     * card, whose own rules say where it scrolls its table sideways and where it clips it, a reference table's scroll box, which scrolls what it holds rather
+     * than clipping it, and the log viewer, which scrolls its lines too and takes the card's corners and ring on the dark surface its own rule gives it.
      */
     ".card { overflow: hidden; }",
     ".card, .channel-table-wrapper, .table-scroll, .log-viewer { border-radius: var(--radius-card); " +

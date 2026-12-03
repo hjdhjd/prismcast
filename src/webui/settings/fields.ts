@@ -4,7 +4,7 @@
  * a refused save leaves on it, the fields that grey out with the checkbox they depend on, the checkbox lists whose hidden input carries the boxes checked, and the
  * edits not yet saved, which the save bar counts and Discard Changes drops and which the tab keeps across a reload.
  */
-import { PENDING_KIND_ATTRIBUTE, SAVE_SETTINGS_LABEL, formatSettingCount } from "../../routes/config/vocabulary.shared.ts";
+import { PENDING_KIND_ATTRIBUTE, SAVE_BAR_HEIGHT_PROPERTY, SAVE_SETTINGS_LABEL, formatSettingCount } from "../../routes/config/vocabulary.shared.ts";
 import { attributeOf, pageElement, placeMarkup } from "../kit/dom.ts";
 import { dismissToast, showToast } from "../kit/toast.ts";
 import { offerUndo, undoMayFocus } from "../kit/undo.ts";
@@ -14,7 +14,7 @@ import { CONFIG_SUBTAB_GROUP } from "../../routes/root/tabGroups.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import type { StorageOptions } from "../kit/storage.ts";
 import { html } from "../../utils/markup.shared.ts";
-import { keepFootHeight } from "../kit/footHeight.ts";
+import { keepHeightProperty } from "../kit/heightProperty.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 import { setInputValue } from "../kit/controls.ts";
 
@@ -470,16 +470,16 @@ function restoreUnsavedEdits(form: HTMLFormElement): void {
  * Starts the settings form's fields. Each field's saved value is read as the server rendered it, then the edits the tab kept before a reload are written over the
  * form. Each field drops what a refusal left on it, checks its value, updates its mark and keeps the form's unsaved edits as it is edited, a checkbox at its change
  * and every other control at its input, and each checkbox greys out the fields that depend on it. The listeners stand on the fields themselves, because a text
- * field's edits arrive as input, which the action dispatcher does not carry, and the form keeps one wiring. The save bar's height is measured onto the form for
- * its focus rule, since the bar's count wraps it. The actions of each field's reset, the subtab row's Reset to Defaults, the form's Reset All to Defaults, Discard
- * Changes and each checkbox list's boxes are registered here.
+ * field's edits arrive as input, which the action dispatcher does not carry, and the form keeps one wiring. The save bar's height is measured onto the root for
+ * the room the page keeps clear at the window's foot, since the bar's count wraps it. The actions of each field's reset, the subtab row's Reset to Defaults, the
+ * form's Reset All to Defaults, Discard Changes and each checkbox list's boxes are registered here.
  * @param signal - The page's signal, which owns the fields' listeners and the save bar's measure.
  */
 export function startSettingsFields(signal: AbortSignal): void {
 
   const form = pageElement("#settings-form", HTMLFormElement);
 
-  keepFootHeight(pageElement("#settings-buttons", HTMLElement), { holder: form, signal });
+  keepHeightProperty(pageElement("#settings-buttons", HTMLElement), { holder: document.documentElement, property: SAVE_BAR_HEIGHT_PROPERTY, signal });
 
   for(const control of settingFields(form)) {
 

@@ -248,8 +248,10 @@ export function apiRoutes(): readonly ApiRoute[] {
   ];
 }
 
-/* The routes the reference leaves out: the landing page and the requests its own scripts make, the debug page, the version and upgrade checks, the page's
- * assets and stylesheets, the preroll's segments, the playlists and the segments a stream's player reads alone, and the Chrome DevTools Protocol proxy.
+/* The routes the reference leaves out: the landing page and the requests its own scripts make, the debug page, the version and upgrade routes, the one that
+ * runs the upgrade among them, the page's assets and stylesheets, the preroll's segments, the audio and video playlists a stream's player reads alone, and the
+ * Chrome DevTools Protocol proxy. A stream's segments stand in the reference, each documented route naming the route that serves it, so the list holds no
+ * stream's segment route.
  */
 export const INTERNAL_ROUTES: readonly RouteKey[] = [
 

@@ -25,6 +25,6 @@ export function startKit(signal: AbortSignal): void {
   startQuestion();
   startServiceLists(signal);
   startImageFallback(signal);
-  startChannelTable();
+  startChannelTable(signal);
   startThemeControl();
 }

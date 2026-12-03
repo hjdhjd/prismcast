@@ -6,6 +6,7 @@
 import { HEALTH_ATTRIBUTE, STREAM_HEALTH_COLORS } from "../theme.shared.ts";
 import { MAIN_TAB_GROUP } from "../root/tabGroups.shared.ts";
 import { MEDIA } from "./widths.ts";
+import { PANEL_BLOCK_INSET } from "./frame.ts";
 import { SCREEN_READER_ONLY } from "./base.ts";
 
 // A stream row's chevron column and its Stop column at every width, and at a phone's width the gap between the row's parts and the row's inset from each edge of its
@@ -34,7 +35,7 @@ export function generateOverviewStyles(): string {
      * it without drawing a ring, since nothing in it acts.
      */
     "#overview-status:focus { outline: none; }",
-    ".overview-status { display: flex; align-items: center; gap: 16px; margin: 4px 4px 28px; }",
+    ".overview-status { display: flex; align-items: center; gap: 16px; margin: 4px " + PANEL_BLOCK_INSET + " 28px; }",
     ".overview-status > .overview-glyph { width: 46px; height: 46px; font-size: var(--type-title); }",
     ".overview-status-ok > .overview-glyph { background: color-mix(in oklch, var(--stream-healthy) 15%, transparent); color: var(--stream-healthy); }",
     ".overview-status-title { margin: 0; color: var(--text-heading); font-size: var(--type-page); font-weight: 700; letter-spacing: -0.022em; line-height: 1.15; }",
@@ -47,7 +48,7 @@ export function generateOverviewStyles(): string {
     ".overview-glyph svg { width: 18px; height: 18px; }",
 
     // A section's head: its title at the title step and, at its end, what it counts or offers in the secondary text.
-    ".overview-head { display: flex; align-items: baseline; gap: 12px; margin: 32px 4px 12px; }",
+    ".overview-head { display: flex; align-items: baseline; gap: 12px; margin: 32px " + PANEL_BLOCK_INSET + " 12px; }",
     ".overview-head h2 { margin: 0; color: var(--text-heading); font-size: var(--type-title); }",
     ".overview-head > :not(h2) { margin-left: auto; color: var(--text-secondary); font-size: var(--type-control); }",
 

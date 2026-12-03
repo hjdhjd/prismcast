@@ -3,8 +3,8 @@
  * overview.shared.ts: The Overview's cards that follow the status stream, which the server renders into the page and the page renders again from each event
  * through the same builders: the status line, Get started, the rows of Needs attention beside the login alert's lines, the Streams count, the System card and
  * Connect a player's Plex entry, with the places the page writes each into, the figures' places and their words, Connect a player's entries with the addresses
- * they copy, and the Streams card's empty row. The
- * bar's parts that read the same status and facts are built here too: the one reading of Chrome's state, the health panel's line and the chips the facts raise.
+ * they copy, and the Streams card's empty row. The bar's parts that read the same status and facts are built here too: the one reading of Chrome's state, the
+ * health panel's line and the chips the facts raise.
  */
 import type { GetStartedSteps, OverviewFacts, OverviewService } from "./overviewFacts.shared.ts";
 import type { RenderedSystemStatus, StreamHealthStatus } from "../../streaming/statusEmitter.shared.ts";
@@ -134,10 +134,10 @@ export function renderPlayer({ address, how, name }: { address?: { name: Overvie
 
 /**
  * Renders what Connect a player's Plex entry holds: the address Plex adds PrismCast at as an HDHomeRun tuner while the HDHomeRun emulation is on, or where to
- * turn it on while it is off. The emulation's switch and its port apply while a page is open, so the page writes the entry again from the facts, for the host
- * it was reached at as the server does.
+ * turn it on while it is off. The emulation's switch and its port apply while a page is open, so the page writes the entry again from the facts. The server's
+ * render takes the host the request named and the page the host of its own location, which differ behind a proxy that rewrites the host.
  * @param options - The entry's inputs.
- * @param options.host - The host Plex reaches PrismCast at, the one the page was reached at.
+ * @param options.host - The host Plex reaches PrismCast at: the request's for the server's render, and the page location's for the page's.
  * @param options.port - The emulation's port, or null while it is off.
  * @returns What the entry holds.
  */
@@ -479,7 +479,7 @@ function servicesStepWords(services: readonly OverviewService[], steps: GetStart
 }
 
 /**
- * Words the names that still need a login as one sentence, "NBC still needs a login." or "Hulu and NBC still need a login.".
+ * Words the names that still need a login as one sentence, "NBC still needs a login." or "Hulu and NBC still need a login."
  * @param names - The names, at least one.
  * @returns The sentence.
  */

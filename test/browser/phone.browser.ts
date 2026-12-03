@@ -13,7 +13,7 @@ import type * as QuestionModule from "../../src/webui/kit/question.ts";
 import type * as RenderModule from "../../src/webui/kit/render.ts";
 import type * as ToastModule from "../../src/webui/kit/toast.ts";
 import type { AnnotatedChannel, LineupState } from "../../src/routes/services.shared.ts";
-import { HELP_PIECE_GROUP, MAIN_TABS } from "../../src/routes/root/tabGroups.shared.ts";
+import { CHANNELS_SUBTAB_GROUP, HELP_PIECE_GROUP, MAIN_TABS } from "../../src/routes/root/tabGroups.shared.ts";
 import type { JSHandle, Protocol } from "puppeteer-core";
 import { PHONE, openChannelEditor, openRow, pageModule, resolveInPage, settleFrames, showEveryColumn, useChrome } from "./browser.helpers.ts";
 import { describe, test } from "node:test";
@@ -104,6 +104,9 @@ const SURFACES = ".tab-panel, .subtab-panel, .channels-subtab-panel, dialog, [po
 // that tells one surface from another.
 const FRAMES = ".tab-panel > .tab-title, dialog > .wizard-header, dialog > .wizard-buttons";
 
+// The channel table's card, which scrolls nothing, the page panning its table where it is wider than the window.
+const PANNED_CARD = "#" + CHANNELS_SUBTAB_GROUP.panelPrefix + "channels > .section > .channel-table-wrapper";
+
 // The id of each surface a reading of the suite has read, gathered across its rows for the last row, which holds every surface the page holds to a reading.
 const READ_SURFACES = new Set<string>();
 
@@ -115,15 +118,17 @@ const READ_SURFACES = new Set<string>();
  * content runs past its width. A box scrolls an axis only where its overflow lets it and its content runs past it on that axis, so a box with nothing to scroll
  * on an axis clips it as any other clipping box does. The walk outward from an element stops at the top layer, an open popover or a modal dialog, which stands
  * above every box of the page, so a menu, a panel or a dialog is read whole wherever its markup stands. The page scrolls sideways where its content runs past the
- * window. An element a screen reader alone reads, clipped to nothing on purpose, and the shapes inside an icon are read as no box of the page's own. Each reading
- * keeps the id of the surface holding each element it names, the nearest tab or subtab panel, dialog, menu or panel, among the measurement's surfaces, unless the
- * element is the surface's frame, a tab's title or a dialog's head or foot, so a surface counts as measured only once a reading reaches its content.
+ * window, but for the channel table's card, whose table the page pans: while the card shows, an element inside it is reached by the page's pan rather than off
+ * the screen, and the page scrolling sideways is a finding only where an element the reading reads outside the card runs past the window. An element a screen
+ * reader alone reads, clipped to nothing on purpose, and the shapes inside an icon are read as no box of the page's own. Each reading keeps the id of the
+ * surface holding each element it names, the nearest tab or subtab panel, dialog, menu or panel, among the measurement's surfaces, unless the element is the
+ * surface's frame, a tab's title or a dialog's head or foot, so a surface counts as measured only once a reading reaches its content.
  * @param row - The row, its page loaded.
  * @returns The measurement, as a handle the caller passes into its page reads and disposes.
  */
 async function measurement(row: BrowserRow): Promise<JSHandle<Measurement>> {
 
-  return row.page.evaluateHandle((surfaceKinds, frames) => {
+  return row.page.evaluateHandle((surfaceKinds, frames, pannedCard) => {
 
     const surfaces = new Set<string>();
 
@@ -131,6 +136,8 @@ async function measurement(row: BrowserRow): Promise<JSHandle<Measurement>> {
 
       const findings = new Set<string>();
       const width = document.documentElement.clientWidth;
+      const panned = Array.from(document.querySelectorAll(pannedCard)).find((card) => card.checkVisibility()) ?? null;
+      let pastOutsideCard = false;
       const tabBar = document.querySelector(".tab-bar");
       const foot = (clearOfTabBar && tabBar) ? tabBar.getBoundingClientRect().top : Number.POSITIVE_INFINITY;
       const scrolls = (overflow: string): boolean => [ "auto", "scroll" ].includes(overflow);
@@ -223,9 +230,10 @@ async function measurement(row: BrowserRow): Promise<JSHandle<Measurement>> {
             scrolledDown ||= down;
           }
 
-          if(!scrolledSideways && ((box.left < -0.5) || (box.right > (width + 0.5)))) {
+          if(!scrolledSideways && !(panned?.contains(element) ?? false) && ((box.left < -0.5) || (box.right > (width + 0.5)))) {
 
             findings.add(named(element) + " stands off the screen.");
+            pastOutsideCard = true;
           }
 
           if(!scrolledDown && !tabBar?.contains(element) && (box.bottom > (foot + 0.5))) {
@@ -235,14 +243,14 @@ async function measurement(row: BrowserRow): Promise<JSHandle<Measurement>> {
         }
       }
 
-      if(document.documentElement.scrollWidth > width) {
+      if((document.documentElement.scrollWidth > width) && ((panned === null) || pastOutsideCard)) {
 
         findings.add("The page scrolls sideways.");
       }
 
       return Array.from(findings);
     }, { surfaces });
-  }, SURFACES, FRAMES);
+  }, SURFACES, FRAMES, PANNED_CARD);
 }
 
 /**
@@ -677,13 +685,13 @@ describe("the page at a phone's width in Chrome", () => {
       assert.deepEqual(findings, [], "nothing is cut, off the screen, under the tab bar, scrolling sideways or shortened");
     });
 
-  test("the channel table scrolls sideways in its card with every column Table options has on, and its toolbar row, the Tags filter, the playlist address, a " +
-    "cell's edit in place, the row tag menu and the More menu stand whole inside the window at a phone's width", async () => {
+  test("the page pans the channel table with every column Table options has on, and its toolbar row, the Tags filter, the playlist address, a cell's edit " +
+    "in place, the row tag menu and the More menu stand whole inside the window at a phone's width", async () => {
 
-    /* Table options has every optional column on, as a person may leave it, so the table runs wider than a phone and scrolls sideways in its own card, which the
-     * reading names as such, while nothing around it or inside it is cut. A tag of the user's gives the Tags filter a choice to narrow by, so the playlist
-     * address's button shows. Each menu and panel opens at its own control, the control scrolled to the window's middle first, as a person brings a control into
-     * view before pressing it.
+    /* Table options has every optional column on, as a person may leave it, so the table runs wider than a phone and the page pans it, its card scrolling
+     * nothing, while nothing around it or inside it is cut. A tag of the user's gives the Tags filter a choice to narrow by, so the playlist address's button
+     * shows. Each menu and panel opens at its own control, the control scrolled to the window's middle first, as a person brings a control into view before
+     * pressing it.
      */
     await using row = await openRow(chrome());
 
@@ -695,12 +703,10 @@ describe("the page at a phone's width in Chrome", () => {
 
     await using measured = await measurement(row);
     const wrapper = ".channel-table-wrapper";
-    const findings = await measure(row, measured, { clearOfTabBar: false, selectors: [ ".channel-summary", ".channels-subtab-row", ".services-link-row", wrapper ] });
-    const sideways = findings.filter((finding) => finding.startsWith("div.channel-table-wrapper") && finding.endsWith(" scrolls sideways."));
+    const found = await measure(row, measured, { clearOfTabBar: false, selectors: [ ".channel-summary", ".channels-subtab-row", ".services-link-row", wrapper ] });
 
-    assert.equal(sideways.length, 1, "precondition: the table scrolls sideways in its own card, " + JSON.stringify(findings));
-
-    const found = findings.filter((finding) => !sideways.includes(finding));
+    assert.ok(await row.page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth),
+      "precondition: the page pans the table, wider than a phone");
     const open = async (control: string, menu: string): Promise<void> => {
 
       await row.page.$eval(control, (element) => { element.scrollIntoView({ block: "center", inline: "center" }); });

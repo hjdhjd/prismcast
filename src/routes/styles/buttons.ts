@@ -14,6 +14,11 @@
 const ROUND_BUTTONS = [ ".btn-icon", ".btn-reset", ".wizard-close", ".profile-reference-close", ".toast-close", ".theme-toggle" ];
 
 /**
+ * The size of a row's icon button, and of the space one holds in a row of them, which the channel table's figures for its rows read too.
+ */
+export const ICON_BUTTON_SIZE = "28px";
+
+/**
  * Generates the rules of the buttons, the icon buttons and the button drawn as link text.
  * @returns CSS rules as a string.
  */
@@ -58,7 +63,7 @@ export function generateButtonStyles(): string {
     ".btn-icon, .theme-toggle { transition: color 0.15s, background-color 0.15s; }",
     ".btn-reset { transition: background-color 0.15s; }",
     ".toast-close { width: 26px; height: 26px; }",
-    ".btn-icon { width: 28px; height: 28px; }",
+    ".btn-icon { width: " + ICON_BUTTON_SIZE + "; height: " + ICON_BUTTON_SIZE + "; }",
     ".btn-reset { width: 30px; height: 30px; margin: 0; }",
     ".wizard-close, .profile-reference-close, .theme-toggle { width: 32px; height: 32px; }",
     ".wizard-close:hover, .profile-reference-close:hover, .toast-close:hover, .theme-toggle:hover { color: var(--text-primary); }",
@@ -86,7 +91,7 @@ export function generateButtonStyles(): string {
     ".btn-icon-tooltip.visible { opacity: 1; transition: opacity 0.1s; }",
 
     // The space an icon button holds in a row of them where the row has no such act, so the acts after it keep their columns.
-    ".btn-icon-placeholder { display: inline-block; width: 28px; height: 28px; }",
+    ".btn-icon-placeholder { display: inline-block; width: " + ICON_BUTTON_SIZE + "; height: " + ICON_BUTTON_SIZE + "; }",
 
     // A button drawn as link text, for an act that reads as a link in the line around it. It carries the look alone, so each place that takes it states its own
     // size and spacing in a rule of its own.

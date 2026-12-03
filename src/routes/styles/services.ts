@@ -8,6 +8,7 @@ import { NAME_INSET, NARROW_LIST_WIDTH, SERVICE_LIST_CONTAINER } from "./rankedR
 import { ROW_LOCATED_CLASS, ROW_LOCATED_MS } from "../root/rowLanding.shared.ts";
 import { CHANNELS_SUBTAB_GROUP } from "../root/tabGroups.shared.ts";
 import { MEDIA } from "./widths.ts";
+import { PANEL_BLOCK_INSET } from "./frame.ts";
 
 // A choice the profile wizard offers in a run of them, its base profiles and its strategies, and a profile Export Service Profiles lists, each drawn as one row of
 // a group ringed by the hairline.
@@ -35,9 +36,9 @@ export function generateServicesStyles(): string {
      */
     ".services-panel { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(320px, 1fr); align-items: start; gap: 28px; max-width: 1224px; }",
     ".services-panel-main, .services-panel-side { display: flex; flex-direction: column; gap: 14px; min-width: 0; }",
-    ".services-panel :is(.services-panel-main > h2, .services-panel-side > h3) { margin: 0 4px; color: var(--text-heading); }",
+    ".services-panel :is(.services-panel-main > h2, .services-panel-side > h3) { margin: 0 " + PANEL_BLOCK_INSET + "; color: var(--text-heading); }",
     ".services-panel-side > .service-card + h3 { margin-top: 18px; }",
-    ".services-panel > .services-panel-main > .services-intro { margin: 0 4px 4px; }",
+    ".services-panel > .services-panel-main > .services-intro { margin: 0 " + PANEL_BLOCK_INSET + " 4px; }",
     ".services-panel .service-list { border-radius: 0; box-shadow: none; }",
     MEDIA.narrowWindow + " { .services-panel { grid-template-columns: minmax(0, 1fr); gap: 32px; } }",
 

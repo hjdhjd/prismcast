@@ -31,8 +31,8 @@ const UPGRADE_COMMAND_TIMEOUT_MS = 120000;
 
 /**
  * UpgradeDeps is the boundary the upgrade handlers act through: install detection, the platform-aware upgrade dispatch, the service-mode probe, the
- * post-upgrade shutdown, and the mark of a restart owed with its read. It is injected as a default parameter so a test can drive every branch - both
- * UpgradeStep kinds and the failed-command path - through the real handler on a real Express server without running a package install or exiting the process,
+ * post-upgrade shutdown, and the mark of a restart owed with its read. It is injected as a default parameter so a test can drive every branch - each
+ * UpgradeStep kind and the failed-command path - through the real handler on a real Express server without running a package install or exiting the process,
  * while production wires the real adapters through defaultUpgradeDeps. This mirrors the HealthDeps pattern in health.ts: a typed interface, a module-const
  * default, and a defaulted parameter.
  */

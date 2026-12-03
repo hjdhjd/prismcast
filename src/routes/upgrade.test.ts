@@ -2,11 +2,11 @@
  *
  * upgrade.test.ts: Unit tests for the upgrade routes in upgrade.ts. setupUpgradeEndpoint registers GET /upgrade/info and POST /upgrade.
  *
- * The GET rows share one server, which runs on the real dependencies and covers only the GET /upgrade/info JSON envelope, including both the success and failure
+ * The GET rows share one server, which runs on the real dependencies and covers only the GET /upgrade/info JSON envelope, including the success and failure
  * branches of fetchLatestVersion, mocked at the fetch boundary.
  *
  * The whole POST decision tree runs on an injected UpgradeDeps: the non-upgradeable guard, the refusals while an upgrade waits on its restart and while an
- * install runs, the dispatch of the detected InstallInfo, both UpgradeStep kinds, and the failed-command path, each with its own shutdown expectation. Each POST
+ * install runs, the dispatch of the detected InstallInfo, every UpgradeStep kind, and the failed-command path, each with its own shutdown expectation. Each POST
  * row boots a server of its own, because the route's mark of a running install outlives a successful one, so a server shared across rows would refuse every
  * row after the first success. Injecting the boundary is what makes those branches testable at all - running them for real would invoke a package manager and
  * exit the process. Actually installing anything remains e2e territory.
@@ -501,7 +501,7 @@ describe("scheduleShutdownAfterUpgrade", () => {
     assert.deepEqual(rig.relaunches, [false], "the upgrade's one sequence call declines the relaunch step");
   });
 
-  test("the default dependencies wire the shutdown and the service probe to their own modules' functions", () => {
+  test("the default dependencies wire the shutdown, the service probe and the owed restart's mark and its read to their own modules' functions", () => {
 
     assert.equal(defaultUpgradeDeps.scheduleShutdown, scheduleShutdownAfterUpgrade, "the default dependencies' shutdown is the upgrade's own exit");
     assert.equal(defaultUpgradeDeps.isRunningAsService, isRunningAsService, "the default dependencies' service probe is the utilities' own");

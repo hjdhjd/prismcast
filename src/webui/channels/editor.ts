@@ -11,6 +11,7 @@ import { failureOutcomes, failureSentence, readAnswer, refusalSentence, requestA
 import { saveTagDropdownIfChanged, tagDropdownKey } from "./tagDropdown.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { ChannelPatch } from "../kit/channelTable.ts";
+import { FOOT_HEIGHT_PROPERTY } from "../../routes/config/vocabulary.shared.ts";
 import type { Markup } from "../../utils/markup.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { QUESTION_IDS } from "../../routes/root/question.shared.ts";
@@ -19,7 +20,7 @@ import type { UndoableAnswer } from "../../routes/config/http/envelope.shared.ts
 import { askDiscardChanges } from "../kit/question.ts";
 import { dropdowns } from "../kit/dropdowns.ts";
 import { hideAddForm } from "./addForm.ts";
-import { keepFootHeight } from "../kit/footHeight.ts";
+import { keepHeightProperty } from "../kit/heightProperty.ts";
 import { offerChannelsUndo } from "./tags.ts";
 import { processServiceDisplays } from "../kit/render.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
@@ -309,19 +310,21 @@ async function fetchEditForm(key: string): Promise<EditFormAnswer> {
 }
 
 /* Set what a form just placed needs and its markup does not hold: the view, its icons, the listener that keeps a row's suggestions on its address and Next Tune
- * Tries on the Automatic Ranking select, which goes with the form node, and the measure of its foot's height, which its focus rule reads. The page's dispatcher
- * carries no input event, so the form listens for it, and a select fires one as its value changes. A row's suggestions run as it expands, so a form with its rows
- * closed asks the discovery route for nothing. The foot's measure starts once the tab is set, because the tab decides which of the foot's buttons show, so the
- * height it writes as it starts is the one the focus restored below reads. It ends itself once the form leaves the shell, so a hide, a reload's new form and the
- * row's removal each end it with no call of their own.
+ * Tries on the Automatic Ranking select, which goes with the form node, and the measure of its foot's height, written on the shell's content, whose room at its
+ * foot reads it. The page's dispatcher carries no input event, so the form listens for it, and a select fires one as its value changes. A row's suggestions run
+ * as it expands, so a form with its rows closed asks the discovery route for nothing. The foot's measure starts once the tab is set, because the tab decides
+ * which of the foot's buttons show, so the height it writes as it starts is the one the focus restored below reads. It ends itself once the form leaves the
+ * shell, so a hide, a reload's new form and the row's removal each end it with no call of their own.
  */
 function settleEditForm(form: HTMLFormElement, view: EditFormView, isFirstOpen: boolean): void {
+
+  const content = pageElement("#channel-editor-content", HTMLElement);
 
   setEditorTab(form, view.tab);
 
   if(pageSignal) {
 
-    keepFootHeight(elementIn(form, ".form-buttons", HTMLElement), { holder: form, signal: pageSignal, writeAtStart: true });
+    keepHeightProperty(elementIn(form, ".form-buttons", HTMLElement), { holder: content, property: FOOT_HEIGHT_PROPERTY, signal: pageSignal, writeAtStart: true });
   }
 
   for(const row of sourceRowsOf(form)) {
@@ -332,7 +335,7 @@ function settleEditForm(form: HTMLFormElement, view: EditFormView, isFirstOpen: 
     }
   }
 
-  pageElement("#channel-editor-content", HTMLElement).scrollTop = view.scroll;
+  content.scrollTop = view.scroll;
   processServiceDisplays();
   form.addEventListener("input", (event) => {
 

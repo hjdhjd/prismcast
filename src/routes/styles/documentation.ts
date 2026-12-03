@@ -3,10 +3,10 @@
  * documentation.ts: The rules of the pages layer for Help: its list beside the view it shows, its home, a piece's title, steps, note, Related line and Previous
  * and Next, the reference tables in their scroll box, and the API Reference's index.
  */
+import { PANEL_BLOCK_INSET, selectedTabSelector } from "./frame.ts";
 import { HELP_HOME } from "../root/help/outline.shared.ts";
 import { HELP_PIECE_GROUP } from "../root/tabGroups.shared.ts";
 import { MEDIA } from "./widths.ts";
-import { selectedTabSelector } from "./frame.ts";
 
 /**
  * Generates the documentation's rules in the pages layer.
@@ -44,9 +44,9 @@ export function generateDocumentationStyles(): string {
     ".help-piece { display: none; max-width: 700px; }",
     selectedTabSelector(HELP_PIECE_GROUP, (id) => "#" + HELP_PIECE_GROUP.panelPrefix + id) + " { display: block; }",
     ".help-home { max-width: none; }",
-    ".help-lead { margin: 0 4px; color: var(--text-secondary); font-size: var(--type-row); }",
+    ".help-lead { margin: 0 " + PANEL_BLOCK_INSET + "; color: var(--text-secondary); font-size: var(--type-row); }",
     ".help-home-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; }",
-    ".help-home-title { margin: 24px 4px 12px; color: var(--text-heading); font-size: var(--type-title); }",
+    ".help-home-title { margin: 24px " + PANEL_BLOCK_INSET + " 12px; color: var(--text-heading); font-size: var(--type-title); }",
     ".help-path, .help-troubles { margin: 0; padding: 0; list-style: none; }",
     ".help-path li + li, .help-troubles li + li { border-top: 1px solid var(--border-hairline); }",
     ".help-path a, .help-home-link { display: flex; align-items: center; gap: 14px; box-sizing: border-box; width: 100%; padding: 13px 18px; border: none; " +

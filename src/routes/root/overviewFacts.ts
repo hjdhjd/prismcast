@@ -25,10 +25,10 @@ import { readGetStartedSteps } from "./overviewFacts.shared.ts";
  * with no health event and which each login's stop observer announces; when a write of channels.json lands, which the channels write's observer announces; when
  * a write of profiles.json lands, which can move the service a custom profile's or a mapped domain's source belongs to and so the channels the playlist lists
  * and the names the services carry, which the profile write's listeners announce; when the update check records a release, which its observer announces; when a
- * launch that yields a ready browser has noted its Chrome's version, which the browser's ready observer announces; and when an upgrade from the page leaves this
- * server owing a restart, which markUpgradeRestartOwed announces. The bridge refreshes on the health event, the upgrade route marks the owed restart, and the
- * composition root wires refreshOverviewFacts to the others. The service list's own observer stays out, because it hears no reorder and runs before the list is
- * committed.
+ * launch reads its Chrome's version, a launch that then fails among them, which the browser's version observer announces at the read; and when an upgrade from
+ * the page leaves this server owing a restart, which markUpgradeRestartOwed announces. The bridge refreshes on the health event, the upgrade route marks the
+ * owed restart, and the composition root wires refreshOverviewFacts to the others. The service list's own observer stays out, because it hears no reorder and
+ * runs before the list is committed.
  *
  * The update on offer is the one readUpdateOnOffer answers, which the facts, What's new and Check read alike, so the restart an upgrade leaves owed takes the
  * update off the bar, Needs attention, What's new and Check together, and none of them offers the installed release a second time. readOwedUpgrade answers the

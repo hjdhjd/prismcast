@@ -19,6 +19,21 @@ export const TAB_BAR_FOOT = "max(18px, env(safe-area-inset-bottom))";
  */
 export const PHONE_SCROLL_FOOT = "calc(80px + " + TAB_BAR_FOOT + ")";
 
+// The height of the bar's line, which the brand and the tab bar stand at, and of the hairline beneath the bar.
+const BAR_LINE = "58px";
+const BAR_HAIRLINE = "1px";
+
+/**
+ * The bar's height while everything it holds stands on one line: its line over its hairline.
+ */
+export const BAR_ONE_LINE_HEIGHT = "calc(" + BAR_LINE + " + " + BAR_HAIRLINE + ")";
+
+/**
+ * The room the page keeps clear at the window's top as it scrolls a control into view at each width, so the control never stands under the bar, each width's
+ * figure sized as the bar's rules state.
+ */
+export const BAR_SCROLL_ROOM = { narrowWindow: "158px", phone: "226px", wide: "174px" } as const;
+
 /**
  * The selector of the chip that opens a dropdown of the status group, by the dropdown's class.
  * @param dropdown - The dropdown's class.
@@ -50,10 +65,10 @@ export function generateBarStyles(): string {
      * stands under the bar: each band's figure is the bar's height at the band's narrowest width with every chip showing, their longest words wrapping the alerts
      * onto lines of their own, and the room the focus ring takes past it added, its outline and its offset.
      */
-    ":root { scroll-padding-top: 174px; }",
+    ":root { scroll-padding-top: " + BAR_SCROLL_ROOM.wide + "; }",
     ".header { position: sticky; top: 0; z-index: 10; display: flex; flex-wrap: wrap; align-items: flex-start; column-gap: 22px; padding: 0 28px; " +
-      "border-bottom: 1px solid var(--border-hairline); background: var(--surface-bar); backdrop-filter: saturate(180%) blur(20px); }",
-    ".brand, .tab-bar { display: flex; flex: none; align-items: center; min-height: 58px; }",
+      "border-bottom: " + BAR_HAIRLINE + " solid var(--border-hairline); background: var(--surface-bar); backdrop-filter: saturate(180%) blur(20px); }",
+    ".brand, .tab-bar { display: flex; flex: none; align-items: center; min-height: " + BAR_LINE + "; }",
 
     // The brand: the mark and the name at the title step.
     ".brand { gap: 10px; color: var(--text-heading); font-size: var(--type-title); font-weight: 650; letter-spacing: -0.01em; }",
@@ -148,7 +163,8 @@ export function generateBarStyles(): string {
     /* At a phone's width the bar narrows its gutters and draws on the opaque sunken surface, since a blur would make the bar the containing block of the tab bar
      * it holds, which stands fixed at the window's foot. The brand's name gives way to its mark from the narrow window on, kept for a screen reader.
      */
-    MEDIA.narrowWindow + " { .header { column-gap: 14px; } .brand-name { " + SCREEN_READER_ONLY + " } :root { scroll-padding-top: 158px; } }",
+    MEDIA.narrowWindow + " { .header { column-gap: 14px; } .brand-name { " + SCREEN_READER_ONLY + " } " +
+      ":root { scroll-padding-top: " + BAR_SCROLL_ROOM.narrowWindow + "; } }",
 
     /* On a phone the tab bar stands at the window's foot over a hairline, each tab its icon above its label at the mark step, the selected one in the accent, and
      * keeps the room the safe area needs beneath its labels. Every tab stands whole inside a window as narrow as 320 pixels: a tab shrinks to its longest word
@@ -158,7 +174,7 @@ export function generateBarStyles(): string {
      * of the tab bar when it opens under its button, scrolling inside itself when it is taller, and takes the room above its button when it opens above it, where
      * the shared menu's placement above a button states its own height.
      */
-    MEDIA.phone + " { :root { scroll-padding-block: 226px " + PHONE_SCROLL_FOOT + "; } " +
+    MEDIA.phone + " { :root { scroll-padding-block: " + BAR_SCROLL_ROOM.phone + " " + PHONE_SCROLL_FOOT + "; } " +
       ".header { column-gap: 10px; padding: 0 16px; background: var(--surface-sunken); backdrop-filter: none; } " +
       ".tab-bar { position: fixed; inset: auto 0 0; z-index: 10; align-items: flex-start; justify-content: space-around; min-height: 0; " +
       "padding: 6px 4px " + TAB_BAR_FOOT + "; border-top: 1px solid var(--border-hairline); background: var(--surface-tab-bar); backdrop-filter: blur(20px); } " +

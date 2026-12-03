@@ -31,14 +31,15 @@ const MARKS: Readonly<Record<SourceLineMark, { readonly color: string; readonly 
   up: { color: "var(--interactive-primary)", glyph: ARROW_UP }
 };
 
-/* The room a focused control keeps above the editor's foot is the foot's height, measured as it stands however many lines it takes, plus the ring's room, the
- * foot standing at the edge of the content's scroll with no room kept clear beneath it. The figures the rule keeps are the height before the foot is first
- * measured and the ring's room. That height is the one-line foot's: its 1px hairline, 12px of its padding above and beneath, and a button's 7px of padding above
- * and beneath around its line, the body's 1.45 line height over the control step's 13px at the default text size, which makes 57.85px, held as 58px. The ring's
- * room is 6px, which with that height keeps a focused control 64px above the content's edge over a one-line foot.
+/* The room the dialog's content keeps clear at its foot while it holds the editor is the foot's height, measured as it stands however many lines it takes, plus
+ * the ring's room, the foot standing at the edge of the content's scroll. The figures the rule keeps are the height before the foot is first measured and the
+ * ring's room. That height is the one-line foot's: its 1px hairline, 12px of its padding above and beneath, and a button's 7px of padding above and beneath
+ * around its line, the body's 1.45 line height over the control step's 13px at the default text size, which makes 57.85px, held as 58px. The ring's room is
+ * 6px, which with that height keeps a focused control 64px above the content's edge over a one-line foot.
  */
 const EDITOR_FOOT_ONE_LINE = "58px";
-const EDITOR_FOOT_RING_ROOM = "6px";
+
+export const EDITOR_FOOT_RING_ROOM = "6px";
 
 /**
  * Reads an icon's markup as an image the sheet can lay as a mask, an SVG document of its own with its namespace, carried in the address itself.
@@ -143,13 +144,15 @@ export function generateChannelEditorStyles(): string {
     ".source-foot-line { margin: 12px 0 0; color: var(--text-secondary); font-size: var(--type-hint); }",
 
     /* The foot stays in reach while a long tab scrolls, drawn as the dialog's own foot: across the dialog's width under the hairline, at the content's end. Its
-     * tab's leading act stands first and the closing pair at its end, which takes a line of its own beneath the leading act in a narrow dialog. A control the
-     * keyboard focuses is scrolled to stand above the foot with room for its ring, where the browser would leave it beneath the foot at the content's edge.
+     * tab's leading act stands first and the closing pair at its end, which takes a line of its own beneath the leading act in a narrow dialog. While the
+     * dialog's content holds the form, it keeps the foot's height and room for the ring clear at its foot, so a control the keys reach is scrolled to stand
+     * above the foot, where the browser would leave it beneath the foot at the content's edge. The room stands on the content, the box that scrolls the form,
+     * because a browser's focus scroll honors the scroller's own scroll padding where it can pass over a control's scroll margin.
      */
     ".channel-editor-form .form-buttons { position: sticky; bottom: -" + String(DIALOG_CONTENT_END) + "px; z-index: 1; margin: 20px -" + String(DIALOG_GUTTER) +
       "px -" + String(DIALOG_CONTENT_END) + "px; padding: 12px 16px; border-top: 1px solid var(--border-hairline); background: var(--surface-overlay); }",
-    ".channel-editor-form :focus-visible { scroll-margin-bottom: calc(var(" + FOOT_HEIGHT_PROPERTY + ", " + EDITOR_FOOT_ONE_LINE + ") + " + EDITOR_FOOT_RING_ROOM +
-      "); }",
+    ".wizard-content:has(.channel-editor-form) { scroll-padding-bottom: calc(var(" + FOOT_HEIGHT_PROPERTY + ", " + EDITOR_FOOT_ONE_LINE + ") + " +
+      EDITOR_FOOT_RING_ROOM + "); }",
     ".form-buttons-end { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }"
   ].join("\n");
 }

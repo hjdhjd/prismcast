@@ -5,8 +5,8 @@
  */
 
 /* A piece's id is the last part of its address ("#help/add-to-plex"), the id of its panel past the group's prefix, and the id of its heading, so an address
- * naming the id alone opens the piece as the address of an element does. The API section's pieces keep the ids the API Reference's sections carried, so a
- * bookmark of a section opens its piece, and its first piece's id is the API Reference tab's, so "#api" opens it.
+ * naming the id alone opens the piece as the address of an element does. The API section's pieces take the ids of the API's addresses, "#api" and
+ * "#api-<group>", so a bookmark of one opens its piece, and "#api" opens the section's first piece, whose id it is.
  */
 
 // Help's sections in the order its list shows them. A section's groups each hold pieces, and a group with no title is the only one its section holds.

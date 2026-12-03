@@ -4,10 +4,9 @@
  * of the address and for no history write, so the rows hold that the page writes its address through the history alone: a tab press, a subtab press and a
  * followed link within the page each add the address of the whole view they open as a history entry with no navigation, a second press on the tab shown adds
  * none, Back and Forward move between those entries with no new document, each showing the view its entry names, a fresh load writes its tab in place of its
- * own entry, a load at a section of the API Reference opens Help at the section's piece, a followed link to a section moves the page and the keyboard to it,
- * and a
- * press with a modifier key held is left to the browser. A navigation of the address fires popstate and hashchange, and a history write fires neither, so each
- * row hears every popstate and hashchange through a script the page runs ahead of every document's own, and counts the documents the page loads.
+ * own entry, a load at a section of the API Reference opens Help at the section's piece, a followed link to a section moves the page and the keyboard to it, and a press
+ * with a modifier key held is left to the browser. A navigation of the address fires popstate and hashchange, and a history write fires neither, so each row hears every
+ * popstate and hashchange through a script the page runs ahead of every document's own, and counts the documents the page loads.
  */
 import { CHANNELS_SUBTAB_GROUP, HELP_PIECE_GROUP, MAIN_TAB_GROUP } from "../../src/routes/root/tabGroups.shared.ts";
 import { describe, test } from "node:test";

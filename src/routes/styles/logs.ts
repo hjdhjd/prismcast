@@ -3,6 +3,7 @@
  * logs.ts: The rules of the pages layer for Logs: its controls on one line, and the log viewer, dark in every mode and filling the window beneath them.
  */
 import { MAIN_TAB_GROUP } from "../root/tabGroups.shared.ts";
+import { PANEL_BLOCK_INSET } from "./frame.ts";
 
 // The root element while Logs is the main tab it selects.
 const ON_LOGS = ":root[" + MAIN_TAB_GROUP.attribute + "=\"logs\"]";
@@ -23,7 +24,7 @@ export function generateLogsStyles(): string {
     ON_LOGS + " #" + MAIN_TAB_GROUP.panelPrefix + "logs { display: flex; flex: auto; flex-direction: column; width: 100%; }",
 
     // The controls on one line that wraps: the level's label beside its segmented control, Reload History, and the stream's state at the line's end.
-    ".log-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 4px 16px; }",
+    ".log-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 " + PANEL_BLOCK_INSET + " 16px; }",
     ".log-level { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }",
     ".log-level-label { color: var(--text-secondary); font-size: var(--type-control); font-weight: 600; }",
     ".log-stream-state { margin-left: auto; font-size: var(--type-control); font-weight: 500; white-space: nowrap; }",

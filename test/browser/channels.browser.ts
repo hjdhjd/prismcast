@@ -3,8 +3,10 @@
  * channels.browser.ts: The Channels tab's table and its editor in the installed Google Chrome, where the page's own stylesheet decides what shows. The rows hold
  * what the page does that turns on a row or a control the sheet hides: the focus a carry hands to the nearest shown row, by a kit call, a Disable, a tag save and
  * an editor save under the Tags filter, the tag menu closing beside a row the filter hides, the Actions column's width and its heading's fill over a heading
- * beneath it, the headings in view once the table scrolls, a cell Tab reaches standing clear of the column, the add form's Show Advanced Options labels, the
- * editor's Reset and Revert on their own tabs and a control Tab reaches standing above its foot, and the table at a phone's width.
+ * beneath it, a cell Tab reaches standing clear of the column and a Tab through the open add form leaving the page's pan where it stands, the headings stuck
+ * under the bar once the page scrolls and pans the table, at an upright tablet's width and at a phone's, and following the bar as it grows, the bar and the
+ * tab's other blocks holding their place on a pan, the add form's Show Advanced Options labels, the editor's Reset and Revert on their own tabs, a control
+ * Tab reaches standing above its foot and the room its content keeps clear for the foot, and the table at a phone's width.
  *
  * The page is served over the page-test catalog (test/helpers/catalog.helpers.ts), so the table holds the ae, abc, cnn and nbc rows in that order, and every
  * PrismCast value import is dynamic, after the swap. A row reaches a kit function the page calls from inside its own flows through pageModule, which imports the
@@ -25,14 +27,18 @@ const { PHONE, openChannelEditor, openRow, pageModule, settleFrames, showEveryCo
 const { ACTIONS } = await import("../../src/routes/clientActions.shared.ts");
 const { buildChannelTablePatch } = await import("../../src/routes/config/channels/table.ts");
 const { disablePredefinedChannels, mutateChannels } = await import("../../src/config/userChannels.ts");
+const { EDITOR_FOOT_RING_ROOM } = await import("../../src/routes/styles/channelEditor.ts");
 
 const chrome = useChrome();
 
-// A wide window, where the channel table's Actions column stands fixed at its card's end.
+// A wide window, where the channel table's Actions column stands fixed at the window's end.
 const WIDE = { height: 900, width: 1280 };
 
-// The most Tabs a row takes through one of Edit Channel's tabs, past the number of controls a tab holds.
-const MAX_EDITOR_STEPS = 60;
+// The height the bar-grown row grows the bar by.
+const BAR_GROWTH = 47;
+
+// The most Tabs a row takes through a form's controls, one of Edit Channel's tabs or the Add New Channel card, past the number of controls each holds.
+const MAX_FORM_STEPS = 60;
 
 /**
  * The selector of a control in a channel's display row.
@@ -73,6 +79,17 @@ function editButton(key: string): string {
 function moreOf(key: string): string {
 
   return inRow(key, "[data-click-action=\"" + ACTIONS.toggleMoreMenu + "\"]");
+}
+
+/**
+ * Opens the add form as a person does, through the Manage Channels menu's Add Channel.
+ * @param row - The row, showing the Channels tab.
+ */
+async function openAddForm(row: BrowserRow): Promise<void> {
+
+  await row.page.click("#manage-channels-btn");
+  await row.page.click("[data-click-action=\"" + ACTIONS.showAddChannelForm + "\"]");
+  await row.page.waitForFunction(() => document.getElementById("add-advanced")?.checkVisibility() ?? false);
 }
 
 /**
@@ -454,22 +471,35 @@ describe("channels/tagDropdown: the tags cell in Chrome", () => {
 
 describe("the channel table's Actions column in Chrome", () => {
 
-  // Reads the width of the Actions column, by abc's actions cell, and the inline end of the card's scroll padding, which keeps that much clear at its end.
-  const actionsRoom = async (row: BrowserRow): Promise<{ column: number; padding: number }> => row.page.evaluate(() => {
+  /* Reads the width of the Actions column, by abc's actions cell, and the inline end of the page's scroll padding, which keeps that much clear at the window's
+   * end: first with the focus where the page leaves it, then with the focus placed with no scroll on abc's Sources button, a control in a cell outside the
+   * column that every row shows with the first columns. The padding's initial value, auto, keeps no room.
+   */
+  const actionsRoom = async (row: BrowserRow): Promise<{ column: number; held: number; idle: number }> => row.page.evaluate((control) => {
 
-    const card = document.querySelector(".channel-table-wrapper");
+    const padding = (): number => {
 
-    return { column: document.querySelector("#display-row-abc > td.col-actions")?.getBoundingClientRect().width ?? 0,
-      padding: card ? parseFloat(getComputedStyle(card).scrollPaddingInlineEnd) : 0 };
-  });
+      const value = getComputedStyle(document.documentElement).scrollPaddingInlineEnd;
 
-  test("on a wide window the Actions column keeps the width the card's scroll keeps clear, and with every column shown a cell reached with Tab " +
+      return (value === "auto") ? 0 : parseFloat(value);
+    };
+    const idle = padding();
+
+    document.querySelector<HTMLElement>(control)?.focus({ preventScroll: true });
+
+    return { column: document.querySelector("#display-row-abc > td.col-actions")?.getBoundingClientRect().width ?? 0, held: padding(), idle };
+  }, inRow("abc", ".sources-cell"));
+
+  // Reads whether the page pans the table sideways, its content wider than the window.
+  const pans = async (row: BrowserRow): Promise<boolean> => row.page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
+
+  test("on a wide window the Actions column keeps the width the page's scroll keeps clear, and with every column shown a cell reached with Tab " +
     "stands clear of it", async () => {
 
-    /* With the columns a person first sees, the table fits its card and the column holds its content's width, the spare width going to the other columns.
-     * Then abc takes a name that runs past its column's room and every column Table options has on shows, so the card scrolls the table sideways beneath the
-     * column, which stands fixed at the card's end. The card is scrolled so abc's Tags button stands beneath the column, as a scroll by the pointer can leave
-     * it, the focus is placed on the Station ID button before it with no scroll, and one Tab moves it to the Tags button, which the card's scroll brings out
+    /* With the columns a person first sees, the table fits the window and the column holds its content's width, the spare width going to the other columns.
+     * Then abc takes a name that runs past its column's room and every column Table options has on shows, so the page pans the table sideways beneath the
+     * column, which stands fixed at the window's end. The page is panned so abc's Tags button stands beneath the column, as a scroll by the pointer can leave
+     * it, the focus is placed on the Station ID button before it with no scroll, and one Tab moves it to the Tags button, which the page's scroll brings out
      * from under the column.
      */
     await using row = await openRow(chrome());
@@ -479,9 +509,10 @@ describe("the channel table's Actions column in Chrome", () => {
 
     const first = await actionsRoom(row);
 
-    assert.ok(await row.page.$eval(".channel-table-wrapper", (card) => card.scrollWidth <= card.clientWidth), "precondition: the table fits its card");
-    assert.ok((first.column > 0) && (Math.abs(first.column - first.padding) < 0.5), "with the first columns the Actions column keeps the width the card's " +
+    assert.equal(await pans(row), false, "precondition: the table fits the window");
+    assert.ok((first.column > 0) && (Math.abs(first.column - first.held) < 0.5), "with the first columns the Actions column keeps the width the page's " +
       "scroll keeps clear, " + JSON.stringify(first));
+    assert.equal(first.idle, 0, "before a control in the table's cells holds the focus the page keeps no room clear at the window's end");
 
     await mutateChannels((data) => {
 
@@ -493,22 +524,21 @@ describe("the channel table's Actions column in Chrome", () => {
 
     const every = await actionsRoom(row);
 
-    assert.ok(await row.page.$eval(".channel-table-wrapper", (card) => card.scrollWidth > card.clientWidth), "precondition: the card scrolls the table sideways");
-    assert.ok(Math.abs(every.column - every.padding) < 0.5, "with every column the Actions column keeps the width the card's scroll keeps clear, " +
+    assert.equal(await pans(row), true, "precondition: the page pans the table sideways");
+    assert.ok(Math.abs(every.column - every.held) < 0.5, "with every column the Actions column keeps the width the page's scroll keeps clear, " +
       JSON.stringify(every));
 
     const beneath = await row.page.evaluate((tags, before, pinned) => {
 
-      const card = document.querySelector(".channel-table-wrapper");
       const button = document.querySelector(tags);
       const column = document.querySelector(pinned);
 
-      if(!card || !(button instanceof HTMLElement) || !column) {
+      if(!(button instanceof HTMLElement) || !column) {
 
         return 0;
       }
 
-      card.scrollLeft += button.getBoundingClientRect().left - column.getBoundingClientRect().left - 20;
+      window.scrollBy({ behavior: "instant", left: button.getBoundingClientRect().left - column.getBoundingClientRect().left - 20, top: 0 });
       document.querySelector<HTMLElement>(before)?.focus({ preventScroll: true });
 
       return button.getBoundingClientRect().right - column.getBoundingClientRect().left;
@@ -538,14 +568,74 @@ describe("the channel table's Actions column in Chrome", () => {
     assert.ok((reached.covered < 0.5) && reached.seen, "the Tags button the Tab reached stands clear of the Actions column, " + JSON.stringify(reached));
   });
 
+  test("at an upright tablet's width with every column on and the Add New Channel card open, a Tab through the card's controls leaves the page's sideways " +
+    "scroll where it stands", async () => {
+
+    /* Every column Table options has on shows, so the page pans the table, and the add form is opened as a person opens it. The focus is placed on the card's
+     * first control with no scroll, at the page's start, and Tab walks the card's controls until the focus leaves it. The card stands inside the window beside
+     * the table, so a Tab inside it that pans the page slides the table away beneath a person filling in the form.
+     */
+    await using row = await openRow(chrome());
+
+    await row.page.setViewport({ height: 1180, width: 820 });
+    await row.load("/#channels");
+    await showEveryColumn(row);
+    await openAddForm(row);
+
+    const range = await row.page.evaluate(() => {
+
+      window.scrollTo({ behavior: "instant", left: 0, top: 0 });
+      document.querySelector<HTMLElement>("#add-channel-form .provider-pill")?.focus({ preventScroll: true });
+
+      return document.documentElement.scrollWidth - document.documentElement.clientWidth;
+    });
+    const panned: string[] = [];
+    let reached = 0;
+    let left = false;
+
+    for(let step = 0; step < MAX_FORM_STEPS; step++) {
+
+      /* eslint-disable no-await-in-loop -- Each Tab moves from the control the Tab before it reached. */
+      await row.page.keyboard.press("Tab");
+      await settleFrames(row);
+
+      const reading = await row.page.evaluate(() => {
+
+        const active = document.activeElement;
+
+        return { inCard: (active !== null) && (document.getElementById("add-channel-form")?.contains(active) ?? false),
+          name: active ? active.tagName.toLowerCase() + (active.id ? "#" + active.id : "") : "", scrolled: window.scrollX };
+      });
+      /* eslint-enable no-await-in-loop */
+
+      if(!reading.inCard) {
+
+        left = true;
+
+        break;
+      }
+
+      reached++;
+
+      if(Math.abs(reading.scrolled) > 0.5) {
+
+        panned.push(reading.name + " stands with the page panned " + String(reading.scrolled) + " pixels.");
+      }
+    }
+
+    assert.ok((range > 100) && (reached > 1) && left, "precondition: the page pans the table, and the Tabs walk the card's controls and leave it, " +
+      JSON.stringify({ range, reached }));
+    assert.deepEqual(panned, [], "no Tab inside the card pans the page");
+  });
+
   test("at an upright tablet's width, with the table scrolled sideways beneath the fixed Actions column, the column's heading carries its cells' fill", async () => {
 
-    /* Past a phone's width the Actions column stands fixed at the card's end, so the table's other headings pass beneath its heading as the card scrolls the
+    /* Past a phone's width the Actions column stands fixed at the window's end, so the table's other headings pass beneath its heading as the page pans the
      * table sideways, as the other cells pass beneath its cells. Each cell of the column lays the card's surface over what passes beneath it, and so must the
      * heading, or the heading beneath shows through its words. The heading must carry the card's own surface, which is what hides the headings passing beneath
      * it, so its fill is read against the card's as well as a cell's, since a column with no fill at all leaves the heading's fill equal to a cell's. Every
-     * column Table options has on shows, so the card scrolls, and the card is scrolled until the Tags heading stands beneath the Actions heading, as a scroll by
-     * the pointer leaves it.
+     * column Table options has on shows, so the page pans the table, and the page is panned until the Tags heading stands beneath the Actions heading, as a
+     * scroll by the pointer leaves it.
      */
     await using row = await openRow(chrome());
 
@@ -566,7 +656,7 @@ describe("the channel table's Actions column in Chrome", () => {
         return null;
       }
 
-      card.scrollLeft += tags.getBoundingClientRect().left - heading.getBoundingClientRect().left;
+      window.scrollBy({ behavior: "instant", left: tags.getBoundingClientRect().left - heading.getBoundingClientRect().left, top: 0 });
 
       const over = heading.getBoundingClientRect();
       const under = tags.getBoundingClientRect();
@@ -583,83 +673,230 @@ describe("the channel table's Actions column in Chrome", () => {
 
 describe("the channel table's headings in Chrome", () => {
 
-  test("at an upright tablet's width, with the table scrolled to its last row and sideways, its headings stay in view", async () => {
+  // Channels of the user's own, which run the table past the room the window leaves it.
+  const addChannels = async (): Promise<void> => mutateChannels((data) => {
+
+    for(let index = 1; index <= 40; index++) {
+
+      data.channels["extra-" + String(index)] = { name: "Extra Channel " + String(index), url: "https://example.test/extra-" + String(index) };
+    }
+  });
+
+  /**
+   * Scrolls the page to the table's last row and pans it sideways by half the window, as a finger or a wheel leaves it, and reads the headings it then shows:
+   * each heading whose middle stands in the window, and where the Actions column stands fixed, its heading and the headings clear of it, since the others pass
+   * beneath it. Each must stand at the bar's foot, in line with its column's cells, and be what the page draws at its middle.
+   * @param row - The row, showing the Channels tab with every column on.
+   * @returns What each heading read does wrong, how far the page panned, how many headings were read, and whether the card's top stands above the bar's foot.
+   */
+  const readHeadings = async (row: BrowserRow): Promise<{ findings: string[]; panned: number; read: number; scrolledPast: boolean }> => {
+
+    await row.page.evaluate(() => {
+
+      document.querySelector(".channel-table tbody tr:last-child")?.scrollIntoView({ block: "end" });
+      window.scrollBy({ behavior: "instant", left: document.documentElement.clientWidth / 2, top: 0 });
+    });
+    await settleFrames(row);
+
+    return row.page.evaluate(() => {
+
+      const bar = document.querySelector(".header")?.getBoundingClientRect();
+      const card = document.querySelector(".channel-table-wrapper")?.getBoundingClientRect();
+      const actions = document.querySelector(".channel-table th.col-actions");
+      const cells = document.querySelector<HTMLTableRowElement>(".channel-table tbody tr:last-child");
+      const width = document.documentElement.clientWidth;
+
+      if(!bar || !card || !actions || !cells) {
+
+        return { findings: ["The bar, the card, the Actions heading or the last row is missing."], panned: 0, read: 0, scrolledPast: false };
+      }
+
+      const fixed = getComputedStyle(actions).right === "0px";
+      const headings = Array.from(document.querySelectorAll<HTMLTableCellElement>(".channel-table thead th")).filter((heading) => {
+
+        const box = heading.getBoundingClientRect();
+        const middle = box.left + (box.width / 2);
+
+        return (box.width > 0) && (middle > 0) && (middle < width) && ((heading === actions) || !fixed || (middle < actions.getBoundingClientRect().left));
+      });
+      const findings = headings.flatMap((heading) => {
+
+        const box = heading.getBoundingClientRect();
+        const cell = cells.cells[heading.cellIndex]?.getBoundingClientRect();
+        const hit = document.elementFromPoint(box.left + (box.width / 2), box.top + (box.height / 2));
+        const name = heading.className || heading.textContent;
+
+        return [
+          ...((Math.abs(box.top - bar.bottom) > 0.5) ? [name + " stands " + String(box.top - bar.bottom) + " pixels off the bar's foot."] : []),
+          ...((!cell || (Math.abs(box.left - cell.left) > 0.5)) ? [name + " stands apart from its column."] : []),
+          ...(((hit === null) || !heading.contains(hit)) ? [name + " is not what the page draws at its middle."] : [])
+        ];
+      });
+
+      return { findings, panned: window.scrollX, read: headings.length, scrolledPast: card.top < bar.bottom };
+    });
+  };
+
+  test("at an upright tablet's width with every column on, after the page scrolls down and pans sideways, every shown heading stands under the bar, in line " +
+    "with its column, and is what the page draws at its middle", async () => {
 
     /* Channels of the user's own run the table past the room the window leaves it, and every column Table options has on shows, so the table is wider than the
-     * window. The last row is scrolled into view, which scrolls whatever holds the table, and the card is scrolled sideways, as a finger or a wheel leaves it.
-     * Each heading whose middle stands in the card's view, the Actions heading among them, must then be what the page draws at its middle, neither scrolled away
-     * nor beneath the bar.
+     * window and the page pans it. The fixed Actions heading is read with the headings clear of it.
      */
     await using row = await openRow(chrome());
 
-    await mutateChannels((data) => {
-
-      for(let index = 1; index <= 40; index++) {
-
-        data.channels["extra-" + String(index)] = { name: "Extra Channel " + String(index), url: "https://example.test/extra-" + String(index) };
-      }
-    });
+    await addChannels();
     await row.page.setViewport({ height: 1180, width: 820 });
     await row.load("/#channels");
     await showEveryColumn(row);
     await settleFrames(row);
 
-    await row.page.evaluate(() => {
+    const reading = await readHeadings(row);
 
-      const card = document.querySelector(".channel-table-wrapper");
+    assert.ok((reading.read > 1) && (reading.panned > 0) && reading.scrolledPast, "precondition: the page scrolls past the card's top and pans the table, " +
+      JSON.stringify(reading));
+    assert.deepEqual(reading.findings, [], "every heading in the window stands under the bar, in line with its column, and is drawn");
+  });
 
-      document.querySelector(".channel-table tbody tr:last-child")?.scrollIntoView({ block: "end" });
-      card?.scrollBy({ left: card.clientWidth / 2 });
-    });
+  test("at a phone's width with every column on, after the page scrolls down and pans sideways, every shown heading stands under the bar, in line with its " +
+    "column, and is what the page draws at its middle, the Actions column scrolling with its row", async () => {
+
+    /* At a phone's width the Actions column scrolls with its row, so after a pan of half the window its cells stand past the window's end, and its heading,
+     * stuck under the bar with the rest of the heading row, must stand over them rather than at the window's edge, where it would read as apart from its column.
+     */
+    await using row = await openRow(chrome());
+
+    await addChannels();
+    await row.page.setViewport(PHONE);
+    await row.load("/#channels");
+    await showEveryColumn(row);
     await settleFrames(row);
 
-    const reading = await row.page.evaluate(() => {
+    const reading = await readHeadings(row);
+    const actionsPast = await row.page.evaluate(() => (document.querySelector(".channel-table tbody tr:last-child > td.col-actions")?.getBoundingClientRect().left ??
+      0) > document.documentElement.clientWidth);
 
-      const card = document.querySelector(".channel-table-wrapper")?.getBoundingClientRect();
-      const actions = document.querySelector(".channel-table th.col-actions")?.getBoundingClientRect();
+    assert.ok((reading.read > 1) && (reading.panned > 0) && reading.scrolledPast && actionsPast, "precondition: the page scrolls past the card's top and pans the " +
+      "table, its Actions cells past the window's end, " + JSON.stringify({ actionsPast, reading }));
+    assert.deepEqual(reading.findings, [], "every heading in the window stands under the bar, in line with its column, and is drawn");
+  });
 
-      if(!card || !actions) {
+  test("on a sideways pan the bar and every block the Channels tab shows beside the table's card and its cap, the Add New Channel card and the Profile " +
+    "Reference panel open among them, hold their place and stand inside the window", async () => {
 
-        return null;
-      }
+    /* Every column Table options has on shows, so the page pans the table, and the Add New Channel card and the Profile Reference panel are opened as a person
+     * opens them. The blocks are read from the page as it is laid out rather than from a list: each shown child of the tab's panel, a child holding the card
+     * giving way to its own shown children, but for the card and the cap, which pan with the table. The bar and each block must stand where they stood once the
+     * page has panned as far as it pans, and inside the window before the pan and after it.
+     */
+    await using row = await openRow(chrome());
 
-      // The headings whose middle stands in the card's view and clear of the Actions heading, which the others pass beneath, with the Actions heading itself.
-      const headings = Array.from(document.querySelectorAll<HTMLElement>(".channel-table thead th")).filter((heading) => {
+    await row.page.setViewport({ height: 1180, width: 820 });
+    await row.load("/#channels");
+    await showEveryColumn(row);
+    await openAddForm(row);
+    await row.page.click("#add-channel-form [data-click-action=\"" + ACTIONS.toggleProfileReference + "\"]");
+    await row.page.waitForFunction(() => document.getElementById("profile-reference")?.checkVisibility() ?? false);
 
-        const box = heading.getBoundingClientRect();
-        const middle = box.left + (box.width / 2);
+    // Reads the bar and each block, by its tag, its id and its classes, with its sides in the window, and how far the page pans.
+    const read = async (): Promise<{ blocks: { left: number; name: string; right: number }[]; range: number; width: number }> => {
 
-        return (box.width > 0) && (heading.classList.contains("col-actions") || ((middle > card.left) && (middle < actions.left)));
+      await settleFrames(row);
+
+      return row.page.evaluate(() => {
+
+        const card = document.querySelector(".channel-table-wrapper");
+        const panel = document.querySelector(".tab-panel:has(.channel-table-wrapper)");
+        const width = document.documentElement.clientWidth;
+        const laidOut = (parent: Element): Element[] => Array.from(parent.children).filter((child) => child.checkVisibility()).flatMap((child) => {
+
+          if((card !== null) && (child !== card) && child.contains(card)) {
+
+            return laidOut(child);
+          }
+
+          return ((child === card) || child.matches(".channel-table-cap")) ? [] : [child];
+        });
+        const named = (block: Element): string => block.tagName.toLowerCase() + (block.id ? "#" + block.id : "") + Array.from(block.classList, (name) => "." + name)
+          .join("");
+        const blocks = [ document.querySelector(".header"), ...(panel ? laidOut(panel) : []) ].filter((block) => block !== null);
+
+        const sides = (block: Element): { left: number; name: string; right: number } => ({ left: block.getBoundingClientRect().left, name: named(block),
+          right: block.getBoundingClientRect().right });
+
+        return { blocks: blocks.map(sides), range: document.documentElement.scrollWidth - width, width };
       });
-      const hidden = headings.filter((heading) => {
+    };
 
-        const box = heading.getBoundingClientRect();
-        const hit = document.elementFromPoint(box.left + (box.width / 2), box.top + (box.height / 2));
+    // The blocks of a reading that run past a side of the window.
+    const runsPast = ({ blocks, width }: Awaited<ReturnType<typeof read>>): string[] => blocks.filter(({ left, right }) => (left < -0.5) || (right > (width + 0.5)))
+      .map(({ name }) => name + " runs past the window.");
 
-        return (hit === null) || !heading.contains(hit);
-      }).map((heading) => heading.className || heading.textContent);
+    await row.page.evaluate(() => { window.scrollTo({ behavior: "instant", left: 0, top: 0 }); });
 
-      return { hidden, read: headings.length, scrolledSideways: (document.querySelector(".channel-table-wrapper")?.scrollLeft ?? 0) > 0 };
-    });
+    const before = await read();
 
-    assert.ok(reading && (reading.read > 1) && reading.scrolledSideways, "precondition: the card scrolls the table sideways and shows headings, " +
-      JSON.stringify(reading));
-    assert.deepEqual(reading.hidden, [], "every heading in the card's view stays in view after the scroll");
+    await row.page.evaluate((left) => { window.scrollTo({ behavior: "instant", left, top: 0 }); }, before.range);
+
+    const after = await read();
+    const moved = before.blocks.filter(({ left }, index) => !(Math.abs((after.blocks[index]?.left ?? Number.NaN) - left) <= 0.5))
+      .map(({ name }) => name + " moved with the pan.");
+
+    assert.ok((before.range > 100) && [ "div#add-channel-form", "div#profile-reference" ].every((block) => before.blocks.some(({ name }) => name.startsWith(block))),
+      "precondition: the page pans the table, and the blocks read hold the open add form and Profile Reference panel, " + JSON.stringify(before));
+    assert.deepEqual([ ...runsPast(before), ...moved, ...runsPast(after) ], [], "the bar and every block beside the table hold their place inside the window");
+  });
+
+  test("the bar grown taller moves the stuck headings down with it", async () => {
+
+    /* The page is scrolled past the card's top, so the heading row stands stuck under the bar, and then the bar grows by a block appended to it, as chips that
+     * wrap onto a line of their own grow it. The page measures the bar as it grows, so the heading row moves down to the bar's new foot rather than standing
+     * under it.
+     */
+    await using row = await openRow(chrome());
+
+    await addChannels();
+    await row.page.setViewport(WIDE);
+    await row.load("/#channels");
+
+    // Reads the bar's foot and the first heading's top, and whether the page draws the heading row at the heading's middle.
+    const stuck = async (): Promise<{ bar: number; drawn: boolean; heading: number }> => {
+
+      await settleFrames(row);
+      await settleFrames(row);
+
+      return row.page.evaluate(() => {
+
+        const heading = document.querySelector(".channel-table thead th")?.getBoundingClientRect();
+        const hit = heading ? document.elementFromPoint(heading.left + (heading.width / 2), heading.top + (heading.height / 2)) : null;
+
+        return { bar: document.querySelector(".header")?.getBoundingClientRect().bottom ?? 0, drawn: (hit?.closest("thead") ?? null) !== null,
+          heading: heading?.top ?? 0 };
+      });
+    };
+
+    await row.page.evaluate(() => { document.querySelector(".channel-table tbody tr:last-child")?.scrollIntoView({ block: "end" }); });
+
+    const first = await stuck();
+
+    assert.ok((Math.abs(first.heading - first.bar) < 0.5) && first.drawn, "precondition: the heading row stands stuck under the bar, " + JSON.stringify(first));
+
+    await row.page.evaluate((height) => {
+
+      const block = document.createElement("div");
+
+      block.style.cssText = "flex: 0 0 100%; height: " + String(height) + "px;";
+      document.querySelector(".header")?.append(block);
+    }, BAR_GROWTH);
+
+    const grown = await stuck();
+
+    assert.ok(grown.bar >= (first.bar + BAR_GROWTH - 0.5), "precondition: the bar grew, " + JSON.stringify({ first, grown }));
+    assert.ok((Math.abs(grown.heading - grown.bar) < 0.5) && grown.drawn, "the heading row moved down to the grown bar's foot, " + JSON.stringify({ first, grown }));
   });
 });
 
 describe("channels/addForm: the Show Advanced Options toggle in Chrome", () => {
-
-  /**
-   * Opens the add form as a person does, through the Manage Channels menu's Add Channel.
-   * @param row - The row, showing the Channels tab.
-   */
-  const openAddForm = async (row: BrowserRow): Promise<void> => {
-
-    await row.page.click("#manage-channels-btn");
-    await row.page.click("[data-click-action=\"" + ACTIONS.showAddChannelForm + "\"]");
-    await row.page.waitForFunction(() => document.getElementById("add-advanced")?.checkVisibility() ?? false);
-  };
 
   // Whether the add form's Show Advanced Options section is open, and the label its summary shows: the text of each label Chrome renders for the section's state.
   const readAdvanced = async (row: BrowserRow): Promise<[ boolean, string ]> => row.page.evaluate((): [ boolean, string ] => [
@@ -792,7 +1029,7 @@ describe("channels/editor: the channel editor in Chrome", () => {
       await row.page.click(button);
       await row.page.focus(button);
 
-      for(let step = 0; step < MAX_EDITOR_STEPS; step++) {
+      for(let step = 0; step < MAX_FORM_STEPS; step++) {
 
         await row.page.keyboard.press("Tab");
 
@@ -825,6 +1062,50 @@ describe("channels/editor: the channel editor in Chrome", () => {
 
     assert.ok(scrolled > 0, "precondition: the Tabs scroll the editor's content past its first screen");
     assert.deepEqual(covered, [], "every control the Tab reaches stands above the foot");
+  });
+
+  test("at a phone's width Edit Channel's content keeps clear at its foot the foot's height past one line and the ring's room, and another dialog's content " +
+    "keeps no room there", async () => {
+
+    /* The editor's content scrolls the form, so the room a control the keys reach keeps above the foot is the content's own bottom scroll padding: the foot's
+     * measured height and the ring's room. abc carries a change of its own, so Details' foot holds Revert to Defaults, and in a phone's narrow dialog the
+     * closing pair takes a line beneath it, so the room is read against a foot taller than one line. Manage Tags is drawn in the same shell and holds no
+     * editor, so its content keeps no room at its foot. The padding's initial value, auto, keeps no room.
+     */
+    await using row = await openRow(chrome());
+
+    const padding = async (content: string): Promise<number> => row.page.evaluate((selector) => {
+
+      const box = document.querySelector(selector);
+      const value = box ? getComputedStyle(box).scrollPaddingBottom : "";
+
+      return (value === "auto") ? 0 : parseFloat(value);
+    }, content);
+
+    await mutateChannels((data) => {
+
+      data.channels["abc"] = { name: "ABC Custom Name" };
+    });
+    await row.page.setViewport(PHONE);
+    await row.load("/#channels");
+    await openChannelEditor(row, "#display-row-abc");
+    await settleFrames(row);
+
+    const foot = await row.page.evaluate((form) => ({ height: document.querySelector(form + " .form-buttons")?.getBoundingClientRect().height ?? 0,
+      lines: new Set(Array.from(document.querySelectorAll(form + " .form-buttons button"), (button) => button.getBoundingClientRect())
+        .filter(({ height }) => height > 0).map(({ top }) => Math.round(top))).size }), FORM);
+    const editor = await padding("#channel-editor-content");
+
+    assert.ok(foot.lines > 1, "precondition: the foot stands past one line, " + JSON.stringify(foot));
+    assert.ok(Math.abs(editor - (foot.height + parseFloat(EDITOR_FOOT_RING_ROOM))) < 0.5, "Edit Channel's content keeps the foot's height and the ring's room " +
+      "clear at its foot, " + JSON.stringify({ editor, foot }));
+
+    await row.load("/#channels");
+    await row.page.click("#manage-channels-btn");
+    await row.page.click("[data-click-action=\"" + ACTIONS.openTagManager + "\"]");
+    await row.page.waitForFunction(() => (document.getElementById("tag-manager-modal") as HTMLDialogElement | null)?.open ?? false);
+
+    assert.equal(await padding("#tag-manager-modal .wizard-content"), 0, "Manage Tags' content keeps no room at its foot");
   });
 });
 

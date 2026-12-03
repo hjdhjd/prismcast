@@ -70,6 +70,37 @@ describe("the Overview's live cards", () => {
     assert.match(String(ctx.evaluate("document.getElementById('overview-status').textContent")), /3 things need your attention/, "the status line counts all three");
   });
 
+  test("What's new opened from Needs attention's update row closes onto the row's new What's new after a facts event writes the row again, not onto the bar's " +
+    "Update chip", async () => {
+
+    /* The bar's Update chip carries the same act as the row's What's new and stands first in the document, so a close that looked in the document alone would
+     * hand the keyboard to the bar. A facts event writes the rows again while What's new stands, which takes the button that opened it off the page, and the
+     * close looks for its counterpart in the place that button stood in first.
+     */
+    await using ctx = await openLandingPage();
+    const facts: OverviewFacts = { ...FIRST_RUN, getStartedDone: true, update: "1.1.0" };
+    const whatsNew = "document.querySelector('.overview-attention-update [data-click-action=\"open-changelog-modal\"]')";
+
+    ctx.evaluate(dispatch("snapshot", { loginChecks: [], overviewFacts: facts, streams: [], system: SYSTEM }));
+    routeFetch(ctx, { "/version/changelog": { body: { displayVersion: "1.1.0", items: ["A change."], updateAvailable: true } } });
+    ctx.evaluate("window.harnessOpener = " + whatsNew + "; window.harnessOpener.focus(); window.harnessOpener.click();");
+    await ctx.flushAsync();
+
+    assert.equal(dialogOpen(ctx, "changelog-modal"), true, "precondition: the row's What's new opens");
+    assert.equal(ctx.evaluate("document.querySelectorAll('#header-fact-chips .header-chip-update').length"), 1,
+      "precondition: the bar shows its Update chip, ahead of the row in the document");
+
+    ctx.evaluate(dispatch("overviewFacts", { ...facts, restartPending: [{ label: "Port", path: "server.port" }] }));
+
+    assert.equal(ctx.evaluate("window.harnessOpener.isConnected"), false, "precondition: the facts event wrote the row again");
+
+    ctx.evaluate("document.querySelector('#changelog-modal .wizard-close').click()");
+    await ctx.flushAsync();
+
+    assert.equal(dialogOpen(ctx, "changelog-modal"), false, "precondition: What's new closes");
+    assert.equal(ctx.evaluate("document.activeElement === " + whatsNew), true, "the close hands the focus to the row's new What's new");
+  });
+
   test("Get started ticks each step from the facts and leaves once they are done, and once its Hide was pressed", async () => {
 
     await using ctx = await openLandingPage();

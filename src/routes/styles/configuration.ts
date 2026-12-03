@@ -6,12 +6,12 @@
  * for the streams to end.
  */
 import { CHEVRON, CHEVRON_OPEN } from "./marks.ts";
-import { PHONE_SCROLL_FOOT, TAB_BAR_FOOT } from "./bar.ts";
-import { CONFIG_SUBTAB_GROUP } from "../root/tabGroups.shared.ts";
-import { FOOT_HEIGHT_PROPERTY } from "../config/vocabulary.shared.ts";
+import { CONFIG_SUBTAB_GROUP, MAIN_TAB_GROUP } from "../root/tabGroups.shared.ts";
+import { PANEL_BLOCK_INSET, selectedTabSelector } from "./frame.ts";
 import { MEDIA } from "./widths.ts";
 import { NO_TEXT_SELECTION } from "./base.ts";
-import { selectedTabSelector } from "./frame.ts";
+import { SAVE_BAR_HEIGHT_PROPERTY } from "../config/vocabulary.shared.ts";
+import { TAB_BAR_FOOT } from "./bar.ts";
 
 // The name of the container a card of settings is, whose width its rows lay out for.
 const SETTING_ROWS_CONTAINER = "setting-rows";
@@ -25,23 +25,27 @@ const SAVE_BAR_BOTTOM = "calc(18px + env(safe-area-inset-bottom))";
 // The room the save bar keeps above the phone's tab bar, from the window's foot less the tab bar's own room beneath its labels, the tallest the tab bar stands.
 const SAVE_BAR_PHONE_BOTTOM = "calc(87px + " + TAB_BAR_FOOT + ")";
 
-/* The room a focused control keeps above the save bar is the bar's height, measured as it stands, plus the bar's distance above the edge the page keeps clear as it
- * scrolls a control into view, plus the ring's room. The figures the rule keeps are the height before the bar is first measured and the ring's room. That height
- * is the one-line bar's: 8px of the bar's padding above and beneath, 7px of a button's above and beneath, and a button's line, the body's 1.45 line height over
- * the control step's 13px at the default text size, which makes 48.85px, held as 49px. The ring's room is 13px, which with that height and the bar's 18px
- * offset keeps a focused control 80px above the window's foot over a one-line bar wider than a phone.
+/* The room the page keeps clear at the window's foot while the save bar shows is the bar's height, measured as it stands, plus the bar's distance above the
+ * window's foot, plus the ring's room. The figures the rule keeps are the height before the bar is first measured and the ring's room. That height is the
+ * one-line bar's: 8px of the bar's padding above and beneath, 7px of a button's above and beneath, and a button's line, the body's 1.45 line height over the
+ * control step's 13px at the default text size, which makes 48.85px, held as 49px. The ring's room is 13px, which with that height and the bar's 18px offset
+ * keeps a focused control 80px above the window's foot over a one-line bar wider than a phone.
  */
 const SAVE_BAR_ONE_LINE = "49px";
-const SAVE_BAR_RING_ROOM = "13px";
+
+export const SAVE_BAR_RING_ROOM = "13px";
+
+// The root while it selects the Settings tab and a subtab that shows the save bar, every subtab but Backup, each named through its group's attribute.
+const SAVE_BAR_ROOT = ":root[" + MAIN_TAB_GROUP.attribute + "=\"config\"]:not([" + CONFIG_SUBTAB_GROUP.attribute + "=\"backup\"])";
 
 /**
- * Reads the room a focused control of the form keeps above the save bar.
- * @param offset - The bar's distance above the edge the page keeps clear at the window's foot.
+ * Reads the room the page keeps clear at the window's foot while the save bar shows, so a control the keys reach in the form stands above the bar.
+ * @param offset - The bar's distance above the window's foot.
  * @returns The room, as a CSS length.
  */
 function focusRoom(offset: string): string {
 
-  return "calc(var(" + FOOT_HEIGHT_PROPERTY + ", " + SAVE_BAR_ONE_LINE + ") + " + offset + " + " + SAVE_BAR_RING_ROOM + ")";
+  return "calc(var(" + SAVE_BAR_HEIGHT_PROPERTY + ", " + SAVE_BAR_ONE_LINE + ") + " + offset + " + " + SAVE_BAR_RING_ROOM + ")";
 }
 
 /**
@@ -62,14 +66,14 @@ export function generateConfigurationStyles(): string {
     /* The subtab row holds the subtab bar and, at the row's end, the one Reset to Defaults, which wraps beneath the bar where the row has no room for it beside
      * it, starting at the row's start at a phone's width. The environment notice stands under the row, set further apart from the panel's lede beneath it.
      */
-    ".subtab-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 4px 16px; }",
+    ".subtab-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 " + PANEL_BLOCK_INSET + " 16px; }",
     ".subtab-reset { margin-left: auto; }",
     MEDIA.phone + " { .subtab-reset { margin-left: 0; } }",
     onBackup + ":is(.subtab-reset, .save-bar) { display: none; }",
     ".subtab-row + .warning { margin-bottom: 22px; }",
 
     // Settings' sections, each under its title on a card of its own, and Advanced's on one card, each card the container its rows read.
-    ".settings-section-header { margin: 32px 4px 12px; color: var(--text-heading); }",
+    ".settings-section-header { margin: 32px " + PANEL_BLOCK_INSET + " 12px; color: var(--text-heading); }",
     ".settings-card, .advanced-sections { container: " + SETTING_ROWS_CONTAINER + " / inline-size; }",
 
     /* A setting's row stands in columns: its words, the label over the description and the lines beneath it, then its control's column, the reset ahead of
@@ -124,18 +128,19 @@ export function generateConfigurationStyles(): string {
     /* The count of unsaved settings, Discard Changes, Reset All to Defaults and Save Settings float in a bar at the window's foot, at the form's end, over the
      * settings that scroll beneath it, on the translucent card surface the page blurs beneath, ringed as a card is. A bar wider than the window wraps its end
      * onto a second line, the count in the secondary text beside the acts. On a phone it stands above the tab bar, which keeps the safe area's room, and
-     * elsewhere above the window's own safe area. A control the keys reach in the form is scrolled to stand above the bar, however many lines the bar takes, with
-     * room for its ring. Wider than a phone the page keeps no room clear at the window's foot, so the bar's distance above that edge is its own offset, and on a
-     * phone it is the bar's offset less the room the page keeps clear for the tab bar.
+     * elsewhere above the window's own safe area. While the bar shows, the page keeps clear at the window's foot the bar's height, however many lines the bar
+     * takes, its distance above that foot and room for the ring, so a control the keys reach in the form is scrolled to stand above the bar. The room stands
+     * on the page, the box that scrolls the form, because a browser's focus scroll honors the scroller's own scroll padding where it can pass over a control's
+     * scroll margin. On a phone the bar's distance holds the tab bar's room, so the room stands in place of the one the page keeps clear for the tab bar.
      */
     ".save-bar { position: sticky; bottom: " + SAVE_BAR_BOTTOM + "; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; " +
       "justify-content: flex-end; gap: 8px; width: fit-content; margin: 28px 0 0 auto; padding: 8px; border-radius: var(--radius-card); " +
       "background: var(--surface-save-bar); backdrop-filter: saturate(180%) blur(20px); " +
       "box-shadow: 0 0 0 1px var(--border-hairline), 0 1px 2px var(--shadow-card-near), 0 6px 20px var(--shadow-card-far); }",
     ".save-bar-count { padding-inline: 8px; color: var(--text-secondary); font-size: var(--type-control); }",
-    ".settings-form :focus-visible { scroll-margin-bottom: " + focusRoom(SAVE_BAR_BOTTOM) + "; }",
-    MEDIA.phone + " { .save-bar { bottom: " + SAVE_BAR_PHONE_BOTTOM + "; } .settings-form :focus-visible { scroll-margin-bottom: " +
-      focusRoom("(" + SAVE_BAR_PHONE_BOTTOM + " - " + PHONE_SCROLL_FOOT + ")") + "; } }",
+    SAVE_BAR_ROOT + " { scroll-padding-bottom: " + focusRoom(SAVE_BAR_BOTTOM) + "; }",
+    MEDIA.phone + " { .save-bar { bottom: " + SAVE_BAR_PHONE_BOTTOM + "; } " + SAVE_BAR_ROOT + " { scroll-padding-bottom: " + focusRoom(SAVE_BAR_PHONE_BOTTOM) +
+      "; } }",
 
     // Backup's cards side by side, one above the other on a phone: each card's title, each act's heading and paragraph, then the card's acts on one line.
     ".backup-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 20px; }",
@@ -147,7 +152,7 @@ export function generateConfigurationStyles(): string {
     ".backup-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }",
 
     // The configuration file's path, quiet beneath the panels, the path in the mono stack breaking where it must.
-    ".config-path { margin: 22px 4px 0; color: var(--text-muted); font-size: var(--type-hint); }",
+    ".config-path { margin: 22px " + PANEL_BLOCK_INSET + " 0; color: var(--text-muted); font-size: var(--type-hint); }",
     ".config-path code { padding: 0; background: none; color: var(--text-secondary); overflow-wrap: anywhere; }",
 
     // Restart Required's line that it waits for the streams to end, beneath its sentence, in the muted text.

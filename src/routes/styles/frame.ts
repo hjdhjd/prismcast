@@ -19,6 +19,26 @@ export function selectedTabSelector(group: TabGroup, selectorFor: (id: string) =
   return group.ids.map((id) => ":root[" + group.attribute + "=\"" + id + "\"] " + selectorFor(id)).join(", ");
 }
 
+/**
+ * The gutter a tab's panel keeps inside each side past a phone's width.
+ */
+export const PANEL_GUTTER = "28px";
+
+/**
+ * The narrower gutter a tab's panel keeps inside each side at a phone's width.
+ */
+export const PHONE_PANEL_GUTTER = "16px";
+
+/**
+ * The room a panel's blocks of text, its title and a subtab's lede among them, keep inside the gutter on each side.
+ */
+export const PANEL_BLOCK_INSET = "4px";
+
+/**
+ * The widest a subtab's lede reads at, a comfortable line of text.
+ */
+export const LEDE_WIDTH = "96ch";
+
 // The tabs whose panels hold a table, which earns the whole window, where every other tab keeps a reading width.
 const TABLE_TABS: readonly MainTabId[] = [ "channels", "logs" ];
 
@@ -31,12 +51,12 @@ export function generateFrameStyles(): string {
   return [
 
     // Each tab's panel is the page under the bar, shown while the root element selects its tab: centered in the window at a reading width, its gutters inside it.
-    ".tab-panel { display: none; box-sizing: border-box; max-width: 1140px; margin: 0 auto; padding: 36px 28px 56px; }",
+    ".tab-panel { display: none; box-sizing: border-box; max-width: 1140px; margin: 0 auto; padding: 36px " + PANEL_GUTTER + " 56px; }",
     selectedTabSelector(MAIN_TAB_GROUP, (id) => "#" + MAIN_TAB_GROUP.panelPrefix + id) + " { display: block; }",
     TABLE_TABS.map((id) => "#" + MAIN_TAB_GROUP.panelPrefix + id).join(", ") + " { max-width: 1800px; }",
 
     // A panel opens with its tab's title, which the base layer draws at the page step.
-    ".tab-title { margin: 0 4px 20px; }",
+    ".tab-title { margin: 0 " + PANEL_BLOCK_INSET + " 20px; }",
 
     /* A panel closes with the footer: the version and the links in the muted text at the hint step, centered under the tab's content, each link lighting to the
      * primary text under the pointer, its selector outranking the base link hover's so a link never underlines.
@@ -46,10 +66,11 @@ export function generateFrameStyles(): string {
     ".page-footer a:hover { color: var(--text-primary); text-decoration: none; }",
 
     // A subtab's panel opens with its lede, beneath the subtab row and level with it, in the secondary text, its paragraphs one under the next.
-    ".settings-panel-description { max-width: 96ch; margin: -6px 4px 18px; color: var(--text-secondary); font-size: var(--type-row); }",
+    ".settings-panel-description { max-width: " + LEDE_WIDTH + "; margin: -6px " + PANEL_BLOCK_INSET + " 18px; color: var(--text-secondary); " +
+      "font-size: var(--type-row); }",
     ".settings-panel-description p { margin: 0; }",
 
     // At a phone's width the gutters narrow. The room at a panel's foot is the phone tab bar's, which the bar's rules hold.
-    MEDIA.phone + " { .tab-panel { padding-inline: 16px; padding-top: 22px; } }"
+    MEDIA.phone + " { .tab-panel { padding-inline: " + PHONE_PANEL_GUTTER + "; padding-top: 22px; } }"
   ].join("\n");
 }

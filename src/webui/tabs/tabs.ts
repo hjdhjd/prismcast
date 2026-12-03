@@ -31,8 +31,9 @@ import { stepTabBar } from "../kit/subtabs.ts";
  * write fires no event, so the address listener runs on popstate and hears only what the page did not write: Back and Forward, since every traversal between
  * entries of the document fires popstate, an entry with an equal address included, and a hash typed in the address bar. It shows what the address names,
  * through the switch each subtab bar's feature registers, because each subtab bar's feature stands above the tabs, leaving the scroll to the browser's own
- * restoration, and writes the whole view in place only where the address names less of it. The load's selection, the address listener and the link handler
- * read an address through the one reading in address.ts, so each shows what the others would.
+ * restoration, which Chrome makes before the page shows the entry's view, so the scroll it restores is clamped to the height of the view Back leaves, and it
+ * writes the whole view in place only where the address names less of it. The load's selection, the address listener and the link handler read an address
+ * through the one reading in address.ts, so each shows what the others would.
  *
  * The row step locates the Services tab row a row address names, the login alert's link to a service's automatic login switch, once the tab and its subtab are
  * open, through the locator the Services tab registers, then writes the address back less its row in place of the row address's own history entry, so the row
