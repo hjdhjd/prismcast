@@ -281,10 +281,10 @@ export async function launchWithCaptureExtension(launch: LaunchPort, options: La
     onDisconnected();
   }
 
-  // One install, checked against the id Chrome answers with: an install answered with any other id is a manifest key Chrome ignored.
+  // One install, checked against the id of the extension Chrome answers with: an install answered with any other id is a manifest key Chrome ignored.
   const install = async (): Promise<void> => {
 
-    const id = await browser.installExtension(CAPTURE_EXTENSION_DIRECTORY);
+    const { id } = await browser.installExtension(CAPTURE_EXTENSION_DIRECTORY);
 
     if(id !== CAPTURE_EXTENSION_ID) {
 

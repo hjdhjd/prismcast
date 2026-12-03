@@ -11,7 +11,7 @@
  * the composition directly: the baseline codec's string whatever the GPU and the allowlist would decide for a stream, the probe's own fixed frame rate,
  * keyframe interval, bitrates and bitrate mode whatever the running configuration holds, and the track held to that surface.
  */
-import type { Browser, Page, Target, WebWorker } from "puppeteer-core";
+import type { Browser, Extension, Page, Target, WebWorker } from "puppeteer-core";
 import { CAPTURE_PROBE_TIMEOUT_MESSAGE, probeCaptureOptions, verifyCaptureSystem } from "./setup.ts";
 import { CaptureLaunchError, SHARED_WINDOW_TOPOLOGY } from "../browser/index.ts";
 import type { RecordingSettings, ResolvedEncoder } from "../capture/index.ts";
@@ -184,7 +184,7 @@ describe("verifyCaptureSystem", () => {
     const browser = {
 
       connected: true,
-      installExtension: async (): Promise<string> => extensionId,
+      installExtension: async (): Promise<Pick<Extension, "id">> => ({ id: extensionId }),
       newPage: async (): Promise<Page> => {
 
         const record = { closes: 0, title: "" };

@@ -12,7 +12,7 @@
  * browser double whose service-worker targets the row replaces and whose target wait is the testing layer's target-wait double, and worker doubles that answer
  * the start and the stop, so the lookup it reads is the handle's rather than a double's.
  */
-import type { Browser, Target, WebWorker } from "puppeteer-core";
+import type { Browser, Extension, Target, WebWorker } from "puppeteer-core";
 import { CAPTURE_EXTENSION_ID, CAPTURE_WORKER_URL } from "./launch/extension.ts";
 import { CAPTURE_STREAM_HIGH_WATER_MARK, startTabCapture } from "./recording.ts";
 import type { CaptureBrowser, CaptureExtension, CaptureServer, CaptureStream } from "./index.ts";
@@ -274,7 +274,7 @@ async function launchOverWorkers(targets: () => Target[]): Promise<{ capture: Ca
   const browser = {
 
     connected: true,
-    installExtension: async (): Promise<string> => CAPTURE_EXTENSION_ID,
+    installExtension: async (): Promise<Pick<Extension, "id">> => ({ id: CAPTURE_EXTENSION_ID }),
     once: (event: string, listener: () => void): unknown => emitter.once(event, listener),
     uninstallExtension: async (): Promise<void> => { /* The launch's uninstall has nothing to drop on a double. */ },
 

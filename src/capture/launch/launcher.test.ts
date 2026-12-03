@@ -13,7 +13,7 @@
  * the row's own answer for a worker Chrome stops mid-connect, and reports when that connection closes. Every row ends with its browser disconnected or its
  * launch rejected, which closes its server, so the file holds nothing open once its last row settles.
  */
-import type { Browser, LaunchOptions, Target, WebWorker } from "puppeteer-core";
+import type { Browser, Extension, LaunchOptions, Target, WebWorker } from "puppeteer-core";
 import { CAPTURE_EXTENSION_ABSENT_MESSAGE, CAPTURE_EXTENSION_GONE_MESSAGE, CAPTURE_WORKER_ABSENT_MESSAGE, getCaptureExtension,
   launchWithCaptureExtension } from "./launcher.ts";
 import { CAPTURE_EXTENSION_DIRECTORY, CAPTURE_EXTENSION_ID, CAPTURE_WORKER_URL } from "./extension.ts";
@@ -26,6 +26,9 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { setImmediate as immediate } from "node:timers/promises";
 import { promisify } from "node:util";
+
+// What Chrome answers an install with, as much of it as the launcher reads: the installed extension, carrying its id.
+type InstalledExtension = Pick<Extension, "id">;
 
 // One call the launcher made on the browser double, with its argument.
 type BrowserCall = { readonly method: "extensions" } | { readonly id: string; readonly method: "uninstallExtension" } |
@@ -144,13 +147,15 @@ function makeTarget(url: string, worker: WorkerDouble): Target {
 /**
  * Builds the browser double.
  * @param options - Chrome's answers.
- * @param options.install - What Chrome answers the install at each position in the launch, counted from 0. Answers this extension's id by default.
+ * @param options.install - What Chrome answers the install at each position in the launch, counted from 0. Answers an extension carrying this extension's id
+ *   by default.
  * @param options.targets - The service-worker targets a wait can find and a listing reports. Read afresh on every wait and every listing, so a row can change
  *   what a later lookup finds.
  * @param options.uninstall - What Chrome answers the uninstall. Resolves by default.
  * @returns The double.
  */
-function makeBrowser(options: { install?: (position: number) => Promise<string>; targets: () => Target[]; uninstall?: () => Promise<void> }): BrowserDouble {
+function makeBrowser(options: { install?: (position: number) => Promise<InstalledExtension>; targets: () => Target[];
+  uninstall?: () => Promise<void>; }): BrowserDouble {
 
   const emitter = new EventEmitter();
   // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
@@ -173,11 +178,11 @@ function makeBrowser(options: { install?: (position: number) => Promise<string>;
 
         return new Map();
       },
-      installExtension: async (path: string): Promise<string> => {
+      installExtension: async (path: string): Promise<InstalledExtension> => {
 
         double.calls.push({ method: "installExtension", path });
 
-        return (options.install ?? (async (): Promise<string> => CAPTURE_EXTENSION_ID))(installs++);
+        return (options.install ?? (async (): Promise<InstalledExtension> => ({ id: CAPTURE_EXTENSION_ID })))(installs++);
       },
       once: (event: string, listener: () => void): unknown => emitter.once(event, listener),
       targets: (): Target[] => options.targets(),
@@ -306,7 +311,7 @@ describe("launchWithCaptureExtension", () => {
 
     // An install answered with another id is a manifest key Chrome ignored, and every later lookup by this extension's id would wait for a worker that never comes.
     const foreignId = "abcdefghijklmnopabcdefghijklmnop";
-    const double = makeBrowser({ install: async (): Promise<string> => foreignId, targets: () => [] });
+    const double = makeBrowser({ install: async (): Promise<InstalledExtension> => ({ id: foreignId }), targets: () => [] });
 
     await assert.rejects(launchWithCaptureExtension(async (): Promise<Browser> => double.browser, {}), (error: unknown) => {
 
@@ -319,8 +324,8 @@ describe("launchWithCaptureExtension", () => {
 
     double.disconnect();
 
-    const script = "const browser = { connected: true, installExtension: async () => " + JSON.stringify(foreignId) +
-      ", once: () => browser };\nawait launchWithCaptureExtension(async () => browser, {}).catch(() => null);";
+    const script = "const browser = { connected: true, installExtension: async () => ({ id: " + JSON.stringify(foreignId) +
+      " }), once: () => browser };\nawait launchWithCaptureExtension(async () => browser, {}).catch(() => null);";
 
     assert.equal(await runAlone(script), "exited", "a process whose install was refused holds no server open");
   });
@@ -346,9 +351,9 @@ describe("launchWithCaptureExtension", () => {
       double.disconnect();
     }
 
-    const script = "const browser = { connected: true, installExtension: async () => " + JSON.stringify(CAPTURE_EXTENSION_ID) + ", once: () => browser, " +
-      "uninstallExtension: async () => { throw new Error(\"Chrome did not uninstall the extension.\"); } };\nawait launchWithCaptureExtension(async () => browser, " +
-      "{}).catch(() => null);";
+    const script = "const browser = { connected: true, installExtension: async () => ({ id: " + JSON.stringify(CAPTURE_EXTENSION_ID) + " }), once: () => " +
+      "browser, uninstallExtension: async () => { throw new Error(\"Chrome did not uninstall the extension.\"); } };\nawait launchWithCaptureExtension(async () " +
+      "=> browser, {}).catch(() => null);";
 
     assert.equal(await runAlone(script), "exited", "a process whose uninstall rejected holds no server open");
   });
@@ -360,14 +365,14 @@ describe("launchWithCaptureExtension", () => {
     const refusal = new Error("Chrome did not install the extension.");
     const double = makeBrowser({
 
-      install: async (position: number): Promise<string> => {
+      install: async (position: number): Promise<InstalledExtension> => {
 
         if(position === 1) {
 
           throw refusal;
         }
 
-        return CAPTURE_EXTENSION_ID;
+        return { id: CAPTURE_EXTENSION_ID };
       },
       targets: () => []
     });
@@ -379,7 +384,7 @@ describe("launchWithCaptureExtension", () => {
     double.disconnect();
 
     const script = "let installs = 0;\nconst browser = { connected: true, installExtension: async () => { installs++; if(installs === 2) { throw new Error(" +
-      "\"Chrome did not install the extension.\"); } return " + JSON.stringify(CAPTURE_EXTENSION_ID) + "; }, once: () => browser, uninstallExtension: " +
+      "\"Chrome did not install the extension.\"); } return { id: " + JSON.stringify(CAPTURE_EXTENSION_ID) + " }; }, once: () => browser, uninstallExtension: " +
       "async () => {} };\nawait launchWithCaptureExtension(async () => browser, {}).catch(() => null);";
 
     assert.equal(await runAlone(script), "exited", "a process whose second install rejected holds no server open");
