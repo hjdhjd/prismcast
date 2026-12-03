@@ -5,6 +5,7 @@
 import { serviceRowOf, servicesSection } from "./saveQueue.ts";
 import { ROW_LOCATED_CLASS } from "../../routes/root/rowLanding.shared.ts";
 import { modalDialog } from "../kit/modal.ts";
+import { prefersReducedMotion } from "../kit/motion.ts";
 import { registerRowLocator } from "../tabs/tabs.ts";
 
 /**
@@ -25,7 +26,7 @@ export function showServiceRow(tag: string): void {
     return;
   }
 
-  row.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "center" });
+  row.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "center" });
   row.classList.remove(ROW_LOCATED_CLASS);
 
   // Measuring the row forces the reflow that lets the class's animation start again when it goes back on.

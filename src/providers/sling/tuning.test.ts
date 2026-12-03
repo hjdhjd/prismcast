@@ -2042,7 +2042,7 @@ describe("Sling's guide cache wait", () => {
     const { answer, reading } = await over(syntheticGuide(scroll.row, "zulu"), appendCell);
 
     assert.deepEqual(reading, { atBound: true, beforeBound: true, beforeChange: false, scrollTop: scroll.top }, "the read answered once the cell appeared, not before");
-    assert.deepEqual(answer?.clickTarget, { x: 200, y: 350 }, "at the cell's centre");
+    assert.deepEqual(answer?.clickTarget, { x: 200, y: 350 }, "at the cell's center");
     assert.equal(answer.matchedName, "zulu", "naming the match");
   });
 

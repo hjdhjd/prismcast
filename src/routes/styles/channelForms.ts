@@ -4,8 +4,8 @@
  * add form's card, the service and tag pills, the Profile Reference panel, Manage Tags' rows, Browse Channels and Service Setup.
  */
 import { CHEVRON, CHEVRON_OPEN } from "./marks.ts";
+import { FOCUS_RING, SCREEN_READER_ONLY } from "./base.ts";
 import { MEDIA } from "./widths.ts";
-import { SCREEN_READER_ONLY } from "./base.ts";
 
 /**
  * The widest the add form's card draws its content at, which the Profile Reference panel takes too.
@@ -81,7 +81,7 @@ export function generateChannelFormStyles(): string {
       "border-width: 0 0 2px 2px; transform: translateY(-2px) rotate(-45deg); }",
     ".tag-checkbox-label { position: relative; display: inline-flex; }",
     ".tag-checkbox { " + SCREEN_READER_ONLY + " }",
-    ".tag-checkbox:focus-visible + .badge-tag { outline: 2px solid var(--focus-ring); outline-offset: 2px; }",
+    ".tag-checkbox:focus-visible + .badge-tag { " + FOCUS_RING + " }",
 
     /* The Profile Reference panel shows while its expanded class stands, as a panel at the add form's measure: each category under its title and description,
      * each profile's name in the mono stack above what it does, and the guide to a channel selector set apart by a hairline.

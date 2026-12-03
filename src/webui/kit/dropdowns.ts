@@ -4,6 +4,7 @@
  * beside, the first focus and the focus back, closing every menu, and the keys the open menu reads.
  */
 import type { Nullable } from "../../types/common.shared.ts";
+import { attributeOf } from "./dom.ts";
 import { noteMenuOpened } from "./toast.ts";
 import { tabStops } from "./focus.ts";
 
@@ -16,10 +17,11 @@ import { tabStops } from "./focus.ts";
  *
  * A menu every row shares, the inline tag menu, the source panel and the More menu, names no button as served. A row's button names it from the press that opens
  * it: the button's own action draws the menu for its row and writes popovertarget with the show action and the anchor's name on that button alone, so the
- * browser's activation, which reads popovertarget after the press's handlers, shows the menu there and that button alone reads as expanded. The menu is placed
- * against the named anchor rather than the implicit one, because a patch can rebuild the row under an open menu: the channel table then has the menus move the
- * name and the attributes to the row's control as the patch left it, and the menu follows it, its feature's follow hook drawing from that control what the
- * menu reads from its row, while a menu whose control is gone or hidden closes.
+ * browser's activation, which reads popovertarget after the press's handlers, shows the menu there and that button alone reads as expanded, every other one
+ * stating collapsed through aria-expanded until the menu opens on it. The menu takes that button's label as its name, as a menu one button opens is named by
+ * that button. The menu is placed against the named anchor rather than the implicit one, because a patch can rebuild the row under an open menu: the channel
+ * table then has the menus move the name and the attributes to the row's control as the patch left it, and the menu follows it, its feature's follow hook drawing
+ * from that control what the menu reads from its row, while a menu whose control is gone or hidden closes.
  *
  * A menu's opener is the control the focus goes back to as it closes: a row menu's is a function that finds the row's control anew, recorded at each open, and
  * any other menu's is the button that invokes it. A record stands until the menu's next open writes another, so a control in a menu that has closed still answers
@@ -111,8 +113,11 @@ function openerControl(menu: HTMLElement): Nullable<HTMLElement> {
   return opener ? opener() : invokerOf(menu);
 }
 
-// Write popovertarget with the show action and the anchor's name on a row menu's control alone, taking each off the control that held them, and place the menu
-// against that name.
+/* Write popovertarget with the show action and the anchor's name on a row menu's control alone, taking each off the control that held them, place the menu
+ * against that name, and name the menu by the control's label. A row's control renders collapsed through aria-expanded, which the control named here gives up,
+ * because the browser reports an invoker's state from popovertarget, and which a control the menu leaves takes back, so no control carries aria-expanded beside
+ * popovertarget and each reads collapsed or expanded as its menu stands.
+ */
 function nameOpener(menu: HTMLElement, control: HTMLElement): void {
 
   const anchor = "--" + menu.id;
@@ -123,14 +128,17 @@ function nameOpener(menu: HTMLElement, control: HTMLElement): void {
 
       holder.removeAttribute("popovertarget");
       holder.removeAttribute("popovertargetaction");
+      holder.setAttribute("aria-expanded", "false");
       holder.style.removeProperty("anchor-name");
     }
   }
 
   control.setAttribute("popovertarget", menu.id);
   control.setAttribute("popovertargetaction", "show");
+  control.removeAttribute("aria-expanded");
   control.style.setProperty("anchor-name", anchor);
   menu.style.setProperty("position-anchor", anchor);
+  menu.setAttribute("aria-label", attributeOf(control, "aria-label"));
 }
 
 /**

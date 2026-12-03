@@ -92,6 +92,19 @@ export function menuHideAttributes(menu: string): Markup {
 }
 
 /**
+ * Renders the attributes of a menu that follow its id and class: the group role, its name and the auto popover its button invokes. The page's menus hold
+ * buttons, boxes and a number field alike, which the menu role, holding menu items alone, would misdescribe, so a screen reader reads a menu's controls as one
+ * group under its name. A menu one button opens is named by that button, and a menu every row shares takes no name here, because the page names it from the
+ * button a press opens it from.
+ * @param opener - The id of the button that opens the menu, for a menu one button opens.
+ * @returns The attributes, to follow the menu's id and class.
+ */
+export function menuAttributes(opener?: string): Markup {
+
+  return html("role=\"group\"", (opener === undefined) ? "" : html(" aria-labelledby=\"", escapeHtml(opener), "\""), " popover");
+}
+
+/**
  * Option item for select dropdown.
  */
 export interface SelectOption {

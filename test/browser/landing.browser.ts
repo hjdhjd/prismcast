@@ -6,7 +6,7 @@
  * customized row draw, a ranked row's grip alone holding a touch, a Services row located from a login line under reduced motion, a setting saved through the
  * page, the Advanced sections' open state, the log viewer's stream and its height in the window, the login alert hidden while it names no service, the save
  * bar on each Settings subtab and the room the page keeps clear for it, every element carrying the hidden attribute left unrendered, the focus ring on every
- * control Tab reaches, each health state's color on the status display's dots and rows, the health indicator's dot and words centred in its pill, and the theme
+ * control Tab reaches, each health state's color on the status display's dots and rows, the health indicator's dot and words centered in its pill, and the theme
  * control's choice with the mode it resolves the page to.
  * Each row asserts the page as it stands and reads no script's text, so the same rows judge the page whatever form its scripts take.
  */
@@ -277,6 +277,43 @@ async function assertOpen(row: BrowserRow, group: DrivenGroup, id: string, how: 
   assert.deepEqual({ panels, selected }, { panels: [group.panel(id)], selected: id }, id + " opens " + how);
 }
 
+/**
+ * Reads where Tab takes the focus into a group's bar and on out of it: one Tab from the last control Tab reaches before the bar, and a second. Where no control
+ * stands before the bar the caller has just loaded the page, so the first Tab starts from the page's top.
+ * @param row - The row.
+ * @param group - The group.
+ * @returns The group's tab the first Tab focuses, null where it focuses none, and whether the second Tab takes the focus out of the bar.
+ */
+async function tabThroughBar(row: BrowserRow, group: DrivenGroup): Promise<{ entered: string | null; left: boolean }> {
+
+  const tab = group.button(group.ids[0] ?? "");
+
+  await row.page.evaluate((selector) => {
+
+    const bar = document.querySelector(selector)?.closest("[role=\"tablist\"]");
+
+    if(!bar) {
+
+      return;
+    }
+
+    const before = (control: HTMLElement): boolean => !control.matches("[tabindex=\"-1\"], :disabled") && control.checkVisibility() && !control.contains(bar) &&
+      ((bar.compareDocumentPosition(control) & Node.DOCUMENT_POSITION_PRECEDING) !== 0);
+
+    Array.from(document.querySelectorAll<HTMLElement>("a[href], button, input, select, textarea, [tabindex]")).filter(before).at(-1)?.focus();
+  }, tab);
+  await row.page.keyboard.press("Tab");
+
+  const { focused } = await readGroup(row, group);
+
+  await row.page.keyboard.press("Tab");
+
+  const left = await row.page.evaluate((selector) => !(document.querySelector(selector)?.closest("[role=\"tablist\"]")?.contains(document.activeElement) ?? false),
+    tab);
+
+  return { entered: focused, left };
+}
+
 describe("the landing page in Chrome", () => {
 
   test("the page loads with no console error, no page error and no failed request of its own origin, in Chrome 157 or later", async () => {
@@ -322,12 +359,25 @@ describe("the landing page in Chrome", () => {
       }
     }
 
+    // End and Home reach the last tab and the first, from the first tab the arrows left open.
+    for(const [ key, id ] of [ [ "End", MAIN.ids.at(-1) ?? "" ], [ "Home", first ] ] as const) {
+
+      // eslint-disable-next-line no-await-in-loop -- Each key moves from the tab the key before it reached.
+      await row.page.keyboard.press(key);
+
+      // eslint-disable-next-line no-await-in-loop -- The tab is read once its key has landed.
+      assert.deepEqual(await readGroup(row, MAIN), { focused: id, panels: [MAIN.panel(id)], selected: id }, id + " opens by " + key + " with the focus on it");
+    }
+
+    // No control stands before the bar, so the first Tab on a page just loaded enters it, at the tab the address selects alone, and the next leaves it.
     for(const id of MAIN.ids) {
 
       // eslint-disable-next-line no-await-in-loop -- Each address loads in the one page in turn.
       await row.load("/#" + id);
       // eslint-disable-next-line no-await-in-loop -- The tab is read once its address has loaded.
       await assertOpen(row, MAIN, id, "by address");
+      // eslint-disable-next-line no-await-in-loop -- Tab moves once the address has loaded.
+      assert.deepEqual(await tabThroughBar(row, MAIN), { entered: id, left: true }, "Tab enters the bar at " + id + " alone");
     }
   });
 
@@ -370,10 +420,21 @@ describe("the landing page in Chrome", () => {
         }
       }
 
-      /* Tab gives a subtab's button the focus without a switch, so a step starts from the subtab the root element selects and never from the focused button:
-       * with the first subtab selected and the focus on the last, Right reaches the second.
+      // End and Home reach the last subtab and the first, from the first subtab the arrows left open.
+      for(const [ key, id ] of [ [ "End", group.ids.at(-1) ?? "" ], [ "Home", first ] ] as const) {
+
+        // eslint-disable-next-line no-await-in-loop -- Each key moves from the subtab the key before it reached.
+        await row.page.keyboard.press(key);
+
+        // eslint-disable-next-line no-await-in-loop -- The subtab is read once its key has landed.
+        assert.deepEqual(await readGroup(row, group), { focused: id, panels: [group.panel(id)], selected: id },
+          id + " opens by " + key + " with the focus on it");
+      }
+
+      /* A script can focus a subtab's button without a switch, which Tab cannot, the selected subtab being the bar's one Tab stop, so a step starts from the
+       * subtab the bar selects and never from the focused button: with the first subtab selected and the focus on the last, Right reaches the second.
        */
-      // eslint-disable-next-line no-await-in-loop -- The focus moves once the arrows above have landed.
+      // eslint-disable-next-line no-await-in-loop -- The focus moves once the keys above have landed.
       await row.page.focus(group.button(group.ids.at(-1) ?? ""));
       // eslint-disable-next-line no-await-in-loop -- The key moves once the focus has.
       await row.page.keyboard.press("ArrowRight");
@@ -382,13 +443,16 @@ describe("the landing page in Chrome", () => {
       assert.deepEqual(await readGroup(row, group), { focused: second, panels: [group.panel(second)], selected: second },
         "Right steps from the selected subtab");
 
-      // An address naming the subtab outranks the choice the clicks saved, so each load opens the subtab it names.
+      // An address naming the subtab outranks the choice the clicks saved, so each load opens the subtab it names, and Tab from the control before the bar
+      // enters it at that subtab alone, the next Tab leaving the bar.
       for(const id of group.ids) {
 
         // eslint-disable-next-line no-await-in-loop -- Each address loads in the one page in turn.
         await row.load("/#" + String(group.parent) + "/" + id);
         // eslint-disable-next-line no-await-in-loop -- The subtab is read once its address has loaded.
         await assertOpen(row, group, id, "by address");
+        // eslint-disable-next-line no-await-in-loop -- Tab moves once the address has loaded.
+        assert.deepEqual(await tabThroughBar(row, group), { entered: id, left: true }, "Tab enters the bar at " + id + " alone");
       }
     }
   });
@@ -886,6 +950,46 @@ describe("the landing page in Chrome", () => {
     assert.equal(outline, "none", "and its outline with it");
   });
 
+  test("under a reduced-motion preference a Services row located from a login line computes no transition while the rows around it slide aside for a held " +
+    "row", async () => {
+
+    /* Hulu's login line locates its row, and Chrome's own pointer then holds the row beside it by its grip, so the list carries the class its other rows slide
+     * aside under. The reading is taken at once, while the located row still carries its mark, whose exemption from the guard keeps to the highlight's
+     * animation, so the row jumps as every other row does. Escape ends the hold before the button lifts, so the list stays as it stood.
+     */
+    await using row = await openRow(chrome());
+
+    const list = "#channels-subtab-services .service-list-ranked";
+
+    markSignInNeedsLogin({ id: "hulu", kind: "signIn" });
+    await postJson(row, "/config/service-order", { services: [ "hulu", "direct" ] });
+    await row.page.emulateMediaFeatures([{ name: "prefers-reduced-motion", value: "reduce" }]);
+    await row.load("/#overview");
+    await row.page.click("#panel-overview a.login-alert-setup[href=\"#channels/services/hulu\"]");
+    await row.page.waitForSelector(list + " .service-row[data-tag=\"hulu\"]." + ROW_LOCATED_CLASS);
+
+    const grip = await row.page.$eval(list + " .service-row[data-tag=\"direct\"] .service-grip", (each) => {
+
+      const { height, left, top, width } = each.getBoundingClientRect();
+      const at = { x: left + (width / 2), y: top + (height / 2) };
+
+      return { ...at, hit: each.contains(document.elementFromPoint(at.x, at.y)) };
+    });
+
+    assert.ok(grip.hit, "precondition: a press at the middle of the row's grip lands on it");
+
+    await row.page.mouse.move(grip.x, grip.y);
+    await row.page.mouse.down();
+
+    const reading = await row.page.$eval(list, (each, name) => ({ located: Array.from(each.querySelectorAll("." + name), (located) => getComputedStyle(located)
+      .transitionDuration), sliding: each.classList.contains("service-list-sliding") }), ROW_LOCATED_CLASS);
+
+    await row.page.keyboard.press("Escape");
+    await row.page.mouse.up();
+
+    assert.deepEqual(reading, { located: ["0s"], sliding: true }, "the located row computes no transition in the list its rows slide in");
+  });
+
   test("the HTTP log level saves through the page to the data directory, scheduling no restart, and shows its saved value after a reload", async () => {
 
     await using row = await openRow(chrome());
@@ -1071,7 +1175,9 @@ describe("the landing page in Chrome", () => {
 
     /* The page scrolls the form, so the room a control the keys reach keeps above the save bar is the page's own bottom scroll padding: the bar's measured
      * height, its distance above the window's foot and the ring's room, while the bar shows. Backup hides the bar and another tab holds no form, so the page
-     * keeps no room at the window's foot on Backup or on another tab. The padding's initial value, auto, keeps no room.
+     * keeps no room at the window's foot on Backup or on another tab. The padding's initial value, auto, keeps no room. Another tab is read straight from
+     * General, so the root still names General as Settings' subtab and the rule's main-tab condition alone clears the room there, and Backup is read from
+     * Settings after it.
      */
     await using row = await openRow(chrome());
 
@@ -1093,11 +1199,12 @@ describe("the landing page in Chrome", () => {
     assert.ok(Math.abs(general.padding - (general.bar + general.offset + parseFloat(SAVE_BAR_RING_ROOM))) < 0.5, "with General showing the page keeps the " +
       "save bar's height, its offset and the ring's room clear at the window's foot, " + JSON.stringify(general));
 
+    await row.page.click(".tab-btn[data-category=\"overview\"]");
+    assert.equal((await room()).padding, 0, "on another tab opened from General the page keeps no room at the window's foot");
+
+    await row.page.click(".tab-btn[data-category=\"config\"]");
     await row.page.click(".subtab-btn[data-subtab=\"backup\"]");
     assert.equal((await room()).padding, 0, "on Backup the page keeps no room at the window's foot");
-
-    await row.page.click(".tab-btn[data-category=\"overview\"]");
-    assert.equal((await room()).padding, 0, "on another tab the page keeps no room at the window's foot");
   });
 
   test("every element carrying the hidden attribute stays unrendered on each tab and subtab, with Edit Channel, the source panel and each dialog open, and on the " +
@@ -1369,11 +1476,11 @@ describe("the landing page in Chrome", () => {
     assert.deepEqual(readings.misses, [], "each dot and row computes its state's color");
   });
 
-  test("the health indicator's dot alone stands at its pill's centre, and each state with words keeps its words where the dot's margin and a space set them, " +
-    "beside the dot and centred with it in the pill, in a wide window and at a phone's width", async () => {
+  test("the health indicator's dot alone stands at its pill's center, and each state with words keeps its words where the dot's margin and a space set them, " +
+    "beside the dot and centered with it in the pill, in a wide window and at a phone's width", async () => {
 
     /* The status display's own writers draw the healthy dot alone and each state with words into the indicator, through its module over the page's own document,
-     * and Connecting is the server's own markup, read from the page it serves. Each state is read by its boxes: a dot alone against the pill's centre, the room
+     * and Connecting is the server's own markup, read from the page it serves. Each state is read by its boxes: a dot alone against the pill's center, the room
      * before the dot against the room after the words, the words' line against the dot's, and the words' start against the dot's end, which stand apart by the
      * margin every other surface's dot keeps, read off the health panel's dot, and the label's leading space, measured in the pill's font.
      */
@@ -1446,7 +1553,7 @@ describe("the landing page in Chrome", () => {
 
             if(Math.abs(off) > 0.5) {
 
-              misses.push(state + ": the dot alone stands " + off.toFixed(2) + " pixels from the pill's centre");
+              misses.push(state + ": the dot alone stands " + off.toFixed(2) + " pixels from the pill's center");
             }
 
             return;
@@ -1497,7 +1604,8 @@ describe("the landing page in Chrome", () => {
 
       assert.deepEqual(readings.words, [ "Connecting...", "", "Chrome offline", "Chrome relaunch pending", "Updates paused" ], "precondition: at " +
         String(viewport.width) + " the indicator draws each state");
-      assert.deepEqual(readings.misses, [], "at " + String(viewport.width) + " each state sits centred in its pill with its words where the margin and a space set them");
+      assert.deepEqual(readings.misses, [], "at " + String(viewport.width) + " each state sits centered in its pill with its words where the margin and a space " +
+        "set them");
     }
   });
 });

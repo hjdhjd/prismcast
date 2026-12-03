@@ -30,6 +30,7 @@
 import type { DisposableDomTestContext, DisposableLandingPage } from "../../helpers/dom.helpers.ts";
 import { describe, test } from "node:test";
 import type { BrowseLoginCardUpdate } from "../../../src/routes/root/loginAlert.shared.ts";
+import type { HeardAnnouncement } from "./config-runtime/config-runtime.helpers.ts";
 import assert from "node:assert/strict";
 import { usePageTestCatalog } from "../../helpers/catalog.helpers.ts";
 
@@ -41,7 +42,8 @@ const { PLAYLIST_HINT } = await import("../../../src/routes/config/channels/http
 const { PROFILE_EXPORT_BUTTON_ID } = await import("../../../src/routes/config/services.shared.ts");
 const { UNKNOWN_SERVICE_MESSAGE } = await import("../../../src/routes/config/channels/endpoints/service.ts");
 const { checkThrowingSetupClosesPage, openLandingPage } = await import("../../helpers/dom.helpers.ts");
-const { answerQuestion, dialogOpen, hiddenOf, holdUndoDismissal, readQuestion, showChannelsTab } = await import("./config-runtime/config-runtime.helpers.ts");
+const { answerQuestion, dialogOpen, hiddenOf, holdUndoDismissal, readAnnouncements, readQuestion, routeFetch, showChannelsTab } =
+  await import("./config-runtime/config-runtime.helpers.ts");
 const { generateBadge } = await import("../../../src/routes/components.shared.ts");
 const { escapeHtml } = await import("../../../src/utils/markup.shared.ts");
 const { renderLoginCheck } = await import("../../../src/routes/root/loginAlert.ts");
@@ -1284,6 +1286,46 @@ describe("profiles: profile test flow handlers", () => {
     const body = JSON.parse(checkCall.body ?? "{}") as { selectors: Record<string, string> };
 
     assert.deepEqual(body.selectors, { hideSelector: ".overlay", matchSelector: ".cell", playSelector: ".play" });
+  });
+
+  test("a selector check speaks each result as its selector's name and its chip's words, each a sentence, and a refused check speaks the sentence the dialog " +
+    "shows at high priority", async () => {
+
+    // A person who cannot see the dialog hears what the check read, on the results the dialog shows, in the words the dialog shows them.
+    await using ctx = await setupChannelsRuntime();
+
+    const heard = (): HeardAnnouncement[] => readAnnouncements(ctx, { key: "id", selector: "#test-selector-results" });
+    const results = { matchSelector: { count: 0, valid: false }, playSelector: { count: 1, valid: true } };
+
+    await seedProfileWizardEdit(ctx, {
+
+      key: "p1",
+      profile: { channelSelection: { matchSelector: ".cell", playSelector: ".play", strategy: "tileClick" }, extends: "default" }
+    });
+    routeFetch(ctx, { "/config/profiles/test": { body: { success: true } }, "/config/profiles/test/check": { body: { results, success: true } } });
+    ctx.evaluate("window.harnessExports.startProfileTest('example.test')");
+    await ctx.flushAsync();
+
+    const beforeCheck = heard().length;
+
+    ctx.evaluate("window.harnessExports.checkSelectors()");
+    await ctx.flushAsync();
+
+    assert.deepEqual(heard().slice(beforeCheck), [{ on: "test-selector-results", priority: "normal",
+      words: "matchSelector: Invalid selector. playSelector: 1 element(s)." }], "the check speaks each row in the table's words");
+
+    routeFetch(ctx, { "/config/profiles/test/check": { body: { error: "The test page has closed.", success: false }, ok: false } });
+
+    const beforeRefusal = heard().length;
+
+    ctx.evaluate("window.harnessExports.checkSelectors()");
+    await ctx.flushAsync();
+
+    const sentence = ctx.evaluate("document.querySelector('#test-selector-results .selector-check-error').textContent");
+
+    assert.equal(sentence, "Check failed: The test page has closed.", "precondition: the dialog says why the check failed");
+    assert.deepEqual(heard().slice(beforeRefusal), [{ on: "test-selector-results", priority: "high", words: sentence }],
+      "a refused check speaks the dialog's sentence ahead of what a screen reader is saying");
   });
 
   test("Save & Test carries the dismiss selector into the test-selectors payload", async () => {
@@ -2959,6 +3001,17 @@ describe("kit/modal: the modals on the page's modal stack", () => {
   });
 });
 
+/**
+ * Reads what has been spoken on Tag Manager's error line, in order.
+ * @param ctx - The DOM test context.
+ * @returns Each announcement's priority and words.
+ */
+function tagManagerSpoken(ctx: DisposableDomTestContext): { priority: string; words: string }[] {
+
+  return readAnnouncements(ctx, { key: "id", selector: ".wizard-error" }).filter(({ on }) => on === "tag-manager-error").map(({ priority, words }) => ({ priority,
+    words }));
+}
+
 describe("channels/tags: createTag", () => {
 
   test("early-returns without firing fetch when the input is empty", async () => {
@@ -3023,6 +3076,51 @@ describe("channels/tags: createTag", () => {
     assert.equal(errorDiv?.textContent, "Already exists.");
     assert.equal(hiddenOf(ctx, "tag-manager-error"), false, "error div must be visible after a server validation error");
     assert.ok(ctx.document.querySelector("#toast-container .toast") === null, "a server validation error must not raise a toast");
+  });
+
+  test("a refused create's sentence is spoken at high priority on Tag Manager's error line, and the next create, which clears the line, says nothing", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    const refusal = { priority: "high", words: "Already exists." };
+
+    ctx.evaluate("document.getElementById('tag-manager-input').value = 'badtag';");
+    ctx.evaluate("window.fetch = () => Promise.resolve({ ok: true, json: () => Promise.resolve({ success: false, error: 'Already exists.' }) });");
+    ctx.evaluate("window.harnessExports.createTag()");
+    await ctx.flushAsync();
+
+    const refused = tagManagerSpoken(ctx);
+
+    installFetchSpy(ctx, { active: [], filterContent: "", modalBody: "", registry: {}, success: true });
+    ctx.evaluate("document.getElementById('tag-manager-input').value = 'goodtag'; window.harnessExports.createTag()");
+    await ctx.flushAsync();
+
+    assert.equal(hiddenOf(ctx, "tag-manager-error"), true, "precondition: the next create clears the line");
+    assert.deepEqual({ after: tagManagerSpoken(ctx), refused }, { after: [refusal], refused: [refusal] }, "the refusal is spoken once at high priority on the " +
+      "error line, and the next create's clearing says nothing");
+  });
+
+  test("Tag Manager opened again after a refused create shows no refusal, and its opening says nothing", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    showChannelsTab(ctx);
+    ctx.evaluate("window.harnessExports.openTagManager();");
+    ctx.evaluate("document.getElementById('tag-manager-input').value = 'badtag';");
+    ctx.evaluate("window.fetch = () => Promise.resolve({ ok: true, json: () => Promise.resolve({ success: false, error: 'Already exists.' }) });");
+    ctx.evaluate("window.harnessExports.createTag()");
+    await ctx.flushAsync();
+
+    assert.equal(hiddenOf(ctx, "tag-manager-error"), false, "precondition: the refusal shows");
+
+    const spokenBefore = tagManagerSpoken(ctx).length;
+
+    ctx.evaluate("window.harnessExports.closeTagManager(); document.querySelector('#manage-channels-menu [data-click-action=\"" + ACTIONS.openTagManager +
+      "\"]').click();");
+
+    assert.deepEqual({ hidden: hiddenOf(ctx, "tag-manager-error"), open: dialogOpen(ctx, "tag-manager-modal"), spoken: tagManagerSpoken(ctx).length - spokenBefore,
+      text: ctx.document.getElementById("tag-manager-error")?.textContent }, { hidden: true, open: true, spoken: 0, text: "" },
+    "the open through Manage Tags shows Tag Manager with its error line hidden and empty, and says nothing");
   });
 });
 

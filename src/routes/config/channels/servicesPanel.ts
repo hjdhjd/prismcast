@@ -368,8 +368,7 @@ export function generateServiceList({ idPrefix, isAnchored, isAutomaticLoginSwit
       "playlist and lineup.</p>"),
     html("<ul class=\"service-list-other\">", joinMarkup(others), "</ul>"),
     html("</div>"),
-    html("</div>"),
-    html("<div class=\"service-list-status\" role=\"status\"></div>")
+    html("</div>")
   ], "\n");
 }
 

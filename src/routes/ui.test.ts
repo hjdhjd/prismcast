@@ -1,13 +1,13 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * ui.test.ts: Unit tests for the page wrapper and the main tab markup in ui.ts, the pure HTML string generators generateTabButton, generateTabPanel and
+ * ui.test.ts: Unit tests for the page wrapper and the tab markup in ui.ts, the pure HTML string generators generateTabBar, generateTabPanel and
  * generatePageWrapper, each read for its structure. The page's tab selection and theme choice, which its modules apply before the first paint, are run against
  * addresses and stored choices through a stand-in for the browser's local storage, and the landing and debug pages are rendered through their routes with the sheets
  * they link, so every custom property each page reads is held to a definition.
  */
 import { BAR_HEIGHT_PROPERTY, FOOT_HEIGHT_PROPERTY, SAVE_BAR_HEIGHT_PROPERTY } from "./config/vocabulary.shared.ts";
+import { MAIN_TAB_BAR, generatePageWrapper, generateTabBar, generateTabPanel } from "./ui.ts";
 import { after, before, describe, test } from "node:test";
-import { generatePageWrapper, generateTabButton, generateTabPanel } from "./ui.ts";
 import type { AddressInfo } from "node:net";
 import type { Nullable } from "../types/index.ts";
 import type { Server } from "node:http";
@@ -125,39 +125,27 @@ describe("selectTabs", () => {
   });
 });
 
-describe("generateTabButton", () => {
+describe("generateTabBar", () => {
 
   test("emits an unselected button with category, label, and role, the root element carrying the selection", () => {
 
-    const markup = generateTabButton("config", html("Config"));
+    // The main bar's Settings tab, read out of the bar the generator renders.
+    const markup = /<button [^>]*data-category="config"[^>]*>[\s\S]*?<\/button>/.exec(generateTabBar(MAIN_TAB_BAR))?.[0] ?? "";
 
     assert.match(markup, /class="tab-btn"/);
     assert.match(markup, /data-category="config"/);
     assert.match(markup, /role="tab"/);
+    assert.match(markup, /id="main-tab-config"/);
     assert.match(markup, /aria-selected="false"/);
     assert.match(markup, /aria-controls="panel-config"/);
     assert.match(markup, /tabindex="-1"/);
-    assert.match(markup, />Config</);
-  });
-
-  test("includes has-error when hasError=true", () => {
-
-    const markup = generateTabButton("config", html("Config"), true);
-
-    assert.match(markup, /class="tab-btn has-error"/);
-  });
-
-  test("does not include has-error by default", () => {
-
-    const markup = generateTabButton("config", html("Config"));
-
-    assert.doesNotMatch(markup, /has-error/);
+    assert.match(markup, />Settings</);
   });
 
   test("does not escape the label (label is server-controlled, not user input)", () => {
 
-    // The label is always a hard-coded constant; the function does not escape it, allowing simple HTML in tab labels if ever needed. Locking the contract.
-    const markup = generateTabButton("c", html("Bold <b>Text</b>"));
+    // The label is markup the caller builds, which the tab holds as it stands, allowing simple HTML in a tab's label if ever needed. Locking the contract.
+    const markup = generateTabBar({ ...MAIN_TAB_BAR, tabs: [{ id: "c", label: html("Bold <b>Text</b>") }] });
 
     assert.match(markup, />Bold <b>Text<\/b></);
   });
@@ -167,10 +155,10 @@ describe("generateTabPanel", () => {
 
   test("wraps the content in a tab-panel div with the correct id and no selection of its own, opening with the tab's own label as its title", () => {
 
-    const page = generateTabPanel({ id: "config", label: "Configuration" }, html("<p>body</p>"));
+    const page = generateTabPanel({ ...MAIN_TAB_BAR, tabs: [{ id: "config", label: html("Configuration") }] }, "config", html("<p>body</p>"));
 
-    assert.ok(page.startsWith("<div id=\"panel-config\" class=\"tab-panel\" role=\"tabpanel\"><h1 class=\"tab-title\">Configuration</h1><p>body</p>"),
-      "the panel opens with its title, then its content");
+    assert.ok(page.startsWith("<div id=\"panel-config\" class=\"tab-panel\" role=\"tabpanel\" aria-labelledby=\"main-tab-config\"><h1 class=\"tab-title\">" +
+      "Configuration</h1><p>body</p>"), "the panel opens with its title, then its content");
     assert.match(page, /<\/div>$/);
   });
 });

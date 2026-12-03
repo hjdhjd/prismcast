@@ -1,11 +1,12 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * tabs.ts: The landing page's main tab bar: the switch its buttons, its arrow keys and the address run, the address it writes, the tab it announces, the
+ * tabs.ts: The landing page's main tab bar: the switch its buttons, its keys and the address run, the address it writes, the tab it announces, the
  * followed links within the page it takes from the browser, and the row step that locates the Services tab row an address names.
  */
 import { MAIN_TAB_GROUP, TAB_GROUPS } from "../../routes/root/tabGroups.shared.ts";
 import type { SubtabSwitch, TabBar } from "../kit/subtabs.ts";
 import { addressOf, parseAddress, readPageAddress } from "./address.ts";
+import { markTabs, stepTabBar } from "../kit/subtabs.ts";
 import { openAddress, writeAddress } from "../kit/history.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { AddressView } from "./address.ts";
@@ -14,7 +15,6 @@ import { TAB_ACTIVATED } from "../kit/tabActivated.ts";
 import { attributeOf } from "../kit/dom.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 import { safeStorageSet } from "../kit/storage.ts";
-import { stepTabBar } from "../kit/subtabs.ts";
 
 /* The main tab's selection is the root element's attribute, which the entry's tab selection records before the first paint and each switch here records after,
  * so the stylesheet shows the selected panel from the first frame and nothing resolves the selection again. A switch marks the buttons for assistive technology
@@ -61,10 +61,9 @@ export interface MainTabSwitchOptions {
   readonly write?: "none" | "push";
 }
 
-// The main tab bar, which its switch marks and its arrow keys step.
+// The main tab bar, which its switch marks.
 const MAIN_TAB_BAR: TabBar = {
 
-  attribute: MAIN_TAB_GROUP.attribute,
   buttonAttribute: "data-category",
   buttonSelector: ".tab-btn"
 };
@@ -118,23 +117,15 @@ function viewAddressOf(tab: string): string {
 }
 
 /**
- * Switches the main tab bar to a tab: records it on the root element, marks each button's aria-selected and tabindex, keeps the choice, writes the address as
- * the options ask, and announces the tab.
+ * Switches the main tab bar to a tab: records it on the root element, marks the bar's buttons, keeps the choice, writes the address as the options ask, and
+ * announces the tab.
  * @param tab - The tab's id.
  * @param options - How the switch writes the address, opening the tab's whole view as a press does with none.
  */
 export function switchMainTab(tab: string, { write = "push" }: MainTabSwitchOptions = {}): void {
 
   document.documentElement.setAttribute(MAIN_TAB_GROUP.attribute, tab);
-
-  for(const button of document.querySelectorAll(MAIN_TAB_BAR.buttonSelector)) {
-
-    const selected = attributeOf(button, MAIN_TAB_BAR.buttonAttribute) === tab;
-
-    button.setAttribute("aria-selected", selected ? "true" : "false");
-    button.setAttribute("tabindex", selected ? "0" : "-1");
-  }
-
+  markTabs(MAIN_TAB_BAR, tab);
   safeStorageSet(MAIN_TAB_GROUP.storageKey, tab);
 
   // A switch to another tab shows the subtab that tab's bar already shows, so the address names that subtab beside the tab.
@@ -277,21 +268,24 @@ function followLink(event: MouseEvent): void {
 }
 
 /**
- * Starts the main tab bar: the actions its buttons and its arrow keys run, the address listener a traversal runs and the handler that takes a followed link
+ * Starts the main tab bar: the actions its buttons and its keys run, the address listener a traversal runs and the handler that takes a followed link
  * within the page, then the switch to the tab the entry's tab selection chose before the page drew, which marks its button and announces the tab, as a press
  * would, and the whole view's address written in place of the page's own entry where the address names less of it.
  * @param signal - The page's signal, which owns the address listener and the link handler.
  */
 export function startTabs(signal: AbortSignal): void {
 
-  registerAction(ACTIONS.moveMainTab, (_target, event) => {
+  registerAction(ACTIONS.moveMainTab, (target, event) => {
 
-    stepTabBar(MAIN_TAB_BAR, event, switchMainTab);
+    stepTabBar(target, event, (tab) => {
+
+      switchMainTab(attributeOf(tab, MAIN_TAB_BAR.buttonAttribute));
+    });
   });
 
   registerAction(ACTIONS.switchMainTab, (target) => {
 
-    switchMainTab(attributeOf(target, "data-category"));
+    switchMainTab(attributeOf(target, MAIN_TAB_BAR.buttonAttribute));
   });
 
   window.addEventListener("popstate", () => {

@@ -573,7 +573,7 @@ const BOX = { height: 40, width: 120, x: 10, y: 10 };
 /**
  * Lays out every element of the fixture, so each reads as shown, and has the hit test answer the element a selector names, or else the tagged tile, or the
  * tagged control where no tile is tagged. A read tags the tile only after it has read the control's cover, so each cover read finds its own target painted.
- * @param painted - The selector of the element painted at the centre of the control or the tile, or null for the tagged target itself.
+ * @param painted - The selector of the element painted at the center of the control or the tile, or null for the tagged target itself.
  */
 function layOut(painted: Nullable<string> = null): void {
 
@@ -4592,7 +4592,7 @@ describe("readTvEverywhereLoginPage", () => {
 
   /**
    * Reads what covers Hulu's tile in NBC's list beside markup that may paint over it, and answers the cover with the text of the agree control the read tagged.
-   * @param painted - The selector of the element painted at the tile's centre, or null for the tile itself.
+   * @param painted - The selector of the element painted at the tile's center, or null for the tile itself.
    * @param beside - The markup beside the list.
    * @returns The tile's cover, and the tagged agree control's text or null when the read tagged none.
    */
@@ -4639,11 +4639,11 @@ describe("readTvEverywhereLoginPage", () => {
   }
 
   /**
-   * Reads what covers a provider's tile in the markup handed, NBC's list where it reads LIST, with the question's overlay painted at the tile's centre, and
+   * Reads what covers a provider's tile in the markup handed, NBC's list where it reads LIST, with the question's overlay painted at the tile's center, and
    * answers the cover with every control the read tagged.
    * @param html - The markup.
    * @param id - The provider whose tile the read looks for.
-   * @param painted - The selector of the element painted at the tile's centre, or null for the tile itself; defaults to the question's overlay.
+   * @param painted - The selector of the element painted at the tile's center, or null for the tile itself; defaults to the question's overlay.
    * @returns The tile's cover, and each tagged control in document order.
    */
   function questionRead(html: string, id: string, painted: Nullable<string> = ".ReactModal__Overlay"): { tagged: Tagged[]; tile: Nullable<TvEverywhereLoginCover> } {

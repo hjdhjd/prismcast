@@ -211,9 +211,11 @@ describe("setupRootEndpoint", () => {
     // The indicator's dot and text sit inside the button that names the panel, a popover, so a tap on the dot or the text opens it, and the server renders the
     // Connecting state in the indicator and in the panel's one line, which the status display rewrites with each state it writes.
     const body = await (await fetch(urlFor("/"))).text();
-    const button = "<button type=\"button\" id=\"health-popover-toggle\" aria-label=\"PrismCast Chrome browser health\" popovertarget=\"health-popover-menu\">" +
-      "<span id=\"system-health\"><span class=\"status-dot\" data-health=\"connecting\">&#9679;</span> Connecting...</span></button>";
-    const menu = body.slice(body.indexOf("<div class=\"dropdown-menu\" id=\"health-popover-menu\" popover>"), body.indexOf("<div class=\"dropdown stream-popover\">"));
+    const button = "<button type=\"button\" id=\"health-popover-toggle\" aria-label=\"PrismCast Chrome browser health\" aria-describedby=\"health-popover-state\" " +
+      "popovertarget=\"health-popover-menu\"><span id=\"system-health\"><span class=\"status-dot\" data-health=\"connecting\">&#9679;</span> Connecting...</span>" +
+      "</button>";
+    const menu = body.slice(body.indexOf("<div class=\"dropdown-menu\" id=\"health-popover-menu\" role=\"group\" aria-labelledby=\"health-popover-toggle\" popover>"),
+      body.indexOf("<div class=\"dropdown stream-popover\">"));
     const text = menu.replaceAll(/<[^>]*>/g, "").split("\n").filter((line) => line.length > 0);
 
     assert.ok(body.includes("<div class=\"dropdown health-popover\">\n" + button), "the health dropdown opens with its button holding the indicator");
@@ -232,8 +234,8 @@ describe("setupRootEndpoint", () => {
     // names no service, and the Overview's lines container renders empty, so the status display has every place to write a later view into. The group reads the
     // login alert, then the browser's health, then the stream count.
     const body = await (await fetch(urlFor("/"))).text();
-    const alert = "<div id=\"login-alert\" class=\"dropdown login-alert\">\n<button type=\"button\" id=\"login-alert-badge\" aria-label=\"Services that need " +
-      "login\"></button>\n<div class=\"dropdown-menu\" id=\"login-alert-menu\" popover></div>\n</div>";
+    const alert = "<div id=\"login-alert\" class=\"dropdown login-alert\">\n<button type=\"button\" id=\"login-alert-badge\"></button>\n" +
+      "<div class=\"dropdown-menu\" id=\"login-alert-menu\" role=\"group\" aria-labelledby=\"login-alert-badge\" popover></div>\n</div>";
     const order = [ "id=\"system-status\"", "id=\"login-alert\"", "id=\"system-health\"", "id=\"stream-count\"" ].map((marker) => body.indexOf(marker));
 
     assert.ok(body.includes(alert), "the alert renders its empty badge and menu");
@@ -250,7 +252,8 @@ describe("setupRootEndpoint", () => {
     const body = await fetchPageWithLoginAlert();
 
     assert.ok(body.includes("popovertarget=\"login-alert-menu\">" + view.badge + "</button>"), "the badge names its menu and carries the view's text alone");
-    assert.ok(body.includes("<div class=\"dropdown-menu\" id=\"login-alert-menu\" popover>" + view.menu + "</div>"), "the menu carries the view's rows");
+    assert.ok(body.includes("<div class=\"dropdown-menu\" id=\"login-alert-menu\" role=\"group\" aria-labelledby=\"login-alert-badge\" popover>" + view.menu + "</div>"),
+      "the menu carries the view's rows");
     assert.ok(body.includes("<div id=\"login-alert-lines\">" + view.lines + "</div>"), "the Overview carries the view's lines");
 
     for(const action of [ ACTIONS.startServiceLogin, ACTIONS.dismissServiceLogin ]) {
@@ -261,7 +264,7 @@ describe("setupRootEndpoint", () => {
 
   test("includes every main tab button for the landing page", async () => {
 
-    // Every tab in the landing page's tabbed interface is wrapped by generateTabButton with role=tab. We confirm each tab name below appears as either a
+    // Every tab in the landing page's tabbed interface is a button generateTabBar renders with role=tab. We confirm each tab name below appears as either a
     // data attribute or an id reference in the tab bar markup.
     const body = await (await fetch(urlFor("/"))).text();
 

@@ -19,6 +19,7 @@ import { escapeHtml, html, joinMarkup } from "../../../utils/index.ts";
 import { formatResolution, formatResolutionLabel, formatTimeAgo } from "../../../utils/format.ts";
 import { generateAnchorToggle, generateRowGrip, generateSelect, serviceDisplaySpan } from "../../components.ts";
 import { generateSourceLines, rankingDetail, sourcesViewWords } from "./editor.shared.ts";
+import { generateTabBar, generateTabPanel } from "../../ui.ts";
 import { getChannelCustomizations, getEffectiveHdhrEnabled, hasChannelOverrides, isPredefinedChannel, isRemovableSource } from "../../../config/userChannels.ts";
 import { ACTIONS } from "../../clientActions.shared.ts";
 import { CONFIG } from "../../../config/index.ts";
@@ -32,13 +33,11 @@ import type { SourceDelivery } from "../../../config/health.ts";
 import type { SourceLine } from "./editor.shared.ts";
 import type { SourceLogin } from "./servicesPanel.ts";
 import type { StatusChip } from "../../components.shared.ts";
+import type { TabBarDescription } from "../../ui.ts";
 import { describeSourceLogin } from "./servicesPanel.ts";
 import { formatMegabits } from "../../../utils/rates.shared.ts";
 import { generateStatusChip } from "../../components.shared.ts";
 import { readSourceBand } from "../../../config/health.ts";
-
-// The channel editor's tabs.
-type EditorTab = "details" | "sources";
 
 // A list of source names in the page's sentences, with no comma before the last.
 const SOURCE_NAME_LIST = new Intl.ListFormat("en-GB", { type: "conjunction" });
@@ -590,13 +589,22 @@ export function generateChannelEditor(key: string, profiles: readonly ProfileInf
     stationIdValue: channel.stationId ?? "",
     tagsValue: effectiveTags.join(", ")
   });
-  const tab = (panel: EditorTab, label: string, selected: boolean): Markup => {
 
-    const safePanel = escapeHtml(panel);
+  // The tabs, Details selected as the form renders. Each tab holds its label as bare text, which the page writes again as the rows change the Sources tab's.
+  const tabs: TabBarDescription = {
 
-    return html("<button type=\"button\" role=\"tab\" class=\"channel-editor-tab\" id=\"edit-tab-", safePanel, "\" aria-selected=\"", selected ? "true" : "false",
-      "\" aria-controls=\"edit-panel-", safePanel, "\" data-editor-tab=\"", safePanel, "\" data-click-action=\"", ACTIONS.switchEditorTab, "\" data-keydown-action=\"",
-      ACTIONS.moveEditorTab, "\">", escapeHtml(label), "</button>");
+    className: "channel-editor-tabs",
+    clickAction: ACTIONS.switchEditorTab,
+    keydownAction: ACTIONS.moveEditorTab,
+    name: "Channel editor",
+    panelClass: "channel-editor-panel",
+    panelPrefix: "edit-panel-",
+    selected: "details",
+    tabAttribute: "data-editor-tab",
+    tabClass: "channel-editor-tab",
+    tabPrefix: "edit-tab-",
+    tabs: [ { id: "details", label: html("Details"), panelClass: "channel-editor-panel-details" },
+      { id: "sources", label: escapeHtml(words.tab), panelClass: "channel-editor-panel-sources" } ]
   };
 
   return joinMarkup([
@@ -612,66 +620,62 @@ export function generateChannelEditor(key: string, profiles: readonly ProfileInf
     html("<input type=\"hidden\" name=\"key\" value=\"", escapedKey, "\">"),
     html("<input type=\"hidden\" name=\"reset\" value=\"\">"),
     html("<p class=\"channel-editor-status\"><span class=\"channel-editor-key\">Key: ", escapedKey, "</span> <span>", escapeHtml(healthSentence), "</span></p>"),
-    html("<div role=\"tablist\" class=\"channel-editor-tabs\" aria-label=\"Channel editor\">"),
-    tab("details", "Details", true),
-    tab("sources", words.tab, false),
-    html("</div>"),
+    generateTabBar(tabs),
 
-    html("<div role=\"tabpanel\" class=\"channel-editor-panel channel-editor-panel-details\" id=\"edit-panel-details\" aria-labelledby=\"edit-tab-details\">"),
-    html("<button type=\"button\" class=\"sources-summary\" data-editor-tab=\"sources\" data-click-action=\"", ACTIONS.switchEditorTab, "\">",
-      "<span class=\"sources-summary-text\"><span class=\"sources-summary-title\">Sources</span><span class=\"sources-summary-walk\">", escapeHtml(words.summary),
-      "</span></span><span class=\"sources-summary-action\">Manage Sources</span></button>"),
-    html("<div class=\"form-grid\">"),
-    ...formField(generateTextField("edit-name-" + key, "name", "Display Name", name, {
+    generateTabPanel(tabs, "details", joinMarkup([
+      html("<button type=\"button\" class=\"sources-summary\" data-editor-tab=\"sources\" data-click-action=\"", ACTIONS.switchEditorTab, "\">",
+        "<span class=\"sources-summary-text\"><span class=\"sources-summary-title\">Sources</span><span class=\"sources-summary-walk\">", escapeHtml(words.summary),
+        "</span></span><span class=\"sources-summary-action\">Manage Sources</span></button>"),
+      html("<div class=\"form-grid\">"),
+      ...formField(generateTextField("edit-name-" + key, "name", "Display Name", name, {
 
-      defaultValue: resetValueOf(customizations, "name"),
-      hint: html("Friendly name shown in the playlist and UI."),
-      isCustomized: customizedFields?.has("name"),
-      required: true
-    })),
-    ...formField(identityFields.channelNumber),
-    ...formField(identityFields.stationId),
-    ...formField(identityFields.guideTitle),
-    ...formField(identityFields.logoUrl, true),
-    html("</div>"),
-    ...identityFields.lineup,
-    html("</div>"),
+        defaultValue: resetValueOf(customizations, "name"),
+        hint: html("Friendly name shown in the playlist and UI."),
+        isCustomized: customizedFields?.has("name"),
+        required: true
+      })),
+      ...formField(identityFields.channelNumber),
+      ...formField(identityFields.stationId),
+      ...formField(identityFields.guideTitle),
+      ...formField(identityFields.logoUrl, true),
+      html("</div>"),
+      ...identityFields.lineup
+    ], "\n")),
 
-    html("<div role=\"tabpanel\" class=\"channel-editor-panel channel-editor-panel-sources\" id=\"edit-panel-sources\" aria-labelledby=\"edit-tab-sources\">"),
-    html("<p class=\"source-mode\">", escapeHtml(words.mode), "</p>"),
+    generateTabPanel(tabs, "sources", joinMarkup([
+      html("<p class=\"source-mode\">", escapeHtml(words.mode), "</p>"),
 
-    // The channel's own automatic-ranking choice, which a saved list alone gives sources to order. The option that follows the Services tab names what its switch
-    // reads as the form renders.
-    ...(hasList ? [generateSelect("Automatic Ranking", {
+      // The channel's own automatic-ranking choice, which a saved list alone gives sources to order. The option that follows the Services tab names what its switch
+      // reads as the form renders.
+      ...(hasList ? [generateSelect("Automatic Ranking", {
 
-      hint: "Anchored sources keep their place.",
-      id: "edit-ranking-" + key,
-      name: "automaticRanking",
-      options: [
-        { label: "Follow the Services tab (" + (CONFIG.channels.automaticRanking ? "on" : "off") + ")", selected: choice?.automaticRanking === undefined, value: "" },
-        { label: "On for this channel", selected: choice?.automaticRanking === true, value: "true" },
-        { label: "Off for this channel", selected: choice?.automaticRanking === false, value: "false" }
-      ]
-    })] : []),
-    html("<ol class=\"source-rows\"", (hasList && !isAutomaticRanking(key)) ? " data-ranking-off" : "", ">"),
-    ...rows.map((source, index) => generateSourceRow({ anchor: anchors.get(source.key), canonicalKey: key, channelName: name,
-      defaultRank: defaultRanks.get(source.key) ?? index, hasList, profiles, rank: index + 1, ranking: rankings.get(source.key), serviceMeta, source })),
-    html("</ol>"),
-    html("<div class=\"source-rows-status service-list-status\" role=\"status\"></div>"),
-    ...(canAddCustom ? [
-      html("<button type=\"button\" class=\"btn btn-secondary source-add-custom\" data-click-action=\"", ACTIONS.addCustomSource, "\">Add Custom Source</button>"),
+        hint: "Anchored sources keep their place.",
+        id: "edit-ranking-" + key,
+        name: "automaticRanking",
+        options: [
+          { label: "Follow the Services tab (" + (CONFIG.channels.automaticRanking ? "on" : "off") + ")", selected: choice?.automaticRanking === undefined, value: "" },
+          { label: "On for this channel", selected: choice?.automaticRanking === true, value: "true" },
+          { label: "Off for this channel", selected: choice?.automaticRanking === false, value: "false" }
+        ]
+      })] : []),
+      html("<ol class=\"source-rows\"", (hasList && !isAutomaticRanking(key)) ? " data-ranking-off" : "", ">"),
+      ...rows.map((source, index) => generateSourceRow({ anchor: anchors.get(source.key), canonicalKey: key, channelName: name,
+        defaultRank: defaultRanks.get(source.key) ?? index, hasList, profiles, rank: index + 1, ranking: rankings.get(source.key), serviceMeta, source })),
+      html("</ol>"),
+      ...(canAddCustom ? [
+        html("<button type=\"button\" class=\"btn btn-secondary source-add-custom\" data-click-action=\"", ACTIONS.addCustomSource, "\">Add Custom Source</button>"),
 
-      // The server composes the row a press adds, so the page holds no row markup of its own, and a template's content stays out of the form's serialization until
-      // placed. A custom source not yet saved has no service to follow, so its toggle reads released.
-      html("<template class=\"source-custom-template\">"),
-      generateSourceRow({ anchor: hasList ? { anchored: false, service: false } : undefined, canonicalKey: key, channelName: name, defaultRank: -1, hasList, profiles,
-        rank: 1, ranking: rankings.get(NEW_CUSTOM_SOURCE.key), serviceMeta, source: { ...NEW_CUSTOM_SOURCE, off: false } }),
-      html("</template>")
-    ] : []),
-    html("<div class=\"source-next-tune\"><span class=\"source-next-tune-title\">Next Tune Tries</span> <span class=\"source-next-tune-walk\">",
-      escapeHtml(words.nextTune), "</span></div>"),
-    ...((footLine === "") ? [] : [html("<p class=\"source-foot-line\">", escapeHtml(footLine), "</p>")]),
-    html("</div>"),
+        // The server composes the row a press adds, so the page holds no row markup of its own, and a template's content stays out of the form's serialization until
+        // placed. A custom source not yet saved has no service to follow, so its toggle reads released.
+        html("<template class=\"source-custom-template\">"),
+        generateSourceRow({ anchor: hasList ? { anchored: false, service: false } : undefined, canonicalKey: key, channelName: name, defaultRank: -1, hasList, profiles,
+          rank: 1, ranking: rankings.get(NEW_CUSTOM_SOURCE.key), serviceMeta, source: { ...NEW_CUSTOM_SOURCE, off: false } }),
+        html("</template>")
+      ] : []),
+      html("<div class=\"source-next-tune\"><span class=\"source-next-tune-title\">Next Tune Tries</span> <span class=\"source-next-tune-walk\">",
+        escapeHtml(words.nextTune), "</span></div>"),
+      ...((footLine === "") ? [] : [html("<p class=\"source-foot-line\">", escapeHtml(footLine), "</p>")])
+    ], "\n")),
 
     html("<div class=\"form-buttons\">"),
     html("<button type=\"button\" class=\"btn btn-quiet channel-editor-sources-only\" data-click-action=\"", ACTIONS.resetSourceRows, "\"",

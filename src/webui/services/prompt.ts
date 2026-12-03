@@ -13,6 +13,7 @@ import { createServiceList } from "../kit/serviceList.ts";
 import { modalDialog } from "../kit/modal.ts";
 import { pageElement } from "../kit/dom.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
+import { showErrorSentence } from "../kit/wizard.ts";
 import { showToast } from "../kit/toast.ts";
 
 /* The prompt's list saves nothing until Save My Order, so a change only recounts its notice. Save lands as any list save does and closes the prompt, and a refusal
@@ -67,14 +68,9 @@ export async function saveServicesPrompt(): Promise<void> {
   const { list, modal } = shownPrompt();
   const error = pageElement("#services-prompt-error", HTMLElement);
 
-  error.hidden = true;
+  showErrorSentence(error, "");
 
   const services = list.order();
-  const showError = (message: string): void => {
-
-    error.textContent = message;
-    error.hidden = false;
-  };
 
   await queueServicesSave<ServiceOrderSave>({
 
@@ -82,7 +78,7 @@ export async function saveServicesPrompt(): Promise<void> {
 
       // eslint-disable-next-line no-console -- The prompt says the list did not save, so the console alone carries what failed.
       console.error("The service list failed to save.", failure);
-      showError(failureSentence("Failed to save your services", thrownMessage(failure)));
+      showErrorSentence(error, failureSentence("Failed to save your services", thrownMessage(failure)));
     },
     land: (answer) => {
 
@@ -94,7 +90,7 @@ export async function saveServicesPrompt(): Promise<void> {
     post: async (options) => postServiceOrder(services, options),
     refuse: (answer) => {
 
-      showError(extractErrorMessage(answer, "Failed to save your services."));
+      showErrorSentence(error, extractErrorMessage(answer, "Failed to save your services."));
     },
     savesList: true
   });

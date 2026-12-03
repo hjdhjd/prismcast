@@ -18,7 +18,7 @@ import { countOwnOrders, getAllServiceTags, getChannelAvailability, getChannelSe
   resolveSourceRead } from "../../../config/services.ts";
 import { describeSourceLogin, generateServiceList, generateServicesLink, generateSourcePanelShell, offeredServiceOrder } from "./servicesPanel.ts";
 import { escapeHtml, formatTimeAgo, html, joinMarkup, serializeAttrs } from "../../../utils/index.ts";
-import { generateDataBlock, generateWizardModal, loginStateClass, menuHideAttributes, serviceDisplaySpan } from "../../components.ts";
+import { generateDataBlock, generateWizardModal, loginStateClass, menuAttributes, menuHideAttributes, serviceDisplaySpan } from "../../components.ts";
 import { getCachedProviderChannels, getProviderDomainMap, getProviderGuideUrls, getProviderModuleInfo } from "../../../browser/channelSelection.ts";
 import { getChannelSortKey, getSourcesSortKey, sortChannels } from "../../../config/channelSort.ts";
 import { ACTIONS } from "../../clientActions.shared.ts";
@@ -1007,9 +1007,10 @@ export function channelHealthSentence({ availability, record }: { readonly avail
  * empty cell, which a screen reader reads in place of the content as the Sources cell's label stands for its badges. A number or station ID cell's button carries
  * no action, so a press on it reaches the cell's action once through the dispatcher's closest trigger, and the cell stays the mouse's target. The tags cell's
  * button carries the action itself, because it is the invoker of the tag menu every row shares, which the browser opens from the button a press lands on, and the
- * stylesheet stretches its press over the whole cell. Every render of the row builds the label anew, so it follows the value.
+ * stylesheet stretches its press over the whole cell, and the button renders collapsed, as each button of a menu every row shares does, until the page names the
+ * menu on it. Every render of the row builds the label anew, so it follows the value.
  * @param options - The button's options.
- * @param options.action - The button's own action, for the tags cell's alone.
+ * @param options.action - The button's own action, for the tags cell's alone, the tag menu's invoker.
  * @param options.content - What the cell shows, as HTML.
  * @param options.field - The field, as the label names it.
  * @param options.name - The channel's name, HTML-escaped.
@@ -1020,7 +1021,7 @@ function generateCellButton({ action, content, field, name, value }: { readonly 
   readonly name: Markup; readonly value: Markup; }): Markup {
 
   return html("<button type=\"button\" class=\"editable-cell-button\" aria-label=\"", escapeHtml(field), " for ", name, ": ", value || "none", "\"",
-    (action === undefined) ? "" : html(" data-click-action=\"", escapeHtml(action), "\""), ">", content, "</button>");
+    (action === undefined) ? "" : html(" data-click-action=\"", escapeHtml(action), "\" aria-expanded=\"false\""), ">", content, "</button>");
 }
 
 /**
@@ -1229,7 +1230,7 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry,
       content: tagsHtml, field: "Tags", name: safeName, value: joinMarkup(effectiveTags.map((tag) => escapeHtml(tag)), ", ") }), "</td>"));
 
   // The actions column with its icon buttons, in the order they read: Login, Last tune, Edit, then More, which opens the menu every row shares for the
-  // channel's other acts.
+  // channel's other acts. Each icon that opens a menu every row shares renders collapsed, and once the page names the menu on it the browser reports its state.
   displayLines.push(html("<td class=\"col-actions\">"));
   displayLines.push(html("<div class=\"btn-group\">"));
 
@@ -1254,8 +1255,8 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry,
     const loginTitle = "Click to log in to this channel's sources." + ((login.status === "untracked") ? "" : " " + loginLabel + loginState);
 
     displayLines.push(html("<button type=\"button\" class=\"btn-icon btn-icon-login", loginColorClass, "\" title=\"", escapeHtml(loginTitle),
-      "\" aria-label=\"Login status for ", safeName, "\" aria-haspopup=\"dialog\" data-click-action=\"", ACTIONS.toggleChannelLoginPanel, "\" data-channel-key=\"",
-      escapedKey, "\">", ICON_LOGIN, "</button>"));
+      "\" aria-label=\"Login status for ", safeName, "\" aria-haspopup=\"dialog\" aria-expanded=\"false\" data-click-action=\"", ACTIONS.toggleChannelLoginPanel,
+      "\" data-channel-key=\"", escapedKey, "\">", ICON_LOGIN, "</button>"));
   } else {
 
     displayLines.push(html("<span class=\"btn-icon-placeholder\"></span>"));
@@ -1269,8 +1270,8 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry,
     const healthTitle = channelHealthSentence({ availability, record });
 
     displayLines.push(html("<button type=\"button\" class=\"btn-icon btn-icon-health", healthColorClass, "\" title=\"", escapeHtml(healthTitle),
-      "\" aria-label=\"Health for ", safeName, "\" aria-haspopup=\"dialog\" data-click-action=\"", ACTIONS.toggleChannelHealthPanel, "\" data-channel-key=\"",
-      escapedKey, "\">", ICON_HEALTH, "</button>"));
+      "\" aria-label=\"Health for ", safeName, "\" aria-haspopup=\"dialog\" aria-expanded=\"false\" data-click-action=\"", ACTIONS.toggleChannelHealthPanel,
+      "\" data-channel-key=\"", escapedKey, "\">", ICON_HEALTH, "</button>"));
   } else {
 
     displayLines.push(html("<span class=\"btn-icon-placeholder\"></span>"));
@@ -1288,8 +1289,8 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry,
   const act = isPredefined ? (isDisabled ? "enable" : "disable") : "delete";
 
   displayLines.push(html("<button type=\"button\" class=\"btn-icon btn-icon-more\" title=\"More\" aria-label=\"More actions for ", safeName, "\" ",
-    "data-click-action=\"", ACTIONS.toggleMoreMenu, "\" data-channel-key=\"", escapedKey, "\" ", CHANNEL_ACT_ATTRIBUTE, "=\"", act, "\">", ICON_MORE,
-    "</button>"));
+    "aria-expanded=\"false\" data-click-action=\"", ACTIONS.toggleMoreMenu, "\" data-channel-key=\"", escapedKey, "\" ", CHANNEL_ACT_ATTRIBUTE, "=\"", act, "\">",
+    ICON_MORE, "</button>"));
 
   displayLines.push(html("</div>"));
   displayLines.push(html("</td>"));
@@ -1534,8 +1535,8 @@ export function generateChannelToolbar(): Markup {
   const lines: Markup[] = [];
 
   // The toolbar's menus, in the order they read: Quick Actions (bulk operations), Import / Export (data I/O) and Manage Channels (primary actions), the primary
-  // one last. Each dropdown has an inline SVG icon, its label and a chevron. Each button names its menu, a popover, and an item that closes its menu carries the
-  // menu's hide action, which runs once the item's own action has.
+  // one last. Each dropdown has an inline SVG icon, its label and a chevron. Each button names its menu, a popover that takes the button's words as its own
+  // name through the button's id, and an item that closes its menu carries the menu's hide action, which runs once the item's own action has.
 
   // A toggle's chevron is drawn for the eye alone, in a span a screen reader passes over, so the toggle reads as its label. The span is a flex item of its own,
   // so the button's gap rather than a space sets it off from the label.
@@ -1548,9 +1549,9 @@ export function generateChannelToolbar(): Markup {
 
   // Quick Actions dropdown - bulk operations for predefined channels.
   lines.push(html("<div class=\"dropdown quick-actions-dropdown\">"));
-  lines.push(html("<button type=\"button\" class=\"btn btn-secondary toolbar-icon-btn\" title=\"Bulk operations for predefined channels\" ",
+  lines.push(html("<button type=\"button\" class=\"btn btn-secondary toolbar-icon-btn\" id=\"quick-actions-btn\" title=\"Bulk operations for predefined channels\" ",
     "popovertarget=\"quick-actions-menu\">", ICON_BOLT, " Quick Actions", chevron, "</button>"));
-  lines.push(html("<div class=\"dropdown-menu\" id=\"quick-actions-menu\" popover>"));
+  lines.push(html("<div class=\"dropdown-menu\" id=\"quick-actions-menu\" ", menuAttributes("quick-actions-btn"), ">"));
 
   // Compute initial toggle counts for predefined channel scopes. The server is the single source of truth - the client renders what we return here.
   const scopeCounts = getPredefinedScopeCounts();
@@ -1642,9 +1643,9 @@ export function generateChannelToolbar(): Markup {
 
   // Import / Export dropdown - data I/O operations.
   lines.push(html("<div class=\"dropdown\">"));
-  lines.push(html("<button type=\"button\" class=\"btn btn-secondary toolbar-icon-btn\" title=\"Import or export channel data\" ",
+  lines.push(html("<button type=\"button\" class=\"btn btn-secondary toolbar-icon-btn\" id=\"import-export-btn\" title=\"Import or export channel data\" ",
     "popovertarget=\"import-export-menu\">", ICON_TRANSFER, " Import / Export", chevron, "</button>"));
-  lines.push(html("<div class=\"dropdown-menu\" id=\"import-export-menu\" popover>"));
+  lines.push(html("<div class=\"dropdown-menu\" id=\"import-export-menu\" ", menuAttributes("import-export-btn"), ">"));
   lines.push(html("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" data-click-action=\"", ACTIONS.triggerChannelsImport, "\" ",
     menuHideAttributes("import-export-menu"), ">", ICON_IMPORT, " Import Channels</button>"));
   lines.push(html("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" data-click-action=\"", ACTIONS.triggerM3uImport, "\" ",
@@ -1662,7 +1663,7 @@ export function generateChannelToolbar(): Markup {
   lines.push(html("<div class=\"dropdown\">"));
   lines.push(html("<button type=\"button\" class=\"btn btn-primary toolbar-icon-btn\" id=\"manage-channels-btn\" title=\"Add, browse, or set up channels\" ",
     "popovertarget=\"manage-channels-menu\">", ICON_MANAGE, " Manage Channels", chevron, "</button>"));
-  lines.push(html("<div class=\"dropdown-menu\" id=\"manage-channels-menu\" popover>"));
+  lines.push(html("<div class=\"dropdown-menu\" id=\"manage-channels-menu\" ", menuAttributes("manage-channels-btn"), ">"));
   // The menus' items draw their icons in the one quiet color the stylesheet gives every menu icon.
   lines.push(html("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" data-click-action=\"", ACTIONS.showAddChannelForm, "\" ",
     menuHideAttributes("manage-channels-menu"), ">", ICON_ADD, " Add Channel</button>"));
@@ -1864,16 +1865,17 @@ export function generateChannelsPanel(): Markup {
     // Tags header: the filter's button alongside the sort label. The filter is a client-side-only view filter (transient, not persisted) that shows/hides rows
     // based on their data-channel-tags attribute. Its menu renders after the table, outside this header, so a press inside it never sorts, and its content
     // comes from generateTagFilterContent(), written into the menu as the panel renders and into the tag bundle a tag answer carries, which the page writes
-    // into the menu in its place.
+    // into the menu in its place. An icon holds no words, so the filter's button and the hint's carry a label equal to their title, as Table options does, and
+    // each menu is named by its button.
     if(hdr.field === "tags") {
 
-      lines.push(html("<button type=\"button\" class=\"btn-icon btn-tag-filter\" title=\"Filter by tag\" popovertarget=\"", CHANNEL_MENU_IDS.tagFilter, "\">",
-        ICON_FILTER, "</button>"));
+      lines.push(html("<button type=\"button\" class=\"btn-icon btn-tag-filter\" id=\"tag-filter-btn\" title=\"Filter by tag\" aria-label=\"Filter by tag\" ",
+        "popovertarget=\"", CHANNEL_MENU_IDS.tagFilter, "\">", ICON_FILTER, "</button>"));
 
       // Playlist hint icon. Hidden by default, shown by channelTable.applyTagColumnFilter() when the filter is active. Clicking opens a popover with the
       // playlist URL that corresponds to the current tag filter, so users can copy it for Channels DVR configuration. Its menu renders after the table too.
-      lines.push(html("<button type=\"button\" class=\"btn-icon btn-playlist-hint\" id=\"playlist-hint-btn\" ",
-        "title=\"Playlist URL for this filter\" hidden popovertarget=\"", CHANNEL_MENU_IDS.playlistHint, "\">", ICON_LINK, "</button>"));
+      lines.push(html("<button type=\"button\" class=\"btn-icon btn-playlist-hint\" id=\"playlist-hint-btn\" title=\"Playlist URL for this filter\" ",
+        "aria-label=\"Playlist URL for this filter\" hidden popovertarget=\"", CHANNEL_MENU_IDS.playlistHint, "\">", ICON_LINK, "</button>"));
     }
 
     lines.push(html("</th>"));
@@ -1882,9 +1884,9 @@ export function generateChannelsPanel(): Markup {
   // Actions header with the table options dropdown, its button drawn as the columns glyph. Contains the show-disabled toggle and column visibility checkboxes.
   lines.push(html("<th class=\"col-actions\"><span>Actions</span>"));
   lines.push(html("<div class=\"dropdown column-picker\">"));
-  lines.push(html("<button type=\"button\" class=\"btn-icon btn-col-picker\" title=\"Table options\" aria-label=\"Table options\" ",
+  lines.push(html("<button type=\"button\" class=\"btn-icon btn-col-picker\" id=\"column-picker-btn\" title=\"Table options\" aria-label=\"Table options\" ",
     "popovertarget=\"column-picker-menu\">", ICON_COLUMNS, "</button>"));
-  lines.push(html("<div class=\"dropdown-menu column-picker-menu\" id=\"column-picker-menu\" popover>"));
+  lines.push(html("<div class=\"dropdown-menu column-picker-menu\" id=\"column-picker-menu\" ", menuAttributes("column-picker-btn"), ">"));
   lines.push(html("<label class=\"provider-option\"><input type=\"checkbox\" id=\"show-disabled-toggle\" data-change-action=\"", ACTIONS.toggleDisabledVisibility,
     "\"> Show disabled channels</label>"));
   lines.push(html("<div class=\"dropdown-divider\"></div>"));
@@ -1942,12 +1944,12 @@ export function generateChannelsPanel(): Markup {
   // The menus every row shares, each rendered once here beside the others, outside every row, so a patch that rebuilds a row leaves an open one open: the Log in
   // and Channel health panels, the inline tag menu, whose boxes the page checks from the pressed cell's data-tags attribute, and the More menu, whose items act on
   // the channel it is open for: its copy pair, a rule, then the act the channel takes. A row's button names the menu from the press that opens it, so none names
-  // one as served.
+  // one as served, and the menu takes that button's label as its name.
   lines.push(generateSourcePanelShell());
 
-  lines.push(html("<div id=\"", CHANNEL_MENU_IDS.rowTags, "\" class=\"dropdown-menu inline-tag-menu\" popover>", generateRowTagMenuContent(), "</div>"));
+  lines.push(html("<div id=\"", CHANNEL_MENU_IDS.rowTags, "\" class=\"dropdown-menu inline-tag-menu\" ", menuAttributes(), ">", generateRowTagMenuContent(), "</div>"));
 
-  lines.push(html("<div id=\"", CHANNEL_MENU_IDS.more, "\" class=\"dropdown-menu more-menu\" popover>"));
+  lines.push(html("<div id=\"", CHANNEL_MENU_IDS.more, "\" class=\"dropdown-menu more-menu\" ", menuAttributes(), ">"));
 
   for(const [ protocol, label ] of [ [ "hls", "Copy HLS URL" ], [ "mpegts", "Copy MPEG-TS URL" ] ] as const) {
 
@@ -1967,8 +1969,8 @@ export function generateChannelsPanel(): Markup {
   lines.push(html("</div>"));
 
   // The Tags header's menus, the filter's and the playlist address's, beside the row menus rather than in the sortable header that holds their buttons.
-  lines.push(html("<div class=\"dropdown-menu\" id=\"", CHANNEL_MENU_IDS.tagFilter, "\" popover>", generateTagFilterContent(), "</div>"));
-  lines.push(html("<div class=\"dropdown-menu playlist-hint-menu\" id=\"", CHANNEL_MENU_IDS.playlistHint, "\" popover></div>"));
+  lines.push(html("<div class=\"dropdown-menu\" id=\"", CHANNEL_MENU_IDS.tagFilter, "\" ", menuAttributes("tag-filter-btn"), ">", generateTagFilterContent(), "</div>"));
+  lines.push(html("<div class=\"dropdown-menu playlist-hint-menu\" id=\"", CHANNEL_MENU_IDS.playlistHint, "\" ", menuAttributes("playlist-hint-btn"), "></div>"));
 
   return joinMarkup(lines, "\n");
 }

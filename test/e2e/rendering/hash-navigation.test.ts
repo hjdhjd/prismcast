@@ -16,6 +16,7 @@
  *   2. No subtab carries a selection inside the rendered tabs - every channels and config subtab button and panel renders unselected.
  *   3. Every tab content generator renders successfully against an empty seed state. Defensive coverage: a content generator that throws on empty data
  *      becomes a 500 on the landing page.
+ *   4. Every tab bar renders the roles and names a screen reader reads it by: a named tablist whose tabs each control a tabpanel naming them, every id once.
  *
  * Architectural note: an HTML-aware DOM library would simplify the assertions but adds a dependency for one suite. The substring/regex approach matches the
  * pattern established by channels-table.test.ts and wizard-modal.test.ts; the tests stay legible and focused.
@@ -114,11 +115,54 @@ describe("GET / - server-side hash/tab navigation contract", () => {
     assert.ok(servicesButton, "channels-subtab=services button must be present");
     assert.doesNotMatch(servicesButton, /class="channels-subtab-btn active"/, "services subtab is NOT default active");
     assert.match(servicesButton, /aria-selected="false"/, "services subtab carries aria-selected=false");
-    assert.ok(html.includes("<div id=\"channels-subtab-services\" class=\"channels-subtab-panel\">"), "the panel the hash names must be present and inactive");
+    assert.ok(html.includes("<div id=\"channels-subtab-services\" class=\"channels-subtab-panel\" role=\"tabpanel\" aria-labelledby=\"channels-tab-services\">"),
+      "the panel the hash names must be present and inactive");
 
     const order = [ "channels", "services", "custom-profiles" ].map((name) => html.indexOf("data-channels-subtab=\"" + name + "\""));
 
     assert.deepEqual(order, order.toSorted((left, right) => left - right), "the subtabs read Channels, Services, Custom Profiles");
+  });
+
+  test("every tab bar served is a named tablist whose every tab controls a tabpanel the page holds that names it, and every id the bars and panels carry stands " +
+    "once on the page", async () => {
+
+    /* A screen reader names a bar as the focus enters it, and a panel by its role and the tab its aria-labelledby names, so each tab's panel is a tabpanel naming
+     * that tab, the tab of its own bar, and every tabpanel is some tab's. An id held twice resolves to the first element holding it, so every id stands once on the
+     * page: the main tab and the Channels subtab that share the name channels each hold an id of their own.
+     */
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const { urlFor } = await bootApp(ctx);
+
+    const html = await (await fetch(urlFor("/"))).text();
+    const attribute = (tag: string, name: string): string => new RegExp("\\s" + name + "=\"([^\"]*)\"").exec(tag)?.[1] ?? "";
+    const bars = Array.from(html.matchAll(/(<div [^>]*role="tablist"[^>]*>)([\s\S]*?)<\/div>/g), ([ , tag = "", body = "" ]) => ({
+
+      name: attribute(tag, "aria-label"),
+      tabs: Array.from(body.matchAll(/<button [^>]*role="tab"[^>]*>/g), ([button]) => ({ controls: attribute(button, "aria-controls"), id: attribute(button, "id") }))
+    }));
+    const panels = new Map(Array.from(html.matchAll(/<div [^>]*role="tabpanel"[^>]*>/g), ([tag]) => [ attribute(tag, "id"), attribute(tag, "aria-labelledby") ]));
+    const tabs = bars.flatMap((bar) => bar.tabs);
+
+    assert.ok(bars.length > 0, "precondition: the page serves its tab bars");
+
+    for(const bar of bars) {
+
+      assert.notEqual(bar.name, "", "each tablist carries its name");
+      assert.ok(bar.tabs.length > 1, bar.name + " holds its tabs");
+
+      for(const tab of bar.tabs) {
+
+        assert.notEqual(tab.id, "", "each tab of " + bar.name + " carries its id");
+        assert.equal(panels.get(tab.controls), tab.id, tab.id + " controls a tabpanel the page holds, which names it");
+      }
+    }
+
+    assert.deepEqual(Array.from(panels.keys()).toSorted(), tabs.map((tab) => tab.controls).toSorted(), "every tabpanel on the page is a tab's panel");
+    assert.deepEqual([ ...tabs.map((tab) => tab.id), ...panels.keys() ].filter((id) => html.match(new RegExp("\\sid=\"" + id + "\"", "g"))?.length !== 1), [],
+      "every id the bars and panels carry stands once on the page");
   });
 
   test("every tab content panel is non-empty against an empty seed state (defensive: no content generator throws on empty data)", async () => {
@@ -145,7 +189,8 @@ describe("GET / - server-side hash/tab navigation contract", () => {
 
     for(const category of TAB_CATEGORIES) {
 
-      const panelPattern = new RegExp("<div id=\"panel-" + category + "\"[^>]*class=\"tab-panel(?: active)?\"[^>]*role=\"tabpanel\">([\\s\\S]*?)<\\/div>");
+      const panelPattern = new RegExp("<div id=\"panel-" + category + "\"[^>]*class=\"tab-panel(?: active)?\"[^>]*role=\"tabpanel\" aria-labelledby=\"main-tab-" +
+        category + "\">([\\s\\S]*?)<\\/div>");
       const panelMatch = panelPattern.exec(html);
 
       assert.ok(panelMatch, "panel-" + category + " <div> must be rendered");

@@ -175,6 +175,31 @@ export function servedDialog(ctx: DisposableDomTestContext): string | null {
 }
 
 /**
+ * One announcement the page made, as a row reads it: its words, its priority, and the key of the element it was made on.
+ */
+export interface HeardAnnouncement {
+
+  readonly on: string | null;
+  readonly priority: string;
+  readonly words: string;
+}
+
+/**
+ * Reads every announcement the page has made, in order, each with the key of the element it was made on among the elements a row names: the attribute those
+ * elements are keyed by, read off the element the announcement was made on where it is one of them, and null for an announcement made on anything else.
+ * @param ctx - The DOM test context.
+ * @param elements - The elements.
+ * @param elements.key - The attribute each element is keyed by.
+ * @param elements.selector - The elements' selector.
+ * @returns The announcements.
+ */
+export function readAnnouncements(ctx: DisposableDomTestContext, { key, selector }: { readonly key: string; readonly selector: string }): HeardAnnouncement[] {
+
+  return readTopLayer(ctx.document).announcements.map(({ message, priority, target }) => ({ on: (("matches" in target) && target.matches(selector)) ?
+    target.getAttribute(key) : null, priority, words: message }));
+}
+
+/**
  * Creates a user channel through the booted server's create route, which the add form's save posts to, and answers the patch the route answers with, which carries
  * the server's render of the channel's row for a row to land through channelTable.applyPatch.
  * @param ctx - The DOM test context.

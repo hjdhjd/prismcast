@@ -1,11 +1,12 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * tabs.test.ts: DOM-runtime coverage for the landing page's main tab bar (src/webui/tabs/tabs.ts), run through the page's real entry: a press of a tab's button
- * records the tab and keeps the choice, the address a switch writes names the tab's whole view, the subtab its bar shows beside it, and the arrow keys wrap at
- * the bar's ends.
+ * records the tab and keeps the choice, the address a switch writes names the tab's whole view, the subtab its bar shows beside it, the arrow keys wrap at
+ * the bar's ends, and a key held with a modifier stays the browser's while Home and End are marked handled.
  */
 import { describe, test } from "node:test";
 import type { DisposableLandingPage } from "../../helpers/dom.helpers.ts";
+import type { Nullable } from "../../../src/types/common.shared.ts";
 import assert from "node:assert/strict";
 import { usePageTestCatalog } from "../../helpers/catalog.helpers.ts";
 
@@ -56,8 +57,8 @@ describe("the main tab bar", () => {
 
   test("the Right arrow on the last tab's button selects the first tab, and the Left arrow on the first tab's button selects the last", async () => {
 
-    // The step starts from the selection the root element records, so each key goes to the button of the tab selected, and it bubbles to the bar, whose action
-    // runs the step.
+    // The step starts from the tab the bar marks selected, so each key goes to the button of the tab selected, and it bubbles to the bar, whose action runs the
+    // step.
     await using ctx = await openLandingPage();
 
     const tabs = ctx.evaluateJson("Array.from(document.querySelectorAll('.tab-btn'), (button) => button.getAttribute('data-category'))") as string[];
@@ -79,5 +80,37 @@ describe("the main tab bar", () => {
     pressKey(first, "ArrowLeft");
 
     assert.equal(ctx.document.documentElement.getAttribute(MAIN_TAB_GROUP.attribute), last, "and Left on the first wraps to the last");
+  });
+
+  test("on the selected tab's button, an arrow held with Alt, Meta or Control leaves the selection and its event to the browser, and End and Home move the " +
+    "selection with their event marked handled", async () => {
+
+    /* A key held with a modifier is the browser's, so Alt and Left, or Command and Left on a Mac, still goes Back, and a key the bar takes is marked handled, so
+     * Home and End move the selection without scrolling the page. Each key is pressed on the button of the tab selected, where a person's focus stands, and the
+     * event's dispatch answers false when the key was marked handled.
+     */
+    await using ctx = await openLandingPage();
+
+    const tabs = ctx.evaluateJson("Array.from(document.querySelectorAll('.tab-btn'), (button) => button.getAttribute('data-category'))") as string[];
+    const first = tabs.at(0) ?? "";
+    const last = tabs.at(-1) ?? "";
+    const press = (key: string, modifier?: string): { prevented: boolean; selected: Nullable<string> } => ({
+
+      prevented: ctx.evaluate("document.querySelector('.tab-btn[aria-selected=\"true\"]').dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, " +
+        "cancelable: true, key: " + JSON.stringify(key) + (modifier ? ", " + modifier + ": true" : "") + " }));") === false,
+      selected: ctx.document.documentElement.getAttribute(MAIN_TAB_GROUP.attribute)
+    });
+
+    assert.ok(tabs.length > 2, "precondition: the bar holds tabs between its ends");
+
+    await pressTab(ctx, first);
+
+    assert.deepEqual([ press("ArrowLeft", "altKey"), press("ArrowLeft", "metaKey"), press("ArrowRight", "ctrlKey") ], [
+      { prevented: false, selected: first },
+      { prevented: false, selected: first },
+      { prevented: false, selected: first }
+    ], "an arrow held with a modifier moves nothing and is left to the browser");
+    assert.deepEqual({ end: press("End"), home: press("Home") }, { end: { prevented: true, selected: last }, home: { prevented: true, selected: first } },
+      "End and Home move the selection and are marked handled");
   });
 });

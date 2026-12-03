@@ -30,6 +30,7 @@ import { STREAM_MENU } from "../../routes/root/streamMenu.shared.ts";
 import type { SnapshotEvent } from "../../routes/streams.shared.ts";
 import { TAB_ACTIVATED } from "../kit/tabActivated.ts";
 import type { TabActivated } from "../tabs/tabs.ts";
+import type { announce } from "../kit/announce.ts";
 import type { copyToClipboard } from "../kit/clipboard.ts";
 import type { dropdowns } from "../kit/dropdowns.ts";
 import { placeMarkup } from "../kit/dom.ts";
@@ -83,8 +84,8 @@ export interface ClientState {
   lastStatusEventTime: number;
   loginCheckToasts: Map<string, HTMLElement>;
 
-  // How many services the login alert names, as its last view said.
-  loginCount: number;
+  // How many services the login alert names, as its last view said, which the next view is compared with, and null until the first view.
+  loginCount: Nullable<number>;
 
   // The Overview's facts, as the status stream last carried them.
   overviewFacts: Nullable<OverviewFacts>;
@@ -104,13 +105,14 @@ export interface ClientState {
 
 /**
  * The collaborators the handlers reach, each typed as the function or the part of the object the display calls, so a row records what a handler asks of each:
- * the channel table's patch, the kit's channel display and service icon drawing, its pass that draws each service display span's icon, its menus' close, its
- * toasts, which hold and dismiss every pop-up, its clipboard, the Browse window's login card, which follows a login check, and the restart dialog, which a
- * stream's removal and a snapshot advance. The shared escaper is an import rather than a collaborator, because it is a pure function no row stands in for and
- * the pure formatters read it with no context.
+ * the kit's announcer, which says a change of Chrome's state and a new login need to a screen reader, the channel table's patch, the kit's channel display and
+ * service icon drawing, its pass that draws each service display span's icon, its menus' close, its toasts, which hold and dismiss every pop-up, its clipboard,
+ * the Browse window's login card, which follows a login check, and the restart dialog, which a stream's removal and a snapshot advance. The shared escaper is an
+ * import rather than a collaborator, because it is a pure function no row stands in for and the pure formatters read it with no context.
  */
 export interface ClientExternals {
 
+  readonly announce: typeof announce;
   readonly channelDisplayHtml: typeof channelDisplayHtml;
   readonly channelTable: Pick<typeof channelTable, "applyPatch">;
   readonly copyToClipboard: typeof copyToClipboard;
@@ -135,7 +137,7 @@ export interface HandlerContext {
 
 /**
  * Builds the display's empty state: no streams, and their count unknown until a snapshot lands, no system data, no facts and no uptime, no details expanded,
- * no login named and no login check pop-ups held, the page not hidden and the render gates open. The last event's time is zero, and the status display's
+ * no login view applied and no login check pop-ups held, the page not hidden and the render gates open. The last event's time is zero, and the status display's
  * start-up sets it as it opens the stream, so the staleness check measures from the stream's opening.
  * @returns The state.
  */
@@ -147,7 +149,7 @@ export function createInitialState(): ClientState {
     hiddenSince: 0,
     lastStatusEventTime: 0,
     loginCheckToasts: new Map(),
-    loginCount: 0,
+    loginCount: null,
     overviewFacts: null,
     popoverRenderPending: false,
     streamData: {},
@@ -161,17 +163,32 @@ export function createInitialState(): ClientState {
 // The Overview's readings in the display's state, which its live cards are written from.
 function overviewReadings({ state }: HandlerContext): OverviewReadings {
 
-  return { facts: state.overviewFacts, logins: state.loginCount, system: state.systemData, uptime: state.uptime };
+  return { facts: state.overviewFacts, logins: state.loginCount ?? 0, system: state.systemData, uptime: state.uptime };
 }
 
-// Records the system status an event carries, with the uptime it carries and the instant the page heard it, which the Overview counts Running for on from.
+/* Records the system status an event carries, with the uptime it carries and the instant the page heard it, which the Overview counts Running for on from. A
+ * status that moves Chrome between Ready and another state, read against the status before it, speaks the new state's panel line, its name and its sentence, on
+ * the health toggle, a move away from Ready at high priority, so a person who cannot see the bar hears that Chrome stopped capturing or came back. The first
+ * status the page applies says nothing, because the page opened on what it shows, and the page's own Connecting and Updates paused are no reading of Chrome.
+ * The last status outlives a dropped stream, which neither its error nor its reconnect clears, so the snapshot a reconnect opens on is read against the status
+ * before the drop: a drop says nothing of its own, and a change made while the stream was down is heard.
+ */
 function noteSystemStatus(data: SystemView, ctx: HandlerContext): void {
+
+  const last = ctx.state.systemData ? readChromeState(ctx.state.systemData) : null;
+  const chrome = readChromeState(data);
+  const toggle = ctx.document.getElementById("health-popover-toggle");
 
   ctx.state.systemData = data;
 
   if(data.uptime !== undefined) {
 
     ctx.state.uptime = { at: Date.now(), seconds: data.uptime };
+  }
+
+  if(last && toggle && ((last.health === "healthy") !== (chrome.health === "healthy"))) {
+
+    ctx.externals.announce(toggle, { priority: (last.health === "healthy") ? "high" : "normal", words: chrome.name + ". " + chrome.sentence });
   }
 }
 
@@ -972,9 +989,21 @@ function applyLoginAlert(view: LoginAlertView, ctx: HandlerContext): void {
     placeMarkup(lines, view.lines);
   }
 
+  const lastCount = ctx.state.loginCount;
+
   // The Overview's status line counts the lines with Needs attention's other rows, so it follows the view.
   ctx.state.loginCount = view.count;
   renderOverview(ctx.document, overviewReadings(ctx));
+
+  /* A view naming more services than the view before it speaks the badge's words on the badge, so a person who cannot see the bar hears that a login a tune needs
+   * has lapsed. The first view after a load says nothing, because the page opened on the alert it shows, and the count outlives a dropped stream, so the snapshot
+   * a reconnect opens on speaks only for a service that joined the alert during the drop. A lapse a login check reports is heard twice by design, its toast
+   * naming the service and the badge the count.
+   */
+  if(badge && (lastCount !== null) && (view.count > lastCount)) {
+
+    ctx.externals.announce(badge, { words: view.badge });
+  }
 
   // Each Services tab row's login button takes its new render, and a button whose render is unchanged stays as it is. The render is parsed before it is
   // compared, because the page writes markup back in its own form. A button that held the focus as its own login's change replaced it hands the focus to its
@@ -1203,7 +1232,7 @@ function reconcileLoginChecks(views: readonly LoginCheckView[], ctx: HandlerCont
 
 // onerror handler for the EventSource. Replaces the system-health badge with an offline-color dot and "Updates paused" label, and the health panel's line with
 // the same state, so operators see the connection problem immediately, and marks the stream count unknown, since a stream that starts or ends while the status
-// stream is down goes unseen until the next snapshot.
+// stream is down goes unseen until the next snapshot. The last status and login view stand, so the reconnect's snapshot is read against them.
 function handleSseError(ctx: HandlerContext): void {
 
   ctx.state.streamsKnown = false;

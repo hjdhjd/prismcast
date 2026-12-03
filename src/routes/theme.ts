@@ -289,9 +289,6 @@ export const THEME_COLORS: ReadonlyMap<string, ThemeColor> = new Map<string, The
   [ "--user-channel-tint", tint("--interactive-primary", 6, 12) ],
   [ "--user-channel-tint-hover", tint("--interactive-primary", 12, 20) ],
 
-  // The color of a main tab marked with an error, the danger fill.
-  [ "--tab-error", SOLID.danger ],
-
   // Table colors - the wash under the pointer on a table's row.
   [ "--table-row-hover", neutralPair(0.958, 0.265) ],
 

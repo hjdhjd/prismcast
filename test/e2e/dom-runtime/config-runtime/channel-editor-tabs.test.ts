@@ -7,6 +7,7 @@
  */
 import { describe, test } from "node:test";
 import type { DisposableDomTestContext } from "../../../helpers/dom.helpers.ts";
+import type { HeardAnnouncement } from "./config-runtime.helpers.ts";
 import assert from "node:assert/strict";
 import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 
@@ -14,7 +15,7 @@ import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 usePageTestCatalog();
 
 const { EDIT_FORM_REQUEST, dialogOpen, editSelectorData, excludeFromHdhr, holdRequests, installFetchSpy, installHoldRig, isFocused, openEditForm, openEditor,
-  pointerEvent, releaseHeld, routeFetch, rowTop, servedDialog, settled, showChannelsTab, valueOf } = await import("./config-runtime.helpers.ts");
+  pointerEvent, readAnnouncements, releaseHeld, routeFetch, rowTop, servedDialog, settled, showChannelsTab, valueOf } = await import("./config-runtime.helpers.ts");
 const { openLandingPage } = await import("../../../helpers/dom.helpers.ts");
 const { QUESTION_IDS } = await import("../../../../src/routes/root/question.shared.ts");
 const { ACTIONS } = await import("../../../../src/routes/clientActions.shared.ts");
@@ -127,6 +128,16 @@ function grip(key: string): string {
 }
 
 /**
+ * Reads every announcement the page has made, in order, each with the source key of the form's row it was made on, null for any other element.
+ * @param ctx - The page.
+ * @returns The announcements.
+ */
+function spoken(ctx: DisposableDomTestContext): HeardAnnouncement[] {
+
+  return readAnnouncements(ctx, { key: "data-source-key", selector: "#edit-channel-form-abc .source-row" });
+}
+
+/**
  * Presses one of a row's controls as a user does: Up or Down on its grip with the focus there, or a click on its box or its Settings.
  * @param ctx - The page.
  * @param key - The row's source key.
@@ -236,21 +247,23 @@ describe("the tabs", () => {
     assert.equal(shownTab(ctx), "sources", "any other key leaves the tab");
   });
 
-  test("each tab is a real button and a Tab stop in the render and after a switch, leaving Enter and Space to the browser and showing its panel on a press", async () => {
+  test("each tab is a real button, the selected one alone a Tab stop in the render and after a switch, leaving Enter and Space to the browser and showing its " +
+    "panel on a press", async () => {
 
     await using ctx = await openLandingPage();
 
     await openEditForm(ctx, "abc");
 
-    const tabs = [ "edit-tab-details", "edit-tab-sources" ];
-    const readStops = (): { attributes: (null | string)[]; stops: string[] } => ctx.evaluateJson("({ attributes: " + JSON.stringify(tabs) +
+    const details = "edit-tab-details";
+    const sources = "edit-tab-sources";
+    const readStops = (): { attributes: (null | string)[]; stops: string[] } => ctx.evaluateJson("({ attributes: " + JSON.stringify([ details, sources ]) +
       ".map((id) => document.getElementById(id).getAttribute('tabindex')), " +
       "stops: window.harnessExports.tabStops(document.getElementById('channel-editor'))" +
       ".filter((control) => control.getAttribute('role') === 'tab').map((control) => control.id) })") as { attributes: (null | string)[]; stops: string[] };
     const keyStays = (id: string, key: string): boolean => ctx.evaluate("(() => { const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, " +
       "key: '" + key + "' }); document.getElementById('" + id + "').dispatchEvent(event); return !event.defaultPrevented; })()") as boolean;
 
-    assert.deepEqual(readStops(), { attributes: [ null, null ], stops: tabs }, "each is a stop as it renders");
+    assert.deepEqual(readStops(), { attributes: [ "0", "-1" ], stops: [details] }, "the selected tab alone is a stop as it renders");
     assert.equal(ctx.evaluate("document.getElementById('edit-tab-sources').tagName"), "BUTTON", "a real button, which takes Enter and Space as a press");
 
     for(const key of [ "Enter", " " ]) {
@@ -262,7 +275,7 @@ describe("the tabs", () => {
     ctx.evaluate("document.getElementById('edit-tab-sources').click();");
 
     assert.equal(shownTab(ctx), "sources", "its press shows its panel");
-    assert.deepEqual(readStops(), { attributes: [ null, null ], stops: tabs }, "each is still a stop after a switch");
+    assert.deepEqual(readStops(), { attributes: [ "-1", "0" ], stops: [sources] }, "and the selected tab alone is a stop after a switch");
 
     ctx.evaluate("document.getElementById('edit-tab-details').click();");
 
@@ -318,12 +331,14 @@ describe("the rows the tab derives from", () => {
       assert.equal(ctx.evaluate(row("abc-hulu") + ".querySelector('.service-grip').tagName"), "BUTTON", "the grip is a real button");
       assert.equal(ctx.evaluate(FORM + ".querySelector('.service-arrow, [draggable]') !== null"), false, "no row holds an arrow or drags natively");
 
+      const before = spoken(ctx).length;
+
       pressRow(ctx, "abc-hulu", "up");
 
       assert.deepEqual(rowKeys(ctx), [ "abc-hulu", "abc", "abc-cox" ]);
       assert.deepEqual(ctx.evaluateJson("Array.from(" + FORM + ".querySelectorAll('.service-rank')).map((rank) => rank.textContent)"), [ "1", "2", "3" ]);
       assert.equal(ctx.evaluate("document.activeElement === " + row("abc-hulu") + ".querySelector('.service-grip')"), true);
-      assert.equal(ctx.evaluate(FORM + ".querySelector('.source-rows-status').textContent"), "Hulu moved to 1 of 3.");
+      assert.deepEqual(spoken(ctx).slice(before), [{ on: "abc-hulu", priority: "normal", words: "Hulu moved to 1 of 3." }], "the move speaks on its row");
 
       pressRow(ctx, "abc-hulu", "up");
 
@@ -364,6 +379,8 @@ describe("the rows the tab derives from", () => {
       installHoldRig(ctx);
       installFetchSpy(ctx, { success: true });
 
+      const before = spoken(ctx).length;
+
       pointerEvent(ctx, "pointerdown", rowTop(2), { target: grip("abc-cox") });
       pointerEvent(ctx, "pointermove", rowTop(0));
       ctx.evaluate("window.harnessRunFrame();");
@@ -379,7 +396,7 @@ describe("the rows the tab derives from", () => {
       assert.deepEqual(rowKeys(ctx), [ "abc-cox", "abc", "abc-hulu" ]);
       assert.deepEqual(ctx.evaluateJson("Array.from(" + FORM + ".querySelectorAll('.service-rank')).map((rank) => rank.textContent)"), [ "1", "2", "3" ]);
       assert.equal(sourcesWords(ctx).nextTune, "Cox Contour TV → ABC.com → Hulu");
-      assert.equal(ctx.evaluate(FORM + ".querySelector('.source-rows-status').textContent"), "Cox Contour TV moved to 1 of 3.");
+      assert.deepEqual(spoken(ctx).slice(before), [{ on: "abc-cox", priority: "normal", words: "Cox Contour TV moved to 1 of 3." }], "the move speaks on its row");
       assert.equal(ctx.evaluate("document.querySelectorAll('.service-row-lifted, .service-list-sliding').length"), 0);
       assert.deepEqual(ctx.evaluateJson("Array.from(" + FORM + ".querySelectorAll('.source-row'), (each) => each.style.transform)"), [ "", "", "" ],
         "the rows take no transform");
@@ -513,10 +530,12 @@ describe("the rows the tab derives from", () => {
       ctx.evaluate(row("abc-hulu") + ".classList.add('source-row-removed');");
       installHoldRig(ctx);
 
+      const before = spoken(ctx).length;
+
       pressRow(ctx, "abc-cox", "up");
 
       assert.deepEqual(rowKeys(ctx).filter((key) => key !== "abc-hulu"), [ "abc-cox", "abc" ], "the one key press skips the row that is going");
-      assert.equal(ctx.evaluate(FORM + ".querySelector('.source-rows-status').textContent"), "Cox Contour TV moved to 1 of 2.");
+      assert.deepEqual(spoken(ctx).slice(before), [{ on: "abc-cox", priority: "normal", words: "Cox Contour TV moved to 1 of 2." }], "the move speaks on its row");
     });
   });
 

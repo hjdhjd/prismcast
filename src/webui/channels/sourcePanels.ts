@@ -63,7 +63,6 @@ function toggleSourcePanel(button: HTMLElement, event: Event, view: SourcePanelV
       const shown = { key, view };
 
       shownSourcePanel = shown;
-      panel.setAttribute("aria-label", attributeOf(button, "aria-label"));
       fill(panel, shown);
     },
     here: (shownSourcePanel?.key === key) && (shownSourcePanel.view === view),

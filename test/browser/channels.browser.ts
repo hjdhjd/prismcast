@@ -1069,7 +1069,7 @@ describe("channels/editor: the channel editor in Chrome", () => {
 
     /* The editor's content scrolls the form, so the room a control the keys reach keeps above the foot is the content's own bottom scroll padding: the foot's
      * measured height and the ring's room. abc carries a change of its own, so Details' foot holds Revert to Defaults, and in a phone's narrow dialog the
-     * closing pair takes a line beneath it, so the room is read against a foot taller than one line. Manage Tags is drawn in the same shell and holds no
+     * closing pair takes a line beneath it, so the room is read against a foot taller than one line. Manage Tags is a wizard dialog of its own and holds no
      * editor, so its content keeps no room at its foot. The padding's initial value, auto, keeps no room.
      */
     await using row = await openRow(chrome());

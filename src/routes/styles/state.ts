@@ -32,9 +32,10 @@ export function generateStateLayer({ loadNotice = false }: { readonly loadNotice
 
     /* Under a reduced-motion preference every animation runs once and at once and every transition jumps to its end, so what the page ends on an animation's end,
      * a toast leaving it among them, still ends. A located row keeps its highlight's own length, because the highlight under this preference is an outline held
-     * still, which moves nothing, and the row locator takes it off at its end.
+     * still, which moves nothing, and the row locator takes it off at its end. The row's exemption keeps to its animation, so in a list whose rows slide aside
+     * for a held row it jumps with the rows around it.
      */
-    "@media (prefers-reduced-motion: reduce) { :not(." + ROW_LOCATED_CLASS + "), ::before, ::after { animation-duration: 0.01ms; animation-iteration-count: 1; " +
-      "transition-duration: 0s; } }"
+    "@media (prefers-reduced-motion: reduce) { :not(." + ROW_LOCATED_CLASS + "), ::before, ::after { animation-duration: 0.01ms; animation-iteration-count: 1; } " +
+      "*, ::before, ::after { transition-duration: 0s; } }"
   ].join("\n");
 }

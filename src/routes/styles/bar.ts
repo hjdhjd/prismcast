@@ -14,10 +14,8 @@ import { selectedTabSelector } from "./frame.ts";
  */
 export const TAB_BAR_FOOT = "max(18px, env(safe-area-inset-bottom))";
 
-/**
- * The room the page keeps clear at the window's foot on a phone as it scrolls a control into view, so the control stands above the tab bar.
- */
-export const PHONE_SCROLL_FOOT = "calc(80px + " + TAB_BAR_FOOT + ")";
+// The room the page keeps clear at the window's foot on a phone as it scrolls a control into view, so the control stands above the tab bar.
+const PHONE_SCROLL_FOOT = "calc(80px + " + TAB_BAR_FOOT + ")";
 
 // The height of the bar's line, which the brand and the tab bar stand at, and of the hairline beneath the bar.
 const BAR_LINE = "58px";
@@ -51,7 +49,7 @@ function chip(dropdown: string): string {
 export function generateBarStyles(): string {
 
   // The selected main tab's button, read from the root attribute the page's tab selection writes before the first paint.
-  const selected = (qualifier = ""): string => selectedTabSelector(MAIN_TAB_GROUP, (id) => ".tab-btn" + qualifier + "[data-category=\"" + id + "\"]");
+  const selected = selectedTabSelector(MAIN_TAB_GROUP, (id) => ".tab-btn[data-category=\"" + id + "\"]");
 
   // The chips that act: the login alert's badge, the health indicator and the stream count while a stream runs, each opening a panel, and the facts' chips.
   const openers = [ chip("login-alert"), chip("health-popover"), chip("stream-popover") + ".clickable", ".header-chip" ];
@@ -80,15 +78,14 @@ export function generateBarStyles(): string {
     ".changelog-list li:last-child { margin-bottom: 0; }",
 
     /* The tab bar: each tab a quiet button at the row step, washed by the quiet fill under the pointer, the selected one filled and set in the heading text. A
-     * tab marked with an error keeps the error's color, selected or not. A tab's icon shows on the phone's tab bar alone.
+     * tab's icon shows on the phone's tab bar alone.
      */
     ".tab-bar { gap: 2px; }",
     ".tab-btn { display: flex; align-items: center; gap: 8px; padding: 6px 13px; border: none; border-radius: var(--radius-md); background: none; " +
       "color: var(--text-secondary); font: inherit; font-size: var(--type-row); font-weight: 500; white-space: nowrap; cursor: pointer; " +
       "transition: background-color 0.15s, color 0.15s; }",
     ".tab-btn:hover { background: var(--surface-quiet); color: var(--text-primary); }",
-    selected() + " { background: var(--surface-quiet); color: var(--text-heading); font-weight: 600; }",
-    ".tab-btn.has-error, " + selected(".has-error") + " { color: var(--tab-error); }",
+    selected + " { background: var(--surface-quiet); color: var(--text-heading); font-weight: 600; }",
     ".tab-icon { display: none; }",
 
     /* The status group takes the room its line leaves, or a line of its own where that room would hold less than its end and an alert, and sets its chips
@@ -115,7 +112,7 @@ export function generateBarStyles(): string {
     openers.map((opener) => opener + ":hover").join(", ") + " { background-image: linear-gradient(var(--surface-quiet), var(--surface-quiet)); }",
 
     /* The health indicator writes the healthy state as its dot alone, the one state it draws with no words, so that dot needs no room after it and keeps no
-     * margin there, which stands it at the pill's centre. A state with words keeps the dot's margin before them, as a dot does on every other surface.
+     * margin there, which stands it at the pill's center. A state with words keeps the dot's margin before them, as a dot does on every other surface.
      */
     "#system-health > .status-dot[" + HEALTH_ATTRIBUTE + "=\"healthy\"] { margin-right: 0; }",
 
@@ -179,8 +176,8 @@ export function generateBarStyles(): string {
       ".tab-bar { position: fixed; inset: auto 0 0; z-index: 10; align-items: flex-start; justify-content: space-around; min-height: 0; " +
       "padding: 6px 4px " + TAB_BAR_FOOT + "; border-top: 1px solid var(--border-hairline); background: var(--surface-tab-bar); backdrop-filter: blur(20px); } " +
       ".tab-btn { flex: 0 1 auto; flex-direction: column; gap: 3px; padding: 4px 2px; font-size: var(--type-mark); text-align: center; white-space: normal; } " +
-      ".tab-btn:hover, " + selected() + " { background: none; } " +
-      selected() + " { color: var(--interactive-primary); } " +
+      ".tab-btn:hover, " + selected + " { background: none; } " +
+      selected + " { color: var(--interactive-primary); } " +
       ".tab-icon { display: block; } .tab-icon svg { display: block; width: 23px; height: 23px; stroke-width: 1.15; } " +
       ".tab-panel { padding-bottom: calc(92px + " + TAB_BAR_FOOT + "); } " +
       ".tab-panel .dropdown-menu { max-height: calc(100% - 92px - " + TAB_BAR_FOOT + "); } " +

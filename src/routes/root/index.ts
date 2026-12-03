@@ -8,12 +8,12 @@ import type { Express, Request, Response } from "express";
 import { ICON_THEME_AUTO, ICON_THEME_DARK, ICON_THEME_LIGHT } from "../icons.ts";
 import { LOAD_NOTICE_CLASS, LOAD_PENDING_ATTRIBUTE } from "./loadNotice.shared.ts";
 import { MAIN_TABS, MAIN_TAB_GROUP } from "./tabGroups.shared.ts";
+import { MAIN_TAB_BAR, generatePageWrapper, generateTabBar, generateTabPanel } from "../ui.ts";
 import { OVERVIEW_PLACES, PAGE_STATES, renderBarChips, renderHealthLine } from "./overview.shared.ts";
 import { collectLoginAlerts, renderLoginAlert } from "./loginAlert.ts";
 import { entryTags, moduleTag } from "../static.ts";
 import { generateChannelsTabContent, generateConfigContent, generateLogsContent } from "./content.ts";
-import { generateDataBlock, generateWizardModal } from "../components.ts";
-import { generatePageWrapper, generateTabButton, generateTabPanel } from "../ui.ts";
+import { generateDataBlock, generateWizardModal, menuAttributes } from "../components.ts";
 import { readOwedUpgrade, readUpdateOnOffer, refreshOverviewFacts } from "./overviewFacts.ts";
 import { ACTIONS } from "../clientActions.shared.ts";
 import { LOGIN_ALERT_MENU } from "./loginAlert.shared.ts";
@@ -84,11 +84,12 @@ function generateHeaderStatusHtml(view: LoginAlertView, facts: OverviewFacts): M
     "<div id=\"system-status\" class=\"header-status\">",
 
     // The login alert leads the group. The badge holds the server's text with nothing around it, so the stylesheet hides the alert while the badge is empty and
-    // no script toggles its visibility, and it names its menu only while it names a service, as the page keeps it.
+    // no script toggles its visibility, and it names its menu only while it names a service, as the page keeps it. The badge is named by its words, so a screen
+    // reader hears how many services need a login, and its menu is named by the badge.
     "<div id=\"login-alert\" class=\"dropdown login-alert\">",
-    html("<button type=\"button\" id=\"login-alert-badge\" aria-label=\"Services that need login\"", view.badge ? html(" popovertarget=\"", LOGIN_ALERT_MENU, "\"") : "",
-      ">", escapeHtml(view.badge), "</button>"),
-    html("<div class=\"dropdown-menu\" id=\"", LOGIN_ALERT_MENU, "\" popover>", view.menu, "</div>"),
+    html("<button type=\"button\" id=\"login-alert-badge\"", view.badge ? html(" popovertarget=\"", LOGIN_ALERT_MENU, "\"") : "", ">", escapeHtml(view.badge),
+      "</button>"),
+    html("<div class=\"dropdown-menu\" id=\"", LOGIN_ALERT_MENU, "\" ", menuAttributes("login-alert-badge"), ">", view.menu, "</div>"),
     "</div>",
 
     // The chips the facts raise follow it, in a place the status display writes again as the facts move, which stands aside from the layout so each chip wraps
@@ -96,12 +97,13 @@ function generateHeaderStatusHtml(view: LoginAlertView, facts: OverviewFacts): M
     html("<div id=\"", OVERVIEW_PLACES.barChips, "\" class=\"header-fact-chips\">", renderBarChips(facts), "</div>"),
 
     // The browser's health follows them, its indicator a button whose panel says in one line the state the indicator shows, which the status display writes each
-    // time it writes the indicator. The server renders the Connecting state in the indicator and the line, and the panel opens on a tap or a click, since a
+    // time it writes the indicator. The button is described by the state's name in that line, so a screen reader hears the state with the button's name, and the
+    // panel is named by the button. The server renders the Connecting state in the indicator and the line, and the panel opens on a tap or a click, since a
     // touch screen shows no hover text.
     "<div class=\"dropdown health-popover\">",
-    html("<button type=\"button\" id=\"health-popover-toggle\" aria-label=\"PrismCast Chrome browser health\" popovertarget=\"health-popover-menu\">",
-      "<span id=\"system-health\">", generateStatusDot(connecting.health), " ", escapeHtml(connecting.name), "...</span></button>"),
-    "<div class=\"dropdown-menu\" id=\"health-popover-menu\" popover>",
+    html("<button type=\"button\" id=\"health-popover-toggle\" aria-label=\"PrismCast Chrome browser health\" aria-describedby=\"health-popover-state\" ",
+      "popovertarget=\"health-popover-menu\"><span id=\"system-health\">", generateStatusDot(connecting.health), " ", escapeHtml(connecting.name), "...</span></button>"),
+    html("<div class=\"dropdown-menu\" id=\"health-popover-menu\" ", menuAttributes("health-popover-toggle"), ">"),
     "<div class=\"health-popover-row health-popover-title\">Chrome browser</div>",
     html("<div class=\"health-popover-row\" id=\"health-popover-line\">", renderHealthLine(connecting), "</div>"),
     "</div>",
@@ -109,12 +111,13 @@ function generateHeaderStatusHtml(view: LoginAlertView, facts: OverviewFacts): M
 
     /* The stream count and the theme control end the group in one box, so they hold the bar's first line together: where the group runs out of room, the
      * stylesheet wraps the alerts ahead of them onto a line beneath, a place the drawing lets what shows differ from the keyboard's order. The
-     * count's popover lists the active streams, which the page names on the count while a stream runs.
+     * count's popover lists the active streams, which the page names on the count while a stream runs. The count is named by the words it shows, so a screen
+     * reader hears the count, and its popover is named by the count.
      */
     "<div class=\"header-status-end\">",
     "<div class=\"dropdown stream-popover\">",
-    "<button type=\"button\" id=\"stream-count\" aria-label=\"Active streams\">-</button>",
-    html("<div class=\"dropdown-menu\" id=\"", STREAM_MENU, "\" popover></div>"),
+    "<button type=\"button\" id=\"stream-count\">-</button>",
+    html("<div class=\"dropdown-menu\" id=\"", STREAM_MENU, "\" ", menuAttributes("stream-count"), "></div>"),
     "</div>",
     generateThemeControlHtml(),
     "</div>",
@@ -241,12 +244,10 @@ export function setupRootEndpoint(app: Express): void {
       overview: generateOverviewContent({ baseUrl, facts, loginAlert, system: readSystemStatus() })
     };
 
-    // Build the tab bar and the tab panels, each panel opening with its tab's title and closing with the footer. The bar names the action its arrow keys run, and
-    // each button the action its press runs.
-    const tabBar = joinMarkup([ html("<div class=\"tab-bar\" role=\"tablist\" data-keydown-action=\"", ACTIONS.moveMainTab, "\">"),
-      ...MAIN_TABS.map((tab) => generateTabButton(tab.id, escapeHtml(tab.label))), "</div>" ], "\n");
+    // Build the tab bar and the tab panels from the main bar's description, each panel opening with its tab's title and closing with the footer.
+    const tabBar = generateTabBar(MAIN_TAB_BAR);
     const footer = generateFooterHtml(facts.version);
-    const tabPanels = joinMarkup(MAIN_TABS.map((tab) => generateTabPanel(tab, joinMarkup([ tabContent[tab.id], footer ], "\n"))), "\n");
+    const tabPanels = joinMarkup(MAIN_TABS.map((tab) => generateTabPanel(MAIN_TAB_BAR, tab.id, joinMarkup([ tabContent[tab.id], footer ], "\n"))), "\n");
 
     /* The one bar: the brand, then the tab bar, then the status group. On a phone the stylesheet stands the tab bar at the window's foot, a place the drawing
      * lets what shows differ from the keyboard's order, so the tab bar keeps its place here in the markup.

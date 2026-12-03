@@ -1,8 +1,8 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * base.ts: The rules of the base layer: the page's type and frame, its titles, its muted text, links and code, the field a copy writes through, the one focus
- * ring, and the one turn a spinner runs, with the declarations every layer's rule takes to turn text selection off and to keep an element for a screen reader
- * alone, and the page's line height.
+ * ring, and the one turn a spinner runs, with the declarations every layer's rule takes to turn text selection off, to keep an element for a screen reader
+ * alone and to draw the focus ring, and the page's line height.
  */
 import { MEDIA } from "./widths.ts";
 
@@ -17,6 +17,12 @@ export const NO_TEXT_SELECTION = "-webkit-user-select: none; user-select: none;"
  * at a pixel's size, clipped to nothing, its text on one line so a screen reader reads its words in order.
  */
 export const SCREEN_READER_ONLY = "position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;";
+
+/**
+ * The declarations of the one focus ring: an outline in the ring token's color, outside the element's edge. The ring's own rule reads them, as does a rule that
+ * draws the ring on what stands in for a control the page keeps for a screen reader alone, so every ring looks the same.
+ */
+export const FOCUS_RING = "outline: 2px solid var(--focus-ring); outline-offset: 2px;";
 
 /**
  * The page's line height, a multiple of each text's own size, which the body sets and every element inherits unless its rule sets its own. A rule that builds a
@@ -67,7 +73,7 @@ export function generateBaseLayer(): string {
      * label among them, which the header or the table's scrolling box clips over a thin padding, an Advanced section's header, which its section clips, a row of
      * Help's home, which its card clips, and the editor's tabs, a grip and an anchor box, each set close among its neighbors.
      */
-    ":focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }",
+    ":focus-visible { " + FOCUS_RING + " }",
     ":is(.dropdown-item, .section-header, .channel-editor-tab, .service-grip, .anchor-box, .help-path a, .help-home-link):focus-visible, " +
       ".channel-table th :focus-visible { outline-offset: -2px; }",
 

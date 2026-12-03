@@ -5,7 +5,7 @@
  * tests sit in config-runtime.helpers.ts. A row saving a list or turning a switch on at the booted server clears it at its end, because the configuration outlives
  * a page context.
  */
-import type { CapturedFetchCall, HeldRequest } from "./config-runtime.helpers.ts";
+import type { CapturedFetchCall, HeardAnnouncement, HeldRequest } from "./config-runtime.helpers.ts";
 import { describe, test } from "node:test";
 import type { DisposableDomTestContext } from "../../../helpers/dom.helpers.ts";
 import type { Nullable } from "../../../../src/types/common.shared.ts";
@@ -19,7 +19,7 @@ import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 usePageTestCatalog();
 
 const { answerListSaves, failHeld, heldRequestCount, holdRequests, holdUndoDismissal, installFetchSpy, installHoldRig, installSettleRig, openEditForm, pointerEvent,
-  readGlides, releaseHeld, routeFetch, rowTop, runSettle, servedDialog, settleTimers, settled } = await import("./config-runtime.helpers.ts");
+  readAnnouncements, readGlides, releaseHeld, routeFetch, rowTop, runSettle, servedDialog, settleTimers, settled } = await import("./config-runtime.helpers.ts");
 const { dispatchPageTransition, openLandingPage, setPageHidden } = await import("../../../helpers/dom.helpers.ts");
 const { ACTIONS } = await import("../../../../src/routes/clientActions.shared.ts");
 const { ANCHOR_NEEDS_LIST_MESSAGE, RANKING_NEEDS_LIST_MESSAGE, UNKNOWN_SERVICE_MESSAGE } = await import("../../../../src/routes/config/channels/endpoints/service.ts");
@@ -117,6 +117,27 @@ function rowsIn(ctx: DisposableDomTestContext, part: "other" | "ranked"): string
 function control(tag: string, name: "box" | "grip"): string {
 
   return one(".service-row[data-tag=\"" + tag + "\"] [data-service-control=\"" + name + "\"]");
+}
+
+/**
+ * Reads every announcement the page has made, in order, each with the tag of the Services tab's row it was made on, null for any other element.
+ * @param ctx - The page.
+ * @returns The announcements.
+ */
+function spoken(ctx: DisposableDomTestContext): HeardAnnouncement[] {
+
+  return readAnnouncements(ctx, { key: "data-tag", selector: "#channels-subtab-services .section .service-row" });
+}
+
+/**
+ * Reads a row's service name, which a move's announcement says.
+ * @param ctx - The page.
+ * @param tag - The row's service tag.
+ * @returns The name.
+ */
+function serviceName(ctx: DisposableDomTestContext, tag: string): string {
+
+  return ctx.evaluate(one(".service-row[data-tag=\"" + tag + "\"]") + ".getAttribute('data-name')") as string;
 }
 
 /**
@@ -813,7 +834,7 @@ describe("the leave notice", () => {
 
 describe("the list control", () => {
 
-  test("Up and Down on a grip move its row one place, renumber, and speak where it went, through the role=status node", async () => {
+  test("Up and Down on a grip move its row one place, renumber, and speak where it went, through the announcer", async () => {
 
     await using ctx = await openLandingPage();
 
@@ -821,17 +842,27 @@ describe("the list control", () => {
 
     setBox(ctx, first, true);
     setBox(ctx, second, true);
+
+    const beforeUp = spoken(ctx).length;
+
     press(ctx, second, "up");
+
+    const up = spoken(ctx).slice(beforeUp);
 
     assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", second, first ], "the row moves one place up");
     assert.deepEqual(ctx.evaluateJson(all(".service-list-ranked .service-rank", "el.textContent")), [ "1", "2", "3" ], "the ranks follow");
-    assert.equal(ctx.evaluate(one(".service-list-status") + ".getAttribute('role')"), "status", "the speaker is a status node");
-    assert.ok((ctx.evaluate(one(".service-list-status") + ".textContent") as string).endsWith(" moved to 2 of 3."), "it says where the row went");
+    assert.deepEqual(up.map(({ on, priority }) => ({ on, priority })), [{ on: second, priority: "normal" }], "the move speaks once, on its row");
+    assert.ok(up[0]?.words.endsWith(" moved to 2 of 3."), "it says where the row went");
+
+    const beforeDown = spoken(ctx).length;
 
     press(ctx, second, "down");
 
+    const down = spoken(ctx).slice(beforeDown);
+
     assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first, second ], "the row moves one place down");
-    assert.ok((ctx.evaluate(one(".service-list-status") + ".textContent") as string).endsWith(" moved to 3 of 3."), "it says where the row went");
+    assert.deepEqual(down.map(({ on }) => on), [second], "the move speaks once, on its row");
+    assert.ok(down[0]?.words.endsWith(" moved to 3 of 3."), "it says where the row went");
   });
 
   test("a grip keeps the focus through its moves, and a press at an end moves nothing, says nothing and leaves the page unscrolled", async () => {
@@ -842,23 +873,26 @@ describe("the list control", () => {
 
     setBox(ctx, first, true);
     setBox(ctx, second, true);
+
+    const beforeMove = spoken(ctx).length;
+
     press(ctx, second, "up");
 
     assert.equal(focused(ctx, second, "grip"), true, "the focus stays on the grip");
+    assert.equal(spoken(ctx).length, beforeMove + 1, "a move speaks once");
 
     press(ctx, second, "up");
 
     assert.deepEqual(rowsIn(ctx, "ranked"), [ second, "direct", first ], "the row reached the top");
     assert.equal(focused(ctx, second, "grip"), true, "the focus stays on the grip at the top");
 
-    ctx.evaluate("window.harnessStatus = " + one(".service-list-status") + ".textContent;");
-
+    const beforeEnd = spoken(ctx).length;
     const atTheTop = ctx.evaluate("(() => { const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowUp' }); " + control(second, "grip") +
       ".dispatchEvent(event); return event.defaultPrevented; })()");
 
     assert.equal(atTheTop, true, "the press leaves the page unscrolled");
     assert.deepEqual(rowsIn(ctx, "ranked"), [ second, "direct", first ], "the press moves nothing");
-    assert.equal(ctx.evaluate(one(".service-list-status") + ".textContent === window.harnessStatus"), true, "it says nothing new");
+    assert.equal(spoken(ctx).length, beforeEnd, "it says nothing new");
     assert.equal(focused(ctx, second, "grip"), true, "the focus stays on the grip");
 
     const otherKey = ctx.evaluate("(() => { const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowLeft' }); " +
@@ -875,15 +909,23 @@ describe("the list control", () => {
     const [ first, second ] = others;
 
     setBox(ctx, second, true);
+
+    const beforeCheck = spoken(ctx).length;
+
     setBox(ctx, first, true);
 
     assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", second, first ], "each check lands at the bottom");
     assert.equal(focused(ctx, first, "box"), true, "the checked box holds the focus");
+    assert.deepEqual(spoken(ctx).slice(beforeCheck), [{ on: first, priority: "normal", words: serviceName(ctx, first) + " moved to 3 of 3." }],
+      "the check says where the row went, on the row");
+
+    const beforeUncheck = spoken(ctx).length;
 
     setBox(ctx, first, false);
 
     assert.deepEqual(rowsIn(ctx, "other"), others.filter((tag) => tag !== second), "the unchecked row is back in its name's place");
     assert.equal(focused(ctx, first, "box"), true, "the unchecked box holds the focus");
+    assert.equal(spoken(ctx).length, beforeUncheck, "the uncheck says nothing");
     assert.equal(ctx.evaluate(control(first, "grip") + ".disabled"), true, "a row out of the list holds its grip disabled");
 
     setBox(ctx, first, true);
@@ -954,6 +996,7 @@ describe("the list control", () => {
     await using ctx = await openLandingPage();
 
     const [ first, second, third ] = rigList(ctx);
+    const before = spoken(ctx).length;
 
     pickUp(ctx, "direct", rowTop(0));
     pointerEvent(ctx, "pointermove", rowTop(4));
@@ -961,7 +1004,8 @@ describe("the list control", () => {
 
     assert.deepEqual(rowsIn(ctx, "ranked"), [ first, second, third, "direct" ], "a pointer past the last row lands it last");
     assert.deepEqual(ctx.evaluateJson(all(".service-list-ranked .service-rank", "el.textContent")), [ "1", "2", "3", "4" ], "the ranks follow");
-    assert.equal(ctx.evaluate(one(".service-list-status") + ".textContent"), "Channel Website moved to 4 of 4.", "it says where the row went");
+    assert.deepEqual(spoken(ctx).slice(before), [{ on: "direct", priority: "normal", words: "Channel Website moved to 4 of 4." }],
+      "it says where the row went, on the row");
     assert.equal(focused(ctx, "direct", "grip"), true, "the grip takes the focus back after its row moved");
     assert.deepEqual(holdMarks(ctx), NO_HOLD, "the hold leaves nothing behind");
 

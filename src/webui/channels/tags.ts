@@ -21,6 +21,7 @@ import { copyToClipboard } from "../kit/clipboard.ts";
 import { dropdowns } from "../kit/dropdowns.ts";
 import { modalDialog } from "../kit/modal.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
+import { showErrorSentence } from "../kit/wizard.ts";
 import { showToast } from "../kit/toast.ts";
 
 /**
@@ -226,11 +227,12 @@ export function applyTagResponse(answer: SuccessEnvelope & UndoableAnswer, toast
 }
 
 /**
- * Opens the Tag Manager.
+ * Opens the Tag Manager, its error line cleared first, so a refusal its last visit left does not show again.
  * @param opener - The control its close gives the focus back to.
  */
 export function openTagManager(opener?: HTMLElement): void {
 
+  showErrorSentence(pageElement("#tag-manager-error", HTMLElement), "");
   modalDialog.open(pageElement("#tag-manager-modal", HTMLDialogElement), { opener });
 }
 
@@ -243,8 +245,8 @@ export function closeTagManager(): void {
 }
 
 /**
- * Creates the tag the Tag Manager's input names, its refusal shown beside the input and a failed request in a toast. A create that lands says nothing more, since
- * the new tag stands in the Tag Manager's list.
+ * Creates the tag the Tag Manager's input names, its refusal shown and spoken beside the input and a failed request in a toast. A create that lands says nothing
+ * more, since the new tag stands in the Tag Manager's list.
  */
 export async function createTag(): Promise<void> {
 
@@ -256,12 +258,11 @@ export async function createTag(): Promise<void> {
     return;
   }
 
-  error.hidden = true;
+  showErrorSentence(error, "");
 
   const answer = await requestAnswer(async () => postJson("/config/tags", { tag }), { failure: "Failed to create tag", refuse: (refusal) => {
 
-    error.textContent = extractErrorMessage(refusal, "Failed to create tag.");
-    error.hidden = false;
+    showErrorSentence(error, extractErrorMessage(refusal, "Failed to create tag."));
   } });
 
   if(answer) {

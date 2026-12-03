@@ -1,17 +1,19 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * wizard.ts: The controller every stepped wizard modal runs on: its step, its step markers, its navigation with validation, its error and its open and close.
+ * wizard.ts: The controller every stepped wizard modal runs on: its step, its step markers, its navigation with validation, its error and its open and close,
+ * and the one writer of the error sentence a dialog shows on the shell's error line.
  */
 import { attributeOf, pageElement, placeMarkup } from "./dom.ts";
 import type { Markup } from "../../utils/markup.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
+import { announce } from "./announce.ts";
 import { askDiscardChanges } from "./question.ts";
 import { modalDialog } from "./modal.ts";
 
 /* Each wizard provides its own rendering and validation, and the controller keeps the step and the highest step visited, draws the step markers, validates before
- * it advances, shows the step's error, and opens and closes the modal. The wizard's step count is not configured: the controller reads it, each time it needs one,
- * from the .wizard-step markers generateWizardModal rendered from the wizard's steps into the steps container, and a modal that renders no steps has none. The
- * controller answers the count to its wizard too, so a wizard names its last step by the steps the server rendered.
+ * it advances, shows and speaks the step's error, and opens and closes the modal. The wizard's step count is not configured: the controller reads it, each time it
+ * needs one, from the .wizard-step markers generateWizardModal rendered from the wizard's steps into the steps container, and a modal that renders no steps has
+ * none. The controller answers the count to its wizard too, so a wizard names its last step by the steps the server rendered.
  *
  * A step marker's press is its onclick property, set at each render, because the marker stays on the page while its step changes and a listener added at each
  * render would stack one more each time. The Back, Next and close buttons are wired once, as the controller is created, under the page's signal, since the modal
@@ -95,6 +97,24 @@ export interface WizardController<State extends object> {
   setError(message: string): void;
   setTitle(markup: Markup): void;
   show(id: string): void;
+}
+
+/**
+ * Writes a dialog's error sentence on its error line, the wizard shell's line a wizard, Set Your Service Order and Tag Manager each show their refusal on. The
+ * sentence becomes the line's text, an empty one hides the line, and any other shows it and is then spoken on the line at high priority, so a person who cannot
+ * see the dialog hears why it went no further. A clearing says nothing.
+ * @param line - The error line.
+ * @param sentence - The sentence, or the empty string to clear the line.
+ */
+export function showErrorSentence(line: HTMLElement, sentence: string): void {
+
+  line.textContent = sentence;
+  line.hidden = !sentence;
+
+  if(sentence) {
+
+    announce(line, { priority: "high", words: sentence });
+  }
 }
 
 /**
@@ -320,8 +340,7 @@ export function createWizardController<State extends object>(options: WizardOpti
 
       if(error) {
 
-        error.textContent = message;
-        error.hidden = !message;
+        showErrorSentence(error, message);
       }
     },
 

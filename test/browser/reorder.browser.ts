@@ -181,6 +181,50 @@ async function rowsOf(row: BrowserRow, list: string): Promise<string[]> {
   return row.page.$$eval(list + " .service-row", (rows) => rows.map((each) => each.getAttribute("data-tag") ?? ""));
 }
 
+/**
+ * One announcement the page made, as a row reads it: its words, its priority, and the tag of the service row it was made on, null for any other element.
+ */
+interface Announced {
+
+  readonly priority: string;
+  readonly row: string | null;
+  readonly words: string;
+}
+
+/**
+ * Records every announcement the page makes from here on, in order, in the window's harnessAnnounced, each still made through the browser's own ariaNotify, which
+ * Chrome keeps no record of, so a row reads what a screen reader was told.
+ * @param row - The row.
+ */
+async function recordAnnouncements(row: BrowserRow): Promise<void> {
+
+  await row.page.evaluate(() => {
+
+    // The platform's types do not name ariaNotify, so the wrap reads it through a view of its own.
+    type Notify = (this: Element, words: string, options?: { readonly priority?: string }) => void;
+
+    const announced: { priority: string; row: string | null; words: string }[] = [];
+    const notify = Reflect.get(Element.prototype, "ariaNotify") as Notify;
+
+    Object.assign(window, { harnessAnnounced: announced });
+    Reflect.set(Element.prototype, "ariaNotify", function(this: Element, words: string, options?: { readonly priority?: string }): void {
+
+      announced.push({ priority: options?.priority ?? "normal", row: this.matches(".service-row") ? this.getAttribute("data-tag") : null, words });
+      notify.call(this, words, options);
+    });
+  });
+}
+
+/**
+ * Reads every announcement the page has made since its recording started.
+ * @param row - The row, its page recording.
+ * @returns The announcements.
+ */
+async function readAnnouncements(row: BrowserRow): Promise<Announced[]> {
+
+  return row.page.evaluate(() => (window as unknown as { harnessAnnounced: Announced[] }).harnessAnnounced);
+}
+
 describe("channels/setup: the Setup Wizard's list in Chrome", () => {
 
   test("a row held in the wizard lands where it is let go, saves nothing, and scrolls the modal's content near its edges, never the page", async () => {
@@ -282,6 +326,7 @@ describe("services/prompt: the upgrade prompt's list in Chrome", () => {
       await row.page.setViewport(SHORT_WINDOW);
       await row.load("/");
       await row.page.waitForFunction((id) => (document.getElementById(id) as HTMLDialogElement | null)?.open ?? false, {}, "services-prompt");
+      await recordAnnouncements(row);
 
       const from = await pressGrip(row, rowIn("cox") + " .service-grip");
 
@@ -290,7 +335,7 @@ describe("services/prompt: the upgrade prompt's list in Chrome", () => {
       await settleFrames(row);
 
       assert.deepEqual(await rowsOf(row, ranked), [ "direct", "cox", "hulu" ], "the row lands");
-      assert.equal(await row.page.$eval(prompt + " .service-list-status", (status) => status.textContent), "Cox Contour TV moved to 2 of 3.", "it speaks");
+      assert.deepEqual(await readAnnouncements(row), [{ priority: "normal", row: "cox", words: "Cox Contour TV moved to 2 of 3." }], "it speaks, on the row");
       assert.deepEqual(saves, [], "the prompt holds it until an answer");
 
       const content = "#services-prompt-content";
@@ -386,9 +431,10 @@ describe("services/list: the Services tab's list in Chrome", () => {
 
     assert.deepEqual(await rowsOf(row, list), [ "direct", first, second, third ], "precondition: the list holds the checked services in their order");
 
-    // Every glide the page starts is recorded with the row it moves and its first keyframe and timing, and the first records the rows and the spoken status as
-    // they stand when it starts.
-    await row.page.evaluate((listSelector, statusSelector) => {
+    // Every glide the page starts is recorded with the row it moves and its first keyframe and timing, and the first records the rows and what the page has
+    // announced as they stand when it starts.
+    await recordAnnouncements(row);
+    await row.page.evaluate((listSelector) => {
 
       const glides: { animation: Animation; keyframe: Keyframe; key: string; timing: unknown }[] = [];
 
@@ -403,7 +449,7 @@ describe("services/list: the Services tab's list in Chrome", () => {
         if(glides.length === 0) {
 
           Object.assign(window, { harnessAtGlide: { rows: Array.from(document.querySelectorAll(listSelector + " .service-row"), (each) => each.getAttribute("data-tag")),
-            status: document.querySelector(statusSelector)?.textContent ?? "" } });
+            spoken: (window as unknown as { harnessAnnounced: Announced[] }).harnessAnnounced.slice() } });
         }
 
         const animation = animate.call(this, keyframes, timing);
@@ -412,7 +458,7 @@ describe("services/list: the Services tab's list in Chrome", () => {
 
         return animation;
       };
-    }, list, "#channels-subtab-services .section .service-list-status");
+    }, list);
 
     // The row is carried to the second place and let go once the rows beside it have finished sliding, so each stands where the hold drew it.
     const from = await pressGrip(row, rowIn(third) + " .service-grip");
@@ -437,7 +483,8 @@ describe("services/list: the Services tab's list in Chrome", () => {
 
     await row.page.mouse.up();
 
-    const atGlide = await row.page.evaluate(() => (window as unknown as { harnessAtGlide: { rows: string[]; status: string } }).harnessAtGlide);
+    const atGlide = await row.page.evaluate(() => (window as unknown as { harnessAtGlide: { rows: string[]; spoken: Announced[] } }).harnessAtGlide);
+    const movedName = await row.page.$eval(rowIn(third), (moved) => moved.getAttribute("data-name") ?? "");
     const glides = await row.page.evaluate(() => (window as unknown as { harnessGlides: { animation: Animation; keyframe: Keyframe; key: string;
       timing: unknown; }[]; }).harnessGlides.map(({ animation, key, keyframe, timing }) => ({ backgroundColor: keyframe["backgroundColor"] ?? null,
       boxShadow: keyframe["boxShadow"] ?? null, distance: Math.round(Number(/translateY\((-?[0-9.]+)px\)/.exec(String(keyframe["transform"]))?.[1] ?? 0)),
@@ -457,7 +504,7 @@ describe("services/list: the Services tab's list in Chrome", () => {
     assert.equal(lift.lifted, true, "precondition: the held row wears the lift while held");
     assert.notEqual(distanceOf(third), 0, "precondition: the moved row is let go away from where it lands");
     assert.deepEqual(atGlide.rows, [ "direct", third, first, second ], "the node has moved by the first glide");
-    assert.match(atGlide.status, /moved to 2 of 4\.$/, "and the surface has heard");
+    assert.deepEqual(atGlide.spoken, [{ priority: "normal", row: third, words: movedName + " moved to 2 of 4." }], "and the surface has heard, speaking on the row");
     assert.deepEqual(glides.map(({ distance, key, lifted, running }) => ({ distance, key, lifted, running })), tags.filter((tag) => distanceOf(tag) !== 0)
       .map((tag) => ({ distance: distanceOf(tag), key: tag, lifted: tag === third, running: true })),
     "each row glides from where it stood to where it lands, and only the row that moved wears the lift");

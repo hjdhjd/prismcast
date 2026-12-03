@@ -272,7 +272,7 @@ export function startSourceRows(signal: AbortSignal): void {
       const form = formOf(row);
 
       refreshSourcesView(form);
-      announceRowMove({ name: attributeOf(row, "data-label"), row, rows: sourceRowsOf(form), status: elementIn(form, ".source-rows-status", HTMLElement) });
+      announceRowMove({ name: attributeOf(row, "data-label"), row, rows: sourceRowsOf(form) });
     },
     rowsOf: (row) => sourceRowsOf(formOf(row)),
     signal

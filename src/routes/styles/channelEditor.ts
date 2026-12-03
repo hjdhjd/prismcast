@@ -123,11 +123,11 @@ export function generateChannelEditorStyles(): string {
     ".source-remove { margin: 10px 0 0 -8px; color: var(--interactive-danger); }",
 
     /* A held row lifts above the rows it passes, opaque because they slide beneath it, at a z-index that ties the editor's sticky foot and loses to it by document
-     * order. The rows beside it slide aside while it is held, which a reduced-motion preference takes away, the rows still taking their places.
+     * order. The rows beside it slide aside while it is held, a slide the state layer's guard takes away under a reduced-motion preference, the rows still taking
+     * their places.
      */
     ".source-row.service-row-lifted { background: var(--surface-elevated); box-shadow: " + ROW_LIFT_SHADOW + "; z-index: 1; }",
-    "@media (prefers-reduced-motion: no-preference) { .source-rows.service-list-sliding > :not(.service-row-lifted) { transition: transform " + String(ROW_SLIDE_MS) +
-      "ms " + ROW_SLIDE_EASING + "; } }",
+    ".source-rows.service-list-sliding > :not(.service-row-lifted) { transition: transform " + String(ROW_SLIDE_MS) + "ms " + ROW_SLIDE_EASING + "; }",
 
     /* In a narrow dialog a row's first line holds its grip, its rank, its box, the source's name and its acts, and its chips and lines run beneath the name to
      * the row's end, as its Settings do from the row's start.

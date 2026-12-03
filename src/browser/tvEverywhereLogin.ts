@@ -171,7 +171,7 @@ export const TV_EVERYWHERE_LOGIN_TAG_SELECTORS: Readonly<Record<"account" | "agr
 };
 
 /**
- * What covers the link control or the provider's tile at its centre once it is scrolled into view: nothing, a terms prompt whose one agree control the read
+ * What covers the link control or the provider's tile at its center once it is scrolled into view: nothing, a terms prompt whose one agree control the read
  * tagged, a cookie banner of a vendor the overlay poll rejects, or anything else. Over the tile alone, a provider confirmation, a site's question asking
  * whether the provider it names is the person's TV provider, reads confirm, its Yes tagged, where it names the provider whose tile the read looks for, and
  * decline, its No tagged, where it names another provider.
@@ -2412,7 +2412,7 @@ function settleTvEverywhereLogin({ deps, name, subject }: TvEverywhereLoginRun, 
  *   tagged.
  * - Field: whether a shown input is of type password or email, or holds "email" in its autocomplete, name or id, without regard to case.
  * - Control: the first shown control the rule names whose aria-label, link path, data-testid or text carries the rule's provider-out words, tagged control and
- *   scrolled into view at once. It is clear when the element painted at its centre, read from its root node and through open shadow roots, is the control or
+ *   scrolled into view at once. It is clear when the element painted at its center, read from its root node and through open shadow roots, is the control or
  *   inside it, so a control inside a dialog of its own takes its click. Otherwise a painted element inside a shown match of a vendor's detect selector is a
  *   cookie banner, and the nearest shown dialog enclosing the painted element is a terms prompt when it does not enclose the control, its rendered text names
  *   terms as a whole word and none of cookie, cookies, tracking, personal information, opt out, sign up or subscribe, it shows no input, select or textarea, no

@@ -31,6 +31,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { setStaticRoot, staticUrl } from "../../src/routes/static.ts";
 import { ACTIONS } from "../../src/routes/clientActions.shared.ts";
 import { FOCUSABLE } from "../../src/webui/kit/focus.ts";
+import type { Nullable } from "../../src/types/common.shared.ts";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { initializeConfiguration } from "../../src/config/index.ts";
@@ -503,6 +504,40 @@ export async function resolveInPage(row: BrowserRow, property: string, value: st
 
     return resolved;
   }, property, value);
+}
+
+/**
+ * What Chrome's accessibility tree exposes for an element, as a screen reader meets it: its role, its name and its description, each empty where Chrome computes
+ * none, and whether it reads expanded or collapsed, null where it reads neither.
+ */
+export interface AccessibleReading {
+
+  readonly description: string;
+  readonly expanded: Nullable<boolean>;
+  readonly name: string;
+  readonly role: string;
+}
+
+/**
+ * Reads what Chrome's accessibility tree exposes for an element of a row's page, through the tree Puppeteer reads with every node kept, so an element Chrome counts
+ * as uninteresting still answers. This is the tier's one reading of an element's role, name, description and state.
+ * @param row - The row, its page loaded.
+ * @param selector - The element's selector.
+ * @returns The reading.
+ * @throws An Error naming the selector when the page holds no such element or Chrome's tree holds no node for it, as for an element the page does not render.
+ */
+export async function readAccessible(row: BrowserRow, selector: string): Promise<AccessibleReading> {
+
+  await using element = await row.page.$(selector);
+
+  const node = element ? await row.page.accessibility.snapshot({ interestingOnly: false, root: element }) : null;
+
+  if(!node) {
+
+    throw new Error("Chrome's accessibility tree holds no node for " + selector + ".");
+  }
+
+  return { description: node.description ?? "", expanded: node.expanded ?? null, name: node.name ?? "", role: node.role };
 }
 
 /**

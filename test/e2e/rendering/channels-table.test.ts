@@ -474,10 +474,10 @@ describe("generateChannelRowHtml - the number, station ID and tags cells", () =>
     const cell = (row: string, cssClass: string): string => new RegExp("<td class=\"" + cssClass + " [^\"]*\"[^>]*>(?:(?!</td>).)*</td>", "u").exec(row)?.[0] ?? "";
     const filled = generateChannelRowHtml("filled-channel");
     const empty = generateChannelRowHtml("empty-channel");
-    const tagsAction = " data-click-action=\"" + ACTIONS.toggleInlineTagDropdown + "\"";
+    const tagsAction = " data-click-action=\"" + ACTIONS.toggleInlineTagDropdown + "\" aria-expanded=\"false\"";
 
     // A number or station ID cell carries its action and its button none, while the tags cell's button carries the action, since that button is the invoker of
-    // the tag menu every row shares and the cell carries none of its own.
+    // the tag menu every row shares and the cell carries none of its own, and it renders collapsed until the menu opens on it.
     for(const [ row, cssClass, opening, label, buttonAction, content ] of [
       [ filled, "col-chnum", "data-value=\"5\" data-click-action=\"" + ACTIONS.startInlineEdit + "\"", "Channel number for A &amp; B: 5", "", "5" ],
       [ filled, "col-stationid", "data-value=\"12345\" data-click-action=\"" + ACTIONS.startInlineEdit + "\"", "Station ID for A &amp; B: 12345", "", "12345" ],
@@ -571,7 +571,16 @@ describe("generateChannelRowHtml - the login and health icons open the panels", 
     assert.match(health, /aria-label="Health for ABC"/);
     assert.match(health, new RegExp("data-click-action=\"" + ACTIONS.toggleChannelHealthPanel + "\" data-channel-key=\"abc\""));
     assert.match(health, /title="Not yet tuned\."/, "the health title keeps today's sentence for a channel with a source");
-    assert.doesNotMatch(row, /aria-expanded/, "a client-set state on a row's control would not survive a rebuild, so the row carries none");
+
+    // Each button of a menu every row shares renders collapsed and names no menu, because the page names the menu on the button a press opens it from, whose
+    // state the browser then reports from popovertarget, and a rebuilt row renders its buttons again as served.
+    for(const control of [ "aria-label=\"Tags for ABC", "btn-icon-login", "btn-icon-health", "btn-icon-more" ]) {
+
+      const button = new RegExp("<button ([^>]*" + control + "[^>]*)>").exec(row)?.[1] ?? "";
+
+      assert.match(button, /aria-expanded="false"/, "the " + control + " button renders collapsed");
+      assert.doesNotMatch(button, /popovertarget/, "the " + control + " button names no menu as served");
+    }
   });
 
   test("a disabled channel keeps a placeholder in each icon's place, so the columns stay aligned", async () => {

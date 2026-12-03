@@ -12,7 +12,7 @@ import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
 usePageTestCatalog();
 
-const { dialogOpen, hiddenOf, holdRequests, installFetchSpy, releaseHeld, routeFetch, settled } = await import("./config-runtime.helpers.ts");
+const { dialogOpen, hiddenOf, holdRequests, installFetchSpy, readAnnouncements, releaseHeld, routeFetch, settled } = await import("./config-runtime.helpers.ts");
 const { openLandingPage } = await import("../../../helpers/dom.helpers.ts");
 const { ACTIONS } = await import("../../../../src/routes/clientActions.shared.ts");
 const { CONFIG } = await import("../../../../src/config/index.ts");
@@ -232,6 +232,32 @@ describe("the prompt's answers", () => {
       assert.equal(dialogOpen(ctx, PROMPT), false, "the press after a refusal goes");
     });
   });
+
+  test("a refused save's sentence is spoken at high priority on the prompt's error line, and the press after it, which clears the line, says nothing of its own",
+    async () => {
+
+      await withPrompt(LIST, async (ctx) => {
+
+        // What has been spoken on the prompt's error line, in order.
+        const spoken = (): { priority: string; words: string }[] => readAnnouncements(ctx, { key: "id", selector: ".wizard-error" })
+          .filter(({ on }) => on === (PROMPT + "-error")).map(({ priority, words }) => ({ priority, words }));
+        const refusal = { priority: "high", words: "Each service on the list must be one PrismCast offers." };
+
+        routeFetch(ctx, { "/config/service-order": { body: { error: refusal.words, success: false }, ok: false } });
+        ctx.evaluate("document.querySelector('" + SAVE + "').click();");
+        await ctx.flushAsync();
+
+        const refused = spoken();
+
+        routeFetch(ctx, { "/config/service-order": { body: { services: LIST, success: true } } });
+        ctx.evaluate("document.querySelector('" + SAVE + "').click();");
+        await ctx.flushAsync();
+
+        assert.equal(dialogOpen(ctx, PROMPT), false, "precondition: the press after the refusal goes");
+        assert.deepEqual({ after: spoken(), refused }, { after: [refusal], refused: [refusal] }, "the refusal is spoken once at high priority on the error line, " +
+          "and the clearing the next press makes says nothing");
+      });
+    });
 
   test("a save that fails on the way out says so in the prompt, in the words a list save fails with", async () => {
 

@@ -13,8 +13,8 @@ import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
 usePageTestCatalog();
 
-const { answerQuestion, appendFormField, dialogOpen, drivePolls, failStatusStart, installFetchSpy, openEditForm, readQuestion, routeFetch, saveResponse,
-  sendThrough, setStreamCount, settled, streamCountScript, stubReloadAndPoll } = await import("./config-runtime.helpers.ts");
+const { answerQuestion, appendFormField, dialogOpen, drivePolls, failStatusStart, installFetchSpy, openEditForm, readAnnouncements, readQuestion, routeFetch,
+  saveResponse, sendThrough, setStreamCount, settled, streamCountScript, stubReloadAndPoll } = await import("./config-runtime.helpers.ts");
 const { openLandingPage } = await import("../../../helpers/dom.helpers.ts");
 const { QUESTION_IDS } = await import("../../../../src/routes/root/question.shared.ts");
 
@@ -115,6 +115,36 @@ describe("system/changelog: openChangelogModal and closeChangelogModal", () => {
     await ctx.flushAsync();
 
     assert.equal(ctx.evaluate("document.querySelector('.changelog-error').hidden"), false, "empty items must show the error message");
+  });
+
+  test("What's new speaks its failure sentence at high priority on its line as it shows, for a changelog holding nothing and for one that cannot be read, and a " +
+    "changelog that loads says nothing", async () => {
+
+    await using ctx = await openLandingPage();
+
+    const sentence = ctx.document.querySelector(".changelog-error")?.textContent ?? "";
+
+    // Opens What's new over a changelog request's answer and closes it, answering the announcements the open made on the failure line.
+    const openOver = async (answer: string): Promise<{ priority: string; words: string }[]> => {
+
+      const before = readAnnouncements(ctx, { key: "class", selector: ".changelog-error" }).length;
+
+      ctx.evaluate("window.fetch = () => " + answer + ";");
+      ctx.evaluate("window.harnessExports.openChangelogModal()");
+      await ctx.flushAsync();
+      ctx.evaluate("window.harnessExports.closeChangelogModal()");
+
+      return readAnnouncements(ctx, { key: "class", selector: ".changelog-error" }).slice(before).filter(({ on }) => on === "changelog-error")
+        .map(({ priority, words }) => ({ priority, words }));
+    };
+    const changelog = (items: string): string => "Promise.resolve({ ok: true, json: () => Promise.resolve({ displayVersion: '1.5.0', items: " + items + ", " +
+      "updateAvailable: false }) })";
+
+    assert.ok(sentence.length > 0, "precondition: the served failure line holds its sentence");
+    assert.deepEqual({ empty: await openOver(changelog("[]")), failed: await openOver("Promise.reject(new Error('Network down.'))"),
+      loaded: await openOver(changelog("[ 'New feature: foo.' ]")) }, { empty: [{ priority: "high", words: sentence }],
+      failed: [{ priority: "high", words: sentence }], loaded: [] }, "the failure sentence is spoken at high priority on its line for an empty changelog and a " +
+      "failed request, and a changelog that loads says nothing");
   });
 
   test("Escape on What's new presses its Close, and the version link that opened it takes the focus back", async () => {

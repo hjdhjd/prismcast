@@ -1,6 +1,6 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * subtab.ts: The Settings tab's subtab bar: the switch its buttons, its arrow keys and an address naming a Settings subtab run.
+ * subtab.ts: The Settings tab's subtab bar: the switch its buttons, its keys and an address naming a Settings subtab run.
  */
 import type { SubtabBar, SubtabSwitch } from "../kit/subtabs.ts";
 import { createSubtabSwitch, stepTabBar } from "../kit/subtabs.ts";
@@ -12,7 +12,7 @@ import { registerAction } from "../kit/actionRegistry.ts";
 import { registerSubtabSwitch } from "../tabs/tabs.ts";
 import { subtabAddressOf } from "../tabs/address.ts";
 
-// The bar, which its switch and its arrow keys read.
+// The bar, which its switch marks and its actions read.
 const configSubtabBar: SubtabBar = {
 
   addressOf: (subtab) => subtabAddressOf(CONFIG_SUBTAB_GROUP, subtab),
@@ -43,21 +43,24 @@ export function switchConfigSubtab(subtab: string, updateUrl?: boolean): void {
 }
 
 /**
- * Starts the Settings subtab bar: its switch, the actions its buttons and its arrow keys run and the switch the tabs run for an address naming a
+ * Starts the Settings subtab bar: its switch, the actions its buttons and its keys run and the switch the tabs run for an address naming a
  * Settings subtab.
  */
 export function startConfigSubtab(): void {
 
   configSubtabSwitch = createSubtabSwitch(configSubtabBar);
 
-  registerAction(ACTIONS.moveConfigSubtab, (_target, event) => {
+  registerAction(ACTIONS.moveConfigSubtab, (target, event) => {
 
-    stepTabBar(configSubtabBar, event, switchConfigSubtab);
+    stepTabBar(target, event, (tab) => {
+
+      switchConfigSubtab(attributeOf(tab, configSubtabBar.buttonAttribute));
+    });
   });
 
   registerAction(ACTIONS.switchConfigSubtab, (target) => {
 
-    switchConfigSubtab(attributeOf(target, "data-subtab"));
+    switchConfigSubtab(attributeOf(target, configSubtabBar.buttonAttribute));
   });
 
   registerSubtabSwitch(CONFIG_SUBTAB_GROUP.parent, switchConfigSubtab);

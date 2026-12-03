@@ -868,6 +868,68 @@ describe("settings/form: submitSettingsForm", () => {
 
     assert.deepEqual(refusal(), cleared, "and so does the field's own reset");
   });
+
+  test("a refusal naming a field marks it invalid and describes it by the sentence shown under it, neither standing once its value changes or a save goes out, " +
+    "and a number outside its bounds is marked invalid with no description", async () => {
+
+    /* A screen reader reads a field's error from its aria-invalid and from the element its aria-describedby names, so the row resolves that id as a browser
+     * would and reads the element it reaches. The first refusal answers saves sent before any answer lands, as Enter in a field can send them while Save takes
+     * no press with its request out, and the field holds one sentence for them all. A save going out clears the field before its request is answered, so that
+     * leg reads at the submit.
+     */
+    await using ctx = await openLandingPage();
+
+    const SENTENCE = "The name is refused.";
+    const readField = (id: string): unknown => ctx.evaluateJson("(() => { const field = document.getElementById(" + JSON.stringify(id) + "); " +
+      "const named = field.getAttribute('aria-describedby'); const described = (named === null) ? null : document.getElementById(named); " +
+      "const shown = Array.from(field.closest('.form-group').querySelectorAll('.form-error.dynamic')); return { description: described?.textContent ?? null, " +
+      "invalid: field.getAttribute('aria-invalid'), shown: shown.map((sentence) => sentence.textContent), shownIsDescription: (shown.length === 1) && " +
+      "(shown[0] === described) }; })()");
+    const submit = (): void => {
+
+      ctx.evaluate("document.getElementById('settings-form').requestSubmit();");
+    };
+    const cleared = { description: null, invalid: null, shown: [], shownIsDescription: false };
+
+    routeFetch(ctx, { "/config": { body: { errors: { "hdhr.friendlyName": SENTENCE }, success: false }, ok: false } });
+    ctx.evaluate("document.getElementById('settings-form').noValidate = true;");
+    edit(ctx, "hdhr-friendlyName", "Refused Tuner");
+    submit();
+    submit();
+    await ctx.flushAsync();
+
+    assert.deepEqual(readField("hdhr-friendlyName"), { description: SENTENCE, invalid: "true", shown: [SENTENCE], shownIsDescription: true },
+      "the refusal marks the field invalid and describes it by the one sentence shown under it");
+
+    edit(ctx, "hdhr-friendlyName", "Retyped Tuner");
+
+    assert.deepEqual(readField("hdhr-friendlyName"), cleared, "a changed value takes the mark, the description and the sentence off");
+
+    submit();
+    await ctx.flushAsync();
+
+    assert.equal((readField("hdhr-friendlyName") as { invalid: unknown }).invalid, "true", "precondition: a second refusal marks the field again");
+
+    routeFetch(ctx, { "/config": { body: saveResponse(), ok: true } });
+    submit();
+
+    assert.deepEqual(readField("hdhr-friendlyName"), cleared, "a save going out takes them off");
+
+    await ctx.flushAsync();
+
+    const bounded = ctx.evaluate("Array.from(document.querySelectorAll('#settings-form input[type=\"number\"]')).find((input) => (input.min !== '') && " +
+      "(input.max !== ''))?.id ?? null") as string | null;
+
+    assert.ok(bounded, "precondition: the page renders a bounded number field");
+
+    edit(ctx, bounded, String(Number(ctx.evaluate("document.getElementById(" + JSON.stringify(bounded) + ").max")) + 1000));
+
+    assert.deepEqual(readField(bounded), { ...cleared, invalid: "true" }, "a number outside its bounds is marked invalid with no description");
+
+    edit(ctx, bounded, ctx.evaluate("document.getElementById(" + JSON.stringify(bounded) + ").max") as string);
+
+    assert.deepEqual(readField(bounded), cleared, "and a number back inside them is not");
+  });
 });
 
 describe("settings/backup: exportConfig / exportChannels", () => {

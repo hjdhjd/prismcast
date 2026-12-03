@@ -5,18 +5,20 @@
  * by one press and closed by a second, by a pointer and by a key, a menu opened and a sort pressed from a heading stuck under the bar, a menu kept beside a row a
  * patch rebuilt, the first focus a key's open places, and a menu kept inside the window, on the side of its button with more room, in a short window, in a wide
  * one and at a phone's width, the bar's streams list among them with long names, a menu on a phone held sideways that stops short of the tab bar under its button
- * and takes the room above its button when it opens there, and the shared rule's own placement holding no menu the page holds when each tries it first, as Safari
- * tries it. Every row reads the page as it stands, and opens its menus by presses through Chrome's own keyboard and pointer but the streams list's row and the row
- * of each menu's own placement, which press in the page.
+ * and takes the room above its button when it opens there, the shared rule's own placement holding no menu the page holds when each tries it first, as Safari
+ * tries it, and what Chrome's accessibility tree tells a screen reader of the bar's counts, of each menu's role and name and of a row menu's button's state. Every
+ * row reads the page as it stands, and opens its menus by presses through Chrome's own keyboard and pointer but the streams list's row and the row of each menu's
+ * own placement, which press in the page.
  */
 import type * as HandlersModule from "../../src/webui/status/handlers.ts";
 import type * as RenderModule from "../../src/webui/kit/render.ts";
+import type { AccessibleReading, BrowserRow } from "./browser.helpers.ts";
 import { MENU_EDGE_ROOM, MENU_GAP } from "../../src/routes/styles/menus.ts";
-import { PHONE, openRow, pageModule, settleFrames, showEveryColumn, useChrome } from "./browser.helpers.ts";
-import { createInitialStreamStatus, emitChannelUpdate } from "../../src/streaming/statusEmitter.ts";
+import { PHONE, openRow, pageModule, readAccessible, settleFrames, showEveryColumn, useChrome } from "./browser.helpers.ts";
+import { createInitialStreamStatus, emitChannelUpdate, emitStreamAdded, emitStreamRemoved, emitSystemStatusChanged, getStatusSnapshot } from
+  "../../src/streaming/statusEmitter.ts";
 import { describe, test } from "node:test";
 import { ACTIONS } from "../../src/routes/clientActions.shared.ts";
-import type { BrowserRow } from "./browser.helpers.ts";
 import { CHANNEL_MENU_IDS } from "../../src/routes/config/channels/menus.shared.ts";
 import type { JSHandle } from "puppeteer-core";
 import { LOGIN_ALERT_MENU } from "../../src/routes/root/loginAlert.shared.ts";
@@ -24,6 +26,7 @@ import { MAIN_TAB_GROUP } from "../../src/routes/root/tabGroups.shared.ts";
 import { STREAM_MENU } from "../../src/routes/root/streamMenu.shared.ts";
 import assert from "node:assert/strict";
 import { buildChannelTablePatch } from "../../src/routes/config/channels/table.ts";
+import { markSignInNeedsLogin } from "../../src/config/health.ts";
 import { renderLoginAlert } from "../../src/routes/root/loginAlert.ts";
 
 const chrome = useChrome();
@@ -843,5 +846,128 @@ describe("the page's menus in Chrome", () => {
 
     assert.deepEqual(readings, [ { clearOfTabBar: true, open: true, scrolls: true, side: "under" }, { open: true, over: MENU_GAP, roomAbove: MENU_EDGE_ROOM,
       scrolls: true, side: "above" } ], "the menu stops short of the tab bar under its button and fills the room above it, " + JSON.stringify(readings));
+  });
+
+  test("Chrome names the stream count and the login badge by their words, describes the health toggle by its panel's state, names each menu by its button as a " +
+    "group or the source panel's dialog, and reads a row menu's button collapsed until the menu opens on it, and the rebuilt button alone expanded once a patch " +
+    "rebuilds its row", async () => {
+
+    /* Hulu needs a login, so the bar shows its login alert, and the bar's words are read once the status has landed, the stream count's while no stream runs.
+     * The More menu opens on one row, then on the next, which a patch then rebuilds under it: the rebuilt row's button holds the menu as the press left the
+     * row's button before the patch, and the first row's button, which the menu left, states collapsed again. Each menu then opens by a press on its button and
+     * reads its role and its name against its button's, a row menu's being the label of the row button pressed. The streams list lists the streams that run,
+     * which no stream of a row's app can run, so the server reports a stream and the status a running stream brings for that menu's reading, and their end once
+     * read.
+     */
+    await using row = await openRow(chrome());
+
+    markSignInNeedsLogin({ id: "hulu", kind: "signIn" });
+    await loadChannels(row);
+    await row.page.waitForFunction(() => document.getElementById("health-popover-state")?.textContent !== "Connecting");
+
+    const shown = async (selector: string): Promise<string> => row.page.$eval(selector, (element) => element.textContent);
+    const words = { badge: await shown("#login-alert-badge"), count: await shown("#stream-count"), state: await shown("#health-popover-state") };
+
+    assert.ok((words.badge.length > 0) && (words.count !== "-"), "precondition: the bar shows the login alert and the stream count, " + JSON.stringify(words));
+
+    const bar = { badge: (await readAccessible(row, "#login-alert-badge")).name, count: (await readAccessible(row, "#stream-count")).name,
+      health: (await readAccessible(row, "#health-popover-toggle")).description };
+
+    assert.deepEqual(bar, { badge: words.badge, count: words.count, health: words.state },
+      "the stream count and the login badge are named by the words they show, and the health toggle is described by the state its panel names");
+
+    /* A row's More button before any press and while its menu is open, then the menu moved to the next row and that row rebuilt under it. Each press is a
+     * key's, since the menu open under one row's button covers the next row's, where a pointer's press would land on the menu.
+     */
+    const [ first = "", second = "" ] = await shownKeys(row);
+    const more = async (key: string): Promise<AccessibleReading> => readAccessible(row, rowControl(key, "more"));
+    const press = async (key: string): Promise<void> => {
+
+      await row.page.focus(rowControl(key, "more"));
+      await row.page.keyboard.press("Enter");
+      await settleFrames(row);
+    };
+
+    const before = (await more(first)).expanded;
+
+    await press(first);
+
+    const open = (await more(first)).expanded;
+
+    await press(second);
+    await row.page.$eval(rowControl(second, "more"), (button) => {
+
+      (window as unknown as { harnessOld: Element }).harnessOld = button;
+    });
+    emitChannelUpdate(buildChannelTablePatch([second]));
+    await row.page.waitForFunction(() => !(window as unknown as { harnessOld: Element }).harnessOld.isConnected);
+
+    const holders = await row.page.evaluate((selectors) => selectors.map((selector) => {
+
+      const button = document.querySelector(selector);
+
+      return { expanded: button?.getAttribute("aria-expanded") ?? null, target: button?.getAttribute("popovertarget") ?? null };
+    }), [ rowControl(second, "more"), rowControl(first, "more") ]);
+
+    assert.deepEqual({ before, holders, left: (await more(first)).expanded, menu: await menuOpen(row, MORE_MENU), open, rebuilt: (await more(second)).expanded },
+      { before: false, holders: [ { expanded: null, target: MORE_MENU }, { expanded: "false", target: null } ], left: false, menu: true, open: true, rebuilt: true },
+      "a row's More button reads collapsed before its press and expanded while its menu is open, and once its row rebuilds under the open menu the rebuilt " +
+      "button names the menu with no state of its own and reads expanded, while the button the menu left states collapsed and names none");
+    await row.page.keyboard.press("Escape");
+
+    // Each menu the page holds, opened by a press on its button, and the role and the name its button gives it, which is the button's own name.
+    const named: Record<string, { name: string; role: string }> = {};
+    const naming: Record<string, { name: string; role: string }> = {};
+    const readMenu = async (menu: string, control: string, role: string): Promise<void> => {
+
+      await row.page.click(control);
+      await row.page.waitForSelector("#" + menu + ":popover-open");
+
+      const exposed = await readAccessible(row, "#" + menu);
+
+      named[menu] = { name: exposed.name, role: exposed.role };
+      naming[menu] = { name: (await readAccessible(row, control)).name, role };
+      await row.page.keyboard.press("Escape");
+    };
+
+    const opener = (menu: string): string => "[popovertarget=\"" + menu + "\"]:not([popovertargetaction=\"hide\"])";
+
+    for(const [ menu, control, role ] of [ ...[ LOGIN_ALERT_MENU, "health-popover-menu", "quick-actions-menu", "import-export-menu", "manage-channels-menu",
+      "column-picker-menu", CHANNEL_MENU_IDS.tagFilter ].map((id) => [ id, opener(id), "group" ] as const), [ TAG_MENU, rowControl(first, "tags"), "group" ] as const,
+    [ MORE_MENU, rowControl(first, "more"), "group" ] as const, [ CHANNEL_MENU_IDS.sourcePanel, "#display-row-" + first + " [data-click-action=\"" +
+      ACTIONS.toggleChannelHealthPanel + "\"]", "dialog" ] as const ]) {
+
+      // eslint-disable-next-line no-await-in-loop -- Each menu opens on the page the one before it left.
+      await readMenu(menu, control, role);
+    }
+
+    // The playlist address's button shows while the Tags filter narrows the table, which it does for this menu's reading alone.
+    await row.page.evaluate(() => { document.getElementById("tag-filter-toggle")?.click(); });
+    await row.page.waitForFunction(() => document.getElementById("playlist-hint-btn")?.checkVisibility() ?? false);
+    await readMenu(CHANNEL_MENU_IDS.playlistHint, opener(CHANNEL_MENU_IDS.playlistHint), "group");
+    await row.page.evaluate(() => { document.getElementById("tag-filter-toggle")?.click(); });
+
+    const system = getStatusSnapshot().system;
+    const stream = createInitialStreamStatus({ channelName: "Example Channel", numericStreamId: 1, serviceName: "", startTime: Date.now(),
+      url: "https://example.test/stream" });
+
+    emitStreamAdded(stream);
+    emitSystemStatusChanged({ ...system, streams: { ...system.streams, active: 1 } });
+
+    try {
+
+      await row.page.waitForSelector("#stream-count[popovertarget]");
+      await readMenu(STREAM_MENU, "#stream-count", "group");
+    } finally {
+
+      emitStreamRemoved(stream.id);
+      emitSystemStatusChanged(system);
+    }
+
+    const held = await row.page.$$eval(".dropdown-menu", (menus) => menus.map((menu) => menu.id).toSorted());
+
+    assert.deepEqual(Object.keys(named).toSorted(), held, "precondition: the row reads every menu the page holds");
+    assert.deepEqual(Object.keys(naming).filter((menu) => naming[menu]?.name === ""), [], "precondition: every menu's button carries a name");
+    assert.deepEqual(named, naming, "each menu reads its role and the name its button gives it");
   });
 });

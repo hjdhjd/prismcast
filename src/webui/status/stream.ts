@@ -21,6 +21,7 @@ import type { Nullable } from "../../types/common.shared.ts";
 import type { OverviewFacts } from "../../routes/root/overviewFacts.shared.ts";
 import { STREAM_MENU } from "../../routes/root/streamMenu.shared.ts";
 import type { SnapshotEvent } from "../../routes/streams.shared.ts";
+import { announce } from "../kit/announce.ts";
 import { attributeOf } from "../kit/dom.ts";
 import { channelTable } from "../kit/channelTable.ts";
 import { copyToClipboard } from "../kit/clipboard.ts";
@@ -30,7 +31,8 @@ import { stopStream } from "./stop.ts";
 import { updateBrowseLoginCard } from "../channels/browse.ts";
 
 /* The status display builds one context as it starts, the kit's collaborators and the Browse window's login card and the restart dialog wired as what the
- * handlers reach, and hands it to each handler as an event arrives or a control is pressed. The status stream's every event, a heartbeat among them, marks the
+ * handlers reach, and hands it to each handler as an event arrives or a control is pressed. A connect leaves the context's last status and login view standing,
+ * so a reconnect's snapshot is read against what the page applied before the drop. The status stream's every event, a heartbeat among them, marks the
  * stream live for the staleness check, which opens the stream again once it has stayed quiet, and so does a page shown again after a long while hidden.
  *
  * The stream closes as the page is left, so a page the browser keeps in its back-forward cache holds no connection, and opens again as the browser restores the
@@ -126,8 +128,8 @@ export function startStatusDisplay(signal: AbortSignal): void {
   const ctx: HandlerContext = {
 
     document,
-    externals: { channelDisplayHtml, channelTable, copyToClipboard, dismissToast, dropdowns, processServiceDisplays, serviceIconHtml, showToast, updateBrowseLoginCard,
-      updateRestartDialogStatus },
+    externals: { announce, channelDisplayHtml, channelTable, copyToClipboard, dismissToast, dropdowns, processServiceDisplays, serviceIconHtml, showToast,
+      updateBrowseLoginCard, updateRestartDialogStatus },
     state: createInitialState()
   };
 

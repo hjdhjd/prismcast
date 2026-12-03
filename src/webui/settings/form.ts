@@ -6,7 +6,7 @@
 import { PENDING_KIND_ATTRIBUTE, PENDING_PATH_ATTRIBUTE } from "../../routes/config/vocabulary.shared.ts";
 import type { PendingMarker, SettingsSave } from "../../routes/config/settings.shared.ts";
 import { ancestorOf, attributeOf, pageElement } from "../kit/dom.ts";
-import { clearFieldRefusal, dismissFormUndos, markSettingsSaved, unsavedSettings } from "./fields.ts";
+import { clearFieldRefusal, dismissFormUndos, markFieldError, markSettingsSaved, unsavedSettings } from "./fields.ts";
 import { failureOutcomes, readAnswer, requestAnswer } from "../kit/answers.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { ConfigurationOutcome } from "../system/outcome.ts";
@@ -43,8 +43,10 @@ function clearFieldErrors(): void {
   }
 }
 
-// Marks each field a refusal names and places its sentence under it. A path names its field by its id, the path's dots written as hyphens, and a path that names
-// no field on the page places nothing.
+/* Marks each field a refusal names and places its sentence under it, in place of a sentence an earlier refusal left there, so the answers of saves sent close
+ * together leave one. A screen reader hears the sentence with its field, which names it as its description by an id taken from the field's own. A path names
+ * its field by its id, the path's dots written as hyphens, and a path that names no field on the page places nothing.
+ */
 function displayFieldErrors(errors: Readonly<Record<string, string>>): void {
 
   for(const [ path, sentence ] of Object.entries(errors)) {
@@ -55,9 +57,12 @@ function displayFieldErrors(errors: Readonly<Record<string, string>>): void {
 
       const message = document.createElement("div");
 
-      control.classList.add("error");
+      clearFieldRefusal(control);
+      markFieldError(control, true);
       message.className = "form-error dynamic";
+      message.id = control.id + "-error";
       message.textContent = sentence;
+      control.setAttribute("aria-describedby", message.id);
       ancestorOf(control, ".form-group", HTMLElement).appendChild(message);
     }
   }

@@ -2152,6 +2152,42 @@ describe("kit/wizard: createWizardController", () => {
     assert.equal(ctx.evaluate("document.getElementById('wizB-error').hidden"), false, "error display should be visible");
   });
 
+  test("a step's error sentence is spoken at high priority on its error line as it shows, and the clearing each render makes says nothing", async () => {
+
+    /* The announcer's stand-in records each announcement with the element it was made on, so the row reads the ones made on the step's error line: none as the
+     * open's render clears it, the refusal once Next is refused, and nothing more as Next goes on and the next step's render clears it again.
+     */
+    await using ctx = await openLandingPage();
+
+    seedWizardDom(ctx, "wizS", 2);
+    ctx.evaluate(
+      "window.harnessRefusal = 'Required field missing'; window.harnessCtrl = window.harnessExports.createWizardController({" +
+      "  contentId: 'wizS-content', errorId: 'wizS-error', modalId: 'wizS'," +
+      "  onRender: () => {}, onValidate: () => window.harnessRefusal, signal: window.harnessExports.pageController.signal " +
+      "});"
+    );
+
+    // What has been spoken on the step's error line, in order.
+    const spoken = (): { priority: string; words: string }[] => readTopLayer(ctx.document).announcements
+      .filter(({ target }) => target === ctx.document.getElementById("wizS-error")).map(({ message, priority }) => ({ priority, words: message }));
+
+    ctx.evaluate("window.harnessCtrl.open();");
+
+    const opened = spoken();
+
+    ctx.evaluate("window.harnessCtrl.next();");
+    await ctx.flushAsync();
+
+    const refused = spoken();
+
+    ctx.evaluate("window.harnessRefusal = ''; window.harnessCtrl.next();");
+    await ctx.flushAsync();
+
+    assert.equal(ctx.evaluate("window.harnessCtrl.getStep()"), 2, "precondition: Next goes on once the step validates");
+    assert.deepEqual({ advanced: spoken(), opened, refused }, { advanced: [{ priority: "high", words: "Required field missing" }], opened: [],
+      refused: [{ priority: "high", words: "Required field missing" }] }, "the refusal is spoken once at high priority on the error line, and no clearing speaks");
+  });
+
   test("close hides the modal, fires the onClose callback, and resets state to {}", async () => {
 
     /* Close lifecycle: optional onClose runs first, modal display goes to none, ctrl.state is reset to a fresh empty object. The state reset matters because

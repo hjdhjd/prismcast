@@ -63,6 +63,7 @@ const EMPTY_LOGIN_ALERT: LoginAlertView = { badge: "", count: 0, lines: html(), 
  */
 interface ExternalsRecorder {
 
+  announceCalls: { element: Element; priority: string; words: string }[];
   applyPatchCalls: unknown[];
   channelDisplayCalls: { logoUrl: string | undefined; logoClass: string; name: string; textClass: string }[];
   copyToClipboardCalls: { message: string; text: string }[];
@@ -95,6 +96,7 @@ function makeHandlerContext(document: Document, options?: {
 
   const recorder: ExternalsRecorder = {
 
+    announceCalls: [],
     applyPatchCalls: [],
     channelDisplayCalls: [],
     copyToClipboardCalls: [],
@@ -111,9 +113,11 @@ function makeHandlerContext(document: Document, options?: {
   // shape for both branches so assertions on rendered HTML can match against a deterministic, readable substring like "<span class=\"channel-text\">Foo</span>".
   // Tests that need to verify logo-vs-text branching read the channelDisplayCalls log instead of inspecting the HTML. The toast stub answers a fresh element for
   // each pop-up, as the kit's showToast answers the toast it shows, so a row can read which pop-up a later dismissal names. The service-display stub records
-  // how many service display spans the login alert's menu and lines hold at each call, so a row can read that the pass ran once those places were written.
+  // how many service display spans the login alert's menu and lines hold at each call, so a row can read that the pass ran once those places were written. The
+  // announcer stub records each announcement with the element it was made on, as the toast stub records each pop-up.
   const externals: ClientExternals = {
 
+    announce: (element, { priority = "normal", words }): void => { recorder.announceCalls.push({ element, priority, words }); },
     channelDisplayHtml({ logoClass, logoUrl, name, textClass }): Markup {
 
       recorder.channelDisplayCalls.push({ logoClass, logoUrl, name, textClass });
@@ -290,6 +294,17 @@ function shownToasts(harness: HandlerContextHarness): { duration: number | undef
 }
 
 /**
+ * Reads what a harness announced as each announcement's words, its priority and the id of the element it was made on, apart from the elements themselves, for
+ * the reason dismissedToasts gives.
+ * @param harness - The harness whose announcer the handler called.
+ * @returns Each announcement, in order.
+ */
+function heard(harness: HandlerContextHarness): { on: string; priority: string; words: string }[] {
+
+  return harness.recorder.announceCalls.map(({ element, priority, words }) => ({ on: element.id, priority, words }));
+}
+
+/**
  * Reads the pop-ups a harness dismissed as their places among the pop-ups it showed rather than as the elements themselves, so an assertion compares numbers:
  * a failing assertion renders its values, and rendering an element of the synthetic DOM walks the whole document.
  * @param harness - The harness whose toast owner the handler called.
@@ -329,7 +344,7 @@ describe("status/handlers: createInitialState", () => {
       hiddenSince: 0,
       lastStatusEventTime: 0,
       loginCheckToasts: new Map(),
-      loginCount: 0,
+      loginCount: null,
       overviewFacts: null,
       popoverRenderPending: false,
       streamData: {},
@@ -3009,6 +3024,125 @@ describe("status/handlers: handleSseError (SSE handler)", () => {
 
       // Must not throw.
       handlers.handleSseError(harness.ctx);
+    })();
+  });
+});
+
+describe("status/handlers: what a screen reader hears of the status", () => {
+
+  // Chrome ready, offline and waiting to relaunch, each with no stream running, as a status the server sends carries them.
+  const READY: SnapshotView["system"] = { browser: { captureImpaired: false, connected: true }, memory: 0, streams: { active: 0, limit: 5 } };
+  const OFFLINE: SnapshotView["system"] = { browser: { captureImpaired: false, connected: false }, memory: 0, streams: { active: 0, limit: 5 } };
+  const RELAUNCH_PENDING: SnapshotView["system"] = { browser: { captureImpaired: true, connected: true }, memory: 0, streams: { active: 0, limit: 5 } };
+
+  // The line the health panel shows for each, after its dot.
+  const OFFLINE_LINE = "Offline. PrismCast has no running Chrome to capture with.";
+  const READY_LINE = "Ready. Chrome is connected and ready to capture.";
+  const RELAUNCH_PENDING_LINE = "Relaunch pending. Chrome could not start a capture, and new tunes are refused until it relaunches.";
+
+  // The login alert naming Fios TV alone, Fios TV with Hulu, and Hulu with Sling TV, which names as many services as Fios TV with Hulu does.
+  const FIOS = renderLoginAlert([{ name: "Fios TV", tag: "fios" }]);
+  const FIOS_HULU = renderLoginAlert([ { name: "Fios TV", tag: "fios" }, { name: "Hulu", tag: "hulu" } ]);
+  const HULU_SLING = renderLoginAlert([ { name: "Hulu", tag: "hulu" }, { name: "Sling TV", tag: "sling" } ]);
+
+  test("a status moving Chrome from Ready speaks its panel line on the health toggle at high priority and one moving it back at normal, and a status keeping " +
+    "the state, the first the page applies and the stream's error say nothing", () => {
+
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx));
+
+      handlers.handleSnapshot({ streams: [], system: READY }, harness.ctx);
+      handlers.handleSystemStatusChanged({ ...READY, memory: 1 }, harness.ctx);
+
+      assert.deepEqual(heard(harness), [], "the first status the page applies and one keeping Chrome's state say nothing");
+
+      handlers.handleSystemStatusChanged(OFFLINE, harness.ctx);
+
+      assert.deepEqual(heard(harness), [{ on: "health-popover-toggle", priority: "high", words: OFFLINE_LINE }],
+        "a move from Ready speaks the new state's line on the toggle, ahead of what a screen reader is saying");
+      assert.equal(ctx.document.getElementById("health-popover-line")?.textContent, "●" + OFFLINE_LINE, "the words are the panel's line");
+
+      handlers.handleSystemStatusChanged(READY, harness.ctx);
+
+      assert.deepEqual(heard(harness).slice(1), [{ on: "health-popover-toggle", priority: "normal", words: READY_LINE }], "a move back to Ready speaks its line");
+
+      handlers.handleSseError(harness.ctx);
+
+      assert.equal(heard(harness).length, 2, "the stream's error says nothing");
+    })();
+  });
+
+  test("a page whose first status reads Offline says nothing, nor does a move to Relaunch pending, neither being Ready, and a move to Ready speaks its line at " +
+    "normal priority and one from it to Relaunch pending speaks that state's line at high priority", () => {
+
+    // Only a move across Ready is spoken, read against the status before it, so a page opened while Chrome is offline says nothing at its load, and Relaunch
+    // pending, which refuses new tunes, is heard the moment Chrome leaves Ready for it.
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx));
+
+      handlers.handleSnapshot({ streams: [], system: OFFLINE }, harness.ctx);
+      handlers.handleSystemStatusChanged(RELAUNCH_PENDING, harness.ctx);
+
+      assert.deepEqual(heard(harness), [], "a first status reading Offline and a move from it to Relaunch pending say nothing");
+
+      handlers.handleSystemStatusChanged(READY, harness.ctx);
+      handlers.handleSystemStatusChanged(RELAUNCH_PENDING, harness.ctx);
+
+      assert.deepEqual(heard(harness), [ { on: "health-popover-toggle", priority: "normal", words: READY_LINE },
+        { on: "health-popover-toggle", priority: "high", words: RELAUNCH_PENDING_LINE } ], "a move to Ready speaks its line, and a move from Ready to Relaunch " +
+        "pending speaks that state's line ahead of what a screen reader is saying");
+    })();
+  });
+
+  test("a login alert view naming more services than the view before it speaks the badge's words on the badge, and one naming as many or fewer and the first " +
+    "view applied say nothing", () => {
+
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx));
+
+      handlers.handleSnapshot({ loginAlert: FIOS, streams: [], system: READY }, harness.ctx);
+
+      assert.deepEqual(heard(harness), [], "the first view after a load says nothing");
+
+      handlers.handleLoginAlert(FIOS_HULU, harness.ctx);
+
+      assert.deepEqual(heard(harness), [{ on: "login-alert-badge", priority: "normal", words: FIOS_HULU.badge }], "a view naming more speaks the badge's words on it");
+      assert.equal(ctx.document.getElementById("login-alert-badge")?.textContent, FIOS_HULU.badge, "the words the badge shows");
+
+      handlers.handleLoginAlert(HULU_SLING, harness.ctx);
+      handlers.handleLoginAlert(FIOS, harness.ctx);
+      handlers.handleLoginAlert(EMPTY_LOGIN_ALERT, harness.ctx);
+
+      assert.equal(heard(harness).length, 1, "a view naming as many or fewer says nothing");
+    })();
+  });
+
+  test("across a reconnect, a snapshot keeping the Chrome state and the login count read before the stream's error says nothing, and one naming another state " +
+    "and more services speaks each", () => {
+
+    // The readings outlive the drop, so a reconnect is read against the status and the view applied before it, never against the paused indicator or nothing.
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx));
+
+      handlers.handleSnapshot({ loginAlert: FIOS, streams: [], system: READY }, harness.ctx);
+      handlers.handleSseError(harness.ctx);
+      handlers.handleSnapshot({ loginAlert: FIOS, streams: [], system: READY }, harness.ctx);
+
+      assert.deepEqual(heard(harness), [], "a reconnect keeping the state and the count says nothing");
+
+      handlers.handleSseError(harness.ctx);
+      handlers.handleSnapshot({ loginAlert: FIOS_HULU, streams: [], system: OFFLINE }, harness.ctx);
+
+      assert.deepEqual(heard(harness), [ { on: "health-popover-toggle", priority: "high", words: OFFLINE_LINE },
+        { on: "login-alert-badge", priority: "normal", words: FIOS_HULU.badge } ], "a reconnect naming another state and more services speaks each");
     })();
   });
 });

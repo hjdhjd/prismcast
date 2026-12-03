@@ -1345,7 +1345,7 @@ describe("the login alert's link to a switch", () => {
 
   // The scroll a located row asks for: to the middle of the view, smoothly, since the runtime reads no reduced-motion preference. The focus its switch then takes
   // leaves that scroll standing.
-  const CENTRED = { options: { behavior: "smooth", block: "center" }, tag: "direct" };
+  const CENTERED = { options: { behavior: "smooth", block: "center" }, tag: "direct" };
   const KEPT_SCROLL = { preventScroll: true };
 
   test("following a line's link opens the Services tab at the row, marks it located, focuses its switch and leaves the address without the row, " +
@@ -1359,7 +1359,7 @@ describe("the login alert's link to a switch", () => {
 
     await followLink(ctx);
 
-    assert.deepEqual(readPage(ctx), { focused: true, focuses: [KEPT_SCROLL], hash: "#channels/services", located: ["direct"], scrolls: [CENTRED], subtab: "services",
+    assert.deepEqual(readPage(ctx), { focused: true, focuses: [KEPT_SCROLL], hash: "#channels/services", located: ["direct"], scrolls: [CENTERED], subtab: "services",
       tab: "channels" }, "the link opens the tab and subtab, locates the row once and leaves the address less its row");
 
     // The highlight's end, which a browser fires, takes the class off, so the second link's own mark reads apart from the first's.
@@ -1373,7 +1373,7 @@ describe("the login alert's link to a switch", () => {
     await followLink(ctx);
 
     assert.deepEqual(readPage(ctx), { focused: true, focuses: [ KEPT_SCROLL, KEPT_SCROLL ], hash: "#channels/services", located: ["direct"],
-      scrolls: [ CENTRED, CENTRED ], subtab: "services", tab: "channels" }, "the second link locates the row again");
+      scrolls: [ CENTERED, CENTERED ], subtab: "services", tab: "channels" }, "the second link locates the row again");
   });
 
   test("Back from a followed link returns to the Overview it was followed from", async () => {
@@ -1396,7 +1396,7 @@ describe("the login alert's link to a switch", () => {
 
       await using ctx = await bootPage("#channels/services/direct");
 
-      assert.deepEqual(readPage(ctx), { focused: true, focuses: [KEPT_SCROLL], hash: "#channels/services", located: ["direct"], scrolls: [CENTRED],
+      assert.deepEqual(readPage(ctx), { focused: true, focuses: [KEPT_SCROLL], hash: "#channels/services", located: ["direct"], scrolls: [CENTERED],
         subtab: "services", tab: "channels" }, "the selection script opened the tab and subtab, and the step at the page's load located the row");
     });
 
@@ -1446,7 +1446,7 @@ describe("the login alert's link to a switch", () => {
 
     const page = readPage(ctx);
 
-    assert.deepEqual([ page.located, page.scrolls, page.focused, page.focuses ], [ ["direct"], [CENTRED], false, [] ],
+    assert.deepEqual([ page.located, page.scrolls, page.focused, page.focuses ], [ ["direct"], [CENTERED], false, [] ],
       "the row is located and scrolled to, its switch never focused");
     assert.equal(ctx.evaluate("document.getElementById('login-modal').contains(document.activeElement)"), true, "and the focus stays in the modal");
   });

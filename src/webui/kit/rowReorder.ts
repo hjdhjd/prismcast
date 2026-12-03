@@ -4,7 +4,9 @@
  */
 import { ROW_SLIDE_EASING, ROW_SLIDE_MS, readRowLanding } from "../../routes/root/rowLanding.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
+import { announce } from "./announce.ts";
 import { elementIn } from "./dom.ts";
+import { prefersReducedMotion } from "./motion.ts";
 
 /* Each ranked row holds a grip, a real button, and only what a surface does once a move lands differs, which it passes as onMove, told the row, along with rowsOf,
  * the rows that row moves among. The listeners are delegated on a root that outlives a panel or form the server replaces. A press on a grip moves no node until it
@@ -51,14 +53,13 @@ export interface GlideOptions {
 }
 
 /**
- * What a move's announcement says: the row's name, the row, the rows it moved among, and the list's role=status node it is said through.
+ * What a move's announcement says: the row's name, the row, and the rows it moved among.
  */
 export interface RowMoveOptions {
 
   readonly name: string;
   readonly row: Element;
   readonly rows: readonly Element[];
-  readonly status: Element;
 }
 
 // A row's top and bottom in its list, and its height.
@@ -121,12 +122,12 @@ function nearestScroller(row: HTMLElement): Element {
 }
 
 /**
- * Says where a row went through a list's status node, the only thing that tells a screen reader, because the grip names no rank.
+ * Says where a row went, on the row, the only thing that tells a screen reader, because the grip names no rank.
  * @param options - The move.
  */
-export function announceRowMove({ name, row, rows, status }: RowMoveOptions): void {
+export function announceRowMove({ name, row, rows }: RowMoveOptions): void {
 
-  status.textContent = name + " moved to " + String(rows.indexOf(row) + 1) + " of " + String(rows.length) + ".";
+  announce(row, { words: name + " moved to " + String(rows.indexOf(row) + 1) + " of " + String(rows.length) + "." });
 }
 
 /**
@@ -190,7 +191,7 @@ function readRowLift(row: Element): Keyframe {
  */
 export function glideRows({ moved, rows, topOf }: GlideOptions): void {
 
-  if(window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+  if(prefersReducedMotion()) {
 
     return;
   }

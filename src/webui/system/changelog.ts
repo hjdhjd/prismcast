@@ -8,6 +8,7 @@ import { elementIn, pageElement, placeMarkup } from "../kit/dom.ts";
 import { escapeHtml, html, joinMarkup } from "../../utils/markup.shared.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import { UPGRADE_INSTALLED_SENTENCE } from "../../routes/root/overview.shared.ts";
+import { announce } from "../kit/announce.ts";
 import { modalDialog } from "../kit/modal.ts";
 import { readBody } from "../kit/answers.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
@@ -20,7 +21,7 @@ const CHECK_OUTCOME_MS = 2000;
  * Opens the changelog and fills it with the changes of the release an upgrade from the page installed while its restart is owed, of the version an update would
  * bring, or of the running one, through the one escaper the server and the page share. The upgrade button shows while an update is on offer, which none is
  * while a restart is owed. The dialog goes on the page's dialog stack once its loading state is drawn, so its first focus lands on a control it shows, and its
- * close gives the focus back to the control that opened it.
+ * close gives the focus back to the control that opened it. A changelog that holds nothing or cannot be read shows the failure line and speaks its sentence.
  * @param opener - The control that opened it: the System card's What's new, or an update row's.
  */
 export async function openChangelogModal(opener?: HTMLElement): Promise<void> {
@@ -31,6 +32,14 @@ export async function openChangelogModal(opener?: HTMLElement): Promise<void> {
   const content = elementIn(modal, ".changelog-content", HTMLElement);
   const unavailable = elementIn(modal, ".changelog-error", HTMLElement);
   const upgradeButton = pageElement("#changelog-upgrade-btn", HTMLElement);
+
+  // The failure line shows the sentence the server rendered on it and speaks that sentence there at high priority, so a person who cannot see What's new hears
+  // why it opened empty, for a changelog holding nothing and for one that cannot be read alike.
+  const showUnavailable = (): void => {
+
+    unavailable.hidden = false;
+    announce(unavailable, { priority: "high", words: unavailable.textContent });
+  };
 
   loading.hidden = false;
   content.hidden = true;
@@ -52,7 +61,7 @@ export async function openChangelogModal(opener?: HTMLElement): Promise<void> {
       content.hidden = false;
     } else {
 
-      unavailable.hidden = false;
+      showUnavailable();
     }
 
     if(changelog.updateAvailable) {
@@ -64,7 +73,7 @@ export async function openChangelogModal(opener?: HTMLElement): Promise<void> {
     // eslint-disable-next-line no-console -- The changelog says it is unavailable, so the console alone carries why.
     console.error("Changelog request failed.", error);
     loading.hidden = true;
-    unavailable.hidden = false;
+    showUnavailable();
   }
 }
 

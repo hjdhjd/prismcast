@@ -111,18 +111,14 @@ export function generateRankedRowStyles(): string {
 
     /* A ranked row washes under the pointer, and a held row lifts above the rows it passes: opaque, because they slide beneath it, its selector tying the hover's
      * and following it, so a held row keeps its lift under the pointer. A glide reads the lift back for the row that moved. The rows beside a held row slide aside
-     * while the list holds its class for the hold, which a reduced-motion preference takes away, the rows still taking their places.
+     * while the list holds its class for the hold, a slide the state layer's guard takes away under a reduced-motion preference, the rows still taking their places.
      */
     ".service-list-ranked .service-row:hover { background: var(--surface-hover); }",
     ".service-list-ranked .service-row.service-row-lifted { background: var(--surface-elevated); box-shadow: " + ROW_LIFT_SHADOW + "; z-index: 1; }",
-    "@media (prefers-reduced-motion: no-preference) { .service-list-ranked.service-list-sliding > :not(.service-row-lifted) { transition: transform " +
-      String(ROW_SLIDE_MS) + "ms " + ROW_SLIDE_EASING + "; } }",
+    ".service-list-ranked.service-list-sliding > :not(.service-row-lifted) { transition: transform " + String(ROW_SLIDE_MS) + "ms " + ROW_SLIDE_EASING + "; }",
 
     // In a narrow list a row's channel count stands under the service's name, where the name starts, and the row keeps less room at its end.
     "@container " + SERVICE_LIST_CONTAINER + " (max-width: " + NARROW_LIST_WIDTH + ") { .service-row { padding-right: 12px; } .service-row > .service-count " +
-      "{ grid-area: 2 / 4 / auto / -1; margin-left: calc(12px + " + NAME_INSET + "); } }",
-
-    // The live region a screen reader hears a move through, out of sight but not out of the accessibility tree.
-    ".service-list-status { " + SCREEN_READER_ONLY + " }"
+      "{ grid-area: 2 / 4 / auto / -1; margin-left: calc(12px + " + NAME_INSET + "); } }"
   ].join("\n");
 }

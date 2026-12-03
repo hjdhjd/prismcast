@@ -5,6 +5,7 @@
  */
 import type { Nullable } from "../../types/common.shared.ts";
 import { TOAST_BUSY_CLASS } from "../../routes/components.shared.ts";
+import { announce } from "./announce.ts";
 
 /* The toast container is the toast host: one manual popover, so it stands in the browser's top layer, above the page. A modal dialog shown after it would stand
  * above it and leave its toasts dead to a press, so the dialog stack places the host as the served dialog's own last child and shows it again there, and puts it
@@ -51,14 +52,6 @@ export interface ToastOptions {
 
   // The toast's kind, which its class, its announcement's priority and its duration follow, info when absent.
   readonly type?: ToastType;
-}
-
-/**
- * The announcement ariaNotify makes, which Chrome and Safari carry on every element and the DOM types the page compiles against do not declare.
- */
-interface Announcing {
-
-  ariaNotify(announcement: string, options: { readonly priority: "high" | "normal" }): void;
 }
 
 // How long each kind of toast stays before it dismisses itself, in milliseconds, zero keeping an error until it is closed.
@@ -163,15 +156,13 @@ export function dismissToast(toast: HTMLElement): void {
   });
 }
 
-/* A toast is heard once, through ariaNotify on the toast as it shows, and is no live region, so nothing else speaks it. The words are its message and, for a toast
- * offering a button, that button's label and "available.", so a person who cannot see the toast hears that an Undo stands ready. An error and a warning speak at
- * high priority, ahead of what a screen reader is already saying, since a person must not miss them.
+/* A toast is heard once, through the page's announcer on the toast as it shows, and is no live region, so nothing else speaks it. The words are its message and, for
+ * a toast offering a button, that button's label and "available.", so a person who cannot see the toast hears that an Undo stands ready. An error and a warning speak
+ * at high priority, since a person must not miss them.
  */
 function announceToast(toast: HTMLElement, { label, message, type }: { readonly label?: string; readonly message: string; readonly type: ToastType }): void {
 
-  // The element is read through the view that declares ariaNotify, which every element of a supported browser carries.
-  (toast as HTMLElement & Announcing).ariaNotify(message + (label ? " " + label + " available." : ""),
-    { priority: ((type === "error") || (type === "warning")) ? "high" : "normal" });
+  announce(toast, { priority: ((type === "error") || (type === "warning")) ? "high" : "normal", words: message + (label ? " " + label + " available." : "") });
 }
 
 /**

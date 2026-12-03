@@ -91,7 +91,7 @@ export function createServiceList(root: HTMLElement, { onChange, onHold, signal 
 
   const announce = (row: HTMLElement): void => {
 
-    announceRowMove({ name: attributeOf(row, "data-name"), row, rows: rankedRows(), status: elementIn(root, ".service-list-status", HTMLElement) });
+    announceRowMove({ name: attributeOf(row, "data-name"), row, rows: rankedRows() });
   };
 
   createRowReorder(root, {

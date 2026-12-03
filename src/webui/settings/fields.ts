@@ -251,7 +251,28 @@ export function updateModifiedIndicator(control: FieldControl): void {
   }
 }
 
-// Checks a number field's value against its bounds, marking a value that is no number or lies outside them, and clears the mark from every other field.
+/**
+ * Writes a field's error mark: the class that draws it and the aria-invalid a screen reader reads, so what the eye sees and what a screen reader hears agree. A
+ * refusal and a number outside its bounds each mark a field through it, and a refusal's clear takes the mark off through it.
+ * @param field - The field's control.
+ * @param marked - Whether the field is marked.
+ */
+export function markFieldError(field: Element, marked: boolean): void {
+
+  field.classList.toggle("error", marked);
+
+  if(marked) {
+
+    field.setAttribute("aria-invalid", "true");
+
+    return;
+  }
+
+  field.removeAttribute("aria-invalid");
+}
+
+// Checks a number field's value against its bounds, marking a value that is no number or lies outside them, and clears the mark from every other field. The mark
+// carries no description, because no sentence is shown under a field for its bounds.
 function validateInput(control: FieldControl): void {
 
   let valid = true;
@@ -265,17 +286,19 @@ function validateInput(control: FieldControl): void {
     valid = !Number.isNaN(value) && !below && !above;
   }
 
-  control.classList.toggle("error", !valid);
+  markFieldError(control, !valid);
 }
 
 /**
- * Clears what a refused save left on a field: its error mark and the sentence the refusal placed in its group. This is the one reading of a refusal's marks, which
- * the save's clear of every field reads as a save goes out and every change of a field's value reads before it marks the field as its new value reads.
+ * Clears what a refused save left on a field: its error mark, the sentence the refusal placed in its group and the description naming that sentence. This is the
+ * one reading of a refusal's marks, which the save's clear of every field reads as a save goes out, a refusal reads before it places its own sentence, and every
+ * change of a field's value reads before it marks the field as its new value reads.
  * @param field - The field's control.
  */
 export function clearFieldRefusal(field: Element): void {
 
-  field.classList.remove("error");
+  markFieldError(field, false);
+  field.removeAttribute("aria-describedby");
 
   for(const sentence of field.closest(".form-group")?.querySelectorAll(".form-error.dynamic") ?? []) {
 

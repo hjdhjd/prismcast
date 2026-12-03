@@ -8,6 +8,7 @@ import { ancestorOf, attributeOf, elementIn, pageElement } from "../kit/dom.ts";
 import { channelTable, editFormBaseline, registerEditFormLoader } from "../kit/channelTable.ts";
 import { expandedSourceRows, formOf, refreshSourcesView, setSourceSettings, sourceRowsOf, suggestForSourceRow } from "./sourceRows.ts";
 import { failureOutcomes, failureSentence, readAnswer, refusalSentence, requestAnswer, thrownMessage } from "../kit/answers.ts";
+import { markTabs, stepTabBar } from "../kit/subtabs.ts";
 import { saveTagDropdownIfChanged, tagDropdownKey } from "./tagDropdown.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import type { ChannelPatch } from "../kit/channelTable.ts";
@@ -16,6 +17,7 @@ import type { Markup } from "../../utils/markup.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { QUESTION_IDS } from "../../routes/root/question.shared.ts";
 import type { Question } from "../kit/question.ts";
+import type { TabBar } from "../kit/subtabs.ts";
 import type { UndoableAnswer } from "../../routes/config/http/envelope.shared.ts";
 import { askDiscardChanges } from "../kit/question.ts";
 import { dropdowns } from "../kit/dropdowns.ts";
@@ -85,6 +87,9 @@ const missedUpdates = new WeakSet<HTMLFormElement>();
 const EDIT_BUTTON = "[data-click-action=\"" + ACTIONS.showEditForm + "\"]";
 const EDITOR_OPENERS: Readonly<Record<EditorTab, string>> = { details: EDIT_BUTTON, sources: ".sources-cell" };
 let editorOpener = EDIT_BUTTON;
+
+// The editor's tabs, which a switch marks inside its form.
+const EDITOR_TAB_BAR: TabBar = { buttonAttribute: "data-editor-tab", buttonSelector: "[role=\"tab\"]" };
 
 // The Discard Changes question the editor last asked, which a refused save closes, as the editor's own question, and null before any.
 let discardQuestion: Nullable<Question> = null;
@@ -364,48 +369,20 @@ function settleEditForm(form: HTMLFormElement, view: EditFormView, isFirstOpen: 
   }
 }
 
-// Show one of the editor's tabs. The form's one attribute decides which panel and footer buttons the stylesheet shows. Each tab stays a Tab stop, because a tab is a
-// button a keyboard reaches and presses without having to know the arrow keys.
+// Show one of the editor's tabs. The form's one attribute decides which panel and footer buttons the stylesheet shows, and the kit's marking marks the tabs.
 function setEditorTab(form: HTMLFormElement, tab: string): void {
 
   form.setAttribute("data-editor-tab", tab);
-
-  for(const control of form.querySelectorAll("[role=\"tab\"]")) {
-
-    control.setAttribute("aria-selected", String(control.getAttribute("data-editor-tab") === tab));
-  }
+  markTabs(EDITOR_TAB_BAR, tab, form);
 }
 
-// A tab or the Sources summary shows its tab and leaves the focus on that tab, because the summary it may have pressed goes out of sight.
+// A tab, its bar's keys or the Sources summary shows its tab and leaves the focus on that tab, because the summary it may have pressed goes out of sight.
 function switchEditorTab(control: Element): void {
 
   const form = formOf(control);
 
-  setEditorTab(form, attributeOf(control, "data-editor-tab"));
+  setEditorTab(form, attributeOf(control, EDITOR_TAB_BAR.buttonAttribute));
   elementIn(form, "[role=\"tab\"][aria-selected=\"true\"]", HTMLElement).focus();
-}
-
-// The arrow keys, Home and End move between the tabs, the selection following the focus, and every other key is left to the page.
-function moveEditorTab(control: Element, event: Event): void {
-
-  const tabs = Array.from(control.parentElement?.querySelectorAll("[role=\"tab\"]") ?? []);
-  const index = tabs.indexOf(control);
-  const steps: Readonly<Record<string, number>> = { ArrowLeft: index - 1, ArrowRight: index + 1, End: tabs.length - 1, Home: 0 };
-  const next = ("key" in event) ? steps[String(event.key)] : undefined;
-
-  if(next === undefined) {
-
-    return;
-  }
-
-  event.preventDefault();
-
-  const target = tabs.at(next % tabs.length);
-
-  if(target) {
-
-    switchEditorTab(target);
-  }
 }
 
 // Show a control the form needs the user at: its tab, its row's Settings and then the control itself.
@@ -815,7 +792,7 @@ export function startChannelEditor(signal: AbortSignal): void {
 
   registerAction(ACTIONS.moveEditorTab, (target, event) => {
 
-    moveEditorTab(target, event);
+    stepTabBar(target, event, switchEditorTab);
   });
 
   // A row's Sources cell and the health panel's Open Sources open the channel's editor on its Sources tab.

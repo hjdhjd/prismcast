@@ -2,17 +2,64 @@
  *
  * content.ts: Tab content HTML generators for the PrismCast landing page.
  */
-import { CHANNELS_SUBTABS, CHANNELS_SUBTAB_GROUP, CONFIG_SUBTABS, CONFIG_SUBTAB_GROUP, helpAddress } from "./tabGroups.shared.ts";
+import { CHANNELS_SUBTABS, CHANNELS_SUBTAB_GROUP, CONFIG_SUBTABS, CONFIG_SUBTAB_GROUP, MAIN_TABS, helpAddress } from "./tabGroups.shared.ts";
 import { REACTIVITY_BADGES, RESTART_TIMING } from "../config/vocabulary.ts";
 import { collectPendingSettings, generateAdvancedTabContent, generateChannelSummary, generateChannelToolbar, generateChannelsPanel, generateCustomProfilesPanel,
   generateProfileToolbar, generateProfileWizardModal, generateServicesPanel, generateSettingsFormFooter, generateSettingsTabContent } from "../config/index.ts";
 import { escapeHtml, html, joinMarkup } from "../../utils/index.ts";
+import { generateTabBar, generateTabPanel, tabsOf } from "../ui.ts";
 import { ACTIONS } from "../clientActions.shared.ts";
 import { LOG_LEVEL_FILTERS } from "../logs.shared.ts";
 import type { Markup } from "../../utils/index.ts";
 import { SAVE_SETTINGS_LABEL } from "../config/vocabulary.shared.ts";
+import type { SubtabGroup } from "./tabGroups.shared.ts";
+import type { TabBarDescription } from "../ui.ts";
 import { generateWizardModal } from "../components.ts";
 import { getEnvOverrides } from "../../config/userConfig.ts";
+
+/**
+ * Reads a subtab bar's name: the label of the main tab it stands under.
+ * @param group - The bar's group.
+ * @returns The name.
+ */
+function subtabBarName(group: SubtabGroup): string {
+
+  return MAIN_TABS.find(({ id }) => id === group.parent)?.label ?? group.parent;
+}
+
+/* The subtab bars, each named by the main tab it stands under, the Channels bar's classes scoped so they never meet the Settings bar's. Each renders its buttons
+ * unselected, because the root element carries the selection, the stylesheet marking the selected button from it and the subtab switch marking it for assistive
+ * technology and the keyboard. A press and the bar's keys reach the bar's switch through the action dispatcher.
+ */
+const CHANNELS_SUBTAB_BAR: TabBarDescription = {
+
+  className: "channels-subtab-bar",
+  clickAction: ACTIONS.switchChannelsSubtab,
+  keydownAction: ACTIONS.moveChannelsSubtab,
+  name: subtabBarName(CHANNELS_SUBTAB_GROUP),
+  panelClass: "channels-subtab-panel",
+  panelPrefix: CHANNELS_SUBTAB_GROUP.panelPrefix,
+  selected: null,
+  tabAttribute: "data-channels-subtab",
+  tabClass: "channels-subtab-btn",
+  tabPrefix: "channels-tab-",
+  tabs: tabsOf(CHANNELS_SUBTABS)
+};
+
+const CONFIG_SUBTAB_BAR: TabBarDescription = {
+
+  className: "subtab-bar",
+  clickAction: ACTIONS.switchConfigSubtab,
+  keydownAction: ACTIONS.moveConfigSubtab,
+  name: subtabBarName(CONFIG_SUBTAB_GROUP),
+  panelClass: "subtab-panel",
+  panelPrefix: CONFIG_SUBTAB_GROUP.panelPrefix,
+  selected: null,
+  tabAttribute: "data-subtab",
+  tabClass: "subtab-btn",
+  tabPrefix: "config-tab-",
+  tabs: tabsOf(CONFIG_SUBTABS)
+};
 
 /**
  * Generates the Backup subtab content with download and import functionality for both settings and channels.
@@ -82,38 +129,21 @@ export function generateChannelsTabContent(): Markup {
 
     generateChannelSummary(),
 
-    // Channels subtab bar. Uses scoped CSS classes to avoid collision with Settings tab subtabs. Each button renders unselected, because the root element
-    // carries the selection, the stylesheet marks the selected button from it, and the subtab switcher sets aria-selected. A press and the bar's Left and Right
-    // arrows reach the bar's switch through the action dispatcher.
+    // Channels subtab bar, which heads the row its toolbars stand in.
     "<div class=\"channels-subtab-row\">",
-    html("<div class=\"channels-subtab-bar\" role=\"tablist\" data-keydown-action=\"", ACTIONS.moveChannelsSubtab, "\">"),
-    ...CHANNELS_SUBTABS.map((tab) => html("<button type=\"button\" class=\"channels-subtab-btn\" data-channels-subtab=\"", escapeHtml(tab.id),
-      "\" role=\"tab\" aria-selected=\"false\" data-click-action=\"", ACTIONS.switchChannelsSubtab, "\">", escapeHtml(tab.label), "</button>")),
-    "</div>",
+    generateTabBar(CHANNELS_SUBTAB_BAR),
     generateChannelToolbar(),
     generateProfileToolbar(),
     "</div>",
 
     // Channels subtab panel. Each subtab panel's id is its group's prefix and its subtab's id, as every show rule reads it.
-    html("<div id=\"", escapeHtml(CHANNELS_SUBTAB_GROUP.panelPrefix + "channels"), "\" class=\"channels-subtab-panel\">"),
-    "<div class=\"section\">",
-    generateChannelsPanel(),
-    "</div>",
-    "</div>",
+    generateTabPanel(CHANNELS_SUBTAB_BAR, "channels", joinMarkup([ "<div class=\"section\">", generateChannelsPanel(), "</div>" ], "\n")),
 
     // Services subtab panel. The section outlives each panel the server answers a write with, because the list control's listeners are delegated on it.
-    html("<div id=\"", escapeHtml(CHANNELS_SUBTAB_GROUP.panelPrefix + "services"), "\" class=\"channels-subtab-panel\">"),
-    "<div class=\"section\">",
-    generateServicesPanel(),
-    "</div>",
-    "</div>",
+    generateTabPanel(CHANNELS_SUBTAB_BAR, "services", joinMarkup([ "<div class=\"section\">", generateServicesPanel(), "</div>" ], "\n")),
 
     // Custom Profiles subtab panel.
-    html("<div id=\"", escapeHtml(CHANNELS_SUBTAB_GROUP.panelPrefix + "custom-profiles"), "\" class=\"channels-subtab-panel\">"),
-    "<div class=\"section\">",
-    generateCustomProfilesPanel(),
-    "</div>",
-    "</div>",
+    generateTabPanel(CHANNELS_SUBTAB_BAR, "custom-profiles", joinMarkup([ "<div class=\"section\">", generateCustomProfilesPanel(), "</div>" ], "\n")),
 
     // Profile builder wizard modal.
     generateProfileWizardModal(),
@@ -178,20 +208,10 @@ export function generateConfigContent(): Markup {
   const lines: Markup[] = [];
 
   /* The subtab row: the subtab bar, settings tabs plus Backup, then beside the tab list and outside its element the one Reset to Defaults, which resets the
-   * subtab that shows and steps aside on Backup, where it resets nothing, as the settings buttons do. Each subtab button renders unselected, because the root
-   * element carries the selection, the stylesheet marks the selected button from it, and the subtab switcher sets aria-selected. A press and the bar's Left and
-   * Right arrows reach the bar's switch through the action dispatcher.
+   * subtab that shows and steps aside on Backup, where it resets nothing, as the settings buttons do.
    */
   lines.push(html("<div class=\"subtab-row\">"));
-  lines.push(html("<div class=\"subtab-bar\" role=\"tablist\" data-keydown-action=\"", ACTIONS.moveConfigSubtab, "\">"));
-
-  for(const tab of CONFIG_SUBTABS) {
-
-    lines.push(html("<button type=\"button\" class=\"subtab-btn\" data-subtab=\"", escapeHtml(tab.id), "\" role=\"tab\" aria-selected=\"false\" data-click-action=\"",
-      ACTIONS.switchConfigSubtab, "\">", escapeHtml(tab.label), "</button>"));
-  }
-
-  lines.push(html("</div>"));
+  lines.push(generateTabBar(CONFIG_SUBTAB_BAR));
   lines.push(html("<button type=\"button\" class=\"btn btn-secondary subtab-reset\" data-click-action=\"", ACTIONS.resetTabToDefaults, "\">Reset to Defaults</button>"));
   lines.push(html("</div>"));
 
@@ -209,14 +229,10 @@ export function generateConfigContent(): Markup {
   lines.push(html("<form id=\"settings-form\" class=\"settings-form\" data-submit-action=\"", ACTIONS.submitSettingsForm, "\" data-submit-prevent-default>"));
 
   // General subtab panel with non-collapsible section headers. Each subtab panel's id is its group's prefix and its subtab's id, as every show rule reads it.
-  lines.push(html("<div id=\"", escapeHtml(CONFIG_SUBTAB_GROUP.panelPrefix + "settings"), "\" class=\"subtab-panel\" role=\"tabpanel\">"));
-  lines.push(generateSettingsTabContent(context));
-  lines.push(html("</div>"));
+  lines.push(generateTabPanel(CONFIG_SUBTAB_BAR, "settings", generateSettingsTabContent(context)));
 
   // Advanced subtab panel with collapsible sections.
-  lines.push(html("<div id=\"", escapeHtml(CONFIG_SUBTAB_GROUP.panelPrefix + "advanced"), "\" class=\"subtab-panel\" role=\"tabpanel\">"));
-  lines.push(generateAdvancedTabContent(context));
-  lines.push(html("</div>"));
+  lines.push(generateTabPanel(CONFIG_SUBTAB_BAR, "advanced", generateAdvancedTabContent(context)));
 
   /* The settings buttons, the bar that floats at the window's foot over the form's subtabs: the count of settings that differ from what is saved and Discard
    * Changes, which the page shows while any does, then Reset All to Defaults and Save last. The bar stands inside the form, so Save submits it, and the
@@ -233,9 +249,7 @@ export function generateConfigContent(): Markup {
   lines.push(html("</form>"));
 
   // Backup subtab panel (outside form since it doesn't contain settings inputs).
-  lines.push(html("<div id=\"", escapeHtml(CONFIG_SUBTAB_GROUP.panelPrefix + "backup"), "\" class=\"subtab-panel\" role=\"tabpanel\">"));
-  lines.push(generateBackupPanel());
-  lines.push(html("</div>"));
+  lines.push(generateTabPanel(CONFIG_SUBTAB_BAR, "backup", generateBackupPanel()));
 
   // Config path display.
   lines.push(generateSettingsFormFooter());
