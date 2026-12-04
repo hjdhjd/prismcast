@@ -3,9 +3,10 @@
  * theme.test.ts: Unit tests for the theme system in theme.ts and theme.shared.ts. The exports are generateThemeStyles (the CSS string declaring every token once
  * for light and dark mode), THEME_COLORS (the model each color token derives from) and THEME_CHOICE (the theme choice a browser keeps). The tests verify the
  * structural guarantees - that every documented token is present and declared once as a light-dark() pair, a tint or an alias, that a forced mode sets
- * color-scheme alone, that each stream row tint mixes its own health indicator, and that each text pair reads at its contrast floor in each mode.
+ * color-scheme alone, that each stream row tint mixes its own health indicator, and that each text pair reads at its contrast floor in each mode, computed
+ * through the palette's own conversion, resolveThemeColor and oklchToSrgb.
  */
-import { THEME_COLORS, generateThemeStyles } from "./theme.ts";
+import { THEME_COLORS, generateThemeStyles, oklchToSrgb, resolveThemeColor } from "./theme.ts";
 import { describe, test } from "node:test";
 import { BADGE_VARIANTS } from "./components.shared.ts";
 import type { OklchColor } from "./theme.ts";
@@ -25,63 +26,6 @@ function readRootDeclarations(css: string): { name: string; value: string }[] {
 }
 
 /**
- * Resolves a color token to its OKLCH color in one mode, following an alias to the token it reads in that mode, and reading a tint as the color it shades at the
- * tint's strength.
- * @param name - The token's name.
- * @param mode - The mode.
- * @returns The color, with an alpha where it is translucent.
- */
-function resolveColor(name: string, mode: "dark" | "light"): OklchColor {
-
-  const token = THEME_COLORS.get(name);
-
-  assert.ok(token, "the theme defines " + name);
-
-  switch(token.kind) {
-
-    case "alias": {
-
-      return resolveColor(token[mode], mode);
-    }
-
-    case "fixed": {
-
-      return token.color;
-    }
-
-    case "pair": {
-
-      return token[mode];
-    }
-
-    case "tint": {
-
-      const base = resolveColor(token.base, mode);
-
-      return { ...base, alpha: ((base.alpha ?? 1) * token[mode]) / 100 };
-    }
-  }
-}
-
-/**
- * Converts a color to linear sRGB: OKLCH to OKLab, then to the three linear channels, each clipped to the gamut.
- * @param color - The color.
- * @returns The red, green and blue channels, from 0 to 1.
- */
-function linearRgb({ chroma, hue, lightness }: OklchColor): number[] {
-
-  const a = chroma * Math.cos((hue * Math.PI) / 180);
-  const b = chroma * Math.sin((hue * Math.PI) / 180);
-  const long = (lightness + (0.3963377774 * a) + (0.2158037573 * b)) ** 3;
-  const medium = (lightness - (0.1055613458 * a) - (0.0638541728 * b)) ** 3;
-  const short = (lightness - (0.0894841775 * a) - (1.291485548 * b)) ** 3;
-  const clip = (channel: number): number => Math.min(1, Math.max(0, channel));
-
-  return [ clip((4.0767416621 * long) - (3.3077115913 * medium) + (0.2309699292 * short)),
-    clip((-1.2684380046 * long) + (2.6097574011 * medium) - (0.3413193965 * short)), clip((-0.0041960863 * long) - (0.7034186147 * medium) + (1.707614701 * short)) ];
-}
-
-/**
  * Paints colors from the bottom up as a browser composites them, each translucent color over what lies beneath it in encoded sRGB, and computes the WCAG 2
  * relative luminance of what shows: the channels' weighted sum, read linear.
  * @param layers - The colors, the bottom one opaque.
@@ -89,13 +33,12 @@ function linearRgb({ chroma, hue, lightness }: OklchColor): number[] {
  */
 function paintedLuminance(layers: readonly OklchColor[]): number {
 
-  const encode = (channel: number): number => (channel <= 0.0031308) ? (12.92 * channel) : ((1.055 * (channel ** (1 / 2.4))) - 0.055);
   const decode = (channel: number): number => (channel <= 0.04045) ? (channel / 12.92) : (((channel + 0.055) / 1.055) ** 2.4);
   const shown = layers.reduce<number[]>((below, color) => {
 
     const alpha = color.alpha ?? 1;
 
-    return linearRgb(color).map(encode).map((channel, index) => (alpha * channel) + ((1 - alpha) * (below[index] ?? 0)));
+    return oklchToSrgb(color).map((channel, index) => (alpha * channel) + ((1 - alpha) * (below[index] ?? 0)));
   }, []);
   const [ red = 0, green = 0, blue = 0 ] = shown.map(decode);
 
@@ -112,8 +55,9 @@ function paintedLuminance(layers: readonly OklchColor[]): number {
  */
 function contrastRatio(foreground: string, background: string, mode: "dark" | "light", under: readonly string[] = []): number {
 
-  const backdrop = [ ...under, background ].map((name) => resolveColor(name, mode));
-  const [ lighter = 0, darker = 0 ] = [ paintedLuminance([ ...backdrop, resolveColor(foreground, mode) ]), paintedLuminance(backdrop) ].toSorted((x, y) => y - x);
+  const backdrop = [ ...under, background ].map((name) => resolveThemeColor(name, mode));
+  const [ lighter = 0, darker = 0 ] = [ paintedLuminance([ ...backdrop, resolveThemeColor(foreground, mode) ]), paintedLuminance(backdrop) ]
+    .toSorted((x, y) => y - x);
 
   return (lighter + 0.05) / (darker + 0.05);
 }
@@ -179,7 +123,9 @@ describe("generateThemeStyles", () => {
       "--text-disabled",
       "--text-heading",
       "--text-heading-secondary",
-      "--text-inverse"
+      "--text-inverse",
+      "--text-accent",
+      "--text-danger"
     ];
 
     for(const token of textTokens) {
@@ -212,7 +158,7 @@ describe("generateThemeStyles", () => {
     const css = generateThemeStyles();
 
     // Each status group has a background and a text color, and the error group a border, which a field marked invalid draws.
-    const groups = [ "success", "warning", "error", "info" ];
+    const groups = [ "success", "warning", "attention", "error", "info" ];
     const tokens = [ ...groups.flatMap((group) => [ "bg", "text" ].map((variant) => "--status-" + group + "-" + variant)), "--status-error-border" ];
 
     for(const token of tokens) {
@@ -273,9 +219,9 @@ describe("generateThemeStyles", () => {
   test("every translucent tint mixes its own base token with transparency in each mode", () => {
 
     /* A tint is a color-mix() of the token it shades rather than a color of its own, so it follows its base in each mode. Each stream row tint shades its own
-     * health indicator, each glyph's disc its kind's own fill, and each floating bar and an open section's body the surface it sits on, while the user channel
-     * tints and the accent's tint shade the accent. The tints are read from the model, so a tint added later is covered, and the bases are listed here, because
-     * which token a tint shades is the guarantee.
+     * health indicator, each glyph's disc its kind's own fill, and an open section's body the surface it sits on, while the user channel tints and the accent's
+     * tint shade the accent. The tints are read from the model, so a tint added later is covered, and the bases are listed here, because which token a tint
+     * shades is the guarantee.
      */
     const bases: Record<string, string> = {
 
@@ -286,10 +232,7 @@ describe("generateThemeStyles", () => {
       "--stream-tint-recovering": "--stream-recovering",
       "--stream-tint-stalled": "--stream-stalled",
       "--surface-accent": "--interactive-primary",
-      "--surface-bar": "--surface-sunken",
       "--surface-disclosure": "--surface-sunken",
-      "--surface-save-bar": "--surface-card",
-      "--surface-tab-bar": "--surface-sunken",
       "--user-channel-tint": "--interactive-primary",
       "--user-channel-tint-hover": "--interactive-primary"
     };
@@ -326,34 +269,109 @@ describe("generateThemeStyles", () => {
   test("each text pair reads at its contrast floor in each mode", () => {
 
     /* WCAG 2 contrast, computed from the model's own OKLCH numbers through linear sRGB with each channel clipped to the gamut, and a translucent fill composited
-     * over the surface it lies on as the browser paints it, so the figures are the ones the emitted stylesheet draws. The inverse text sits on every interactive
-     * fill and its hover; the body and heading text on the page, the elevated surface, a card, the floating surface of a menu, a toast or a dialog, the chosen
-     * segment's text among them, and the sunken surface the frame draws the page on, and on the translucent bar and the phone's tab bar over the sunken page or a
-     * card scrolling beneath them; the primary and secondary text on the quiet fill of a chip or a plain button, on a card, a floating surface or the sunken page;
-     * the primary and the accent text on the accent's tint, a tinted band, button or pill on a card or a floating surface; and each status chip's text on its own
-     * fill, each at 4.5:1. The muted text, which carries only hints and counts, sits on the page, a card, the sunken page and each bar at 3:1.
+     * over the surfaces it lies on as the browser paints it, so the figures are the ones the emitted stylesheet draws. The inverse text sits on every interactive
+     * fill and its hover and on the healthy indicator's fill, a finished step's mark; the body and heading text on the page, the elevated surface, a card, the
+     * floating surface of a dialog, which a menu and a toast draw on under a preference for more contrast or less transparency and while Logs shows, the chosen
+     * segment's text among them, and the sunken surface the frame draws the page on; the primary and secondary text on the quiet fill of a chip or a plain
+     * button, on a card, a floating surface or the sunken page; the primary and the accent's text on the accent's tint, a tinted band, button or pill on a card
+     * or a floating surface; and each status chip's text on its own fill and the attention block's, which the top bar's login badge and restart chip draw, each at 4.5:1.
+     *
+     * Each glass fill is read over the sunken page and a card scrolling beneath it, and the dense fill of a menu and a toast over a dialog too, since each can
+     * stand above one: the body and heading text on each fill, the primary text on the quiet fill of a hovered item, a chip or a plain button over each fill, the
+     * accent label on the selected tab's lozenge over the tab bar's fill and over the floating surface the capsule draws opaque, a toast's action, the accent on
+     * the accent's tint, over the dense fill, a menu's danger item on the dense fill, Discard Changes in the accent on the save bar's fill, and the Update chip's
+     * accent on the accent's tint over the top bar's fill, each at 4.5:1. The muted text, which carries only hints and counts, sits on the page, a card, the
+     * floating surface a menu draws opaque, the sunken page and each glass fill at 3:1.
+     *
+     * Every text and icon read in a hue reads that hue's text or icon color, each over every stack it stands on, written out below: the accent's and the
+     * danger's text colors over the stacks their text stands on at 4.5:1, at rest and under the hover wash, and over the stacks their icons stand on at 3:1; the
+     * healthy and the needs-attention icon colors over their icons' stacks at 3:1; and the status text colors over the stacks a status word stands on, a menu
+     * drawn opaque among them, at 4.5:1, and over the glyph discs a toast's mark and the Overview's healthy glyph stand on at 3:1.
      */
+    interface ContrastPair {
+
+      readonly background: string;
+      readonly floor: number;
+      readonly foreground: string;
+      readonly under?: readonly string[];
+    }
+
     const fills = Array.from(THEME_COLORS.keys()).filter((name) => name.startsWith("--interactive-"));
     const texts = [ "--text-primary", "--text-secondary", "--text-heading", "--text-heading-secondary" ];
     const surfaces = [ "--surface-page", "--surface-elevated", "--surface-card", "--surface-overlay", "--surface-sunken" ];
-    const bars = [ "--surface-bar", "--surface-tab-bar" ];
-    const beneathBars = [ "--surface-sunken", "--surface-card" ];
+    const beneathGlass = [ "--surface-sunken", "--surface-card" ];
+    const beneathDense = [ ...beneathGlass, "--surface-overlay" ];
+    const glass = new Map([ [ "--glass-fill", beneathGlass ], [ "--glass-fill-bar", beneathGlass ], [ "--glass-fill-dense", beneathDense ] ]);
 
-    // A translucent fill is read over each surface it lies on.
-    const translucent = (background: string, foregrounds: readonly string[], unders: readonly string[]): { background: string; floor: number; foreground: string;
-      under: string[]; }[] => unders.flatMap((under) => foregrounds.map((foreground) => ({ background, floor: 4.5, foreground, under: [under] })));
-    const pairs: { background: string; floor: number; foreground: string; under?: string[] }[] = [
+    // The stacks a translucent background lies on, each the bottom one first: each surface alone, or each surface a glass fill lies on under that fill.
+    const each = (names: readonly string[]): string[][] => names.map((name) => [name]);
+    const through = (fill: string): string[][] => (glass.get(fill) ?? []).map((surface) => [ surface, fill ]);
+
+    // A translucent background is read over each stack it lies on.
+    const translucent = (background: string, foregrounds: readonly string[], unders: readonly (readonly string[])[], floor = 4.5): ContrastPair[] => unders.flatMap(
+      (under) => foregrounds.map((foreground) => ({ background, floor, foreground, under })));
+
+    /* The surfaces and fills a colored text or icon stands on: the sunken page, a card, a dialog's floating surface, a held row's elevated surface, a hovered
+     * table row, a customized row's tint and its hover, a ranked row's hover, an open section's body, the hover wash, the accent's tint, the glass fills and the
+     * selected tab's lozenge.
+     */
+    const [ page, card, dialog, held ] = [ "--surface-sunken", "--surface-card", "--surface-overlay", "--surface-elevated" ];
+    const [ tableHover, userTint, userTintHover, rankedHover, disclosure ] = [ "--table-row-hover", "--user-channel-tint", "--user-channel-tint-hover",
+      "--surface-hover", "--surface-disclosure" ];
+    const [ wash, accentTint ] = [ "--surface-quiet", "--surface-accent" ];
+    const [ dense, glassFill, barFill, lozenge ] = [ "--glass-fill-dense", "--glass-fill", "--glass-fill-bar", "--glass-pill" ];
+
+    // Each stack a colored text or icon stands on, bottom first, its top the background it is read on, by the kind of foreground that stands there.
+    const stacks = {
+
+      accentIcon: [ [ tableHover, wash ], [ card, userTintHover, wash ], [ rankedHover, wash ], [ dialog, wash ], [ held, wash ], [ card, wash ],
+        [ rankedHover, accentTint, wash ], [ dialog, accentTint, wash ], [ held, accentTint, wash ], [ rankedHover, accentTint ], [ page, glassFill, lozenge ],
+        [ card, glassFill, lozenge ], [ dialog, lozenge ] ],
+      accentText: [ [page], [card], [dialog], [held], [rankedHover], [tableHover], [ card, userTint ], [ card, userTintHover ], [ page, accentTint ],
+        [ card, accentTint ], [ dialog, accentTint ], [ page, accentTint, wash ], [ card, accentTint, wash ], [ dialog, accentTint, wash ],
+        [ page, dense, accentTint, wash ], [ card, dense, accentTint, wash ], [ dialog, dense, accentTint, wash ], [ card, userTint, dense, accentTint, wash ],
+        [ page, glassFill, wash ], [ card, glassFill, wash ], [ card, disclosure, glassFill, wash ], [ "--status-info-bg", glassFill, wash ],
+        [ "--status-error-bg", glassFill, wash ], [ dialog, wash ], [ card, wash ], [ page, wash ], [ card, disclosure, wash ], [ page, barFill, accentTint, wash ],
+        [ card, barFill, accentTint, wash ], [ page, glassFill, lozenge ], [ card, glassFill, lozenge ], [ dialog, lozenge ], [ page, dense ], [ card, dense ] ],
+      attentionIcon: [ [card], [dialog], [held], [tableHover], [rankedHover], [ card, userTintHover ], [ tableHover, wash ], [ card, userTintHover, wash ],
+        [ rankedHover, wash ], [ dialog, wash ] ],
+      dangerIcon: [ [ tableHover, wash ], [ card, userTintHover, wash ], [ dialog, wash ] ],
+      dangerText: [ [page], [card], [dialog], [held], [ dialog, wash ], [ held, wash ], [ page, dense ], [ card, dense ], [ card, userTint, dense ],
+        [ page, dense, wash ], [ card, dense, wash ], [ card, userTint, dense, wash ], [ dialog, dense, wash ] ],
+      errorDisc: [ [ dialog, "--glyph-danger" ], ...beneathDense.map((surface) => [ surface, dense, "--glyph-danger" ]) ],
+      healthyIcon: [ [card], [tableHover], [ tableHover, wash ], [ card, userTintHover, wash ], [ rankedHover, wash ] ],
+      statusWords: [ [dialog], [ card, wash ], [ card, wash, wash ], [ page, dense ], [ card, dense ], [ card, userTint, dense ], [ card, userTint, dense, wash ] ],
+      successDisc: [ [ page, "--glyph-success" ], [ dialog, "--glyph-success" ], ...beneathDense.map((surface) => [ surface, dense, "--glyph-success" ]) ]
+    };
+
+    // A foreground is read over each stack of a list, the stack's top the background and the rest the surfaces beneath it.
+    const over = (foreground: string, list: readonly (readonly string[])[], floor: number): ContrastPair[] => list.map((stack) => ({ background: stack.at(-1) ?? "",
+      floor, foreground, under: stack.slice(0, -1) }));
+    const pairs: ContrastPair[] = [
       ...fills.map((fill) => ({ background: fill, floor: 4.5, foreground: "--text-inverse" })),
+      { background: "--stream-healthy", floor: 4.5, foreground: "--text-inverse" },
       ...texts.flatMap((foreground) => surfaces.map((background) => ({ background, floor: 4.5, foreground }))),
-      ...translucent("--surface-quiet", [ "--text-primary", "--text-secondary" ], [ "--surface-card", "--surface-overlay", "--surface-sunken" ]),
-      ...translucent("--surface-accent", [ "--text-primary", "--interactive-primary" ], [ "--surface-card", "--surface-overlay" ]),
-      ...bars.flatMap((bar) => translucent(bar, texts, beneathBars)),
-      ...[ "success", "warning", "error" ].map((kind) => ({ background: "--status-" + kind + "-bg", floor: 4.5, foreground: "--status-" + kind + "-text" })),
-      ...[ "--surface-page", "--surface-card", "--surface-sunken" ].map((background) => ({ background, floor: 3, foreground: "--text-muted" })),
-      ...bars.flatMap((background) => beneathBars.map((under) => ({ background, floor: 3, foreground: "--text-muted", under: [under] })))
+      ...translucent("--surface-quiet", [ "--text-primary", "--text-secondary" ], each([ "--surface-card", "--surface-overlay", "--surface-sunken" ])),
+      ...translucent("--surface-accent", [ "--text-primary", "--text-accent" ], each([ "--surface-card", "--surface-overlay" ])),
+      ...[ "success", "warning", "attention", "error", "info" ].map((kind) => ({ background: "--status-" + kind + "-bg", floor: 4.5, foreground: "--status-" + kind +
+        "-text" })),
+      ...[ "--surface-page", "--surface-card", "--surface-overlay", "--surface-sunken" ].map((background) => ({ background, floor: 3, foreground: "--text-muted" })),
+      ...Array.from(glass.entries()).flatMap(([ fill, beneath ]) => [ ...translucent(fill, texts, each(beneath)),
+        ...translucent(fill, ["--text-muted"], each(beneath), 3), ...translucent("--surface-quiet", ["--text-primary"], through(fill)) ]),
+      ...translucent("--glass-pill", ["--text-accent"], through("--glass-fill")),
+      ...translucent("--glass-pill", ["--text-accent"], each(["--surface-overlay"])),
+      ...translucent("--surface-accent", ["--text-accent"], through("--glass-fill-dense")),
+      ...translucent("--glass-fill-dense", ["--text-danger"], each(beneathDense)),
+      ...translucent("--glass-fill", ["--text-accent"], each(beneathGlass)),
+      ...translucent("--surface-accent", ["--text-accent"], through("--glass-fill-bar")),
+      ...over("--text-accent", stacks.accentText, 4.5), ...over("--text-accent", stacks.accentIcon, 3),
+      ...over("--text-danger", stacks.dangerText, 4.5), ...over("--text-danger", stacks.dangerIcon, 3),
+      ...over("--icon-healthy", stacks.healthyIcon, 3), ...over("--icon-attention", stacks.attentionIcon, 3),
+      ...[ "--status-success-text", "--status-error-text" ].flatMap((foreground) => over(foreground, stacks.statusWords, 4.5)),
+      ...over("--status-success-text", stacks.successDisc, 3), ...over("--status-error-text", stacks.errorDisc, 3)
     ];
 
-    assert.ok(fills.length > 4, "the interactive fills and their hovers are read from the model");
+    assert.ok(fills.length > 3, "the interactive fills and their hovers are read from the model");
 
     for(const mode of [ "light", "dark" ] as const) {
 
@@ -361,8 +379,8 @@ describe("generateThemeStyles", () => {
 
         const ratio = contrastRatio(foreground, background, mode, under);
 
-        assert.ok(ratio >= floor, foreground + " on " + background + [ "", ...under ].join(" over ") + " in " + mode + " mode reads " + ratio.toFixed(2) + ":1, under " +
-          String(floor) + ":1");
+        assert.ok(ratio >= floor, foreground + " on " + background + [ "", ...under.toReversed() ].join(" over ") + " in " + mode + " mode reads " + ratio.toFixed(2) +
+          ":1, under " + String(floor) + ":1");
       }
     }
   });

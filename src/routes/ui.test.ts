@@ -7,18 +7,18 @@
  */
 import { BAR_HEIGHT_PROPERTY, FOOT_HEIGHT_PROPERTY, SAVE_BAR_HEIGHT_PROPERTY } from "./config/vocabulary.shared.ts";
 import { MAIN_TAB_BAR, generatePageWrapper, generateTabBar, generateTabPanel } from "./ui.ts";
+import { PAGE_BACKGROUND_TOKEN, generateThemeStyles, themeColorHex } from "./theme.ts";
+import { THEME_CHOICE, THEME_COLOR_MODE_ATTRIBUTE } from "./theme.shared.ts";
 import { after, before, describe, test } from "node:test";
 import type { AddressInfo } from "node:net";
 import type { Nullable } from "../types/index.ts";
 import { PAGE_ENTRIES } from "./static.ts";
 import type { Server } from "node:http";
-import { THEME_CHOICE } from "./theme.shared.ts";
 import type { TabGroup } from "./root/tabGroups.shared.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { closeServer } from "../testing.helpers.ts";
 import express from "express";
-import { generateThemeStyles } from "./theme.ts";
 import { html } from "../utils/index.ts";
 import { readAddress } from "../webui/tabs/address.ts";
 import { readPageModules } from "../webui/browserModules.helpers.ts";
@@ -215,11 +215,18 @@ describe("generatePageWrapper", () => {
     assert.match(page, /<meta name="viewport" content="width=device-width, initial-scale=1\.0">/);
   });
 
-  test("includes the color-scheme meta tag for native dark mode hints", () => {
+  test("includes the color-scheme meta tag for native dark mode hints, and a theme-color tag for each mode with the page background's color in that mode", () => {
 
+    // Each theme-color tag names its mode and applies under that mode's media query until the page's theme sets where it applies, its color the page
+    // background's in that mode as hex.
     const page = generatePageWrapper("T", SHEET, html());
+    const tags = Array.from(page.matchAll(/<meta name="theme-color"[^>]*>/g), ([tag]) => tag);
 
     assert.match(page, /<meta name="color-scheme" content="light dark">/);
+    assert.deepEqual(tags, THEME_CHOICE.modes.map((mode) => "<meta name=\"theme-color\" content=\"" + themeColorHex(PAGE_BACKGROUND_TOKEN, mode) +
+      "\" media=\"(prefers-color-scheme: " + mode + ")\" " + THEME_COLOR_MODE_ATTRIBUTE + "=\"" + mode + "\">"), "one theme-color tag for each mode");
+    assert.deepEqual(tags.map((tag) => /content="(#[0-9a-f]{6})"/.exec(tag)?.[1] ?? "").filter((color) => color !== "").length, THEME_CHOICE.modes.length,
+      "each tag's color is an opaque hex color");
   });
 
   test("inserts body content inside <body>", () => {

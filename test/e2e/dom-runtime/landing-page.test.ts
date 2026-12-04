@@ -22,7 +22,7 @@ usePageTestCatalog();
 const { ACTIONS } = await import("../../../src/routes/clientActions.shared.ts");
 const { LOAD_NOTICE_CLASS, LOAD_PENDING_ATTRIBUTE } = await import("../../../src/routes/root/loadNotice.shared.ts");
 const { MAIN_TAB_GROUP } = await import("../../../src/routes/root/tabGroups.shared.ts");
-const { THEME_CHOICE } = await import("../../../src/routes/theme.shared.ts");
+const { THEME_CHOICE, THEME_COLOR_MODE_ATTRIBUTE } = await import("../../../src/routes/theme.shared.ts");
 const { createDomTestContext, dispatchPageTransition, openLandingPage, setPageHidden } = await import("../../helpers/dom.helpers.ts");
 const { clearChannelLogos, getChannelStationId, setChannelLogo } = await import("../../../src/config/userChannels.ts");
 const { postJson } = await import("../../helpers/integration.helpers.ts");
@@ -405,6 +405,42 @@ describe("the landing page whole, once its entry has run", () => {
     dispatchPageTransition(ctx, "pageshow", true);
 
     assert.equal(ctx.document.documentElement.getAttribute(THEME_CHOICE.attribute), "dark", "the restored page carries the stored theme");
+  });
+
+  test("the theme control's steps and a choice another tab stores move each theme-color tag's media with the root's attribute", async () => {
+
+    /* Each theme-color tag of the head names its mode. On Auto each applies under its own mode's media query, so an installed app's window follows the operating
+     * system, and under a forced mode that mode's tag applies everywhere and every other nowhere. The control steps from Auto through each mode and back to Auto,
+     * and a choice another tab stores arrives as a storage event, which happy-dom dispatches as a plain Event, so the row defines its key on the event it
+     * dispatches, as the browser's carries it.
+     */
+    await using ctx = await openLandingPage();
+
+    const read = (): { mode: string | null; tags: Record<string, string | null> } => ({
+
+      mode: ctx.document.documentElement.getAttribute(THEME_CHOICE.attribute),
+      tags: Object.fromEntries(Array.from(ctx.document.querySelectorAll("meta[name=\"theme-color\"]"), (tag) => [ tag.getAttribute(THEME_COLOR_MODE_ATTRIBUTE) ?? "",
+        tag.getAttribute("media") ]))
+    });
+    const press = (): void => {
+
+      ctx.evaluate("document.querySelector('[data-click-action=\"" + ACTIONS.cycleTheme + "\"]').click();");
+    };
+    const auto = { mode: null, tags: { dark: "(prefers-color-scheme: dark)", light: "(prefers-color-scheme: light)" } };
+    const readings = [read()];
+
+    for(let step = 0; step < (THEME_CHOICE.modes.length + 1); step++) {
+
+      press();
+      readings.push(read());
+    }
+
+    ctx.evaluate("localStorage.setItem(" + JSON.stringify(THEME_CHOICE.storageKey) + ", 'dark'); const stored = new Event('storage'); " +
+      "Object.defineProperty(stored, 'key', { value: " + JSON.stringify(THEME_CHOICE.storageKey) + " }); window.dispatchEvent(stored);");
+    readings.push(read());
+
+    assert.deepEqual(readings, [ auto, { mode: "light", tags: { dark: "not all", light: "all" } }, { mode: "dark", tags: { dark: "all", light: "not all" } }, auto,
+      { mode: "dark", tags: { dark: "all", light: "not all" } } ], "each tag applies under its own mode's query on Auto, and a forced mode's tag alone applies");
   });
 });
 

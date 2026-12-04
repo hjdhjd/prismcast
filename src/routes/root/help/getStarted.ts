@@ -1,6 +1,6 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * getStarted.ts: Help's Get Started section: a fresh install to a first channel.
+ * getStarted.ts: Help's Get Started section: a fresh install to a first channel, and PrismCast's page as an app.
  */
 import { ACTIONS, actionAttribute } from "../../clientActions.shared.ts";
 import type { HelpContext, HelpPiece } from "./piece.ts";
@@ -37,6 +37,29 @@ export function getStartedPieces({ baseUrl }: HelpContext): Readonly<Record<Help
         "channels on services you don't have. And until that list is saved, a channel that fails doesn't fall back to another service."),
       related: [ "choose-services", "number-channels", "tag-playlists", "tune-times" ],
       title: "Add PrismCast to Channels DVR"
+    },
+
+    "add-to-dock-or-home-screen": {
+
+      body: html("<p>PrismCast's page can sit in your Dock or on your Home Screen like any other app. It opens in a window of its own, in your theme's ",
+        "colors, with no address bar in the way.</p>",
+        "<p>On an iPhone or iPad:</p>",
+        steps(
+          html("In <strong>Safari</strong>, open PrismCast's page. From a phone or tablet, that's your PrismCast computer's address, such as ",
+            "<code>http://192.168.1.10:5589</code>."),
+          html("Tap the <strong>Share</strong> button, then <strong>View More</strong>, then <strong>Add to Home Screen</strong>. If you see an ",
+            "<strong>Open as Web App</strong> switch, leave it on."),
+          html("Tap <strong>Add</strong>. PrismCast's icon lands on your Home Screen.")),
+        "<p>On a Mac:</p>",
+        steps(
+          html("In <strong>Safari</strong>, open PrismCast's page."),
+          html("Click the <strong>Share</strong> button, then <strong>Add to Dock</strong>, then click <strong>Add</strong>. PrismCast's icon lands in your Dock.")),
+        "<p>Using Chrome on a computer instead? Open Chrome's menu, choose <strong>Cast, save, and share</strong>, then <strong>Install page as ",
+        "app</strong>.</p>"),
+      note: html("The app opens the address you added it from. If your PrismCast computer's address changes, remove the app and add it again from the new ",
+        "address."),
+      related: [ "what-you-need", "run-as-service" ],
+      title: "Add PrismCast to your Dock or Home Screen"
     },
 
     "add-to-plex": {
@@ -102,6 +125,7 @@ export function getStartedPieces({ baseUrl }: HelpContext): Readonly<Record<Help
         "you run <code>prismcast service start</code>. On macOS and Linux it comes back the next time you log in. <code>prismcast service uninstall</code> ",
         "removes the service...your settings and channels stay where they are.</p>",
         "<p>Using Docker? You don't need any of this...the compose file from the README restarts the container unless you stop it.</p>"),
+      next: "add-to-dock-or-home-screen",
       note: html("The service starts when you log in to the machine. If the machine reboots unattended, set the computer to log that user account in ",
         "automatically when it starts up, so PrismCast comes back with it. On Linux, the service also stops a few seconds after you log out...stay logged in to ",
         "keep it running."),

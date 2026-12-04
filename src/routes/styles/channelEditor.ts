@@ -9,13 +9,14 @@ import { LIST_SLIDING_CLASS, ROW_LIFTED_CLASS, ROW_LIFT_SHADOW, ROW_SLIDE_EASING
 import { CHEVRON } from "./marks.ts";
 import { DIALOG_CONTENT_CLASS } from "../components.shared.ts";
 import { FOOT_HEIGHT_PROPERTY } from "../config/vocabulary.shared.ts";
+import { HOVER_WASH } from "./base.ts";
 import { ICON_ANCHOR } from "../icons.ts";
 import type { SourceLineMark } from "../config/channels/editor.shared.ts";
 
 /* Each mark is a glyph the sheet draws from the line's mark attribute, so a line's markup holds its sentence alone and the page draws a mark by naming it. A glyph
- * is an icon's shapes laid over the line's start as a mask, so it takes the color its mark's meaning reads in: up an arrow pointing up in the accent, down an
- * arrow pointing down in the color of a stream that is recovering, and held the anchor toggle's own icon in the quiet tertiary text. An arrow is drawn on the
- * icons' grid at their stroke.
+ * is an icon's shapes laid over the line's start as a mask, so it takes the color its mark's meaning reads in: up an arrow pointing up in the accent's text
+ * color, down an arrow pointing down in the needs-attention icon color, and held the anchor toggle's own icon in the quiet tertiary text. An arrow is drawn on
+ * the icons' grid at their stroke.
  */
 
 // The arrows' shapes on the icons' grid.
@@ -27,16 +28,16 @@ const ARROW_UP = "<svg viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor
 // Each mark's glyph and the color it is drawn in.
 const MARKS: Readonly<Record<SourceLineMark, { readonly color: string; readonly glyph: string }>> = {
 
-  down: { color: "var(--stream-recovering)", glyph: ARROW_DOWN },
+  down: { color: "var(--icon-attention)", glyph: ARROW_DOWN },
   held: { color: "var(--text-tertiary)", glyph: ICON_ANCHOR },
-  up: { color: "var(--interactive-primary)", glyph: ARROW_UP }
+  up: { color: "var(--text-accent)", glyph: ARROW_UP }
 };
 
 /* The room the dialog's content keeps clear at its foot while it holds the editor is the foot's height, measured as it stands however many lines it takes, plus
  * the ring's room, the foot standing at the edge of the content's scroll. The figures the rule keeps are the height before the foot is first measured and the
- * ring's room. That height is the one-line foot's: its 1px hairline, 12px of its padding above and beneath, and a button's 7px of padding above and beneath
- * around its line, the body's 1.45 line height over the control step's 13px at the default text size, which makes 57.85px, held as 58px. The ring's room is
- * 6px, which with that height keeps a focused control 64px above the content's edge over a one-line foot.
+ * ring's room. That height is the one-line foot's: its 1-pixel hairline, 12 pixels of its padding above and beneath, and a button's 7 pixels of padding above
+ * and beneath around its line, the body's 1.45 line height over the control step's 13 pixels at the default text size, which makes 57.85 pixels, held as 58.
+ * The ring's room is 6 pixels, which with that height keeps a focused control 64 pixels above the content's edge over a one-line foot.
  */
 const EDITOR_FOOT_ONE_LINE = "58px";
 
@@ -78,11 +79,11 @@ export function generateChannelEditorStyles(): string {
     ".sources-summary { display: flex; align-items: center; gap: 12px; box-sizing: border-box; width: 100%; padding: 11px 14px; border: none; " +
       "border-radius: var(--radius-xl); background: var(--surface-sunken); color: var(--text-primary); font: inherit; font-size: var(--type-row); text-align: left; " +
       "cursor: pointer; }",
-    ".sources-summary:hover { background-image: linear-gradient(var(--surface-quiet), var(--surface-quiet)); }",
+    ".sources-summary:hover { " + HOVER_WASH + " }",
     ".sources-summary::after { content: \"\"; flex: none; margin: 0 4px 0 -4px; color: var(--text-tertiary); " + CHEVRON + " }",
     ".sources-summary-text { display: flex; flex: 1; flex-direction: column; gap: 1px; min-width: 0; }",
     ".sources-summary-title { color: var(--text-secondary); font-size: var(--type-mark); font-weight: 600; }",
-    ".sources-summary-action { flex: none; color: var(--interactive-primary); font-size: var(--type-control); font-weight: 600; }",
+    ".sources-summary-action { flex: none; color: var(--text-accent); font-size: var(--type-control); font-weight: 600; }",
 
     /* The Sources tab opens with its mode line in a band of the accent's tint, then the Automatic Ranking select at a field's measure, and then its rows as one
      * group ringed by the hairline, each row parted from the next by it.
@@ -115,14 +116,14 @@ export function generateChannelEditorStyles(): string {
 
     // A row's acts: Settings drawn on the accent's tint while they are open, as the anchor toggle beside it is while it holds the source. While automatic ranking
     // is off for the channel its anchors move nothing, so the toggles dim and stay in reach for when it is on.
-    ".source-settings-toggle[aria-expanded=\"true\"] { background: var(--surface-accent); color: var(--interactive-primary); }",
+    ".source-settings-toggle[aria-expanded=\"true\"] { background: var(--surface-accent); color: var(--text-accent); }",
     ".source-rows[" + SOURCES_VIEW_MARKS.rankingOff + "] .anchor-toggle { opacity: 0.45; }",
 
-    // A row's Settings, its fields in the channel forms' grid and a custom source's Remove in the danger color, set back so its words line up with the fields.
+    // A row's Settings, its fields in the channel forms' grid and a custom source's Remove in the danger's text color, set back so its words line up with the fields.
     ".source-settings { display: none; grid-column: 4 / -1; padding-bottom: 4px; }",
     ".source-row-expanded .source-settings { display: block; }",
     ".source-settings .form-field:has(> .profile-reference-expanded) { grid-column: 1 / -1; }",
-    ".source-remove { margin: 10px 0 0 -8px; color: var(--interactive-danger); }",
+    ".source-remove { margin: 10px 0 0 -8px; color: var(--text-danger); }",
 
     /* A held row lifts above the rows it passes, opaque because they slide beneath it, at a z-index that ties the editor's sticky foot and loses to it by document
      * order. The rows beside it slide aside while it is held, a slide the state layer's guard takes away under a reduced-motion preference, the rows still taking

@@ -14,7 +14,8 @@ export const HELP_SECTIONS = [
 
   {
 
-    groups: [{ pieces: [ "what-prismcast-does", "what-you-need", "choose-services", "add-to-channels-dvr", "add-to-plex", "run-as-service" ], title: null }],
+    groups: [{ pieces: [ "what-prismcast-does", "what-you-need", "choose-services", "add-to-channels-dvr", "add-to-plex", "run-as-service",
+      "add-to-dock-or-home-screen" ], title: null }],
     id: "get-started",
     title: "Get Started"
   },

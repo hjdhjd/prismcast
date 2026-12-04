@@ -2,10 +2,11 @@
  *
  * base.ts: The rules of the base layer: the page's type and frame, its titles, its muted text, links and code, the field a copy writes through, the one focus
  * ring, and the one turn a spinner runs, with the declarations every layer's rule takes to turn text selection off, to keep an element for a screen reader
- * alone and to draw the focus ring, and the page's line height.
+ * alone, to draw the focus ring and to wash a control under the pointer, and the page's line height.
  */
 import { EDITOR_TABS } from "../config/channels/editor.shared.ts";
 import { MEDIA } from "./widths.ts";
+import { PAGE_BACKGROUND_TOKEN } from "../theme.ts";
 
 /**
  * The declarations that turn text selection off, for a rule whose text a double-click or a drag would otherwise select: the prefixed form, the one Safari reads,
@@ -26,6 +27,13 @@ export const SCREEN_READER_ONLY = "position: absolute; width: 1px; height: 1px; 
 export const FOCUS_RING = "outline: 2px solid var(--focus-ring); outline-offset: 2px;";
 
 /**
+ * The declaration of the hover wash, which shades a control under the pointer: the quiet fill drawn as a gradient of that one color, an image, which stands
+ * over the control's own background color in the same box. So the wash shades whatever fill the control draws, the accent's tint among them, without naming
+ * that fill or taking its place, and one declaration serves every control that takes it.
+ */
+export const HOVER_WASH = "background-image: linear-gradient(var(--surface-quiet), var(--surface-quiet));";
+
+/**
  * The page's line height, a multiple of each text's own size, which the body sets and every element inherits unless its rule sets its own. A rule that builds a
  * figure from a line of text reads it here.
  */
@@ -39,9 +47,10 @@ export function generateBaseLayer(): string {
 
   return [
 
-    // The page's frame and its type: the window's whole width on the sunken surface, which each page's own rules set its content inside. The root keeps the
-    // browser's own size, so the body's size, a step of the type scale as every size after it is, follows the size a person sets.
-    "body { margin: 0; background: var(--surface-sunken); color: var(--text-primary); " +
+    // The page's frame and its type: the window's whole width on the page's background, the token an installed app's window takes its color from, which each
+    // page's own rules set its content inside. The root keeps the browser's own size, so the body's size, a step of the type scale as every size after it is,
+    // follows the size a person sets.
+    "body { margin: 0; background: var(" + PAGE_BACKGROUND_TOKEN + "); color: var(--text-primary); " +
       "font-family: -apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Segoe UI\", Roboto, sans-serif; font-size: var(--type-body); " +
       "line-height: " + String(LINE_HEIGHT) + "; -webkit-font-smoothing: antialiased; }",
 
@@ -53,8 +62,8 @@ export function generateBaseLayer(): string {
     // Text in the muted color, as a table cell's placeholder for a value it lacks reads.
     ".text-muted { color: var(--text-muted); }",
 
-    // Links take the accent and underline on hover.
-    "a { color: var(--interactive-primary); text-decoration: none; }",
+    // Links take the accent's text color and underline on hover.
+    "a { color: var(--text-accent); text-decoration: none; }",
     "a:hover { text-decoration: underline; }",
 
     // Code in the one mono stack: a span on the quiet fill at the mono text's step, and a block in its own scrolling box.

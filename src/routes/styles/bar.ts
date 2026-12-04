@@ -1,21 +1,25 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * bar.ts: The rules of the pages layer for the bar: the brand, the list What's new holds, the tab bar, which stands at the window's foot on a phone, the status
- * group and its chips, and the header's menus and panels where they differ from the shared menu.
+ * bar.ts: The rules of the pages layer for the bar: the brand, the list What's new holds, the tab bar, which floats over the window's foot on a phone, the
+ * status group and its chips, and the header's menus and panels where they differ from the shared menu.
  */
 import { HEALTH_ATTRIBUTE, THEME_CHOICE } from "../theme.shared.ts";
-import { NO_TEXT_SELECTION, SCREEN_READER_ONLY } from "./base.ts";
+import { HOVER_WASH, NO_TEXT_SELECTION, SCREEN_READER_ONLY } from "./base.ts";
 import { MAIN_TAB_GROUP } from "../root/tabGroups.shared.ts";
 import { MEDIA } from "./widths.ts";
+import { ON_LOGS } from "./logs.ts";
+import { glassRules } from "./glass.ts";
 import { selectedButtonSelector } from "./frame.ts";
 
 /**
- * The room the phone tab bar keeps beneath its labels: the drawing's, or the window's bottom safe-area inset where that is deeper, so no label stands under it.
+ * The distance the phone's tab bar floats above the window's foot: the drawing's, or the window's bottom safe-area inset where that is deeper, so no label
+ * stands under it.
  */
-export const TAB_BAR_FOOT = "max(18px, env(safe-area-inset-bottom))";
+export const TAB_BAR_FOOT = "max(14px, env(safe-area-inset-bottom))";
 
-// The room the page keeps clear at the window's foot on a phone as it scrolls a control into view, so the control stands above the tab bar.
-const PHONE_SCROLL_FOOT = "calc(80px + " + TAB_BAR_FOOT + ")";
+// The room the page keeps clear at the window's foot on a phone as it scrolls a control into view, so the control stands above the tab bar: the tab bar's
+// height over its foot, 62.9375 pixels, and 23.0625 pixels of room above it.
+const PHONE_SCROLL_FOOT = "calc(86px + " + TAB_BAR_FOOT + ")";
 
 // The height of the bar's line, which the brand and the tab bar stand at, and of the hairline beneath the bar.
 const BAR_LINE = "58px";
@@ -60,16 +64,19 @@ export function generateBarStyles(): string {
 
   return [
 
-    /* The bar stays at the top of the window as the page scrolls, on a translucent sunken surface the page blurs beneath, over a hairline. The brand, the tab
-     * bar and the status group stand on its line where they fit and wrap onto lines beneath where they do not, so nothing is cut and the bar grows to hold
-     * them. Each stands at the top of its line at the bar's own height, and the status group, which takes the room its line leaves, wraps its alerts beneath the
-     * stream count and the theme control. The page keeps clear the tallest bar the chips can make at each width, so a control the keys scroll into view never
-     * stands under the bar: each band's figure is the bar's height at the band's narrowest width with every chip showing, their longest words wrapping the alerts
-     * onto lines of their own, and the room the focus ring takes past it added, its outline and its offset.
+    /* The bar stays at the top of the window as the page scrolls, on the sunken surface over a hairline, and past a phone's width it takes the glass, the page
+     * blurring beneath its fill and its hairline drawn in the glass's edge line, so its height stays the same whichever it draws. There it draws opaque while
+     * Logs shows, since the log viewer, dark in every mode, scrolls under it. The brand, the tab bar and the status group stand on its line where they fit and
+     * wrap onto lines beneath where they do not, so nothing is cut and the bar grows to hold them. Each stands at the top of its line at the bar's own height,
+     * and the status group, which takes the room its line leaves, wraps its alerts beneath the stream count and the theme control. The page keeps clear the
+     * tallest bar the chips can make at each width, so a control the keys scroll into view never stands under the bar: each band's figure is the bar's height
+     * at the band's narrowest width with every chip showing, their longest words wrapping the alerts onto lines of their own, and the room the focus ring takes
+     * past it added, its outline and its offset.
      */
     ":root { scroll-padding-top: " + BAR_SCROLL_ROOM.wide + "; }",
     ".header { position: sticky; top: 0; z-index: 10; display: flex; flex-wrap: wrap; align-items: flex-start; column-gap: 22px; padding: 0 28px; " +
-      "border-bottom: " + BAR_HAIRLINE + " solid var(--border-hairline); background: var(--surface-bar); backdrop-filter: saturate(180%) blur(20px); }",
+      "border-bottom: " + BAR_HAIRLINE + " solid var(--border-hairline); background: var(--surface-sunken); }",
+    MEDIA.pastPhone + " { " + glassRules({ fill: "bar", opaqueFor: ON_LOGS + " .header", selector: ".header", shape: "docked" }) + " }",
     ".brand, .tab-bar { display: flex; flex: none; align-items: center; min-height: " + BAR_LINE + "; }",
 
     // The brand: the mark and the name at the title step.
@@ -100,20 +107,20 @@ export function generateBarStyles(): string {
     ".header-status-end { display: flex; align-items: center; gap: 8px; }",
 
     /* The login alert's badge, the health indicator and the stream count are chips, each the button that opens its dropdown, and the chips the facts raise
-     * stand among them: pills on the quiet fill, the badge and Restart needed in the warning's colors behind a dot, which the stylesheet draws so each holds
+     * stand among them: pills on the quiet fill, the badge and Restart needed in the attention status colors behind a dot, which the stylesheet draws so each holds
      * only its words, and Update in the accent's tint. A chip that acts takes the pointer and the buttons' wash under it, the stream count only while a stream
      * runs and its count opens the list, and Restart needed, a link, never underlines. The facts' chips stand in a place of their own that the layout passes over,
      * so each wraps with the alerts as a chip does.
      */
     chip("dropdown") + ", .header-chip { display: inline-flex; align-items: center; gap: 7px; padding: 5px 11px; border: none; border-radius: var(--radius-pill); " +
       "background: var(--surface-quiet); color: inherit; font: inherit; font-weight: 500; white-space: nowrap; }",
-    chip("login-alert") + ", .header-chip-restart { background: var(--status-warning-bg); color: var(--status-warning-text); }",
-    chip("login-alert") + "::before, .header-chip-restart::before { content: \"\"; width: 8px; height: 8px; border-radius: 50%; background: var(--stream-buffering); }",
+    chip("login-alert") + ", .header-chip-restart { background: var(--status-attention-bg); color: var(--status-attention-text); }",
+    chip("login-alert") + "::before, .header-chip-restart::before { content: \"\"; width: 8px; height: 8px; border-radius: 50%; background: var(--stream-recovering); }",
     ".header-fact-chips { display: contents; }",
     ".header-chip:hover { text-decoration: none; }",
-    ".header-chip-update { background: var(--surface-accent); color: var(--interactive-primary); font-weight: 600; }",
+    ".header-chip-update { background: var(--surface-accent); color: var(--text-accent); font-weight: 600; }",
     openers.join(", ") + " { cursor: pointer; }",
-    openers.map((opener) => opener + ":hover").join(", ") + " { background-image: linear-gradient(var(--surface-quiet), var(--surface-quiet)); }",
+    openers.map((opener) => opener + ":hover").join(", ") + " { " + HOVER_WASH + " }",
 
     /* The health indicator writes the healthy state as its dot alone, the one state it draws with no words, so that dot needs no room after it and keeps no
      * margin there, which stands it at the pill's center. A state with words keeps the dot's margin before them, as a dot does on every other surface.
@@ -161,30 +168,44 @@ export function generateBarStyles(): string {
     ".health-popover-title { color: var(--text-heading); font-size: var(--type-row); font-weight: 650; }",
     "#health-popover-line { color: var(--text-primary); }",
 
-    /* At a phone's width the bar narrows its gutters and draws on the opaque sunken surface, since a blur would make the bar the containing block of the tab bar
-     * it holds, which stands fixed at the window's foot. The brand's name gives way to its mark from the narrow window on, kept for a screen reader.
-     */
+    // From the narrow window on the bar narrows its gutters, and the brand's name gives way to its mark, kept for a screen reader.
     MEDIA.narrowWindow + " { .header { column-gap: 14px; } .brand-name { " + SCREEN_READER_ONLY + " } " +
       ":root { scroll-padding-top: " + BAR_SCROLL_ROOM.narrowWindow + "; } }",
 
-    /* On a phone the tab bar stands at the window's foot over a hairline, each tab its icon above its label at the mark step, the selected one in the accent, and
-     * keeps the room the safe area needs beneath its labels. Every tab stands whole inside a window as narrow as 320 pixels: a tab shrinks to its longest word
-     * where the bar runs short of room, its label wrapping onto a second line beneath the icons, which keep one line. Each panel keeps the tab bar's room at its
-     * foot, and the page keeps it clear when it scrolls a control into view. The header's menus open from the status group's end, so each opens at the window's
-     * edge wherever its button stands on the group's lines, and the health panel spans the window inside the bar's gutters. A menu a tab's panel holds stops short
-     * of the tab bar when it opens under its button, scrolling inside itself when it is taller, and takes the room above its button when it opens above it, where
-     * the shared menu's placement above a button states its own height.
+    /* On a phone the bar narrows its gutters further and keeps the opaque sunken surface, taking no glass, since a blur would make the bar the containing block
+     * of the tab bar it holds, which stands fixed over the window's foot. The tab bar is a capsule of the glass floating clear of the window's sides and its
+     * foot, drawn opaque while Logs shows, as the bar is past a phone's width, since the log viewer scrolls under it. Its tabs share its width evenly, each its
+     * icon above its label at the mark step, the selected one in the accent on a lozenge in the pill's shade. A tab keeps no padding at its sides, so every tab
+     * stands inside the capsule under a larger text size in a window as narrow as 320 pixels. The lozenge fills its tab and reaches 5 pixels past it toward each
+     * neighbor, the end tabs' toward their one neighbor alone, drawn as shadows of its own shape, which add nothing to a tab's scrollable width and take no
+     * press. Every tab carries the lozenge's shape, transparent, and the selected tab alone its color, so no declaration the selected tab carries is overridden
+     * on another tab. A focused tab's ring stands inside its tab, since the tabs meet with no gap and the capsule's edge runs close around them. Each label
+     * stands on one line inside a window as narrow as 320 pixels, so the capsule keeps one height.
+     *
+     * The capsule stands 62.9375 pixels tall: its padding of 3 pixels above and beneath, a tab's padding of 8 above and 7 beneath, its 23-pixel icon, the 3-pixel
+     * gap and the label's line, the mark step's 11 pixels at the body's line height, which Chrome lays out at 15.9375 pixels. Each figure at the window's foot is
+     * the capsule's distance from that foot, its height and the room kept above it: the page's scroll room, 86 pixels with 23.0625 above the capsule, and each
+     * panel's foot, 98 pixels with 35.0625 above it. A menu a tab's panel holds stops short of that foot when it opens under its button, scrolling inside itself
+     * when it is taller, and takes the room above its button when it opens above it, where the shared menu's placement above a button states its own height.
+     * The header's menus open from the status group's end, so each opens at the window's edge wherever its button stands on the group's lines, and the health
+     * panel spans the window inside the bar's gutters.
      */
     MEDIA.phone + " { :root { scroll-padding-block: " + BAR_SCROLL_ROOM.phone + " " + PHONE_SCROLL_FOOT + "; } " +
-      ".header { column-gap: 10px; padding: 0 16px; background: var(--surface-sunken); backdrop-filter: none; } " +
-      ".tab-bar { position: fixed; inset: auto 0 0; z-index: 10; align-items: flex-start; justify-content: space-around; min-height: 0; " +
-      "padding: 6px 4px " + TAB_BAR_FOOT + "; border-top: 1px solid var(--border-hairline); background: var(--surface-tab-bar); backdrop-filter: blur(20px); } " +
-      button + " { flex: 0 1 auto; flex-direction: column; gap: 3px; padding: 4px 2px; font-size: var(--type-mark); text-align: center; white-space: normal; } " +
+      ".header { column-gap: 10px; padding: 0 16px; } " +
+      ".tab-bar { position: fixed; inset: auto 14px " + TAB_BAR_FOOT + "; z-index: 10; align-items: stretch; gap: 0; min-height: 0; padding: 3px; " +
+      "border-radius: var(--radius-pill); } " + glassRules({ fill: "regular", opaqueFor: ON_LOGS + " .tab-bar", selector: ".tab-bar", shape: "floating" }) + " " +
+      button + " { position: relative; isolation: isolate; flex: 1 1 0; flex-direction: column; justify-content: center; gap: 3px; padding: 8px 0 7px; " +
+      "border-radius: var(--radius-pill); font-size: var(--type-mark); text-align: center; white-space: normal; } " +
+      button + ":focus-visible { outline-offset: -2px; } " +
+      button + "::before { content: \"\"; position: absolute; inset: 0; z-index: -1; border-radius: var(--radius-pill); color: transparent; " +
+      "background: currentColor; box-shadow: -5px 0 0, 5px 0 0; } " +
+      button + ":first-child::before { box-shadow: 5px 0 0; } " + button + ":last-child::before { box-shadow: -5px 0 0; } " +
+      ":is(" + selected + ")::before { color: var(--glass-pill); } " +
       button + ":hover, " + selected + " { background: none; } " +
-      selected + " { color: var(--interactive-primary); } " +
+      selected + " { color: var(--text-accent); } " +
       ".tab-icon { display: block; } .tab-icon svg { display: block; width: 23px; height: 23px; stroke-width: 1.15; } " +
-      panel + " { padding-bottom: calc(92px + " + TAB_BAR_FOOT + "); } " +
-      panel + " .dropdown-menu { max-height: calc(100% - 92px - " + TAB_BAR_FOOT + "); } " +
+      panel + " { padding-bottom: calc(98px + " + TAB_BAR_FOOT + "); } " +
+      panel + " .dropdown-menu { max-height: calc(100% - 98px - " + TAB_BAR_FOOT + "); } " +
       ".header-status { anchor-name: --header-status; gap: 6px; } .header-status-end { gap: 6px; } " +
       ".header-status .dropdown-menu { position-anchor: --header-status; max-width: calc(100vw - 32px); } " +
       ".login-alert .dropdown-menu { min-width: 0; } .health-popover .dropdown-menu { width: calc(100vw - 32px); } " +

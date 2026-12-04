@@ -1,8 +1,8 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * shared-runtime.test.ts: DOM-runtime coverage for the page's kit, the modules under src/webui/kit/ every feature of the landing page builds on: the action
- * dispatcher, the toasts, the menus, the modal dialogs, the wizard controller, the channel table and the rest. This suite asserts the kit's RUNTIME BEHAVIOR
- * against a real DOM ("when channelTable.removeRow runs against a real DOM, the row is gone").
+ * dispatcher, the toasts, the menus, the touch tooltip, the modal dialogs, the wizard controller, the channel table and the rest. This suite asserts the kit's
+ * RUNTIME BEHAVIOR against a real DOM ("when channelTable.removeRow runs against a real DOM, the row is gone").
  *
  * The bug class this tier catches is the one most likely to bite the operator-facing UI: a typo in a DOM operation, a wrong fetch shape, a stale closure in an
  * event handler, an off-by-one in row insertion, a missed branch in a switch over patch fields. These regressions ship past the compiler (the types still line
@@ -32,7 +32,8 @@ import { usePageTestCatalog } from "../../helpers/catalog.helpers.ts";
 usePageTestCatalog();
 
 const { ACTIONS } = await import("../../../src/routes/clientActions.shared.ts");
-const { DIALOG_ENTRANCE_CLASS, DIALOG_ESCAPE_ATTRIBUTE, TOAST_EXIT_CLASS, TOAST_SHOWN_CLASS } = await import("../../../src/routes/components.shared.ts");
+const { DIALOG_ENTRANCE_CLASS, DIALOG_ESCAPE_ATTRIBUTE, TOAST_EXIT_CLASS, TOAST_SHOWN_CLASS, TOUCH_TOOLTIP_CLASS } =
+  await import("../../../src/routes/components.shared.ts");
 const { dialogOpen, hiddenOf } = await import("./config-runtime/config-runtime.helpers.ts");
 const { QUESTION_IDS } = await import("../../../src/routes/root/question.shared.ts");
 const { readTopLayer } = await import("../../../src/testing.helpers.ts");
@@ -1244,6 +1245,41 @@ describe("kit/dropdowns: a menu its button invokes", () => {
 
       assert.deepEqual(pressInFormMenu(ctx, "key: '" + key + "'"), { focused: "", handled: false, scrollTop: 0 }, "with no menu shown, '" + key + "' is left alone");
     }
+  });
+});
+
+describe("kit/tooltip: startTouchTooltip", () => {
+
+  /**
+   * Opens the landing page with the page's reading of whether its primary input can hover planted before the entry runs, every other media query answered as
+   * the page answers it.
+   * @param touch - Whether the primary input cannot hover, as on a touch screen.
+   * @returns The page, which the caller binds with `await using`.
+   */
+  async function openWithPointer(touch: boolean): Promise<DisposableDomTestContext> {
+
+    return openLandingPage({ beforeScripts: (page) => {
+
+      page.evaluate("(() => { const matchMedia = window.matchMedia.bind(window); window.matchMedia = (query) => (query === '(hover: none)') ? " +
+        "{ matches: " + String(touch) + " } : matchMedia(query); })();");
+    } });
+  }
+
+  test("on a device that can hover, no tooltip element is added", async () => {
+
+    await using ctx = await openWithPointer(false);
+
+    assert.equal(ctx.document.querySelectorAll("." + TOUCH_TOOLTIP_CLASS).length, 0, "a device that can hover has no tooltip element");
+  });
+
+  test("on a touch device, one tooltip is appended to the body as a manual popover, closed until a hover", async () => {
+
+    await using ctx = await openWithPointer(true);
+
+    const tooltips = Array.from(ctx.document.querySelectorAll("." + TOUCH_TOOLTIP_CLASS), (tooltip) => ({ open: tooltip.matches(":popover-open"),
+      parent: tooltip.parentElement?.tagName, popover: tooltip.getAttribute("popover") }));
+
+    assert.deepEqual(tooltips, [{ open: false, parent: "BODY", popover: "manual" }], "a touch device has one closed manual popover for its tooltip");
   });
 });
 

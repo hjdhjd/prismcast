@@ -5,11 +5,13 @@
  */
 import { TOAST_ACTION_CLASS, TOAST_BUSY_CLASS, TOAST_EXIT_CLASS, TOAST_SHOWN_CLASS } from "../components.shared.ts";
 import { MEDIA } from "./widths.ts";
+import { ON_LOGS } from "./logs.ts";
+import { glassRules } from "./glass.ts";
 
-/* Every kind of toast draws on the floating surface a menu draws on, and tells its kind by the glyph at its start alone. The sheet draws the glyph from the kind's
- * class, so the message stays the toast's first node: the toast's ::before is the glyph's disc, in the tint of the kind's color, and its ::after is the mark,
- * centered over the disc in that color, drawn by its own border or backgrounds. A success draws a tick, an error a cross, a warning an exclamation mark and an
- * info a neutral i on the quiet fill.
+/* Every kind of toast draws on the dense glass a menu draws on, and tells its kind by the glyph at its start alone. The sheet draws the glyph from the kind's
+ * class, so the message stays the toast's first node: the toast's ::before is the glyph's disc, in the kind's tint, and its ::after is the mark, centered over
+ * the disc in the kind's text color, drawn by its own border or backgrounds. A success draws a tick, an error a cross, a warning an exclamation mark and an info
+ * a neutral i on the quiet fill.
  */
 
 // The toast's padding before its glyph, and the glyph's disc, whose center the mark stands on.
@@ -51,12 +53,12 @@ function bar(edge: "bottom" | "top", height: number): string {
 // Each kind's glyph: the tint its disc takes, the color its mark takes, and the mark's box and how it is drawn.
 const GLYPHS = {
 
-  error: { disc: "var(--glyph-danger)", mark: "var(--interactive-danger)", shape: "width: 10px; height: 10px; background: " + stroke("45deg") + ", " +
+  error: { disc: "var(--glyph-danger)", mark: "var(--status-error-text)", shape: "width: 10px; height: 10px; background: " + stroke("45deg") + ", " +
     stroke("-45deg") + ";" },
   info: { disc: "var(--surface-quiet)", mark: "var(--text-secondary)", shape: "width: 2px; height: 10px; background: " + bar("top", 2) + ", " + bar("bottom", 6) + ";" },
 
   // The tick is a box's left and lower borders turned a quarter back, raised a pixel so its weight sits on the disc's center, as a finished wizard step's is.
-  success: { disc: "var(--glyph-success)", mark: "var(--stream-healthy)", shape: "width: 8px; height: 4px; border: solid; border-width: 0 0 2px 2px; " +
+  success: { disc: "var(--glyph-success)", mark: "var(--status-success-text)", shape: "width: 8px; height: 4px; border: solid; border-width: 0 0 2px 2px; " +
     "translate: -50% calc(-50% - 1px); rotate: -45deg;" },
   warning: { disc: "var(--status-warning-bg)", mark: "var(--status-warning-text)", shape: "width: 2px; height: 10px; background: " + bar("top", 6) + ", " +
     bar("bottom", 2) + ";" }
@@ -80,14 +82,15 @@ export function generateToastStyles(): string {
       "flex-direction: column; align-items: flex-end; gap: 8px; pointer-events: none; }",
     ".toast-container:popover-open { display: flex; }",
 
-    // A toast is a row on the floating surface at the menu radius, ringed by the hairline over a near shade and a far one: its glyph, its message, then its action
-    // and its close together at its end, the first of the two taking the room the message leaves. A message keeps the line breaks its caller writes. At a phone's
-    // width the host keeps the same gutter on its left, and a toast takes no least width, so no toast runs past the window.
+    /* A toast is a row on the dense glass at the dialog radius: its glyph, its message, then its action and its close together at its end, the first of the two
+     * taking the room the message leaves. While Logs shows a toast draws opaque, since the log viewer, dark in every mode, scrolls under it. A message keeps the
+     * line breaks its caller writes. At a phone's width the host keeps the same gutter on its left, and a toast takes no least width, so no toast runs past the
+     * window.
+     */
     ".toast { position: relative; display: flex; align-items: center; gap: 10px; box-sizing: border-box; min-width: 280px; max-width: 440px; " +
-      "padding: 9px 9px 9px " + String(GLYPH_START) + "px; border-radius: var(--radius-xl); background: var(--surface-overlay); " +
-      "box-shadow: 0 0 0 1px var(--border-hairline), 0 2px 6px var(--shadow-float-near), 0 12px 40px var(--shadow-float-far); color: var(--text-primary); " +
-      "font-size: var(--type-control); line-height: 1.4; white-space: pre-line; pointer-events: auto; transition: transform " + SLIDE + " ease-out, opacity " + SLIDE +
-      " ease-out; }",
+      "padding: 9px 9px 9px " + String(GLYPH_START) + "px; border-radius: var(--radius-dialog); color: var(--text-primary); font-size: var(--type-control); " +
+      "line-height: 1.4; white-space: pre-line; pointer-events: auto; transition: transform " + SLIDE + " ease-out, opacity " + SLIDE + " ease-out; }",
+    glassRules({ fill: "dense", opaqueFor: ON_LOGS + " .toast", selector: ".toast", shape: "floating" }),
     MEDIA.phone + " { .toast-container { left: 20px; } .toast { min-width: 0; } }",
     ".toast > button:first-of-type { margin-left: auto; }",
     "." + TOAST_ACTION_CLASS + " { flex: none; }",

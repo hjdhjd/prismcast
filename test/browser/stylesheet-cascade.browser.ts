@@ -989,9 +989,11 @@ function judgeInPage({ blocks, owner, values }: { blocks: number; owner: string;
         containers.push(rule);
       }
 
+      // A media rule's list is judged query by query, since a not written before a list negates its first query alone, so a list judged whole is read by that
+      // query and a query after it that Chrome does not understand goes unseen.
       if(rule instanceof CSSMediaRule) {
 
-        media.push(rule.conditionText);
+        media.push(...Array.from(rule.media));
       }
 
       if("cssRules" in rule) {
@@ -1139,9 +1141,10 @@ describe("the served stylesheets against what Chrome keeps of them", () => {
   test("reports a planted refused declaration, a refused rule, a value no token makes valid and a dangling name", async () => {
 
     /* The negative half of the row above, the judge run over a sheet whose mistakes are known. A judge that sees nothing, a reader that finds no rule or a protocol
-     * reply that leaves out what Chrome refused would read the served sheets as clean, so the planted mistakes must each be reported and the planted rule that
-     * is right must not. The row reads each refusal in the form Chrome reports it, so a change in how Chrome reports a refusal reddens this row rather than
-     * leaving the row above green over mistakes it cannot see.
+     * reply that leaves out what Chrome refused would read the served sheets as clean, so the planted mistakes must each be reported and the planted rules that
+     * are right must not. A media list whose first query Chrome understands and whose second names no feature stands over a rule that is right, and the judge
+     * must name its second query alone. The row reads each refusal in the form Chrome reports it, so a change in how Chrome reports a refusal reddens this row
+     * rather than leaving the row above green over mistakes it cannot see.
      */
     await using row = await openRow(chrome());
 
@@ -1149,7 +1152,8 @@ describe("the served stylesheets against what Chrome keeps of them", () => {
 
     const planted = await plantStylesheet(row, ".planted-sheet-probe { colr: red; } .planted-sheet-probe. { color: red; } " +
       ".planted-sheet-probe { border-top: 1px soild var(--border-hairline); } .planted-sheet-probe { animation: planted-sheet-missing 1s; " +
-      "position-try-fallbacks: flip-block, --planted-sheet-missing flip-inline; } .planted-sheet-probe { color: var(--text-primary); }");
+      "position-try-fallbacks: flip-block, --planted-sheet-missing flip-inline; } .planted-sheet-probe { color: var(--text-primary); } " +
+      "@media (min-width: 1px), (planted-sheet-missing: 1) { .planted-sheet-probe { color: var(--text-primary); } }");
     const { findings } = await judgeSheet(row, planted);
     const border = await row.page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--border-hairline").trim());
 
@@ -1157,9 +1161,10 @@ describe("the served stylesheets against what Chrome keeps of them", () => {
       "In .planted-sheet-probe, Chrome refuses colr: red;.",
       "Chrome refuses the rule .planted-sheet-probe..",
       "In .planted-sheet-probe, border-top: 1px soild var(--border-hairline) is no value of border-top once its tokens read 1px soild " + border + ".",
-      "The sheet's text opens 5 blocks and Chrome keeps 4.",
+      "The sheet's text opens 7 blocks and Chrome keeps 6.",
       "An animation names planted-sheet-missing, which no @keyframes defines.",
-      "A rule falls back to --planted-sheet-missing, which no @position-try defines."
-    ], "the judge reports each planted mistake, and nothing of the planted rule that is right");
+      "A rule falls back to --planted-sheet-missing, which no @position-try defines.",
+      "@media (planted-sheet-missing: 1) is a condition Chrome does not understand."
+    ], "the judge reports each planted mistake, and nothing of the planted rules that are right");
   });
 });

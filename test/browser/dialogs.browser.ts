@@ -6,14 +6,16 @@
  * first visit's wizard waiting in its tab, the toast host's box, a toast drawn above a menu opened before it, the glyph each kind of toast draws on the one
  * surface and the spinner a toast for work under way draws, a toast showing and leaving with no motion under a reduced-motion preference, the one its X closes
  * gone within its dismissal, a toast's slide in and out and its leave once that ends, one the host carries into a dialog entering once, the touch tooltip above a
- * dialog, a ranked row laid out for the narrow Services prompt on a wide window, and the Undo a toast offers taking a trusted press, above a dialog and on the
- * page.
+ * dialog, the touch tooltip on a tablet standing under its button inside the window, taking no pointer, adding nothing to the page's scrollable size and leaving
+ * at the next touch elsewhere, a ranked row laid out for the narrow Services prompt on a wide window, and the Undo a toast offers taking a trusted press, above a
+ * dialog and on the page.
  * Each row presses through Chrome's own keyboard and pointer and reads the page as it stands.
  */
 import type * as ModalModule from "../../src/webui/kit/modal.ts";
 import type * as ProfileTestModule from "../../src/webui/profiles/test.ts";
 import type * as ToastModule from "../../src/webui/kit/toast.ts";
-import { PHONE, emulateTouch, openChannelEditor, openRow, pageModule, reachableControls, resolveInPage, settleFrames, useChrome } from "./browser.helpers.ts";
+import { PHONE, emulateTouch, openChannelEditor, openRow, pageModule, reachableControls, readAccessible, resolveInPage, settleFrames, useChrome } from
+  "./browser.helpers.ts";
 import { describe, test } from "node:test";
 import { ACTIONS } from "../../src/routes/clientActions.shared.ts";
 import type { BrowserRow } from "./browser.helpers.ts";
@@ -21,6 +23,7 @@ import { CONFIG } from "../../src/config/index.ts";
 import { DIALOG_FADE_MS } from "../../src/routes/styles/dialogs.ts";
 import type { JSHandle } from "puppeteer-core";
 import { MAIN_TAB_GROUP } from "../../src/routes/root/tabGroups.shared.ts";
+import { MENU_GAP } from "../../src/routes/styles/menus.ts";
 import type { Nullable } from "../../src/types/common.shared.ts";
 import { QUESTION_IDS } from "../../src/routes/root/question.shared.ts";
 import { ROW_SLIDE_EASING } from "../../src/routes/root/rowLanding.shared.ts";
@@ -48,6 +51,12 @@ const OVERVIEW_TAB = ".tab-btn[data-category=\"overview\"]";
 // How long the toast that expires stands, and how long a row waits for a toast to leave the page, well past that time and past a toast's slide out.
 const TOAST_EXPIRES_MS = 1000;
 const TOAST_LEAVE_MS = 3000;
+
+// The touch tooltip, the one popover the page appends where its primary input cannot hover.
+const TOOLTIP = ".btn-icon-tooltip";
+
+// A tablet's window held upright.
+const TABLET = { height: 1180, width: 820 };
 
 /**
  * Answers the page's changelog request with CHANGELOG, letting every other request through.
@@ -854,13 +863,15 @@ describe("the page's dialogs in Chrome", () => {
 
     await using row = await openRow(chrome());
 
+    // Chrome takes the machine's own preferences, so the page is told it holds neither preference that draws a toast opaque, and the toast draws its glass.
+    await row.page.emulateMediaFeatures([ { name: "prefers-contrast", value: "no-preference" }, { name: "prefers-reduced-transparency", value: "no-preference" } ]);
     await row.load("/");
 
     await using toasts = await pageModule<typeof ToastModule>(row, "webui/kit/toast.js");
 
     // Each kind's glyph as a person sees it: the tint of its disc and the color of its mark, each a token of the theme.
-    const glyphs = { error: [ "--glyph-danger", "--interactive-danger" ], info: [ "--surface-quiet", "--text-secondary" ],
-      success: [ "--glyph-success", "--stream-healthy" ], warning: [ "--status-warning-bg", "--status-warning-text" ] } as const;
+    const glyphs = { error: [ "--glyph-danger", "--status-error-text" ], info: [ "--surface-quiet", "--text-secondary" ],
+      success: [ "--glyph-success", "--status-success-text" ], warning: [ "--status-warning-bg", "--status-warning-text" ] } as const;
     const kinds = Object.keys(glyphs) as (keyof typeof glyphs)[];
 
     // A toast of each kind, then one standing for work under way of the default kind, each staying until the row ends, read once every entrance has ended.
@@ -895,8 +906,8 @@ describe("the page's dialogs in Chrome", () => {
 
     assert.deepEqual(read.map(({ message }) => message), [ ...kinds.map((kind) => "A toast of the " + kind + " kind."), "A toast for work under way." ],
       "precondition: every toast shows, its message its first node");
-    assert.deepEqual({ ...first?.surface, shadow: first?.surface.shadow !== "none" }, { background: await resolve("background-color", "--surface-overlay"),
-      border: "0px", color: await resolve("color", "--text-primary"), shadow: true }, "a toast draws on the floating surface in the primary text, lifted by its " +
+    assert.deepEqual({ ...first?.surface, shadow: first?.surface.shadow !== "none" }, { background: await resolve("background-color", "--glass-fill-dense"),
+      border: "0px", color: await resolve("color", "--text-primary"), shadow: true }, "a toast draws on the dense glass fill in the primary text, lifted by its " +
       "shadow with no border");
     assert.deepEqual(read.map(({ surface }) => surface), read.map(() => first?.surface), "and every kind draws on that one surface, no status box's rule reaching it");
 
@@ -1033,16 +1044,164 @@ describe("the page's dialogs in Chrome", () => {
     await row.page.waitForFunction((selector) => document.querySelector(selector)?.checkVisibility() ?? false, {}, settings);
     await row.page.hover(settings);
 
-    const tip = await row.page.evaluate((selector) => {
+    const tip = await row.page.evaluate((selector, tooltipSelector) => {
 
-      const tooltip = document.querySelector(".btn-icon-tooltip");
+      const tooltip = document.querySelector(tooltipSelector);
 
-      return { open: tooltip?.matches(":popover-open") ?? false, text: tooltip?.textContent === document.querySelector(selector)?.getAttribute("title"),
-        visible: tooltip?.classList.contains("visible") ?? false };
-    }, settings);
+      return { open: tooltip?.matches(":popover-open") ?? false, text: tooltip?.textContent === document.querySelector(selector)?.getAttribute("title") };
+    }, settings, TOOLTIP);
 
-    assert.deepEqual(tip, { open: true, text: true, visible: true }, "the hover shows the tooltip naming the button");
-    assert.equal(await paintsOnTop(row, ".btn-icon-tooltip"), true, "the tooltip draws above the editor");
+    assert.deepEqual(tip, { open: true, text: true }, "the hover shows the tooltip naming the button");
+    assert.equal(await paintsOnTop(row, TOOLTIP), true, "the tooltip draws above the editor");
+  });
+
+  test("on a tablet's touch screen an icon button's tooltip stands under its button inside the window, takes no pointer, adds nothing to the page's " +
+    "scrollable size and leaves at the next touch elsewhere, and the Overview reached with it shown scrolls no further than a fresh one", async () => {
+
+    /* Each touch is a tap, after which Chrome sends the compatibility mouse events a hover starts at. The row reads a fresh Overview's scroll size, then on the
+     * Channels tab taps an icon button near the window's right edge, whose tooltip has too little room there to center on it, and an icon button of the
+     * table's last row, scrolled to the window's middle far down the page. A tap on a place no icon button holds ends the hover. Shown again, the tooltip stays
+     * open as the page reaches the Overview by a key, which ends no hover, so the Overview's scroll size is read while it shows. A tap presses its button too,
+     * which opens what the button opens, so last, back on the Channels tab, a button's accessible reading is held against the tooltip alone through a hover
+     * with no press, the mouse's move over an Edit button. Chrome moves the compatibility mouse back to where the mouse last stood once a tap ends, so the
+     * mouse's move comes after every tap.
+     */
+    await using row = await openRow(chrome());
+
+    await row.page.setViewport(TABLET);
+    await emulateTouch(row);
+    await row.load("/");
+
+    const scrollSize = async (): Promise<{ height: number; width: number; window: number }> => row.page.evaluate(() => ({
+
+      height: document.documentElement.scrollHeight,
+      width: document.documentElement.scrollWidth,
+      window: document.documentElement.clientWidth
+    }));
+    const tap = async (selector: string): Promise<void> => {
+
+      const at = await row.page.$eval(selector, (element) => {
+
+        const box = element.getBoundingClientRect();
+
+        return { x: box.left + (box.width / 2), y: box.top + (box.height / 2) };
+      });
+
+      await row.page.touchscreen.tap(at.x, at.y);
+      await settleFrames(row);
+    };
+
+    // The tooltip against a button, each read in the page: its place under the button, its center against the button's, the window's edges, the element a
+    // press at its center meets, and its text against the button's title, else its label.
+    const readTooltip = async (button: string): Promise<Record<string, boolean | number>> => row.page.evaluate((buttonSelector, tooltipSelector) => {
+
+      const tooltip = document.querySelector(tooltipSelector);
+      const control = document.querySelector(buttonSelector);
+      const tip = tooltip?.getBoundingClientRect() ?? new DOMRect();
+      const box = control?.getBoundingClientRect() ?? new DOMRect();
+      const width = document.documentElement.clientWidth;
+      const hit = document.elementFromPoint(tip.left + (tip.width / 2), tip.top + (tip.height / 2));
+
+      return { centered: Math.abs((tip.left + tip.right - box.left - box.right) / 2) <= 1, gap: Math.round(tip.top - box.bottom),
+        inside: (tip.left >= 0) && (tip.right <= width), open: tooltip?.matches(":popover-open") ?? false, overflowsCentered: (((box.left + box.right) / 2) +
+          (tip.width / 2)) > width, takesNoPointer: (hit !== null) && !(tooltip?.contains(hit) ?? true),
+        text: tooltip?.textContent === (control?.getAttribute("title") ?? control?.getAttribute("aria-label")) };
+    }, button, TOOLTIP);
+
+    const fresh = await scrollSize();
+
+    assert.equal(fresh.width, fresh.window, "precondition: a fresh Overview is as wide as the window");
+
+    await tap(".tab-btn[data-category=\"channels\"]");
+    await row.page.waitForFunction(() => document.querySelector(".channel-table")?.checkVisibility() ?? false);
+
+    /* A row's login button in the window's upper half stands near the window's right edge, among the row's acts, and its title runs long enough that its tooltip
+     * centered on it would run past that edge. The More and Edit buttons of the table's last row stand far down the page, their short titles leaving a tooltip
+     * room to center on them. Each is marked for the row.
+     */
+    await row.page.evaluate(() => {
+
+      Array.from(document.querySelectorAll<HTMLElement>(".channel-table .btn-icon-login[aria-label]")).find((button) => {
+
+        const box = button.getBoundingClientRect();
+
+        return button.checkVisibility() && (box.top > (window.innerHeight / 5)) && (box.bottom < (window.innerHeight / 2));
+      })?.setAttribute("data-harness-tooltip", "edge");
+
+      const last = Array.from(document.querySelectorAll(".channel-table tbody tr")).filter((tableRow) => tableRow.checkVisibility()).at(-1);
+
+      last?.querySelector(".btn-icon-more[aria-label]")?.setAttribute("data-harness-tooltip", "far");
+      last?.querySelector(".btn-icon-edit[aria-label]")?.setAttribute("data-harness-tooltip", "far-edit");
+    });
+
+    const edge = "[data-harness-tooltip=\"edge\"]";
+    const far = "[data-harness-tooltip=\"far\"]";
+    const farEdit = "[data-harness-tooltip=\"far-edit\"]";
+
+    await tap(edge);
+
+    const atEdge = await readTooltip(edge);
+
+    assert.deepEqual({ gap: atEdge["gap"], inside: atEdge["inside"], open: atEdge["open"], overflowsCentered: atEdge["overflowsCentered"], text: atEdge["text"] },
+      { gap: MENU_GAP, inside: true, open: true, overflowsCentered: true, text: true }, "at the window's right edge, where centering would run past the edge, " +
+      "the tooltip names its button under it inside the window, " + JSON.stringify(atEdge));
+
+    await row.page.$eval(far, (button) => {
+
+      button.scrollIntoView({ block: "center" });
+    });
+    await settleFrames(row);
+
+    const channels = await scrollSize();
+
+    await tap(far);
+
+    const atFar = await readTooltip(far);
+
+    assert.deepEqual(atFar, { centered: true, gap: MENU_GAP, inside: true, open: true, overflowsCentered: false, takesNoPointer: true, text: true },
+      "far down the page the tooltip names its button under it, centered on it, inside the window, and takes no pointer, " + JSON.stringify(atFar));
+    assert.deepEqual(await scrollSize(), channels, "the shown tooltip adds nothing to the page's scrollable size");
+
+    // A place in the window's left gutter, which no control holds.
+    const blank = await row.page.evaluate(() => {
+
+      const [ x, y ] = [ 4, Math.round(window.innerHeight / 2) ];
+      const hit = document.elementFromPoint(x, y);
+
+      return { held: hit?.closest("a, button, input, label, select, summary, textarea, [data-click-action], [tabindex]") !== null, x, y };
+    });
+
+    assert.equal(blank.held, false, "precondition: the place the row taps holds no control");
+
+    await row.page.touchscreen.tap(blank.x, blank.y);
+    await settleFrames(row);
+
+    assert.equal(await row.page.$eval(TOOLTIP, (tooltip) => tooltip.matches(":popover-open")), false, "a tap elsewhere ends the hover and closes the tooltip");
+
+    await tap(far);
+    await row.page.focus(".tab-btn[data-category=\"overview\"]");
+    await row.page.keyboard.press("Enter");
+    await row.page.waitForFunction(() => document.getElementById("panel-overview")?.checkVisibility() ?? false);
+    await settleFrames(row);
+
+    assert.deepEqual({ open: await row.page.$eval(TOOLTIP, (tooltip) => tooltip.matches(":popover-open")), size: await scrollSize() }, { open: true, size: fresh },
+      "on the Overview, reached with the tooltip shown, the page scrolls no further and no wider than a fresh Overview");
+
+    await row.page.focus(".tab-btn[data-category=\"channels\"]");
+    await row.page.keyboard.press("Enter");
+    await row.page.waitForFunction(() => document.querySelector(".channel-table")?.checkVisibility() ?? false);
+
+    const unread = await readAccessible(row, farEdit);
+
+    await row.page.hover(farEdit);
+    await settleFrames(row);
+
+    const read = await readAccessible(row, farEdit);
+    const hovered = await readTooltip(farEdit);
+
+    assert.deepEqual({ description: read.description, expanded: read.expanded, open: hovered["open"], text: hovered["text"] },
+      { description: unread.description, expanded: unread.expanded, open: true, text: true }, "the tooltip a hover shows leaves its button's description and " +
+      "state as they read before it");
   });
 });
 

@@ -1,7 +1,8 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * dropdowns.ts: The page's menus, each an auto popover its button invokes: what each feature runs before its menu shows or hides, the button a row menu stands
- * beside, the first focus and the focus back, closing every menu, and the keys the open menu reads.
+ * beside, the first focus and the focus back, closing every menu, the close of a menu once a person moves the page or a scroller holding its button past a small
+ * distance, and the keys the open menu reads.
  */
 import { focusOnNothing, isShortcutKey, pressedByKey, tabStops } from "./focus.ts";
 import type { Nullable } from "../../types/common.shared.ts";
@@ -30,8 +31,24 @@ import { noteMenuOpened } from "./toast.ts";
  * The first focus is placed once a menu shows, at its toggle to open, because a focus placed in the press's handler or at beforetoggle lands nowhere while the
  * menu is not yet displayed: the menu's first control for an open a key made, or the focus the menu's feature places for itself on every open.
  *
+ * A menu follows its button through a small scroll and closes once a person moves the page, or a scroller holding its button, more than
+ * MENU_SCROLL_CLOSE_DISTANCE on either axis from where it stood as the menu opened. Each open records the menu and every element from its button's control up to
+ * the root, which stands for the page, each with its offsets and its content's size, and reads no style, since an element that cannot scroll fires no scroll. A
+ * scroll of anything the record does not hold is ignored, so a scroll inside the menu and the Logs viewer's own scrolling leave it open. A scroll the browser
+ * makes as content changes size, the clamp at a shrunken page's end and scroll anchoring, is no person's: a scroller whose content's size differs from its record
+ * is recorded anew where it stands and the menu stays, so a menu whose own controls hide rows keeps its place wherever the page is scrolled. A scroll the page
+ * makes itself, the channel table's carry of a focus through a patch, is recorded anew through noteScroll. The close is a plain hide, so it runs the feature's
+ * beforeHide and never its cancel, and the inline tag menu saves as it does on a press outside. The record is dropped at its own menu's close and at no other's,
+ * because the browser fires an opening menu's beforetoggle before it hides the menu already open, and the scroll listener drops a record whose menu left the page
+ * or never showed.
+ *
  * The operations a feature calls are one object, dropdowns, because the status display takes them as one collaborator.
  */
+
+/**
+ * The pixels a scroller holding a menu's button may move on either axis before the menu closes.
+ */
+export const MENU_SCROLL_CLOSE_DISTANCE = 8;
 
 /**
  * Answers the control the focus goes back to as a menu closes, or none.
@@ -78,6 +95,32 @@ export interface RowMenuPress {
   readonly opener: MenuOpener;
 }
 
+// Where a scroller stands, in CSS pixels as the browser reads them.
+interface ScrollerStand {
+
+  // Its content's height.
+  readonly height: number;
+
+  // Its offset from its content's left edge.
+  readonly left: number;
+
+  // Its offset from its content's top edge.
+  readonly top: number;
+
+  // Its content's width.
+  readonly width: number;
+}
+
+// An open menu and the scrollers that can move its button.
+interface ScrollRecord {
+
+  // The menu.
+  readonly menu: HTMLElement;
+
+  // Every element from the menu's button's control up to the root, which stands for the page, each by where it stands.
+  readonly scrollers: Map<Element, ScrollerStand>;
+}
+
 // What each feature runs for its menu, by the menu's id.
 const menuHooks = new Map<string, MenuHooks>();
 
@@ -89,6 +132,9 @@ const keyOpens = new WeakSet<Element>();
 
 // What the latest press landed on when a key made it, read as a menu opens, or null after a pointer's press.
 let keyPress: Nullable<Element> = null;
+
+// The record the latest open wrote, null once its menu has closed.
+let scrollRecord: Nullable<ScrollRecord> = null;
 
 // The input types that take no text, which leave a menu's keys to the menu.
 const NON_TEXT_INPUTS = [ "button", "checkbox", "radio", "reset", "submit" ];
@@ -111,6 +157,25 @@ function openerControl(menu: HTMLElement): Nullable<HTMLElement> {
   const opener = rowOpeners.get(menu.id);
 
   return opener ? opener() : invokerOf(menu);
+}
+
+// Where a scroller stands at the call.
+function standOf(scroller: Element): ScrollerStand {
+
+  return { height: scroller.scrollHeight, left: scroller.scrollLeft, top: scroller.scrollTop, width: scroller.scrollWidth };
+}
+
+// Record an opening menu and every element from its button's control up to the root, each where it stands at the open, in place of any record that stands.
+function recordScrollers(menu: HTMLElement): void {
+
+  const scrollers = new Map<Element, ScrollerStand>();
+
+  for(let element: Nullable<Element> = openerControl(menu); element; element = element.parentElement) {
+
+    scrollers.set(element, standOf(element));
+  }
+
+  scrollRecord = { menu, scrollers };
 }
 
 /* Write popovertarget with the show action and the anchor's name on a row menu's control alone, taking each off the control that held them, place the menu
@@ -246,20 +311,42 @@ function pressRowMenu(button: HTMLElement, event: Event, { draw, here, menu, ope
 }
 
 /**
+ * Records anew where each scroller holding the open menu's button stands, for a scroll the page makes itself while a menu is open, so the menu follows its button
+ * through that scroll rather than closing as it does past a person's scroll of the distance. The page's scroll lands at once, since the stylesheet sets no smooth
+ * scrolling, so a call right after it reads where it landed, ahead of the scroll event the browser fires at its next frame.
+ */
+function notePageScroll(): void {
+
+  const scrollers = scrollRecord?.scrollers;
+
+  if(!scrollers) {
+
+    return;
+  }
+
+  for(const scroller of scrollers.keys()) {
+
+    scrollers.set(scroller, standOf(scroller));
+  }
+}
+
+/**
  * The page's menu operations as one object, which the status display takes as one collaborator.
  */
 export const dropdowns = {
 
   close: closeAllDropdowns,
   follow: followOpeners,
+  noteScroll: notePageScroll,
   openerOf: dropdownOpenerOf,
   press: pressRowMenu,
   register: registerMenu
 };
 
-/* Hear a menu's beforetoggle. Before it shows, its feature's drawing runs, an open a key made is noted for the first focus, and the toasts note the open, since
- * the menu enters the top layer above their host. Before it hides, its feature's hook runs, then a focus the menu holds goes to its opener's control while that
- * control stands on the page, ahead of the hide, so the browser's own return of the focus, which a rebuilt row leaves with nowhere to go, finds none to move.
+/* Hear a menu's beforetoggle. Before it shows, its feature's drawing runs, an open a key made is noted for the first focus, the toasts note the open, since the
+ * menu enters the top layer above their host, and the scrollers holding its button are recorded where they stand. Before it hides, its feature's hook runs, its
+ * record goes when the record is its own, then a focus the menu holds goes to its opener's control while that control stands on the page, ahead of the hide, so the
+ * browser's own return of the focus, which a rebuilt row leaves with nowhere to go, finds none to move.
  */
 function onBeforeToggle(event: Event): void {
 
@@ -284,11 +371,19 @@ function onBeforeToggle(event: Event): void {
     keyPress = null;
     noteMenuOpened();
     hooks?.beforeShow?.(menu);
+    recordScrollers(menu);
 
     return;
   }
 
   hooks?.beforeHide?.();
+
+  // An open of one menu while another stands open, as a key's open is, writes its record before the browser hides the other, so the other's close leaves the
+  // record it did not write.
+  if(scrollRecord?.menu === menu) {
+
+    scrollRecord = null;
+  }
 
   if(menu.contains(document.activeElement)) {
 
@@ -321,6 +416,57 @@ function onToggle(event: Event): void {
   if(byKey) {
 
     tabStops(menu)[0]?.focus({ preventScroll: true });
+  }
+}
+
+/* Close the recorded menu once a scroller holding its button stands more than MENU_SCROLL_CLOSE_DISTANCE on either axis from where the record has it. The record's
+ * own menu is read rather than the page queried, so a scroll costs a few reads while a menu is open, the Logs viewer's at each batch of lines among them, and a
+ * record whose menu left the page with no event, or whose open another listener canceled, is dropped. A scroll of the document is its scrolling element's, and a
+ * scroll of an element the record does not hold, the menu itself or the Logs viewer among them, is ignored. A scroller whose content's size differs from its record
+ * moved because the browser moved it, by the clamp at a shrunken end or by scroll anchoring, so it is recorded anew where it stands and the menu stays open.
+ */
+function onScroll(event: Event): void {
+
+  if(!scrollRecord) {
+
+    return;
+  }
+
+  const { menu, scrollers } = scrollRecord;
+
+  if(!menu.isConnected || !menu.matches(":popover-open")) {
+
+    scrollRecord = null;
+
+    return;
+  }
+
+  const scroller = (event.target === document) ? document.scrollingElement : event.target;
+
+  if(!(scroller instanceof Element)) {
+
+    return;
+  }
+
+  const stood = scrollers.get(scroller);
+
+  if(!stood) {
+
+    return;
+  }
+
+  const stands = standOf(scroller);
+
+  if((stands.height !== stood.height) || (stands.width !== stood.width)) {
+
+    scrollers.set(scroller, stands);
+
+    return;
+  }
+
+  if((Math.abs(stands.left - stood.left) > MENU_SCROLL_CLOSE_DISTANCE) || (Math.abs(stands.top - stood.top) > MENU_SCROLL_CLOSE_DISTANCE)) {
+
+    menu.hidePopover();
   }
 }
 
@@ -472,7 +618,9 @@ function onMenuKeydown(event: KeyboardEvent): void {
 
 /**
  * Starts the menus for the page's life: each menu's beforetoggle and toggle, which do not bubble and so are heard in the capture phase, the press that tells a
- * key's open from a pointer's, and the open menu's keys.
+ * key's open from a pointer's, the open menu's keys, and every scroll, which does not bubble from an element either, so the open menu closes once a person
+ * moves the page or a scroller holding its button past MENU_SCROLL_CLOSE_DISTANCE, while a scroll inside the menu, of an unrelated scroller or of the browser's
+ * own making leaves it open.
  * @param signal - The page's signal, which owns the listeners.
  */
 export function startDropdowns(signal: AbortSignal): void {
@@ -487,4 +635,5 @@ export function startDropdowns(signal: AbortSignal): void {
   }, { capture: true, signal });
 
   document.addEventListener("keydown", onMenuKeydown, { capture: true, signal });
+  document.addEventListener("scroll", onScroll, { capture: true, passive: true, signal });
 }

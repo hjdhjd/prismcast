@@ -15,6 +15,7 @@ import { CHANNEL_NAME_CLASSES } from "../config/channels/table.shared.ts";
 import { ICON_BUTTON_SIZE } from "./buttons.ts";
 import { MEDIA } from "./widths.ts";
 import { OPTIONAL_COLUMNS } from "../config/index.ts";
+import { PAGE_BACKGROUND_TOKEN } from "../theme.ts";
 import { SHOW_DISABLED } from "../config/channels/menus.shared.ts";
 
 // The block padding of the heading row's cells and of a row's cells, which the rules below declare.
@@ -119,9 +120,10 @@ export function generateChannelTableStyles(): string {
   // The room the page keeps clear at the window's top while it shows the table: the bar's room at a width, and the heading row beneath it.
   const keysRoom = (barRoom: string): string => "calc(" + barRoom + " + " + HEADING_HEIGHT + ")";
 
-  // Each top corner the cap draws: the card's curve with its ring around it over the page's surface, then the page's surface fading out downward beside it.
+  // Each top corner the cap draws: the card's curve with its ring around it over the page's background, then the page's background fading out downward beside it.
+  const page = "var(" + PAGE_BACKGROUND_TOKEN + ")";
   const corner = (at: string): string => "radial-gradient(circle at " + at + ", transparent calc(var(--radius-card) - 0.5px), var(--border-hairline) " +
-    "calc(var(--radius-card) + 0.5px), var(--surface-sunken) calc(var(--radius-card) + 1.5px)), linear-gradient(to bottom, var(--surface-sunken) 30%, transparent)";
+    "calc(var(--radius-card) + 0.5px), " + page + " calc(var(--radius-card) + 1.5px)), linear-gradient(to bottom, " + page + " 30%, transparent)";
 
   return [
 
@@ -250,12 +252,12 @@ export function generateChannelTableStyles(): string {
     ".channel-table th.sortable { cursor: pointer; " + NO_TEXT_SELECTION + " }",
     ".channel-table .sort-label { padding: 0; border: none; background: none; color: inherit; font: inherit; cursor: pointer; }",
     ".channel-table th.sortable:hover, .channel-table th[aria-sort] { color: var(--text-primary); }",
-    ".channel-table .sort-arrow { color: var(--interactive-primary); }",
+    ".channel-table .sort-arrow { color: var(--text-accent); }",
 
     // The header's icon buttons, the Tags filter's, the playlist address's and Table options, sit inside the header's line at a size of their own.
     ".channel-table th .btn-icon { width: 22px; height: 22px; margin: -4px 0 -4px 4px; vertical-align: middle; }",
     ".channel-table th .btn-icon svg { width: 14px; height: 14px; }",
-    ".btn-playlist-hint { color: var(--interactive-primary); }",
+    ".btn-playlist-hint { color: var(--text-accent); }",
 
     // The name, in the heading color beside its logo, and the key in the mono stack in the secondary text, a channel's and a custom profile's, whose table this is too.
     "." + CHANNEL_NAME_CLASSES.cell + " { display: inline-flex; align-items: center; gap: 10px; color: var(--text-heading); font-weight: 600; }",
@@ -307,10 +309,10 @@ export function generateChannelTableStyles(): string {
     ".source-panel { min-width: 300px; max-width: calc(100vw - 40px); padding: 8px 6px; }",
     ".source-panel-heading { padding: 6px 10px 8px; color: var(--text-heading); font-size: var(--type-row); font-weight: 600; }",
 
-    // A source's login state reads in its meaning's color, so the source that needs a login stands apart at a glance: Verified in the success color and Needs
-    // login in the failed state's.
-    ".login-alert-words.health-success { color: var(--interactive-success); }",
-    ".login-alert-words.health-failed { color: var(--interactive-danger); }",
+    // A source's login state reads in its meaning's status text color, so the source that needs a login stands apart at a glance: Verified in the success's and
+    // Needs login in the error's.
+    ".login-alert-words.health-success { color: var(--status-success-text); }",
+    ".login-alert-words.health-failed { color: var(--status-error-text); }",
     ".source-panel-health { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 6px 10px; }",
     ".source-panel-sentence { margin: 0; color: var(--text-primary); font-size: var(--type-control); }",
 

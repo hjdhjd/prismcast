@@ -11,12 +11,13 @@ import { startModalDialog } from "./modal.ts";
 import { startQuestion } from "./question.ts";
 import { startServiceLists } from "./serviceList.ts";
 import { startThemeControl } from "./themeControl.ts";
+import { startTouchTooltip } from "./tooltip.ts";
 
 /**
  * The kit's start-ups, in the order they run: the action dispatcher's listeners first, so they stand ahead of every feature's document listener, then each kit
  * feature's own start-up, which registers the actions that feature owns and adds its listeners: the menus, the modal dialogs, the question dialog, the service
- * lists, the image fallback, the channel table and the header's theme control. The entry spreads them into its own start-ups, so the page's runner runs each
- * in its own try and one that throws leaves every start-up after it running.
+ * lists, the image fallback, the channel table, the header's theme control and the tooltip a touch screen shows under an icon button. The entry spreads them
+ * into its own start-ups, so the page's runner runs each in its own try and one that throws leaves every start-up after it running.
  */
 export const KIT_START_UPS: readonly StartUp[] = [
 
@@ -27,5 +28,6 @@ export const KIT_START_UPS: readonly StartUp[] = [
   startServiceLists,
   startImageFallback,
   startChannelTable,
-  startThemeControl
+  startThemeControl,
+  startTouchTooltip
 ];

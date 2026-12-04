@@ -7,6 +7,8 @@ import { ACTIONS, actionAttribute } from "./clientActions.shared.ts";
 import { ICON_TAB_CHANNELS, ICON_TAB_CONFIG, ICON_TAB_HELP, ICON_TAB_LOGS, ICON_TAB_OVERVIEW } from "./icons.ts";
 import { MAIN_TABS, MAIN_TAB_GROUP, panelIdOf } from "./root/tabGroups.shared.ts";
 import type { MainTabId, TabBarNames, TabEntry } from "./root/tabGroups.shared.ts";
+import { PAGE_BACKGROUND_TOKEN, themeColorHex } from "./theme.ts";
+import { THEME_CHOICE, THEME_COLOR_MODE_ATTRIBUTE, themeModeQuery } from "./theme.shared.ts";
 import { escapeHtml, html, joinMarkup } from "../utils/index.ts";
 import { APPLE_TOUCH_SIZES } from "./assets.ts";
 import type { ActionName } from "./clientActions.shared.ts";
@@ -166,6 +168,11 @@ export function generateTabPanel(bar: TabBarDescription, id: string, content: Ma
     escapeHtml(bar.tabPrefix + id), "\">", bar.titled ? html("<h1 class=\"tab-title\">", label, "</h1>") : "", content, "</div>");
 }
 
+// The head's theme-color tags, one for each mode the theme forces, each the page background's color in that mode, composed once as the module loads. Each names
+// its mode for the page's theme, which sets where it applies, and applies under its own mode's media query until the page's entry runs.
+const THEME_COLOR_TAGS: readonly Markup[] = THEME_CHOICE.modes.map((mode) => html("<meta name=\"theme-color\" content=\"",
+  escapeHtml(themeColorHex(PAGE_BACKGROUND_TOKEN, mode)), "\" media=\"", escapeHtml(themeModeQuery(mode)), "\" ", THEME_COLOR_MODE_ATTRIBUTE, "=\"", mode, "\">"));
+
 /**
  * Generates the common page wrapper HTML structure with head and body, the head linking the page's stylesheet. The title and the stylesheet's address are
  * escaped.
@@ -187,13 +194,16 @@ export function generatePageWrapper(title: string, stylesheet: string, bodyConte
     "<meta name=\"color-scheme\" content=\"light dark\">",
     html("<title>", escapeHtml(title), "</title>"),
 
-    // The brand's icons: the multi-size favicon and the scalable one, an Apple touch icon at each size a device asks for, and the web manifest that lists the
-    // installable app's icons.
+    /* The brand's icons: the multi-size favicon and the scalable one, an Apple touch icon at each size a device asks for, and the web manifest that lists the
+     * installable app's icons. The theme-color tags follow them, which an installed app's window takes its color from: the page's own background in the mode
+     * the page shows, the page's theme keeping the tags in step with the theme choice, so the window matches the page in each mode.
+     */
     "<link rel=\"icon\" href=\"/favicon.ico\" sizes=\"16x16 32x32 48x48 64x64 128x128 256x256\">",
     "<link rel=\"icon\" href=\"/favicon.svg\" type=\"image/svg+xml\" sizes=\"any\">",
     ...APPLE_TOUCH_SIZES.map((size) => html("<link rel=\"apple-touch-icon\" sizes=\"", escapeHtml(size), "\" href=\"/apple-touch-icon-", escapeHtml(size),
       ".png\">")),
     "<link rel=\"manifest\" href=\"/manifest.webmanifest\">",
+    ...THEME_COLOR_TAGS,
 
     // The page's entry and its stylesheet each hold the first paint, the entry until it has run, so the first frame already draws the stored theme and the page's
     // other load-time state in the page's own look.

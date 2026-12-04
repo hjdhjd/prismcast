@@ -3459,84 +3459,6 @@ describe("status/handlers: handleVisibilityChange (lifecycle helper)", () => {
   });
 });
 
-describe("status/handlers: initIPadTooltips (lifecycle helper)", () => {
-
-  test("no-op on devices that support hover (matchMedia('(hover: none)').matches === false)", () => {
-
-    /* The early-return guard means desktop browsers (which can hover) skip the tooltip element creation. We confirm by asserting no .btn-icon-tooltip element
-     * appears in the document body after the call. This needs globalThis.window with matchMedia stubbed to return matches=false.
-     */
-    return (async (): Promise<void> => {
-
-      await using ctx = await createDomTestContext();
-
-      // Inject a window stub so the function's `window.matchMedia(...)` reference resolves. happy-dom's window.matchMedia exists but may default to matches=false
-      // anyway; we override explicitly to assert the desktop branch.
-      const previousWindow = (globalThis as { window?: unknown }).window;
-
-      (globalThis as { window?: unknown }).window = { matchMedia: (): { matches: boolean } => ({ matches: false }) };
-
-      try {
-
-        const harness = makeHandlerContext(asDomDocument(ctx));
-
-        handlers.initIPadTooltips(harness.ctx, new AbortController().signal);
-
-        assert.ok(ctx.document.querySelector(".btn-icon-tooltip") === null, "desktop devices must NOT have a tooltip element appended");
-      } finally {
-
-        if(previousWindow === undefined) {
-
-          delete (globalThis as { window?: unknown }).window;
-        } else {
-
-          (globalThis as { window?: unknown }).window = previousWindow;
-        }
-      }
-    })();
-  });
-
-  test("appends a .btn-icon-tooltip element to the body when matchMedia('(hover: none)').matches === true", () => {
-
-    /* The mobile/iPad branch creates and appends a single shared tooltip element. We assert its presence and class. We do not exercise the mouseenter/mouseleave
-     * handlers - those depend on getBoundingClientRect, which happy-dom returns as a zero-sized rect, making the positioning logic unobservable. The element's
-     * existence is the witness that the init path fired.
-     */
-    return (async (): Promise<void> => {
-
-      await using ctx = await createDomTestContext();
-      const previousWindow = (globalThis as { window?: unknown }).window;
-
-      (globalThis as { window?: unknown }).window = {
-
-        matchMedia: (): { matches: boolean } => ({ matches: true }),
-        scrollX: 0,
-        scrollY: 0
-      };
-
-      try {
-
-        const harness = makeHandlerContext(asDomDocument(ctx));
-
-        handlers.initIPadTooltips(harness.ctx, new AbortController().signal);
-
-        const tip = ctx.document.querySelector(".btn-icon-tooltip");
-
-        assert.ok(tip, "iPad/mobile devices must have a shared tooltip element appended to body");
-      } finally {
-
-        if(previousWindow === undefined) {
-
-          delete (globalThis as { window?: unknown }).window;
-        } else {
-
-          (globalThis as { window?: unknown }).window = previousWindow;
-        }
-      }
-    })();
-  });
-});
-
 describe("status/handlers: render schedulers (rAF gates)", () => {
 
   test("scheduleTableRender is a no-op on repeat within a frame: repeated calls before the rAF fires schedule only one render", async () => {
@@ -3712,7 +3634,6 @@ describe("status/handlers: module export inventory", () => {
     "handleStreamRemoved",
     "handleSystemStatusChanged",
     "handleVisibilityChange",
-    "initIPadTooltips",
     "reconcileLoginChecks",
     "renderDetailCodec",
     "renderDetailStarted",

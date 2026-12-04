@@ -1,14 +1,17 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * menus.browser.ts: The page's menus in the installed Google Chrome. The rows hold what the DOM tier's stand-in leaves to the browser: a press outside that closes
- * a menu and still lands, the anchor placement that keeps a menu beside its button through a scroll and flips it for want of room, a row menu moved to another row
- * by one press and closed by a second, by a pointer and by a key, a menu opened and a sort pressed from a heading stuck under the bar, a menu kept beside a row a
- * patch rebuilt, the first focus a key's open places, and a menu kept inside the window, on the side of its button with more room, in a short window, in a wide
- * one and at a phone's width, the bar's streams list among them with long names, a menu on a phone held sideways that stops short of the tab bar under its button
- * and takes the room above its button when it opens there, the shared rule's own placement holding no menu the page holds when each tries it first, as Safari
- * tries it, and what Chrome's accessibility tree tells a screen reader of the bar's counts, of each menu's role and name and of a row menu's button's state. Every
- * row reads the page as it stands, and opens its menus by presses through Chrome's own keyboard and pointer but the streams list's row and the row of each menu's
- * own placement, which press in the page.
+ * a menu and still lands, the anchor placement that keeps a menu beside its button through a scroll of the kit's distance and flips it for want of room, a row
+ * menu moved to another row by one press and closed by a second, by a pointer and by a key, a menu opened and a sort pressed from a heading stuck under the bar, a
+ * menu kept beside a row a patch rebuilt and closed by a page scroll past the distance after it, the first focus a key's open places, and a menu kept inside the
+ * window, on the side of its button with more room, in a short window, in a wide one and at a phone's width, the bar's streams list among them with long names, a
+ * menu on a phone held sideways that stops short of the tab bar under its button and takes the room above its button when it opens there, the shared rule's own
+ * placement holding no menu the page holds when each tries it first, as Safari tries it, and what Chrome's accessibility tree tells a screen reader of the bar's
+ * counts, of each menu's role and name and of a row menu's button's state. The scroll close is held by its own rows: a sideways pan of the page past the
+ * distance closes the tag menu and saves its change, a page scroll past it closes a bar menu, and a menu a key opened as it closed another, while a scroll
+ * inside a menu, the Logs viewer's scrolling, the browser's clamp as Show None hides the rows and the page's own scroll to a re-sorted row's carried focus each
+ * leave a menu open. Every row reads the page as it stands, and opens its menus by presses through Chrome's own keyboard and pointer but the streams list's row
+ * and the row of each menu's own placement, which press in the page.
  */
 import type * as ComponentsModule from "../../src/routes/components.shared.ts";
 import type * as HandlersModule from "../../src/webui/status/handlers.ts";
@@ -24,10 +27,12 @@ import { CHANNEL_MENU_IDS } from "../../src/routes/config/channels/menus.shared.
 import type { JSHandle } from "puppeteer-core";
 import { LOGIN_ALERT_MENU } from "../../src/routes/root/loginAlert.shared.ts";
 import { MAIN_TAB_GROUP } from "../../src/routes/root/tabGroups.shared.ts";
+import { MENU_SCROLL_CLOSE_DISTANCE } from "../../src/webui/kit/dropdowns.ts";
 import { STREAM_MENU } from "../../src/routes/root/streamMenu.shared.ts";
 import assert from "node:assert/strict";
 import { buildChannelTablePatch } from "../../src/routes/config/channels/table.ts";
 import { markSignInNeedsLogin } from "../../src/config/health.ts";
+import { mutateChannels } from "../../src/config/userChannels.ts";
 import { renderLoginAlert } from "../../src/routes/root/loginAlert.ts";
 
 const chrome = useChrome();
@@ -42,7 +47,7 @@ const TAG_FILTER = ".btn-tag-filter";
 // A tablet's window held upright, just past a phone's width.
 const TABLET = { height: 920, width: 768 };
 
-// A small phone held sideways, a window short enough that the tab bar at its foot takes much of it.
+// A small phone held sideways, a window short enough that the tab bar floating above its foot takes much of it.
 const PHONE_SIDEWAYS = { height: 375, width: 667 };
 
 /**
@@ -216,6 +221,30 @@ Promise<void> {
 }
 
 /**
+ * Scrolls the page at once, as a person's scroll lands, and reads how far it moved on each axis, once the browser has delivered the scroll's event.
+ * @param row - The row.
+ * @param by - The pixels to scroll on each axis.
+ * @param by.left - Sideways, rightward when positive.
+ * @param by.top - Down when positive.
+ * @returns The pixels the page moved on each axis.
+ */
+async function scrollPage(row: BrowserRow, { left, top }: { readonly left: number; readonly top: number }): Promise<{ left: number; top: number }> {
+
+  const moved = await row.page.evaluate((x, y) => {
+
+    const [ fromLeft, fromTop ] = [ window.scrollX, window.scrollY ];
+
+    window.scrollBy({ behavior: "instant", left: x, top: y });
+
+    return { left: window.scrollX - fromLeft, top: window.scrollY - fromTop };
+  }, left, top);
+
+  await settleFrames(row);
+
+  return moved;
+}
+
+/**
  * The least room between a menu's box and the window's edge, over every side of the box.
  * @param box - The box.
  * @returns The room.
@@ -260,11 +289,12 @@ describe("the page's menus in Chrome", () => {
       { open: false, tab: "logs" }, "a press outside closes it and still lands on the control it meets");
   });
 
-  test("a menu follows its button as the table scrolls, and flips above a button near the window's lower edge", async () => {
+  test("a menu follows its button through a scroll of the table by the kit's distance, closes at one pixel past it, and flips above a button near the " +
+    "window's lower edge", async () => {
 
     /* The page scrolls the Channels subtab's table, so the scroll that moves a row's button is the page's, and the heading row stays stuck under the bar as it
      * does. A row a few down is scrolled to just under the heading row, well above the window's middle, so its menu has its room beneath it, and the page then
-     * scrolls back, which moves the button down, clear of the heading row.
+     * scrolls back by the distance, which moves the button down, clear of the heading row, and then by one pixel more.
      */
     await using row = await openRow(chrome());
 
@@ -293,18 +323,17 @@ describe("the page's menus in Chrome", () => {
     assert.deepEqual({ open: opened.open, sides: opened.sides, under: opened.under }, { open: true, sides: true, under: MENU_GAP },
       "precondition: the menu opens under its button at the drawn distance");
 
-    await row.page.evaluate(() => {
-
-      window.scrollBy({ behavior: "instant", left: 0, top: -60 });
-    });
+    await scrollPage(row, { left: 0, top: -MENU_SCROLL_CLOSE_DISTANCE });
 
     const scrolled = await placement(row, MORE_MENU, more);
 
-    assert.notEqual(scrolled.top, opened.top, "precondition: the scroll moved the button");
+    assert.equal(scrolled.top - opened.top, MENU_SCROLL_CLOSE_DISTANCE, "precondition: the scroll moved the button by the distance");
     assert.deepEqual({ open: scrolled.open, sides: scrolled.sides, under: scrolled.under }, { open: true, sides: true, under: MENU_GAP },
       "the menu stays open and keeps its place under its button");
 
-    await row.page.keyboard.press("Escape");
+    const past = await scrollPage(row, { left: 0, top: -1 });
+
+    assert.deepEqual({ moved: past.top, open: await menuOpen(row, MORE_MENU) }, { moved: -1, open: false }, "one pixel more closes it");
 
     // The window's lower edge is drawn just under the first row's button, with the page at its top, which leaves the menu no room below it.
     const first = rowControl(keys[0] ?? "", "more");
@@ -473,7 +502,8 @@ describe("the page's menus in Chrome", () => {
     assert.equal(after[2], (after[1] === "asc") ? "ascending" : "descending", "and the Name heading names the order");
   });
 
-  test("a patch rebuilds the row under the open tag menu and under the open More menu, and each stands open beside the rebuilt row's control", async () => {
+  test("a patch rebuilds the row under the open tag menu and under the open More menu, each stands open beside the rebuilt row's control, and a page scroll " +
+    "past the kit's distance then closes it", async () => {
 
     await using row = await openRow(chrome());
 
@@ -506,7 +536,11 @@ describe("the page's menus in Chrome", () => {
         "the " + menu + " menu stands open under the rebuilt row's control at the drawn distance");
 
       // eslint-disable-next-line no-await-in-loop -- The menu closes before the next one opens.
-      await row.page.keyboard.press("Escape");
+      const moved = await scrollPage(row, { left: 0, top: MENU_SCROLL_CLOSE_DISTANCE + 1 });
+
+      // eslint-disable-next-line no-await-in-loop -- The menu is read once the scroll has landed.
+      assert.deepEqual({ moved: moved.top, open: await menuOpen(row, menu) }, { moved: MENU_SCROLL_CLOSE_DISTANCE + 1, open: false },
+        "a page scroll past the distance closes the " + menu + " menu its rebuilt row's control holds");
     }
   });
 
@@ -576,11 +610,11 @@ describe("the page's menus in Chrome", () => {
   });
 
   test("the Tags filter's menu and a row's tag menu, each taller than a short window's room, open on the side of their button with more room, end inside the " +
-    "window and scroll inside themselves", async () => {
+    "window, scroll inside themselves and stay open through a scroll inside them past the kit's distance", async () => {
 
     /* A short window leaves each menu, a row for each tag, less room above its button or below it than the menu's height. With the button below the window's
      * middle, the room above it is the larger, so the menu opens there at the drawn distance, stands at the height of that room less its gap and the edge room,
-     * and scrolls the rest.
+     * and scrolls the rest, which a scroll inside it past the distance moves while the menu stays open.
      */
     await using row = await openRow(chrome());
 
@@ -604,8 +638,23 @@ describe("the page's menus in Chrome", () => {
         over: MENU_GAP, scrolls: true }, "the " + menu + " menu opens above its button at the drawn distance, inside the window by the edge room, and scrolls " +
         "inside itself, " + JSON.stringify(box));
 
-      // eslint-disable-next-line no-await-in-loop -- The menu closes before the next one opens.
+      /* eslint-disable no-await-in-loop -- The menu is scrolled and read open before it closes. */
+      const inner = await row.page.evaluate((menuId, by) => {
+
+        const menuElement = document.getElementById(menuId);
+
+        menuElement?.scrollBy({ behavior: "instant", left: 0, top: by });
+
+        return menuElement?.scrollTop ?? 0;
+      }, menu, MENU_SCROLL_CLOSE_DISTANCE * 2);
+
+      await settleFrames(row);
+
+      assert.deepEqual({ moved: inner > MENU_SCROLL_CLOSE_DISTANCE, open: await menuOpen(row, menu) }, { moved: true, open: true },
+        "the " + menu + " menu stays open through a scroll inside itself past the distance");
+
       await row.page.keyboard.press("Escape");
+      /* eslint-enable no-await-in-loop */
     }
   });
 
@@ -817,9 +866,9 @@ describe("the page's menus in Chrome", () => {
   test("on a phone held sideways, the Tags filter's menu opens under its button high in the window short of the tab bar, and above it low in the window at the " +
     "height of the room above it", async () => {
 
-    /* A phone held sideways leaves a short window with the tab bar at its foot. A menu under its button stops short of the tab bar, scrolling inside itself,
-     * and a menu above its button has no tab bar on its side, so it stands at the height of the room above its button less its gap and the edge room. The Tags
-     * filter's menu, a row for each tag, is taller than the room above its button or below it, so it fills the room it opens into.
+    /* A phone held sideways leaves a short window with the tab bar floating above its foot. A menu under its button stops short of the tab bar, scrolling
+     * inside itself, and a menu above its button has no tab bar on its side, so it stands at the height of the room above its button less its gap and the edge
+     * room. The Tags filter's menu, a row for each tag, is taller than the room above its button or below it, so it fills the room it opens into.
      */
     await using row = await openRow(chrome());
 
@@ -969,5 +1018,220 @@ describe("the page's menus in Chrome", () => {
     assert.deepEqual(Object.keys(named).toSorted(), held, "precondition: the row reads every menu the page holds");
     assert.deepEqual(Object.keys(naming).filter((menu) => naming[menu]?.name === ""), [], "precondition: every menu's button carries a name");
     assert.deepEqual(named, naming, "each menu reads its role and the name its button gives it");
+  });
+
+  test("a sideways pan of the page past the kit's distance closes a row's tag menu, and the close saves the box checked in it", async () => {
+
+    /* A tablet's window is narrower than the channel table with its Tags column shown, so the page itself pans the table sideways while its card scrolls nothing.
+     * The tag menu opens on a row's tags button, a box the row lacks is checked, and the page pans past the distance toward the side with room for it.
+     */
+    await using row = await openRow(chrome());
+
+    await row.page.setViewport(TABLET);
+    await loadChannels(row);
+
+    const [ , key = "" ] = await shownKeys(row);
+    const tags = rowControl(key, "tags");
+
+    await standControl(row, tags, { height: 0.3, inline: "center" });
+    await row.page.click(tags);
+
+    assert.equal(await menuOpen(row, TAG_MENU), true, "precondition: the press opens the tag menu");
+
+    const box = await row.page.$("#" + TAG_MENU + " .inline-tag-checkbox:not(:checked)");
+    const tag = await box?.evaluate((input) => input.getAttribute("data-tag")) ?? "";
+
+    assert.notEqual(tag, "", "precondition: the menu offers a tag the row lacks");
+
+    await box?.click();
+
+    const roomRight = await row.page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth - window.scrollX);
+    const pan = (roomRight > MENU_SCROLL_CLOSE_DISTANCE) ? (MENU_SCROLL_CLOSE_DISTANCE + 1) : -(MENU_SCROLL_CLOSE_DISTANCE + 1);
+    const moved = await scrollPage(row, { left: pan, top: 0 });
+
+    assert.deepEqual({ moved: moved.left, open: await menuOpen(row, TAG_MENU) }, { moved: pan, open: false }, "the pan past the distance closes the menu");
+
+    await row.page.waitForFunction((selector, wanted) => (document.querySelector(selector)?.getAttribute("data-tags") ?? "").split(",").includes(wanted), {},
+      "#display-row-" + key + " .col-tags", tag);
+  });
+
+  test("a page scroll past the kit's distance closes a menu of the bar, though the bar's button stands still", async () => {
+
+    await using row = await openRow(chrome());
+
+    await row.load("/#channels");
+    await row.page.click("#health-popover-toggle");
+
+    assert.equal(await menuOpen(row, "health-popover-menu"), true, "precondition: the press opens the health menu");
+
+    const moved = await scrollPage(row, { left: 0, top: MENU_SCROLL_CLOSE_DISTANCE + 1 });
+
+    assert.deepEqual({ moved: moved.top, open: await menuOpen(row, "health-popover-menu") }, { moved: MENU_SCROLL_CLOSE_DISTANCE + 1, open: false },
+      "the page scroll past the distance closes the menu");
+  });
+
+  test("on the Logs tab a menu of the bar stays open while the log viewer scrolls past the kit's distance", async () => {
+
+    /* The log viewer scrolls itself to its end as lines arrive, a scroll of nothing that holds the bar's button. The row fills the viewer with lines of its own,
+     * so it has room to scroll, and scrolls it to its end as the viewer does.
+     */
+    await using row = await openRow(chrome());
+
+    await row.load("/#logs");
+    await row.page.click("#health-popover-toggle");
+
+    assert.equal(await menuOpen(row, "health-popover-menu"), true, "precondition: the press opens the health menu");
+
+    const moved = await row.page.evaluate(() => {
+
+      const viewer = document.getElementById("log-container");
+      const from = viewer?.scrollTop ?? 0;
+
+      viewer?.append(...Array.from({ length: 200 }, () => Object.assign(document.createElement("div"), { textContent: "An example log line." })));
+
+      if(viewer) {
+
+        viewer.scrollTop = viewer.scrollHeight;
+      }
+
+      return (viewer?.scrollTop ?? 0) - from;
+    });
+
+    await settleFrames(row);
+
+    assert.deepEqual({ moved: moved > MENU_SCROLL_CLOSE_DISTANCE, open: await menuOpen(row, "health-popover-menu") }, { moved: true, open: true },
+      "the menu stays open while the viewer scrolls past the distance, the viewer moving " + String(moved));
+  });
+
+  test("with the page scrolled deep into the table, Show None in the Tags filter's menu opened from the stuck heading row hides the rows, and the menu stays " +
+    "open through the page's clamp to its new end", async () => {
+
+    /* Show None hides the rows at once, so the page grows shorter than its offset, and the browser moves the offset back to the page's new end, a scroll no
+     * person made, which leaves the menu open.
+     */
+    await using row = await openRow(chrome());
+
+    await loadChannels(row);
+    await row.page.evaluate(() => {
+
+      const card = document.querySelector(".channel-table-wrapper")?.getBoundingClientRect();
+
+      window.scrollBy({ behavior: "instant", left: 0, top: (card?.top ?? 0) - (document.querySelector(".header")?.getBoundingClientRect().bottom ?? 0) + 1500 });
+    });
+    await settleFrames(row);
+
+    const shownBefore = (await shownKeys(row)).length;
+    const at = await row.page.$eval(TAG_FILTER, (element) => {
+
+      const box = element.getBoundingClientRect();
+
+      return { x: box.left + (box.width / 2), y: box.top + (box.height / 2) };
+    });
+
+    await row.page.mouse.click(at.x, at.y);
+
+    assert.equal(await menuOpen(row, CHANNEL_MENU_IDS.tagFilter), true, "precondition: a press on the stuck heading row's button opens the menu");
+
+    const before = await row.page.evaluate(() => window.scrollY);
+
+    await row.page.click("#tag-filter-toggle");
+    await settleFrames(row);
+
+    const after = { offset: await row.page.evaluate(() => window.scrollY), shown: (await shownKeys(row)).length };
+
+    assert.ok((after.shown < shownBefore) && ((before - after.offset) > MENU_SCROLL_CLOSE_DISTANCE), "precondition: Show None hides the rows and the page's " +
+      "offset moves back past the distance, " + JSON.stringify({ after, before, shownBefore }));
+    assert.equal(await menuOpen(row, CHANNEL_MENU_IDS.tagFilter), true, "the menu stays open");
+  });
+
+  test("with Manage Channels open, a key's open of Import / Export closes it and opens Import / Export, which a page scroll past the kit's distance then " +
+    "closes", async () => {
+
+    /* The browser fires the opening menu's beforetoggle before it hides the menu already open, so the record the second open writes must outlast the first
+     * menu's close. Import / Export's button stands before Manage Channels' in the toolbar, so Shift+Tab reaches it from Manage Channels' button.
+     */
+    await using row = await openRow(chrome());
+
+    await row.load("/#channels");
+    await row.page.click("#manage-channels-btn");
+    await row.page.keyboard.down("Shift");
+    await row.page.keyboard.press("Tab");
+    await row.page.keyboard.up("Shift");
+
+    assert.deepEqual({ focus: await row.page.evaluate(() => document.activeElement?.id), open: await menuOpen(row, "manage-channels-menu") },
+      { focus: "import-export-btn", open: true }, "precondition: the focus stands on Import / Export's button with Manage Channels open");
+
+    await row.page.keyboard.press("Enter");
+    await settleFrames(row);
+
+    assert.deepEqual({ first: await menuOpen(row, "manage-channels-menu"), second: await menuOpen(row, "import-export-menu") }, { first: false, second: true },
+      "precondition: the key's open shows Import / Export and closes Manage Channels");
+
+    const moved = await scrollPage(row, { left: 0, top: MENU_SCROLL_CLOSE_DISTANCE + 1 });
+
+    assert.deepEqual({ moved: moved.top, open: await menuOpen(row, "import-export-menu") }, { moved: MENU_SCROLL_CLOSE_DISTANCE + 1, open: false },
+      "the page scroll past the distance closes Import / Export");
+  });
+
+  test("a patch that re-sorts the row of an open More menu out of view, its button holding the focus, has the page follow the row, and the menu stays open " +
+    "beside the rebuilt button", async () => {
+
+    /* The table sorts by name, and a row near its top has its More menu opened by Enter. A key's open gives the focus to the menu's first control, so the row
+     * places it back on the button, where a pointer's press in Chrome leaves it. The channel then takes a name the sort places at the table's far end, built as
+     * the server builds the patch, and the patch moves the row there, carrying the focus to the rebuilt button, which the page follows with a scroll of its own.
+     */
+    await using row = await openRow(chrome());
+
+    await loadChannels(row);
+
+    // The status stream's snapshot has landed once the health panel's state line leaves Connecting, so the patch the server sends next reaches the page.
+    await row.page.waitForFunction(() => document.getElementById("health-popover-state")?.textContent !== "Connecting");
+
+    const sort = async (): Promise<(string | null)[]> => row.page.$eval(".channel-table", (table) => [ table.getAttribute("data-sort-field"),
+      table.getAttribute("data-sort-dir") ]);
+
+    if((await sort())[0] !== "name") {
+
+      await row.page.click(".channel-table th.col-name .sort-label");
+      await settleFrames(row);
+    }
+
+    const [ field, direction ] = await sort();
+
+    assert.equal(field, "name", "precondition: the table sorts by name");
+
+    const [ , key = "" ] = await shownKeys(row);
+    const more = rowControl(key, "more");
+
+    await row.page.focus(more);
+    await row.page.keyboard.press("Enter");
+    await settleFrames(row);
+    await row.page.focus(more);
+
+    assert.deepEqual({ focused: await row.page.$eval(more, (button) => document.activeElement === button), open: await menuOpen(row, MORE_MENU) },
+      { focused: true, open: true }, "precondition: the More menu stands open with the focus on its button");
+
+    await mutateChannels((data) => {
+
+      data.channels[key] = { name: (direction === "desc") ? "0 Example Renamed Channel" : "Zz Example Renamed Channel" };
+    });
+
+    const before = await row.page.$eval(more, (button) => {
+
+      (window as unknown as { harnessOld: Element }).harnessOld = button;
+
+      return window.scrollY;
+    });
+
+    emitChannelUpdate(buildChannelTablePatch([key]));
+    await row.page.waitForFunction(() => !(window as unknown as { harnessOld: Element }).harnessOld.isConnected);
+
+    const rebuilt = await placement(row, MORE_MENU, more);
+    const offset = await row.page.evaluate(() => window.scrollY);
+
+    assert.ok((offset - before) > MENU_SCROLL_CLOSE_DISTANCE, "precondition: the page follows the re-sorted row past the distance, " +
+      JSON.stringify({ before, offset }));
+    assert.deepEqual({ beside: (rebuilt.under === MENU_GAP) || (rebuilt.over === MENU_GAP), open: rebuilt.open, sides: rebuilt.sides },
+      { beside: true, open: true, sides: true }, "the menu stays open beside the rebuilt button, " + JSON.stringify(rebuilt));
   });
 });

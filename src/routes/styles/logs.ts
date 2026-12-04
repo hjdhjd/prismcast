@@ -5,8 +5,11 @@
 import { MAIN_TAB_GROUP, panelIdOf } from "../root/tabGroups.shared.ts";
 import { PANEL_BLOCK_INSET, selectsTab } from "./frame.ts";
 
-// The root element while Logs is the main tab it selects.
-const ON_LOGS = ":root" + selectsTab(MAIN_TAB_GROUP, "logs");
+/**
+ * The root element while Logs is the main tab it selects, which Logs' own rules key off, as does each surface that draws opaque over the log viewer while it
+ * shows.
+ */
+export const ON_LOGS = ":root" + selectsTab(MAIN_TAB_GROUP, "logs");
 
 /**
  * Generates Logs' rules in the pages layer.
@@ -30,14 +33,13 @@ export function generateLogsStyles(): string {
     ".log-stream-state { margin-left: auto; font-size: var(--type-control); font-weight: 500; white-space: nowrap; }",
 
     /* The viewer is a card on the dark surface in every mode, which scrolls its lines. A line sets its text in the mono stack and wraps wherever it must, so a long
-     * address never widens the viewer. Its time stands quiet in the muted color, and a level's color takes the rest of its line.
+     * address never widens the viewer. Its time stands quiet in the muted color, an ordinary line's words stand in white beside it, and a level's color takes
+     * the rest of its line. It scrolls under the system's own scrollbar in the viewer's colors, over a track that draws nothing, because a track of the
+     * viewer's own would draw square across the corners the card rounds.
      */
-    ".log-viewer { flex: 1 1 0; min-height: 340px; overflow-y: auto; padding: 14px 16px; background: var(--dark-surface-bg); color: var(--dark-text-secondary); " +
-      "font-family: var(--font-mono); font-size: var(--type-hint); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }",
-    ".log-viewer::-webkit-scrollbar { width: 8px; }",
-    ".log-viewer::-webkit-scrollbar-track { background: var(--dark-scrollbar-track); }",
-    ".log-viewer::-webkit-scrollbar-thumb { background: var(--dark-scrollbar-thumb); border-radius: var(--radius-md); }",
-    ".log-viewer::-webkit-scrollbar-thumb:hover { background: var(--dark-scrollbar-thumb-hover); }",
+    ".log-viewer { flex: 1 1 0; min-height: 340px; overflow-y: auto; padding: 14px 16px; background: var(--dark-surface-bg); color: var(--dark-text-primary); " +
+      "font-family: var(--font-mono); font-size: var(--type-hint); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; " +
+      "scrollbar-color: var(--dark-scrollbar-thumb) transparent; }",
     ".log-error { color: var(--dark-text-error); }",
     ".log-warn { color: var(--dark-text-warn); }",
     ".log-debug { color: var(--dark-text-debug); }",

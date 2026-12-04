@@ -49,6 +49,7 @@ The name PrismCast reflects what the project does: like a prism transforming lig
 - **Dark mode** - Automatic dark theme based on your system preferences.
 - **Backup and restore** - Download your settings and channels for safekeeping, restore them anytime.
 - **Works on a phone** - The web interface fits a phone's screen, with form labels above their fields and wide tables scrolling inside their own boxes.
+- **Works as an app** - Add PrismCast to your Dock or Home Screen, and it opens in a window of its own in your theme's colors.
 
 ### Reliability
 - **Intelligent playback recovery** - Issue-aware recovery system that chooses the right fix for different problems. Buffering issues get different treatment than paused playback.

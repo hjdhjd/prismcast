@@ -14,7 +14,7 @@ import type * as QuestionModule from "../../src/webui/kit/question.ts";
 import type * as RenderModule from "../../src/webui/kit/render.ts";
 import type * as ToastModule from "../../src/webui/kit/toast.ts";
 import type { AnnotatedChannel, LineupState } from "../../src/routes/services.shared.ts";
-import { CHANNELS_SUBTAB_GROUP, HELP_PIECE_GROUP, MAIN_TABS, panelIdOf } from "../../src/routes/root/tabGroups.shared.ts";
+import { CHANNELS_SUBTAB_GROUP, HELP_PIECE_GROUP, MAIN_TABS, MAIN_TAB_GROUP, panelIdOf } from "../../src/routes/root/tabGroups.shared.ts";
 import type { JSHandle, Protocol } from "puppeteer-core";
 import { PHONE, openChannelEditor, openRow, pageModule, resolveInPage, settleFrames, showEveryColumn, useChrome } from "./browser.helpers.ts";
 import { describe, test } from "node:test";
@@ -1245,9 +1245,8 @@ describe("the page at a phone's width in Chrome", () => {
       await row.page.waitForSelector("#subtab-settings .form-error");
       await read("General with a refusal", ["#subtab-settings"], []);
 
-      /* The save bar where it floats over the form, the page scrolled to the form's middle, at a phone's width and at the narrowest a phone gives the page, where
-       * the tab bar's labels take a second line, then each control the keys reach from the form's first.
-       */
+      // The save bar where it floats over the form, the page scrolled to the form's middle, at a phone's width and at the narrowest a phone gives the page, then
+      // each control the keys reach from the form's first.
       for(const width of [ PHONE.width, NARROWEST_PHONE ]) {
 
         /* eslint-disable no-await-in-loop -- Each width is read on the one page in turn. */
@@ -1487,40 +1486,119 @@ describe("the page at a phone's width in Chrome", () => {
     assert.deepEqual(found, [], "nothing is cut, off the screen, scrolling sideways, shortened, lying over its row's other parts or breaking an endpoint's code");
   });
 
-  test("with a bottom safe-area inset the phone's tab bar stands at the window's foot with its labels above the inset, and a panel's end clears it", async () => {
+  test("the phone's tab bar floats 14 pixels clear of the window's sides and above its foot or a deeper bottom safe-area inset, its labels above the inset, the " +
+    "selected tab alone on the lozenge, and a panel's end clears it", async () => {
 
-    // Chrome is told the screen's bottom safe-area inset before the page loads, as a phone with a home indicator reports it.
+    /* The page loads with no inset, then again once Chrome is told the screen's bottom safe-area inset, as a phone with a home indicator reports it, which the
+     * capsule floats above. Each tab draws the lozenge's shape in its ::before, and the selected tab alone gives it the pill's color, which its fill and its
+     * overhang's shadows take. Each load selects the first tab, so the lozenge is read once more with a later tab selected, which tells the selected tab's lozenge
+     * from the first tab's.
+     */
     await using row = await openRow(chrome());
 
     await row.page.setViewport(PHONE);
 
     await using session = await row.page.createCDPSession();
 
-    await session.send("Emulation.setSafeAreaInsetsOverride", { insets: { bottom: SAFE_AREA_INSET, bottomMax: SAFE_AREA_INSET, left: 0, right: 0, top: 0 } });
-    await row.load("/#overview");
+    // Each tab's lozenge as Chrome draws its ::before: its color, its fill, whether it draws at all, and whether its tab is the selected one.
+    const readLozenges = async (): Promise<{ color: string; drawn: boolean; fill: string; selected: boolean }[]> => row.page.evaluate(
+      ({ attribute, buttonAttribute }) => {
 
-    assert.equal(await resolveInPage(row, "padding-bottom", "env(safe-area-inset-bottom)"), String(SAFE_AREA_INSET) + "px", "precondition: the page reads the inset");
+        const chosen = document.documentElement.getAttribute(attribute);
 
-    await row.page.evaluate(() => { window.scrollTo(0, document.documentElement.scrollHeight); });
+        return Array.from(document.querySelectorAll(".tab-bar .tab-btn"), (button) => {
+
+          const lozenge = getComputedStyle(button, "::before");
+
+          return { color: lozenge.color, drawn: (lozenge.content !== "none") && (lozenge.boxShadow !== "none"), fill: lozenge.backgroundColor,
+            selected: button.getAttribute(buttonAttribute) === chosen };
+        });
+      }, MAIN_TAB_GROUP);
+    const clear = "rgba(0, 0, 0, 0)";
+
+    for(const inset of [ 0, SAFE_AREA_INSET ]) {
+
+      /* eslint-disable no-await-in-loop -- Each inset is read on the one page in turn. */
+      await session.send("Emulation.setSafeAreaInsetsOverride", { insets: { bottom: inset, bottomMax: inset, left: 0, right: 0, top: 0 } });
+      await row.load("/#overview");
+
+      const label = "with a " + String(inset) + "-pixel inset";
+
+      assert.equal(await resolveInPage(row, "padding-bottom", "env(safe-area-inset-bottom)"), String(inset) + "px", "precondition " + label + ": the page reads it");
+
+      await row.page.evaluate(() => { window.scrollTo(0, document.documentElement.scrollHeight); });
+      await settleFrames(row);
+
+      const { bar, buttons, end, height, width } = await row.page.evaluate(() => {
+
+        const panel = document.getElementById("panel-overview");
+
+        return {
+
+          bar: document.querySelector(".tab-bar")?.getBoundingClientRect().toJSON() as { bottom: number; left: number; right: number; top: number } | undefined,
+          buttons: Array.from(document.querySelectorAll(".tab-bar .tab-btn"), (button) => button.getBoundingClientRect().bottom),
+          end: panel ? (panel.getBoundingClientRect().bottom - parseFloat(getComputedStyle(panel).paddingBottom)) : Number.POSITIVE_INFINITY,
+          height: window.innerHeight,
+          width: document.documentElement.clientWidth
+        };
+      });
+      const lozenges = await readLozenges();
+      const pill = await resolveInPage(row, "color", "var(--glass-pill)");
+      /* eslint-enable no-await-in-loop */
+
+      assert.ok(bar, "precondition " + label + ": the page holds the tab bar");
+      assert.deepEqual({ bottom: Math.round(height - bar.bottom), left: Math.round(bar.left), right: Math.round(width - bar.right) },
+        { bottom: Math.max(14, inset), left: 14, right: 14 }, label + ", the tab bar floats 14 pixels clear of each side and above the foot or the inset");
+      assert.equal(buttons.length, MAIN_TABS.length, "precondition " + label + ": the tab bar holds every main tab");
+      assert.deepEqual(buttons.filter((bottom) => bottom > (height - inset + 0.5)), [], label + ", every tab's label stands above the inset");
+      assert.ok(end <= (bar.top + 0.5), label + ", the panel's end clears the tab bar");
+      assert.deepEqual(lozenges.filter(({ selected }) => selected).map(({ color, drawn, fill }) => ({ color, drawn, fill })),
+        [{ color: pill, drawn: true, fill: pill }], label + ", the selected tab draws the lozenge, its fill and its overhang, in the pill's color");
+      assert.deepEqual(lozenges.filter(({ selected }) => !selected).map(({ color }) => color), Array.from({ length: MAIN_TABS.length - 1 }, () => clear),
+        label + ", every other tab's lozenge is transparent");
+    }
+
+    await row.page.click(".tab-bar .tab-btn[" + MAIN_TAB_GROUP.buttonAttribute + "=\"logs\"]");
     await settleFrames(row);
 
-    const { bar, buttons, end, height } = await row.page.evaluate(() => {
+    const moved = await readLozenges();
+    const shade = await resolveInPage(row, "color", "var(--glass-pill)");
 
-      const panel = document.getElementById("panel-overview");
+    assert.deepEqual(moved.map(({ selected }) => selected), MAIN_TABS.map(({ id }) => id === "logs"), "precondition: the Logs tab is the selected one");
+    assert.deepEqual(moved.map(({ color, fill }) => [ color, fill ]), MAIN_TABS.map(({ id }) => ((id === "logs") ? [ shade, shade ] : [ clear, clear ])),
+      "with the Logs tab selected, its lozenge alone draws in the pill's color, and the first tab's is transparent");
+  });
 
-      return {
+  test("at the narrowest phone's width with a larger text size, every tab stands inside the tab bar's capsule with its label whole", async () => {
 
-        bar: document.querySelector(".tab-bar")?.getBoundingClientRect().toJSON() as { bottom: number; top: number } | undefined,
-        buttons: Array.from(document.querySelectorAll(".tab-bar .tab-btn"), (button) => button.getBoundingClientRect().bottom),
-        end: panel ? (panel.getBoundingClientRect().bottom - parseFloat(getComputedStyle(panel).paddingBottom)) : Number.POSITIVE_INFINITY,
-        height: window.innerHeight
-      };
+    /* A person's larger text setting raises the browser's default text size, which the page's root keeps, so each tab's icon and label grow while the capsule
+     * shares the window's width evenly among the tabs. Each tab's box is read against the capsule's, within half a pixel, and each label against its tab's
+     * width, past which a label too wide for its tab would scroll.
+     */
+    await using row = await openRow(chrome());
+    await using session = await row.page.createCDPSession();
+
+    await row.page.setViewport({ ...PHONE, width: NARROWEST_PHONE });
+    await session.send("Page.setFontSizes", { fontSizes: { standard: LARGER_TEXT_SIZE } });
+    await row.load("/#overview");
+    await settleFrames(row);
+
+    const { root, tabs } = await row.page.evaluate(() => {
+
+      const capsule = document.querySelector(".tab-bar")?.getBoundingClientRect();
+
+      return { root: getComputedStyle(document.documentElement).fontSize, tabs: Array.from(document.querySelectorAll<HTMLElement>(".tab-bar .tab-btn"), (tab) => {
+
+        const { left, right } = tab.getBoundingClientRect();
+
+        return { id: tab.getAttribute("data-category") ?? "", inside: (capsule !== undefined) && (left >= (capsule.left - 0.5)) && (right <= (capsule.right + 0.5)),
+          whole: tab.scrollWidth <= tab.clientWidth };
+      }) };
     });
 
-    assert.ok(bar && (Math.abs(bar.bottom - height) < 0.5), "the tab bar stands at the window's foot");
-    assert.equal(buttons.length, MAIN_TABS.length, "precondition: the tab bar holds every main tab");
-    assert.deepEqual(buttons.filter((bottom) => bottom > (height - SAFE_AREA_INSET + 0.5)), [], "every tab's label stands above the inset");
-    assert.ok(end <= (bar.top + 0.5), "the panel's end clears the tab bar");
+    assert.equal(root, String(LARGER_TEXT_SIZE) + "px", "precondition: the page's root takes the larger text size");
+    assert.ok(tabs.length > 0, "precondition: the tab bar holds its tabs");
+    assert.deepEqual(tabs.filter(({ inside, whole }) => !inside || !whole), [], "every tab stands inside the capsule with its label whole");
   });
 
   test("every tab, subtab, dialog, menu and panel the served page holds has a measurement among the rows above", async () => {

@@ -1279,67 +1279,6 @@ function handleVisibilityChange(ctx: HandlerContext, reconnect: () => void): voi
   }
 }
 
-// Initialize hover-emulating tooltips for devices whose primary input cannot hover (iPadOS Safari). A single shared tooltip element is positioned via
-// getBoundingClientRect on hover and hidden on leave. It is a manual popover shown anew at each hover, which puts it on top of the top layer, so it stands above a
-// dialog or a menu opened since its last show, a source row's Settings inside the channel editor among the buttons it names. The page's signal owns the document's
-// listeners.
-function initIPadTooltips(ctx: HandlerContext, signal: AbortSignal): void {
-
-  if(!window.matchMedia("(hover: none)").matches) {
-
-    return;
-  }
-
-  const tip = ctx.document.createElement("div");
-
-  tip.className = "btn-icon-tooltip";
-  tip.setAttribute("popover", "manual");
-  ctx.document.body.append(tip);
-  ctx.document.addEventListener("mouseenter", (e: MouseEvent): void => {
-
-    const btn = (e.target instanceof Element) ? e.target.closest(".btn-icon[aria-label]") : null;
-
-    if(!btn) {
-
-      return;
-    }
-
-    const label = btn.getAttribute("title") ?? btn.getAttribute("aria-label");
-
-    if(!label) {
-
-      return;
-    }
-
-    const rect = btn.getBoundingClientRect();
-
-    tip.textContent = label;
-    tip.hidePopover();
-    tip.showPopover();
-    tip.classList.add("visible");
-    tip.style.top = String(rect.bottom + 6 + (window.scrollY || 0)) + "px";
-    tip.style.left = String(rect.left + (rect.width / 2) + (window.scrollX || 0)) + "px";
-  }, { capture: true, signal });
-  ctx.document.addEventListener("mouseleave", (e: MouseEvent): void => {
-
-    const src = (e.target instanceof Element) ? e.target.closest(".btn-icon[aria-label]") : null;
-
-    if(!src) {
-
-      return;
-    }
-
-    const dest = (e.relatedTarget instanceof Element) ? e.relatedTarget.closest(".btn-icon[aria-label]") : null;
-
-    if(dest === src) {
-
-      return;
-    }
-
-    tip.classList.remove("visible");
-  }, { capture: true, signal });
-}
-
 // Each handler the status display's start-up wires, which the suite at test/e2e/dom-runtime/status-handlers-runtime.test.ts also calls over a context of its own.
 export {
 
@@ -1365,7 +1304,6 @@ export {
   handleStreamRemoved,
   handleSystemStatusChanged,
   handleVisibilityChange,
-  initIPadTooltips,
   reconcileLoginChecks,
   renderDetailCodec,
   renderDetailStarted,

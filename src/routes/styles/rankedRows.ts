@@ -4,8 +4,8 @@
  * Setup and Set Your Service Order hold, its rows and how a held row lifts and its neighbors slide, and the grip, the rank and the anchor toggle a channel's
  * source rows share with it.
  */
+import { HOVER_WASH, NO_TEXT_SELECTION, SCREEN_READER_ONLY } from "./base.ts";
 import { LIST_SLIDING_CLASS, ROW_LIFTED_CLASS, ROW_LIFT_SHADOW, ROW_SLIDE_EASING, ROW_SLIDE_MS } from "../root/rowLanding.shared.ts";
-import { NO_TEXT_SELECTION, SCREEN_READER_ONLY } from "./base.ts";
 import { SERVICE_DISPLAY, SERVICE_ICON_CLASSES, SERVICE_ICON_TILE_CLASS } from "../components.shared.ts";
 import { MEDIA } from "./widths.ts";
 
@@ -102,8 +102,8 @@ export function generateRankedRowStyles(): string {
      */
     ".anchor-toggle { position: relative; display: flex; flex: none; align-items: center; justify-content: center; width: 28px; height: 28px; " +
       "border-radius: 50%; color: var(--text-secondary); cursor: pointer; }",
-    ".anchor-toggle:hover { background-image: linear-gradient(var(--surface-quiet), var(--surface-quiet)); }",
-    ".anchor-toggle:has(> .anchor-box:checked) { background-color: var(--surface-accent); color: var(--interactive-primary); }",
+    ".anchor-toggle:hover { " + HOVER_WASH + " }",
+    ".anchor-toggle:has(> .anchor-box:checked) { background-color: var(--surface-accent); color: var(--text-accent); }",
     ".anchor-box { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; border-radius: inherit; appearance: none; cursor: inherit; }",
     ".anchor-label { " + SCREEN_READER_ONLY + " }",
     ".anchor-label-anchored, .anchor-box:checked ~ .anchor-label-released { display: none; }",

@@ -1,7 +1,8 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * theme.shared.ts: The theme choice each browser keeps with the modes it forces, the stream health colors and the attribute that names a health state, which the
- * server's stylesheet and theme control and the page's code read.
+ * server's stylesheet and theme control and the page's code read, and the attribute that names the mode of a theme-color tag with the media query of a mode,
+ * which the server's page head writes and the page's theme reads.
  */
 import type { StreamHealthStatus } from "../streaming/statusEmitter.shared.ts";
 
@@ -21,6 +22,23 @@ export const THEME_CHOICE = {
  * A mode the theme choice forces.
  */
 export type ThemeMode = (typeof THEME_CHOICE.modes)[number];
+
+/**
+ * The attribute that names the mode a theme-color tag of the page's head stands for. The server writes one tag for each mode with its color, and the page's theme
+ * finds each tag by it to set where the tag applies as the theme choice moves.
+ */
+export const THEME_COLOR_MODE_ATTRIBUTE = "data-theme-mode";
+
+/**
+ * Composes the media query that matches while the operating system shows a mode, which a theme-color tag applies under while the page follows the operating
+ * system.
+ * @param mode - The mode.
+ * @returns The media query.
+ */
+export function themeModeQuery(mode: ThemeMode): string {
+
+  return "(prefers-color-scheme: " + mode + ")";
+}
 
 /**
  * The attribute that names the health state an element shows, a status dot or a stream's row. The server's markup and the page's code write the state here, and

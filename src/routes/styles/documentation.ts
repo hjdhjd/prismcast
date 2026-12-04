@@ -37,7 +37,7 @@ export function generateDocumentationStyles(): string {
     ".help-group-title { margin: 10px 10px 2px; color: var(--text-muted); font-size: var(--type-mark); font-weight: 600; }",
     ".help-topic { display: block; padding: 5px 10px; border-radius: var(--radius-md); color: var(--text-secondary); font-size: var(--type-control); }",
     ".help-topic:hover { color: var(--text-primary); text-decoration: none; }",
-    ".help-topic[aria-current=\"page\"] { background: var(--surface-accent); color: var(--interactive-primary); font-weight: 600; }",
+    ".help-topic[aria-current=\"page\"] { background: var(--surface-accent); color: var(--text-accent); font-weight: 600; }",
     ".help-no-match { margin: 8px 10px; color: var(--text-muted); font-size: var(--type-control); }",
 
     // The view is Help's home or a piece, shown while the root element selects it. A piece keeps a reading width, and the home spreads its lists across the view.
@@ -51,9 +51,9 @@ export function generateDocumentationStyles(): string {
     ".help-path li + li, .help-troubles li + li { border-top: 1px solid var(--border-hairline); }",
     ".help-path a, .help-home-link { display: flex; align-items: center; gap: 14px; box-sizing: border-box; width: 100%; padding: 13px 18px; border: none; " +
       "background: none; color: var(--text-primary); font: inherit; text-align: left; cursor: pointer; }",
-    ".help-path a:hover, .help-home-link:hover { color: var(--interactive-primary); text-decoration: none; }",
+    ".help-path a:hover, .help-home-link:hover { color: var(--text-accent); text-decoration: none; }",
     ".help-path-step { display: grid; flex: none; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--surface-accent); " +
-      "color: var(--interactive-primary); font-size: var(--type-mark); font-weight: 700; }",
+      "color: var(--text-accent); font-size: var(--type-mark); font-weight: 700; }",
 
     /* A piece opens with its crumb and its title, then what it says, its steps numbered in tinted circles, then its note in a card, its Related line under a
      * hairline, and the pieces before and after it in its sequence, each named under its word. The way back to the home shows at every width, above the crumb.
@@ -69,7 +69,7 @@ export function generateDocumentationStyles(): string {
     ".help-steps { margin: 20px 0 6px; padding: 0; list-style: none; counter-reset: help-step; }",
     ".help-steps > li { position: relative; margin: 0; padding: 0 0 16px 44px; counter-increment: help-step; }",
     ".help-steps > li::before { content: counter(help-step); position: absolute; top: -2px; left: 0; display: grid; place-items: center; width: 28px; " +
-      "height: 28px; border-radius: 50%; background: var(--surface-accent); color: var(--interactive-primary); font-size: var(--type-control); font-weight: 700; }",
+      "height: 28px; border-radius: 50%; background: var(--surface-accent); color: var(--text-accent); font-size: var(--type-control); font-weight: 700; }",
     ".help-note { margin-top: 20px; padding: 14px 16px; font-size: var(--type-control); }",
     ".help-note p { margin: 0; }",
     ".help-related { margin: 28px 0 0; padding-top: 18px; border-top: 1px solid var(--border-hairline); color: var(--text-secondary); " +
@@ -103,7 +103,7 @@ export function generateDocumentationStyles(): string {
     ".api-index { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px 24px; margin-top: 12px; }",
     ".api-index-group { display: flex; flex-direction: column; gap: 2px; }",
     ".api-index a { color: var(--text-secondary); font-size: var(--type-hint); line-height: 1.5; }",
-    ".api-index a:hover { color: var(--interactive-primary); }",
+    ".api-index a:hover { color: var(--text-accent); }",
     ".api-index a code { font-size: var(--type-mark); }",
     ".api-index .api-index-heading { margin-bottom: 1px; color: var(--text-primary); font-size: var(--type-control); font-weight: 600; }",
     ".api-index-desc { margin-bottom: 3px; color: var(--text-muted); font-size: var(--type-mark); }"

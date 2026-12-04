@@ -10,7 +10,7 @@ import { applyGetStartedHidden, hideGetStarted } from "./overview.ts";
 import { armStalenessCheck, closeWhileLeft, listenStamped, readStreamEvent } from "../kit/eventStream.ts";
 import { buildStreamPopoverContent, copyOverviewAddress, createInitialState, handleChannelUpdate, handleLoginAlert, handleLoginCheck, handleOverviewFacts,
   handleSnapshot, handleSseError, handleStreamAdded, handleStreamHealthChanged, handleStreamRemoved, handleSystemStatusChanged, handleVisibilityChange,
-  initIPadTooltips, streamChannelText, toggleStreamDetails, updateDurations } from "./handlers.ts";
+  streamChannelText, toggleStreamDetails, updateDurations } from "./handlers.ts";
 import { dismissToast, showToast } from "../kit/toast.ts";
 import { processServiceDisplays, serviceIconHtml } from "../kit/render.ts";
 import { registerStreamCount, updateRestartDialogStatus } from "../system/restart.ts";
@@ -116,8 +116,8 @@ function connect(ctx: HandlerContext): void {
 /**
  * Starts the status display: removes Get started where this browser hid it, opens the status stream, ticks the stream durations and the Overview's running time
  * each second, arms the stream's staleness check and the reconnect of a page shown again, closes the stream as the page is left and opens it again as the
- * browser restores the page, draws the iPad's tooltips, draws the stream list's rows as its menu shows, registers the actions of the Overview's Copy, its Hide
- * and each stream's details, and last registers the stream count.
+ * browser restores the page, draws the stream list's rows as its menu shows, registers the actions of the Overview's Copy, its Hide and each stream's details,
+ * and last registers the stream count.
  * @param signal - The page's signal, which owns the display's listeners on the document and the window.
  */
 export function startStatusDisplay(signal: AbortSignal): void {
@@ -168,8 +168,6 @@ export function startStatusDisplay(signal: AbortSignal): void {
     },
     signal
   });
-
-  initIPadTooltips(ctx, signal);
 
   dropdowns.register(STREAM_MENU, {
 

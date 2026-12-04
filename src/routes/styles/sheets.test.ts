@@ -2,8 +2,10 @@
  *
  * sheets.test.ts: Unit tests for the stylesheet composer in sheets.ts. Each page's composed sheet is read by its blocks, through the test suites' one block
  * reader: every rule of a layer outside the theme is held to coloring through the theme's tokens, each sheet's braces to balancing, the names its selectors
- * read to the markup and the page scripts that write them, and every rule that turns text selection off to the prefixed form beside the plain one.
+ * read to the markup and the page scripts that write them, every rule that turns text selection off to the prefixed form beside the plain one, and every rule
+ * but a status dot's to writing its text and icons in a text or an icon color rather than in a fill.
  */
+import { HEALTH_ATTRIBUTE, STREAM_HEALTH_COLORS } from "../theme.shared.ts";
 import { LAYERS, SHEETS } from "./sheets.ts";
 import { describe, test } from "node:test";
 import { readFileSync, readdirSync } from "node:fs";
@@ -39,6 +41,40 @@ const SELECTORS = Object.values(SHEETS).flatMap(({ text }) => readStylesheetBloc
 // The classes and the attributes the selectors name.
 const CLASSES = new Set(SELECTORS.flatMap((selector) => Array.from(selector.matchAll(/\.(-?[_a-zA-Z][\w-]*)/g), ([ , name = "" ]) => name)));
 const ATTRIBUTES = new Set(SELECTORS.flatMap((selector) => Array.from(selector.matchAll(/\[\s*([\w-]+)/g), ([ , name = "" ]) => name)));
+
+// A value that reads an interactive or a stream fill, the colors a solid control, an indicator or a dot is filled with.
+const FILL = /var\(--(?:interactive|stream)-/;
+
+/* The rules whose foreground is a fill by design, a dot that is the fill itself rather than a text or an icon read in it: the status dot of each state of the
+ * health map, and the bullet before a login alert's service.
+ */
+const DOTS: ReadonlySet<string> = new Set([ ...Object.keys(STREAM_HEALTH_COLORS).map((health) => ".status-dot[" + HEALTH_ATTRIBUTE + "=\"" + health + "\"]"),
+  "#login-alert-lines .login-alert-service::before" ]);
+
+/**
+ * Reads the foregrounds a rule's declarations write: each value of its color property, and, in a rule that lays a mask, each value of its background, which
+ * paints the glyph the mask cuts.
+ * @param body - The rule's declarations.
+ * @returns The values.
+ */
+function foregrounds(body: string): string[] {
+
+  const values = (pattern: RegExp): string[] => Array.from(body.matchAll(pattern), ([ , value = "" ]) => value.trim());
+
+  return [ ...values(/(?:^|;)\s*color\s*:([^;]*)/g), ...(/(?:^|;)\s*mask(?:-image)?\s*:/.test(body) ? values(/(?:^|;)\s*background(?:-color)?\s*:([^;]*)/g) : []) ];
+}
+
+/**
+ * Reads the style rules of a sheet that write a foreground in a fill: each block holding no block of its own, whose prelude is no at-rule and which stands in
+ * no keyframes of an animation, the dots' rules left out.
+ * @param text - The sheet's text.
+ * @returns The selector of each such rule.
+ */
+function fillForegrounds(text: string): string[] {
+
+  return readStylesheetBlocks(text).blocks.filter(({ body, holdsBlock, parent, prelude }) => !holdsBlock && !prelude.startsWith("@") &&
+    !parent.startsWith("@keyframes") && !DOTS.has(prelude) && foregrounds(body).some((value) => FILL.test(value))).map(({ prelude }) => prelude);
+}
 
 /* The source of the markup and the page scripts: every module under the source root but the style modules and the theme, which write the rules, the ESLint
  * rules, the declarations of types alone, and the tests and test doubles, which write none of the page.
@@ -135,5 +171,35 @@ describe("the composed stylesheets", () => {
     assert.ok(rules.length > 0, "precondition: the composed sheets hold rules that turn text selection off");
     assert.deepEqual(unpaired.map(({ prelude }) => prelude), [], "every rule holding a form of text selection holds the prefixed form and the plain one, each " +
       "to the same value");
+  });
+
+  test("no rule of a served sheet but a dot's writes a text or an icon in an interactive or a stream fill", () => {
+
+    /* A fill is set where the inverse text reads on it, so a text or an icon read in one sits near the contrast floor, and the hover wash takes it under. Every
+     * text and icon reads a text or an icon color, which the theme's contrast row holds over each surface it stands on, and a dot alone is the fill itself. The
+     * guard reads each rule's color property, and the background of a rule that lays a mask, which paints the glyph the mask cuts, and never a ring, an outline,
+     * a border or a background beneath a text. The fixtures hold what it refuses and what it passes, and the dots' rules are found reading their fills, so the
+     * exception they take is one the guard would otherwise refuse.
+     */
+    const fixtures: readonly { readonly refused: readonly string[]; readonly rule: string }[] = [
+
+      { refused: [".a"], rule: ".a { color: var(--interactive-primary); }" },
+      { refused: [".b"], rule: ".b { color: color-mix(in oklch, var(--interactive-danger) 80%, transparent); }" },
+      { refused: [".c::before"], rule: ".c::before { background: var(--stream-healthy); mask: url(\"x.svg\"); }" },
+      { refused: [".d"], rule: "@media (max-width: 760px) { .d { color: var(--stream-error); } }" },
+      { refused: [], rule: ".e { background: var(--interactive-primary); color: var(--text-inverse); }" },
+      { refused: [], rule: ".f { box-shadow: inset 0 0 0 1.5px var(--interactive-primary); outline: 2px solid var(--interactive-primary); " +
+        "border-color: var(--interactive-danger); border-top-color: var(--interactive-primary); background-color: var(--stream-tint-error); }" },
+      { refused: [], rule: ".status-dot[" + HEALTH_ATTRIBUTE + "=\"healthy\"] { color: var(--stream-healthy); }" }
+    ];
+    const dots = new Set(Object.values(SHEETS).flatMap(({ text }) => readStylesheetBlocks(text).blocks).filter(({ body, prelude }) => DOTS.has(prelude) &&
+      foregrounds(body).some((value) => FILL.test(value))).map(({ prelude }) => prelude));
+
+    assert.deepEqual(fixtures.map(({ rule }) => fillForegrounds("@layer pages {\n" + rule + "\n}")), fixtures.map(({ refused }) => refused), "precondition: the " +
+      "guard refuses a color, a color mix, a masked glyph and a rule inside an at-rule reading a fill, and passes a fill beneath a text color, a ring, an " +
+      "outline, a border, a plain background and a dot");
+    assert.deepEqual(dots, DOTS, "precondition: each dot's rule is found reading its fill");
+    assert.deepEqual(Object.entries(SHEETS).flatMap(([ name, { text } ]) => fillForegrounds(text).map((prelude) => name + ": " + prelude)), [], "no rule of a " +
+      "served sheet but a dot's writes a text or an icon in an interactive or a stream fill");
   });
 });

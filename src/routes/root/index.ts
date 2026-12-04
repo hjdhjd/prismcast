@@ -261,7 +261,7 @@ export function setupRootEndpoint(app: Express): void {
     const footer = generateFooterHtml(facts.version);
     const tabPanels = joinMarkup(MAIN_TABS.map((tab) => generateTabPanel(MAIN_TAB_BAR, tab.id, joinMarkup([ tabContent[tab.id], footer ], "\n"))), "\n");
 
-    /* The one bar: the brand, then the tab bar, then the status group. On a phone the stylesheet stands the tab bar at the window's foot, a place the drawing
+    /* The one bar: the brand, then the tab bar, then the status group. On a phone the stylesheet floats the tab bar over the window's foot, a place the drawing
      * lets what shows differ from the keyboard's order, so the tab bar keeps its place here in the markup.
      */
     const header = joinMarkup([

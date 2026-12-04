@@ -16,7 +16,8 @@
  * page's service icons and its image fallback read as well. It also holds the tri-state rule a box counting its members is drawn by, which the server's bulk toggles and
  * debug groups and the page's kit read, the attribute that marks a box to start indeterminate, which the server's debug page and the page's Browse list write and the
  * page's kit reads, and the classes of a changed field's dot and reset button, which the server's settings and channel forms and the page's settings fields and channel
- * editor write or read and the stylesheet styles.
+ * editor write or read and the stylesheet styles. It names the class of the tooltip a touch screen shows under an icon button too, which the page's kit gives the
+ * one tooltip it appends and the stylesheet places and draws.
  */
 import { escapeHtml, html, serializeAttrs } from "../utils/markup.shared.ts";
 import { ACTION_ATTRIBUTES } from "./clientActions.shared.ts";
@@ -331,6 +332,12 @@ export const MODIFIED_DOT_CLASS = "modified-dot";
  * The class of the button ahead of a changed field's control that puts the field back to its default.
  */
 export const RESET_BUTTON_CLASS = "btn-reset";
+
+/**
+ * The class of the tooltip a touch screen shows under an icon button, naming it, which the page's kit gives the one tooltip it appends to the body and the
+ * stylesheet places and draws.
+ */
+export const TOUCH_TOOLTIP_CLASS = "btn-icon-tooltip";
 
 /**
  * The badge styles. Every badge the page draws takes one of these styles, and each variant's stylesheet rule and its color tokens derive from this tuple, so a

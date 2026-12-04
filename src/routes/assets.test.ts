@@ -1,12 +1,14 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * assets.test.ts: Unit tests for the static asset routes in assets.ts. The single export setupAssetEndpoints registers a GET route for each fixed path - the
- * logo, the favicons, the Apple touch icons, the app icons under /icons/ and the web manifest - that reads its file from the project root, caches it in memory,
- * and serves it with Cache-Control: no-cache, so each load revalidates against the ETag Express sends. The tests spin up an ephemeral-port Express server, make
- * real HTTP requests, and verify the response shape - status, content-type, cache-control, and body, each body compared with its file on disk - and that a
- * request sending the ETag back answers 304. The actual file presence depends on the project root containing the brand's assets, which are committed to the
+ * logo, the favicons, the Apple touch icons and the app icons under /icons/, each reading its file from the project root and caching it in memory, and the web
+ * manifest the module composes from the app icon table and the theme's page background - and serves each with Cache-Control: no-cache, so each load
+ * revalidates against the ETag Express sends. The tests spin up an ephemeral-port Express server, make real HTTP requests, and verify the response shape -
+ * status, content-type, cache-control, and body, each file's body compared with its file on disk and the manifest's read as its fields - and that a request
+ * sending the ETag back answers 304. The actual file presence depends on the project root containing the brand's assets, which are committed to the
  * repository. Every icon and manifest URL the page wrapper links and every URL the web manifest lists is fetched too, so neither can name a path no route serves.
  */
+import { PAGE_BACKGROUND_TOKEN, themeColorHex } from "./theme.ts";
 import { after, before, describe, test } from "node:test";
 import { dirname, join } from "node:path";
 import type { AddressInfo } from "node:net";
@@ -166,10 +168,9 @@ describe("setupAssetEndpoints - GET /logo.svg", () => {
 
 describe("setupAssetEndpoints - the app icons and the web manifest", () => {
 
-  test("each favicon, Apple touch icon, app icon and the web manifest serves its file with its Content-Type", async () => {
+  test("each favicon, Apple touch icon and app icon serves its file with its Content-Type", async () => {
 
-    // The site root's favicon and Apple touch icons and every /icons/ route read the icons folder, and the manifest is served at the site root, where the page
-    // links it.
+    // The site root's favicon and Apple touch icons and every /icons/ route read the icons folder.
     const appleTouch = [ "120x120", "152x152", "167x167", "180x180" ].map((size) => "apple-touch-icon-" + size + ".png");
     const icons = [ "favicon.ico", ...appleTouch, "favicon-192x192.png", "favicon-512x512.png", "icon-maskable-192x192.png", "icon-maskable-512x512.png",
       "icon-maskable.svg" ];
@@ -177,8 +178,7 @@ describe("setupAssetEndpoints - the app icons and the web manifest", () => {
     const routes = [
       { file: "icons/favicon.ico", route: "/favicon.ico", type: "image/x-icon" },
       ...appleTouch.map((file) => ({ file: "icons/" + file, route: "/" + file, type: "image/png" })),
-      ...icons.map((file) => ({ file: "icons/" + file, route: "/icons/" + file, type: typeOf(file) })),
-      { file: "icons/manifest.webmanifest", route: "/manifest.webmanifest", type: "application/manifest+json" }
+      ...icons.map((file) => ({ file: "icons/" + file, route: "/icons/" + file, type: typeOf(file) }))
     ];
 
     const answers = await Promise.all(routes.map(async (asset) => ({ ...asset, answer: await fetchAsset(urlFor(asset.route)),
@@ -192,15 +192,30 @@ describe("setupAssetEndpoints - the app icons and the web manifest", () => {
     }
   });
 
-  test("the web manifest names the app, opens at the site root, and lists only icons a route serves at its absolute path", async () => {
+  test("the web manifest answers as itself with no-cache, names the app, opens at the site root, takes the page background's light color as its theme and " +
+    "launch colors, lists only icons a route serves at its absolute path, each with its sizes and purpose, and answers 304 to its ETag", async () => {
 
-    const manifest = JSON.parse((await fetchAsset(urlFor("/manifest.webmanifest"))).body.toString("utf8")) as {
-      display: string; icons: { sizes: string; src: string; type: string }[]; name: string; scope: string; short_name: string; start_url: string;
+    // A manifest states one color for each field, so each color reads the light mode's page background, and the page's theme-color tags give the window each mode's.
+    const first = await fetch(urlFor("/manifest.webmanifest"));
+    const manifest = JSON.parse(await first.text()) as {
+      background_color: string; display: string; icons: { purpose: string; sizes: string; src: string; type: string }[]; name: string; scope: string;
+      short_name: string; start_url: string; theme_color: string;
     };
+    const color = themeColorHex(PAGE_BACKGROUND_TOKEN, "light");
+    const etag = first.headers.get("etag");
 
-    assert.deepEqual({ display: manifest.display, name: manifest.name, scope: manifest.scope, shortName: manifest.short_name, startUrl: manifest.start_url },
-      { display: "standalone", name: "PrismCast", scope: "/", shortName: "PrismCast", startUrl: "/" });
-    assert.ok(manifest.icons.length > 0, "the manifest lists icons");
+    assert.deepEqual({ cache: first.headers.get("cache-control"), type: first.headers.get("content-type") }, { cache: "no-cache",
+      type: "application/manifest+json" }, "the manifest answers as itself, revalidated on each load");
+    assert.deepEqual({ background: manifest.background_color, display: manifest.display, name: manifest.name, scope: manifest.scope,
+      shortName: manifest.short_name, startUrl: manifest.start_url, theme: manifest.theme_color }, { background: color, display: "standalone", name: "PrismCast",
+      scope: "/", shortName: "PrismCast", startUrl: "/", theme: color }, "the manifest names the app, opens at the site root and takes the page's color");
+    assert.deepEqual(manifest.icons, [
+      { purpose: "any", sizes: "192x192", src: "/icons/favicon-192x192.png", type: "image/png" },
+      { purpose: "any", sizes: "512x512", src: "/icons/favicon-512x512.png", type: "image/png" },
+      { purpose: "maskable", sizes: "192x192", src: "/icons/icon-maskable-192x192.png", type: "image/png" },
+      { purpose: "maskable", sizes: "512x512", src: "/icons/icon-maskable-512x512.png", type: "image/png" },
+      { purpose: "maskable", sizes: "any", src: "/icons/icon-maskable.svg", type: "image/svg+xml" }
+    ], "the manifest lists each installable app icon with its sizes and purpose");
 
     const answers = await Promise.all(manifest.icons.map(async (icon) => ({ answer: await fetchAsset(urlFor(icon.src)), icon })));
 
@@ -210,6 +225,14 @@ describe("setupAssetEndpoints - the app icons and the web manifest", () => {
       assert.equal(answer.status, 200, icon.src + " answers");
       assert.equal(answer.type, icon.type, icon.src + " answers the type the manifest declares");
     }
+
+    assert.ok(etag, "the answer carries an ETag");
+
+    // fetch marks a conditional request no-cache unless it carries a Cache-Control of its own, so the request sends the max-age=0 a browser's reload sends.
+    const revalidated = await fetch(urlFor("/manifest.webmanifest"), { headers: { "Cache-Control": "max-age=0", "If-None-Match": etag } });
+
+    assert.equal(revalidated.status, 304, "a request sending the ETag back answers 304");
+    assert.equal((await revalidated.arrayBuffer()).byteLength, 0, "with no body");
   });
 
   test("every icon and manifest URL the page wrapper links answers", async () => {

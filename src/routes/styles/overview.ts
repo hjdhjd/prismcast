@@ -31,20 +31,20 @@ export function generateOverviewStyles(): string {
     // The tab opens on its status line, so the panel's title, which names the tab, stays for a screen reader and is not drawn.
     "#" + panelIdOf(MAIN_TAB_GROUP, "overview") + " > .tab-title { " + SCREEN_READER_ONLY + " }",
 
-    /* The status line leads the tab: its round glyph, a check in the healthy color while nothing needs attention and the warning's mark while something does,
-     * beside the line's title at the page step and beneath it the streams, Chrome and the running time in the secondary text. It takes the focus a Hide hands
-     * it without drawing a ring, since nothing in it acts.
+    /* The status line leads the tab: its round glyph, a check in the success's text color on the success's disc while nothing needs attention and the
+     * warning's mark while something does, beside the line's title at the page step and beneath it the streams, Chrome and the running time in the secondary
+     * text. It takes the focus a Hide hands it without drawing a ring, since nothing in it acts.
      */
     "#overview-status:focus { outline: none; }",
     ".overview-status { display: flex; align-items: center; gap: 16px; margin: 4px " + PANEL_BLOCK_INSET + " 28px; }",
     ".overview-status > .overview-glyph { width: 46px; height: 46px; font-size: var(--type-title); }",
-    ".overview-status-ok > .overview-glyph { background: color-mix(in oklch, var(--stream-healthy) 15%, transparent); color: var(--stream-healthy); }",
+    ".overview-status-ok > .overview-glyph { background: var(--glyph-success); color: var(--status-success-text); }",
     ".overview-status-title { margin: 0; color: var(--text-heading); font-size: var(--type-page); font-weight: 700; letter-spacing: -0.022em; line-height: 1.15; }",
     ".overview-status-line { margin: 4px 0 0; color: var(--text-secondary); }",
 
     // A round glyph beside a row's words, in the accent's tint for news and the warning's colors for a fault, its character drawn bold.
     ".overview-glyph { display: grid; flex: none; place-items: center; width: 32px; height: 32px; border-radius: 50%; font-weight: 700; }",
-    ".overview-glyph-accent { background: var(--surface-accent); color: var(--interactive-primary); }",
+    ".overview-glyph-accent { background: var(--surface-accent); color: var(--text-accent); }",
     ".overview-glyph-warning { background: var(--status-warning-bg); color: var(--status-warning-text); }",
     ".overview-glyph svg { width: 18px; height: 18px; }",
 
@@ -141,7 +141,7 @@ export function generateOverviewStyles(): string {
     ".streams-table .btn-icon-stop { color: var(--text-tertiary); }",
     ".streams-table .btn-icon-stop::before { content: \"\"; width: 17px; height: 17px; box-sizing: border-box; border: 1.5px solid currentColor; border-radius: 50%; " +
       "background: linear-gradient(currentColor, currentColor) center / 6px 6px no-repeat; }",
-    ".streams-table .btn-icon-stop:hover { color: var(--interactive-danger); }",
+    ".streams-table .btn-icon-stop:hover { color: var(--text-danger); }",
 
     // A stream's details stand under its channel, the facts in the secondary text at the control step, each group wrapping as the card narrows.
     ".streams-table .stream-details > td { padding: 0 18px 16px 48px; }",
@@ -161,19 +161,19 @@ export function generateOverviewStyles(): string {
     ".overview-shortcut-sub { display: block; color: var(--text-secondary); font-size: var(--type-hint); }",
 
     /* The System card is a list of facts, each its name on the left in the secondary text and what it says on the right, a note such as Chrome's last upgrade
-     * on a line of its own beneath. The check for updates is a small button whose words fade while a check is under way, then show its answer in a state's color
-     * for a moment.
+     * on a line of its own beneath. A name keeps its own width, so a long note wraps under what the fact says rather than breaking the name across lines.
+     * The check for updates is a small button whose words fade while a check is under way, then show its answer in a state's color for a moment.
      */
     ".overview-system { margin: 0; }",
     ".overview-fact { display: flex; align-items: baseline; gap: 12px; padding: 11px 18px; font-size: var(--type-row); }",
     ".overview-fact + .overview-fact { border-top: 1px solid var(--border-hairline); }",
-    ".overview-fact dt { color: var(--text-secondary); }",
+    ".overview-fact dt { flex: none; color: var(--text-secondary); }",
     ".overview-fact dd { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px 8px; margin: 0 0 0 auto; " +
       "text-align: right; }",
     ".overview-fact-note { flex-basis: 100%; color: var(--text-muted); font-size: var(--type-hint); }",
     ".version-check.checking { opacity: 0.7; pointer-events: none; }",
-    ".version-check.up-to-date { color: var(--stream-healthy); }",
-    ".version-check.check-error { color: var(--stream-error); }",
+    ".version-check.up-to-date { color: var(--status-success-text); }",
+    ".version-check.check-error { color: var(--status-error-text); }",
 
     // Connect a player: each player's name with its Copy, the address in the mono stack on the sunken fill, whole however long, and how to add it beneath.
     ".overview-connect { padding: 14px 18px; }",

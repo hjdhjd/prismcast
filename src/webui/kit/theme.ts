@@ -1,9 +1,10 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * theme.ts: The theme choice each browser keeps, applied to the root element before the first paint and kept in step with the choice the browser stores.
+ * theme.ts: The theme choice each browser keeps, applied to the root element and the head's theme-color tags before the first paint and kept in step with the
+ * choice the browser stores.
  */
+import { THEME_CHOICE, THEME_COLOR_MODE_ATTRIBUTE, themeModeQuery } from "../../routes/theme.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
-import { THEME_CHOICE } from "../../routes/theme.shared.ts";
 import type { ThemeMode } from "../../routes/theme.shared.ts";
 import { safeStorageGet } from "./storage.ts";
 
@@ -12,6 +13,11 @@ import { safeStorageGet } from "./storage.ts";
  * choice another tab stores arrives as a storage event, and a page the browser restores from its back-forward cache may have missed that event while it was
  * away. Each applies what storage holds rather than a value the event carries, so tabs that change the choice at once settle on the last one stored, and a
  * cleared storage, whose event names no key, reads as Auto.
+ *
+ * The page head's theme-color tags, one for each mode, each with the page background's color in its mode as the server wrote it, follow the same choice, which
+ * an installed app's window takes its color from. applyTheme, the one place the mode is written, sets where each tag applies beside the root's attribute: on
+ * Auto each tag applies under its own mode's media query, and under a forced mode that mode's tag applies everywhere and every other nowhere. The script holds no
+ * color, so the palette stays the server's alone.
  */
 
 /**
@@ -34,7 +40,7 @@ export function appliedTheme(): Nullable<ThemeMode> {
 }
 
 /**
- * Applies a theme choice to the root element: a mode forces it, and anything else leaves the page on Auto.
+ * Applies a theme choice to the root element and the head's theme-color tags: a mode forces it, and anything else leaves the page on Auto.
  * @param choice - The choice.
  */
 export function applyTheme(choice: Nullable<string>): void {
@@ -44,11 +50,20 @@ export function applyTheme(choice: Nullable<string>): void {
   if(mode) {
 
     document.documentElement.setAttribute(THEME_CHOICE.attribute, mode);
+  } else {
 
-    return;
+    document.documentElement.removeAttribute(THEME_CHOICE.attribute);
   }
 
-  document.documentElement.removeAttribute(THEME_CHOICE.attribute);
+  for(const tag of document.querySelectorAll("meta[name=\"theme-color\"][" + THEME_COLOR_MODE_ATTRIBUTE + "]")) {
+
+    const own = themeChoice(tag.getAttribute(THEME_COLOR_MODE_ATTRIBUTE));
+
+    if(own) {
+
+      tag.setAttribute("media", mode ? ((own === mode) ? "all" : "not all") : themeModeQuery(own));
+    }
+  }
 }
 
 /**

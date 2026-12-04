@@ -344,9 +344,10 @@ function editorForm(key: string): Nullable<HTMLFormElement> {
 
 /* Give the control controlOf finds in a channel's display row the focus while the row shows, and have the page follow it unless follow is false: the focus asks for
  * no scroll of its own, so a browser that centers a focused control does not, and scrollIntoView at the nearest edge then moves the page only when the control is
- * out of view, as a row a change re-sorted can be. An open menu follows its button through the scroll. A row the stylesheet hides, as Show disabled and the tag
- * filter do, hands the focus to the control controlOf finds in the nearest shown row after it that holds one, else in the nearest shown row before it that holds
- * one, else nothing moves, and a row a patch removed has no place among the rows, so nothing moves.
+ * out of view, as a row a change re-sorted can be. An open menu follows its button through the scroll, because the menus record it as the page's own scroll, which
+ * never closes a menu as a person's scroll past their distance does. A row the stylesheet hides, as Show disabled and the tag filter do, hands the focus to the
+ * control controlOf finds in the nearest shown row after it that holds one, else in the nearest shown row before it that holds one, else nothing moves, and a row
+ * a patch removed has no place among the rows, so nothing moves.
  */
 function focusInRows(key: string, controlOf: (row: Element) => Nullable<HTMLElement>, follow = true): void {
 
@@ -372,6 +373,7 @@ function focusInRows(key: string, controlOf: (row: Element) => Nullable<HTMLElem
       if(follow) {
 
         control.scrollIntoView({ block: "nearest" });
+        dropdowns.noteScroll();
       }
 
       return;

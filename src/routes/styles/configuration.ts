@@ -13,6 +13,7 @@ import { MEDIA } from "./widths.ts";
 import { MODIFIED_DOT_CLASS } from "../components.shared.ts";
 import { NO_TEXT_SELECTION } from "./base.ts";
 import { TAB_BAR_FOOT } from "./bar.ts";
+import { glassRules } from "./glass.ts";
 
 // The name of the container a card of settings is, whose width its rows lay out for.
 const SETTING_ROWS_CONTAINER = "setting-rows";
@@ -23,14 +24,15 @@ const NARROW_ROWS_WIDTH = "600px";
 // The room the save bar keeps above the window's foot, wider than a phone, where it stands over the window's own safe area.
 const SAVE_BAR_BOTTOM = "calc(18px + env(safe-area-inset-bottom))";
 
-// The room the save bar keeps above the phone's tab bar, from the window's foot less the tab bar's own room beneath its labels, the tallest the tab bar stands.
-const SAVE_BAR_PHONE_BOTTOM = "calc(87px + " + TAB_BAR_FOOT + ")";
+// The save bar's distance above the window's foot on a phone, where it stands above the tab bar: the tab bar's distance from that foot and its height of
+// 62.9375 pixels, and above it the room the tab bar keeps from the window's sides, 14 pixels, held at 14.0625 so the figure stays whole.
+const SAVE_BAR_PHONE_BOTTOM = "calc(77px + " + TAB_BAR_FOOT + ")";
 
 /* The room the page keeps clear at the window's foot while the save bar shows is the bar's height, measured as it stands, plus the bar's distance above the
  * window's foot, plus the ring's room. The figures the rule keeps are the height before the bar is first measured and the ring's room. That height is the
- * one-line bar's: 8px of the bar's padding above and beneath, 7px of a button's above and beneath, and a button's line, the body's 1.45 line height over the
- * control step's 13px at the default text size, which makes 48.85px, held as 49px. The ring's room is 13px, which with that height and the bar's 18px offset
- * keeps a focused control 80px above the window's foot over a one-line bar wider than a phone.
+ * one-line bar's: 8 pixels of the bar's padding above and beneath, 7 pixels of a button's above and beneath, and a button's line, the body's 1.45 line height
+ * over the control step's 13 pixels at the default text size, which makes 48.85 pixels, held as 49. The ring's room is 13 pixels, which with that height and
+ * the bar's offset of 18 pixels keeps a focused control 80 pixels above the window's foot over a one-line bar wider than a phone.
  */
 const SAVE_BAR_ONE_LINE = "49px";
 
@@ -127,17 +129,16 @@ export function generateConfigurationStyles(): string {
     ".section-content { border-top: 1px solid var(--border-hairline); background: var(--surface-disclosure); }",
 
     /* The count of unsaved settings, Discard Changes, Reset All to Defaults and Save Settings float in a bar at the window's foot, at the form's end, over the
-     * settings that scroll beneath it, on the translucent card surface the page blurs beneath, ringed as a card is. A bar wider than the window wraps its end
-     * onto a second line, the count in the secondary text beside the acts. On a phone it stands above the tab bar, which keeps the safe area's room, and
-     * elsewhere above the window's own safe area. While the bar shows, the page keeps clear at the window's foot the bar's height, however many lines the bar
-     * takes, its distance above that foot and room for the ring, so a control the keys reach in the form is scrolled to stand above the bar. The room stands
-     * on the page, the box that scrolls the form, because a browser's focus scroll honors the scroller's own scroll padding where it can pass over a control's
-     * scroll margin. On a phone the bar's distance holds the tab bar's room, so the room stands in place of the one the page keeps clear for the tab bar.
+     * settings that scroll beneath it, on the glass the page blurs beneath, at the dialog radius. A bar wider than the window wraps its end onto a second line,
+     * the count in the secondary text beside the acts. On a phone it stands above the tab bar, which floats clear of the safe area, and elsewhere above the
+     * window's own safe area. While the bar shows, the page keeps clear at the window's foot the bar's height, however many lines the bar takes, its distance
+     * above that foot and room for the ring, so a control the keys reach in the form is scrolled to stand above the bar. The room stands on the page, the box
+     * that scrolls the form, because a browser's focus scroll honors the scroller's own scroll padding where it can pass over a control's scroll margin. On a
+     * phone the bar's distance holds the tab bar's room, so the room stands in place of the one the page keeps clear for the tab bar.
      */
     ".save-bar { position: sticky; bottom: " + SAVE_BAR_BOTTOM + "; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; " +
-      "justify-content: flex-end; gap: 8px; width: fit-content; margin: 28px 0 0 auto; padding: 8px; border-radius: var(--radius-card); " +
-      "background: var(--surface-save-bar); backdrop-filter: saturate(180%) blur(20px); " +
-      "box-shadow: 0 0 0 1px var(--border-hairline), 0 1px 2px var(--shadow-card-near), 0 6px 20px var(--shadow-card-far); }",
+      "justify-content: flex-end; gap: 8px; width: fit-content; margin: 28px 0 0 auto; padding: 8px; border-radius: var(--radius-dialog); }",
+    glassRules({ fill: "regular", selector: ".save-bar", shape: "floating" }),
     ".save-bar-count { padding-inline: 8px; color: var(--text-secondary); font-size: var(--type-control); }",
     SAVE_BAR_ROOT + " { scroll-padding-bottom: " + focusRoom(SAVE_BAR_BOTTOM) + "; }",
     MEDIA.phone + " { .save-bar { bottom: " + SAVE_BAR_PHONE_BOTTOM + "; } " + SAVE_BAR_ROOT + " { scroll-padding-bottom: " + focusRoom(SAVE_BAR_PHONE_BOTTOM) +

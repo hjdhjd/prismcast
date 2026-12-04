@@ -5,20 +5,23 @@
  * channel's tint on a table no rule stripes, a column Table options turns off, the dimmed rows told apart, the marks a focused tag pill, a changed field and a
  * customized row draw, a ranked row's grip alone holding a touch, a Services row located from a login line under reduced motion, a setting saved through the
  * page, the Advanced sections' open state, the log viewer's stream and its height in the window, the login alert hidden while it names no service, the save
- * bar on each Settings subtab and the room the page keeps clear for it, every element carrying the hidden attribute left unrendered, the focus ring on every
- * control Tab reaches, each health state's color on the status display's dots and rows, the health indicator's dot and words centered in its pill, and the theme
- * control's choice with the mode it resolves the page to.
+ * bar on each Settings subtab and the room the page keeps clear for it, the glass the bars, the save bar, a menu and a toast draw and the opaque surface each
+ * draws under a preference for more contrast or for less transparency, the bars, a menu and a toast drawn opaque while Logs shows whatever the preferences,
+ * a disabled button drawn under the pointer as with the pointer away and an enabled one taking its hover, every element carrying the hidden attribute left
+ * unrendered, the focus ring on every control Tab reaches, each health state's color on the status display's dots and rows, the health indicator's dot and
+ * words centered in its pill, and the theme control's choice with the mode it resolves the page to and the theme-color tag that applies in that mode.
  * Each row asserts the page as it stands and reads no script's text, so the same rows judge the page whatever form its scripts take.
  */
 import type * as ComponentsModule from "../../src/routes/components.shared.ts";
 import type * as HandlersModule from "../../src/webui/status/handlers.ts";
 import type * as RenderModule from "../../src/webui/kit/render.ts";
+import type * as ToastModule from "../../src/webui/kit/toast.ts";
 import { CHANNELS_SUBTABS, CHANNELS_SUBTAB_GROUP, CONFIG_SUBTABS, CONFIG_SUBTAB_GROUP, MAIN_TABS, MAIN_TAB_GROUP } from "../../src/routes/root/tabGroups.shared.ts";
 import { PHONE, assertCleanLoad, emulateTouch, openChannelEditor, openRow, pageModule, reachableControls, resolveInPage, settleFrames, useChrome } from
   "./browser.helpers.ts";
 import { ROW_LOCATED_CLASS, ROW_LOCATED_MS } from "../../src/routes/root/rowLanding.shared.ts";
 import { describe, test } from "node:test";
-import { markSignInNeedsLogin, markSignInVerified } from "../../src/config/health.ts";
+import { markSignInNeedsLogin, markSignInVerified, noteChromeLaunchVersion } from "../../src/config/health.ts";
 import { ACTIONS } from "../../src/routes/clientActions.shared.ts";
 import type { BrowserRow } from "./browser.helpers.ts";
 import { CHANNEL_MENU_IDS } from "../../src/routes/config/channels/menus.shared.ts";
@@ -739,8 +742,8 @@ describe("the landing page in Chrome", () => {
     markSignInNeedsLogin({ domain, kind: "site" });
 
     const needsLogin = await read();
-    const failed = await resolveInPage(row, "color", "var(--interactive-danger)");
-    const success = await resolveInPage(row, "color", "var(--interactive-success)");
+    const failed = await resolveInPage(row, "color", "var(--status-error-text)");
+    const success = await resolveInPage(row, "color", "var(--status-success-text)");
 
     assert.deepEqual({ needsLogin, verified }, { needsLogin: { color: failed, words: "Needs login" }, verified: { color: success, words: "Verified" } },
       "each state's words compute its meaning's color");
@@ -1150,6 +1153,45 @@ describe("the landing page in Chrome", () => {
     assert.equal(alert.display, "none", "the alert computes hidden");
   });
 
+  test("each System fact's name stands on one line beside a Chrome version carrying its upgrade note, in a narrow card at a desktop's width and at a phone's",
+    async () => {
+
+      /* A launch on a version other than the kept one leaves the upgrade the System card notes under Chrome's version. The note asks for more width than a
+       * narrow card has, so the row wraps the note under the version and leaves the fact's name whole. A name's lines are counted from the boxes the browser
+       * laid its text in, one top edge to a line.
+       */
+      await using row = await openRow(chrome());
+
+      noteChromeLaunchVersion("Chrome/150.0.1000.100");
+      noteChromeLaunchVersion("Chrome/150.0.1000.200");
+
+      for(const viewport of [ { height: 900, width: 1180 }, PHONE ]) {
+
+        /* eslint-disable no-await-in-loop -- Each width is laid out and read after the one before it. */
+        await row.page.setViewport(viewport);
+        await row.load("/#overview");
+
+        const facts = await row.page.$$eval("#panel-overview .overview-system .overview-fact", (each) => each.map((fact) => {
+
+          const name = fact.querySelector("dt");
+          const text = document.createRange();
+
+          if(name) {
+
+            text.selectNodeContents(name);
+          }
+
+          return { lines: new Set(Array.from(text.getClientRects(), ({ top }) => Math.round(top))).size, name: name?.textContent ?? "",
+            noted: fact.querySelector(".overview-fact-note")?.checkVisibility() ?? false };
+        }));
+        /* eslint-enable no-await-in-loop */
+
+        assert.deepEqual(facts.filter(({ noted }) => noted).map(({ name }) => name), ["Chrome version"], "precondition at " + String(viewport.width) +
+          ": Chrome's version shows its upgrade note");
+        assert.deepEqual(facts.filter(({ lines }) => lines !== 1), [], "at " + String(viewport.width) + " every fact's name stands on one line");
+      }
+    });
+
   test("hides #settings-buttons when switching to the backup subtab; shows it on every other subtab", async () => {
 
     // The stylesheet hides the row from the config subtab's root attribute: the Backup subtab saves through its own buttons, so the save bar hides there, and
@@ -1208,6 +1250,209 @@ describe("the landing page in Chrome", () => {
     await row.page.click(".tab-btn[data-category=\"config\"]");
     await row.page.click(".subtab-btn[data-subtab=\"backup\"]");
     assert.equal((await room()).padding, 0, "on Backup the page keeps no room at the window's foot");
+  });
+
+  test("with no preference the top bar, the save bar, a menu, a toast and the phone's tab bar draw their glass, and under a preference for more contrast or for " +
+    "less transparency each draws opaque with no blur, the phone's top bar opaque in every state", async () => {
+
+    /* Chrome takes the machine's own preferences, so each state sets each preference before its load: neither held, then each held alone. On Settings' General
+     * past a phone's width the top bar, the save bar, the open health menu and a toast are read, then at a phone's width the tab bar and the top bar. With no
+     * preference held each draws its glass's fill over a blur, but for the phone's top bar, which keeps the sunken surface with no blur in every state, since a
+     * blur would make it the containing block of the tab bar it holds. Under each preference each floating surface draws the dialog's floating surface and the
+     * wide top bar the sunken one, each with no blur.
+     */
+    interface Drawn {
+
+      readonly background: string;
+      readonly blurred: boolean;
+    }
+
+    const states = [ { contrast: "no-preference", glass: true, transparency: "no-preference" }, { contrast: "more", glass: false, transparency: "no-preference" },
+      { contrast: "no-preference", glass: false, transparency: "reduce" } ] as const;
+
+    // Each surface by the width it is read at and its selector, with the fill its glass draws, none for the phone's top bar, and the surface it draws opaque.
+    const surfaces = [
+      { at: "wide", fill: "--glass-fill-bar", opaque: "--surface-sunken", selector: ".header" },
+      { at: "wide", fill: "--glass-fill", opaque: "--surface-overlay", selector: "#settings-buttons" },
+      { at: "wide", fill: "--glass-fill-dense", opaque: "--surface-overlay", selector: "#health-popover-menu" },
+      { at: "wide", fill: "--glass-fill-dense", opaque: "--surface-overlay", selector: "#toast-container .toast" },
+      { at: "phone", fill: "--glass-fill", opaque: "--surface-overlay", selector: ".tab-bar" },
+      { at: "phone", fill: null, opaque: "--surface-sunken", selector: ".header" }
+    ] as const;
+
+    for(const { contrast, glass, transparency } of states) {
+
+      /* eslint-disable no-await-in-loop -- Each state is read on a row of its own in turn. */
+      await using row = await openRow(chrome());
+
+      await row.page.emulateMediaFeatures([ { name: "prefers-contrast", value: contrast }, { name: "prefers-reduced-transparency", value: transparency } ]);
+      await row.load("/#config/settings");
+
+      await using toasts = await pageModule<typeof ToastModule>(row, "webui/kit/toast.js");
+      const state = "with prefers-contrast " + contrast + " and prefers-reduced-transparency " + transparency;
+      const readAt = async (width: "phone" | "wide"): Promise<[ string, Drawn ][]> => Promise.all(surfaces.filter(({ at }) => at === width)
+        .map(async ({ at, selector }): Promise<[ string, Drawn ]> => [ at + " " + selector, await row.page.$eval(selector, (surface) => {
+
+          const style = getComputedStyle(surface);
+
+          return { background: style.backgroundColor, blurred: style.backdropFilter !== "none" };
+        }) ]));
+
+      assert.deepEqual(await row.page.evaluate(() => [ matchMedia("(prefers-contrast: more)").matches, matchMedia("(prefers-reduced-transparency: reduce)").matches ]),
+        [ contrast === "more", transparency === "reduce" ], "precondition " + state + ": the page reads the preferences");
+
+      await row.page.click("#health-popover-toggle");
+      await row.page.waitForSelector("#health-popover-menu:popover-open");
+      await row.page.evaluate((module) => { module.showToast("A toast on the glass.", { duration: 0 }); }, toasts);
+
+      const readings = await readAt("wide");
+
+      await row.page.setViewport(PHONE);
+      await settleFrames(row);
+      readings.push(...await readAt("phone"));
+
+      const expected = await Promise.all(surfaces.map(async ({ at, fill, opaque, selector }): Promise<[ string, Drawn ]> => [ at + " " + selector,
+        ((fill !== null) && glass) ? { background: await resolveInPage(row, "background-color", "var(" + fill + ")"), blurred: true } :
+          { background: await resolveInPage(row, "background-color", "var(" + opaque + ")"), blurred: false } ]));
+      /* eslint-enable no-await-in-loop */
+
+      assert.deepEqual(Object.fromEntries(readings), Object.fromEntries(expected), state + ", each surface draws " + (glass ? "its glass's fill over a blur" :
+        "opaque with no blur") + ", and the phone's top bar the sunken surface with no blur");
+    }
+  });
+
+  test("with no preference held, on Logs the top bar past a phone's width, a menu, a toast and the phone's tab bar draw opaque with no blur, and on another " +
+    "tab the bars draw their glass", async () => {
+
+    /* The log viewer, dark in every mode, scrolls under each of these surfaces while Logs shows, so each draws opaque there whatever the preferences. With
+     * neither preference held, Logs is read past a phone's width with the health menu open and a toast raised, as the glass row opens and raises them: the top
+     * bar against the sunken surface and the menu and the toast against the dialog's floating surface, then the tab bar at a phone's width against the floating
+     * surface, each with no blur. A press on another tab then reads the tab bar at a phone's width and the top bar past it on their glass's fill over a blur. The
+     * glass row holds the menu and the toast on their glass on another tab.
+     */
+    interface Drawn {
+
+      readonly background: string;
+      readonly blurred: boolean;
+    }
+
+    await using row = await openRow(chrome());
+
+    await row.page.emulateMediaFeatures([ { name: "prefers-contrast", value: "no-preference" }, { name: "prefers-reduced-transparency", value: "no-preference" } ]);
+    await row.load("/#logs");
+
+    await using toasts = await pageModule<typeof ToastModule>(row, "webui/kit/toast.js");
+    const wide = { height: 900, width: 1280 };
+    const read = async (selector: string): Promise<Drawn> => row.page.$eval(selector, (surface) => {
+
+      const style = getComputedStyle(surface);
+
+      return { background: style.backgroundColor, blurred: style.backdropFilter !== "none" };
+    });
+    const drawn = async (token: string, blurred: boolean): Promise<Drawn> => ({ background: await resolveInPage(row, "background-color", "var(" + token + ")"),
+      blurred });
+    const shows = async (): Promise<string | null> => row.page.evaluate((attribute) => document.documentElement.getAttribute(attribute), MAIN_TAB_GROUP.attribute);
+
+    assert.deepEqual(await row.page.evaluate(() => [ matchMedia("(prefers-contrast: more)").matches, matchMedia("(prefers-reduced-transparency: reduce)").matches ]),
+      [ false, false ], "precondition: the page holds neither preference");
+    assert.equal(await shows(), "logs", "precondition: the page shows Logs");
+
+    await row.page.setViewport(wide);
+    await row.page.click("#health-popover-toggle");
+    await row.page.waitForSelector("#health-popover-menu:popover-open");
+    await row.page.evaluate((module) => { module.showToast("A toast over the log viewer.", { duration: 0 }); }, toasts);
+
+    const onLogs = { header: await read(".header"), menu: await read("#health-popover-menu"), toast: await read("#toast-container .toast") };
+
+    await row.page.keyboard.press("Escape");
+    await row.page.setViewport(PHONE);
+    await settleFrames(row);
+
+    const tabBarOnLogs = await read(".tab-bar");
+
+    assert.deepEqual({ ...onLogs, tabBar: tabBarOnLogs }, { header: await drawn("--surface-sunken", false), menu: await drawn("--surface-overlay", false),
+      tabBar: await drawn("--surface-overlay", false), toast: await drawn("--surface-overlay", false) }, "on Logs the top bar past a phone's width draws the " +
+      "sunken surface, and the menu, the toast and the phone's tab bar the dialog's floating surface, each with no blur");
+
+    await row.page.click(".tab-bar .tab-btn[data-category=\"overview\"]");
+    await settleFrames(row);
+
+    assert.equal(await shows(), "overview", "precondition: the press opens another tab");
+
+    const tabBar = await read(".tab-bar");
+
+    await row.page.setViewport(wide);
+    await settleFrames(row);
+
+    assert.deepEqual({ header: await read(".header"), tabBar }, { header: await drawn("--glass-fill-bar", true), tabBar: await drawn("--glass-fill", true) },
+      "on another tab the top bar past a phone's width and the phone's tab bar draw their glass's fill over a blur");
+  });
+
+  test("a disabled button draws under the pointer as it does with the pointer away, its fill and its wash alike, and an enabled one takes its hover", async () => {
+
+    /* A button's look takes its hover on an enabled button alone. Under a reduced-motion preference each transition jumps to its end, so a reading taken once
+     * the pointer has moved is the look the button settles on. Save Settings while nothing waits to be saved and Reset to Service Order on a channel with no
+     * order of its own, which Edit Channel's Sources tab shows, are disabled, and each reads the same with the pointer away and over it. Save Settings once a
+     * field is edited takes the primary look's hover fill, and Reset All to Defaults the hover wash.
+     */
+    interface Look {
+
+      readonly background: string;
+      readonly disabled: boolean;
+      readonly image: string;
+    }
+
+    await using row = await openRow(chrome());
+
+    await row.page.emulateMediaFeatures([{ name: "prefers-reduced-motion", value: "reduce" }]);
+    await row.load("/#config/settings");
+
+    const save = "#save-btn";
+    const resetAll = "#settings-buttons [data-click-action=\"" + ACTIONS.resetAllToDefaults + "\"]";
+    const read = async (selector: string): Promise<Look> => row.page.$eval(selector, (button) => {
+
+      const style = getComputedStyle(button);
+
+      return { background: style.backgroundColor, disabled: (button as HTMLButtonElement).disabled, image: style.backgroundImage };
+    });
+    const pointed = async (selector: string): Promise<{ away: Look; over: Look }> => {
+
+      await row.page.mouse.move(0, 0);
+      await settleFrames(row);
+
+      const away = await read(selector);
+
+      await row.page.hover(selector);
+      await settleFrames(row);
+
+      return { away, over: await read(selector) };
+    };
+    const saveWaiting = await pointed(save);
+    const reset = await pointed(resetAll);
+
+    await row.page.$eval("#hdhr-friendlyName", (field) => {
+
+      (field as HTMLInputElement).value = "An Edited Tuner";
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await settleFrames(row);
+
+    const saveEdited = await pointed(save);
+    const hoverFill = await resolveInPage(row, "background-color", "var(--interactive-primary-hover)");
+    const wash = await resolveInPage(row, "background-image", "linear-gradient(var(--surface-quiet), var(--surface-quiet))");
+
+    await row.load("/#channels");
+    await openChannelEditor(row);
+    await row.page.click("#channel-editor .channel-editor-tab[data-editor-tab=\"sources\"]");
+    await settleFrames(row);
+
+    const order = await pointed("#channel-editor [data-click-action=\"" + ACTIONS.resetSourceRows + "\"]");
+
+    assert.deepEqual([ saveWaiting.away.disabled, order.away.disabled, saveEdited.away.disabled, reset.away.disabled ], [ true, true, false, false ],
+      "precondition: Save Settings with nothing waiting and Reset to Service Order are disabled, and Save Settings after an edit and Reset All to Defaults enabled");
+    assert.deepEqual({ order: order.over, save: saveWaiting.over }, { order: order.away, save: saveWaiting.away }, "a disabled button draws under the pointer " +
+      "as it does with the pointer away");
+    assert.deepEqual({ reset: reset.over.image, save: saveEdited.over.background }, { reset: wash, save: hoverFill }, "an enabled button takes its hover");
   });
 
   test("every element carrying the hidden attribute stays unrendered on each tab and subtab, with Edit Channel, the source panel and each dialog open, and on the " +
@@ -1681,12 +1926,13 @@ describe("the theme control in Chrome", () => {
     assert.deepEqual(await readTheme(row), { attribute: null, shown: ["Theme: Auto"], stored: null }, "a cleared storage reads as Auto");
   });
 
-  test("Light and Dark chosen through the theme control each resolve the page's surface and text to that mode's side of their tokens, and the two " +
-    "differ", async () => {
+  test("Light and Dark chosen through the theme control each resolve the page's surface and text to that mode's side of their tokens, the two differ, and " +
+    "the one theme-color tag that applies in each carries the color Chrome paints the page's background in", async () => {
 
     /* The page's surface and text are read as the choice resolves them, then again with the root's color scheme set to the mode in its own style, which resolves
      * every token to that mode's side as Chrome does whatever the stylesheet's layers say, so the readings agree only when the choice reaches the page through
-     * the theme's layer.
+     * the theme's layer. In each mode the theme-color tag whose media query matches is read against the body's background as Chrome paints it, drawn into a
+     * canvas of one pixel and read back in sRGB, each channel within one step of the tag's.
      */
     await using row = await openRow(chrome());
 
@@ -1710,21 +1956,46 @@ describe("the theme control in Chrome", () => {
 
         return { chosen, side };
       }, mode);
+    const readTag = async (): Promise<{ applying: number; painted: number[]; tag: number[] }> => row.page.evaluate(() => {
+
+      const applying = Array.from(document.querySelectorAll<HTMLMetaElement>("meta[name=\"theme-color\"]")).filter((tag) => window.matchMedia(tag.media).matches);
+      const canvas = Object.assign(document.createElement("canvas"), { height: 1, width: 1 });
+      const context = canvas.getContext("2d");
+      const hex = applying[0]?.content ?? "";
+
+      if(context) {
+
+        context.fillStyle = getComputedStyle(document.body).backgroundColor;
+        context.fillRect(0, 0, 1, 1);
+      }
+
+      return { applying: applying.length, painted: Array.from(context?.getImageData(0, 0, 1, 1).data.slice(0, 3) ?? []),
+        tag: [ 1, 3, 5 ].map((at) => Number.parseInt(hex.slice(at, at + 2), 16)) };
+    });
 
     await row.load("/");
     await row.page.click("#theme-toggle");
     assert.equal((await readTheme(row)).attribute, "light", "precondition: a click chooses Light");
 
     const light = await read("light");
+    const lightTag = await readTag();
 
     await row.page.click("#theme-toggle");
     assert.equal((await readTheme(row)).attribute, "dark", "precondition: the next chooses Dark");
 
     const dark = await read("dark");
+    const darkTag = await readTag();
 
     assert.deepEqual(light.chosen, light.side, "Light resolves the page's surface and text to the light side of their tokens");
     assert.deepEqual(dark.chosen, dark.side, "Dark resolves them to the dark side");
     assert.notEqual(light.chosen.surface, dark.chosen.surface, "the page's surface differs between the modes");
     assert.notEqual(light.chosen.text, dark.chosen.text, "and so does its text");
+
+    for(const [ mode, reading ] of [ [ "light", lightTag ], [ "dark", darkTag ] ] as const) {
+
+      assert.deepEqual({ applying: reading.applying, matches: (reading.painted.length === 3) && reading.painted.every((channel, at) => Math.abs(channel -
+        (reading.tag[at] ?? Number.NaN)) <= 1) }, { applying: 1, matches: true }, "in " + mode + " mode one theme-color tag applies, its color the one Chrome " +
+        "paints the page's background in, " + JSON.stringify(reading));
+    }
   });
 });
