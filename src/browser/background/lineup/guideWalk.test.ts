@@ -4,6 +4,7 @@
  * URL, so the row names a guide on a registered provider's domain and sets a stub preparer on that provider's strategy entry for the row's duration, the entry the
  * registry already holds, since the provider declares no preparer of its own and the registry has no registration call.
  */
+
 import type { Browser, Page } from "puppeteer-core";
 import type { GuideLineup, ProviderModule } from "../../../types/index.ts";
 import { describe, test } from "node:test";

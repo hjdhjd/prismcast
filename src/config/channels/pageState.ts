@@ -2,6 +2,7 @@
  *
  * pageState.ts: The channel page's state in the configuration file: the disabled predefined channels, the display preferences and the setup flags.
  */
+
 import { CONFIG, writeProcessFields } from "../settings/configuration.ts";
 import type { ChannelSortField, SortDirection } from "../../types/index.ts";
 import type { ListChange } from "./store/writeRecords.ts";

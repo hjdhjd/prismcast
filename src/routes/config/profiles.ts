@@ -2,6 +2,7 @@
  *
  * profiles.ts: Service profile UI and route handlers for the PrismCast configuration interface.
  */
+
 import { ACTIONS, actionAttribute } from "../kit/clientActions.shared.ts";
 import type { DomainConfig, SiteProfile } from "../../types/index.ts";
 import type { Express, Request, Response } from "express";

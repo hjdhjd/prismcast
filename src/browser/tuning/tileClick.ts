@@ -2,6 +2,7 @@
  *
  * tileClick.ts: Tile click channel selection strategy for multi-channel live TV sites.
  */
+
 import type { ChannelSelectionProfile, ChannelSelectorResult, ChannelStrategyEntry, ClickTarget, GuideRunOptions, Nullable } from "../../types/index.ts";
 import { LOG, evaluateWithAbort } from "../../utils/index.ts";
 import { CONFIG } from "../../config/settings/configuration.ts";

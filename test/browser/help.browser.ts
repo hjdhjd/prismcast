@@ -5,6 +5,7 @@
  * search narrows the list to the pieces that hold it, whichever apostrophe it is spelled with, and a hint's link elsewhere in the interface opens the piece it
  * names.
  */
+
 import { HELP_PIECE_GROUP, MAIN_TAB_GROUP, panelIdOf } from "../../src/routes/root/tabGroups.shared.ts";
 import { describe, test } from "node:test";
 import { openRow, settleFrames, useChrome } from "./browser.helpers.ts";

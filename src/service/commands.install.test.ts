@@ -5,6 +5,7 @@
  * in commands.test.ts; lifecycle handlers (start/stop/restart) plus printServiceUsage literal and handleServiceCommand literal live in commands.lifecycle.test.ts;
  * handleStatus literal lives in commands.status.test.ts.
  */
+
 import { describe, test } from "node:test";
 import { handleInstall, handleUninstall } from "./commands.ts";
 import { makeContextHarness, makeFakeGenerator } from "./commands.helpers.ts";

@@ -6,6 +6,7 @@
  * tests from the cache tests in probe.test.ts so each file stays under the per-file line guideline. The tests substitute globalThis.fetch with
  * mock.method to feed synthetic master/variant/key responses without ever touching the network.
  */
+
 /* eslint-disable sort-keys -- fixture route maps are ordered by HLS resolution chain (master -> variant -> key), not alphabetical key strings, so the logical
  * dependency direction is visible to readers. */
 import type { PipelineShape, ProbeCacheIdentity } from "./probe.ts";

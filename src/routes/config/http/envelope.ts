@@ -16,6 +16,7 @@
  * A route whose store write finds the record it names gone throws this module's not-found refusal from inside the write, which writes nothing and answers 404
  * through sendErrorResponse.
  */
+
 import { CONFLICT_STATUS, SERVER_FAILURE_STATUS } from "./envelope.shared.ts";
 import type { ErrorBody, ErrorEnvelope, ErrorPayload, ServiceWarning, SuccessEnvelope } from "./envelope.shared.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";

@@ -2,6 +2,7 @@
  *
  * channelSort.ts: Channel table sort key extraction and the one sort that orders channels by those keys.
  */
+
 import type { ChannelSortField, ResolvedChannel, SortDirection } from "../../types/index.ts";
 import { getChannelServiceLabel, getEffectiveOrder, getSourceLabel } from "../services/services.ts";
 import { compareChannels } from "./channelSort.shared.ts";

@@ -2,6 +2,7 @@
  *
  * streamDeps.ts: The dependency set a stream's setup runs on, and its production default.
  */
+
 import type { Clock } from "homebridge-plugin-utils";
 import type { TabReplacementDeps } from "./replacementCapture.ts";
 import { attemptNativeStreaming } from "../../native/coordinator.ts";

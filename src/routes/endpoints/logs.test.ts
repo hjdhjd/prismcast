@@ -6,6 +6,7 @@
  * "file"), the console-mode short-circuit (no file read), and the SSE handshake (headers, immediate flush). Live SSE event delivery is covered by the
  * logEmitter.test.ts suite; we only test the route's subscription wiring here.
  */
+
 import type { Express, Request, Response } from "express";
 import { MAX_LOG_ENTRIES, setupLogsEndpoint } from "./logs.ts";
 import { after, before, describe, test } from "node:test";

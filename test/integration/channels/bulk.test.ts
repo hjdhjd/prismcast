@@ -4,6 +4,7 @@
  * to all visible channels, hdhr-bulk toggles HDHomeRun inclusion across the visible set, and bulk-tags applies tag operations to the visible set. The unit
  * tier covers the validation surface; this suite verifies the bulk operations actually mutate the persisted state across many channels in one transaction.
  */
+
 import { bootApp, createIntegrationContext, initializePersistence, postJson, readPersistedJson } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";

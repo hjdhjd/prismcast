@@ -4,6 +4,7 @@
  * rigor as production code - a bug in the backend would cascade through every dependent test, masking or fabricating failures. The tests assert every operation's
  * contract: presence/absence semantics, ENOENT shape, mtime monotonicity, override-takes-precedence-over-default, and the StorageBackend surface conformance.
  */
+
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { makeMemoryStorageBackend } from "./persistence.helpers.ts";

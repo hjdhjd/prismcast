@@ -4,6 +4,7 @@
  * name every route the booted app registers, each in one of them, and name no route the app does not register, so a route added with no decision on its
  * documentation fails here, and so does a documented row whose route is gone.
  */
+
 import { INTERNAL_ROUTES, apiRoutes } from "../../../src/routes/root/help/apiReference.ts";
 import { bootApp, createIntegrationContext, initializePersistence, registeredRoutes } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";

@@ -6,6 +6,7 @@
  * syncWindowVisibility accessor rather than CDP, so the happy path runs with no real browser, target, or CDP session involved, and the fake accessor is where the
  * order of the transition to the active state against the sync is observed.
  */
+
 import type { Browser, Page } from "puppeteer-core";
 import { DOCUMENT_LOAD_CEILING_MS, NAVIGATION_RELEASE_MARGIN_MS } from "../page/navigation.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";

@@ -16,6 +16,7 @@
  * The census's stated boundary is the reads no static census can see: a dynamic path read through a computed key, and a configuration-layer function that
  * returned a next-stream leaf to a stream module. The configuration layer is exempt by role, as the owner of merging, normalizing and displaying every leaf.
  */
+
 import { describe, test } from "node:test";
 import { CONFIG_METADATA } from "./settingsCatalog.ts";
 import assert from "node:assert/strict";

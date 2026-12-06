@@ -2,6 +2,7 @@
  *
  * pageData.ts: The page's one reading of the JSON the server writes into it, a data block or an element's attribute.
  */
+
 import { attributeOf, pageElement } from "./dom.ts";
 import type { DataBlock } from "../../routes/kit/dataBlock.shared.ts";
 

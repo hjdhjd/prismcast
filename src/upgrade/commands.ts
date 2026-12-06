@@ -11,6 +11,7 @@
  * the WHEN: ordering the detection-and-version-check phase, deciding whether to run anything at all, and choosing what to print and whether to exit based on
  * the lifecycle's outcome. The two responsibilities are isolated so neither layer needs to know about the other's edge cases.
  */
+
 import type { InstallInfo, NonUpgradeableInstallInfo } from "./detection.ts";
 import { getPackageVersion, isVersionLessThan, normalizeVersion } from "../utils/version.ts";
 import type { Nullable } from "../types/index.ts";

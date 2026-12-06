@@ -5,6 +5,7 @@
  * seeds the process's debug filter for itself and puts back the filter the file started with afterwards, as the route's unit suite does, and each asserts the
  * page as it stands, so the same rows judge the page whatever form its script takes.
  */
+
 import { CATEGORIES, EXCLUDED, GROUP, STANDALONE } from "../helpers/debug.helpers.ts";
 import { assertCleanLoad, openRow, useChrome } from "./browser.helpers.ts";
 import { describe, test } from "node:test";

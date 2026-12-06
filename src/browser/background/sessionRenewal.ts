@@ -2,6 +2,7 @@
  *
  * sessionRenewal.ts: Provider session renewal for PrismCast, keeping a short-lived sign-in alive between tunes.
  */
+
 import { LOG, assertNever, evaluateWithAbort, extractDomain, formatError, isGracefulShutdown, pollUntil, runOutsideStreamContext } from "../../utils/index.ts";
 import { createDiscoveryPage, syncWindowVisibility } from "../window/sharedWindow.ts";
 import { getCaptureImpairment, getCurrentBrowser, isBrowserConnected } from "../chrome/browserAccess.ts";

@@ -3,6 +3,7 @@
  * toasts.ts: The rules of the components layer for the toast host and its toasts: the one surface every kind draws on, the glyph that tells a toast's kind,
  * the spinner a toast standing for work under way draws in the glyph's place, the action and the close, and a toast's entrance and exit.
  */
+
 import { TOAST_ACTION_CLASS, TOAST_BUSY_CLASS, TOAST_EXIT_CLASS, TOAST_SHOWN_CLASS } from "../../kit/components.shared.ts";
 import { MEDIA } from "../widths.ts";
 import { ON_LOGS } from "../pages/logs.ts";

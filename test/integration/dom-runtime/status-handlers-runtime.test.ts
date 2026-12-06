@@ -29,6 +29,7 @@
  *   - When a runtime rule reveals a real bug, assert current (buggy) behavior with a FIX-PENDING comment showing exactly which assertion to flip post-fix.
  *     Do NOT fix the production module in this suite - fixes are a separate authorized arc.
  */
+
 import type { BrowseLoginCardUpdate, LoginAlertView } from "../../../src/routes/root/loginAlert.shared.ts";
 import type { ClientExternals, ClientState, HandlerContext, SnapshotView, StreamRecord, StreamView, SystemView } from "../../../src/webui/status/handlers.ts";
 import type { SourceAttemptStatus, StreamRemoval } from "../../../src/streaming/statusEmitter.shared.ts";

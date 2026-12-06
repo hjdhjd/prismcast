@@ -6,6 +6,7 @@
  * exercised end-to-end by the panel route handlers; we test only that they return non-empty strings and include the expected key fragments rather than diffing
  * the full markup.
  */
+
 import { OPTIONAL_COLUMNS, VALID_OPTIONAL_COLUMNS, buildChannelTablePatch, buildChannelTableState, generateChannelRowHtml, generateChannelToolbar,
   generateChannelsPanel, generateTagFilterContent, generateTagManagerBody } from "./table.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";

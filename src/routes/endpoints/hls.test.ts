@@ -6,6 +6,7 @@
  * be reachable, and an unknown channel name must produce a non-2xx response without crashing. The deeper handler logic is tested in streaming/requests/hls.test.ts via
  * validateChannel.
  */
+
 import { after, before, describe, test } from "node:test";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";

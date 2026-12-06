@@ -2,6 +2,7 @@
  *
  * migrations.ts: The channels file's schema version and the migrations that bring a file up to it.
  */
+
 import type { Channel, StoredChannelMap } from "../../../types/index.ts";
 import type { Migration, MigrationNote } from "../../persistence.ts";
 import { buildResolvedCanonicals, classifyEntry, filterToDeltaSurface, resolveVariant } from "../channelResolution.ts";

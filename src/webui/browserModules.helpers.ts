@@ -7,6 +7,7 @@
  * restating either: the page's project, src/webui/tsconfig.json, names the files the browser runs, and the build's project, tsconfig.build.json, the options the
  * build compiles them under.
  */
+
 import path from "node:path";
 import { readFile } from "node:fs/promises";
 import ts from "typescript";

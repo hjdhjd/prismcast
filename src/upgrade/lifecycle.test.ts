@@ -7,6 +7,7 @@
  * equality against the script's lines written out in this file and in powershell.helpers.ts, with a running service's PIDs, so a line the composition from
  * the shared fragments drops, adds or reorders fails that row along with any literal out of place.
  */
+
 import { UPGRADE_LIFECYCLES, performUpgrade, selectLifecycle } from "./lifecycle.ts";
 import type { UpgradeLifecycleContext, UpgradeRunResult } from "./lifecycle.ts";
 import { describe, test } from "node:test";

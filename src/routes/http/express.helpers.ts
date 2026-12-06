@@ -15,6 +15,7 @@
  * the call shape; middleware bodies are never executed because we only retain the final handler reference. The stub returns itself from each method so chaining
  * works.
  */
+
 import type { Request, Response } from "express";
 import { mock } from "node:test";
 

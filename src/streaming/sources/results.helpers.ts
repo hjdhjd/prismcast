@@ -3,6 +3,7 @@
  * results.helpers.ts: Test-only fixtures the delivered-size recorder's suite and the registration suite share: the predefined channel their rows name, the size they
  * record as delivered, and the domain a source's learned size is held to.
  */
+
 import type { PixelSize } from "../../types/index.ts";
 import assert from "node:assert/strict";
 import { getSourceDomain } from "../../config/services/services.ts";

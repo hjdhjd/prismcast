@@ -4,6 +4,7 @@
  * (currentUserAgent), mutated through the setter; tests reset it between cases. The fetch boundary is replaced via mock.method on globalThis so we can
  * inspect the URL/headers passed to fetch without making real network calls.
  */
+
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import { chromeFetch, getChromeUserAgent, setChromeUserAgent } from "./chromeFetch.ts";
 import assert from "node:assert/strict";

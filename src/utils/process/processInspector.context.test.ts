@@ -6,6 +6,7 @@
  * representative synthetic fixtures, with no /proc, ps, or PowerShell invoked for them. The factory gets a smoke test that does reach the host's real lister
  * once, because the contract worth asserting is that the platform wiring produces a populated table rather than an empty one.
  */
+
 import { createDefaultProcessInspectorContext, parseLinuxProcCmdline, parseLinuxProcStat, parseMacOsPsOutput,
   parseWindowsProcessJson } from "./processInspector.context.ts";
 import { describe, test } from "node:test";

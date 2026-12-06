@@ -2,6 +2,7 @@
  *
  * segmented.ts: The rules of the components layer for the segmented control the subtab bars, the channel editor's tabs and the log viewer's level draw as.
  */
+
 import { CHANNELS_SUBTAB_GROUP, CONFIG_SUBTAB_GROUP } from "../../root/tabGroups.shared.ts";
 import { EDITOR_TABS } from "../../config/channels/editor.shared.ts";
 import { selectedButtonSelector } from "../frame.ts";

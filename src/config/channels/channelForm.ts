@@ -11,6 +11,7 @@
  * testable, typed, and discoverable. This file imports from userChannels.ts, tags.ts and tagRegistry.ts but none of them imports it, so adding new comparisons here never
  * creates a circular dependency.
  */
+
 import type { ChannelDelta, ResolvedChannel } from "../../types/index.ts";
 import { getChannelEffectiveTags } from "./tagRegistry.ts";
 import { getEffectiveHdhrEnabled } from "./userChannels.ts";

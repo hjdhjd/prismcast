@@ -10,6 +10,7 @@
  * dispatches its own load in the turn its setup ends, before any wait, and the guard, which hears one load, hears the row's. Each guard row stands the page's
  * reload in with a counter, so no row reloads the synthetic page.
  */
+
 import { describe, test } from "node:test";
 import { glob, readFile } from "node:fs/promises";
 import type { DisposableDomTestContext } from "../../helpers/dom.helpers.ts";

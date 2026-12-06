@@ -12,6 +12,7 @@
  * above the smallest preset, so a surface beneath it is a layout no guide walk has run on, and a channel that delivers less is captured at that floor instead.
  * The floor is read from the preset table rather than restated here, so it follows the table.
  */
+
 import type { Nullable, PixelSize } from "../types/index.ts";
 import { getPresetViewportFor, getSmallestPresetViewport } from "./settings/presets.ts";
 import type { CaptureSurfaceReason } from "./captureSurface.shared.ts";

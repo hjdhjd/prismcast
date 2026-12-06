@@ -16,6 +16,7 @@
  * The API is deliberately small. `raw` is the lone escape hatch, used for handoff to subprocess cwd (the npm-local resolver's packageDir) and for display. Every
  * other operation is a structural query or platform-aware composition, so strategy authors never need to reason about separators or case-folding rules.
  */
+
 import path from "node:path";
 
 /**

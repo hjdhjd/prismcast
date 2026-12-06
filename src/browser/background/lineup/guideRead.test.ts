@@ -3,6 +3,7 @@
  * guideRead.test.ts: The precacheService rows run a walk over a provider built on a real cache and the shared draft walk, and read the lineup it holds
  * while the walk runs and after.
  */
+
 import type { Browser, Page } from "puppeteer-core";
 import type { DiscoveredChannel, GuideLineup, ProviderModule } from "../../../types/index.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";

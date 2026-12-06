@@ -3,6 +3,7 @@
  * launchGovernor.test.ts: Unit tests for the browser relaunch governor - the loop-safe CLOSED/OPEN/HALF-OPEN decision core. The functions take `now` as a
  * parameter (the same shape as the per-stream circuit breaker), so these tests are fully deterministic with literal timestamps and need no timer mocking.
  */
+
 import { canAttemptLaunch, createLaunchGovernorState, noteCaptureReady, noteLaunchFailure, noteReadinessLost,
   noteSustainedHealth } from "./launchGovernor.ts";
 import { describe, test } from "node:test";

@@ -2,6 +2,7 @@
  *
  * mp4Parser.ts: Low-level MP4 box parsing for PrismCast.
  */
+
 import type { Nullable } from "../../types/index.ts";
 
 /* MP4 files consist of a sequence of "boxes" (also called "atoms"). Each box has a simple structure:

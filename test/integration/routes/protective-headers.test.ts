@@ -9,6 +9,7 @@
  * every route registered after it, whatever the route's method, so a route's place in the router is its proof. The server's own outbound fetch is refused inside
  * each row that asks every GET route, so a route that reads the npm registry or the changelog reaches no other machine.
  */
+
 import type { BootedApp, IntegrationContext } from "../../helpers/integration.helpers.ts";
 import { PROTECTIVE_HEADERS, writeProtectiveHeaders } from "../../../src/routes/http/protectiveHeaders.ts";
 import { bootApp, createIntegrationContext, initializePersistence } from "../../helpers/integration.helpers.ts";

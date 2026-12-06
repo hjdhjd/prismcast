@@ -7,6 +7,7 @@
  * findWindowsServiceProcesses over process tables written out here; an install row reads, in the fake's call log, the installed launcher's read ahead of the
  * new launcher's write; and the launcher's ArgumentList line is read by exact equality for an entry point with a space in it.
  */
+
 import { definitionFixture, makeFakeIO } from "./generators.helpers.ts";
 import { describe, test } from "node:test";
 import { execFileAlwaysSucceeds, firstOf, makeExecFileError, nthOf } from "../testing.helpers.ts";

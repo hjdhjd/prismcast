@@ -4,6 +4,7 @@
  * parser, each row linted as a named file so the rule's reading of its own scope and its resolution of a relative source against the file's directory are each
  * exercised, every shape in both polarities.
  */
+
 import { describe, test } from "node:test";
 import { RuleTester } from "eslint";
 // @ts-expect-error - eslint.config.mjs has no .d.ts companion, so TS can't infer a type for the named export. RuleTester validates the rule shape at runtime.

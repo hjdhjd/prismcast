@@ -23,6 +23,7 @@
  * corrupt MAIN FILE on disk." A mocked parser failure would skip the framework's actual fs.readFile and fs.copyFile chain - the production code path. Real
  * file corruption exercises every layer: byte read, parse attempt, recovery path, atomic temp+rename of restored content, post-recovery mutate.
  */
+
 import { CONFIG, initializeConfiguration } from "../../../src/config/settings/configuration.ts";
 import { createIntegrationContext, initializePersistence, pathInDataDir, readPersistedJson } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";

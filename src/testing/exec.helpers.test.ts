@@ -4,6 +4,7 @@
  * promisified node:child_process.execFile contract, including both encoding branches (string default, Buffer for encoding: "buffer" callers) so production
  * unpackers can exercise both. Coverage asserts the success/failure/encoding branches plus the strict-key-miss behavior of execFileFromMap.
  */
+
 import { bufferOrStringToString, execFileAlwaysSucceeds, execFileFromMap, makeExecFileError } from "./exec.helpers.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";

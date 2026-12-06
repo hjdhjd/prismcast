@@ -12,6 +12,7 @@
  *     array is empty.
  *   - transformChannelTags: no-op skip via isDeepStrictEqual on sorted tags + null-empty-tags branch.
  */
+
 import { createIntegrationContext, initializePersistence, readPersistedJson, writePersistedJson } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
 import { disablePredefinedChannels, enablePredefinedChannels, markSetupCompleted, mutateChannelDisplayPrefs } from "../../../src/config/channels/pageState.ts";

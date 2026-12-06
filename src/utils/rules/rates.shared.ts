@@ -3,6 +3,7 @@
  * rates.shared.ts: The words a stream's rate, its resolution, a native variant's quality and a memory figure read in, which the server's log and the page's
  * stream detail read.
  */
+
 import type { Nullable } from "../../types/common.shared.ts";
 import type { VIDEO_BITRATE_MODES } from "../../types/config.shared.ts";
 

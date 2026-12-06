@@ -19,6 +19,7 @@
  * precondition. The no-variant branches stay in preroll.test.ts, which needs the cache empty for the whole file, and the boot's side-by-side encode of the
  * preset's baseline and HEVC variants stays in preroll.boot.test.ts, whose own process starts with neither variant ready.
  */
+
 import type { Config, PixelSize } from "../../types/index.ts";
 import type { GatedPrerollEncoder, GatedPrerollRun } from "./preroll.helpers.ts";
 import { LOG, formatResolution, setGracefulShutdown } from "../../utils/index.ts";

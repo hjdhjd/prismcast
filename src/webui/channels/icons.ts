@@ -2,6 +2,7 @@
  *
  * icons.ts: The drawing of every service icon the server rendered into the page as it loads. The server draws each channel logo into its row itself.
  */
+
 import { processServiceDisplays } from "../kit/render.ts";
 
 /**

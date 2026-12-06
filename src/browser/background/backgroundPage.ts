@@ -2,6 +2,7 @@
  *
  * backgroundPage.ts: The guarded background page and its held-page records.
  */
+
 import { DOCUMENT_LOAD_CEILING_MS, loadDocument } from "../page/navigation.ts";
 import type { Nullable, ResolvedSiteProfile } from "../../types/index.ts";
 import { boundedWait, withEvaluateBound } from "../../utils/index.ts";

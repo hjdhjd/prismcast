@@ -8,6 +8,7 @@
  * what prove the phrase matching is not a word search - the error names isNavigationTimeoutError and isAbortError read, and the class and message
  * isProtocolTimeoutError reads together, against Puppeteer's own protocol timeout and the look-alikes that carry only one of the two.
  */
+
 import { describe, test } from "node:test";
 import { formatError, formatErrorChain, isAbortError, isNavigationTimeoutError, isPageDeathError, isProtocolTimeoutError, isSessionClosedError,
   someInErrorChain, stripTrailingPunctuation, toError } from "./errors.ts";

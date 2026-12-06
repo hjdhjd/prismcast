@@ -5,6 +5,7 @@
  * block additionally via beforeEach), so tests do not inherit state from one another. The DEBUG_CATEGORIES registry is also covered - it is an SSOT
  * consumed by the /debug UI, so changes to its shape would surface here.
  */
+
 import { DEBUG_CATEGORIES, getCurrentPattern, initDebugFilter, isAnyDebugEnabled, isCategoryEnabled } from "./debugFilter.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import assert from "node:assert/strict";

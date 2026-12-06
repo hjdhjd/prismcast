@@ -13,6 +13,7 @@
  * through the options, and the double records what a row asks of it: the segmenter wired to it and each disposal, which tears nothing down, so it reads not
  * disposed throughout.
  */
+
 import type { CaptureStream, ResolvedEncoder, VideoClock, VideoRate } from "../capture/index.ts";
 import type { CaptureSession } from "../streaming/setup/captureSession.ts";
 import type { Clock } from "homebridge-plugin-utils";

@@ -5,6 +5,7 @@
  * propagation, scope clearing with no leakage on either the resolve or reject path, nested-context shadowing, parallel-run isolation, the context the exit
  * clears and restores, and the lazy showNameResolver pattern.
  */
+
 import { describe, test } from "node:test";
 import { getStreamContext, getStreamId, resolveContextShowName, runOutsideStreamContext, runWithStreamContext } from "./streamContext.ts";
 import type { StreamContext } from "./streamContext.ts";

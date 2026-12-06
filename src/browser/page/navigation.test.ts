@@ -13,6 +13,7 @@
  * The rows that move time hand the load a test clock of the library's and the page double the same clock, so the page wait's windows, which it measures as
  * differences of the clock's monotonic readings, and the double's settle run on one timeline the row advances.
  */
+
 import { DOCUMENT_LOAD_CEILING_MS, NAVIGATION_RELEASE_MARGIN_MS, documentReloadCeilingMs, loadDocument, reloadDocument } from "./navigation.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { assertNoUnhandledRejections, makeDocumentResponse, makeFakePage, makePageRequest, nthOf } from "../../testing.helpers.ts";

@@ -2,6 +2,7 @@
  *
  * state.ts: The rules of the state layer, the last of the stylesheet's layers.
  */
+
 import { LOAD_NOTICE_CLASS, LOAD_PENDING_ATTRIBUTE } from "../root/loadNotice.shared.ts";
 import { DIALOG_ENTRANCE_CLASS } from "../kit/components.shared.ts";
 import { MAIN_TAB_GROUP } from "../root/tabGroups.shared.ts";

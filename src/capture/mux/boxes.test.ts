@@ -3,6 +3,7 @@
  * boxes.test.ts: Unit tests for the capture muxer's byte writers: the big-endian integers, the box and full box with their exact sizes, and the one-byte-size
  * descriptor that refuses a body its size cannot state.
  */
+
 import { box, descriptor, fullBox, i32, u16, u24, u32, u64 } from "./boxes.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";

@@ -7,6 +7,7 @@
  * createDefaultServiceContext (in commands.context.ts), tests pass a context literal. The decision logic - install gating, restart vs. start, status display,
  * dispatcher routing - is fully testable without touching real launchctl/systemctl/powershell.exe state, real config files, or real HTTP.
  */
+
 import type { InstalledService, ServiceDefinition, ServiceGenerator, StalePathResult } from "./generators.ts";
 import type { Nullable } from "../types/index.ts";
 import type { Platform } from "../utils/platform.ts";

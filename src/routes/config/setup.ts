@@ -2,6 +2,7 @@
  *
  * setup.ts: Configuration endpoint mount for PrismCast.
  */
+
 import type { Express } from "express";
 import { setupChannelRoutes } from "./channels/index.ts";
 import { setupProfileRoutes } from "./profiles.ts";

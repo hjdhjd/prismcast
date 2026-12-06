@@ -6,6 +6,7 @@
  * would fail the first test below. Each row reads the clock's pending count before it advances, so a row can tell a drained registry from one whose timers were
  * simply never armed.
  */
+
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { clearAllPretuneSafetyTimers, clearPretuneSafetyTimer, setPretuneSafetyTimer, startPretuneSafetyTimers } from "./pretuneTimers.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";

@@ -3,6 +3,7 @@
  * settingsCatalog.test.ts: Unit tests for settingsCatalog.ts - the CONFIG_METADATA structure that drives the UI, each of its paths held to a defined default,
  * and getSettingByPath.
  */
+
 import { CONFIG_METADATA, getSettingByPath } from "./settingsCatalog.ts";
 import { DEFAULTS, getNestedValue } from "./userConfig.ts";
 import { describe, test } from "node:test";

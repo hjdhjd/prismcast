@@ -2,6 +2,7 @@
  *
  * debug.ts: The rules of the pages layer for the debug page: its header, the filter it holds, its acts, the pattern's field and the cards of category boxes.
  */
+
 import { ACTIONS_CLASS, PANE_CLASS } from "../../endpoints/debug.shared.ts";
 import { BOX_SIZE } from "../components/boxes.ts";
 import { MEDIA } from "../widths.ts";

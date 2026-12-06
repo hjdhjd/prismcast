@@ -4,6 +4,7 @@
  * Windows Task Scheduler entries on user machines - a silent rename would leave previously-installed services unreferenceable from a freshly-built binary, so we
  * assert the exact strings here as a deliberate tripwire on any future edit.
  */
+
 import { SERVICE_ID, SERVICE_NAME } from "./identity.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";

@@ -14,6 +14,7 @@
  * search hands a miss hook a copy or a filtered subset instead of the probe's own array. Both encode the same contract from opposite sides: rows belong to the
  * probe, and a guide that files a channel under a name it does not display depends on the search leaving them exactly as they came.
  */
+
 import { describe, test } from "node:test";
 import type { GridProbeResult } from "./gridSearch.ts";
 import assert from "node:assert/strict";

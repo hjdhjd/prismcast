@@ -2,6 +2,7 @@
  *
  * profiles.ts: Site profile, channel selection config, and service pack type definitions for PrismCast.
  */
+
 import type { AskPage } from "./signIn.ts";
 import type { ChannelMap } from "./channels.ts";
 import type { Nullable } from "./common.shared.ts";

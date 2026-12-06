@@ -4,6 +4,7 @@
  * read as its wire type, the check that reconnects a stream gone quiet by that stamp, and a stream's close as the page is left with its reopen as the browser
  * restores the page.
  */
+
 import { HEARTBEAT_EVENT, HEARTBEAT_INTERVAL_MS } from "../../routes/http/sse.shared.ts";
 
 /* A stream the server stops writing to without closing it, through a network that drops the connection silently or a server that restarted, leaves the

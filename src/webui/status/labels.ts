@@ -2,6 +2,7 @@
  *
  * labels.ts: The status display's words for a stream: each health state's label, each client type's name, and the words for a capture surface's reason.
  */
+
 import { CAPTURE_SURFACE_REASON_LABELS } from "../../config/captureSurface.shared.ts";
 import type { ClientType } from "../../streaming/clients.shared.ts";
 import type { StreamHealthStatus } from "../../streaming/statusEmitter.shared.ts";

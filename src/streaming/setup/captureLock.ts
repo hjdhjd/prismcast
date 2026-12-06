@@ -16,6 +16,7 @@
  * the new tail, before any await, so concurrent calls establish a deterministic same-tick order. A waiter that gives up on its turn-wait bound forwards its
  * settlement to its predecessor's own settlement rather than resolving it directly, so a give-up never advances the chain past an operation that is still running.
  */
+
 import { TimeLimitError, waitWithTimeout } from "../../utils/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import { systemClock } from "homebridge-plugin-utils";

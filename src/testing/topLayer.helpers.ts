@@ -20,6 +20,7 @@
  * document the stand-in holds state for: any other document keeps happy-dom's own answers, an absent showPopover among them. What the DOM tier models through
  * the stand-in, and where it differs from a browser on purpose, is stated in the header of test/helpers/dom.helpers.ts.
  */
+
 import { Document, Element, Event, EventTarget, HTMLButtonElement, HTMLDialogElement, HTMLElement, MouseEvent } from "happy-dom";
 import type { MutationObserver, Node, Window } from "happy-dom";
 

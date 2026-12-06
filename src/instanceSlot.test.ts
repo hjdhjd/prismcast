@@ -5,6 +5,7 @@
  * PID does not match this process), and that guarantee holds no matter how the module graph was loaded. claimInstanceSlot is not run here, because a refused
  * claim ends the process.
  */
+
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { existsSync, writeFileSync } from "node:fs";
 import { getServerPidFilePath, initializeDataDir } from "./config/paths.ts";

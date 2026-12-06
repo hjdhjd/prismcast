@@ -7,6 +7,7 @@
  * pacificStationId presence, variant binding-only), the Pacific generation rules (auto-generation step 1, service merging step 2, manual-override precedence,
  * timezone-feed skip), and a sampling of known catalog entries. isTimezoneSpecificSelector is exported for the table-driven fixture that holds its rule.
  */
+
 import { CHANNELS, PREDEFINED_CHANNELS, PREDEFINED_TAGS, isTimezoneSpecificSelector } from "./catalog.ts";
 import type { CanonicalChannel, Channel, VariantChannel } from "../../types/index.ts";
 import { describe, test } from "node:test";

@@ -2,6 +2,7 @@
  *
  * browserRestart.ts: The scheduled browser restart's timing, its owner and the decisions each tick of its periodic check reads.
  */
+
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
 import { getStreamCount, hasEstablishedStreams } from "../../streaming/registry.ts";
 import type { Browser } from "puppeteer-core";

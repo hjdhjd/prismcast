@@ -2,6 +2,7 @@
  *
  * linkReading.ts: The network reading of a channel website's TV provider link for PrismCast.
  */
+
 import type { HTTPResponse, Page } from "puppeteer-core";
 import type { LoginVerdict, Nullable } from "../../types/index.ts";
 import { isPlainObject, ownEntry } from "../../utils/index.ts";

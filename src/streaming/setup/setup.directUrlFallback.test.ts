@@ -14,6 +14,7 @@
  *
  * Its createPageWithCapture blocks drive pageCapture.ts on the same harness its setupStream block drives setup.ts on, so they stand together here.
  */
+
 import type { AcquireCaptureStreamContext, CaptureStreamOptions } from "../../browser/window/tabCapture.ts";
 import type { Browser, Page } from "puppeteer-core";
 import { DirectUrlEstablishmentError, StreamSetupError } from "./setupFailure.ts";

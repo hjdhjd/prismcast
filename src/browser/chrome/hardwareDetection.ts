@@ -2,6 +2,7 @@
  *
  * hardwareDetection.ts: The GPU and hardware-encoding detection a launch runs, and the pure decisions it reads.
  */
+
 import type { Browser, Page } from "puppeteer-core";
 import type { CaptureCodec, Nullable, PixelSize } from "../../types/index.ts";
 import type { HardwareSupport, HardwareSupportQuery, VideoBitrateMode } from "../../capture/index.ts";

@@ -11,6 +11,7 @@
  * primitive. The bodies that consume the composition (the tune's capture phase and the capability's recovery frame) stay Chrome-entangled and are covered
  * structurally elsewhere, so what is asserted here is the composition's own contract, not their integrated behavior.
  */
+
 import type { ResolvedSiteProfile, TuneResult } from "../../types/index.ts";
 import { adjudicateChannelSelection, computeDirectTuneKind, establishChannelPlayback, establishmentBudgetMs } from "./channelPlayback.ts";
 import { describe, test } from "node:test";

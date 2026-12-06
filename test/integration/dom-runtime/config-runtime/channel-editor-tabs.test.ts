@@ -5,6 +5,7 @@
  * sight, the view a reload keeps, the suggestions a row's Settings ask for, and the profile reference that moves into the dialog. The harness and the guidance for
  * adding tests sit in config-runtime.helpers.ts.
  */
+
 import { describe, test } from "node:test";
 import type { DisposableDomTestContext } from "../../../helpers/dom.helpers.ts";
 import type { HeardAnnouncement } from "./config-runtime.helpers.ts";

@@ -25,6 +25,7 @@
  * contract's text for a reply it cannot read. The capability question is answered by a worker of the same kind, created for that question, so the realm that
  * answers it is the realm that configures the encoders.
  */
+
 import { CAPTURE_HOST, RECORDING_WORKER_UNREADABLE_REPLY_MESSAGE, failureText, recordingWorkerFailureText } from "./recordingWorker/contract.ts";
 import type { DocumentReply, DocumentRequest, HardwareSupport, HardwareSupportQuery, Hello, RecordingSettings, ResolvedEncoder, StartReply,
   SupportReply } from "../protocol.ts";

@@ -3,6 +3,7 @@
  * overviewFacts.shared.ts: The Overview's facts, what the dashboard shows that the status stream's other events do not carry, which the server composes for the
  * status stream and the page reads, and the rule its Get started steps tick by.
  */
+
 import type { ChromeVersionRecord } from "../../../config/services/health/health.shared.ts";
 import type { Nullable } from "../../../types/common.shared.ts";
 

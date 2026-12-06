@@ -14,6 +14,7 @@
  * reads and when, what each of their own answers writes and warns, the write a change to the site's state during the reading drops, the gates that hold it
  * back, and what ends its reading or the check, a stream, a requested read, a person's check and the shutdown's stop among them.
  */
+
 import type { Browser, HTTPResponse, Page } from "puppeteer-core";
 import type { GuideLineup, Nullable, ProviderModule, ResolvedChannel, SignIn, SignInSubject } from "../../../types/index.ts";
 import { SIGN_IN_PAGE_RULE, SIGN_IN_WATCH_SPAN_MS } from "../../signIn/signInState.ts";

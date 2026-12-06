@@ -4,6 +4,7 @@
  * verify the per-platform branches by stubbing process.platform via Object.defineProperty (it is a getter property under v8). Tests restore the original platform
  * value in afterEach so cross-test pollution is impossible.
  */
+
 import { after, afterEach, before, beforeEach, describe, mock, test } from "node:test";
 import { getNodeExecutablePath, getNodeFirstEnvironment, getOneMinuteLoad, getPlatform, getPrismCastEntryPoint, getPrismCastWorkingDirectory, getServiceManager,
   isRunningAsService, isRunningInContainer, preferHomebrewOptPath } from "./platform.ts";

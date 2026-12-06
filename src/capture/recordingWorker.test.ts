@@ -9,6 +9,7 @@
  * the extension's programs include only the sources Chrome runs. The contract imports nothing but the protocol's types and reads no global of either realm, so
  * every row runs with no document and no worker.
  */
+
 import { DOCUMENT_UNREADABLE_REQUEST_MESSAGE, RECORDING_WORKER_UNREADABLE_REPLY_MESSAGE, failureText,
   recordingWorkerFailureText } from "./extension/recordingWorker/contract.ts";
 import { describe, test } from "node:test";

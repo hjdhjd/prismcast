@@ -3,6 +3,7 @@
  * source-panels.test.ts: DOM-runtime coverage for the Log in and Channel health panels a channel's row opens: the one panel every row shares, what each view holds,
  * how a rebuilt row and a late answer leave it, and where its Log in goes. The harness and the guidance for adding tests sit in config-runtime.helpers.ts.
  */
+
 import { describe, test } from "node:test";
 import type { CapturedFetchCall } from "./config-runtime.helpers.ts";
 import type { DisposableDomTestContext } from "../../../helpers/dom.helpers.ts";

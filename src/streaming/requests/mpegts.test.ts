@@ -7,6 +7,7 @@
  * sendValidationError. Login mode is validated through the same shared hls.ts validation path and is covered separately, not here; the service-list rejection arm is
  * likewise not unit-tested in this file (see the explanatory block comment below).
  */
+
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { handleMpegTsStream, initSegmentChangesPipeline, resolveMpegTsInitSource } from "./mpegts.ts";
 import { makeNativeIdentity, makeRegistryEntry } from "../registry.helpers.ts";

@@ -15,6 +15,7 @@
  * upgrade log is read against the paths module's getter, so a context wired to a log elsewhere fails here. The service-process row sets the service marker for
  * its own span and reads the listing answer null without looking for the service file.
  */
+
 import type { SpawnOptions, spawn } from "node:child_process";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { getServiceFilePath, getUpgradeLogPath, initializeDataDir } from "../config/paths.ts";

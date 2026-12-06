@@ -2,6 +2,7 @@
  *
  * captureSegmenter.ts: The capture segmenter a stream's capture feeds, with its end handlers and the resume and switch to live it is built from.
  */
+
 import type { FMP4SegmenterOptions, SegmenterContinuity } from "../packaging/fmp4Segmenter.ts";
 import type { ResumeData, ResumePosition } from "../packaging/hlsResume.ts";
 import { deleteResumeData, logStreamResume, peekResumeData } from "../packaging/hlsResume.ts";

@@ -2,6 +2,7 @@
  *
  * blockedPage.ts: Blocked-page classification for empty channel discoveries in PrismCast.
  */
+
 import type { AuthWallIndicators, Nullable, ServiceAsk } from "../../types/index.ts";
 import { SIGN_IN_PAGE_RULE, askOf, readSignInPage } from "./signInState.ts";
 import type { SignInMarkers, SignInWordKind } from "./signInState.ts";

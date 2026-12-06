@@ -4,6 +4,7 @@
  * launch asks for it and never at import, so a process that imports the entry, or a PrismCast module that reaches the capture module through it, and does
  * nothing else exits on its own. Each row imports one module in a child process and reads how the child ended.
  */
+
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";

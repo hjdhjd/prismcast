@@ -3,6 +3,7 @@
  * observer.test.ts: Unit tests for tellObserver in observer.ts, the one call that tells an observer of an event. The rows hand it a mock observer, none, or one
  * that throws, with LOG.warn mocked to record the format string and each argument apart, so a row reads exactly what was called and logged.
  */
+
 import { describe, test } from "node:test";
 import { LOG } from "./logging/logger.ts";
 import assert from "node:assert/strict";

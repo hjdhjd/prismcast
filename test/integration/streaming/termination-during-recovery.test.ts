@@ -35,6 +35,7 @@
  *      Phase 1 recovery-escalation.test.ts header. Instead, this suite uses a fake monitor handle that captures dispose invocation, letting us verify the contract
  *      layer lifecycle.ts owns: that the handle IS disposed, that the recovery metrics flow back via getMetrics(), and that other streams' handles are not disposed.
  */
+
 import type { MonitorHandle, RecoveryMetrics } from "../../../src/streaming/recovery/recovery.ts";
 import { RECOVERY_METHODS, createRecoveryMetrics, getRecoveryMethod, recordRecoveryAttempt } from "../../../src/streaming/recovery/recovery.ts";
 import { createIntegrationContext, initializePersistence } from "../../helpers/integration.helpers.ts";

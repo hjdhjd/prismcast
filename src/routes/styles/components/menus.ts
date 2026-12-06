@@ -3,6 +3,7 @@
  * menus.ts: The rules of the components layer for the menus and panels every toolbar, header and row control opens, and their items, with the distance a menu
  * opens from its button and the room it keeps from the window's edge.
  */
+
 import { MEDIA } from "../widths.ts";
 import { NO_TEXT_SELECTION } from "../base.ts";
 import { ON_LOGS } from "../pages/logs.ts";

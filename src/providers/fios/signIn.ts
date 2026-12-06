@@ -2,6 +2,7 @@
  *
  * signIn.ts: Fios TV's sign-in record, with the session renewal its short-lived sign-in needs.
  */
+
 import type { Nullable, SignIn } from "../../types/index.ts";
 
 // The site's home page, which every login of the service opens, and the session renewal as well. The renewal opens it because it is on the origin whose local

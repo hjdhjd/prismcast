@@ -2,6 +2,7 @@
  *
  * nativeReestablish.ts: The native manifest refresh's re-establishment of a channel on its page.
  */
+
 import { LOG, formatError, getStreamContext, runWithStreamContext } from "../../utils/index.ts";
 import type { ManifestInterceptionResult, ManifestInterceptorOptions } from "../../browser/network/manifestInterceptor.ts";
 import type { Nullable, ResolvedSiteProfile } from "../../types/index.ts";

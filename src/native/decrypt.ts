@@ -2,6 +2,7 @@
  *
  * decrypt.ts: AES-128 key fetching and segment decryption for native HLS streaming.
  */
+
 import { LOG, chromeFetch, timeoutSignal } from "../utils/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Nullable } from "../types/index.ts";

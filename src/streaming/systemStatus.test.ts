@@ -5,6 +5,7 @@
  *   - emitCurrentSystemStatus (the status emitter wrapper - we drain the resulting SSE event)
  *   - composeSystemStatus (the pure status composition the emitter wrapper calls, driven with a connected browser double)
  */
+
 import { composeSystemStatus, emitCurrentSystemStatus } from "./systemStatus.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";

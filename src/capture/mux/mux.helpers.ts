@@ -7,6 +7,7 @@
  * reads what the muxer's contract rows assert and nothing more: each box's exact size and type, a container's children, and the few full-box fields a fragment's
  * consumer reads - the tfhd's track id, the tfdt's version and decode time, and the trun's flags, data offset and per-sample entries.
  */
+
 import type { SampleFrameLayout } from "../protocol.ts";
 
 // The frame kinds, the protocol's table as the suites spell it, held to the protocol's literals by satisfies as the recording worker's and the host's own tables are.

@@ -4,6 +4,7 @@
  * failures with the underlying tool's stderr text). Pure leaves live in generators.test.ts; readInstalledService and detectStalePaths variants live in
  * generators.paths.test.ts; macOS LaunchAgent lives in generators.launchAgent.test.ts; Windows scheduler lives in generators.windowsTask.test.ts.
  */
+
 import { definitionFixture, makeFakeIO } from "./generators.helpers.ts";
 import { describe, test } from "node:test";
 import { execFileFromMap, firstOf, makeExecFileError, nthOf } from "../testing.helpers.ts";

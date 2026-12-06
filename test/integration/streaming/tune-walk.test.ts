@@ -15,6 +15,7 @@
  * are refused for the suite's life, so nothing a tune reaches leaves the machine. The placeholder rows ready a synthetic preroll, which no reset undoes within a
  * process, so they run last.
  */
+
 import { after, before, describe, test } from "node:test";
 import { bootApp, createIntegrationContext, initializePersistence } from "../../helpers/integration.helpers.ts";
 import { disablePredefinedChannels, enablePredefinedChannels } from "../../../src/config/channels/pageState.ts";

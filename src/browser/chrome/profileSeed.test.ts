@@ -5,6 +5,7 @@
  *   - seedProfilePreferences (the profile Preferences merge that enables Chrome's extension developer mode and sets or removes its saved-login approval through
  *     a renamed write)
  */
+
 import { after, before, describe, test } from "node:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { LOG } from "../../utils/index.ts";

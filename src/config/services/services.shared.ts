@@ -3,6 +3,7 @@
  * services.shared.ts: Channel Website's service tag, the ranking of Channel Website into a service list, the order of services by name, the placement of
  * anchored sources and the order a tune walks, which the server and the page read.
  */
+
 import { ENGLISH_COLLATION } from "../../utils/rules/collation.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 

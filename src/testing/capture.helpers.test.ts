@@ -6,6 +6,7 @@
  * track arrivals, the hook its wire-up calls, its own segmenter's index, the segmenter a row hands it and its frame rate report. Its records count each disposal
  * and keep what was wired to it, and its end and fault stay inert.
  */
+
 import { describe, test } from "node:test";
 import { makeCaptureSessionDouble, makeCaptureStreamDouble } from "./capture.helpers.ts";
 import type { FMP4SegmenterResult } from "../streaming/packaging/fmp4Segmenter.ts";

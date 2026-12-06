@@ -3,6 +3,7 @@
  * editor.ts: The channel editor: the form the server builds for a channel, opened in the one editor shell and loaded again on its row's new render, its tabs, its
  * close and the question a changed form asks first, and the saves that submit it or revert the channel.
  */
+
 import { ACTIONS, ACTION_ATTRIBUTES } from "../../routes/kit/clientActions.shared.ts";
 import type { ChannelEditForm, ChannelSave } from "../../routes/config/channels/endpoints/crud.shared.ts";
 import { MODIFIED_DOT_CLASS, RESET_BUTTON_CLASS } from "../../routes/kit/components.shared.ts";

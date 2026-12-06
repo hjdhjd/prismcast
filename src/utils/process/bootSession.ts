@@ -12,6 +12,7 @@
  * subsequent call. This is intentionally different from the system clock, where each call delegates live: clock readings should not be stable across calls, but boot
  * identifiers must be. Tests bypass the snapshot by constructing context literals.
  */
+
 import type { Nullable } from "../../types/index.ts";
 import { createDefaultBootSessionContext } from "./bootSession.context.ts";
 

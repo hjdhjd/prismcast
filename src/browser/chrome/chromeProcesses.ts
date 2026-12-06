@@ -2,6 +2,7 @@
  *
  * chromeProcesses.ts: Chrome's processes on PrismCast's profile: the stale-Chrome sweep, the profile's lock files and the teardown that ends one instance.
  */
+
 import { LOG, boundedWait, formatError, formatProseDuration, isProcessRunning, listProcesses } from "../../utils/index.ts";
 import type { Browser } from "puppeteer-core";
 import { CONFIG } from "../../config/settings/configuration.ts";

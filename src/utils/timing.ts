@@ -5,6 +5,7 @@
  * on the clock the rest of its module does, and the default serves a caller with none by wiring through to systemClock. The process uptime reads systemClock
  * alone, counting from a monotonic reading taken when this module loads.
  */
+
 import type { Clock } from "homebridge-plugin-utils";
 import { systemClock } from "homebridge-plugin-utils";
 

@@ -3,6 +3,7 @@
  * userConfig.test.ts: Unit tests for the pure-function surface of userConfig.ts - the DEFAULTS shape and the small primitives
  * (getNestedValue/setNestedValue/isEqualToDefault). The merge priority order and env var handling are covered in userConfig.merge.test.ts.
  */
+
 import { DEFAULTS, getNestedValue, isEqualToDefault, setNestedValue } from "./userConfig.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";

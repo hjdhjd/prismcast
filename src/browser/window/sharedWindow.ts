@@ -2,6 +2,7 @@
  *
  * sharedWindow.ts: PrismCast's shared Chrome window: its recorded identity, its resting tab and reinstatement, the visibility pass and the discovery page it opens.
  */
+
 import type { Browser, Page } from "puppeteer-core";
 import { LOG, formatError, isGracefulShutdown, runOutsideStreamContext, timeoutSignal, withDisposingBound, withEvaluateBound } from "../../utils/index.ts";
 import { identifyTab, minimizeWindow, openSharedWindowTab, readWindows, unminimizeWindow } from "./tabs.ts";

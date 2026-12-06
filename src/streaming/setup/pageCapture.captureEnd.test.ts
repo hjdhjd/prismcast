@@ -17,6 +17,7 @@
  * The rig also reads the ad SDK's retry hold, whose registration the same establishment runs: it is registered when the navigation starts, on a first tune and on
  * a replacement alike, and a page that refuses it leaves the tune to go on.
  */
+
 import type { Browser, Page } from "puppeteer-core";
 import type { Nullable, PixelSize, ResolvedSiteProfile } from "../../types/index.ts";
 import { after, before, beforeEach, describe, test } from "node:test";

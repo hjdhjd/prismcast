@@ -15,6 +15,7 @@
  * intentionally redundant with adjacent suites' coverage to provide an empty-state-specific assertion locus - if a future regression made those scenarios
  * crash, the failure surfaces here even if the adjacent suite's assertion happens to still pass.
  */
+
 import { bootApp, createIntegrationContext, initializePersistence } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
 import { generateChannelSummary, generateChannelToolbar, generateChannelsPanel, generateTagFilterContent, generateTagManagerBody }

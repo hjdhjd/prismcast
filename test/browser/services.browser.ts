@@ -7,6 +7,7 @@
  * The page is served over the page-test catalog (test/helpers/catalog.helpers.ts), and every PrismCast value import is dynamic, after the swap. A box or a switch
  * is set as a click on a real box leaves it, through the page's delegated dispatcher with the focus on it, and every other press is Chrome's own.
  */
+
 import { describe, test } from "node:test";
 import type { BrowserRow } from "./browser.helpers.ts";
 import type { HTTPRequest } from "puppeteer-core";

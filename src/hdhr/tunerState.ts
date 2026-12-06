@@ -14,6 +14,7 @@
  * channel-map merge logic, the fallback-to-stream-name handling, and the client-address normalization live in one place, so an HDHR feature gap or a
  * refactor of the underlying registry surfaces in exactly one location.
  */
+
 import type { Nullable, PixelSize } from "../types/index.ts";
 import { getAllStreams, getCaptureSurface } from "../streaming/registry.ts";
 import { CONFIG } from "../config/settings/configuration.ts";

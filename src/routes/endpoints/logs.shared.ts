@@ -3,6 +3,7 @@
  * logs.shared.ts: The logs route's answer and the levels it filters on, which the route sends and reads, the server's markup offers in the log viewer's level
  * filter, and the page's log viewer draws its history from, and the count of entries the log viewer asks the route for.
  */
+
 import type { LogEntry } from "../../utils/logging/logEmitter.shared.ts";
 
 /**

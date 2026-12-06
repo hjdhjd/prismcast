@@ -3,6 +3,7 @@
  * catalog.helpers.test.ts: Tests for the page-test catalog swap. The file swaps the catalog in first, as every page-test file does, and reads the catalog, the
  * channel listing and the row check through dynamic imports after it, so each row asserts what a page-test file's PrismCast modules see.
  */
+
 import { PAGE_TEST_CHANNEL_KEYS, checkPageTestCatalogRows, pageTestCatalogActive, usePageTestCatalog } from "./catalog.helpers.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";

@@ -8,6 +8,7 @@
  * terminateStream), hls.ts (for validateChannel) and registration.ts (for initializeStream), so a direct lifecycle->pretune edge would close a hls -> lifecycle ->
  * pretune -> hls import cycle. Keeping the timer state here is the single source of truth for the registry and keeps the dependency edges acyclic.
  */
+
 import type { Clock } from "homebridge-plugin-utils";
 import { TimerRegistry } from "homebridge-plugin-utils";
 

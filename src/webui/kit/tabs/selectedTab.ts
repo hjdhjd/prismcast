@@ -2,6 +2,7 @@
  *
  * selectedTab.ts: The tab a tab group shows, read from the root element's record of it, the one record of a group's selection.
  */
+
 import type { Nullable } from "../../../types/common.shared.ts";
 import type { TabGroup } from "../../../routes/root/tabGroups.shared.ts";
 import { attributeOf } from "../dom.ts";

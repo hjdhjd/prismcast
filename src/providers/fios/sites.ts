@@ -2,6 +2,7 @@
  *
  * sites.ts: Fios TV's builtin site rows.
  */
+
 import type { BuiltinDomainConfig } from "../../types/index.ts";
 import { fiosSignIn } from "./signIn.ts";
 

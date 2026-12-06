@@ -6,6 +6,7 @@
  * the sources as they were. The store compares each entry and choice a write left standing with the copy it took before the write, and refuses the write at
  * the first that differs, with nothing written. The rows drive the real store on a temporary data directory through mutateChannels.
  */
+
 import { createIntegrationContext, initializePersistence, pathInDataDir } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
 import type { ChannelsFileData } from "../../../src/config/channels/store/channelsFile.ts";

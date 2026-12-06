@@ -2,6 +2,7 @@
  *
  * tvEverywhereLogin.ts: TV Everywhere login for PrismCast, linking a channel website or Fox One through a TV provider the person is logged in to.
  */
+
 import { ARM_DELAY_MS, ATTEMPT_CAP_MS, ATTEMPT_DEADLINE_MS, PAGE_WAIT_MS, REARM_DELAY_MS } from "./automaticLogin/automaticLogin.ts";
 import type { BackgroundPageDeps, BackgroundPageSession } from "./backgroundPage.ts";
 import { CMP_REGISTRY, startOverlayHandling } from "../page/consent.ts";

@@ -4,6 +4,7 @@
  * ring, and the one turn a spinner runs, with the declarations every layer's rule takes to turn text selection off, to keep an element for a screen reader
  * alone, to draw the focus ring and to wash a control under the pointer, and the page's line height.
  */
+
 import { EDITOR_TABS } from "../config/channels/editor.shared.ts";
 import { MEDIA } from "./widths.ts";
 import { PAGE_BACKGROUND_TOKEN } from "../kit/theme.ts";

@@ -2,6 +2,7 @@
  *
  * relaunch.ts: The helper that starts the Windows service task again once a restart's exit has ended the process, for PrismCast.
  */
+
 import { HELPER_LOG_FUNCTION, TASK_STOP_AND_POLL, WAIT_FOR_PARENT, composePowerShellCommand, indent, powerShellInvocation, spawnDetached } from "./powershell.ts";
 import { LOG, isRunningAsService } from "../utils/index.ts";
 import { SERVICE_NAME } from "../identity.ts";

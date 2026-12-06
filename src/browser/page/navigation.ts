@@ -2,6 +2,7 @@
  *
  * navigation.ts: Document-load primitives for PrismCast's page navigation.
  */
+
 import type { DocumentLoadBudget, Nullable } from "../../types/index.ts";
 import type { Frame, HTTPRequest, HTTPResponse, Page } from "puppeteer-core";
 import { LOG, formatProseDuration, isNavigationTimeoutError } from "../../utils/index.ts";

@@ -12,6 +12,7 @@
  * requested by a stream's tune, so the scheduler's timers can be armed inside that tune's context, and each of these rows fires one of them - the cycle, the
  * deferred re-attempt, and the periodic tick - inside a stream's context and reads the stream ID the fired timer's first dependency call sees.
  */
+
 import type { Browser, Page } from "puppeteer-core";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";

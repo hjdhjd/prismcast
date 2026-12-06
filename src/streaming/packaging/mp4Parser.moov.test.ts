@@ -5,6 +5,7 @@
  * into one timeline position. Basic box parsing lives in mp4Parser.test.ts; fragment parsing lives in mp4Parser.fragments.test.ts; codec-config parsing lives
  * in mp4Parser.codec.test.ts.
  */
+
 import { computeTimelinePosition, parseInitSegmentTrackInfo, parseMoovTrackInfo } from "./mp4Parser.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";

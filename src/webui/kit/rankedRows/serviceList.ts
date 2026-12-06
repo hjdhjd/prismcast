@@ -2,6 +2,7 @@
  *
  * serviceList.ts: The ranked service list every surface that ranks services reads, and the anchor toggle's tooltip on every surface that renders one.
  */
+
 import { SERVICE_CONTROL, serviceControlSelector } from "../../../routes/config/channels/servicesPanel.shared.ts";
 import { ancestorOf, attributeOf, elementIn } from "../dom.ts";
 import { announceRowMove, createRowReorder, writeRowRanks } from "./rowReorder.ts";

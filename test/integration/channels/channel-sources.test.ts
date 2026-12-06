@@ -4,6 +4,7 @@
  * routes that reset every channel's own order and restore it, and the automatic-ranking choice the whole-order route and the editor's save each write. The rows read
  * what each route leaves in channels.json, because the stored shape is what decides whether a channel keeps following the service list.
  */
+
 import { bootApp, createIntegrationContext, initializePersistence, postJson, readPersistedJson } from "../../helpers/integration.helpers.ts";
 import { countOwnOrders, getChannelSource, hasOwnOrder, isSourceAnchored, mutateServiceOrder } from "../../../src/config/services/services.ts";
 import { describe, test } from "node:test";

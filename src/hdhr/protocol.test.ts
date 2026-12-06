@@ -9,6 +9,7 @@
  * have no parser, by manually recomputing the CRC over the built bytes. Where literal byte offsets matter (header field positions, CRC placement), we assert
  * them directly so a refactor that silently changes the wire format would fail loudly.
  */
+
 import { HDHR_WILDCARD, PACKET_DISCOVER_REPLY, PACKET_DISCOVER_REQUEST, PACKET_GET_REPLY, PACKET_GET_REQUEST, PACKET_UPGRADE_REQUEST, TLV_BASE_URL, TLV_DEVICE_ID,
   TLV_DEVICE_TYPE, TLV_ERROR, TLV_GETSET_NAME, TLV_GETSET_VALUE, TLV_TUNER_COUNT, buildDiscoverReply, buildErrorReply, buildGetReply, parsePacket } from "./protocol.ts";
 import { describe, test } from "node:test";

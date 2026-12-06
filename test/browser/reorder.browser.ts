@@ -7,6 +7,7 @@
  *
  * The page is served over the page-test catalog (test/helpers/catalog.helpers.ts), and every PrismCast value import is dynamic, after the swap.
  */
+
 import type * as ModalModule from "../../src/webui/kit/dialogs/modal.ts";
 import { describe, test } from "node:test";
 import type { BrowserRow } from "./browser.helpers.ts";

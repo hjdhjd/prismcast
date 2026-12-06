@@ -2,6 +2,7 @@
  *
  * fullscreen.ts: The video's fullscreen styling, its raise into the top layer and its verification.
  */
+
 import type { ElementHandle, Frame, Page } from "puppeteer-core";
 import { EvaluateAbortError, EvaluateTimeoutError, LOG, evaluateWithAbort, formatError, withDisposingBound, withEvaluateBound } from "../../../utils/index.ts";
 import type { Nullable, ResolvedSiteProfile, VideoSelectorType } from "../../../types/index.ts";

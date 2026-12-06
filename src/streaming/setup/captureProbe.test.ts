@@ -17,6 +17,7 @@
  *
  * The classifyCaptureProbeFailure block below them reads a mid-life probe's failure by its type.
  */
+
 import type { Browser, Extension, Page, Target, WebWorker } from "puppeteer-core";
 import { CaptureDeadlineError, CaptureTurnTimeoutError } from "./captureLock.ts";
 import type { CaptureProbeOutcome, CaptureVerdictDeps } from "./captureProbe.ts";

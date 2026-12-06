@@ -5,6 +5,7 @@
  * the M3U import read the web's schemes and the scheme an address names, and the check is read by the channel display, the name cell the server's channel rows
  * and the page's late logos draw, the page's service icons and the page's channel table, which compares a late logo's address with the one a cell shows.
  */
+
 import type { Nullable } from "../../types/common.shared.ts";
 
 /**

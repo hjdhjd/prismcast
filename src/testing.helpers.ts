@@ -49,6 +49,7 @@
  * Tests can import from this barrel for the common case, or from a specific submodule when they want to advertise the narrower dependency. Both styles work
  * because the barrel re-exports verbatim.
  */
+
 export type { CaptureBrowserDouble } from "./testing/browser.helpers.ts";
 export type { CaptureSessionDouble, CaptureSessionDoubleOptions, CaptureStreamDouble, CaptureStreamDoubleOptions } from "./testing/capture.helpers.ts";
 export type { CapturedCdpCommand, CdpAnswer, CdpSessionListenerOp } from "./testing/cdp.helpers.ts";

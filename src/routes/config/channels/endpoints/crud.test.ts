@@ -4,6 +4,7 @@
  * identity fields land on the canonical entry, and each source's binding fields on that source's entry. Tests stand up a temporary data directory and
  * exercise the real persistence layer end-to-end - no mocked persistence boundary - so verified behavior matches what production users see.
  */
+
 import type { Express, RequestHandler } from "express";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { getChannelSources, getFirstSource, setServiceOrder } from "../../../../config/services/services.ts";

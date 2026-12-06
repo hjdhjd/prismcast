@@ -4,6 +4,7 @@
  * call is recorded with the clock value it was issued at, so those two properties plus the per-member handler contract are what these tests assert, beside the
  * reader that answers a double's loaded URLs and the capture of a script a registration hands the double.
  */
+
 import { describe, test } from "node:test";
 import { isDocumentReadinessRead, loadedUrlsOf, makeDocumentResponse, makeFakePage, makePageRequest, makePageResponse, registeredScript } from "./page.helpers.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";

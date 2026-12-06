@@ -22,6 +22,7 @@
  * decode time, so the consumer's audio counter stays exact and every fragment carries each track. A run of no samples ahead of the audio's first sample sits at
  * zero, and the audio's first sample then opens at its distance from the key, a forward jump with no sample in it.
  */
+
 import { AUDIO_TRACK, VIDEO_TRACK } from "./init.ts";
 import { BOX_HEADER_LENGTH, box, fullBox, i32, u32, u64 } from "./boxes.ts";
 

@@ -3,6 +3,7 @@
  * browse.ts: The Browse Channels window: a service picked from the list's services, its channels read from the server and drawn as boxes checked, indeterminate
  * or empty, the login card of a service that needs a login, and the changes the boxes ask for applied in one request.
  */
+
 import { ACTIONS, actionAttribute } from "../../routes/kit/clientActions.shared.ts";
 import type { AnnotatedChannel, LineupState } from "../../routes/endpoints/services.shared.ts";
 import { BROWSE_GUIDE_URLS_DATA, BROWSE_SERVICES_DATA } from "../../routes/config/channels/table.shared.ts";

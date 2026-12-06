@@ -3,6 +3,7 @@
  * channelTable.ts: The channel table's one home on the page: every insert, removal, filter, sort and update of its rows, the order of the server's renders, and the
  * one editor shell its rows open in.
  */
+
 import { ACTIONS, ACTION_ATTRIBUTES } from "../../../routes/kit/clientActions.shared.ts";
 import type { BulkCount, ChannelTablePatch } from "../../../routes/config/channels/table.shared.ts";
 import { CHANNEL_EDITOR_IDS, TAG_FILTER_TOGGLE } from "../../../routes/config/channels/menus.shared.ts";

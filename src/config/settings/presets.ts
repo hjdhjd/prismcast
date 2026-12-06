@@ -2,6 +2,7 @@
  *
  * presets.ts: Quality presets for PrismCast configuration.
  */
+
 import type { Config, PixelSize } from "../../types/index.ts";
 
 /* Presets define video quality profiles: each carries the dimensions that are the ceiling of every capture surface and the size of every layout surface, and the

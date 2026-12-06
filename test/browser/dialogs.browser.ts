@@ -11,6 +11,7 @@
  * dialog and on the page.
  * Each row presses through Chrome's own keyboard and pointer and reads the page as it stands.
  */
+
 import type * as ModalModule from "../../src/webui/kit/dialogs/modal.ts";
 import type * as ProfileTestModule from "../../src/webui/profiles/test.ts";
 import type * as ToastModule from "../../src/webui/kit/toast.ts";

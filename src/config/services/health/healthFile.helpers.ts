@@ -13,6 +13,7 @@
  * rather than exercise it. Disposal flushes before it removes the directory, and the flush awaits the module's own pending write before it writes anything left
  * unpersisted, so every write the row made has landed before the directory it targets disappears.
  */
+
 import { CURRENT_HEALTH_SCHEMA_VERSION, FLUSH_DELAY, flushHealthStateNow, loadHealthState } from "./healthFile.ts";
 import { getHealthFilePath, initializeDataDir } from "../../paths.ts";
 import { mkdtemp, readFile, rm } from "node:fs/promises";

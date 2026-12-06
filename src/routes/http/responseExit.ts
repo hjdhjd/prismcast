@@ -2,6 +2,7 @@
  *
  * responseExit.ts: The delay a restart or an upgrade response schedules before the exit sequence runs, for PrismCast.
  */
+
 import type { Clock } from "homebridge-plugin-utils";
 import { runExitSequence } from "../../exitSequence.ts";
 import { systemClock } from "homebridge-plugin-utils";

@@ -11,6 +11,7 @@
  *   - ensureMigrated empty when current; ensureMigrated persists upgrade when stale.
  *   - A migration's notes: logged by the write that persists its change, once and at the note's level, and by no read and no failed write.
  */
+
 import type { Migration, MigrationNote } from "./persistence.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { makeMemoryStorageBackend, makeMemoryStore, makeStore } from "./persistence.helpers.ts";

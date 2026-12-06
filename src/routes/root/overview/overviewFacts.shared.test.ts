@@ -3,6 +3,7 @@
  * overviewFacts.shared.test.ts: Unit tests for the rule Get started's steps tick by, readGetStartedSteps, which the server keeps Get started done by and the
  * page ticks each step by.
  */
+
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { readGetStartedSteps } from "./overviewFacts.shared.ts";

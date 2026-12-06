@@ -11,6 +11,7 @@
  * hit's payload is. That split is what lets one loop serve guides agreeing on almost nothing else - different scroll hosts, different row identity, different
  * caching side effects, different notions of what counts as a match.
  */
+
 import type { Nullable } from "../../types/index.ts";
 
 /**

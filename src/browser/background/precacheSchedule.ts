@@ -2,6 +2,7 @@
  *
  * precacheSchedule.ts: The precache scheduler's pending work, its slots and their one writer.
  */
+
 import type { Nullable } from "../../types/index.ts";
 
 // The settle delay in milliseconds before a requested cycle walks its first guide. It gives a browser that just launched time to settle, and every request that

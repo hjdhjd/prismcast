@@ -7,6 +7,7 @@
  * login watch (watchForLoginPage) reads the same DOM-backed page on a TestClock, and its rows show, hide or fail the page's marker between the watch's reads.
  * Every timer the classification and the watch arm runs on the clock their options carry, so no row here arms a platform timer.
  */
+
 import type { AuthWallIndicators, Nullable } from "../../types/index.ts";
 import type { BlockedPageClassification, BlockedPageSignals, SignInContainerRecord } from "./blockedPage.ts";
 import { TestClock, drainClock, settle } from "homebridge-plugin-utils/testing";

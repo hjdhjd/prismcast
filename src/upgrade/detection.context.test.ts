@@ -5,6 +5,7 @@
  * the running Node's folder first. The row sets this process's PATH for its own span to a folder no Node lives in, so the answer cannot hold the Node's folder
  * first unless the runner put it there, and restores the PATH after it.
  */
+
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { createDefaultDetectionContext } from "./detection.context.ts";

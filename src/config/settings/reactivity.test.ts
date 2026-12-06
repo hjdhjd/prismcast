@@ -19,6 +19,7 @@
  * The tests below cover each contract directly without leaning on integration plumbing - the primitive's correctness is mechanical, so the tests are also. The
  * candidate configuration the dispatch rows pass is DEFAULTS cloned, because the primitive only forwards it.
  */
+
 import type { Config, ReactivityClass } from "../../types/index.ts";
 import type { ConfigChange, ConfigChangeHandler, ConfigChangePartition, ReactivityClassifier } from "./reactivity.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";

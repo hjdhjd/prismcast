@@ -2,6 +2,7 @@
  *
  * surfaceEmulation.ts: The surfaces PrismCast declares on its pages, and the tab-activation heal that re-affirms a capture page's surface.
  */
+
 import type { CDPSession, Page } from "puppeteer-core";
 import { EvaluateAbortError, LOG, evaluateWithAbort, formatError, withDisposingBound, withEvaluateBound } from "../../utils/index.ts";
 import { CONFIG } from "../../config/settings/configuration.ts";

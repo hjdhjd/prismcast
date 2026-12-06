@@ -3,6 +3,7 @@
  * channelIdentity.test.ts: Direct unit tests for pickIdentity (defensive copy + identity-only projection), a pure function over its argument, so it is unit-testable
  * without runtime initialization.
  */
+
 import { describe, test } from "node:test";
 import type { ResolvedChannel } from "../../types/index.ts";
 import assert from "node:assert/strict";

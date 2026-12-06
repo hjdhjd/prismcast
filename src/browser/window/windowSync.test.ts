@@ -7,6 +7,7 @@
  * builds an instance with recording fakes, and the primitives are held open with deferred promises where the order of "the command was issued" against "the caller's
  * promise resolved" is the thing under assertion - a microtask coincidence would otherwise let a broken drain look correct.
  */
+
 import { createWindowVisibilitySync, decideWindowVisibility } from "./windowSync.ts";
 import { describe, test } from "node:test";
 import { registerAbortController, runWithStreamContext, unregisterAbortController, withEvaluateBound } from "../../utils/index.ts";

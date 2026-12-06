@@ -3,6 +3,7 @@
  * clientActions.shared.ts: Typed identifiers for the project-wide client-side action dispatcher, and the attributes that carry them for each event it routes
  * with the writer of an action's attribute, which the server's markup and the page's code read.
  */
+
 import type { Markup } from "../../utils/rules/markup.shared.ts";
 import { html } from "../../utils/rules/markup.shared.ts";
 

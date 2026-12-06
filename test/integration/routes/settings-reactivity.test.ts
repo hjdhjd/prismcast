@@ -18,6 +18,7 @@
  * Each row boots its own integration context and calls initializeConfiguration() after createIntegrationContext and before initializePersistence, so CONFIG
  * and the loaded snapshot are read from that row's own data directory rather than inherited from an earlier row in the same process.
  */
+
 import type { BootedApp, IntegrationContext } from "../../helpers/integration.helpers.ts";
 import { CONFIG, getConfigurationGap, initializeConfiguration } from "../../../src/config/settings/configuration.ts";
 import type { SettingsSaveChanges, SettingsSaveData } from "../../../src/routes/config/settings/settings.ts";

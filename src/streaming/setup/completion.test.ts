@@ -2,6 +2,7 @@
  *
  * completion.test.ts: Unit tests for the capture pipeline label the "Streaming..." log line carries, composed in completion.ts (formatCapturePipelineLabel).
  */
+
 import { afterEach, beforeEach, describe, test } from "node:test";
 import type { CaptureSurface } from "../../config/captureSurface.ts";
 import assert from "node:assert/strict";

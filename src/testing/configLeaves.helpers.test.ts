@@ -3,6 +3,7 @@
  * configLeaves.helpers.test.ts: Tests for listConfigLeafPaths, the walker the reactivity drift tests share. Coverage: plain objects recurse, arrays, primitives,
  * and null are leaves, the output is sorted, and the default root is the configuration's defaults.
  */
+
 import { describe, test } from "node:test";
 import { DEFAULTS } from "../config/settings/userConfig.ts";
 import assert from "node:assert/strict";

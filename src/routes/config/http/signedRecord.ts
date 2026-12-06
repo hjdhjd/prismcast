@@ -3,6 +3,7 @@
  * signedRecord.ts: The record an Undo puts back, as it crosses the wire: the text an answer carries in previous, signed under a key this process holds alone, and
  * the restore body that hands it back.
  */
+
 import type { Nullable, UntrustedBody } from "../../../types/common.shared.ts";
 import type { Request, Response } from "express";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";

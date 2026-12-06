@@ -4,6 +4,7 @@
  * source's binding, its order and its switches together, and POST /config/channels/:key/revert. The rows read what each route leaves in channels.json, because the stored
  * shape is what decides which source a tune reaches and whether a channel keeps following the service list.
  */
+
 import { bootApp, createIntegrationContext, initializePersistence, readPersistedJson } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
 import { getChannelAvailability, getChannelSource, getEffectiveOrder, getResolvedChannel, getSourceDomain, getSourceLabel, listChannelSources,

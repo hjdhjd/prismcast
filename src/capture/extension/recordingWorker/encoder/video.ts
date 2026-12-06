@@ -25,6 +25,7 @@
  * pump runs on the recording worker's own thread, and the queue the document built the track processor with, a few frames deep, absorbs this thread's pauses:
  * a brief one drops no frame, while a long one still does. Every frame is closed once it is handed to the encoder or dropped.
  */
+
 import type { SampleFrameWriter } from "./frames.ts";
 import type { VideoBitrateMode } from "../../../protocol.ts";
 

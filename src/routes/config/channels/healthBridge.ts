@@ -13,6 +13,7 @@
  * Client code never composes channel row HTML, classes, or titles imperatively; every change flows through
  * buildChannelTablePatch...emitChannelUpdate...channelTable.applyPatch.
  */
+
 import { getCanonicalKey, getSourceDomain, getSourceRows, getSourceSignInSubject } from "../../../config/services/services.ts";
 import { getChannelListing, isDefinedSource } from "../../../config/channels/userChannels.ts";
 import { getHealthSnapshot, subscribeToHealth } from "../../../config/services/health/health.ts";

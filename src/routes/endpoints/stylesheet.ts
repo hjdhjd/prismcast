@@ -2,6 +2,7 @@
  *
  * stylesheet.ts: The route for each page's stylesheet.
  */
+
 import type { Sheet, SheetName } from "../styles/sheets.ts";
 import type { Express } from "express";
 import { IMMUTABLE } from "./static.ts";

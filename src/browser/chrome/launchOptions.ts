@@ -2,6 +2,7 @@
  *
  * launchOptions.ts: Where Chrome is installed, and the options PrismCast launches it with.
  */
+
 import { CONFIG } from "../../config/settings/configuration.ts";
 import type { LaunchOptions } from "puppeteer-core";
 import { PROTOCOL_TIMEOUT_MS } from "../../types/index.ts";

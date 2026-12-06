@@ -29,6 +29,7 @@
  * Why we use a non-builtin domain ("myservice.example.test"): src/config/profiles/userProfiles.ts validateDomain rejects domains that collide with the builtin
  * DOMAIN_CONFIG map. Picking a fictitious .example.test hostname keeps the test self-contained and avoids coupling test fidelity to the builtin catalog.
  */
+
 import { bootApp, createIntegrationContext, initializePersistence, postJson, readPersistedJson } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
 import { firstOf, nthOf } from "../../../src/testing.helpers.ts";

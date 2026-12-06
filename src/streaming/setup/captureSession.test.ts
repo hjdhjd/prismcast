@@ -13,6 +13,7 @@
  * emits each one it drops, so a row reads the drop's line. It settles its video clock on demand, as the muxer does on the clock frame, so a row reads
  * the clock's line at the level its method earns and the stream context it is written in.
  */
+
 import { AUDIO_GAP_EVENT, SAMPLE_REPEAT_EVENT, VIDEO_GAP_EVENT, VIDEO_RATE_EVENT } from "../../capture/index.ts";
 import type { AudioGap, CaptureStream, ResolvedEncoder, SampleRepeat, VideoClock, VideoGap, VideoRate } from "../../capture/index.ts";
 import { LOG, getStreamId, initDebugFilter, runWithStreamContext } from "../../utils/index.ts";

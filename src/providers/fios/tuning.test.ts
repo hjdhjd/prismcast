@@ -14,6 +14,7 @@
  * tune-flow rows walk the guide click from the row wait to the player, tune again over a later read that lacks a channel, and run the strategy's in-page dialog
  * close against a synthetic document.
  */
+
 import type { ChannelSelectionProfile, DiscoveredChannel, Nullable } from "../../types/index.ts";
 import { DISCOVERY_WALK_TIMEOUT, installReduxStoreFinder } from "../../browser/tuning/shared.ts";
 import { EvaluateTimeoutError, LOG, registerAbortController, runWithStreamContext, unregisterAbortController } from "../../utils/index.ts";

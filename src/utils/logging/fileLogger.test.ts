@@ -9,6 +9,7 @@
  * temp directory via withTempDir and calls shutdownFileLogger() in afterEach to reset the singleton between cases. The flush timer would run in the background
  * during real use; we always shut it down to avoid cross-test interference.
  */
+
 import { TestClock, waitUntil } from "homebridge-plugin-utils/testing";
 import { afterEach, describe, test } from "node:test";
 import { flushLogBuffer, flushLogBufferSync, initializeFileLogger, shutdownFileLogger, writeLogEntry } from "./fileLogger.ts";

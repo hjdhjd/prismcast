@@ -2,6 +2,7 @@
  *
  * profiles.ts: Site profile resolution and validation for PrismCast.
  */
+
 import { DEFAULT_SITE_PROFILE, PROVIDER_PROFILES, SITE_PROFILES, getBuiltinProfile, getRegisteredProviderModuleProfiles } from "./siteProfiles.ts";
 import type { DomainConfig, ProfileCategory, ProfileResolutionResult, ResolvedSiteProfile, SiteProfile } from "../../types/index.ts";
 import { LOG, extractDomain, ownEntry } from "../../utils/index.ts";

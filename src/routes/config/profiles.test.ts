@@ -10,6 +10,7 @@
  * setLoginDeps and reads the selectors its evaluate hands getLoginPage's page. The test done route has no row here, so its continuation (endLoginMode) is
  * untested too.
  */
+
 import type { Browser, Page } from "puppeteer-core";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { clearLoginState, setLoginDeps, startLoginMode } from "../../browser/window/loginMode.ts";

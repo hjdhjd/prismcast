@@ -6,6 +6,7 @@
  * evaluate files each callback it is handed under a needle that callback alone carries in its source text, and a page recording its clicks, keystrokes and
  * stylesheets, with every pause of the recovery on the clock the row hands it.
  */
+
 import { PLAYER_FIXTURE, captureCallback, elementOf, makeContextStub } from "./element.helpers.ts";
 import { TestClock, drainClock, settleUntil } from "homebridge-plugin-utils/testing";
 import { describe, test } from "node:test";

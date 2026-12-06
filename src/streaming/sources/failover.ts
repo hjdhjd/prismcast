@@ -2,6 +2,7 @@
  *
  * failover.ts: The mid-stream failover of a stream to its channel's next source.
  */
+
 import type { AttemptEnd, SourceOwner, TuneAttempt, WalkStop } from "./attempt.ts";
 import type { FixableEnding, StreamEndKind } from "../recovery/monitor/endings.ts";
 import { LOG, extractDomain } from "../../utils/index.ts";

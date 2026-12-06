@@ -5,6 +5,7 @@
  * upgrade log's path, or reads process.pid / process.platform. lifecycle.test.ts drives the strategies through UpgradeLifecycleContext literals, and
  * lifecycle.context.test.ts covers this adapter.
  */
+
 import type { UpgradeLifecycleContext, UpgradeRunResult } from "./lifecycle.ts";
 import { getNodeFirstEnvironment, isRunningAsService } from "../utils/platform.ts";
 import type { Clock } from "homebridge-plugin-utils";

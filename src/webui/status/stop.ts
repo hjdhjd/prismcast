@@ -2,6 +2,7 @@
  *
  * stop.ts: Stop stream, the control on each stream's row of the Overview: the question it asks first and the stop it sends.
  */
+
 import { agreeing, plural } from "../../utils/rules/words.shared.ts";
 import { failureOutcomes, requestAnswer, sendBodiless } from "../kit/answers.ts";
 import type { ErrorAnswer } from "../kit/answers.ts";

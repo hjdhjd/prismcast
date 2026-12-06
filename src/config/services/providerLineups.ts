@@ -2,6 +2,7 @@
  *
  * providerLineups.ts: Persisted provider channel lineups for PrismCast.
  */
+
 import type { DiscoveredChannel, Nullable } from "../../types/index.ts";
 import { LOG, formatError, normalizeChannelName } from "../../utils/index.ts";
 import type { Migration } from "../persistence.ts";

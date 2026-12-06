@@ -5,6 +5,7 @@
  * dimensions. Nothing outside the preset table participates in a preset's dimensions, so there is no display, window, or cache state for these tests to arrange.
  * We exercise the table, the id list, and every branch of the viewport getters including the fallback for an unknown id.
  */
+
 import { DEFAULT_PRESET, VIDEO_QUALITY_PRESETS, getPresetViewport, getPresetViewportFor, getSmallestPresetViewport, getValidPresetIds } from "./presets.ts";
 import { describe, test } from "node:test";
 import type { Config } from "../../types/index.ts";

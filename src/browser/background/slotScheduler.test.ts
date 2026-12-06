@@ -4,6 +4,7 @@
  * the timer of a run or running with no timer, and every arm runs on a TestClock the row advances, so a fire runs inside the advance that crosses its deadline.
  * Each run records its name and the stream context it fired in, so a row reads which fires ran and as whose work.
  */
+
 import { describe, test } from "node:test";
 import { getStreamId, isAbortError, runWithStreamContext } from "../../utils/index.ts";
 import type { SlotScheduler } from "./slotScheduler.ts";

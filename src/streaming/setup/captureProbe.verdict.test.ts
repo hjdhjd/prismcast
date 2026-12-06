@@ -12,6 +12,7 @@
  * The same slot is the mark's other end, the restart tick's re-check of a marked browser, so its rows sit here too: a re-check that captures clears the mark it
  * read as it began on the instance it probed, one that fails leaves the mark standing, and a re-check that outlasts a tick is joined rather than doubled.
  */
+
 import type { CaptureProbeOutcome, CaptureVerdictDeps } from "./captureProbe.ts";
 import { beforeEach, describe, test } from "node:test";
 import { noteCaptureInfrastructureFailure, recheckCaptureCapability } from "./captureProbe.ts";

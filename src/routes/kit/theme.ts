@@ -2,6 +2,7 @@
  *
  * theme.ts: Centralized theme system with CSS custom properties for PrismCast UI, and the palette's one conversion of a color token to sRGB.
  */
+
 import { THEME_CHOICE } from "./theme.shared.ts";
 import type { ThemeMode } from "./theme.shared.ts";
 

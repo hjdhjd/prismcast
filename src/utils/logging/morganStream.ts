@@ -2,6 +2,7 @@
  *
  * morganStream.ts: Morgan logging stream adapter for PrismCast.
  */
+
 import type { StreamOptions } from "morgan";
 import { isConsoleLogging } from "./logger.ts";
 import { writeLogEntry } from "./fileLogger.ts";

@@ -10,6 +10,7 @@
  * captures are large and carry CRC32-correct sections; the parser does not validate CRCs (parsing for codec inference is best-effort), so the fixtures omit
  * the CRC trailer to keep the test setup small while still exercising the production code path.
  */
+
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, describe, mock, test } from "node:test";
 import { findFirstSegmentUrl, inferCodecFromTsBuffer, inferMediaCodec } from "./codecInference.ts";

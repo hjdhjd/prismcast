@@ -11,6 +11,7 @@
  * InitializeStreamDeps port, so no Chrome is involved. The substituted setup records what it was handed, answers with a real capture session over a stream double,
  * and runs whatever a row asks of the moment setup is in progress. Every row unwinds what the registration registered.
  */
+
 import type { StreamSetupOptions, StreamSetupResult } from "./setup.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { flushHealthStateNow, loadHealthState } from "../../config/services/health/healthFile.ts";

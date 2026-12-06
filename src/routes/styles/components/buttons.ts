@@ -4,6 +4,7 @@
  * its kinds, a row of icon buttons with the tooltip a touch screen shows under one, placed against its button at the menus' distance, and the button drawn as
  * link text.
  */
+
 import { DIALOG_CLOSE_CLASS, RESET_BUTTON_CLASS, TOUCH_TOOLTIP_CLASS } from "../../kit/components.shared.ts";
 import { HOVER_WASH } from "../base.ts";
 import { MENU_GAP } from "./menus.ts";

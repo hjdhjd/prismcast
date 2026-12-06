@@ -5,6 +5,7 @@
  * getServiceGenerator dispatch, ServiceDefinition shape contract) live in generators.test.ts; platform-specific generators live in generators.launchAgent.test.ts /
  * generators.systemd.test.ts / generators.windowsTask.test.ts.
  */
+
 import type { InstalledService, ServicePaths } from "./generators.ts";
 import { afterEach, before, describe, mock, test } from "node:test";
 import { definitionFixture, makeFakeIO } from "./generators.helpers.ts";

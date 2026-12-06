@@ -7,6 +7,7 @@
  * wait the video timeout, whose give-up rejects the search, and the frame search the iframe delay, which the stream's end cuts short to the main-page
  * fallback.
  */
+
 import type { Element, Window } from "happy-dom";
 import { LOG, registerAbortController, runWithStreamContext, unregisterAbortController } from "../../../utils/index.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";

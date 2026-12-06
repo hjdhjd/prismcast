@@ -4,6 +4,7 @@
  * establishment's bound. The rows read a second pass that ends at the bound against one a millisecond past it, with and without the iframe search a profile
  * adds, and the iframe wait counted at its own timeout, apart from the readiness wait's.
  */
+
 import { POST_RELOAD_ALLOWANCE_MS, firstTuneReloadFits } from "./reloadBudget.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";

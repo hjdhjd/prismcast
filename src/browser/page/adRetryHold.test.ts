@@ -4,6 +4,7 @@
  * document runs it, over a request double built on EventTarget, so a listener and an assigned handler fire in the order a real request fires them, and over a scripted
  * native fetch that answers as the row sets it.
  */
+
 import { assertNoUnhandledRejections, firstOf, makeFakePage } from "../../testing.helpers.ts";
 import { describe, mock, test } from "node:test";
 import type { Nullable } from "../../types/index.ts";

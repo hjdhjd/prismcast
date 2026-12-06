@@ -2,6 +2,7 @@
  *
  * auth.ts: Authentication routes for PrismCast TV provider login.
  */
+
 import type { Express, Request, Response } from "express";
 import type { LoginDismissBody, LoginModeStatus, LoginStartBody } from "./auth.shared.ts";
 import type { Nullable, UntrustedBody } from "../../types/common.shared.ts";

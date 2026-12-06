@@ -4,6 +4,7 @@
  * networked functions (fetchLatestVersion, getChangelogItems, checkForUpdates) are exercised by stubbing globalThis.fetch via mock.method so no real HTTP calls
  * fire. getPackageVersion returns the version from the JSON import resolved at module load; we lock its return shape (a non-empty version string).
  */
+
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import { checkForUpdates, fetchLatestVersion, getChangelogItems, getPackageVersion, getVersionInfo, isVersionLessThan, normalizeVersion, startUpdateChecking,

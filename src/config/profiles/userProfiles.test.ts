@@ -5,6 +5,7 @@
  * parse and schema migration of the profiles file, on a temporary data directory. Snapshot accessors live in userProfiles.accessors.test.ts; persistence
  * orchestrators (initializeUserProfiles, mutateProfiles) are exercised at the integration tier in test/integration/persistence/profiles.test.ts.
  */
+
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { dropRetiredProfileFlags, normalizeLegacyProfileFlags, normalizeProfileCategories, readProfiles, validateDomain, validateImportedProfiles,
   validateProfile, validateProfileKey } from "./userProfiles.ts";

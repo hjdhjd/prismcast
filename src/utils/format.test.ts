@@ -5,6 +5,7 @@
  * stringifySorted is the SSOT for sorted-key JSON serialization across all persisted and exported files; an unverified change here would alter on-disk file
  * shape without warning, so it earns the heaviest boundary coverage.
  */
+
 import { capitalize, extractPathname, formatDuration, formatProseDuration, formatResolution, formatResolutionLabel, formatTimeAgo, formatTimestamp, resolveUrl,
   stringifySorted } from "./format.ts";
 import { describe, test } from "node:test";

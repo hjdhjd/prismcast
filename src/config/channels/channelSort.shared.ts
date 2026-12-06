@@ -3,6 +3,7 @@
  * channelSort.shared.ts: The channel order's one comparison, which the server's sort and the page's channel table order channels by, and the marks a sorted
  * header carries for its direction, which the server's header render and the page's sort write.
  */
+
 import { ENGLISH_COLLATION } from "../../utils/rules/collation.shared.ts";
 import type { SortDirection } from "../../types/common.shared.ts";
 

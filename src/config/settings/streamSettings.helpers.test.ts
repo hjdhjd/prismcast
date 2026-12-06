@@ -3,6 +3,7 @@
  * streamSettings.helpers.test.ts: Tests for the makeStreamSettings factory. The factory is consumed across the configuration and streaming test suites; a bug in
  * its defaults or its override merging would cascade into every row that constructs a stream's setup, capture, monitor, or segmenter.
  */
+
 import { DEFAULTS, getNestedValue } from "./userConfig.ts";
 import { STREAM_SETTINGS_KEYS, makeStreamSettings } from "./streamSettings.helpers.ts";
 import { describe, test } from "node:test";

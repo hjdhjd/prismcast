@@ -2,6 +2,7 @@
  *
  * signIn.ts: DirecTV Stream's sign-in record.
  */
+
 import type { SignIn } from "../../types/index.ts";
 
 // The sign-in record of DirecTV Stream, which its tuning module names and the providers' registry lists.

@@ -27,6 +27,7 @@
  *      preserved verbatim from the prior fixture. Their assertions still hold against the mocked dependencies because mockState defaults reproduce the
  *      "browser disconnected, no streams" environment those tests previously assumed.
  */
+
 import { after, before, beforeEach, describe, test } from "node:test";
 import { clearClients, getClientSummary, registerClient } from "../../streaming/clients.ts";
 import { deriveHealthStatus, setupHealthEndpoint } from "./health.ts";

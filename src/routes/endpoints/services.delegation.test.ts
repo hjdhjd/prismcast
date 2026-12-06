@@ -36,6 +36,7 @@
  * to the refresh's discovery; a join never spends the wait, whether it comes before the first wait or between two; and a shutdown during the wait fails the
  * read with nothing walked.
  */
+
 import type { Browser, Page } from "puppeteer-core";
 import type { DiscoveredChannel, GuideLineup, LoginVerdict, Nullable, ProviderModule, SignIn, SignInSubject } from "../../types/index.ts";
 import { DiscoveryWalkStoppedError, joinBackgroundRead, precacheService } from "../../browser/background/lineup/guideRead.ts";

@@ -2,6 +2,7 @@
  *
  * chromeWrapper.test.ts: Exercise the container image's Chrome wrapper with a fake Chrome executable.
  */
+
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";

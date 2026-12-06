@@ -12,6 +12,7 @@
  *
  * When the barrel grows or shrinks, update the EXPECTED_*_EXPORTS lists below to match.
  */
+
 import * as barrel from "./testing.helpers.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";

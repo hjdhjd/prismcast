@@ -8,6 +8,7 @@
  * The suite uses makeReqRes from ./express.helpers.ts to synthesize an Express Response object with mock.fn-backed setHeader / flushHeaders / write spies, and
  * a clock handed to the installer to drive the heartbeat cadence deterministically without sleeping.
  */
+
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";

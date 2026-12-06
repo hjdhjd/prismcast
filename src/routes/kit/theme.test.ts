@@ -6,6 +6,7 @@
  * color-scheme alone, that each stream row tint mixes its own health indicator, and that each text pair reads at its contrast floor in each mode, computed
  * through the palette's own conversion, resolveThemeColor and oklchToSrgb.
  */
+
 import { THEME_COLORS, generateThemeStyles, oklchToSrgb, resolveThemeColor } from "./theme.ts";
 import { describe, test } from "node:test";
 import { BADGE_VARIANTS } from "./components.shared.ts";

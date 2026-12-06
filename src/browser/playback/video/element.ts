@@ -2,6 +2,7 @@
  *
  * element.ts: The video element's reads and writes.
  */
+
 import type { Frame, Page } from "puppeteer-core";
 import type { Nullable, VideoSelectorType } from "../../../types/index.ts";
 import { evaluateWithAbort, withEvaluateBound } from "../../../utils/index.ts";

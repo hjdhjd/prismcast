@@ -4,6 +4,7 @@
  * harness's initializePersistence does not, because it leaves CONFIG at its defaults and so reads no upgrade state. The boot helper below is that order, and a row boots
  * twice to read what a restart does. The running list and CONFIG are module state, so the hook after each row puts them back.
  */
+
 import { CONFIG, initializeConfiguration } from "../../../src/config/settings/configuration.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { createIntegrationContext, pathInDataDir, readPersistedJson, writePersistedJson } from "../../helpers/integration.helpers.ts";

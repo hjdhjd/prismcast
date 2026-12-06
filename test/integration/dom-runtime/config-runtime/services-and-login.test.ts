@@ -5,6 +5,7 @@
  * adding tests sit in config-runtime.helpers.ts. The rows where an action of the Setup Wizard or Browse lands in the service list run those modules beside them, as
  * the page does, and a describe of its own holds that each harness this suite boots closes its page when a script throws during setup.
  */
+
 import type { CapturedFetchCall, HeldRequest } from "./config-runtime.helpers.ts";
 import { describe, test } from "node:test";
 import type { DisposableDomTestContext } from "../../../helpers/dom.helpers.ts";

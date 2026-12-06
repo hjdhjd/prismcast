@@ -8,6 +8,7 @@
  * minute, breaking the guarantee that two calls to getBootSessionId within the same process return equal values. Capturing the math at adapter creation locks
  * the value for the process lifetime.
  */
+
 import type { BootSessionContext } from "./bootSession.ts";
 import type { Nullable } from "../../types/index.ts";
 import fs from "node:fs";

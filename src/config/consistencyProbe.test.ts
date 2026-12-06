@@ -5,6 +5,7 @@
  * unit-test default state (empty user data) and tolerates being called repeatedly, and one row loads channels from a temporary data directory to show a variant
  * whose canonical only the channel store holds raises no issue.
  */
+
 import { describe, test } from "node:test";
 import { initializeUserChannels, mutateChannels } from "./channels/store/loadedChannels.ts";
 import { mkdtemp, rm } from "node:fs/promises";

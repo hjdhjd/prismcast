@@ -5,6 +5,7 @@
  * every per-segment tag and the computed TARGETDURATION rounding all earn explicit boundary coverage. The function is pure - no globals, no I/O - so the entire
  * test surface is input/output equality.
  */
+
 import { describe, test } from "node:test";
 import type { PlaylistSegmentEntry } from "./playlistBuilder.ts";
 import assert from "node:assert/strict";

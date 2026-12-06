@@ -6,6 +6,7 @@
  * registered route has a distinct verb+path combination, so the order of registration is not significant - we keep the alphabetical order stable for easier diff
  * review.
  */
+
 import type { Express } from "express";
 import { registerBrowseRoutes } from "./endpoints/browse.ts";
 import { registerBulkRoutes } from "./endpoints/bulk.ts";

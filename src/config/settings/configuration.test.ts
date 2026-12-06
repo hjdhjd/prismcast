@@ -6,6 +6,7 @@
  * filter handler the module registers at load, which a save here reaches because this suite resets no handler registry. Tests that mutate CONFIG save and
  * restore the prior state in afterEach so they remain independent of any other suite that touches CONFIG.
  */
+
 import { CONFIG, STARTUP_BOUNDED_SETTINGS, configParseError, configParseErrorMessage, displayConfiguration, getDefaults, initializeConfiguration,
   saveConfiguration, validateConfiguration, validateInteger, validateNumber } from "./configuration.ts";
 import { CONFIG_METADATA, getSettingByPath } from "./settingsCatalog.ts";

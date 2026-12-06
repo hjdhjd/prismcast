@@ -3,6 +3,7 @@
  * harness.browser.ts: The real-browser check's own guarantees, held in the browser they protect: Chrome's launch writes its crash database under the temporary
  * home rather than under the user's own Chrome folder, and a page's request to any host but loopback's address fails inside Chrome.
  */
+
 import { describe, test } from "node:test";
 import { openRow, useChrome } from "./browser.helpers.ts";
 import assert from "node:assert/strict";

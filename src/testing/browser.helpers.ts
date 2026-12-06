@@ -3,6 +3,7 @@
  * browser.helpers.ts: Puppeteer browser doubles for tests that drive browser-shaped production code without a browser: a target wait, and a browser launched with
  * the capture extension.
  */
+
 import type { Browser, Page, Target, WaitForTargetOptions } from "puppeteer-core";
 import type { CaptureBrowser, CaptureExtension, CaptureServer } from "../capture/index.ts";
 import { EventEmitter } from "node:events";

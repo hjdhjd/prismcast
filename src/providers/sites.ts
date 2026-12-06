@@ -2,6 +2,7 @@
  *
  * sites.ts: The builtin site rows of every service with no provider folder of its own.
  */
+
 import type { BuiltinDomainConfig } from "../types/index.ts";
 
 /* The builtin site rows whose service has no folder of its own under providers/. A row whose service has a provider folder sits in that folder's sites.ts

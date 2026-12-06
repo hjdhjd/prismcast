@@ -2,6 +2,7 @@
  *
  * fileLogger.ts: File-based logging for PrismCast, with automatic size-based trimming that keeps the newest lines.
  */
+
 import { formatProseDuration, formatTimestamp } from "../format.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Nullable } from "../../types/index.ts";

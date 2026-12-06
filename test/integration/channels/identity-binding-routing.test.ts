@@ -9,6 +9,7 @@
  * /config/channels/:key, asserting that the on-disk channels.json reflects the partitioned shape - identity entries on the canonical key, binding entries on
  * the variant key.
  */
+
 import { bootApp, createIntegrationContext, initializePersistence, readPersistedJson } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";

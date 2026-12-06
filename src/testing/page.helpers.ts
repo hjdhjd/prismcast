@@ -2,6 +2,7 @@
  *
  * page.helpers.ts: A general Puppeteer Page double for tests that drive page-shaped production code without a browser.
  */
+
 import type { HTTPRequest, HTTPResponse, Metrics, NewDocumentScriptEvaluation, Page } from "puppeteer-core";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Nullable } from "../types/index.ts";

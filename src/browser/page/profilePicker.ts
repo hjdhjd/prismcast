@@ -2,6 +2,7 @@
  *
  * profilePicker.ts: The profile picker pass, which answers a site's "who's watching" screen with the account's first profile so a tune or a guide read continues.
  */
+
 import { LOG, evaluateWithAbort, getStreamSignal, pollUntil } from "../../utils/index.ts";
 import type { Nullable, ProfilePicker } from "../../types/index.ts";
 import type { Clock } from "homebridge-plugin-utils";

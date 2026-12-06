@@ -2,6 +2,7 @@
  *
  * setup.ts: The setup of a stream for a new request, with the stream's identifier and its URL validation.
  */
+
 import { BrowserCaptureImpairedError, BrowserSupersededError, BrowserUnavailableError } from "../../browser/chrome/browserSupervisor.ts";
 import type { CreatePageWithCaptureDeps, CreatePageWithCaptureOptions, CreatePageWithCaptureResult } from "./pageCapture.ts";
 import type { DeliveredSizeEvent, MonitorHandle, RecoveryMetrics, TabReplacementResult } from "../recovery/recovery.ts";

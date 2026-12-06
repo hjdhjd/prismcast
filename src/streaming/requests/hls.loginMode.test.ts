@@ -6,6 +6,7 @@
  * exercises the real login-mode mechanism end to end. clearLoginState() resets the flag and cancels the 15-minute login timeout between tests. The companion happy-path
  * and 404 tests live in hls.test.ts.
  */
+
 import type { Browser, Page } from "puppeteer-core";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { clearLoginState, setLoginDeps, startLoginMode } from "../../browser/window/loginMode.ts";

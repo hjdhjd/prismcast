@@ -2,6 +2,7 @@
  *
  * registration.ts: A stream's registration and initialization, and the answer to its setup failure.
  */
+
 import type { HLSState, StreamRegistryEntry } from "../registry.ts";
 import { LOG, formatError, registerAbortController } from "../../utils/index.ts";
 import { StreamSetupError, classifyTuneFailure, isBrowserRefusal } from "./setupFailure.ts";

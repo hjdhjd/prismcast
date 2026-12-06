@@ -13,6 +13,7 @@
  * rather than a gap, and the expectation is taken afresh from every real buffer, so no rounding carries forward. The pump runs on the recording worker's own
  * thread, and the queue the document built the track processor with absorbs this thread's pauses, deep enough that an ordinary stall loses no audio at all.
  */
+
 import type { SampleFrameWriter } from "./frames.ts";
 
 // The codec string of AAC-LC, the one audio codec a capture encodes.

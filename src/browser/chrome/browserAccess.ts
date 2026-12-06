@@ -2,6 +2,7 @@
  *
  * browserAccess.ts: The installed browser adapter and the accessors every other module reads the browser through.
  */
+
 import type { Browser, Page } from "puppeteer-core";
 import type { BrowserPurpose, CaptureImpairment } from "./browserSupervisor.ts";
 import type { BrowserAdapter } from "./browserAdapter.ts";

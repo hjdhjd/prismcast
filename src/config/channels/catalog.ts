@@ -2,6 +2,7 @@
  *
  * catalog.ts: Channel definitions for PrismCast.
  */
+
 import type { CanonicalChannel, ChannelDefinition, ChannelMap, ServiceVariant, VariantChannel } from "../../types/index.ts";
 import { CHANNEL_BINDING_KEYS } from "../../types/index.ts";
 

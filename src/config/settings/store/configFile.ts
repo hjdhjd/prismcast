@@ -2,6 +2,7 @@
  *
  * configFile.ts: The configuration file's shape and its one store, with the reads and writes that go through it.
  */
+
 import { CURRENT_CONFIG_SCHEMA_VERSION, configMigrations } from "./migrations.ts";
 import type { Nullable, ServicesUpgradeState } from "../../../types/index.ts";
 import { createFileStore } from "../../persistence.ts";

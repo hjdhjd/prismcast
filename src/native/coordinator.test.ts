@@ -6,6 +6,7 @@
  * orchestration branches exercised here are driven by a directly-injected interceptionPromise (resolving to null vs a valid manifest, or rejecting), mocked
  * globalThis.fetch responses for the master/variant/key URLs, and a minimal page stub.
  */
+
 import type { AttemptNativeStreamingOptions, RefreshedFeedMetadata } from "./coordinator.ts";
 import { TestClock, waitUntil } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";

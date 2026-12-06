@@ -6,6 +6,7 @@
  * test inputs are written as \uXXXX escapes rather than literal Unicode codepoints so the test source itself stays plain ASCII; embedding U+2028 or U+FEFF literally
  * would break editor tooling and lint linebreak-style detection.
  */
+
 import { containsNonPrintable, readTextField, sanitizeString, sanitizeStringFields } from "./sanitize.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";

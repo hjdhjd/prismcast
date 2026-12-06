@@ -18,6 +18,7 @@
  * wait and the discovery guide load that never finishes run on a test clock the row hands the tune or the walk, because the page wait measures their windows on
  * the monotonic reading, which the runner's mock timers never move; every other row runs on the real timers.
  */
+
 import type { ChannelSelectionProfile, DiscoveredChannel, Nullable } from "../../types/index.ts";
 import type { FakePage, PauseSettle } from "../../testing.helpers.ts";
 import { LOG, extractDomain, formatProseDuration, registerAbortController, runWithStreamContext, unregisterAbortController } from "../../utils/index.ts";

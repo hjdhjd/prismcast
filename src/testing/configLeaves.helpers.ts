@@ -2,6 +2,7 @@
  *
  * configLeaves.helpers.ts: The configuration's leaf paths, for the tests that hold every leaf to a reactivity class.
  */
+
 import { DEFAULTS } from "../config/settings/userConfig.ts";
 import { isPlainObject } from "../utils/index.ts";
 

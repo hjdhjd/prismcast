@@ -4,6 +4,7 @@
  * server's stylesheet and theme control and the page's code read, and the attribute that names the mode of a theme-color tag with the media query of a mode,
  * which the server's page head writes and the page's theme reads.
  */
+
 import type { StreamHealthStatus } from "../../streaming/statusEmitter.shared.ts";
 
 /**

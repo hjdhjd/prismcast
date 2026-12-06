@@ -3,6 +3,7 @@
  * pageWrapper.ts: The page wrapper every server-rendered page of PrismCast shares, and the markup of every tab bar of the landing page: the one description a bar and its
  * panels render from, and the main tab bar's.
  */
+
 import { ACTIONS, actionAttribute } from "./clientActions.shared.ts";
 import { ICON_TAB_CHANNELS, ICON_TAB_CONFIG, ICON_TAB_HELP, ICON_TAB_LOGS, ICON_TAB_OVERVIEW } from "./icons.ts";
 import { MAIN_TABS, MAIN_TAB_GROUP, panelIdOf } from "../root/tabGroups.shared.ts";

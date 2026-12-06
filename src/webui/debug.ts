@@ -2,6 +2,7 @@
  *
  * debug.ts: The /debug page's entry module, which keeps the category checkboxes and the pattern field in step and posts the field through the page's form.
  */
+
 import { ACTIONS_CLASS, ACTION_APPLY, ACTION_DESELECT_ALL, ACTION_SELECT_ALL, ATTR_ACTION, ATTR_CATEGORY, ATTR_GROUP, FORM_ID, FORM_PATTERN_ID, PANE_CLASS,
   PATTERN_FIELD_ID, SECTION_ID_PREFIX } from "../routes/endpoints/debug.shared.ts";
 import { applyIndeterminate, drawCheckboxState } from "./kit/controls.ts";

@@ -2,6 +2,7 @@
  *
  * table.ts: Channel table rendering for the PrismCast configuration interface.
  */
+
 import { ACTIONS, ACTION_ATTRIBUTES, PREVENT_DEFAULT_ATTRIBUTES, actionAttribute } from "../../kit/clientActions.shared.ts";
 import { BROWSE_DIALOG_IDS, CHANNEL_ACT_ATTRIBUTE, CHANNEL_EDITOR_IDS, CHANNEL_MENU_IDS, PREDEFINED_SCOPES, QUICK_ACTION_IDS, SETUP_COMPLETED_FLAG, SETUP_DIALOG_IDS,
   SHOW_DISABLED, TAG_FILTER_TOGGLE, TAG_MANAGER_IDS } from "./menus.shared.ts";

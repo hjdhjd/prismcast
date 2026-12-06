@@ -4,6 +4,7 @@
  * results across the entire suite. The coverage asserts the silent contract (drop-the-call), the capture shape (level, message, args, category, streamId),
  * bound-logger delegation, snapshot semantics on lines(), and clear() resetting the buffer.
  */
+
 import { capturingLog, silentLog } from "./loggers.helpers.ts";
 import { describe, test } from "node:test";
 import { firstOf, nthOf } from "./narrowing.helpers.ts";

@@ -7,6 +7,7 @@
  * graceful close, which answer its cookie read and sets method by method, and the debugging proxy's tests, which answer its attaches and detaches on the
  * browser session and route the sessions it attaches by their ids. It also drives Puppeteer's own protocol timeout for the tests that classify one.
  */
+
 import type { CDPSession, Page } from "puppeteer-core";
 import { CallbackRegistry } from "puppeteer-core/internal/common/CallbackRegistry.js";
 import { EventEmitter } from "node:events";

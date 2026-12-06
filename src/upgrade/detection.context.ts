@@ -10,6 +10,7 @@
  * bugs structurally inexpressible at the strategy layer. createPathHandle defaults its platform to process.platform, so production is automatic and tests can
  * still construct platform-specific handles directly when they need to.
  */
+
 import { getNodeFirstEnvironment, isRunningInContainer } from "../utils/platform.ts";
 import type { DetectionContext } from "./detection.ts";
 import { createPathHandle } from "./pathHandle.ts";

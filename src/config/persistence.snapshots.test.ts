@@ -10,6 +10,7 @@
  * reliably make individual calls fail on demand. The one pruning test that needs no failure injection - the at-or-below-retention no-op boundary - has no
  * need for the memory backend and is exercised against real fs like the creation-path tests.
  */
+
 import { describe, test } from "node:test";
 import { makeMemoryStorageBackend, makeMemoryStore, makeStore } from "./persistence.helpers.ts";
 import { readFile, readdir } from "node:fs/promises";

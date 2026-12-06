@@ -2,6 +2,7 @@
  *
  * logs.ts: Log viewing endpoint for PrismCast.
  */
+
 import type { Express, Request, Response } from "express";
 import type { LogLevelFilter, LogsResponse } from "./logs.shared.ts";
 import { isConsoleLogging, subscribeToLogs } from "../../utils/index.ts";

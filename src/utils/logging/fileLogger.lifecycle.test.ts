@@ -4,6 +4,7 @@
  * re-open after the retry window, initializeFileLogger's mkdir-failure recovery, and shutdownFileLogger. Basic writes/buffers live in fileLogger.test.ts; trim-path
  * tests live in fileLogger.trim.test.ts.
  */
+
 import { afterEach, describe, test } from "node:test";
 import { flushLogBuffer, initializeFileLogger, shutdownFileLogger, writeLogEntry } from "./fileLogger.ts";
 import { readFile, rm, writeFile } from "node:fs/promises";

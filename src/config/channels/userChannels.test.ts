@@ -17,6 +17,7 @@
  * load. readListedSubjectChannels is tested the same way, over the service groups each of its rows builds. The remaining tier-2 accessors are documented at each
  * function's describe block as a deliberate transitive-coverage decision.
  */
+
 import type { ChannelDelta, ChannelListingEntry, ResolvedChannel, StoredChannel } from "../../types/index.ts";
 import { applyChannelDelta, getChannelListing, getDefinedChannelKeys, getDefinedSourceKeys, getEffectiveHdhrEnabled, isDefinedSource, isVisibleChannel,
   readListedSubjectChannels } from "./userChannels.ts";

@@ -2,6 +2,7 @@
  *
  * preroll.ts: Preroll generation and compositor for immediate HLS response during stream startup.
  */
+
 import { CAPTURE_BASELINE_CODEC, RECOGNIZED_CODECS, pixelArea, sameSize } from "../../types/index.ts";
 import type { ChangeRejection, ConfigChange, ConfigChangeHandler } from "../../config/settings/reactivity.ts";
 import type { Config, Nullable, PixelSize } from "../../types/index.ts";

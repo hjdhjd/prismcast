@@ -4,6 +4,7 @@
  * computePredefinedDelta - plus their tag-comparison contract. The module mediates between HTML form values and the channel storage model, so the tests
  * verify the field normalization (default-empty strings, undefined channelNumber, true-by-default hdhrEnabled) and delta-clear semantics.
  */
+
 import { bindingMatches, channelMatches, computePredefinedDelta } from "./channelForm.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";

@@ -2,6 +2,7 @@
  *
  * channels.ts: Channel listing route for PrismCast.
  */
+
 import type { Express, Request, Response } from "express";
 import { getChannelListing } from "../../config/channels/userChannels.ts";
 

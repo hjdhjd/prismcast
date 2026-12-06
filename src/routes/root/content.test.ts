@@ -6,6 +6,7 @@
  * real DOM logic. Settings' footer reads configuration state during generation (it needs the data directory initialized via getConfigFilePath), so we initialize a
  * per-suite temp data directory in before(); the Logs tab does not read configuration state.
  */
+
 import { after, before, describe, test } from "node:test";
 import { generateChannelsTabContent, generateConfigContent, generateLogsContent } from "./content.ts";
 import { mkdtempSync, rmSync } from "node:fs";

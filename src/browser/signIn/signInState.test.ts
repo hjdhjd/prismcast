@@ -8,6 +8,7 @@
  * answers what its row scripts, on a TestClock, so its wait, cadence, ceiling and each read's bound run on one virtual timeline and no row arms a platform
  * timer, and each row reads the view the watch answers beside its reading.
  */
+
 import type { AskPage, Nullable, ProfilePicker, SignInReading, SignInSubject } from "../../types/index.ts";
 import { SIGN_IN_PAGE_RULE, decideSignInPage, readSignInOnce, readSignInPage, recordSignInVerdict, watchSignInPage } from "./signInState.ts";
 import type { SignInMarkers, SignInPageSite, SignInPageView, SignInWatchAnswer, SignInWordKind } from "./signInState.ts";

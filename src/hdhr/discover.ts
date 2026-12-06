@@ -2,6 +2,7 @@
  *
  * discover.ts: HDHomeRun discovery and lineup endpoints for PrismCast.
  */
+
 import type { Express, Request, Response } from "express";
 import { HDHR_FIRMWARE_NAME, HDHR_MANUFACTURER, HDHR_MODEL_NUMBER } from "./identity.ts";
 import { escapeXml, formatResolution, getPackageVersion, streamPath } from "../utils/index.ts";

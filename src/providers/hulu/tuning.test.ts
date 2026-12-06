@@ -19,6 +19,7 @@
  * testing helpers' rowClock answers, which steps that clock from deadline to deadline until the provider answers. The page functions a row runs against a
  * synthetic document arm timers of their own, as a page does in Chrome, so a row that drives one of those bounds puts it on the runner's mock timers.
  */
+
 import type { ChannelSelectionProfile, DocumentLoadBudget, Nullable } from "../../types/index.ts";
 import { DISCOVERY_WALK_TIMEOUT, normalizeChannelName } from "../../browser/tuning/shared.ts";
 import type { FakePage, PendingPageCall, RowClock } from "../../testing.helpers.ts";

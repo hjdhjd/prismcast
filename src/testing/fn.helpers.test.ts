@@ -2,6 +2,7 @@
  *
  * fn.helpers.test.ts: Unit tests for function-shaped test fixtures.
  */
+
 import { describe, test } from "node:test";
 import { flushMicrotasks, noop } from "./fn.helpers.ts";
 import assert from "node:assert/strict";

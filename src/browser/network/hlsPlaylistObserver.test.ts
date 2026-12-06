@@ -8,6 +8,7 @@
  * (FakeCdpSession, FakeConnection, makeFakeCdpPage) is shared via src/testing/cdp.helpers.ts with the other observers in the stack; globalThis.fetch is mocked
  * locally to feed synthetic manifest bodies into classifyHlsPlaylist.
  */
+
 import { FakeCdpSession, FakeConnection, makeFakeCdpPage, noop, pendingBodyFetch } from "../../testing.helpers.ts";
 import type { ObservedHlsPlaylist, ObservedHlsRefusal } from "./hlsPlaylistObserver.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";

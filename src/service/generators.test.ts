@@ -10,6 +10,7 @@
  * against GeneratorIO fakes in the per-platform sibling files rather than here; only genuine cross-process behavior against the real launchctl/systemctl/powershell.exe
  * binaries is left to end-to-end coverage.
  */
+
 import { afterEach, before, beforeEach, describe, test } from "node:test";
 import { buildServiceDefinition, collectServiceEnvironment, getServiceGenerator } from "./generators.ts";
 import type { Platform } from "../utils/platform.ts";

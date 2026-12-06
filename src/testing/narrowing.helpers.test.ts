@@ -3,6 +3,7 @@
  * narrowing.helpers.test.ts: Tests for the indexed-access narrowing helpers (firstOf, nthOf). These collapse the destructure-and-assert.ok dance under
  * noUncheckedIndexedAccess into a labeled call. Coverage: returns, identity preservation, empty-array errors, label embedding, and readonly-array acceptance.
  */
+
 import { describe, test } from "node:test";
 import { firstOf, nthOf } from "./narrowing.helpers.ts";
 import assert from "node:assert/strict";

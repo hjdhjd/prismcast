@@ -3,6 +3,7 @@
  * hidden.browser.ts: The DOM tier's rule for the hidden attribute held to Chrome: the markup test/helpers/dom.helpers.test.ts reads under the harness's rule,
  * played in the installed Chrome on a page holding no sheet of the app's, computes as it does there.
  */
+
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { useChrome } from "./browser.helpers.ts";

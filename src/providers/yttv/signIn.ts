@@ -2,6 +2,7 @@
  *
  * signIn.ts: YouTube TV's sign-in record.
  */
+
 import type { SignIn } from "../../types/index.ts";
 
 // The sign-in record of YouTube TV, which its tuning module names and the providers' registry lists.

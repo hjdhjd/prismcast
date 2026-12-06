@@ -2,6 +2,7 @@
  *
  * settings.ts: Settings UI and route handlers for the PrismCast configuration interface.
  */
+
 import { ACTIONS, actionAttribute } from "../../kit/clientActions.shared.ts";
 import { ADVANCED_TAB, SETTINGS_TAB } from "../../../config/settings/settingsTabs.shared.ts";
 import type { ApplyConfigurationResult, RestartResult } from "./save.ts";

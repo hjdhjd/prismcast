@@ -2,6 +2,7 @@
  *
  * version.ts: Version checking and update notification utilities.
  */
+
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
 import type { Clock } from "homebridge-plugin-utils";
 import { LOG } from "./logging/logger.ts";

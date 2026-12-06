@@ -4,6 +4,7 @@
  * control stands in, and an element's attribute. Beside the reads stand the page's markup sinks, where a page module puts markup into the page, and its one parse
  * of markup into nodes that stand on no page.
  */
+
 import type { Markup } from "../../utils/rules/markup.shared.ts";
 
 /* Each read here throws by name when what it reads is absent, because the server renders it every time, so its absence is a fault in the page the server built

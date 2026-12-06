@@ -9,6 +9,7 @@
  * its conditional log-context wrap, and its settlement-attached re-mute are diff-read facts, with the consequences a caller can observe asserted in
  * native/coordinator.refresh.test.ts.
  */
+
 import type { HlsPlaylistObserver, HlsPlaylistObserverOptions } from "../../browser/network/hlsPlaylistObserver.ts";
 import { LOG, formatProseDuration } from "../../utils/index.ts";
 import { TUNE_URL, emitNavigation, makeTuneDouble, track, tunePage, untilNavigations } from "./pageCapture.helpers.ts";

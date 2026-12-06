@@ -2,6 +2,7 @@
  *
  * codecInference.ts: Inference of the video codec carried by an HLS media playlist by parsing the first segment.
  */
+
 import { LOG, chromeFetch, resolveUrl, timeoutSignal } from "../utils/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Nullable } from "../types/index.ts";

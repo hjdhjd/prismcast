@@ -15,6 +15,7 @@
  * Helper-location convention: this is a domain-specific factory tied to one production module (persistence.ts), so it co-locates with its owner. Cross-cutting
  * test primitives live in src/testing/; domain-specific factories sit next to the module they test.
  */
+
 import type { FileStore, Migration, StorageBackend, ValidationIssue } from "./persistence.ts";
 import { createFileStore } from "./persistence.ts";
 import { initializeDataDir } from "./paths.ts";

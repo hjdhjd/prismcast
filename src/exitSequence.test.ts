@@ -13,6 +13,7 @@
  * no identity row can read. The background-services stack is disposed through the module's own handoff, the main server's close step is driven through
  * setMainServer, alone and through the sequence's runner on its test clock, and beginExit, the latch's one test-and-set, is read on a fresh latch literal.
  */
+
 import type { CaptureStreamIdentity, StreamRegistryEntry } from "./streaming/registry.ts";
 import { EXIT_STEP_BOUND_MS, beginExit, closeMainServer, collectResumeEntries, defaultExitSequenceDeps, disposeBackgroundServices, runExitSequence,
   setBackgroundServices, setMainServer } from "./exitSequence.ts";

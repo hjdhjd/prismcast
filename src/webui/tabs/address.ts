@@ -3,6 +3,7 @@
  * address.ts: The landing page's address: the one reading of the view an address shows, which the tab selection, the address listener and the link handler
  * share. The addresses the page writes are composed in tabGroups.shared.ts, beside the groups they name, so the server's links compose them alike.
  */
+
 import { TAB_GROUPS, panelIdOf } from "../../routes/root/tabGroups.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import type { TabGroup } from "../../routes/root/tabGroups.shared.ts";

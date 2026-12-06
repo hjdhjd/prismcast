@@ -4,6 +4,7 @@
  * ports, with the page stand-in, the condition wait and the steps of the time of day the browser suites share. Excluded from the build emit by the *.helpers.ts pattern
  * in tsconfig.build.json.
  */
+
 import type { Browser, LaunchOptions, Page } from "puppeteer-core";
 import type { BrowserAdapter, BrowserAdapterPorts } from "./browserAdapter.ts";
 import type { CaptureBrowser, LaunchPort } from "../../capture/index.ts";

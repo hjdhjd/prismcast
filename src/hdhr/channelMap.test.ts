@@ -5,6 +5,7 @@
  * fixtures because the resolver state lives behind a closed module boundary), asserting the structural rules the assignment algorithm must hold: monotonic
  * sort, unique numbers, AUTO_ASSIGN_START floor, deterministic alphabetical ordering on auto-assigned keys, and the name-fallback contract (channel.name ?? key).
  */
+
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { buildChannelMap } from "./channelMap.ts";

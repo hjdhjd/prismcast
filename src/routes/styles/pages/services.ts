@@ -4,6 +4,7 @@
  * login switches, its side cards and the highlight of a row a login line located, Set Your Service Order, Custom Profiles' toolbar and table, the profile
  * wizard, Profile Test's check of its selectors, and the service pack dialogs.
  */
+
 import { NAME_INSET, NARROW_LIST_WIDTH, SERVICE_LIST_CONTAINER } from "../components/rankedRows.ts";
 import { PANEL_BLOCK_INSET, selectsTab } from "../frame.ts";
 import { ROW_LOCATED_CLASS, ROW_LOCATED_MS } from "../components/rankedRows.shared.ts";

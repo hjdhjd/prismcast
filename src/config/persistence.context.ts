@@ -9,6 +9,7 @@
  * future object-store backend) are passed explicitly via FileStoreOptions.backend. The shape of the wired functions is intentionally identical to the
  * StorageBackend interface in persistence.ts - any drift between the two is a typecheck error at construction time.
  */
+
 import type { StorageBackend } from "./persistence.ts";
 import fs from "node:fs";
 

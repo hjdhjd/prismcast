@@ -2,6 +2,7 @@
  *
  * settingsLayout.test.ts: Unit tests for settingsLayout.ts - the display formatting of a setting's value and the settings sections reader.
  */
+
 import { CONFIG_METADATA, getSettingByPath } from "./settingsCatalog.ts";
 import { SETTINGS_TAB, SETTINGS_TABS } from "./settingsTabs.shared.ts";
 import { describe, test } from "node:test";

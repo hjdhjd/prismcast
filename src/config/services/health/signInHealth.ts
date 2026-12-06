@@ -2,6 +2,7 @@
  *
  * signInHealth.ts: The verbs of sign-in state, automatic login attempt records and TV provider link entries.
  */
+
 import { LOGIN_ATTEMPT_STOPS, buildLinkEntry, copySignInState, isSignInStateExpired } from "./healthRecords.ts";
 import type { LinkEntry, LoginAttemptEnd, LoginAttemptEntry, LoginAttemptStop, SignInStateEntry, TvEverywhereLoginStop } from "./healthRecords.ts";
 import type { Nullable, ServiceAsk, SignIn, SignInSubject } from "../../../types/index.ts";

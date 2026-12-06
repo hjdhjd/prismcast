@@ -5,6 +5,7 @@
  * each reader must read as nothing. The watch's rows run the real watch over a page double whose response events a row emits with a response double, on a
  * TestClock, so each answer's arrival instant is the row's own.
  */
+
 import type { LinkAnswer, LinkVerdict, LinkWatch } from "./linkReading.ts";
 import { afterEach, describe, test } from "node:test";
 import { flushMicrotasks, makeFakePage, makePageResponse } from "../../testing.helpers.ts";

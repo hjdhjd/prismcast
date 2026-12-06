@@ -2,6 +2,7 @@
  *
  * managedPages.ts: The pages PrismCast manages: their registration and tracking, the stale-page sweep, and the logging a stream's page carries.
  */
+
 import type { ChangeRejection, ConfigChange } from "../../config/settings/reactivity.ts";
 import type { Config, Nullable } from "../../types/index.ts";
 import type { Dialog, Page } from "puppeteer-core";

@@ -2,6 +2,7 @@
  *
  * tagRegistry.ts: The tag registry and the vocabulary, read and written over the loaded channels.
  */
+
 import type { ChannelListingEntry, ResolvedChannel } from "../../types/index.ts";
 import { loadedTagRegistry, mutateChannels } from "./store/loadedChannels.ts";
 import { sortTags, sortedRegistry, tagVocabulary, tagsMatch } from "./tags.ts";

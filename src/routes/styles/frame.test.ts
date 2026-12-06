@@ -2,6 +2,7 @@
  *
  * frame.test.ts: Unit tests for the landing page's frame: the selectors a rule reads a tab group's selection by.
  */
+
 import type { TabBarGroup, TabGroup } from "../root/tabGroups.shared.ts";
 import { describe, test } from "node:test";
 import { selectedButtonSelector, selectedTabSelector } from "./frame.ts";

@@ -15,6 +15,7 @@
  * registration rather than registering one of its own, and the suites that read the idle sweep take the page an established entry holds, the sweep's cadence
  * and the last sweep a window leaves short of its span from here.
  */
+
 import type { NativeProxy, NativeProxyStats } from "../native/proxy.ts";
 import type { NativeStreamIdentity, SourceAttempt, StreamRegistryEntry } from "./registry.ts";
 import { createHLSState, getNextStreamId, makePendingCaptureIdentity } from "./registry.ts";

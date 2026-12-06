@@ -8,6 +8,7 @@
  * The login-mode 503 branch lives in a sibling file (hls.loginMode.test.ts), which drives the real isLoginModeActive() flag through the setLoginDeps()
  * dependency injection point - the same one browser/chrome/browserAdapter.ts wires at startup - with a stub browser and page, rather than substituting the accessor.
  */
+
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import { buildServiceGroups, getResolvedChannel, setChannelSources, setServiceOrder } from "../../config/services/services.ts";
 import { deleteChannelStreamId, setChannelStreamId, terminateStream } from "../lifecycle.ts";

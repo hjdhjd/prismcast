@@ -20,6 +20,7 @@
  * still loading each run on a test clock the row hands its entry, because the page wait measures their windows on the monotonic reading, which the runner's
  * mock timers never move.
  */
+
 import type { ChannelSelectionProfile, DiscoveredChannel, GuideLineup, Nullable } from "../../types/index.ts";
 import { DISCOVERY_WALK_TIMEOUT, normalizeChannelName } from "../../browser/tuning/shared.ts";
 import type { FakePage, PauseSettle } from "../../testing.helpers.ts";

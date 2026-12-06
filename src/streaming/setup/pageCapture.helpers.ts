@@ -3,6 +3,7 @@
  * pageCapture.helpers.ts: The page double, the tune doubles, the retry ladder and the clock steps the navigate step's rows, the failure line's rows and the
  * native refresh's rows share.
  */
+
 import type { Browser, Page } from "puppeteer-core";
 import { FakeCdpSession, FakeConnection, makeCaptureStreamDouble, makeDocumentResponse, makeFakePage, makePageRequest } from "../../testing.helpers.ts";
 import type { FakePage, FakePageOptions } from "../../testing.helpers.ts";

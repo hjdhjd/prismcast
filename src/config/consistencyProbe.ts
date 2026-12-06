@@ -15,6 +15,7 @@
  * Adding a new check is a single function returning ConsistencyIssue[]; collectConsistencyIssues calls each registered check function and aggregates the
  * results into one array.
  */
+
 import { getUserDomains, isKnownProfile } from "./profiles/userProfiles.ts";
 import type { Channel } from "../types/index.ts";
 import { LOG } from "../utils/index.ts";

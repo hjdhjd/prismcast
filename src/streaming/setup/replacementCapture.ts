@@ -2,6 +2,7 @@
  *
  * replacementCapture.ts: The tab replacement that rebuilds a stream's capture in a fresh tab and splices it in where the outgoing one stood.
  */
+
 import { LOG, extractDomain, formatError, getAbortSignal, startTimer, withEvaluateBound } from "../../utils/index.ts";
 import type { Nullable, ResolvedSiteProfile } from "../../types/index.ts";
 import { buildSegmenterEndHandlers, decideCaptureSwitch } from "./captureSegmenter.ts";

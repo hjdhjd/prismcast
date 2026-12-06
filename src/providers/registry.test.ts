@@ -14,6 +14,7 @@
  * The TV provider table is held to its literal, each id naming a record, its ids in the order their services' display names sort, and an id no record holds or
  * one it lists twice refused at import.
  */
+
 import { DOMAIN_CONFIG, SIGN_INS, TV_PROVIDERS, getSignIn, getSignInForDomain } from "./registry.ts";
 import { describe, test } from "node:test";
 import { getDomainConfig, validateProfiles } from "../config/profiles/profiles.ts";

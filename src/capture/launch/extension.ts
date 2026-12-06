@@ -6,6 +6,7 @@
  * a letter from a to p. It is written here because the launch needs it before Chrome has said anything - the allowlist flag names it - and extension.test.ts
  * derives it from the manifest's key, so the constant cannot drift from the key it stands for.
  */
+
 import type { LaunchOptions } from "puppeteer-core";
 import { fileURLToPath } from "node:url";
 

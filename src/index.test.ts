@@ -6,6 +6,7 @@
  * triggering its side effects. The only exported surface that is safe to import via `import type` (which is fully erased) is the ParsedArgs interface, and this
  * file exercises that surface. The behavior the entry point delegates is covered where it lives, and the notes at the end of this file name each place.
  */
+
 import { describe, test } from "node:test";
 import type { ParsedArgs } from "./index.ts";
 import assert from "node:assert/strict";

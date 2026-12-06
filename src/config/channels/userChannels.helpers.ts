@@ -20,6 +20,7 @@
  *
  * - getCanonical narrows PREDEFINED_CHANNELS lookups to CanonicalChannel with a runtime guard for misuse.
  */
+
 import type { CanonicalChannel, ChannelDelta, ResolvedChannel, StoredChannel, StoredChannelMap, VariantChannel } from "../../types/index.ts";
 import type { ChannelsFileData } from "./store/channelsFile.ts";
 import { PREDEFINED_CHANNELS } from "./catalog.ts";

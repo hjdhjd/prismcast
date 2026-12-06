@@ -11,6 +11,7 @@
  * The factory is typed as observeHlsPlaylists' own contract, so the double cannot drift from the real signature. The same options object carries the clock the
  * guards and the settle delay arm on, so a row that drives the interception's timing advances a TestClock rather than the global timers.
  */
+
 import type { HlsPlaylistObserver, HlsPlaylistObserverOptions, ObservedHlsPlaylist } from "./hlsPlaylistObserver.ts";
 import type { ManifestInterceptionResult, ManifestInterceptorHandle } from "./manifestInterceptor.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";

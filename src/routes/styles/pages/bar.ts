@@ -3,6 +3,7 @@
  * bar.ts: The rules of the pages layer for the bar: the brand, the list What's new holds, the tab bar, which floats over the window's foot on a phone, the
  * status group and its chips, and the header's menus and panels where they differ from the shared menu.
  */
+
 import { HEALTH_ATTRIBUTE, THEME_CHOICE } from "../../kit/theme.shared.ts";
 import { HOVER_WASH, NO_TEXT_SELECTION, SCREEN_READER_ONLY } from "../base.ts";
 import { MAIN_TAB_GROUP } from "../../root/tabGroups.shared.ts";

@@ -6,6 +6,7 @@
  * binary. The synthetic encoder answers each encode at once; the gated encoder holds each one until the row releases it, so a row can read what the scheduler
  * starts, joins and queues while encodes are running.
  */
+
 import type { PrerollEncoder, PrerollVariantKey } from "./preroll.ts";
 import { CONFIG } from "../../config/settings/configuration.ts";
 import type { CaptureCodec } from "../codec.ts";

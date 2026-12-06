@@ -5,6 +5,7 @@
  * addresses and stored choices through a stand-in for the browser's local storage, and the landing and debug pages are rendered through their routes with the sheets
  * they link, so every custom property each page reads is held to a definition.
  */
+
 import { BAR_HEIGHT_PROPERTY, FOOT_HEIGHT_PROPERTY, SAVE_BAR_HEIGHT_PROPERTY } from "../config/vocabulary.shared.ts";
 import { MAIN_TAB_BAR, generatePageWrapper, generateTabBar, generateTabPanel } from "./pageWrapper.ts";
 import { PAGE_BACKGROUND_TOKEN, generateThemeStyles, themeColorHex } from "./theme.ts";

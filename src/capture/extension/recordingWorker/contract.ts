@@ -7,6 +7,7 @@
  * nothing but the protocol's types, reads no global of either realm, and names only types both libraries declare. The document creates a recording worker for
  * one recording, or for one capability question, and the two speak only in the messages stated here, each an object tagged by its type.
  */
+
 import type { CaptureHost, HardwareSupport, HardwareSupportQuery, RecordingSettings, ResolvedEncoder } from "../../protocol.ts";
 
 // The loopback address the host's server binds, held to the protocol's literal. The document dials it for its control connection and each recording worker for

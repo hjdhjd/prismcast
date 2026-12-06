@@ -2,6 +2,7 @@
  *
  * server.helpers.ts: HTTP server test helpers. Exposes closeServer, the one close every suite that binds a test server awaits in its teardown.
  */
+
 import type { Server } from "node:http";
 
 /**

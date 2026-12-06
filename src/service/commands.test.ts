@@ -8,6 +8,7 @@
  *
  * Branches that genuinely need a real launchd/systemd/Windows Task Scheduler round trip are still end-to-end territory and are not exercised here.
  */
+
 import { afterEach, before, beforeEach, describe, mock, test } from "node:test";
 import { handleServiceCommand, handleStart, handleStatus, handleStop, handleUninstall, printServiceUsage } from "./commands.ts";
 import assert from "node:assert/strict";

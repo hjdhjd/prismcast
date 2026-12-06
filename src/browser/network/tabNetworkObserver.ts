@@ -2,6 +2,7 @@
  *
  * tabNetworkObserver.ts: Tab-wide CDP Network observation across all renderer processes (OOPIF-aware).
  */
+
 import type { CDPSession, Page } from "puppeteer-core";
 import { LOG } from "../../utils/index.ts";
 import type { Nullable } from "../../types/index.ts";

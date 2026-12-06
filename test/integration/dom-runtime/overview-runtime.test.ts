@@ -4,6 +4,7 @@
  * event through the builders the server renders them with. Each row opens the landing page through the landing loader, delivers status events through its
  * EventSource double, and reads the cards the page wrote.
  */
+
 import { describe, test } from "node:test";
 import type { DisposableLandingPage } from "../../helpers/dom.helpers.ts";
 import type { OverviewFacts } from "../../../src/routes/root/overview/overviewFacts.shared.ts";

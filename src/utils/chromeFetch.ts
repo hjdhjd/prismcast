@@ -2,6 +2,7 @@
  *
  * chromeFetch.ts: Chrome User-Agent aware fetch wrapper for external HTTP requests.
  */
+
 import type { Nullable } from "../types/index.ts";
 
 /* When PrismCast fetches manifests, segments, decryption keys, and other resources from service CDNs, the requests should appear to originate from the same Chrome

@@ -3,6 +3,7 @@
  * channelPlayback.manifestSelection.test.ts: Unit tests for verifyManifestSelection, which is async only because its one await is a caller-supplied
  * promise: it touches no browser, so it is covered here rather than deferred.
  */
+
 import { describe, test } from "node:test";
 import type { ManifestInterceptionResult } from "../../browser/network/manifestInterceptor.ts";
 import type { Nullable } from "../../types/index.ts";

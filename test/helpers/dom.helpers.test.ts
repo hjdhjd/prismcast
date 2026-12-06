@@ -10,6 +10,7 @@
  * The tests deliberately avoid asserting on the production scripts themselves; that is the dedicated suite in test/integration/dom-runtime/. Here we only confirm the
  * harness's own primitives behave as advertised.
  */
+
 import { access, readFile } from "node:fs/promises";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";

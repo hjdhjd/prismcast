@@ -2,6 +2,7 @@
  *
  * completion.ts: The completion of a stream's setup, and the capture pipeline label its Streaming line names.
  */
+
 import { LOG, extractDomain, formatCaptureRate, formatResolution, formatResolutionLabel, getAbortSignal, runWithStreamContext } from "../../utils/index.ts";
 import { createInitialStreamStatus, emitStreamAdded, projectSourceAttempts, streamDurationAt } from "../statusEmitter.ts";
 import { getStream, isCaptureIdentity, makePendingCaptureIdentity, updateLastAccess } from "../registry.ts";

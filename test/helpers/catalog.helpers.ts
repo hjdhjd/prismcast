@@ -16,6 +16,7 @@
  * The stylesheet cascade audit keeps the whole list: it judges each rule against every element the page renders, so it needs every variant of a channel row the
  * whole catalog renders, and a page over a subset would leave rules unjudged.
  */
+
 import type { LoadFnOutput } from "node:module";
 import { registerHooks } from "node:module";
 

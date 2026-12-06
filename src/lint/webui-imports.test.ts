@@ -5,6 +5,7 @@
  * a page module, a shared file and any other file, every node kind the rule reads, type-only imports and a source that is not a string literal, every shape in
  * both polarities. Which files the rule reaches, the test-only files left out, is the configuration's, which the lint probes on real paths hold.
  */
+
 import { describe, test } from "node:test";
 import { RuleTester } from "eslint";
 // @ts-expect-error - eslint.config.mjs has no .d.ts companion, so TS can't infer a type for the named export. RuleTester validates the rule shape at runtime.

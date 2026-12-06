@@ -2,6 +2,7 @@
  *
  * paths.ts: Centralized filesystem path resolution for PrismCast.
  */
+
 import type { Config, Nullable } from "../types/index.ts";
 import { LOG } from "../utils/logging/logger.ts";
 import { SERVICE_ID } from "../identity.ts";

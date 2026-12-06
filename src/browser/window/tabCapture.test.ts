@@ -9,6 +9,7 @@
  * whose lookup answers a browser double whose extension answers the window read a refusal takes, a recording start that records what it was asked for, a page
  * that answers only the close it can emit, and an identification that records the page and extension it was handed rather than talking to a browser.
  */
+
 import type { Browser, Page } from "puppeteer-core";
 import type { CaptureBrowser, CaptureExtension, CaptureStream, ResolvedEncoder, StartTabCaptureOptions } from "../../capture/index.ts";
 import type { CaptureStreamOptions, TabCaptureDeps } from "./tabCapture.ts";

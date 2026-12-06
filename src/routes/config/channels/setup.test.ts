@@ -4,6 +4,7 @@
  * full channel-config endpoint surface is wired onto the Express app. We mock the app to capture each registration and verify the documented endpoints land
  * in the resulting route table.
  */
+
 import type { Express, RequestHandler } from "express";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";

@@ -3,6 +3,7 @@
  * setup.navigation.test.ts: Setup-tier tests for the failure line a tune logs when its navigate step gives up: it states each cause behind its failure, the
  * route and the wait the route gave up on, or the load's own give-up.
  */
+
 import { HULU_LIVE_LINK, ROUTED_PAGE, SURFACE, makeDeps, makeTuneDouble, tick, track, tunePage, untilNavigations, untilSettled,
   useLadder } from "./pageCapture.helpers.ts";
 import { describe, test } from "node:test";

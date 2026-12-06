@@ -2,6 +2,7 @@
  *
  * signInHealth.helpers.ts: Test-only helpers naming the subjects a row's sign-in state stands under.
  */
+
 import type { SignInSubject } from "../../../types/index.ts";
 
 /**

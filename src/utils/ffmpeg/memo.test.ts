@@ -4,6 +4,7 @@
  * caching (resolveFFmpegPath in particular). Tests assert every documented behavior: single-shot probe invocation across concurrent first-callers, cached-value
  * return on subsequent calls, sticky-rejection semantics, and correct handling of probes whose resolved value is itself undefined.
  */
+
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { memoizeAsync } from "./memo.ts";

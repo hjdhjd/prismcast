@@ -9,6 +9,7 @@
  * against a chrome double, a page double that records the title token it is given and answers with the title it replaced, and a shared timeline every call appends to. A
  * two-window fixture backs the rows that care which window a read was scoped to.
  */
+
 import type { Browser, Page, Target, WaitForTargetOptions } from "puppeteer-core";
 import type { CaptureBrowser, CaptureExtension } from "../../capture/index.ts";
 import { OPEN_TARGET_WAIT_MS, TAB_NOT_FOUND_MESSAGE, WINDOW_RESTORE_CEILING_MS, WINDOW_STATE_POLL_MS, identifyTab, installStrayOpenTabReaper, minimizeWindow,

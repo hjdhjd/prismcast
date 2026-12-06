@@ -13,6 +13,7 @@
  * answers, a session that opens late leaving the carry only what remains of that bound, a read that rejects with the close still sent, and no line logged at any
  * level holding a cookie's name or value. The carry's mark, its re-read and its schedule have their rows in cookieCarry.test.ts.
  */
+
 import type { Browser, CDPSession, Protocol, Target } from "puppeteer-core";
 import { FakeCdpSession, assertNoUnhandledRejections } from "../../testing.helpers.ts";
 import { GRACEFUL_CLOSE_BOUND_MS, closeChromeGracefully } from "./gracefulClose.ts";

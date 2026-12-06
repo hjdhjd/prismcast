@@ -4,6 +4,7 @@
  * dispatch over a caller-supplied ProcessInspectorContext literal, and the default-parameter fallback that wires the real platform adapter. The per-platform
  * parsers belong to that adapter and are exercised against fixtures in processInspector.context.test.ts.
  */
+
 import { describe, test } from "node:test";
 import type { ProcessInspectorContext } from "./processInspector.ts";
 import assert from "node:assert/strict";

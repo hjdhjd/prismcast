@@ -4,6 +4,7 @@
  * conventions - the other channels suites depend on these factories producing the right shape, so a bug here cascades into misleading test results across
  * migration/normalization/resolution.
  */
+
 import { describe, test } from "node:test";
 import { getCanonical, makeChannel, makeChannelDelta, makeStoredCanonical, makeStoredVariant } from "./userChannels.helpers.ts";
 import { PREDEFINED_CHANNELS } from "./catalog.ts";

@@ -2,6 +2,7 @@
  *
  * setup.ts: Route aggregator for PrismCast.
  */
+
 import type { Express } from "express";
 import { setupAssetEndpoints } from "./endpoints/assets.ts";
 import { setupAuthEndpoint } from "./endpoints/auth.ts";

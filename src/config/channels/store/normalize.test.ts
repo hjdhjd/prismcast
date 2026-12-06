@@ -7,6 +7,7 @@
  * information, and handles edge cases (dangling canonicals, null-for-clear semantics). Running the normalizer twice produces the same result as running it
  * once, and the roundtrip guarantees prevent subtle regressions.
  */
+
 import type { CanonicalChannel, Channel, ChannelDelta, StoredChannel, StoredChannelMap } from "../../../types/index.ts";
 import { describe, test } from "node:test";
 import { intersectBindingDeltas, mergeVariantBinding, normalizeChannelDeltas, normalizeEntryAgainstBase, replaceVariantBinding, stripNulls } from "./normalize.ts";

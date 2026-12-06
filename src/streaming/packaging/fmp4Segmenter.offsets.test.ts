@@ -18,6 +18,7 @@
  * nothing and follows no preroll. Every box is written through the testing barrel's makeBox, and the builders of the particular boxes on top of it are this
  * file's own.
  */
+
 import { afterEach, before, beforeEach, describe, mock, test } from "node:test";
 import { anchoredTrackOffsets, createFMP4Segmenter } from "./fmp4Segmenter.ts";
 import { ensurePrerollVariant, getPrerollTotalDurationSec, isPrerollReady } from "./preroll.ts";

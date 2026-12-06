@@ -6,6 +6,7 @@
  * nothing to assert. The test runner gives each file its own process, so the window is this file's to spend. The mkdir-failure shape reused here is the one
  * fileLogger.lifecycle.test.ts uses for the same error.
  */
+
 import { afterEach, describe, test } from "node:test";
 import { flushLogBuffer, initializeFileLogger, shutdownFileLogger, writeLogEntry } from "./fileLogger.ts";
 import { readFile, writeFile } from "node:fs/promises";

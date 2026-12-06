@@ -9,6 +9,7 @@
  * other, so a function reaches the element it is handed or the video exactly as it would in that frame's document. A frame's element lookup answers the iframe
  * element that holds it, carrying a dispose that counts its releases, and each element's box is stubbed so a row moves it to read the fill check at every level.
  */
+
 import { installTopLayerShim, seedVideoSelector, stubRect, withDocument } from "./document.helpers.ts";
 import type { Element as DomElement } from "happy-dom";
 import type { Frame } from "puppeteer-core";

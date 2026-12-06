@@ -9,6 +9,7 @@
  *   - cleanStaleProfileFiles (the one lock-file removal the sweep and the teardown reach, held to the holder test, driven on a temp profile directory)
  *   - the production teardown port's signal ladder (terminateChromeInstance, reached through defaultBrowserAdapterPorts)
  */
+
 import { KILL_WAIT_MS, TERM_WAIT_MS, cleanStaleProfileFiles, findChromeProcessesUsingProfile, findProfileHolder, waitForChromeExit } from "./chromeProcesses.ts";
 import { describe, test } from "node:test";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
@@ -194,7 +195,7 @@ describe("waitForChromeExit", () => {
 
   for(const step of HOUR_WALL_STEPS) {
 
-    test("Chrome's exit wait still ends at its five seconds when the time of day steps " + step.direction + " an hour", () => {
+    test("Chrome's exit wait still ends at its SIGTERM wait when the time of day steps " + step.direction + " an hour", () => {
 
       const clock = new TestClock();
       const start = clock.monotonic();
@@ -422,9 +423,8 @@ describe("cleanStaleProfileFiles", () => {
 describe("the production teardown port's signal ladder", () => {
 
   // The ladder's waits are chromeProcesses.ts's TERM_WAIT_MS and KILL_WAIT_MS, so each row reads its moments off the clock it drives: SIGKILL follows SIGTERM once the
-  // first wait runs out, and the teardown gives up on the exit once the second does.
-
-  // The close stage's bound on opening the session it asks Chrome to close through, mirrored from gracefulClose.ts, where it is module-private.
+  // first wait runs out, and the teardown gives up on the exit once the second does. PREPARATION_BOUND_MS is the close stage's bound on opening the session it asks
+  // Chrome to close through, mirrored from gracefulClose.ts, where it is module-private.
   const PREPARATION_BOUND_MS = 2000;
 
   /**

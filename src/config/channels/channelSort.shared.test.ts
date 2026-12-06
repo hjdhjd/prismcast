@@ -3,6 +3,7 @@
  * channelSort.shared.test.ts: Unit tests for the channel order's one comparison in channelSort.shared.ts: its levels in order, the names and the keys ascending
  * under a descending direction, and its English collation on a host whose own locale orders a letter apart, read in a child process started under that locale.
  */
+
 import { describe, test } from "node:test";
 import type { ChannelSortEntry } from "./channelSort.shared.ts";
 import type { SortDirection } from "../../types/common.shared.ts";

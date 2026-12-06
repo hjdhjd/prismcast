@@ -6,6 +6,7 @@
  * fetchDecryptionKey to avoid real network I/O. Synthetic key/iv/ciphertext fixtures - never derived from production data - lock the binary contracts that
  * downstream HLS playback depends on.
  */
+
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, describe, mock, test } from "node:test";
 import { createCipheriv, randomBytes } from "node:crypto";

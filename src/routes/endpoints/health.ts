@@ -2,6 +2,7 @@
  *
  * health.ts: Health check route for PrismCast.
  */
+
 import type { Express, Request, Response } from "express";
 import { getAllStreams, getStreamCount, getTotalSegmentMemory } from "../../streaming/registry.ts";
 import { getBrowserPages, getCaptureImpairment, getChromeVersion, isBrowserConnected } from "../../browser/chrome/browserAccess.ts";

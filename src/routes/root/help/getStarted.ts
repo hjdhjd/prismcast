@@ -2,6 +2,7 @@
  *
  * getStarted.ts: Help's Get Started section: a fresh install to a first channel, and PrismCast's page as an app.
  */
+
 import { ACTIONS, actionAttribute } from "../../kit/clientActions.shared.ts";
 import type { HelpContext, HelpPiece } from "./piece.ts";
 import { bullets, steps, table } from "./piece.ts";

@@ -2,6 +2,7 @@
  *
  * instanceSlot.ts: The server instance slot a PrismCast process claims at startup and releases on its way out.
  */
+
 import { claim, getPackageVersion, release } from "./utils/index.ts";
 import { getServerPidFilePath } from "./config/paths.ts";
 

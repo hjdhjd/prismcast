@@ -16,6 +16,7 @@
  * This file is separate from pageCapture.captureLock.test.ts because that file's header scopes it to the lock's closed-page recursion, while these rows are about the
  * refusal recovery that runs outside the lock.
  */
+
 import type { Browser, Page } from "puppeteer-core";
 import type { Nullable, PixelSize } from "../../types/index.ts";
 import { beforeEach, describe, test } from "node:test";

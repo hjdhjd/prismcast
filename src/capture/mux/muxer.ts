@@ -29,6 +29,7 @@
  * its listener is attached. Each track's last sample frame is stamped on the recording's clock where its kind is read, so an owner can tell how long each
  * track has gone without a frame.
  */
+
 import { SAMPLE_FRAME, readSampleFrame } from "./frames.ts";
 import type { Sample, Track } from "./fragment.ts";
 import { createTrack, writeFragment } from "./fragment.ts";

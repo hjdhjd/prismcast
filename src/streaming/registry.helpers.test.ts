@@ -5,6 +5,7 @@
  * derivation, override merge semantics, hls always being a fresh HLSState (not a shared mutable reference), and the pending-capture identity default. The
  * stream controller handle beside it registers under the stream's id until it is disposed.
  */
+
 import { STREAM_REGISTRY_ENTRY_KEYS, makeNativeIdentity, makeRegistryEntry, makeSourceAttempt, registerStreamController } from "./registry.helpers.ts";
 import { describe, test } from "node:test";
 import { TestClock } from "homebridge-plugin-utils/testing";

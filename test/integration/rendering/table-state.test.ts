@@ -13,6 +13,7 @@
  * generateChannelRowHtml directly. This suite extends to the patch path - the same state classes must travel through buildChannelTablePatch onto the rendered
  * row HTML, because every CRUD endpoint response uses that path to refresh the client-side table.
  */
+
 import { afterEach, describe, test } from "node:test";
 import { buildChannelTablePatch, buildChannelTableState, generateChannelRowHtml, generateTagFilterContent,
   generateTagManagerBody } from "../../../src/routes/config/channels/table.ts";

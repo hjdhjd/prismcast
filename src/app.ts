@@ -2,6 +2,7 @@
  *
  * app.ts: Express application builder for PrismCast.
  */
+
 import { CONFIG, displayConfiguration, initializeConfiguration, setConfigurationWriteObserver, validateConfiguration } from "./config/settings/configuration.ts";
 import type { ChangeRejection, ConfigChange } from "./config/settings/reactivity.ts";
 import type { Config, LoggingConfig, Nullable } from "./types/index.ts";

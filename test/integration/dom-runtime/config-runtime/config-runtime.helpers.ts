@@ -28,6 +28,7 @@
  *     assertion to flip post-fix.
  *     Do NOT fix the production module in these suites - fixes are a separate authorized arc.
  */
+
 import { Element, HTMLElement } from "happy-dom";
 import { ACTION_TOAST_MS } from "../../../../src/webui/kit/toast.ts";
 import type { DisposableDomTestContext } from "../../../helpers/dom.helpers.ts";

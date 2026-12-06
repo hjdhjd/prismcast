@@ -9,6 +9,7 @@
  * rather than from the test process's own log. The landing loader's EventSource double keeps every stream apart in window.harnessStreams, with its address,
  * whether it was closed and an emitter of its own events, so each row delivers a stream's open, error and events through that stream alone.
  */
+
 import type { DisposableDomTestContext, DisposableLandingPage } from "../../helpers/dom.helpers.ts";
 import { describe, test } from "node:test";
 import type { LogEntry } from "../../../src/utils/logging/logEmitter.shared.ts";

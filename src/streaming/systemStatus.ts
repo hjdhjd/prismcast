@@ -2,6 +2,7 @@
  *
  * systemStatus.ts: The system status the SSE bus carries, composed from the browser, process and registry readings, and its emit.
  */
+
 import { BYTES_PER_MEGABYTE, getProcessUptime } from "../utils/index.ts";
 import { getBrowserInstance, getCaptureImpairment } from "../browser/chrome/browserAccess.ts";
 import type { Browser } from "puppeteer-core";

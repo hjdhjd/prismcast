@@ -8,6 +8,7 @@
  * so it can be shared across every test that exercises this observer or any module layered on top of it; the actual CDP wire is deferred to end-to-end coverage
  * and this file isolates the observer's behavior from Chrome.
  */
+
 import type { CDPSession, Page } from "puppeteer-core";
 import { FakeCdpSession, FakeConnection, makeFakeCdpPage, noop } from "../../testing.helpers.ts";
 import { describe, test } from "node:test";

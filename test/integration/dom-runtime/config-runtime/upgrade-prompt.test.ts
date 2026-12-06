@@ -4,6 +4,7 @@
  * that saves nothing, Save My Order, a refusal it shows, and Keep Current Setup. What each answer leaves on disk reads across real boots in
  * test/integration/persistence/service-order-upgrade.test.ts. The harness and the guidance for adding tests sit in config-runtime.helpers.ts.
  */
+
 import { describe, test } from "node:test";
 import type { DisposableDomTestContext } from "../../../helpers/dom.helpers.ts";
 import assert from "node:assert/strict";

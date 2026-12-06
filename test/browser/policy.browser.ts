@@ -6,6 +6,7 @@
  * script never runs. The plants' row takes the refusals it causes from the row's record and reads each, and every other row takes nothing from it, so the
  * record's judgment at each row's disposal holds that row to causing no refusal the record hears. The frame row's guard is the frame's markup and its origin.
  */
+
 import { describe, test } from "node:test";
 import { openRow, useChrome } from "./browser.helpers.ts";
 import assert from "node:assert/strict";

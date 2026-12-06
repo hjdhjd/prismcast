@@ -2,6 +2,7 @@
  *
  * selection.ts: The selection of each tab group's tab, recorded on the root element before the first paint.
  */
+
 import type { AddressView } from "./address.ts";
 import { LOAD_NOTICE_CLASS } from "../../routes/root/loadNotice.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";

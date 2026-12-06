@@ -5,6 +5,7 @@
  * coverage is organized by method (raw, hasSegmentChain, isUnder, join, parentBefore) and each method exercises both platforms plus the relevant edge cases:
  * empty inputs, degenerate paths, drive boundaries, and case-folding behavior.
  */
+
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { createPathHandle } from "./pathHandle.ts";

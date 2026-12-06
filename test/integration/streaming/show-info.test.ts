@@ -31,6 +31,7 @@
  * afterEach gives it a brief grace window before restoring globalThis.fetch to the real implementation, so no straggling call can resolve against a live network address
  * once the stub is gone. Any registered stream and status subscription are also torn down so no state leaks into the next test.
  */
+
 import { CONFIG, initializeConfiguration, saveConfiguration } from "../../../src/config/settings/configuration.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";

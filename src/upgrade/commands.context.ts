@@ -9,6 +9,7 @@
  * for tests that exercise those paths against the default context without initializing the data directory. Lazy construction keeps the cost paid exactly when
  * the work happens.
  */
+
 import { print, printError } from "../utils/cliOutput.ts";
 import type { InstallInfo } from "./detection.ts";
 import type { UpgradeContext } from "./commands.ts";

@@ -20,6 +20,7 @@
  * expressible against any durable store that offers stat/read/write/copy/rename/unlink with a path namespace. The abstraction surface is StorageBackend below;
  * the default fs-backed adapter lives in persistence.context.ts. Production stores get the shared default backend when options.backend is omitted.
  */
+
 import { LOG, formatError, stringifySorted } from "../utils/index.ts";
 import type { Nullable } from "../types/index.ts";
 import { createDefaultStorageBackend } from "./persistence.context.ts";

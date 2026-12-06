@@ -7,6 +7,7 @@
  * These are the pure building blocks that power getMergedChannelMap and normalizeChannelDeltas. Unit-testing them in isolation verifies the algorithm without
  * relying on the full initialization pipeline (file store, service groups, config loading).
  */
+
 import type { CanonicalChannel, ResolvedChannel, StoredChannel, StoredChannelMap, VariantChannel } from "../../types/index.ts";
 import { buildResolvedCanonicals, classifyEntry, overlayDelta, resolveStoredChannel, resolveVariant } from "./channelResolution.ts";
 import { describe, test } from "node:test";

@@ -34,6 +34,7 @@
  * registeredStores list every production store registers in, runs the same runMigrations the production stores run, and writes via the same atomic-rename
  * path. The fixture is synthetic; the framework code is production.
  */
+
 import { createIntegrationContext, pathInDataDir } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
 import { readFile, writeFile } from "node:fs/promises";

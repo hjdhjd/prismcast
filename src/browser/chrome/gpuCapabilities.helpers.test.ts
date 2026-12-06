@@ -4,6 +4,7 @@
  * through this factory, so a wrong default would silently change what each of those rows exercises. Tests assert the default shape (no hardware encoding and
  * a recognizable renderer) and the override merge (a stated member replaces its default and every other member keeps its own).
  */
+
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { makeGpuCapabilities } from "./gpuCapabilities.helpers.ts";

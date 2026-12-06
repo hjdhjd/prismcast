@@ -6,6 +6,7 @@
  * they copy, and the Streams card's empty row. The bar's parts that read the same status and facts are built here too: the one reading of Chrome's state, the
  * health panel's line and the chips the facts raise.
  */
+
 import { ACTIONS, PREVENT_DEFAULT_ATTRIBUTES, actionAttribute } from "../../kit/clientActions.shared.ts";
 import { CHANNELS_SUBTAB_GROUP, CONFIG_SUBTAB_GROUP, addressOf, helpAddress, subtabAddressOf } from "../tabGroups.shared.ts";
 import type { GetStartedSteps, OverviewFacts, OverviewService } from "./overviewFacts.shared.ts";

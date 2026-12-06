@@ -2,6 +2,7 @@
  *
  * pendingToast.ts: A toast queued across a reload: the page queues it and reloads, and the page that loads next shows it once.
  */
+
 import { SESSION_STORAGE, safeStorageSetJson, safeStorageTakeJson } from "../kit/storage.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import type { ToastType } from "../../routes/kit/components.shared.ts";

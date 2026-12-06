@@ -3,6 +3,7 @@
  * frame.ts: The landing page's frame in the base layer: each tab's panel under the bar, its widths, its title and its footer, a subtab's lede, and the selectors
  * a rule reads a tab group's selection by.
  */
+
 import { MAIN_TAB_GROUP, panelIdOf } from "../root/tabGroups.shared.ts";
 import type { MainTabId, TabBarGroup, TabGroup } from "../root/tabGroups.shared.ts";
 import { MEDIA } from "./widths.ts";

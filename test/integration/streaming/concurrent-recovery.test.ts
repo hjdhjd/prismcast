@@ -25,6 +25,7 @@
  *   3. "Concurrent" here is interleaved synchronous mutation, not parallel async execution. Recovery state mutators are synchronous and deterministic; the
  *      regression class to catch is shared-by-reference state, which surfaces under interleaved mutation regardless of whether the calls are async.
  */
+
 import type { CircuitBreakerState, RecoveryMetrics } from "../../../src/streaming/recovery/recovery.ts";
 import { RECOVERY_METHODS, checkCircuitBreaker, createRecoveryMetrics, getRecoveryMethod, recordRecoveryAttempt, recordRecoverySuccess,
   resetCircuitBreaker } from "../../../src/streaming/recovery/recovery.ts";

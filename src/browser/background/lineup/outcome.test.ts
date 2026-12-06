@@ -3,6 +3,7 @@
  * outcome.test.ts: Unit tests for the discovery-outcome recorder (recordDiscoveryOutcome in outcome.ts), covered by the matrix below with the login verdict
  * each case returns and the read order an accepted walk takes, beside the deferred re-attempt's failure line for a walk that ran past its budget.
  */
+
 import type { AuthWallIndicators, DiscoveredChannel, LoginVerdict, Nullable, ProviderModule } from "../../../types/index.ts";
 import type { Browser, Page } from "puppeteer-core";
 import { LOG, formatProseDuration } from "../../../utils/index.ts";

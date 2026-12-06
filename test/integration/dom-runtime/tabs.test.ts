@@ -4,6 +4,7 @@
  * records the tab and keeps the choice, the address a switch writes names the tab's whole view, the subtab its bar shows beside it, the arrow keys wrap at
  * the bar's ends, and a key held with a modifier stays the browser's while Home and End are marked handled.
  */
+
 import { describe, test } from "node:test";
 import type { DisposableLandingPage } from "../../helpers/dom.helpers.ts";
 import type { Nullable } from "../../../src/types/common.shared.ts";

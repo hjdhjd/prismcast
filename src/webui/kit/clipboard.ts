@@ -2,6 +2,7 @@
  *
  * clipboard.ts: The page's copy of text to the clipboard, with a toast saying how it went.
  */
+
 import { showToast } from "./toast.ts";
 
 /**

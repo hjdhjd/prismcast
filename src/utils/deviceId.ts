@@ -3,6 +3,7 @@
  * deviceId.ts: HDHomeRun DeviceID validation and generation for PrismCast. It lives among the shared utilities, beneath the configuration layer, which corrects a
  * stored DeviceID with it, and beneath the HDHomeRun emulation, which advertises the id the configuration layer corrected.
  */
+
 import crypto from "node:crypto";
 
 /* HDHomeRun devices are identified by an 8-character hex string (32 bits). The checksum is computed using an XOR-based algorithm from the libhdhomerun reference

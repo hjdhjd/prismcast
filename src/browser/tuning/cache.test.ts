@@ -18,6 +18,7 @@
  * filled. The commit keeps the map object for the same alias reason the clear does, and a clear between the refresh and the commit, which is what a browser
  * session ending mid-walk does, keeps the draft out.
  */
+
 import { buildDiscoveredChannelsFromCache, createProviderChannelCache } from "./cache.ts";
 import { describe, test } from "node:test";
 import type { DiscoveredChannel } from "../../types/index.ts";

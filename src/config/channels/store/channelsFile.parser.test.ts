@@ -11,6 +11,7 @@
  * The suite imports these functions directly for branch coverage. The test split here keeps the concern (parse / write hook) separate from migration body tests, which
  * live in migrations.test.ts.
  */
+
 import { describe, test } from "node:test";
 import { parseChannelsFile, prepareChannelsForWrite } from "./channelsFile.ts";
 import { LOG } from "../../../utils/index.ts";

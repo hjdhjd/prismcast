@@ -2,6 +2,7 @@
  *
  * pointerClick.ts: Clicks on the pages PrismCast navigates: the pointer click by selector or at a viewport point with its settle, and the in-page synthetic click.
  */
+
 import { evaluateWithAbort, withEvaluateBound } from "../../utils/index.ts";
 import type { ClickTarget } from "../../types/index.ts";
 import type { Clock } from "homebridge-plugin-utils";

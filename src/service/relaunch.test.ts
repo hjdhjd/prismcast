@@ -7,6 +7,7 @@
  * outside it, nothing is spawned or logged. The default ports are read by identity against the functions their modules export, and by value for the ports
  * that read the process, the platform port again with the process reporting Windows, so a port that answers the host's platform outright fails on any host.
  */
+
 import { LOG, isRunningAsService } from "../utils/index.ts";
 import { defaultRelaunchDeps, scheduleRelaunch } from "./relaunch.ts";
 import { describe, test } from "node:test";

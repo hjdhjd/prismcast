@@ -2,6 +2,7 @@
  *
  * index.ts: Barrel re-export for the channels subdirectory.
  */
+
 export type { ChannelTableCounts, ChannelTablePatch } from "./table.shared.ts";
 export { OPTIONAL_COLUMNS, VALID_OPTIONAL_COLUMNS, buildChannelTablePatch, buildChannelTableState, generateChannelRowHtml, generateChannelSummary,
   generateChannelToolbar, generateChannelsPanel, generateTagFilterContent, generateTagManagerBody } from "./table.ts";

@@ -19,6 +19,7 @@
  * reads only the element's own computed visibility, so a visibility: visible child under a hidden container reads as not shown here and as shown live; and it
  * passes a display: contents element whose children show, where Chrome answers false for an element with no box.
  */
+
 import { ACCEPT_AFFORDANCE_SOURCE, CMP_REGISTRY, EMBED_GATE_SOURCE, EMBED_GATE_TAG, EMBED_GATE_TARGET, EXCLUDE_SOURCE, isAnySelectorRendered,
   scanForEmbedGate } from "./consent.ts";
 import { describe, test } from "node:test";

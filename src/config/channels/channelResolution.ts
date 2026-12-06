@@ -3,6 +3,7 @@
  * channelResolution.ts: How a stored channel entry resolves against the catalog: the entry classification, the delta surface, the overlay kernel, and the variant and
  * canonical resolution.
  */
+
 import { CHANNEL_BINDING_KEYS, DELTA_ELIGIBLE_BINDING_KEYS, DELTA_ELIGIBLE_IDENTITY_KEYS } from "../../types/index.ts";
 import type { Channel, ResolvedChannel, ResolvedChannelMap, StoredChannel, StoredChannelMap } from "../../types/index.ts";
 import { PREDEFINED_CHANNELS } from "./catalog.ts";

@@ -2,6 +2,7 @@
  *
  * processFields.ts: The configuration fields the process writes, and the reactivity class of every configuration leaf.
  */
+
 import type { ProcessFieldReactivity, ReactivityClass } from "../../types/index.ts";
 import { assertNever, ownEntry } from "../../utils/index.ts";
 import { getSettingByPath } from "./settingsCatalog.ts";

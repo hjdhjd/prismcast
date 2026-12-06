@@ -7,6 +7,7 @@
  * illegal ones sit under @ts-expect-error, where a directive that stops being needed is itself a failure. The row still carries a runtime assertion so the suite
  * reports a real test rather than an empty one.
  */
+
 import { describe, test } from "node:test";
 import { escapeHtml, html, joinMarkup, serializeAttrs } from "./markup.shared.ts";
 import type { Markup } from "./markup.shared.ts";

@@ -20,6 +20,7 @@
  * these tests assert the kernel's contract directly so a future refactor that breaks the abstraction (e.g., reintroduces a divergent branch in one of the wrappers)
  * fails locally rather than only via downstream callers.
  */
+
 import type { ResolvedChannel, StoredChannel } from "../../types/index.ts";
 import { applyOverlayKernel, filterToDeltaSurface, getAllowedFieldsForShape, overlayVariantBinding } from "./channelResolution.ts";
 import { describe, test } from "node:test";

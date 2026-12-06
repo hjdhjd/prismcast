@@ -2,6 +2,7 @@
  *
  * errors.ts: Error formatting and handling utilities for PrismCast.
  */
+
 import { TimeLimitError } from "../waits/delay.ts";
 
 /* These helpers group the error-handling primitives shared across the application: normalizers that turn an arbitrary thrown value into log-ready text or into

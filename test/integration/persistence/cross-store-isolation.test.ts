@@ -19,6 +19,7 @@
  * (channels are NOT nested under a "channels" property). Assertions therefore read raw bytes or operate on the flattened top-level keys rather than assuming
  * the in-memory ChannelsFileData shape.
  */
+
 import { createIntegrationContext, initializePersistence, pathInDataDir, waitForHealthFlush } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";

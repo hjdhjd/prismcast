@@ -4,6 +4,7 @@
  * a row's page pauses on those timers from a fixed instant. Each row sleeps on the library's system clock, the path the production code it stands in for sleeps
  * on, and reads how far the mocked clock moved, which counts the steps the settle took.
  */
+
 import { describe, test } from "node:test";
 import { mockPagePauses, settleOnMockTimers } from "./mockTimers.helpers.ts";
 import assert from "node:assert/strict";

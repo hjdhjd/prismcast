@@ -70,6 +70,7 @@
  * the Window's close, which ends every listener its start-ups added. The disposal protocol drains LIFO via the structural Symbol.asyncDispose contract of the
  * inner integration context.
  */
+
 import type { BootedApp, DisposableIntegrationContext } from "./integration.helpers.ts";
 import type { Document, HTMLOptionElement } from "happy-dom";
 import { Element, Window } from "happy-dom";

@@ -10,6 +10,7 @@
  * the worker's clock and the offset is 1529500 less the boot reading. The video's first frame was captured 30 ms after the host's reading, which places it at
  * 1559.5 ms on the worker's clock, and each row sets its arrival to give the latency the row reads.
  */
+
 import { ARRIVAL_SKEW_BOUND_US, BRIDGE_LATENCY_MAX_US, BRIDGE_LATENCY_MIN_US, arrivalOffsetUs, bridgeLatencyUs, bridgeOffsetUs,
   decideVideoClock } from "./extension/recordingWorker/clock.ts";
 import type { ClockPair, FirstMedia } from "./extension/recordingWorker/clock.ts";

@@ -5,6 +5,7 @@
  * nothing here flushes; we exercise console-mode and SSE emission instead by stubbing console methods and subscribing to the log emitter. Tests reset console-logging
  * mode and the debug filter between cases to avoid state leakage.
  */
+
 import { LOG, displayLine, isConsoleLogging, isDebugLogging, setConsoleLogging, setDebugLogging } from "./logger.ts";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import type { LogEntry } from "./logEmitter.shared.ts";

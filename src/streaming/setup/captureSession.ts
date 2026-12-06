@@ -37,6 +37,7 @@
  * teardown step at all: the policy reads only whether a login is on screen, and terminateStream settles the window once the registry entry is gone. dispose() is
  * the FULL-teardown entry point: tab replacement disposes the old session and constructs a fresh one rather than mutating a live session in place.
  */
+
 import { AUDIO_GAP_EVENT, SAMPLE_REPEAT_EVENT, VIDEO_GAP_EVENT, VIDEO_RATE_EVENT } from "../../capture/index.ts";
 import type { AudioGap, CaptureStream, RepeatBytes, ResolvedEncoder, SampleRepeat, VideoClock, VideoGap, VideoRate } from "../../capture/index.ts";
 import { LOG, formatError, logCaptureLoad } from "../../utils/index.ts";

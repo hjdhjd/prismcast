@@ -3,6 +3,7 @@
  * envelope.shared.ts: The response envelope of PrismCast's HTTP routes as it crosses the wire, and the statuses that tell a conflict and a server failure apart,
  * which the routes send and the page reads.
  */
+
 import type { ChannelTablePatch } from "../channels/table.shared.ts";
 import type { Markup } from "../../../utils/rules/markup.shared.ts";
 import type { TagRegistry } from "../../../config/channels/userChannels.shared.ts";

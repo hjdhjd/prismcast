@@ -14,6 +14,7 @@
  * than exercised against a fake. This suite is a sibling of streams.test.ts: both assert route-shape rules by seeding the exact state the handler reads (there, the
  * stream registry; here, the debug-category filter) instead of launching a real capture.
  */
+
 import { bootApp, createIntegrationContext, initializePersistence } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
 import { getCurrentPattern, initDebugFilter } from "../../../src/utils/logging/debugFilter.ts";

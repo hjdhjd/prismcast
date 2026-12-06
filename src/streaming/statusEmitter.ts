@@ -2,6 +2,7 @@
  *
  * statusEmitter.ts: Event emitter for real-time stream and system status via SSE.
  */
+
 import type { Nullable, StreamingMode } from "../types/index.ts";
 import type { RenderedSystemStatus, SourceAttemptStatus, StatusEventType, StatusSnapshot, StreamRemoval, StreamStatus, SystemStatus } from "./statusEmitter.shared.ts";
 import { CONFIG } from "../config/settings/configuration.ts";

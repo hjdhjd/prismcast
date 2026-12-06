@@ -3,6 +3,7 @@
  * pageStaleness.test.ts: Unit tests for the stale page decision core - the pure judgment behind managed page cleanup. evaluateStalePages takes `now` and the whole
  * page, ownership, and clock state as one snapshot, so these tests are fully deterministic with literal timestamps and need no timer mocking or Chrome.
  */
+
 import { describe, test } from "node:test";
 import type { StalePageSnapshot } from "./pageStaleness.ts";
 import assert from "node:assert/strict";

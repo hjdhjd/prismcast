@@ -5,6 +5,7 @@
  * label embedding, no-op on equal sets); declareKeysOf's contract is fundamentally compile-time so we exercise it with a representative type and verify the
  * runtime return-as-passed-through behavior.
  */
+
 import { assertSameShape, declareKeysOf } from "./parity.helpers.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";

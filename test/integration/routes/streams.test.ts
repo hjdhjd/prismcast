@@ -12,6 +12,7 @@
  * its first frame, the snapshot, carrying the login checks in progress, and for the Overview's facts its snapshot carries and its later events keep current, and
  * the system status timer is read on a test clock while pages hold the stream.
  */
+
 import { bootApp, createIntegrationContext, initializePersistence, postJson } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
 import { getChannelListing, isVisibleChannel } from "../../../src/config/channels/userChannels.ts";

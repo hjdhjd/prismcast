@@ -4,6 +4,7 @@
  * native staleness, resolution degradation, and the first-minute delivered-size observation. Metrics tracking lives in recovery.metrics.test.ts; circuit-breaker
  * primitives live in recovery.circuitBreaker.test.ts.
  */
+
 import { CAPTURE_PROBE_TIMEOUT_MESSAGE, STREAM_INIT_TIMEOUT_MESSAGE } from "../setup/captureTurn.ts";
 import { CaptureDeadlineError, CaptureTurnTimeoutError } from "../setup/captureLock.ts";
 import { DELIVERED_SIZE_WINDOW_MS, RECOVERY_METHODS, classifyNativeSegmentHealth, computeNextRecoveryLevel, deriveStreamHealth, describeResolutionOutcome,

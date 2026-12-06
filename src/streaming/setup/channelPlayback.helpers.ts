@@ -2,6 +2,7 @@
  *
  * channelPlayback.helpers.ts: The recording stand-in for the manifest interceptor handle that the channel establishment's rows and the first-tune reload's rows share.
  */
+
 import type { ManifestInterceptionResult, ManifestInterceptorHandle } from "../../browser/network/manifestInterceptor.ts";
 import type { Nullable } from "../../types/index.ts";
 

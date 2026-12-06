@@ -7,6 +7,7 @@
  * One group stands up the channel and profile stores on a temporary data directory, where a pack's held keys are read against what the stores hold and a
  * refused pack leaves the profile store as it was.
  */
+
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { countNewKeys, exportServicePack, parseServicePack } from "./servicePacks.ts";
 import { getUserProfiles, initializeUserProfiles, mutateProfiles } from "./userProfiles.ts";

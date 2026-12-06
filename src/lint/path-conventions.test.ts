@@ -7,6 +7,7 @@
  * directory named src among them, each file's whole setting for the rule compared, so a file that loses an entry it carries beside the ban fails as surely as
  * one that loses the ban.
  */
+
 import { ESLint, Linter } from "eslint";
 import { describe, test } from "node:test";
 // @ts-expect-error - eslint.config.mjs has no .d.ts companion, so TS can't infer a type for its named exports. Each is given its shape below.

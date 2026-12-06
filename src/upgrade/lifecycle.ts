@@ -26,6 +26,7 @@
  * Adding a new platform-specific strategy is one record on the registry. The dispatcher and the adapter never change. Tests construct UpgradeLifecycleContext
  * literals inline; production calls performUpgrade(ctx, info) and the adapter wires the context to real I/O.
  */
+
 import { HELPER_LOG_FUNCTION, SERVICE_STOP, WAIT_FOR_PARENT, composePowerShellCommand, indent, powerShellInvocation } from "../service/powershell.ts";
 import type { InstallInfo } from "./detection.ts";
 import type { Nullable } from "../types/index.ts";

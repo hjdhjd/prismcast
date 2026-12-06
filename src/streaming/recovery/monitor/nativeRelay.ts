@@ -2,6 +2,7 @@
  *
  * nativeRelay.ts: The release of a native relay's state once a capture takes its stream over.
  */
+
 import type { StreamRegistryEntry } from "../../registry.ts";
 import { captureCodecName } from "../../codec.ts";
 import { clearNativeInitState } from "../../hlsSegments.ts";

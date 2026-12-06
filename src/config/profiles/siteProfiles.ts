@@ -2,6 +2,7 @@
  *
  * siteProfiles.ts: Site profile definitions for PrismCast.
  */
+
 import type { ResolvedSiteProfile, SiteProfile } from "../../types/index.ts";
 import { ownEntry } from "../../utils/index.ts";
 

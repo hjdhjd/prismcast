@@ -2,6 +2,7 @@
  *
  * streamLimit.ts: The stream limit screen watch, which ends a tune at once on a service showing that the account plays no more streams.
  */
+
 import { evaluateWithAbort, pollUntil } from "../../utils/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Page } from "puppeteer-core";

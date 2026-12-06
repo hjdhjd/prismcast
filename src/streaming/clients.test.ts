@@ -4,6 +4,7 @@
  * HLS entries during getClientSummary, and exposes register / unregister / clear primitives. The module gates registration through getStream() from registry.ts to
  * prevent orphaned client entries after stream termination - that gate is a critical correctness path that gets explicit coverage here.
  */
+
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { clearClients, getClientSummary, registerClient, unregisterClient } from "./clients.ts";
 import { getNextStreamId, registerStream, unregisterStream } from "./registry.ts";

@@ -3,6 +3,7 @@
  * clock-port.test.ts: The reference rows for the clock-port completeness rule, run through ESLint's RuleTester under the TypeScript parser so the
  * exempted page-callback shapes can carry the typed parameters the real callbacks carry.
  */
+
 import { describe, test } from "node:test";
 import { RuleTester } from "eslint";
 // @ts-expect-error - eslint.config.mjs has no .d.ts companion, so TS can't infer a type for the named export. RuleTester validates the rule shape at runtime.

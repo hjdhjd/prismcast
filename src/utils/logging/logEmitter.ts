@@ -2,6 +2,7 @@
  *
  * logEmitter.ts: Event emitter for real-time log streaming via SSE.
  */
+
 import { EventEmitter } from "node:events";
 import type { LogEntry } from "./logEmitter.shared.ts";
 

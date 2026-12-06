@@ -7,6 +7,7 @@
  *   - getBrowserInstance / getCaptureImpairment / isBrowserConnected (the synchronous status accessors)
  *   - the facades with no adapter installed, and installBrowserAdapter's refusal of a second adapter
  */
+
 import { before, describe, test } from "node:test";
 import { closeBrowser, getBrowserInstance, getBrowserPages, getCaptureImpairment, getChromeVersion, getCurrentBrowser, installBrowserAdapter, isBrowserConnected,
   isSavedLoginApprovalOn, noteBrowserCaptureImpaired, noteBrowserCaptureRestored, restartBrowserIfImpairedAndIdle } from "./browserAccess.ts";

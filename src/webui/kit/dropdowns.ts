@@ -4,6 +4,7 @@
  * beside, the first focus and the focus back, closing every menu, the close of a menu once a person moves the page or a scroller holding its button past a small
  * distance, and the keys the open menu reads.
  */
+
 import { focusOnNothing, isShortcutKey, pressedByKey, tabStops } from "./focus.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { attributeOf } from "./dom.ts";

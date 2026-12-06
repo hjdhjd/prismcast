@@ -9,6 +9,7 @@
  * domain its service list page is on. The last describe stands a stub browser in for Chrome, so a login starts, and reads the service each kind of login carries
  * into its session, and the page a site row's login page moves it to, through the login-end observer.
  */
+
 import type { Browser, Page } from "puppeteer-core";
 import type { Nullable, SignInSubject } from "../../types/index.ts";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";

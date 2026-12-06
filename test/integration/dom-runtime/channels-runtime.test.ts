@@ -27,6 +27,7 @@
  * data directory. The landing loader flips the attribute to 'true' BEFORE the page starts so the wizard does not show during normal tests. The dedicated
  * "auto-opens setup wizard" test keeps the attribute at its default to assert the auto-open path explicitly.
  */
+
 import type { DisposableDomTestContext, DisposableLandingPage } from "../../helpers/dom.helpers.ts";
 import { describe, test } from "node:test";
 import type { BrowseLoginCardUpdate } from "../../../src/routes/root/loginAlert.shared.ts";

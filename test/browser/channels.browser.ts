@@ -12,6 +12,7 @@
  * PrismCast value import is dynamic, after the swap. A row reaches a kit function the page calls from inside its own flows through pageModule, which imports the
  * module at the address the page's scripts import it from, so the call acts on the page's own instance.
  */
+
 import type * as ChannelTableModule from "../../src/webui/kit/channelTable/channelTable.ts";
 import { describe, test } from "node:test";
 import type { BrowserRow } from "./browser.helpers.ts";

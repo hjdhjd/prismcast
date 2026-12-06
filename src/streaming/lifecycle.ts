@@ -2,6 +2,7 @@
  *
  * lifecycle.ts: Stream lifecycle management for PrismCast.
  */
+
 import type { KeyframeStats, SessionStats } from "./packaging/fmp4Segmenter.ts";
 import { LOG, extractDomain, formatDuration, formatError, getAbortController, isGracefulShutdown, unregisterAbortController } from "../utils/index.ts";
 import { cancelPrerollTimer, getCaptureVideoRate, getStream, isEstablishedStream, unregisterStream } from "./registry.ts";

@@ -4,6 +4,7 @@
  * its unsubscribe function with a shared array so a single afterEach hook can guarantee the singleton's listener list is cleared between cases, even when
  * a test throws before reaching its own cleanup.
  */
+
 import { afterEach, describe, test } from "node:test";
 import { emitLogEntry, subscribeToLogs } from "./logEmitter.ts";
 import type { LogEntry } from "./logEmitter.shared.ts";

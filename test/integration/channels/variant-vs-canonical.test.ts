@@ -8,6 +8,7 @@
  * The unit tier covers the resolver functions in isolation; this suite verifies the full end-to-end flow: set selection -> resolve -> identity preserved,
  * binding updated.
  */
+
 import { bootApp, createIntegrationContext, initializePersistence, pathInDataDir, readPersistedJson, writePersistedJson } from "../../helpers/integration.helpers.ts";
 import { clearSourceOverrides, getAllChannels, hasChannelOverrides } from "../../../src/config/channels/userChannels.ts";
 import { describe, test } from "node:test";

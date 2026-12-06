@@ -4,6 +4,7 @@
  * ChannelSortField, and SortDirection. Type-only modules normally need no tests, but these three are the cross-cutting vocabulary referenced from config, channels,
  * streaming, and selection types, so we lock their shape with @ts-expect-error directives. Removing any directive should produce a real compile error.
  */
+
 import type { ChannelSortField, Nullable, SortDirection } from "./common.shared.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";

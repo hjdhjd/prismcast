@@ -18,6 +18,7 @@
  * sets a stub preparer on the entry the registry already holds for the row's duration and removes it on the way out. What the stub records is how many calls the
  * page double had received when it ran, which is what tells a preparer that ran first from one that ran after the route began.
  */
+
 import { DOCUMENT_LOAD_CEILING_MS, NAVIGATION_RELEASE_MARGIN_MS } from "../page/navigation.ts";
 import { describe, test } from "node:test";
 import { loadedUrlsOf, makeDocumentResponse, makeFakePage, makePageRequest } from "../../testing.helpers.ts";

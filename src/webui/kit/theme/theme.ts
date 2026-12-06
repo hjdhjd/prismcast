@@ -3,6 +3,7 @@
  * theme.ts: The theme choice each browser keeps, applied to the root element and the head's theme-color tags before the first paint and kept in step with the
  * choice the browser stores.
  */
+
 import { THEME_CHOICE, THEME_COLOR_MODE_ATTRIBUTE, themeModeQuery } from "../../../routes/kit/theme.shared.ts";
 import type { Nullable } from "../../../types/common.shared.ts";
 import type { ThemeMode } from "../../../routes/kit/theme.shared.ts";

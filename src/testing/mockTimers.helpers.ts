@@ -4,6 +4,7 @@
  * mocked clock in small steps until a promise settles, for code with no clock injection point that sleeps more than once before it answers, and mockPagePauses,
  * which puts one row's page pauses on those timers from a fixed instant and answers the settle the row awaits each call through.
  */
+
 import type { MockTimers, TestContext } from "node:test";
 import { flushMicrotasks } from "./fn.helpers.ts";
 

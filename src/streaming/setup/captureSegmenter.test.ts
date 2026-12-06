@@ -3,6 +3,7 @@
  * captureSegmenter.test.ts: Unit tests for the capture segmenter in captureSegmenter.ts: the resume continuity a segmenter is built with (buildResumeContinuity),
  * including a row over a live segmenter, and the end handlers createCaptureSegmenter attaches, with the setup's answer to a recording that ended before the attach.
  */
+
 import { LOG, getStreamId, runWithStreamContext } from "../../utils/index.ts";
 import type { ResumeData, ResumePosition } from "../packaging/hlsResume.ts";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";

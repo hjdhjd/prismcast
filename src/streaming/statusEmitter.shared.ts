@@ -3,6 +3,7 @@
  * statusEmitter.shared.ts: The wire types of the status stream: each stream's status and its removal, the system's status, the snapshot the emitter owns and the
  * event types, which the server sends and the page reads.
  */
+
 import type { CaptureSurfaceReason } from "../config/captureSurface.shared.ts";
 import type { ClientTypeCount } from "./clients.shared.ts";
 import type { Nullable } from "../types/common.shared.ts";

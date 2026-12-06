@@ -8,6 +8,7 @@
  * through the file store framework's serialization, the schema migration runner, and the readback verification - any layer breaking the round-trip would
  * silently corrupt user-authored profiles, and operators would only notice via a missing profile in the dropdown.
  */
+
 import { createIntegrationContext, initializePersistence, pathInDataDir, readPersistedJson } from "../../helpers/integration.helpers.ts";
 import { deleteUserProfile, getProfilesParseErrorMessage, getUserDomains, getUserProfiles, hasProfilesParseError, initializeUserProfiles,
   mutateProfiles, subscribeToProfileWrites, validateProfile, validateProfileKey } from "../../../src/config/profiles/userProfiles.ts";

@@ -3,6 +3,7 @@
  * auth.shared.ts: The login routes' bodies as the page sends them, which the login routes read untrusted and the page's login client and Service Setup's login
  * step post, and the login status route's answer as it crosses the wire, which the login routes send and the page's login client reads.
  */
+
 import type { Nullable } from "../../types/common.shared.ts";
 
 /**

@@ -4,6 +4,7 @@
  * plus the small dispatch helpers (printServiceUsage and handleServiceCommand) under literal-context wiring. Default-context tests live in commands.test.ts;
  * install/uninstall literal tests live in commands.install.test.ts; handleStatus literal lives in commands.status.test.ts.
  */
+
 import { describe, test } from "node:test";
 import { handleRestart, handleServiceCommand, handleStart, handleStop, printServiceUsage } from "./commands.ts";
 import { makeContextHarness, makeFakeGenerator } from "./commands.helpers.ts";

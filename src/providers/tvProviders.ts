@@ -2,6 +2,7 @@
  *
  * tvProviders.ts: The TV providers a channel website or a sign-in record declaring its TV provider link can be linked through, each a sign-in record a picker names.
  */
+
 import type { TvProvider } from "../types/index.ts";
 
 /**

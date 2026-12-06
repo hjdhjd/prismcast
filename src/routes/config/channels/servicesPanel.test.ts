@@ -6,6 +6,7 @@
  * catalog with no channel listed and reads it through a synthetic document, so a row reads the markup a page would; the rest of the panel is the DOM runtime's to
  * drive. The words of the own-order count, which the Services tab's count card and the link above the channel table read, are read for each count.
  */
+
 import { afterEach, describe, test } from "node:test";
 import { generateServiceList, generateServicesPanel, generateUpgradePromptModal } from "./servicesPanel.ts";
 import { isAutomaticLoginSwitchOn, offersAutomaticLogin, setServiceOrder } from "../../../config/services/services.ts";

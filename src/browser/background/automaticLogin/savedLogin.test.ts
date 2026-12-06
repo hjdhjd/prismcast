@@ -11,6 +11,7 @@
  * navigator.credentials, as an insecure page is. The stand-in goes onto Node's own navigator rather than replacing it, because replacing Node's navigator for a
  * row stalls the test runner once the row ends.
  */
+
 import type { SavedLoginAnswer, SavedLoginFields } from "./savedLogin.ts";
 import { describe, test } from "node:test";
 import { makeFakePage, withDocument } from "../../../testing.helpers.ts";

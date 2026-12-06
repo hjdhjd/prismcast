@@ -25,6 +25,7 @@
  * Multiple handlers per prefix are disallowed at registration time and throw immediately, so duplicate-wiring bugs surface during boot rather than as silent
  * misrouted dispatches at runtime.
  */
+
 import type { Config, Nullable, ReactivityClass } from "../../types/index.ts";
 import { LOG, assertNever, formatError, isPlainObject } from "../../utils/index.ts";
 

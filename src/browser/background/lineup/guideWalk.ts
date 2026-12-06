@@ -2,6 +2,7 @@
  *
  * guideWalk.ts: The provider guide walk on the guarded page, with its incomplete-walk retry.
  */
+
 import type { DiscoveredChannel, GuideLineup, ProviderModule, ResolvedSiteProfile } from "../../../types/index.ts";
 import { LOG, formatError, formatProseDuration, timeoutSignal } from "../../../utils/index.ts";
 import { classifyBlockedPage, watchForLoginPage } from "../../signIn/blockedPage.ts";

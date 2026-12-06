@@ -4,6 +4,7 @@
  * adapter is exercised via parsePid1StartTicks against synthetic /proc/<pid>/stat payloads. Default-context smoke tests confirm the snapshot semantics: repeated
  * calls without an injected ctx must return the same identifier for the lifetime of the process.
  */
+
 import { describe, test } from "node:test";
 import type { BootSessionContext } from "./bootSession.ts";
 import assert from "node:assert/strict";

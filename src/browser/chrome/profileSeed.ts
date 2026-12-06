@@ -2,6 +2,7 @@
  *
  * profileSeed.ts: The seed of the Chrome profile's preferences, written before Chrome reads them.
  */
+
 import { LOG, formatError, isPlainObject } from "../../utils/index.ts";
 import fs from "node:fs";
 import path from "node:path";

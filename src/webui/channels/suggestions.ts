@@ -2,6 +2,7 @@
  *
  * suggestions.ts: The channel selector suggestions the add form and the channel editor offer for a source's address, with the guide page a near miss suggests.
  */
+
 import { ACTIONS, ACTION_ATTRIBUTES, PREVENT_DEFAULT_ATTRIBUTES } from "../../routes/kit/clientActions.shared.ts";
 import type { ChannelSelectorData, SelectorSuggestion } from "../../routes/config/channels/table.shared.ts";
 import { ancestorOf, attributeOf, elementById } from "../kit/dom.ts";

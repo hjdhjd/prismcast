@@ -15,6 +15,7 @@
  * Nothing here waits on a clock. Every wait takes a signal - the caller's, composed with one this module aborts when the browser disconnects - so the policy that
  * bounds a wait stays the caller's, and a browser that has gone ends every wait on it at once.
  */
+
 import type { Browser, EvaluateFunc, LaunchOptions, Target, WebWorker } from "puppeteer-core";
 import { CAPTURE_EXTENSION_DIRECTORY, CAPTURE_EXTENSION_ID, CAPTURE_WORKER_URL, composeLaunchOptions } from "./extension.ts";
 import type { CaptureWorker, HostAddress } from "../protocol.ts";

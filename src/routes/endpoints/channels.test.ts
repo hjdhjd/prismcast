@@ -5,6 +5,7 @@
  * config layer; these tests verify the response shape, the optional-field contract, and the count agreement with the listing length. Because the listing
  * depends on PREDEFINED_CHANNELS at import time, we run against the actual production listing rather than fabricating a substitute fixture.
  */
+
 import { after, before, describe, test } from "node:test";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";

@@ -8,6 +8,7 @@
  * The rows hand the recorder an ask that records its calls, so no encode runs, and reload the health store empty when they end, because a settings save and the boot ask
  * for every learned source's variant.
  */
+
 import { CHANNEL_KEY, DELIVERED, sourceDomain } from "./results.helpers.ts";
 import type { Nullable, PixelSize } from "../../types/index.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";

@@ -7,6 +7,7 @@
  * bytes each writes. What the joins refuse is the compiler's, held by markup.shared.types.test.ts. The attribute serializer, serializeAttrs, delegates value
  * encoding to escapeHtml and is intentionally out of scope here, exercised through its renderer callers rather than this primitive suite.
  */
+
 import { describe, test } from "node:test";
 import { escapeHtml, escapeXml, html, joinMarkup, unescapeXml } from "./markup.shared.ts";
 import assert from "node:assert/strict";

@@ -13,6 +13,7 @@
  *   4. A save of a next-stream setting is realized as next-stream: the running configuration takes the value, a snapshot taken before the save keeps the value it
  *      copied, and a snapshot taken after carries the new one.
  */
+
 import { CONFIG, initializeConfiguration, saveConfiguration } from "./configuration.ts";
 import { CONFIG_METADATA, getSettingByPath } from "./settingsCatalog.ts";
 import { DEFAULTS, getNestedValue, setNestedValue } from "./userConfig.ts";

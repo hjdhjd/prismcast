@@ -4,6 +4,7 @@
  * waitForInitSegment) read time through the library's Clock port so tests can deterministically simulate "promise resolves before timeout" vs "timeout fires
  * before promise" on a virtual timeline rather than against real timers.
  */
+
 import type { InitSegmentTrack, StreamRegistryEntry } from "./registry.ts";
 import { LOG, waitWithTimeout } from "../utils/index.ts";
 import { cancelPrerollTimer, getStream } from "./registry.ts";

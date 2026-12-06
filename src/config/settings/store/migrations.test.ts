@@ -16,6 +16,7 @@
  * in src/config/persistence.migrations.test.ts; this file covers each migration's transformation, and the newest migration's rows assert the current schema
  * version.
  */
+
 import { CURRENT_CONFIG_SCHEMA_VERSION, applyCaptureModeRetirementMigration, applyChannelsProviderRenameMigration, applyDvrHostNamespaceMigration,
   applyPrecacheListRetirementMigration, applyServiceOrderMigration, isSchemaVersion, migrateConfigDocument } from "./migrations.ts";
 import { describe, test } from "node:test";

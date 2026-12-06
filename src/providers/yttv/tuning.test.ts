@@ -17,6 +17,7 @@
  * alias keys are collateral of that replacement, which is why the affiliate resolve is asserted on both sides of a repopulation - the eviction has to stay
  * invisible to callers.
  */
+
 import type { ChannelSelectionProfile, DiscoveredChannel, Nullable } from "../../types/index.ts";
 import type { FakePage, FakePageOptions, PendingPageCall } from "../../testing.helpers.ts";
 import { LOG, formatProseDuration, runWithStreamContext } from "../../utils/index.ts";

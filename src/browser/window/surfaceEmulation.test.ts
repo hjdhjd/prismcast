@@ -10,6 +10,7 @@
  *   - makeFocusReaffirmCallback (the pure factory behind the tab-activation heal, driven with an injected re-issue and an injected clock)
  *   - installActivationHeal (the heal's binding and listener installs on a capture page, driven through a page double that holds one install open)
  */
+
 import { EvaluateAbortError, EvaluateTimeoutError, LOG, formatError } from "../../utils/index.ts";
 import { FakeCdpSession, firstOf } from "../../testing.helpers.ts";
 import { TestClock, drainClock } from "homebridge-plugin-utils/testing";

@@ -2,6 +2,7 @@
  *
  * loginTab.ts: The login tab's open and its preparation, which login mode reaches through its dependency set.
  */
+
 import type { Browser, Page } from "puppeteer-core";
 import { SHARED_WINDOW_TOPOLOGY } from "./sharedWindow.ts";
 import { getProfileForUrl } from "../../config/profiles/profiles.ts";

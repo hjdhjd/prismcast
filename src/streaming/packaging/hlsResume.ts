@@ -2,6 +2,7 @@
  *
  * hlsResume.ts: HLS sequence number persistence across restarts.
  */
+
 import { LOG, formatDuration, formatError, stringifySorted } from "../../utils/index.ts";
 import { computeTimelinePosition, parseInitSegmentTrackInfo } from "./mp4Parser.ts";
 import type { Nullable } from "../../types/index.ts";

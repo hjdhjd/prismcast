@@ -10,6 +10,7 @@
  * event loop is not guaranteed to be available. The execFileSync / readdirSync / readFileSync calls below are bounded - macOS/Windows shells return in tens of
  * milliseconds for a typical process table, and Linux /proc walks are sub-millisecond.
  */
+
 import type { ProcessInfo, ProcessInspectorContext } from "./processInspector.ts";
 import type { Nullable } from "../../types/index.ts";
 import { execFileSync } from "node:child_process";

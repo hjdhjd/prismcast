@@ -30,6 +30,7 @@
  * acquisition, and the establishment phase by rejecting the navigation that follows a successful acquisition. The one Puppeteer value in play is its own protocol
  * timeout, driven with no Chrome.
  */
+
 import type { Browser, Page } from "puppeteer-core";
 import { DirectUrlEstablishmentError, StreamSetupError } from "./setupFailure.ts";
 import { EvaluateTimeoutError, LOG, TimeLimitError, formatError, getAbortController } from "../../utils/index.ts";

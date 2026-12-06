@@ -2,6 +2,7 @@
  *
  * guides.ts: Help's Guides section: how to do each thing, in its groups of channels, services and logins, sites PrismCast does not know, and quality and upkeep.
  */
+
 import { escapeHtml, html } from "../../../utils/index.ts";
 import { steps, table } from "./piece.ts";
 import type { HelpPiece } from "./piece.ts";

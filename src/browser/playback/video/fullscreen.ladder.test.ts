@@ -15,6 +15,7 @@
  * by draining that clock, and reads the windows the ladder asked for off the clock's own ledger - which is what tells a sleep on the port apart from one still
  * waiting out real time.
  */
+
 import type { Element, Window } from "happy-dom";
 import { EvaluateAbortError, EvaluateTimeoutError, LOG, formatError } from "../../../utils/index.ts";
 import type { ResolvedSiteProfile, VideoSelectorType } from "../../../types/index.ts";

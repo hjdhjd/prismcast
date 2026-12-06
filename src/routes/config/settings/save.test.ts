@@ -9,6 +9,7 @@
  * applyConfigurationChange (the save, status emission and restart-scheduling entry point) is covered through the settings and debug route rows and the integration
  * settings reactivity suite.
  */
+
 import type { ApplyConfigurationResult, RestartResult } from "./save.ts";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import { describeConfigurationOutcome, scheduleRestartExit, scheduleServerRestart } from "./save.ts";

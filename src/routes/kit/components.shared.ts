@@ -19,6 +19,7 @@
  * editor write or read and the stylesheet styles. It names the class of the tooltip a touch screen shows under an icon button too, which the page's kit gives the
  * one tooltip it appends and the stylesheet places and draws.
  */
+
 import { escapeHtml, html, serializeAttrs } from "../../utils/rules/markup.shared.ts";
 import { ACTION_ATTRIBUTES } from "./clientActions.shared.ts";
 import { HEALTH_ATTRIBUTE } from "./theme.shared.ts";

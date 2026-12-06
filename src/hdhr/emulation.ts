@@ -22,6 +22,7 @@
  * load exactly once per process, so the handler is in place before any settings-save can fire. Tests that explicitly reset the reactivity registry can
  * re-register by importing and invoking registerConfigChangeHandler("hdhr.", applyHdhrConfigChanges) directly - both symbols are exported.
  */
+
 import type { ChangeRejection, ConfigChange, ConfigChangeHandler } from "../config/settings/reactivity.ts";
 import type { Config, HdhrConfig, Nullable } from "../types/index.ts";
 import { LOG, handleRequestError } from "../utils/index.ts";

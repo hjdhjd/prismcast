@@ -2,6 +2,7 @@
  *
  * captureProbe.ts: The capture probe the launch gate runs and the mid-life capture verdict.
  */
+
 import type { Browser, Page } from "puppeteer-core";
 import { CAPTURE_PROBE_TIMEOUT_MESSAGE, STOP_RECORDING_CEILING_MS, captureLock, retireRawStream } from "./captureTurn.ts";
 import { LOG, formatError, runOutsideStreamContext, timeoutSignal, withEvaluateBound } from "../../utils/index.ts";

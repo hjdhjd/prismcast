@@ -2,6 +2,7 @@
  *
  * normalize.ts: The write-time normalizer of the channels file's entries and the heal of overlapping variant bindings.
  */
+
 import type { Channel, ChannelDelta, ResolvedChannel, StoredChannel, StoredChannelMap } from "../../../types/index.ts";
 import { DELTA_ALLOWED_FIELDS, buildResolvedCanonicals, classifyEntry, filterToDeltaSurface, overlayVariantBinding } from "../channelResolution.ts";
 import { LOG, extractDomain, ownEntry } from "../../../utils/index.ts";

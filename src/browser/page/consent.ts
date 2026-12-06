@@ -2,6 +2,7 @@
  *
  * consent.ts: Automatic consent-overlay and interstitial handling for externally navigated pages in PrismCast.
  */
+
 import { LOG, evaluateWithAbort, isPageGone, pollUntil } from "../../utils/index.ts";
 import { clickSelectorByCoordinate, clickSelectorSynthetic } from "./pointerClick.ts";
 import { CONFIG } from "../../config/settings/configuration.ts";

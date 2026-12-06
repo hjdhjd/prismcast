@@ -4,6 +4,7 @@
  * (callers can mutate the returned record without affecting module-internal state), the boolean shape of hasProfilesParseError, and getUserProfile's read of
  * an own entry only, the last on a temporary data directory.
  */
+
 import { describe, test } from "node:test";
 import { getUserDomains, getUserProfile, getUserProfiles, hasProfilesParseError, mutateProfiles } from "./userProfiles.ts";
 import { mkdtemp, rm } from "node:fs/promises";

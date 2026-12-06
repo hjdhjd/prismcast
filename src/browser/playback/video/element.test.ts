@@ -6,6 +6,7 @@
  * Each helper is exercised against a stub context whose evaluate() returns a configurable value or throws, so the helper's argument-passing and result-handling
  * contracts are locked without spinning up Chrome.
  */
+
 import { checkVideoPresence, enforceVideoVolume, getVideoState, reloadVideoSource, startVideoPlayback, suppressPageAudio, validateVideoElement } from "./element.ts";
 import { describe, test } from "node:test";
 import { makeContextStub, makePageStub } from "./element.helpers.ts";

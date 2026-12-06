@@ -5,6 +5,7 @@
  * ordered ahead of it would consume the window and leave nothing to assert. The test runner gives each file its own process, so the window is this file's to
  * spend. Basic write/buffer paths live in fileLogger.test.ts, lifecycle and error paths in fileLogger.lifecycle.test.ts.
  */
+
 import { afterEach, describe, test } from "node:test";
 import { flushLogBuffer, initializeFileLogger, shutdownFileLogger, writeLogEntry } from "./fileLogger.ts";
 import assert from "node:assert/strict";

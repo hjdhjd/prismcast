@@ -2,6 +2,7 @@
  *
  * precachingDeps.ts: The dependency set the precaching modules compose on, and its production default.
  */
+
 import { createDiscoveryPage, syncWindowVisibility } from "../window/sharedWindow.ts";
 import { getAllStreams, getStreamCount, onStreamRegistered } from "../../streaming/registry.ts";
 import { getCaptureImpairment, getCurrentBrowser, isBrowserConnected } from "../chrome/browserAccess.ts";

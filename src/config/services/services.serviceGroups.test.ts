@@ -5,6 +5,7 @@
  * icon reader's answer and the facts' address read for every key against the key's own channel lookup. Predicates, lookups, and label dispatchers live in
  * services.test.ts; sort-key computation lives in channelSort.test.ts.
  */
+
 import type { ChannelSourceChoice, ResolvedChannelMap } from "../../types/index.ts";
 import { PREDEFINED_SUFFIX, buildServiceGroups, getChannelSources, getFirstSource, getResolvedChannel, getServiceGroup, getServiceOrder, getSourceFacts,
   hasPredefinedSuffix, pruneChoice, resolveSourceIcon, setChannelSources, setServiceOrder } from "./services.ts";

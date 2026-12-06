@@ -8,6 +8,7 @@
  * each service's automatic login switch, which turns the service's automatic login on or off, and the Services panel itself, which the tab reads afresh after a
  * save whose request failed, once the saves the server had begun have settled.
  */
+
 import { ANCHORS_MESSAGE, RANKING_CHOICE_MESSAGE, UNHELD_CHANNEL_MESSAGE, isAnchorRecord, isRankingChoice, refuseSourceNames } from "./crud.ts";
 import type { AutomaticLoginBody, AutomaticLoginSave, AutomaticRankingBody, AutomaticRankingSave, LoginPanel, ServiceAnchorBody, ServiceAnchorSave, ServiceOrderBody,
   ServiceOrderSave, ServicesPanelRead, SourceOrdersReset, SourceOrdersRestore } from "./service.shared.ts";

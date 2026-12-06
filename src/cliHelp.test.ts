@@ -5,6 +5,7 @@
  * variables and descriptions, DEFAULTS for each default, and the bootstrap descriptors config/paths.ts exports for the variables read before config.json. A row
  * that compared the text against a copy written here would hold the help to a second source of the very values the module exists to state once.
  */
+
 import { BOOTSTRAP_ENV_VARS, DATA_DIR_VARIABLE } from "./config/paths.ts";
 import { DEFAULTS, getNestedValue } from "./config/settings/userConfig.ts";
 import { describe, test } from "node:test";

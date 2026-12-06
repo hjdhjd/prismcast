@@ -4,6 +4,7 @@
  * ConfigStore port and composes its default from the file store. Consumed by the suites that boot and save through that port. Excluded from the build emit by the
  * *.helpers.ts pattern in tsconfig.build.json.
  */
+
 import { FileStoreParseError, FileStoreReadError } from "../persistence.ts";
 import type { ConfigStore } from "./configuration.ts";
 import type { Nullable } from "../../types/index.ts";

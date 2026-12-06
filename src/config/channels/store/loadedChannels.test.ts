@@ -4,6 +4,7 @@
  * getUserChannelsFilePath of channelsFile.ts, contract-tested directly here: their shape (boolean, string-or-undefined, and throw-or-resolve) holds regardless of
  * bring-up state, so we assert the contract without standing up the bootstrap.
  */
+
 import { describe, test } from "node:test";
 import { getChannelsParseErrorMessage, hasChannelsParseError } from "./loadedChannels.ts";
 import assert from "node:assert/strict";

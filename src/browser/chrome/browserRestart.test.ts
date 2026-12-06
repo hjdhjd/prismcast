@@ -6,6 +6,7 @@
  *   - isBrowserIdleForRestart (the pure cause-specific idleness decision each restart guard reads)
  *   - decideBrowserRestart (the pure decision the restart check's tick reads from its instant and the moments its owner keeps)
  */
+
 import { BROWSER_RESTART_QUIET_PERIOD as QUIET_PERIOD_MS, decideBrowserRestart, isBrowserIdleForRestart, startBrowserRestartChecking,
   stopBrowserRestartChecking } from "./browserRestart.ts";
 import { afterEach, describe, test } from "node:test";

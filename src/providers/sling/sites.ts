@@ -2,6 +2,7 @@
  *
  * sites.ts: Sling TV's builtin site rows.
  */
+
 import type { BuiltinDomainConfig } from "../../types/index.ts";
 import { slingSignIn } from "./signIn.ts";
 

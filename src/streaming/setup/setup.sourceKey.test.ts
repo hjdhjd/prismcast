@@ -13,6 +13,7 @@
  * provider's category resolver and its guide walk are the members a row substitutes: the resolver answers with a call sign, which fires the write, and the walk
  * fails, which ends the tune there. The link row substitutes the tile strategy's walk the same way, and its page answers the classification's reads.
  */
+
 import type { Browser, HTTPResponse, Page } from "puppeteer-core";
 import { PREDEFINED_SUFFIX, getResolvedChannel } from "../../config/services/services.ts";
 import type { PixelSize, ResolvedChannel } from "../../types/index.ts";

@@ -4,6 +4,7 @@
  * status emitter: the announcement the emitter needs before it forwards a stream's updates, the filter that keeps another stream's updates and other events
  * out, and the disposal that stops the collection and unannounces the stream.
  */
+
 import { describe, test } from "node:test";
 import { emitStreamHealthChanged, subscribeToStatus } from "../streaming/statusEmitter.ts";
 import type { StreamStatus } from "../streaming/statusEmitter.shared.ts";

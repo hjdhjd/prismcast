@@ -5,6 +5,7 @@
  * channel through the capability the streaming layer injects, which the rows here stub with a counting double, so they cover the page-reload branch beside the
  * direct-fetch branch and the early-exit conditions (proxy stopped, page closed). The companion attemptNativeStreaming tests live in coordinator.test.ts.
  */
+
 import type { PipelineShape, ProbeCacheIdentity } from "./probe.ts";
 import { afterEach, describe, mock, test } from "node:test";
 import { buildProbeCacheStamp, clearProbeCache, getCachedEncryption, probeManifest } from "./probe.ts";

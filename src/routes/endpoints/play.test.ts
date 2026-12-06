@@ -9,6 +9,7 @@
  * setupStream, so the observable that distinguishes them is whether an outbound request was ever attempted on the URL's behalf - which is why that test spies on
  * the global fetch rather than reading the response alone.
  */
+
 import { after, before, describe, mock, test } from "node:test";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";

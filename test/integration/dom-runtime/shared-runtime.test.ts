@@ -22,6 +22,7 @@
  *   - When a test reveals a real bug in the production module's runtime behavior, assert current (buggy) behavior with a FIX-PENDING comment showing exactly
  *     which assertion to flip post-fix. Do NOT fix the production module in this suite - fixes are a separate authorized arc.
  */
+
 import { describe, test } from "node:test";
 import type { ChannelTablePatch } from "../../../src/routes/config/channels/table.shared.ts";
 import type { DisposableDomTestContext } from "../../helpers/dom.helpers.ts";

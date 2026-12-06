@@ -3,6 +3,7 @@
  * rankedRows.shared.test.ts: Unit tests for the held row's geometry, which the kit's reorder control reads off the page. Real drag, touch and scroll stay live
  * checks.
  */
+
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { readRowLanding } from "./rankedRows.shared.ts";

@@ -2,6 +2,7 @@
  *
  * setupFailure.ts: The stream setup's typed failures and the reading of a failed tune.
  */
+
 import { BrowserCaptureImpairedError, BrowserSupersededError, BrowserUnavailableError } from "../../browser/chrome/browserSupervisor.ts";
 import { CaptureDeadlineError, CaptureTurnTimeoutError } from "./captureLock.ts";
 import type { Nullable, ResolvedChannel } from "../../types/index.ts";

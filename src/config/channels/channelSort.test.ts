@@ -5,6 +5,7 @@
  * rank while a tune tries that source last. The comparison sortChannels orders by lives in channelSort.shared.test.ts; service-group construction lives in
  * services.serviceGroups.test.ts; predicates and lookups live in services.test.ts.
  */
+
 import type { ChannelSortField, ResolvedChannel, SortDirection } from "../../types/index.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { buildServiceGroups, getResolvedChannel, getSourceLabel, readTuneWalk, setServiceOrder } from "../services/services.ts";

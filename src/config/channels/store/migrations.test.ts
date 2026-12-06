@@ -8,6 +8,7 @@
  * variants), leave user standalones alone (would lose per-variant identity if misclassified). A regression test locks in the end-to-end guarantee that a hyphenated user
  * standalone survives the migration untouched.
  */
+
 import type { CanonicalChannel, ChannelSourceChoice, StoredChannelMap } from "../../../types/index.ts";
 import { channelsMigrations, collectDuplicateVariants, collectLegacyVariantStamps } from "./migrations.ts";
 import { describe, test } from "node:test";

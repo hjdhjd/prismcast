@@ -2,6 +2,7 @@
  *
  * tags.ts: The tag text rules: the sort, the normalizer, the input parse, the match, and the registry's sorted copy and vocabulary.
  */
+
 import { compareTags, splitTagField } from "./userChannels.shared.ts";
 import { PREDEFINED_TAGS } from "./catalog.ts";
 import type { TagRegistry } from "./userChannels.shared.ts";

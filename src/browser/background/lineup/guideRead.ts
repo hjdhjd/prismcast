@@ -2,6 +2,7 @@
  *
  * guideRead.ts: The background guide read of a provider and the join a channel browser request makes to it.
  */
+
 import type { DiscoveredChannel, LoginVerdict, Nullable, ProviderModule } from "../../../types/index.ts";
 import { LOG, startTimer } from "../../../utils/index.ts";
 import type { PrecachingDeps } from "../precachingDeps.ts";

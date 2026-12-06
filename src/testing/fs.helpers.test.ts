@@ -4,6 +4,7 @@
  * propagated, and the directory is removed regardless of resolve/reject. Coverage asserts each leg of that contract plus a "different dir per call" check so
  * tests don't accidentally share state via a shared path.
  */
+
 import { TMPDIR_PREFIX, withTempDir } from "./fs.helpers.ts";
 import { access, readFile, writeFile } from "node:fs/promises";
 import { describe, test } from "node:test";

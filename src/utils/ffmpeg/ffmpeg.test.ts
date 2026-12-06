@@ -18,6 +18,7 @@
  * resolveFFmpegPath, resolvePrerollFFmpegPath, and isFFmpegAvailable are the production-cached singletons that probe the real filesystem; they offer no way for
  * tests to substitute their dependencies and take no parameters because their caching contract is intentionally sealed.
  */
+
 import { buildMpegTsRemuxerArgs, classifyFfmpegExit, probeFFmpegPath, probePrerollFFmpegPath } from "./ffmpeg.ts";
 import { describe, test } from "node:test";
 import type { FFmpegContext } from "./ffmpeg.ts";

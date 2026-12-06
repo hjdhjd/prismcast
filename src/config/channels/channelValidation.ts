@@ -2,6 +2,7 @@
  *
  * channelValidation.ts: The validators of channel input and of an imported channels file.
  */
+
 import { getChannelListing, isUserChannel } from "./userChannels.ts";
 import { hasWebScheme, isPlainObject, ownEntry, sanitizeString } from "../../utils/index.ts";
 import type { ChannelMap } from "../../types/index.ts";

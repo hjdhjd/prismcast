@@ -16,6 +16,7 @@
  * frame is placed that skew before the audio's first buffer, the audio and video pipelines' latencies taken as equal, and a skew of a second or more is taken
  * as none, which places the tracks' first samples together. Every function here is pure over plain numbers, so a suite reads the decision without a worker.
  */
+
 import type { HostClockReading, VideoClockMethod } from "../../protocol.ts";
 
 /* The window, inclusive at each edge, a first video frame's implied delivery latency must lie in for the host's clock reading to be believed, in microseconds.

@@ -3,6 +3,7 @@
  * userConfig.merge.test.ts: Unit tests for the env- and CLI-aware portions of userConfig.ts - mergeConfiguration, getEnvOverrides and getEnvOverrideValue.
  * These are the tests that mutate process.env, kept apart from the pure-function tests in userConfig.test.ts.
  */
+
 import { DEFAULTS, getEnvOverrideValue, getEnvOverrides, mergeConfiguration } from "./userConfig.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { CONFIG_METADATA } from "./settingsCatalog.ts";

@@ -8,6 +8,7 @@
  * The capabilities read null until detection first runs and setGpuCapabilities cannot set them back, so the rows for that state run first in the file, ahead
  * of every capability write, in the fresh process node:test gives each file.
  */
+
 import type { CaptureCodec, Nullable } from "../types/index.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { captureCodecName, deriveCodecLevel, frameRateFloorFor, getCaptureCodecString, getCaptureProfileArguments, getEffectiveCaptureCodec,

@@ -6,6 +6,7 @@
  * branch we initialize the file logger against a temporary directory, drive the morgan stream through writeLogEntry, flush, and assert the payload round-trips to
  * disk; we also cover the uninitialized no-op boundary case (an empty payload must not throw).
  */
+
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { createMorganStream } from "./morganStream.ts";

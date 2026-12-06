@@ -9,6 +9,7 @@
  *     detectBrowserCapabilities calls: which codecs the capture extension is asked about at the reference capture, the hardware answer from the CDP facts and its
  *     replies, the allowlist warning, and the warning for a saved constant bitrate mode this machine cannot hold)
  */
+
 import type { Browser, Page } from "puppeteer-core";
 import { CONFIG, getCustomCaptureCodecAllowlist } from "../../config/settings/configuration.ts";
 import { decideHardwareEncoding, describeAllowlistWithoutHardware, describeConstantModeWithoutHold, hardwareSupportQueries } from "./hardwareDetection.ts";

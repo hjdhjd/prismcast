@@ -2,6 +2,7 @@
  *
  * tuning.ts: Fox.com guide grid channel selection strategy.
  */
+
 import type { CategoryResolution, ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, GuideLineup, GuideRunOptions, Nullable,
   ProviderModule } from "../../types/index.ts";
 import { LOG, evaluateWithAbort, formatError } from "../../utils/index.ts";

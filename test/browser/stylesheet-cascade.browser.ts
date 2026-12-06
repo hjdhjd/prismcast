@@ -22,6 +22,7 @@
  * row green. The rows of the second block hold each served sheet to what Chrome keeps of it: every rule of the served text is handed to Chrome, which judges it,
  * and every name a rule reads, a keyframes rule's, a position-try rule's, an anchor's or a container's, and every condition must point at something Chrome holds.
  */
+
 import { describe, test } from "node:test";
 import { openRow, plantStylesheet, useChrome } from "./browser.helpers.ts";
 import type { BrowserRow } from "./browser.helpers.ts";

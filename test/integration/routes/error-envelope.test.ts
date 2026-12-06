@@ -47,6 +47,7 @@
  * sendErrorResponse rich-payload unit tests at src/routes/config/http/envelope.test.ts; integration coverage would require a production refactor to inject
  * the failure deterministically).
  */
+
 import { bootApp, createIntegrationContext, initializePersistence, postJson, registeredRoutes } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
 import type { AddressInfo } from "node:net";

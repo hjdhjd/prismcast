@@ -2,6 +2,7 @@
  *
  * debug.helpers.ts: The sample of the debug category registry that the /debug page's DOM-runtime and browser suites drive the page with.
  */
+
 import { DEBUG_CATEGORIES } from "../../src/utils/index.ts";
 
 /* The rows read their categories from the registry rather than naming them, so they follow it as it changes: a namespaced group of more than one category, the

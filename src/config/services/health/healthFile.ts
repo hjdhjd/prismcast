@@ -2,6 +2,7 @@
  *
  * healthFile.ts: The health store: every subject's map, the clock, the change emitter, health.json's shape and migrations, the load and the writes, and expiry.
  */
+
 import { BAND_WINDOW_MS, HEALTH_TTL, SOURCE_RESULT_HISTORY, adoptChromeVersion, adoptDeliveredSizeEntry, adoptLinkEntry, adoptLoginAttemptEntry, adoptSignInState,
   adoptSourceHealthEntry, isHealthExpired, isSignInStateExpired, readBandFailures } from "./healthRecords.ts";
 import type { DeliveredSizeEntry, LinkEntry, LoginAttemptEntry, SignInStateEntry, SourceHealthEntry, SourceResult } from "./healthRecords.ts";

@@ -3,6 +3,7 @@
  * icons.ts: Shared SVG icon constants for the PrismCast web UI. All icons are 14x14 with stroke-based rendering using currentColor so they adapt to their
  * container's text color. Icons are organized into labeled sections (Action, Status, Tab) with entries listed alphabetically by name within each section.
  */
+
 import { html } from "../../utils/index.ts";
 
 // Action Icons.

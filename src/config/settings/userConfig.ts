@@ -2,6 +2,7 @@
  *
  * userConfig.ts: The configuration's defaults, the rule for a value equal to its default, the environment layer and the layered merge.
  */
+
 import { CONFIG_METADATA, FIVE_MINUTES_MS, getSettingByPath } from "./settingsCatalog.ts";
 import type { Config, Nullable } from "../../types/index.ts";
 import { LOG, assertNever, sanitizeString } from "../../utils/index.ts";

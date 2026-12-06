@@ -2,6 +2,7 @@
  *
  * restore.ts: The one restore route of the channels file, which puts back the record of any write a channel or tag route answered with.
  */
+
 import type { Express, Request, Response } from "express";
 import { availabilityMoved, readAvailability } from "./service.ts";
 import type { ChannelsRestored } from "./restore.shared.ts";

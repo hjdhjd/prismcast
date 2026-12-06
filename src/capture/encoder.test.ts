@@ -17,6 +17,7 @@
  * suite through its import, and the reference directive below brings in the declaration file the recording worker's program includes for the encoder members
  * the libraries leave out.
  */
+
 // eslint-disable-next-line @typescript-eslint/triple-slash-reference -- the declaration file is a global script, which no import can bring in.
 /// <reference path="./extension/recordingWorker/encoder/codecs.d.ts" />
 import type { AudioBufferLayout, AudioBufferTiming } from "./extension/recordingWorker/encoder/audio.ts";

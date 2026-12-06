@@ -7,6 +7,7 @@
  * here. The other components (alerts, buttons, badges, inputs, selects, etc.) are tested in components.test.ts; we split this file out to keep both under
  * the LOC cap.
  */
+
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { generateWizardModal } from "./components.ts";

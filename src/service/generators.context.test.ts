@@ -5,6 +5,7 @@
  * against the process inspector's listProcesses, so the listing the Windows stop's matcher reads is the real one, and an adapter wired to a listing of its own
  * fails here.
  */
+
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { createDefaultGeneratorIO } from "./generators.context.ts";

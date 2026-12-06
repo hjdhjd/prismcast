@@ -2,6 +2,7 @@
  *
  * launchGovernor.ts: The browser relaunch governor - the loop-safe decision core for the browser supervisor.
  */
+
 import type { FailureWindowResult, FailureWindowState } from "../../streaming/recovery/recovery.ts";
 import { recordFailure, resetFailureWindow } from "../../streaming/recovery/recovery.ts";
 

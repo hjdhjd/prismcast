@@ -11,6 +11,7 @@
  * State note: warnDanglingCanonical is internally stateful (warnedDanglingVariants Set). Tests use unique (variant, canonical) pairs so cross-test bleed is
  * impossible without clearing the set.
  */
+
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { LOG } from "../../../utils/index.ts";
 import assert from "node:assert/strict";

@@ -2,6 +2,7 @@
  *
  * reloadBudget.ts: The first tune's reload budget.
  */
+
 import type { Nullable } from "../../types/index.ts";
 
 // The time a first tune gives its player after a refused first manifest before reloading: long enough for a player's own retries to show whether it recovers,

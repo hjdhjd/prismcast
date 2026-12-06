@@ -6,6 +6,7 @@
  * The applyVideoStyles and verifyFullscreen rows run against a stub context whose evaluate() returns a configurable value or throws, so those helpers' argument-passing
  * and result-handling contracts are locked without spinning up Chrome.
  */
+
 import type { Element, Window } from "happy-dom";
 import { PLAYER_FIXTURE, captureCallback, elementOf, makeContextStub } from "./element.helpers.ts";
 import { TestClock, drainClock } from "homebridge-plugin-utils/testing";

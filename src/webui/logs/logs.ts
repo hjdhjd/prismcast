@@ -2,6 +2,7 @@
  *
  * logs.ts: The Logs tab's log viewer, which draws the log's recent history and streams each entry PrismCast writes while the tab shows.
  */
+
 import { LOG_LEVEL_FILTERS, LOG_VIEWER_ENTRIES } from "../../routes/endpoints/logs.shared.ts";
 import type { LogLevelFilter, LogsResponse } from "../../routes/endpoints/logs.shared.ts";
 import { TAB_ACTIVATED, activatedTab } from "../kit/tabs/tabActivated.ts";

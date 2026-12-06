@@ -5,6 +5,7 @@
  * and the player fixture the DOM rows run against with the lookup of its elements. Excluded from the build emit by the *.helpers.ts pattern in
  * tsconfig.build.json.
  */
+
 import type { Element, Window } from "happy-dom";
 import type { Frame, Page } from "puppeteer-core";
 
@@ -40,9 +41,9 @@ export function makeContextStub(impl: (fn: unknown, ...args: unknown[]) => unkno
   return { context: stub as unknown as Frame | Page, stub };
 }
 
-/* The player fixture the DOM rows run against. The video sits under the ancestors that trap or cover a fixed video on real players - a
- * transformed, positioned container that becomes its containing block, and a plain parent - beside a sibling overlay, with a site header outside its chain.
- * Every element but the video carries an authored inline style, so a row can read that the styling wrote nothing on any of them.
+/* The player fixture the DOM rows run against. The video sits under the ancestors that trap or cover a fixed video on real players - a transformed, positioned container
+ * that becomes its containing block, and a plain parent - beside a sibling overlay, with a site header outside its chain. Every element but the video carries an authored
+ * inline style, so a row can read that the styling wrote nothing on any of them.
  */
 export const PLAYER_FIXTURE = "<header id=\"h\" style=\"position:relative;z-index:99998\"></header>" +
   "<main id=\"m\" style=\"position:static\"><div id=\"c\" style=\"position:relative;transform:translateX(10px);z-index:100\">" +

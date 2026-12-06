@@ -10,6 +10,7 @@
  * callback ran. A frame's callback runs ahead of the rendering update that paints it, so a row reads a load from its first painted frame: the frame whose callback
  * ran at or before the first paint's paintTime, the end of that rendering update, with the next frame's callback after it.
  */
+
 import { CHANNELS_SUBTAB_GROUP, CONFIG_SUBTAB_GROUP, MAIN_TAB_GROUP } from "../../src/routes/root/tabGroups.shared.ts";
 import { EXCLUDED, GROUP } from "../helpers/debug.helpers.ts";
 import { describe, test } from "node:test";

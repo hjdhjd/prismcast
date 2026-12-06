@@ -4,6 +4,7 @@
  * Sources tab's view carries, which the server renders and the page reads and rewrites as the rows change, and the words a channel with no available sources
  * shows, which the server's channel table and the page's Browse read too and Help's guide to a channel's sources quotes.
  */
+
 import type { TabBarNames, TabGroup } from "../../root/tabGroups.shared.ts";
 import { escapeHtml, html, joinMarkup } from "../../../utils/rules/markup.shared.ts";
 import type { Markup } from "../../../utils/rules/markup.shared.ts";

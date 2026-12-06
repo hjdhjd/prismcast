@@ -3,6 +3,7 @@
  * documentation.ts: The rules of the pages layer for Help: its list beside the view it shows, its home, a piece's title, steps, note, Related line and Previous
  * and Next, the reference tables in their scroll box, and the API Reference's index.
  */
+
 import { PANEL_BLOCK_INSET, selectedPanelSelector, selectsTab } from "../frame.ts";
 import { HELP_HOME } from "../../root/help/outline.shared.ts";
 import { HELP_PIECE_GROUP } from "../../root/tabGroups.shared.ts";

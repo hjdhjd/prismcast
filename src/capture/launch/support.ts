@@ -7,6 +7,7 @@
  * and a page is not. The worker relays it and hands the extension's reply back unchanged, and this module turns that reply into the answer or into the failure it
  * carried, so the worker's global is spelled only inside the capture module, as every other call into the worker is.
  */
+
 import type { CaptureWorker, HardwareSupport, HardwareSupportQuery } from "../protocol.ts";
 import type { CaptureExtension } from "./launcher.ts";
 

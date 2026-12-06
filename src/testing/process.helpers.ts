@@ -4,6 +4,7 @@
  * surface - assertNoUnhandledRejections captures unhandled rejections via the process's emitter, and expectAt yields to the microtask queue while waiting for a
  * predicate to become true - and makeChildProcessDouble stands in for a child process a teardown signals and waits on.
  */
+
 import type { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import type { Nullable } from "../types/index.ts";

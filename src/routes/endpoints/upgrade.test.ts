@@ -15,6 +15,7 @@
  * and the relaunch option the upgrade hands the exit sequence on a virtual clock, and no step of the real sequence runs. The wiring itself is read by identity
  * against the exported defaultUpgradeDeps, which no injected row can see.
  */
+
 import { LOG, isRunningAsService } from "../../utils/index.ts";
 import { after, afterEach, before, beforeEach, describe, mock, test } from "node:test";
 import { closeServer, firstOf } from "../../testing.helpers.ts";

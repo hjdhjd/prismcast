@@ -2,6 +2,7 @@
  *
  * tokenExpiry.ts: Strategy-based parser for token expirations embedded in HLS manifest URLs.
  */
+
 import type { Nullable } from "../types/index.ts";
 
 /* This module recognizes token-expiry encodings used by CDNs that protect HLS manifests with short-lived tokens. The native streaming pipeline schedules a

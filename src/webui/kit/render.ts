@@ -3,6 +3,7 @@
  * render.ts: The page's markup for a service's icon and name, the drawing of each service display the page holds, and the fallback an image runs through when it
  * fails to load, with its start.
  */
+
 import { IMAGE_FALLBACK_ATTRIBUTE, SERVICE_DISPLAY, SERVICE_ICON_CLASSES, SERVICE_ICON_TILE_CLASS, displayNameSpan,
   markedImage } from "../../routes/kit/components.shared.ts";
 import { escapeHtml, html } from "../../utils/rules/markup.shared.ts";

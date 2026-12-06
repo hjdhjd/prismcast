@@ -2,6 +2,7 @@
  *
  * undo.ts: The recorded write of the channels file and the Undo that puts it back.
  */
+
 import type { ChannelsRestore, ChannelsWriteRecord, EntryChange } from "./writeRecords.ts";
 import { UNCHANGED_RECORD, listChange } from "./writeRecords.ts";
 import { composeStoredSources, indexStoredVariants, settleChannelSources } from "./storedSources.ts";

@@ -9,6 +9,7 @@
  * sequence, the wiring that makes a restart or an upgrade exit run the sequence. The latch that refuses a second exit is the sequence's own, and its rows live
  * in the exit sequence's suite.
  */
+
 import { defaultResponseExitDeps, scheduleExitAfterResponse } from "./responseExit.ts";
 import { describe, test } from "node:test";
 import { drainClock, settle } from "homebridge-plugin-utils/testing";

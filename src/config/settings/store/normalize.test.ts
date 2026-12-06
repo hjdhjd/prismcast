@@ -3,6 +3,7 @@
  * normalize.test.ts: Unit tests for normalize.ts, what a write of the configuration file stores - the capture corrections, whose rule stands in corrections.ts, the
  * DeviceID correction and filterDefaults, with one write through the configuration store itself, which shows the store's write hook storing corrected capture values.
  */
+
 import { DEFAULTS, getNestedValue, mergeConfiguration } from "../userConfig.ts";
 import { LOG, validateDeviceId } from "../../../utils/index.ts";
 import { collectStoredCorrections, correctStoredDeviceId, filterDefaults, normalizeStoredConfig } from "./normalize.ts";

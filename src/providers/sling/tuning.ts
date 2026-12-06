@@ -2,6 +2,7 @@
  *
  * tuning.ts: Sling TV guide grid channel selection strategy with binary search and row caching.
  */
+
 import type { ChannelSelectionProfile, ChannelSelectorResult, ClickTarget, DiscoveredChannel, DocumentLoadBudget, GuideLineup, GuideRunOptions, Nullable,
   ProviderModule } from "../../types/index.ts";
 import type { HTTPRequest, HTTPResponse, Page } from "puppeteer-core";

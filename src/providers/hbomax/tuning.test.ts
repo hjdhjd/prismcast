@@ -17,6 +17,7 @@
  * mockPagePauses and awaits the provider through the settle it returns, which steps the mocked clock until the provider answers. The walk whose guide is still
  * loading runs on a test clock the row hands its entry, because the page wait measures its stall on the monotonic reading, which the mocked timers never move.
  */
+
 import type { ChannelSelectionProfile, Nullable } from "../../types/index.ts";
 import { DOCUMENT_LOAD_CEILING_MS, NAVIGATION_RELEASE_MARGIN_MS } from "../../browser/page/navigation.ts";
 import type { FakePage, FakePageOptions, PauseSettle, PendingPageCall } from "../../testing.helpers.ts";

@@ -5,6 +5,7 @@
  * size check or a trim only while the logger is open on a file accepting writes. The basic write/buffer path lives in fileLogger.test.ts; lifecycle and
  * error-disabled paths live in fileLogger.lifecycle.test.ts.
  */
+
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { computeTrimmedLogContent, flushLogBuffer, initializeFileLogger, setMaxLogSize, shutdownFileLogger, writeLogEntry } from "./fileLogger.ts";

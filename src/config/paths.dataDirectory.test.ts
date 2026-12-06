@@ -5,6 +5,7 @@
  *
  *   - ensureDataDirectory (the data directory's creation and the purge of the artifacts earlier releases wrote)
  */
+
 import { after, before, describe, test } from "node:test";
 import { ensureDataDirectory, initializeDataDir } from "./paths.ts";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";

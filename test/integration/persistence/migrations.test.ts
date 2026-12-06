@@ -17,6 +17,7 @@
  * upgrade to disk; only afterward does it call the load functions (initializeUserChannels) to hydrate module state from the already-migrated, already-persisted
  * content. After ensureAllMigrated has run, the on-disk file is re-read to verify the upgrade landed durably (not just in memory).
  */
+
 import type { CanonicalChannel, VariantChannel } from "../../../src/types/index.ts";
 import { createIntegrationContext, initializePersistence, pathInDataDir, readPersistedJson, writePersistedJson } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";

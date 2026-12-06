@@ -2,6 +2,7 @@
  *
  * sites.ts: Cox Contour TV's builtin site rows.
  */
+
 import type { BuiltinDomainConfig } from "../../types/index.ts";
 
 // The builtin site rows whose service is Cox Contour TV, which the providers' registry composes into the builtin site table.

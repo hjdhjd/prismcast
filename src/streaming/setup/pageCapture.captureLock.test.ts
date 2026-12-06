@@ -11,6 +11,7 @@
  * the acquisition is reached, and an open one reaches an acquisition double. The wedge and deadline mechanics are covered at the primitive tier in
  * captureLock.test.ts; these tests assert only the setup-side wiring.
  */
+
 import type { AcquireCaptureStreamContext, CaptureStreamOptions } from "../../browser/window/tabCapture.ts";
 import type { Browser, Page } from "puppeteer-core";
 import { MAX_PAGE_CLOSED_RETRIES, createPageWithCapture } from "./pageCapture.ts";

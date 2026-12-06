@@ -3,6 +3,7 @@
  * channelEditor.ts: The rules of the pages layer for Edit Channel: its head's line and its tabs' panels, the Details tab's summary of the sources, the Sources
  * tab's mode band, its source rows with their chips and the line for each reason with the mark of its meaning, what the next tune tries, and the editor's foot.
  */
+
 import { DIALOG_CONTENT_END, DIALOG_GUTTER, NARROW_DIALOG_WIDTH } from "../components/dialogs.ts";
 import { EDITOR_TABS, SOURCES_VIEW_MARKS, SOURCE_LINE_MARK_ATTRIBUTE } from "../../config/channels/editor.shared.ts";
 import { LIST_SLIDING_CLASS, ROW_LIFTED_CLASS, ROW_LIFT_SHADOW, ROW_SLIDE_EASING, ROW_SLIDE_MS } from "../components/rankedRows.shared.ts";

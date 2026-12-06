@@ -29,6 +29,7 @@
  * default and removes the emitted tree, after a failing row too. A launch that fails rejects with a sentence naming the installed Google Chrome, so a machine
  * without it fails the file rather than skipping it.
  */
+
 import type { Browser, JSHandle, Page } from "puppeteer-core";
 import { after, before } from "node:test";
 import { bootApp, createIntegrationContext, initializePersistence, postJson } from "../helpers/integration.helpers.ts";

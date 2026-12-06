@@ -3,6 +3,7 @@
  * browse.shared.ts: The actions a Browse batch entry carries, which the modify route compares each entry's action against and the page's Browse window sends, and
  * the batch as the page sends it, which the modify route reads untrusted and the Browse window's Apply posts.
  */
+
 import type { Nullable } from "../../../../types/common.shared.ts";
 
 /**

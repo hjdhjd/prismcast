@@ -2,6 +2,7 @@
  *
  * index.ts: Entry point for PrismCast.
  */
+
 // The explicit-resource-management globals (AsyncDisposableStack, DisposableStack, SuppressedError) ship with Node 24, while our supported floor is Node 22. This
 // side-effect import installs spec-shaped constructors on runtimes that lack them and leaves newer runtimes untouched, so every construction site in the process -
 // the background-services stack in app.ts and the resource stacks in the stream setup path - reads a global that exists. It must be the first import here, before

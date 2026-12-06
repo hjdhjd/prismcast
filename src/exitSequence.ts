@@ -2,6 +2,7 @@
  *
  * exitSequence.ts: The one sequence that ends the PrismCast process, and the exit latch, the main HTTP server and the background services it drains.
  */
+
 import { LOG, boundedWait, formatError, formatProseDuration, setGracefulShutdown } from "./utils/index.ts";
 import { getAllStreams, isCaptureIdentity } from "./streaming/registry.ts";
 import type { Clock } from "homebridge-plugin-utils";

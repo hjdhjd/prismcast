@@ -3,6 +3,7 @@
  * help.ts: Help on the page: the switch that shows the view of Help an address names, the search that narrows Help's list, and the home's way to every
  * troubleshooting piece.
  */
+
 import { HELP_PIECE_GROUP, panelIdOf } from "../../routes/root/tabGroups.shared.ts";
 import { attributeOf, pageElement } from "../kit/dom.ts";
 import { ACTIONS } from "../../routes/kit/clientActions.shared.ts";

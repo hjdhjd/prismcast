@@ -3,6 +3,7 @@
  * piece.ts: A piece of Help as its section's module writes it, the inputs a piece reads as Help renders, and the builders of the steps, lists and tables
  * the pieces hold.
  */
+
 import { escapeHtml, html, joinMarkup } from "../../../utils/index.ts";
 import type { HelpPieceId } from "./outline.shared.ts";
 import type { Markup } from "../../../utils/index.ts";

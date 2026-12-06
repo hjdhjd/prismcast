@@ -3,6 +3,7 @@
  * sse.ts: Shared Server-Sent Events transport setup. Each SSE endpoint installs the same headers, heartbeat cadence, and close-cleanup; this helper owns
  * that boilerplate so endpoints describe only what to subscribe to and what payloads to push.
  */
+
 import { HEARTBEAT_EVENT, HEARTBEAT_INTERVAL_MS } from "./sse.shared.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Response } from "express";

@@ -9,6 +9,7 @@
  * Geometry note: happy-dom implements no layout, so getBoundingClientRect returns zero-size rects and elementFromPoint answers null for every point; a row that
  * needs geometry stubs it on its own elements and its own document.
  */
+
 import { TestClock, drainClock, settle } from "homebridge-plugin-utils/testing";
 import { clickAtPoint, clickSelectorByCoordinate, clickSelectorInPage, clickSelectorSynthetic, isPiercingSelectorAtPoint, isSelectorAtPoint,
   locatePiercingSelectorCoordinate, locateSelectorCoordinate } from "./pointerClick.ts";

@@ -16,6 +16,7 @@
  * The fixtures are the Hulu icon the Services link draws for a list naming it, the list naming the channel websites alone, and the predefined channel catalog the panel
  * renders; no user channels are seeded.
  */
+
 import { OPTIONAL_COLUMNS, generateChannelsPanel } from "../../../src/routes/config/channels/table.ts";
 import { bootApp, createIntegrationContext, initializePersistence } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";

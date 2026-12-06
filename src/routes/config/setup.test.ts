@@ -6,6 +6,7 @@
  * identity-typed function references. The actual route handlers require a live Express app; we flag their per-handler behavior as integration-level rather than
  * exercise it here.
  */
+
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { setupConfigEndpoint } from "./setup.ts";

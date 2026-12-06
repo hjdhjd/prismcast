@@ -12,6 +12,7 @@
  * prepareChannelsForWrite contract (channel entries top-level alongside schemaVersion / migrationsApplied / channelSources / tagRegistry), so the projection
  * iterates only the keys we explicitly named at seed time rather than every top-level key.
  */
+
 import { bootApp, createIntegrationContext, initializePersistence, readPersistedJson } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";

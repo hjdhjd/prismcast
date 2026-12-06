@@ -2,6 +2,7 @@
  *
  * registry.ts: Stream tracking for PrismCast.
  */
+
 import type { CaptureCodec, MediaContainer, Nullable } from "../types/index.ts";
 import { LOG, formatError } from "../utils/index.ts";
 import type { VideoBitrateMode, VideoRate } from "../capture/index.ts";

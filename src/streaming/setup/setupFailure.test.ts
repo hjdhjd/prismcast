@@ -8,6 +8,7 @@
  * The StreamSetupError, isBrowserRefusal and withSignInGuidance blocks below them cover the setup's typed failure, the predicate that tells the browser's
  * refusal of a tune from a failure the channel can be judged by, and the sign-in guidance a failure carries.
  */
+
 import { BrowserCaptureImpairedError, BrowserSupersededError, BrowserUnavailableError } from "../../browser/chrome/browserSupervisor.ts";
 import { CaptureDeadlineError, CaptureTurnTimeoutError } from "./captureLock.ts";
 import { PageClosedRetriesExhaustedError, StreamSetupError, TIME_LIMIT_READING, classifyTuneFailure, isBrowserRefusal, withSignInGuidance } from "./setupFailure.ts";

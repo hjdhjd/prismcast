@@ -2,6 +2,7 @@
  *
  * upgrade.ts: Upgrade endpoints for PrismCast web UI.
  */
+
 import type { Express, Request, Response } from "express";
 import { LOG, fetchLatestVersion, getPackageVersion, isRunningAsService, isVersionLessThan, normalizeVersion } from "../../utils/index.ts";
 import type { UpgradeInfo, UpgradeOutcome } from "./upgrade.shared.ts";

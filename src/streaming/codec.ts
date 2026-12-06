@@ -2,6 +2,7 @@
  *
  * codec.ts: Capture codec selection and the capture codec's description for PrismCast.
  */
+
 import type { CaptureCodec, PixelSize } from "../types/index.ts";
 import { CAPTURE_BASELINE_CODEC } from "../types/index.ts";
 import type { GpuCapabilities } from "../browser/chrome/gpuCapabilities.ts";

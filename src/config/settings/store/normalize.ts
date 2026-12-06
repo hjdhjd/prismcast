@@ -2,6 +2,7 @@
  *
  * normalize.ts: What a write of the configuration file stores: the corrections its values take and the values that differ from their defaults.
  */
+
 import type { CaptureCorrection, CaptureValues, PageWaitCorrection } from "../corrections.ts";
 import type { Config, Nullable } from "../../../types/index.ts";
 import { DEFAULTS, hasDefaultShape, isEqualToDefault } from "../userConfig.ts";

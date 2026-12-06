@@ -3,6 +3,7 @@
  * storage.ts: The page's guarded reads and writes of what the browser keeps for it, in local storage or in the tab's session storage: a string, a JSON value of
  * the page's own shape, or an on and off flag.
  */
+
 import type { Nullable } from "../../types/common.shared.ts";
 
 /* Storage can throw on any access, in private browsing, with storage turned off or with its quota used up, and the page treats what it keeps as a preference it can

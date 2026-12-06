@@ -8,6 +8,7 @@
  * sending the ETag back answers 304. The actual file presence depends on the project root containing the brand's assets, which are committed to the
  * repository. Every icon and manifest URL the page wrapper links and every URL the web manifest lists is fetched too, so neither can name a path no route serves.
  */
+
 import { PAGE_BACKGROUND_TOKEN, themeColorHex } from "../kit/theme.ts";
 import { after, before, describe, test } from "node:test";
 import { dirname, join } from "node:path";

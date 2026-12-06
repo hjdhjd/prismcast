@@ -2,6 +2,7 @@
  *
  * outcome.ts: The discovery-outcome recorder.
  */
+
 import { LOG, assertNever, formatError } from "../../../utils/index.ts";
 import type { LoginVerdict, ProviderModule, SignIn, SignInSubject } from "../../../types/index.ts";
 import { advanceReadOrder, lastSuccessOrder } from "../readOrder.ts";

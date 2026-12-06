@@ -21,6 +21,7 @@
  * Architectural note: an HTML-aware DOM library would simplify the assertions but adds a dependency for one suite. The substring/regex approach matches the
  * pattern established by channels-table.test.ts and wizard-modal.test.ts; the tests stay legible and focused.
  */
+
 import { bootApp, createIntegrationContext, initializePersistence } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";

@@ -24,6 +24,7 @@
  *      so the table sweep does not reach it, and its drift check derives the paths from the metadata, so a list setting added later fails until it gets a
  *      seed.
  */
+
 import { DEFAULTS, getNestedValue, setNestedValue } from "../../../src/config/settings/userConfig.ts";
 import { bootApp, createIntegrationContext, initializePersistence, readPersistedJson, stubDvrHostFetch } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";

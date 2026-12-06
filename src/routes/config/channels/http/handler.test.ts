@@ -5,6 +5,7 @@
  * 500/parse-error path, successful handlers do not invoke the error envelope, each wrapped handler carries its own action label, next() is never invoked, and the
  * request and response objects forward through unchanged.
  */
+
 import { describe, mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { makeReqRes } from "../../../http/express.helpers.ts";

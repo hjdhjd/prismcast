@@ -3,6 +3,7 @@
  * tabs.ts: The landing page's main tab bar: the switch its buttons, its keys and the address run, the address it writes, the tab it announces, the
  * followed links within the page it takes from the browser, and the row step that locates the Services tab row an address names.
  */
+
 import { CHANNELS_SUBTAB_GROUP, MAIN_TAB_GROUP, TAB_GROUPS, addressOf } from "../../routes/root/tabGroups.shared.ts";
 import { openAddress, writeAddress } from "../kit/tabs/history.ts";
 import { parseAddress, readPageAddress } from "./address.ts";

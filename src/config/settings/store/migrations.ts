@@ -2,6 +2,7 @@
  *
  * migrations.ts: The configuration file's schema version and the migrations that bring a file up to it.
  */
+
 import type { Migration, MigrationNote } from "../../persistence.ts";
 import type { UserConfig } from "./configFile.ts";
 import { isPlainObject } from "../../../utils/index.ts";

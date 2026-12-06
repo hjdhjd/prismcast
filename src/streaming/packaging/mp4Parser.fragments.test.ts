@@ -4,6 +4,7 @@
  * (tfdt/trun rewriting). Basic box parsing lives in mp4Parser.test.ts; moov-track-info parsing lives in mp4Parser.moov.test.ts; codec-config parsing lives in
  * mp4Parser.codec.test.ts.
  */
+
 import { describe, test } from "node:test";
 import { detectMoofKeyframe, offsetMoofTimestamps } from "./mp4Parser.ts";
 import assert from "node:assert/strict";

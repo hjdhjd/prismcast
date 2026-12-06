@@ -32,6 +32,7 @@
  *
  * Every row runs the monitor on a TestClock against a Page double, the way the two-phase suite drives a hung tab, with the replacement handler the row states.
  */
+
 import type { MonitorCallbacks, MonitorStreamInfo } from "./monitor/contract.ts";
 import type { MonitorHandle, TabReplacementResult } from "./recovery.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";

@@ -9,6 +9,7 @@
  * Rows press the page's controls, which the dispatcher routes to the handlers the start-up registered, reach the page's modules through the harness's exports,
  * and deliver status events through the stub.
  */
+
 import { describe, test } from "node:test";
 import type { DisposableDomTestContext } from "../../helpers/dom.helpers.ts";
 import assert from "node:assert/strict";

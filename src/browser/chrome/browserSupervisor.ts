@@ -2,6 +2,7 @@
  *
  * browserSupervisor.ts: The browser capture-readiness supervisor - the testable lifecycle state machine that owns "a published browser is capture-ready."
  */
+
 import type { LaunchGovernorPolicy, LaunchGovernorState } from "./launchGovernor.ts";
 import { assertNever, runOutsideStreamContext } from "../../utils/index.ts";
 import { canAttemptLaunch, createLaunchGovernorState, noteCaptureReady, noteLaunchFailure, noteReadinessLost, noteSustainedHealth } from "./launchGovernor.ts";

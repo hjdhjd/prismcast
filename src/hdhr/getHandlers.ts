@@ -16,6 +16,7 @@
  *   2. A Record-keyed dispatch table for /sys/* keys, plus a single regex for /tuner&lt;N&gt;/*. Adding a new system key is a single row; adding a new per-tuner key
  *      is one additional case in resolveTunerKey. The dispatch shape stays declarative even as the catalog grows.
  */
+
 import { HDHR_COPYRIGHT, HDHR_HW_MODEL, HDHR_MODEL } from "./identity.ts";
 import type { TunerState } from "./tunerState.ts";
 

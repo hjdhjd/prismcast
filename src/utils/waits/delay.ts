@@ -26,6 +26,7 @@
  * what keeps a forgotten cleanup from leaking a timer at any call site, and it is what guarantees the handle is disposed at settlement while the event loop is
  * still healthy (see the rationale on timeoutSignal).
  */
+
 import { runWithAbort, systemClock, waitWithSignal } from "homebridge-plugin-utils";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Nullable } from "../../types/index.ts";

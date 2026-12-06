@@ -2,6 +2,7 @@
  *
  * gpuCapabilities.ts: GPU capability caching for PrismCast.
  */
+
 import type { Nullable } from "../../types/index.ts";
 
 /* This module provides a simple cache for the GPU capabilities detected during browser initialization: the hardware-encoding availability for AV1, H.264, and HEVC,

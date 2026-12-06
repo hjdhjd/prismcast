@@ -19,6 +19,7 @@
  * row that holds a gate while another write is pending waits a bounded real-time interval before it opens the gate or reads what ran, and every gate opens in a
  * finally, so a failed row leaves no later row waiting on the store's chain.
  */
+
 import { CONFIG, ConfigurationRejectedError, getLoadedConfiguration, initializeConfiguration, saveConfiguration } from "./configuration.ts";
 import { beforeEach, describe, test } from "node:test";
 import { disablePredefinedChannels, enablePredefinedChannels, markSetupCompleted, mutateChannelDisplayPrefs } from "../channels/pageState.ts";

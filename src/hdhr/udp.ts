@@ -15,6 +15,7 @@
  * HDHR or another emulator on the same host) is logged at warn level and treated as graceful "discovery not available" rather than a startup failure - the HTTP
  * HDHR surface keeps working in that scenario, only LAN auto-detect is lost.
  */
+
 import { HDHR_WILDCARD, PACKET_UPGRADE_REQUEST, buildDiscoverReply, buildErrorReply, buildGetReply, parsePacket } from "./protocol.ts";
 import { LOG, getPackageVersion, isCategoryEnabled } from "../utils/index.ts";
 import type { NetworkInterfaceInfo, NetworkInterfaceInfoIPv4 } from "node:os";

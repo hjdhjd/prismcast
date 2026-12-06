@@ -6,6 +6,7 @@
  * and Deselect All, and the action bar's clicks with Apply's and Enter's posts. happy-dom's own form submit does nothing, so a row that posts replaces the
  * form's submit with a recorder first and reads what the hidden form held when it was called.
  */
+
 import { CATEGORIES, EXCLUDED, GROUP, GROUP_CATEGORIES, STANDALONE } from "../../helpers/debug.helpers.ts";
 import { LEAF_ID_PREFIX, SECTION_ID_PREFIX } from "../../../src/routes/endpoints/debug.shared.ts";
 import { describe, test } from "node:test";

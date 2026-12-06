@@ -4,6 +4,7 @@
  * and delegates to handleMpegTsStream in streaming/requests/mpegts.ts. The handler requires a real Chrome browser, FFmpeg subprocess, and channel registry to exercise
  * the success path - that coverage lives in the integration suite. Here we lock the route registration and confirm an unknown channel does not crash the server.
  */
+
 import { after, before, describe, test } from "node:test";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";

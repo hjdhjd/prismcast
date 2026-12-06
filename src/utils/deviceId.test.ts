@@ -5,6 +5,7 @@
  * diagnostic, so the suite covers a checksum-mismatch case, the all-zero ID, and the length, charset, and whitespace checks that gate the checksum
  * comparison.
  */
+
 import { describe, test } from "node:test";
 import { generateDeviceId, validateDeviceId } from "./deviceId.ts";
 import assert from "node:assert/strict";

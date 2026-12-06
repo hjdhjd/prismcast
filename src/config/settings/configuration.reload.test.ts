@@ -41,6 +41,7 @@
  * configuration.helpers.ts, built fresh for each row, whose doc comment states the store rules it keeps. Each row re-initializes CONFIG and the loaded snapshot from the
  * stored file it names through initializeConfiguration, so no row inherits another's state.
  */
+
 import * as indexModule from "./configuration.ts";
 import { LOG, getCurrentPattern, initDebugFilter, validateDeviceId } from "../../utils/index.ts";
 import { READ_FAILURE_MESSAGE, WRITE_FAILURE_MESSAGE, makeMemoryConfigStore } from "./configuration.helpers.ts";

@@ -2,6 +2,7 @@
  *
  * landing.ts: The landing page's entry, which starts every feature of the page in order before the first paint.
  */
+
 import { showAddressedRow, startTabs } from "./tabs/tabs.ts";
 import { KIT_START_UPS } from "./kit/startUps/start.ts";
 import type { StartUp } from "./kit/startUps/startUps.ts";

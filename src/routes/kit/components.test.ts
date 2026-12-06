@@ -5,6 +5,7 @@
  * user-provided text, and the optional-flag fork in each generator. The wizard modal generator lives in components.wizard.test.ts to keep each file under the
  * per-file LOC cap.
  */
+
 import { BADGE_VARIANTS, generateBadge } from "./components.shared.ts";
 import { ICON_ANCHOR, ICON_GRIP } from "./icons.ts";
 import { describe, test } from "node:test";

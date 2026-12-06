@@ -6,6 +6,7 @@
  * other row of this file uses. Each row holds the boot's encodes on the gated encoder from preroll.helpers.ts and releases them one at a time, the rows in
  * opposite orders, so a boot that waited on only its first variant or only its last resolves while the other encode is still held.
  */
+
 import type { CaptureCodec, PixelSize } from "../../types/index.ts";
 import { describe, test } from "node:test";
 import { generatePreroll, isPrerollReady, prerollKeyFor } from "./preroll.ts";

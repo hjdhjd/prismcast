@@ -23,6 +23,7 @@
  * The stage never rejects. A browser target that is missing, or a session that throws, rejects or does not open in time, answers false and sends nothing, so the
  * teardown always goes on to end Chrome and release the profile lock.
  */
+
 import type { Browser, CDPSession } from "puppeteer-core";
 import { LOG, boundedWait, formatError, formatProseDuration, startTimer, timeoutSignal } from "../../utils/index.ts";
 import { systemClock, waitWithSignal } from "homebridge-plugin-utils";

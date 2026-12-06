@@ -4,6 +4,7 @@
  * its cache. Consumed by the suites that set the cached capabilities, so every row builds the bundle through one shape. Excluded from the build emit by the *.helpers.ts
  * pattern in tsconfig.build.json.
  */
+
 import type { GpuCapabilities } from "./gpuCapabilities.ts";
 
 /**

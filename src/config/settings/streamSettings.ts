@@ -6,6 +6,7 @@
  * reactivity classification's projection, so it lives here beside the classification; when the copy is taken and who carries it is the stream's lifecycle, which
  * the streaming layer owns.
  */
+
 import type { Config } from "../../types/index.ts";
 
 /**

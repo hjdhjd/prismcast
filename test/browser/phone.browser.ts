@@ -7,6 +7,7 @@
  * and reads it where it stands, and reads the rows a surface lists for one of a row's parts lying over another. The last row holds every tab, subtab, dialog,
  * menu and panel the page holds to a reading of its content by the rows before it.
  */
+
 import type * as ComponentsModule from "../../src/routes/kit/components.shared.ts";
 import type * as HandlersModule from "../../src/webui/status/handlers.ts";
 import type * as ProfileTestModule from "../../src/webui/profiles/test.ts";

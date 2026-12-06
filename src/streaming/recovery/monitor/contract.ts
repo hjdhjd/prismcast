@@ -2,6 +2,7 @@
  *
  * contract.ts: What a stream's owner hands its monitor.
  */
+
 import type { DeliveredSizeEvent, RecoveryMetrics, TabReplacementResult } from "../recovery.ts";
 import type { Nullable } from "../../../types/index.ts";
 import type { StreamEndKind } from "./endings.ts";

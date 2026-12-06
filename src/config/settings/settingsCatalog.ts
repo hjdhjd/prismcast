@@ -2,6 +2,7 @@
  *
  * settingsCatalog.ts: The settings catalog: each setting's metadata and its lookup by path.
  */
+
 import { HTTP_LOG_LEVELS, PAGE_WAIT_LIMIT_MS, VIDEO_BITRATE_MODES } from "../../types/index.ts";
 import type { Nullable, ReactivityClass } from "../../types/index.ts";
 import { BYTES_PER_MEGABYTE } from "../../utils/index.ts";

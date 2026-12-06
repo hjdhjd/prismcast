@@ -4,6 +4,7 @@
  * and the type checker is what proves that half, not a test. What a test can reach is the runtime half: a value that entered from outside the type system arrives
  * at the default arm, and the guard reports it instead of letting the switch fall through as though nothing had happened.
  */
+
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { assertNever } from "./never.ts";

@@ -3,6 +3,7 @@
  * dialogs.ts: The rules of the components layer for the one shell every dialog of the page is drawn in: its box and its entrance, its head with the title and the
  * X, its content, its error and its foot.
  */
+
 import { DIALOG_CONTENT_CLASS, DIALOG_ENTRANCE_CLASS, DIALOG_SIZES, DIALOG_SIZE_ATTRIBUTE } from "../../kit/components.shared.ts";
 import { ROW_SLIDE_EASING, ROW_SLIDE_MS } from "./rankedRows.shared.ts";
 import { MEDIA } from "../widths.ts";

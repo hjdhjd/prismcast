@@ -2,6 +2,7 @@
  *
  * health.ts: The health store's snapshot and its change subscription, and the verbs of Chrome's version record.
  */
+
 import type { SignInStateEntry, SourceOutcome } from "./healthRecords.ts";
 import { chromeVersion, flushHealthState, healthClock, healthEmitter, pruneExpiredEntries, setChromeVersion, signInStates, siteStates,
   sourceHealth } from "./healthFile.ts";

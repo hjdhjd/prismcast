@@ -4,6 +4,7 @@
  * day and a settle that steps that clock from deadline to deadline until a promise settles, for a row that hands a provider's entry and its page doubles a
  * clock of their own and awaits a tune or a walk whose waits run on it.
  */
+
 import { TestClock, advanceUntil } from "homebridge-plugin-utils/testing";
 
 // The wall reading a row's clock starts at, an ordinary time of day.

@@ -26,6 +26,7 @@
  * CRC-32 is the standard IEEE 802.3 polynomial computed over the packet header plus payload (everything except the CRC field itself). Node 22's zlib.crc32
  * matches the wire bit ordering directly - no hand-rolled tables needed.
  */
+
 import type { Nullable } from "../types/index.ts";
 import { crc32 } from "node:zlib";
 

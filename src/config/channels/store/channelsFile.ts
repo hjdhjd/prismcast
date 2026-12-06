@@ -2,6 +2,7 @@
  *
  * channelsFile.ts: The channels file's shape, its parse, serialize and integrity check, and its file store.
  */
+
 import { CURRENT_CHANNELS_SCHEMA_VERSION, channelsMigrations } from "./migrations.ts";
 import type { Channel, ChannelSourceChoice, StoredChannelMap } from "../../../types/index.ts";
 import { LOG, isPlainObject, ownEntry } from "../../../utils/index.ts";

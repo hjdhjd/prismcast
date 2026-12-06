@@ -7,6 +7,7 @@
  * Every row starts from the defaults, never CONFIG, so no row inherits a value another row assigned to the running configuration. A row that cares about a
  * setting states it through the overrides, and the factory builds through the production builder so the fixture's shape is the snapshot's own.
  */
+
 import { DEFAULTS } from "./userConfig.ts";
 import type { StreamSettings } from "./streamSettings.ts";
 import { declareKeysOf } from "../../testing.helpers.ts";

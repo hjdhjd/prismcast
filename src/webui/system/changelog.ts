@@ -3,6 +3,7 @@
  * changelog.ts: What's new, which the System card's version and Needs attention's update row open and which offers the upgrade when one is available, and the
  * check for updates the System card's Check runs.
  */
+
 import type { Changelog, VersionCheck } from "../../routes/root/version.shared.ts";
 import { elementIn, pageElement, placeMarkup } from "../kit/dom.ts";
 import { escapeHtml, html, joinMarkup } from "../../utils/rules/markup.shared.ts";

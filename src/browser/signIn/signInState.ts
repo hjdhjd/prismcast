@@ -2,6 +2,7 @@
  *
  * signInState.ts: Sign-in state reading for PrismCast, and the one writer every source's verdict goes through.
  */
+
 import type { AskPage, LoginVerdict, Nullable, ProfilePicker, ServiceAsk, SignIn, SignInReading, SignInSubject } from "../../types/index.ts";
 import { LOG, assertNever, displayUrlOf, evaluateWithAbort, extractDomain, formatProseDuration, pollUntil } from "../../utils/index.ts";
 import { markSignInNeedsLogin, markSignInVerified } from "../../config/services/health/signInHealth.ts";

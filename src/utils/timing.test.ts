@@ -5,6 +5,7 @@
  * that exercises the production path without asserting any specific elapsed value. The uptime reads systemClock alone, so its row holds systemClock's monotonic
  * reading instead.
  */
+
 import type * as TimingModule from "./timing.ts";
 import { describe, test } from "node:test";
 import { TestClock } from "homebridge-plugin-utils/testing";

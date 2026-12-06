@@ -6,6 +6,7 @@
  * array surfaces as a failed assertion. Type-level tests assert the CanonicalChannel/VariantChannel tag: a value with a string canonicalKey is a
  * VariantChannel, anything else is a CanonicalChannel.
  */
+
 import { CHANNEL_BINDING_KEYS, CHANNEL_IDENTITY_KEYS, DELTA_ELIGIBLE_BINDING_KEYS, DELTA_ELIGIBLE_IDENTITY_KEYS } from "./channels.ts";
 import type { CanonicalChannel, Channel, ChannelDelta, ChannelIdentity, ChannelServiceBinding, CustomizableField, VariantChannel } from "./channels.ts";
 import { describe, test } from "node:test";

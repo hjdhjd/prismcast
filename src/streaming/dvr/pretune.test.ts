@@ -8,6 +8,7 @@
  * require deep mocking, so the reachable test surface is verifying the start/stop pair is safe to call more than once, that stop cleanly drains active
  * timers, and that clearPretuneSafetyTimer is a safe no-op for the non-pretuned streams that dominate the terminate path.
  */
+
 import { describe, test } from "node:test";
 import { startPretunePolling, stopPretunePolling } from "./pretune.ts";
 import assert from "node:assert/strict";

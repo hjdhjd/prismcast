@@ -2,6 +2,7 @@
  *
  * pageWait.ts: The one wait PrismCast holds on a page, ending on the page's readiness or giving up once the page stops making progress.
  */
+
 import type { Frame, HTTPRequest, HTTPResponse, Page } from "puppeteer-core";
 import { LOG, formatProseDuration, isNavigationTimeoutError } from "../../utils/index.ts";
 import { systemClock, waitWithSignal } from "homebridge-plugin-utils";

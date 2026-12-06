@@ -2,6 +2,7 @@
  *
  * capacity.ts: Stream capacity and the idle sweep, with the streams each service holds and the stream limit learned for it.
  */
+
 import { LOG, extractDomain } from "../utils/index.ts";
 import { getAllStreams, getStreamCount, isEstablishedStream } from "./registry.ts";
 import { CONFIG } from "../config/settings/configuration.ts";

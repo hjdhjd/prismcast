@@ -4,6 +4,7 @@
  * FFmpegContext; this file is the only place in the FFmpeg module that reads the filesystem, spawns probe subprocesses, or queries process.platform for
  * FFmpegContext construction. Tests bypass this file entirely by constructing FFmpegContext literals inline.
  */
+
 import type { FFmpegContext } from "./ffmpeg.ts";
 import bundledFFmpegPath from "ffmpeg-for-homebridge";
 import { existsSync } from "node:fs";

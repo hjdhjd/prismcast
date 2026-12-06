@@ -2,6 +2,7 @@
  *
  * signIn.ts: HBO Max's sign-in record.
  */
+
 import type { SignIn } from "../../types/index.ts";
 
 // The sign-in record of HBO Max, which its tuning module names and the providers' registry lists.

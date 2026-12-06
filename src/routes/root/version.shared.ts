@@ -2,6 +2,7 @@
  *
  * version.shared.ts: The version routes' answers as they cross the wire, which the landing route sends and the page's version display reads.
  */
+
 import type { Nullable } from "../../types/common.shared.ts";
 
 /**

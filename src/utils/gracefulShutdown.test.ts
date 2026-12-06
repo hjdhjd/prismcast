@@ -4,6 +4,7 @@
  *
  *   - isGracefulShutdown / setGracefulShutdown (the boolean flag the disconnect handler reads)
  */
+
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { isGracefulShutdown, setGracefulShutdown } from "./gracefulShutdown.ts";
 import assert from "node:assert/strict";

@@ -4,6 +4,7 @@
  * the map of former builtin profile names and the provider-module profile registry, and the providers' registry composes the table of domain-to-profile
  * mappings. We exercise each table's contents, each profile's resolution, the readings of the former-name map, and the profile registration guards.
  */
+
 import { DEFAULT_SITE_PROFILE, FORMER_PROFILE_NAMES, INTRODUCED_PROFILE_NAMES, PROVIDER_PROFILES, SITE_PROFILES, currentProfileName, getBuiltinProfile,
   getRegisteredProviderModuleProfiles, isProviderProfile, migrateStoredProfileName, registerProviderModuleProfile } from "./siteProfiles.ts";
 import type { ResolvedSiteProfile, SiteProfile } from "../../types/index.ts";

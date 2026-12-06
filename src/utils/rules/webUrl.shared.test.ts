@@ -5,6 +5,7 @@
  * and the defenses the platform's URL parser gives against a hidden scheme (mixed case, an embedded tab or newline, leading whitespace). The check runs in Node
  * as it runs in the browser, since it reads nothing but the platform's URL parser.
  */
+
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { safeUrl } from "./webUrl.shared.ts";

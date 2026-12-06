@@ -7,6 +7,7 @@
  * The tests build minimal synthetic MP4 buffers - just enough box structure to exercise each parser path - rather than real fMP4 fixtures, which would couple
  * the test to a specific encoder.
  */
+
 import type { MP4Box, MP4BoxCallback } from "./mp4Parser.ts";
 import { createMP4BoxParser, iterateChildBoxes } from "./mp4Parser.ts";
 import { describe, test } from "node:test";

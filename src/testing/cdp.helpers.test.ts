@@ -7,6 +7,7 @@
  * session lookup, (3) makeFakeCdpPage returns a Page whose createCDPSession and isClosed methods reflect the constructor arguments. Locking these contracts here
  * prevents drift surfacing as inscrutable failures inside the observer test files that consume the stubs.
  */
+
 import { FakeCdpSession, FakeConnection, driveProtocolTimeout, makeFakeCdpPage } from "./cdp.helpers.ts";
 import { ProtocolError, TimeoutError } from "puppeteer-core";
 import { describe, test } from "node:test";

@@ -5,6 +5,7 @@
  * a fake clock, without ever spawning Chrome. The headline guarantees asserted below: single-flight launches, and NO launch attempt while the governor
  * is cooling (the loop bound).
  */
+
 import { BrowserCaptureImpairedError, BrowserSupersededError, BrowserUnavailableError, createBrowserSupervisor } from "./browserSupervisor.ts";
 import { describe, test } from "node:test";
 import { registerAbortController, runWithStreamContext, unregisterAbortController, withEvaluateBound } from "../../utils/index.ts";

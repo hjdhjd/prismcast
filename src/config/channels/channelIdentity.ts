@@ -2,6 +2,7 @@
  *
  * channelIdentity.ts: Identity and binding projections for channel definitions.
  */
+
 import { CHANNEL_BINDING_KEYS, CHANNEL_IDENTITY_KEYS, DELTA_ELIGIBLE_BINDING_KEYS } from "../../types/index.ts";
 import type { ChannelDelta, ChannelIdentity, ResolvedChannel } from "../../types/index.ts";
 

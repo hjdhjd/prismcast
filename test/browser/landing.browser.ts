@@ -12,6 +12,7 @@
  * words centered in its pill, and the theme control's choice with the mode it resolves the page to and the theme-color tag that applies in that mode.
  * Each row asserts the page as it stands and reads no script's text, so the same rows judge the page whatever form its scripts take.
  */
+
 import type * as ComponentsModule from "../../src/routes/kit/components.shared.ts";
 import type * as HandlersModule from "../../src/webui/status/handlers.ts";
 import type * as RenderModule from "../../src/webui/kit/render.ts";

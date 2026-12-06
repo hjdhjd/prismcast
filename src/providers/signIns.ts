@@ -2,6 +2,7 @@
  *
  * signIns.ts: The sign-in records of every service with no provider folder of its own.
  */
+
 import type { SignIn } from "../types/index.ts";
 
 /* The sign-in records whose service has no folder of its own under providers/, each a row of declarations with no tuning module beside it. The providers'

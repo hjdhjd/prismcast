@@ -8,6 +8,7 @@
  * an entry (Hulu's fuzzy key resolution, Spectrum's callsign tiers, the prefix-plus-digit affiliate lookups) and how it fills the cache stay in the provider,
  * which is why the raw map is part of the instance's surface rather than hidden behind it.
  */
+
 import type { DiscoveredChannel, Nullable } from "../../types/index.ts";
 import { normalizeChannelName } from "../../utils/index.ts";
 

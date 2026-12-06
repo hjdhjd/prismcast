@@ -2,6 +2,7 @@
  *
  * manifestInterceptor.ts: Selection state machines for HLS manifest interception, layered on top of the HLS playlist observer.
  */
+
 import type { HlsPlaylistObserver, ObservedHlsPlaylist, ObservedHlsRefusal } from "./hlsPlaylistObserver.ts";
 import { LOG, extractPathname, startTimer } from "../../utils/index.ts";
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";

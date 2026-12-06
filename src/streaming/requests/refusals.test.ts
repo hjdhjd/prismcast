@@ -3,6 +3,7 @@
  * refusals.test.ts: Unit tests for the answers a refused request gets in refusals.ts: the validation error's response (sendValidationError) and the setup failure's
  * description and response (describeSetupFailure, sendSetupFailure).
  */
+
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { describeSetupFailure, sendSetupFailure, sendValidationError } from "./refusals.ts";
 import type { Response } from "express";

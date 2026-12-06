@@ -2,6 +2,7 @@
  *
  * slotScheduler.ts: The slots of a module that keeps one background run per subject on a timer, with their timers and the stop controller every run carries.
  */
+
 import type { Clock } from "homebridge-plugin-utils";
 import type { Nullable } from "../../types/index.ts";
 import { runOutsideStreamContext } from "../../utils/index.ts";

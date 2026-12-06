@@ -2,6 +2,7 @@
  *
  * protectiveHeaders.ts: The protective headers every answer of the web interface carries: its Content-Security-Policy, nosniff and its referrer policy.
  */
+
 import type { NextFunction, Request, Response } from "express";
 
 /* The web interface's pages run only the page's own module files and its own stylesheet, so the policy admits those from the page's own origin and refuses

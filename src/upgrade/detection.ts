@@ -27,6 +27,7 @@
  * upgradeable is false. Consumers narrow on `if(!info.upgradeable)` and read the message field with full type safety; the structural impossibility of an
  * upgradeable strategy carrying manual instructions, or a non-upgradeable one omitting them, is enforced at the type level rather than by convention.
  */
+
 import type { PathHandle } from "./pathHandle.ts";
 import { createDefaultDetectionContext } from "./detection.context.ts";
 

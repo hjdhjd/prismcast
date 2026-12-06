@@ -6,6 +6,7 @@
  * a pure function with no inputs. The default I/O wiring for the FFmpegContext lives in ffmpeg.context.ts. Tests construct context literals inline to exercise
  * the resolution algorithm against synthetic filesystem scenarios without spawning real probe processes.
  */
+
 import type { Readable, Writable } from "node:stream";
 import type { ChildProcess } from "node:child_process";
 import { LOG } from "../logging/logger.ts";

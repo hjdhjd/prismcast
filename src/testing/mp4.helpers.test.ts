@@ -3,6 +3,7 @@
  * mp4.helpers.test.ts: Tests for the test suites' MP4 box writer (makeBox). Coverage: the size field counting the header, the type, the payload copied after the
  * header, and the empty default payload.
  */
+
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { makeBox } from "./mp4.helpers.ts";

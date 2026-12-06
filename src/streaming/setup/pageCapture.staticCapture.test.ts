@@ -12,6 +12,7 @@
  * the static branch (page.goto then the staticCapture poll) as the only pipeline the call exercises. The remaining browser calls (registerManagedPage,
  * unregisterManagedPage) run real: they mutate an in-process page set, so they are inert against the stub.
  */
+
 import type { Browser, CDPSession, Page } from "puppeteer-core";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { beforeEach, describe, test } from "node:test";

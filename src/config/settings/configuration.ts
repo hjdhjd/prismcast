@@ -2,6 +2,7 @@
  *
  * configuration.ts: Configuration management for PrismCast.
  */
+
 import type { ApplyResult, ChangeRejection, ConfigChange, ConfigChangePartition } from "./reactivity.ts";
 import { CONFIG_METADATA, getSettingByPath } from "./settingsCatalog.ts";
 import type { CaptureCorrection, PageWaitCorrection } from "./corrections.ts";

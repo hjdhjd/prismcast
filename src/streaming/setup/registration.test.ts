@@ -19,6 +19,7 @@
  * entry with no channel without a browser. Each of its rows unwinds what its registration armed and registered: the preroll timer, the stream's termination
  * controller, the registry entry and the channel's stream mapping.
  */
+
 import { BrowserCaptureImpairedError, BrowserUnavailableError } from "../../browser/chrome/browserSupervisor.ts";
 import { CHANNEL_KEY, DELIVERED, sourceDomain } from "../sources/results.helpers.ts";
 import { LOG, unregisterAbortController } from "../../utils/index.ts";

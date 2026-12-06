@@ -6,6 +6,7 @@
  * exactly as the table reports it, and the fingerprint and the classification live in runtimeIdentity.ts, so the claim and inspect apply one rule. Every call
  * of inspect(), claim() or release() made without a context of its own reaches this adapter through the default parameter, production's and a test's alike.
  */
+
 import type { Nullable } from "../../types/index.ts";
 import type { RuntimeIdentityContext } from "./runtimeIdentity.ts";
 import { getBootSessionId } from "./bootSession.ts";

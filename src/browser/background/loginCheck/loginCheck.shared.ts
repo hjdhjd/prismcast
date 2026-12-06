@@ -2,6 +2,7 @@
  *
  * loginCheck.shared.ts: Where a login check stands, which the login check observer hears and the page's login check pop-ups read.
  */
+
 import type { LoginVerdict } from "../../../types/signIn.shared.ts";
 
 /**

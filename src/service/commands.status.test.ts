@@ -4,6 +4,7 @@
  * stream counts on demand). Default-context status tests (the not-installed and clean-system flows) live in commands.test.ts; install/uninstall literal lives in
  * commands.install.test.ts; runtime lifecycle handlers and dispatch helpers literal live in commands.lifecycle.test.ts.
  */
+
 import { describe, test } from "node:test";
 import { makeContextHarness, makeFakeGenerator } from "./commands.helpers.ts";
 import type { Nullable } from "../types/index.ts";

@@ -8,6 +8,7 @@
  * suite can construct Windows-flavored handles (backslash separators, case-insensitive matching) and verify the strategies behave correctly on Windows install
  * layouts, catching path-separator regressions on Windows before they reach users as bug reports.
  */
+
 import type { DetectionContext, InstallStrategy } from "./detection.ts";
 import { INSTALL_STRATEGIES, UNKNOWN_INSTALL, detectInstallMethod } from "./detection.ts";
 import { describe, test } from "node:test";

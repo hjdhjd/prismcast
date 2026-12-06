@@ -10,6 +10,7 @@
  * guard read from a state the row writes and every session the double opens recorded, on one TestClock. They read the interval, each guard holding a request back
  * and letting the next through, an established stream holding nothing back, the join, the deadline with its detach, a session that opens late, and the stop.
  */
+
 import type { Browser, CDPSession, Protocol, Target } from "puppeteer-core";
 import type { SourceAttempt, StreamRegistryEntry } from "../../streaming/registry.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";

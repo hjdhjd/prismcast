@@ -4,6 +4,7 @@
  * touches; an unverified change would silently relocate user data, so we exercise each data-directory getter it imports against a tmp-scoped data directory
  * and lock the path-builder contract for the Config-derived getters.
  */
+
 import type * as PathsModule from "./paths.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { getChannelsFilePath, getChromeDataDir, getConfigFilePath, getDataDir, getDebugEnv, getDefaultLogFilePath, getHealthFilePath, getLogFilePath,

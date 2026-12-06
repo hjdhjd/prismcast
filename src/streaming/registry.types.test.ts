@@ -8,6 +8,7 @@
  * the illegal ones sit under @ts-expect-error, where a directive that stops being needed is itself a failure. Each row still carries a runtime assertion so the
  * suite reports a real test rather than an empty one.
  */
+
 import type { CaptureStreamIdentity, NativeStreamIdentity, StreamIdentity } from "./registry.ts";
 import { describe, test } from "node:test";
 import { makeNativeIdentity, makeRegistryEntry } from "./registry.helpers.ts";

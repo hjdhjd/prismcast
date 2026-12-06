@@ -9,6 +9,7 @@
  * with byte sequences the production builders cannot emit (malformed lengths, bad CRCs, unknown packet codes). Sharing the framing constant set with protocol.ts
  * (tag and packet-code numerics) keeps the two layers true to the wire format without coupling test fixtures to the production code path.
  */
+
 import { PACKET_DISCOVER_REQUEST, PACKET_GET_REQUEST, TLV_BASE_URL, TLV_DEVICE_ID, TLV_DEVICE_TYPE, TLV_GETSET_NAME, TLV_GETSET_VALUE } from "./protocol.ts";
 import { crc32 } from "node:zlib";
 import { createSocket } from "node:dgram";

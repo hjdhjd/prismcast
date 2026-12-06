@@ -5,6 +5,7 @@
  * check of a new profile's name against the rule the server's profile store enforces. The harness and the guidance for adding tests sit in
  * config-runtime.helpers.ts.
  */
+
 import { describe, test } from "node:test";
 import type { CapturedFetchCall } from "./config-runtime.helpers.ts";
 import type { DisposableDomTestContext } from "../../../helpers/dom.helpers.ts";

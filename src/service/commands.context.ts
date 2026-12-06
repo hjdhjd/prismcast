@@ -5,6 +5,7 @@
  * delegates the platform-specific generator factory and the path and platform queries to their respective helpers. Tests bypass this file entirely by constructing
  * ServiceContext literals inline.
  */
+
 import type { ServiceContext, StreamsResponse } from "./commands.ts";
 import { buildServiceDefinition, detectStalePaths, getServiceGenerator, readInstalledService } from "./generators.ts";
 import { getDataDir, getServiceFilePath } from "../config/paths.ts";

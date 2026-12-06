@@ -2,6 +2,7 @@
  *
  * observer.ts: The one call that tells an observer of an event, containing the observer's throw with one warning.
  */
+
 import { LOG } from "./logging/logger.ts";
 import type { Nullable } from "../types/index.ts";
 import { formatError } from "./errors/errors.ts";

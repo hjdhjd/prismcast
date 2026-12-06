@@ -2,6 +2,7 @@
  *
  * settingsLayout.ts: The settings page's sections and tabs, and the display of a setting's value.
  */
+
 import { ADVANCED_TAB, SETTINGS_TAB } from "./settingsTabs.shared.ts";
 import type { SettingMetadata } from "./settingsCatalog.ts";
 import type { SettingsTabId } from "./settingsTabs.shared.ts";

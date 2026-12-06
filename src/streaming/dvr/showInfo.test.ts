@@ -10,6 +10,7 @@
  * of its own and boots the configuration from that directory's empty file through the real store; the rows covering a save that changes the host or the port run
  * in test/integration/streaming/show-info.test.ts.
  */
+
 import { CONFIG, initializeConfiguration } from "../../config/settings/configuration.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";

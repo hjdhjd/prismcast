@@ -2,6 +2,7 @@
  *
  * sites.ts: Xfinity Stream's builtin site rows.
  */
+
 import type { BuiltinDomainConfig } from "../../types/index.ts";
 
 // The builtin site rows whose service is Xfinity Stream, which the providers' registry composes into the builtin site table.

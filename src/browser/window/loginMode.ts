@@ -2,6 +2,7 @@
  *
  * loginMode.ts: Login mode management for PrismCast.
  */
+
 import type { Browser, Page } from "puppeteer-core";
 import { LOG, boundedWait, formatError, tellObserver } from "../../utils/index.ts";
 import type { Clock } from "homebridge-plugin-utils";

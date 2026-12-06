@@ -16,6 +16,7 @@
  * SSE emitter before the console/file branch. We subscribe to that emitter (subscribeToLogs) and assert against the captured level and formatted message - the
  * same observable an operator sees on the Logs tab - rather than swapping the logger. Console logging defaults off under test, so the subscription is silent.
  */
+
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { makeMemoryStorageBackend, makeMemoryStore } from "./persistence.helpers.ts";
 import { FileStoreReadError } from "./persistence.ts";

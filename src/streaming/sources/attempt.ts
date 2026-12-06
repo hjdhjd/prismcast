@@ -2,6 +2,7 @@
  *
  * attempt.ts: What a tune attempt is: the types and the helpers a channel's walk, its failover, its results and its setup share.
  */
+
 import { LOG, extractDomain, formatError } from "../../utils/index.ts";
 import type { Nullable, ResolvedChannel, SignInSubject } from "../../types/index.ts";
 import type { SourceAttempt, SourceAttemptOutcome, StreamRegistryEntry } from "../registry.ts";

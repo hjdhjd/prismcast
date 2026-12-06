@@ -21,6 +21,7 @@
  * through WindowSyncDeps, the window it acts on included, which reaches it as whatever handle the resolver answers. browser/window/sharedWindow.ts owns the shared
  * window and therefore builds the one production instance.
  */
+
 import { LOG, formatError, runOutsideStreamContext } from "../../utils/index.ts";
 import type { Nullable } from "../../types/index.ts";
 

@@ -9,6 +9,7 @@
  * module ever being reached. The production field resolves with its UpgradeStep, so the harness wraps each stub in the promise the handler awaits...the stubs
  * themselves stay synchronous because none of them models timing.
  */
+
 import { describe, test } from "node:test";
 import { INSTALL_STRATEGIES } from "./detection.ts";
 import type { InstallInfo } from "./detection.ts";

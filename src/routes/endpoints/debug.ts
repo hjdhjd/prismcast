@@ -2,6 +2,7 @@
  *
  * debug.ts: Debug logging configuration endpoint for PrismCast.
  */
+
 import { ACTIONS_CLASS, ACTION_APPLY, ACTION_DESELECT_ALL, ACTION_SELECT_ALL, ATTR_ACTION, ATTR_CATEGORY, ATTR_GROUP, FORM_ID, FORM_PATTERN_ID, LEAF_ID_PREFIX,
   PANE_CLASS, PATTERN_FIELD_ID, SECTION_ID_PREFIX } from "./debug.shared.ts";
 import { DEBUG_CATEGORIES, LOG, escapeHtml, formatError, getCurrentPattern, html, initDebugFilter, isCategoryEnabled, joinMarkup, readTextField,

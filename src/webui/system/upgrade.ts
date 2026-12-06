@@ -2,6 +2,7 @@
  *
  * upgrade.ts: The in-place upgrade the changelog's Upgrade button starts, asked first in the page's question dialog while streams may be running.
  */
+
 import type { UpgradeInfo, UpgradeOutcome } from "../../routes/endpoints/upgrade.shared.ts";
 import { agreeing, plural } from "../../utils/rules/words.shared.ts";
 import { askToInterrupt, settleInPlace, streamCountOrAsk, waitForServerRestart } from "./restart.ts";

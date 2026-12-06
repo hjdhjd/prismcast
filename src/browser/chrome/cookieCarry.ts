@@ -24,6 +24,7 @@
  * anything, and a cookie whose value moved between the reads is left for the next carry. A rotation is then reverted to the value read only when it lands in the
  * one round trip between the re-read and the set, and a cookie a page sets after the re-read stays as the page set it until the next carry.
  */
+
 import type { Browser, CDPSession, Protocol } from "puppeteer-core";
 import { LOG, formatError, formatProseDuration, timeoutSignal } from "../../utils/index.ts";
 import { TimerRegistry, waitWithSignal } from "homebridge-plugin-utils";

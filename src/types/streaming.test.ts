@@ -6,6 +6,7 @@
  * literal type the Exclude consumers read, CAPTURE_SOURCE_UNAVAILABLE_MESSAGE to the wording Chrome reports, the one place a test fixes that wording, sameSize
  * to equality in the width and the height, and largerSize to a strictly greater pixel area.
  */
+
 import { CAPTURE_BASELINE_CODEC, CAPTURE_SOURCE_UNAVAILABLE_MESSAGE, RECOGNIZED_CODECS, largerSize, sameSize } from "./streaming.ts";
 import { describe, test } from "node:test";
 import type { CaptureCodec } from "./streaming.ts";

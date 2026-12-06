@@ -8,6 +8,7 @@
  * query string. A connection that proves nothing is closed, so a process on this machine that finds the port still cannot pass for the document or write into a
  * recording.
  */
+
 import type { CaptureHost, Hello } from "../protocol.ts";
 import type { RawData, WebSocket } from "ws";
 import type { AddressInfo } from "node:net";

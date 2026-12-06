@@ -13,6 +13,7 @@
  * the row's own answer for a worker Chrome stops mid-connect, and reports when that connection closes. Every row ends with its browser disconnected or its
  * launch rejected, which closes its server, so the file holds nothing open once its last row settles.
  */
+
 import type { Browser, Extension, LaunchOptions, Target, WebWorker } from "puppeteer-core";
 import { CAPTURE_EXTENSION_ABSENT_MESSAGE, CAPTURE_EXTENSION_GONE_MESSAGE, CAPTURE_WORKER_ABSENT_MESSAGE, getCaptureExtension,
   launchWithCaptureExtension } from "./launcher.ts";

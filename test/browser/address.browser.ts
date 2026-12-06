@@ -8,6 +8,7 @@
  * with a modifier key held is left to the browser. A navigation of the address fires popstate and hashchange, and a history write fires neither, so each row hears every
  * popstate and hashchange through a script the page runs ahead of every document's own, and counts the documents the page loads.
  */
+
 import { CHANNELS_SUBTAB_GROUP, HELP_PIECE_GROUP, MAIN_TAB_GROUP } from "../../src/routes/root/tabGroups.shared.ts";
 import { describe, test } from "node:test";
 import { openRow, settleFrames, useChrome } from "./browser.helpers.ts";

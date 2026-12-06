@@ -2,6 +2,7 @@
  *
  * health.test.ts: Unit tests for the snapshot, the change subscription and the verbs of Chrome's version record in health.ts.
  */
+
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { flushHealthStateNow, loadHealthState } from "./healthFile.ts";
 import { getChromeVersionRecord, getHealthSnapshot, noteChromeLaunchVersion, subscribeToHealth } from "./health.ts";

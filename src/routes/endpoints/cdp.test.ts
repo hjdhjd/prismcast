@@ -11,6 +11,7 @@
  * detach the proxy sends through a session is that session's Target.detachFromTarget, so a row reads which session a detach went through from what was sent
  * on it. Each fake records what was asked of it so assertions can verify both the wire frames sent to the client and the CDP commands forwarded into Puppeteer.
  */
+
 import type { Browser, CDPSession, Protocol } from "puppeteer-core";
 import { FakeCdpSession, FakeConnection } from "../../testing.helpers.ts";
 import { LOG, initDebugFilter } from "../../utils/index.ts";

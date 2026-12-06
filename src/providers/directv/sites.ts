@@ -2,6 +2,7 @@
  *
  * sites.ts: DirecTV Stream's builtin site rows.
  */
+
 import type { BuiltinDomainConfig } from "../../types/index.ts";
 import { directvSignIn } from "./signIn.ts";
 

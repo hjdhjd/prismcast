@@ -12,6 +12,7 @@
  * isCategoryEnabled() call. What makes the walk exact is that a category is always written as a string literal, either at its emitter or at the property
  * that carries it to one.
  */
+
 import { describe, test } from "node:test";
 import { readFile, readdir } from "node:fs/promises";
 import { DEBUG_CATEGORIES } from "./debugFilter.ts";

@@ -2,6 +2,7 @@
  *
  * actionRegistry.ts: The page's one registry of action handlers, which each feature's start-up registers its actions in and the dispatcher reads.
  */
+
 import type { ActionName } from "../../../routes/kit/clientActions.shared.ts";
 import type { Nullable } from "../../../types/common.shared.ts";
 

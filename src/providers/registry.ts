@@ -3,6 +3,7 @@
  * registry.ts: The providers' registry, which lists every sign-in record, each provider folder's and each row's, composes the builtin site table from each
  * provider's site rows and the rows table, and holds the TV provider table to the records it lists.
  */
+
 import type { BuiltinDomainConfig, SignIn, SignInSubject, TvProvider } from "../types/index.ts";
 import { SIGN_IN_ROWS } from "./signIns.ts";
 import { SITE_ROWS } from "./sites.ts";

@@ -2,6 +2,7 @@
  *
  * start.ts: The kit's start-ups, which the entry runs ahead of every feature, so the kit's listeners stand before any feature's.
  */
+
 import type { StartUp } from "./startUps.ts";
 import { startActions } from "../actions/actions.ts";
 import { startChannelTable } from "../channelTable/channelTable.ts";

@@ -10,6 +10,7 @@
  * Everything runs through the CreatePageWithCaptureDeps collaborators the sibling setup.directUrlFallback.test.ts uses: the injected browser accessor rejects, so
  * no Chrome, no CDP, and no page are involved at all.
  */
+
 import type { Browser, Page } from "puppeteer-core";
 import { BrowserCaptureImpairedError, BrowserSupersededError, BrowserUnavailableError } from "../../browser/chrome/browserSupervisor.ts";
 import { StreamSetupError, classifyTuneFailure } from "./setupFailure.ts";

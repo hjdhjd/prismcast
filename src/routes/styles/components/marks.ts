@@ -3,6 +3,7 @@
  * marks.ts: The rules of the components layer for the marks and badges, a changed field's dot, the status chip, a health state's dot and a service's icon, and
  * the disclosure chevron a surface draws.
  */
+
 import { BADGE_VARIANTS, MODIFIED_DOT_CLASS, SERVICE_DISPLAY, SERVICE_ICON_CLASSES, SERVICE_ICON_TILE_CLASS, STATUS_CHIP_KINDS } from "../../kit/components.shared.ts";
 import { HEALTH_ATTRIBUTE, STREAM_HEALTH_COLORS } from "../../kit/theme.shared.ts";
 

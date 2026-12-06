@@ -4,6 +4,7 @@
  * response, once on each side of the headers-sent branch: before headers are sent it answers 500 itself, and after it hands the error on, so Express's default
  * handler closes the connection. The row asserting that the HDHomeRun server installs it lives in hdhr/emulation.test.ts, beside the server it reaches.
  */
+
 import { describe, test } from "node:test";
 import { LOG } from "../logging/logger.ts";
 import assert from "node:assert/strict";

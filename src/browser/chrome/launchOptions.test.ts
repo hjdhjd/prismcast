@@ -6,6 +6,7 @@
  *   - getExecutablePath (the env-var-or-search executable resolver)
  *   - buildLaunchOptions (the launch-option assembly that reads CONFIG)
  */
+
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { buildLaunchOptions, chromeInstallPaths, getExecutablePath } from "./launchOptions.ts";
 import fs, { mkdtempSync, rmSync } from "node:fs";

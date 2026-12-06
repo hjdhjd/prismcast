@@ -10,6 +10,7 @@
  * its id, and the relay of each start, each stop and each capability question to the document. Every chrome.tabs and chrome.windows call the host makes runs
  * here too, through the same evaluate, so the host needs no extension page to speak through.
  */
+
 import type { CaptureWorker, DocumentReply, DocumentRequest, HardwareSupportQuery, HostAddress, RecordingSettings, ResolvedEncoder, StartReply,
   SupportReply } from "../protocol.ts";
 

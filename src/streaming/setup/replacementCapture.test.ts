@@ -12,6 +12,7 @@
  * terminate the stream while the establishment is still running. The native fallback row readies a one-segment preroll variant on the synthetic encoder before
  * any row registers a stream, because the preroll scheduler holds an encode back beside a young capture.
  */
+
 import type { CreatePageWithCaptureOptions, CreatePageWithCaptureResult } from "./pageCapture.ts";
 import type { FMP4SegmenterResult, SegmentHistory, SegmenterContinuity } from "../packaging/fmp4Segmenter.ts";
 import { LOG, registerAbortController, unregisterAbortController } from "../../utils/index.ts";

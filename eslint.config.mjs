@@ -2,6 +2,7 @@
  *
  * eslint.config.mjs: Linting configuration for PrismCast.
  */
+
 import hbPluginUtils, { commonRules, webuiRules } from "homebridge-plugin-utils/eslint";
 import { isBuiltin } from "node:module";
 import path from "node:path";
@@ -31,6 +32,12 @@ import path from "node:path";
  *   src/testing.helpers.ts, because an extraction of the module carries the test helpers its suites use, and the barrel alone, because the
  *   testingSubmoduleImports ban holds every suite outside src/testing/ to it. The rule reads import declarations, re-exports with a source, dynamic imports and
  *   import types, and refuses a dynamic import whose source is not a string literal, because a source it cannot read is one it cannot prove inward.
+ *
+ * - header-blank-line: the block comment that opens a file, its copyright header, stands over one empty line, because TypeScript's emit drops a comment
+ *   attached to a statement it erases, a type-only import above all, and a comment with an empty line under it belongs to the file and is emitted whatever
+ *   follows. The rule reads only a text whose first character opens a block comment and passes one holding nothing after that comment. Its fix inserts the
+ *   line breaks that leave one empty line under the comment. The rule reads lines by the tokens on them, so a second empty line is the stock no-multiple-empty-lines
+ *   rule's to refuse, and whitespace on the comment's closing line or the line under it the stock no-trailing-spaces rule's.
  *
  * - log-format-arguments: a non-debug log line is one sentence with its values in its prose, so every argument an info, warn or error call hands the project
  *   logger after its message is consumed by a format specifier in that message, and the count of those specifiers equals the count of those arguments. An
@@ -510,6 +517,59 @@ export const rules = {
       type: "problem"
     }
   },
+  "header-blank-line": {
+
+    create(context) {
+
+      const sourceCode = context.sourceCode;
+
+      return {
+
+        Program() {
+
+          const [header] = sourceCode.getAllComments();
+
+          // Only a block comment at the text's first character is a header, so a text opening with a line comment, a statement or a line break is not read.
+          if((header?.type !== "Block") || (header.range[0] !== 0)) {
+
+            return;
+          }
+
+          // The header passes when nothing follows it, or when the first token or comment after it starts two lines or more below its closing line, so nothing but
+          // whitespace follows the comment on that line or stands on the line under it.
+          const next = sourceCode.getTokenAfter(header, { includeComments: true });
+
+          if((next === null) || (next.loc.start.line > (header.loc.end.line + 1))) {
+
+            return;
+          }
+
+          // A token sharing the comment's closing line takes two line breaks to stand one empty line below it, and a token on the next line takes one.
+          context.report({
+
+            fix: (fixer) => fixer.insertTextAfter(header, (next.loc.start.line === header.loc.end.line) ? "\n\n" : "\n"),
+            loc: header.loc,
+            messageId: "blankLine"
+          });
+        }
+      };
+    },
+    meta: {
+
+      docs: {
+
+        description: "The block comment that opens a file stands over one empty line, so TypeScript's emit reads it as the file's own comment and keeps it when " +
+          "the statement under it is erased."
+      },
+      fixable: "whitespace",
+      messages: {
+
+        blankLine: "The block comment that opens a file stands over one empty line, which keeps it in the compiled file whatever statement follows it."
+      },
+      schema: [],
+      type: "layout"
+    }
+  },
   "log-format-arguments": {
 
     create(context) {
@@ -801,30 +861,30 @@ export default hbPluginUtils({
    * implementation directory and the barrel, refuses an import or a re-export of a testing submodule through no-restricted-imports, so every other file reaches the
    * testing helpers through the barrel; those are left out because the barrel re-exports the submodules and its implementation imports from them. The block scoped to
    * the src and test TypeScript sources enforces the capture module's boundary rules, so the module imports nothing of PrismCast's and PrismCast reaches it
-   * through its entry alone; each rule reads its own scope from the linted file's path, so one block serves them all. The block scoped to the src TypeScript
-   * sources less the Node-runtime ignore list enforces the clock-port rule, so every time read and timer in server code goes through the Clock port.
-   * The block with the same scope and the same ignore list enforces the config-write-entry rule, so every configuration write in server code goes through
-   * config/settings/configuration.ts. The block with the same scope and the same ignore list enforces the log-format-arguments rule, so every non-debug log line in
-   * server code carries its values in its sentence. The block with the same scope less the test-only and browser-run lists enforces the no-window-open rule, so no code
-   * that runs in Node or in PrismCast's Chrome opens a page through window.open, which would give the page an opener. The block scoped to the browser-shipped
-   * files less the test-only list turns off the preset's own-folder import rule, which refuses every .. segment and so every shared file beside its owner, in
-   * favor of the webui-imports rule, and the block scoped to the src TypeScript sources less the test-only list enforces that rule, so a page module reaches only
-   * page modules and shared files, a shared file only shared files, and no other file a page module. The block scoped to the src TypeScript sources less the
-   * test-only list and the browser-shipped files, and the block scoped to the browser-shipped files less the test-only list, the markup helper and the page's
-   * sink module, each report a cast or a type predicate to Markup through no-restricted-syntax, the first at the preset's warning and the second as an error,
-   * so only the markup helper declares a value to be Markup, and the second also refuses a write of markup into the page in the forms its sink selectors name,
-   * an assignment to a member named innerHTML or outerHTML and a call of a member named insertAdjacentHTML or setHTMLUnsafe, so a placement in those forms goes
-   * through the page's sink module, src/webui/kit/dom.ts. The block scoped to the markup helper alone refuses the write and exempts the helper from the cast
-   * ban, and the block scoped to the page's sink module alone refuses the cast and exempts the module from the sink check, so each browser-shipped file outside
-   * the test-only list reads exactly one of these blocks. The block scoped to every index.ts under src less the process entry, src/index.ts, reports through
-   * no-restricted-syntax each top-level statement but an export from a source, so an index lists its folder's exports and no code sits in one; a files glob
-   * reads a path from this file's directory, so the entry is told apart wherever the repository is checked out. It stands after every other block that sets
-   * no-restricted-syntax for an index file, so no later block replaces its setting and an index the browser runs is held as well, and it carries the
-   * server-file block's entries, leaving out those of a browser block, which the index ban covers by reporting every statement that could hold them. The block
-   * scoped to the test helpers and their tests under src/types reports each such file whole through no-restricted-syntax, so a helper sits beside the
-   * production module that constructs its value, and no later block reaches those files. A block's setting for a rule replaces an earlier block's, so each
-   * carries the entries the preset sets for the files it reaches, at the preset's severity there, but for the index and helper blocks, which set every entry
-   * they carry at error, the severity their own bans report at.
+   * through its entry alone; each rule reads its own scope from the linted file's path, so one block serves them all. The block scoped to this file and the src and test
+   * TypeScript sources enforces the header-blank-line rule, so every file lint reads holds one empty line under the comment that opens it and the compiler's emit keeps
+   * that comment. The block scoped to the src TypeScript sources less the Node-runtime ignore list enforces the clock-port rule, so every time read and timer in server
+   * code goes through the Clock port. The block with the same scope and the same ignore list enforces the config-write-entry rule, so every configuration write in server
+   * code goes through config/settings/configuration.ts. The block with the same scope and the same ignore list enforces the log-format-arguments rule, so every non-debug
+   * log line in server code carries its values in its sentence. The block with the same scope less the test-only and browser-run lists enforces the no-window-open rule,
+   * so no code that runs in Node or in PrismCast's Chrome opens a page through window.open, which would give the page an opener. The block scoped to the browser-shipped
+   * files less the test-only list turns off the preset's own-folder import rule, which refuses every .. segment and so every shared file beside its owner, in favor of
+   * the webui-imports rule, and the block scoped to the src TypeScript sources less the test-only list enforces that rule, so a page module reaches only page modules and
+   * shared files, a shared file only shared files, and no other file a page module. The block scoped to the src TypeScript sources less the test-only list and the
+   * browser-shipped files, and the block scoped to the browser-shipped files less the test-only list, the markup helper and the page's sink module, each report a cast or
+   * a type predicate to Markup through no-restricted-syntax, the first at the preset's warning and the second as an error, so only the markup helper declares a value to
+   * be Markup, and the second also refuses a write of markup into the page in the forms its sink selectors name, an assignment to a member named innerHTML or outerHTML
+   * and a call of a member named insertAdjacentHTML or setHTMLUnsafe, so a placement in those forms goes through the page's sink module, src/webui/kit/dom.ts. The block
+   * scoped to the markup helper alone refuses the write and exempts the helper from the cast ban, and the block scoped to the page's sink module alone refuses the cast
+   * and exempts the module from the sink check, so each browser-shipped file outside the test-only list reads exactly one of these blocks. The block scoped to every
+   * index.ts under src less the process entry, src/index.ts, reports through no-restricted-syntax each top-level statement but an export from a source, so an index lists
+   * its folder's exports and no code sits in one; a files glob reads a path from this file's directory, so the entry is told apart wherever the repository is checked
+   * out. It stands after every other block that sets no-restricted-syntax for an index file, so no later block replaces its setting and an index the browser runs is held
+   * as well, and it carries the server-file block's entries, leaving out those of a browser block, which the index ban covers by reporting every statement that could
+   * hold them. The block scoped to the test helpers and their tests under src/types reports each such file whole through no-restricted-syntax, so a helper sits beside
+   * the production module that constructs its value, and no later block reaches those files. A block's setting for a rule replaces an earlier block's, so each carries
+   * the entries the preset sets for the files it reaches, at the preset's severity there, but for the index and helper blocks, which set every entry they carry at error,
+   * the severity their own bans report at.
    */
   extraConfigs: [
     {
@@ -862,6 +922,15 @@ export default hbPluginUtils({
 
         "prismcast/capture-entry-only": "error",
         "prismcast/capture-imports-inward": "error"
+      }
+    },
+    {
+
+      files: [ "eslint.config.mjs", "src/**/*.ts", "test/**/*.ts" ],
+      plugins: { prismcast: prismcastPlugin },
+      rules: {
+
+        "prismcast/header-blank-line": "error"
       }
     },
     {

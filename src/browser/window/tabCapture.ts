@@ -16,6 +16,7 @@
  * warning carrying the window state that explains it, with the rejection travelling to the caller unchanged. What such a refusal says about the browser is the
  * establishment's question, settled by its capture probe, so this layer holds no retry policy of its own.
  */
+
 import type { CaptureStream, RecordingSettings } from "../../capture/index.ts";
 import { LOG, formatError, formatProseDuration, startTimer } from "../../utils/index.ts";
 import { getCaptureExtension, startTabCapture } from "../../capture/index.ts";

@@ -2,6 +2,7 @@
  *
  * index.ts: Upgrade module exports for PrismCast.
  */
+
 export * from "./commands.ts";
 export * from "./detection.ts";
 export * from "./lifecycle.ts";

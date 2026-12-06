@@ -2,6 +2,7 @@
  *
  * services.ts: Service channel discovery route for PrismCast.
  */
+
 import type { AnnotatedChannel, LineupState } from "./services.shared.ts";
 import type { DiscoveredChannel, LoginVerdict, Nullable, ProviderModule } from "../../types/index.ts";
 import { DiscoveryWalkStoppedError, joinBackgroundRead } from "../../browser/background/lineup/guideRead.ts";

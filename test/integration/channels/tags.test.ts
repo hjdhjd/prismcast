@@ -5,6 +5,7 @@
  * user typed first; that casing-identity rule lives in the handler and is not exercised here. This suite exercises the full CRUD: create, list, delete (with
  * cascade), rename (cascading across channels).
  */
+
 import { bootApp, createIntegrationContext, initializePersistence, postJson, readPersistedJson } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";

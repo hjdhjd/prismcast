@@ -4,6 +4,7 @@
  * display and add form read: an address's last two hostname portions, an IP-literal host whole, and the address as given when it does not parse. The status
  * display's site label is the rule's answer, so its rows sit here beside the server's, and the dotted-quad rows hold the test to an address's canonical form.
  */
+
 import { describe, test } from "node:test";
 import { domainOfHostname, extractDomain } from "./domain.shared.ts";
 import assert from "node:assert/strict";

@@ -3,6 +3,7 @@
  * actions.ts: The page's one action dispatcher, which routes each press, change, key and submit to the handler its feature registered under the action's id, and
  * the one reading of the trigger an event runs, which the dispatcher and the channel table's focus carry share.
  */
+
 import { ACTION_ATTRIBUTES, DISPATCHED_EVENTS, PREVENT_DEFAULT_ATTRIBUTES } from "../../../routes/kit/clientActions.shared.ts";
 import type { DispatchedEvent } from "../../../routes/kit/clientActions.shared.ts";
 import type { Nullable } from "../../../types/common.shared.ts";

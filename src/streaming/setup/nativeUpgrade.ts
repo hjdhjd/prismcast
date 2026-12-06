@@ -2,6 +2,7 @@
  *
  * nativeUpgrade.ts: The native upgrade that moves a stream onto the HLS proxy, and the quality its Streaming line names.
  */
+
 import { LOG, formatError, formatVariantQuality } from "../../utils/index.ts";
 import { applyNativeQualityRefresh, cancelPrerollTimer, getStream } from "../registry.ts";
 import type { InitializeStreamDeps } from "./streamDeps.ts";

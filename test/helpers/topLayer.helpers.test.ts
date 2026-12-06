@@ -5,6 +5,7 @@
  * record's rows hold what no browser row can: the stand-in's record of each announcement with the order of its top layer, and its patches acting for no
  * window but the tier's own.
  */
+
 import { Element, Window } from "happy-dom";
 import { SCENARIO_MARKUP, TOP_LAYER_SCENARIOS, runTopLayerScenario } from "./topLayer.helpers.ts";
 import { describe, test } from "node:test";

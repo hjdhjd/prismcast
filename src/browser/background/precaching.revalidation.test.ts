@@ -27,6 +27,7 @@
  * written to a temporary data directory; the one row that reads a channel browser request joined to a requested read stands the discovery route up on the same
  * stubs, as a row of the read order does to read a walk a refresh aborts.
  */
+
 import type { AuthWallIndicators, DiscoveredChannel, GuideLineup, Nullable, ProviderModule, SignIn, SignInSubject } from "../../types/index.ts";
 import type { Browser, Page } from "puppeteer-core";
 import { CONFIG, initializeConfiguration } from "../../config/settings/configuration.ts";

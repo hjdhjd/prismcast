@@ -4,6 +4,7 @@
  * handed under a needle that callback alone carries in its source text, a page recording its clicks, keystrokes and stylesheets with the handles its lookups
  * answer, and the profile a row tunes with. Excluded from the build emit by the *.helpers.ts pattern in tsconfig.build.json.
  */
+
 import type { Frame, Page } from "puppeteer-core";
 import type { Nullable, ResolvedSiteProfile } from "../../../types/index.ts";
 import type { TestClock } from "homebridge-plugin-utils/testing";

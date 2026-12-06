@@ -2,6 +2,7 @@
  *
  * static.ts: The content-hashed route for the compiled page modules and shared files, and the addresses and module tags a page's head names them by.
  */
+
 import { html, joinMarkup, serializeAttrs } from "../../utils/rules/markup.shared.ts";
 import { join, posix, relative, sep } from "node:path";
 import { readFile, readdir } from "node:fs/promises";

@@ -4,6 +4,7 @@
  * installed Chrome on a page of its own, records the outcome the table states, which the DOM tier holds its stand-in to in turn. A scenario where the stand-in
  * differs on purpose is held here to Chrome's own outcome, its difference stated beside it.
  */
+
 import { SCENARIO_MARKUP, TOP_LAYER_SCENARIOS, runTopLayerScenario } from "../helpers/topLayer.helpers.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";

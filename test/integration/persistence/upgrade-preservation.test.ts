@@ -16,6 +16,7 @@
  * unchanged - a config save must never reach into and mutate the channels store. It does not guard the migration-normalization failure itself, which
  * src/config/channels/store/migrations.test.ts covers next to the migration.
  */
+
 import { createIntegrationContext, initializePersistence, pathInDataDir, readPersistedJson } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
 import { SEEDED_DEVICE_ID } from "../../../src/config/settings/configuration.helpers.ts";

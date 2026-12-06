@@ -3,6 +3,7 @@
  * corrections.ts: The corrections a configuration layer's values take, whichever layer holds them: capture values corrected to ones the server can capture with, and page
  * waits held to their limit.
  */
+
 import { CAPTURE_BASELINE_CODEC, PAGE_WAIT_LIMIT_MS, RECOGNIZED_CODECS } from "../../types/index.ts";
 
 // Capture corrections.

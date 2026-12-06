@@ -2,6 +2,7 @@
  *
  * capacity.test.ts: Unit tests for the concurrent-stream capacity predicate in capacity.ts (hasStreamCapacity).
  */
+
 import { afterEach, beforeEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { hasStreamCapacity } from "./capacity.ts";

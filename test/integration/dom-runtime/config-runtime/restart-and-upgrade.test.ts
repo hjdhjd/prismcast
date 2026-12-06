@@ -4,6 +4,7 @@
  * update check, the restart dialog, the upgrade, the toast a save or import outcome places from the server's response, and how each restart path settles. The
  * harness and the guidance for adding tests sit in config-runtime.helpers.ts.
  */
+
 import { describe, test } from "node:test";
 import type { CapturedFetchCall } from "./config-runtime.helpers.ts";
 import type { DisposableDomTestContext } from "../../../helpers/dom.helpers.ts";

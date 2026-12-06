@@ -3,6 +3,7 @@
  * loadedChannels.ts: The loaded channels and tag registry, the boot load and the write transaction that assign them, and the merged channel map they build, with its
  * dangling-variant warning.
  */
+
 import { CONFIG, writeProcessFields } from "../../settings/configuration.ts";
 import type { ChannelSourceChoice, Nullable, ResolvedChannelMap, StoredChannelMap } from "../../../types/index.ts";
 import { LOG, containsNonPrintable, ownEntry, tellObserver } from "../../../utils/index.ts";

@@ -4,6 +4,7 @@
  * Consumed by each suite whose stub provider reaches code that reads the provider's sign-in record. Excluded from the build emit by the *.helpers.ts pattern in
  * tsconfig.build.json.
  */
+
 import type { SignIn } from "../types/index.ts";
 import { extractDomain } from "../utils/index.ts";
 

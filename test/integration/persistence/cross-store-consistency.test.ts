@@ -14,6 +14,7 @@
  * loaded snapshot are read from that row's file rather than inherited from an earlier row in the same process. A row that leaves a list running clears it at
  * the end, since the running list outlives the context.
  */
+
 import { CONFIG, initializeConfiguration, saveConfiguration } from "../../../src/config/settings/configuration.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { bootApp, createIntegrationContext, initializePersistence, pathInDataDir, postJson, readPersistedJson,

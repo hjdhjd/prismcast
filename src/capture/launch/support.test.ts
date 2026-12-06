@@ -6,6 +6,7 @@
  * The extension is a double whose evaluate records the function's source and its argument and answers with the row's scripted reply, so the rows read what the
  * worker was asked without a browser.
  */
+
 import type { CaptureExtension, SupportReply } from "../index.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";

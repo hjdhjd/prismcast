@@ -18,6 +18,7 @@
  * sendErrorResponse's numeric-status overload, so the wire shape is the fixed { entries, error, filtered, mode, total } plus the canonical success:false marker
  * at HTTP 500. Sibling suites (streams.test.ts, settings-preservation.test.ts) seed the registry / config; this suite seeds the log file on disk instead.
  */
+
 import { DEFAULT_LOG_ENTRIES, MAX_LOG_ENTRIES } from "../../../src/routes/endpoints/logs.ts";
 import { bootApp, createIntegrationContext, initializePersistence, pathInDataDir } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";

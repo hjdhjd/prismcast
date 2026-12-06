@@ -2,6 +2,7 @@
  *
  * pageCapture.ts: The page-with-capture establishment and its navigation with retry.
  */
+
 import type { CaptureStream, VideoBitrateMode } from "../../capture/index.ts";
 import { DirectUrlEstablishmentError, PageClosedRetriesExhaustedError } from "./setupFailure.ts";
 import type { Frame, Page } from "puppeteer-core";

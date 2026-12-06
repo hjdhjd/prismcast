@@ -6,6 +6,7 @@
  * definition in the source - and each form it leaves alone: an open the source imports or declares, another object's open, a neighboring property, and a string
  * of code.
  */
+
 import { describe, test } from "node:test";
 import { RuleTester } from "eslint";
 // @ts-expect-error - eslint.config.mjs has no .d.ts companion, so TS can't infer a type for the named export. RuleTester validates the rule shape at runtime.
@@ -28,7 +29,7 @@ const ruleTester = new RuleTester({
 const rule = rules["no-window-open"]!;
 
 // The file the rows are linted as: the tabs.ts module, which opens the shared window's pages.
-const TAB_SELECTION = "/abs/path/to/src/browser/window/tabs.ts";
+const TABS_MODULE = "/abs/path/to/src/browser/window/tabs.ts";
 
 describe("prismcast/no-window-open", () => {
 
@@ -39,14 +40,14 @@ describe("prismcast/no-window-open", () => {
     ruleTester.run("no-window-open", rule, {
 
       invalid: [
-        { code: "declare const url: string; window.open(url, \"_blank\");", errors: [{ messageId: "windowOpen" }], filename: TAB_SELECTION },
+        { code: "declare const url: string; window.open(url, \"_blank\");", errors: [{ messageId: "windowOpen" }], filename: TABS_MODULE },
         { code: "declare function evaluate(page: unknown, fn: (target: string) => boolean, args: string[]): Promise<boolean>; declare const page: unknown; " +
           "declare const url: string; evaluate(page, (target: string): boolean => window.open(target, \"_blank\") !== null, [url]);",
-        errors: [{ messageId: "windowOpen" }], filename: TAB_SELECTION },
-        { code: "declare const url: string; globalThis.open(url);", errors: [{ messageId: "windowOpen" }], filename: TAB_SELECTION },
-        { code: "declare const url: string; self.open(url);", errors: [{ messageId: "windowOpen" }], filename: TAB_SELECTION },
-        { code: "declare const url: string; window[\"open\"](url);", errors: [{ messageId: "windowOpen" }], filename: TAB_SELECTION },
-        { code: "const opener = window.open;", errors: [{ messageId: "windowOpen" }], filename: TAB_SELECTION }
+        errors: [{ messageId: "windowOpen" }], filename: TABS_MODULE },
+        { code: "declare const url: string; globalThis.open(url);", errors: [{ messageId: "windowOpen" }], filename: TABS_MODULE },
+        { code: "declare const url: string; self.open(url);", errors: [{ messageId: "windowOpen" }], filename: TABS_MODULE },
+        { code: "declare const url: string; window[\"open\"](url);", errors: [{ messageId: "windowOpen" }], filename: TABS_MODULE },
+        { code: "const opener = window.open;", errors: [{ messageId: "windowOpen" }], filename: TABS_MODULE }
       ],
       valid: []
     });
@@ -58,8 +59,8 @@ describe("prismcast/no-window-open", () => {
     ruleTester.run("no-window-open", rule, {
 
       invalid: [
-        { code: "const { open } = window;", errors: [{ messageId: "windowOpen" }], filename: TAB_SELECTION },
-        { code: "let open: unknown; ({ open } = window);", errors: [{ messageId: "windowOpen" }], filename: TAB_SELECTION }
+        { code: "const { open } = window;", errors: [{ messageId: "windowOpen" }], filename: TABS_MODULE },
+        { code: "let open: unknown; ({ open } = window);", errors: [{ messageId: "windowOpen" }], filename: TABS_MODULE }
       ],
       valid: []
     });
@@ -73,10 +74,10 @@ describe("prismcast/no-window-open", () => {
     ruleTester.run("no-window-open", rule, {
 
       invalid: [
-        { code: "declare const url: string; open(url);", errors: [{ messageId: "windowOpen" }], filename: TAB_SELECTION },
-        { code: "declare const url: string; open(url);", errors: [{ messageId: "windowOpen" }], filename: TAB_SELECTION,
+        { code: "declare const url: string; open(url);", errors: [{ messageId: "windowOpen" }], filename: TABS_MODULE },
+        { code: "declare const url: string; open(url);", errors: [{ messageId: "windowOpen" }], filename: TABS_MODULE,
           languageOptions: { parserOptions: { lib: [ "es2024", "dom" ] } } },
-        { code: "declare const url: string; open(url);", errors: [{ messageId: "windowOpen" }], filename: TAB_SELECTION,
+        { code: "declare const url: string; open(url);", errors: [{ messageId: "windowOpen" }], filename: TABS_MODULE,
           languageOptions: { globals: { open: "readonly" } } }
       ],
       valid: []
@@ -90,13 +91,13 @@ describe("prismcast/no-window-open", () => {
 
       invalid: [],
       valid: [
-        { code: "import { open } from \"node:fs/promises\"; declare const path: string; await open(path);", filename: TAB_SELECTION },
-        { code: "function open(): void {} open();", filename: TAB_SELECTION },
-        { code: "declare const handle: { open(): void }; handle.open();", filename: TAB_SELECTION },
-        { code: "window.openWizard = (): void => {};", filename: TAB_SELECTION },
-        { code: "const opener = window.opener;", filename: TAB_SELECTION },
-        { code: "declare const key: string; declare const url: string; window[key](url);", filename: TAB_SELECTION },
-        { code: "const script = \"window.open(url)\";", filename: TAB_SELECTION }
+        { code: "import { open } from \"node:fs/promises\"; declare const path: string; await open(path);", filename: TABS_MODULE },
+        { code: "function open(): void {} open();", filename: TABS_MODULE },
+        { code: "declare const handle: { open(): void }; handle.open();", filename: TABS_MODULE },
+        { code: "window.openWizard = (): void => {};", filename: TABS_MODULE },
+        { code: "const opener = window.opener;", filename: TABS_MODULE },
+        { code: "declare const key: string; declare const url: string; window[key](url);", filename: TABS_MODULE },
+        { code: "const script = \"window.open(url)\";", filename: TABS_MODULE }
       ]
     });
   });

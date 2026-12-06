@@ -2,6 +2,7 @@
  *
  * vocabulary.ts: The server's words for the settings badges and for when a save takes effect. The page's code reads the restart sentence through the settings data block.
  */
+
 import type { Nullable, ReactivityClass } from "../../types/index.ts";
 import type { BadgeVariant } from "../kit/components.shared.ts";
 

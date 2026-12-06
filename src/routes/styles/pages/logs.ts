@@ -2,6 +2,7 @@
  *
  * logs.ts: The rules of the pages layer for Logs: its controls on one line, and the log viewer, dark in every mode and filling the window beneath them.
  */
+
 import { MAIN_TAB_GROUP, panelIdOf } from "../../root/tabGroups.shared.ts";
 import { PANEL_BLOCK_INSET, selectsTab } from "../frame.ts";
 

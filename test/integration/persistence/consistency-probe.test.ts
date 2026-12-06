@@ -8,6 +8,7 @@
  * SSE emitter before the console/file branch; we subscribe to that emitter (subscribeToLogs) and assert against the captured level and formatted message - the
  * same observable an operator sees on the Logs tab. Console logging defaults off under test, so the subscription is silent.
  */
+
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { createIntegrationContext, initializePersistence } from "../../helpers/integration.helpers.ts";
 import type { LogEntry } from "../../../src/utils/logging/logEmitter.shared.ts";

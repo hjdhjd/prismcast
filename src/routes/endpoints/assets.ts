@@ -2,6 +2,7 @@
  *
  * assets.ts: Static asset routes for PrismCast, and the web manifest composed from the app icons they serve and the theme's page background.
  */
+
 import type { Express, Request, Response } from "express";
 import { PAGE_BACKGROUND_TOKEN, themeColorHex } from "../kit/theme.ts";
 import { dirname, join } from "node:path";

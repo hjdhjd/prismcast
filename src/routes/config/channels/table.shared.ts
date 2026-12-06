@@ -6,6 +6,7 @@
  * words of the summary's user count and of the Quick Actions toggles' counts, which the server's first render and the page's channel table write as each patch
  * lands, and the Channels tab's data blocks, each named with its wire type, which the server writes into the page and the page's channel features read.
  */
+
 import { escapeHtml, html } from "../../../utils/rules/markup.shared.ts";
 import type { CheckboxCount } from "../../kit/components.shared.ts";
 import type { DataBlock } from "../../kit/dataBlock.shared.ts";

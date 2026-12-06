@@ -2,6 +2,7 @@
  *
  * upgrade.shared.ts: The upgrade routes' answers as they cross the wire, which the upgrade routes send and the page's upgrade reads.
  */
+
 import type { Nullable } from "../../types/common.shared.ts";
 
 /**

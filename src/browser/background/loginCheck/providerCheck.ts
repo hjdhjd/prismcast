@@ -2,6 +2,7 @@
  *
  * providerCheck.ts: A provider login check's answer: its observers, its lines and the newest-check rule.
  */
+
 import { LOG, assertNever, tellObserver } from "../../../utils/index.ts";
 import type { LoginVerdict, Nullable, SignIn } from "../../../types/index.ts";
 import { clearLoginAttempt, getSignInState } from "../../../config/services/health/signInHealth.ts";

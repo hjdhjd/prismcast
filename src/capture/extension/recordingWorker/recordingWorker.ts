@@ -23,6 +23,7 @@
  * A worker created for the capability question answers it and nothing more, asked in the realm that configures the encoders, so the answer and the
  * configuration come from one place.
  */
+
 import { AUDIO_CODEC, isAudioEncodingSupported, startAudioEncoding } from "./encoder/audio.ts";
 import { CAPTURE_HOST, DOCUMENT_UNREADABLE_REQUEST_MESSAGE, failureText } from "./contract.ts";
 import type { ClockPair, FirstMedia } from "./clock.ts";

@@ -3,6 +3,7 @@
  * signIn.ts: Sign-in record type definitions for PrismCast: the record, the wall, route, steps and renewal it declares, the subject a sign-in state belongs to, and
  * the verdict a reading of its state gives.
  */
+
 import type { LoginVerdict } from "./signIn.shared.ts";
 import type { Nullable } from "./common.shared.ts";
 

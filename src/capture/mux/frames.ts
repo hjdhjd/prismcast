@@ -8,6 +8,7 @@
  * whose length differs from the one its header declares, or naming a kind outside the table - is refused with an Error naming the fault, because a recording
  * whose framing is lost has no byte left that can be trusted.
  */
+
 import type { SampleFrameLayout } from "../protocol.ts";
 
 // The layout the recording worker writes, as this program spells it.

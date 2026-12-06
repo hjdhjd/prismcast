@@ -5,6 +5,7 @@
  * accumulation, listener detachment, deterministic re-throw, and the off-by-one boundaries on the polling budget. The child process double has a row of its
  * own, asserting the signals it records, the ones it exits on, and its one exit.
  */
+
 import { assertNoUnhandledRejections, expectAt, makeChildProcessDouble } from "./process.helpers.ts";
 import { describe, test } from "node:test";
 import { EventEmitter } from "node:events";

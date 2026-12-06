@@ -5,6 +5,7 @@
  *   - prepareLoginPage (the login tab's preparation, composed from the profile its URL resolves to and that profile's strategy preparer, driven on the page double)
  *   - the login tab's open into the recorded window, and into the renewed window once the recorded one is gone, on an installed adapter
  */
+
 import type { Browser, Page } from "puppeteer-core";
 import { after, before, describe, test } from "node:test";
 import { firstOf, makeCaptureBrowserDouble, makeFakePage } from "../../testing.helpers.ts";

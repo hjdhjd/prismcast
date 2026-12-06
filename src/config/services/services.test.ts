@@ -9,6 +9,7 @@
  * list (applyServiceOrder), and the persisting mutators mutateServiceOrder, mutateServiceAnchor and mutateAutomaticLoginService against a temp data directory, with the
  * observer the last one tells. Service-group construction lives in services.serviceGroups.test.ts; sort-key computation lives in channelSort.test.ts.
  */
+
 import { CONFIG, initializeConfiguration } from "../settings/configuration.ts";
 import { CUSTOM_SOURCE_TOKEN, PREDEFINED_SUFFIX, applyServiceOrder, buildServiceGroups, countOwnOrders, defaultServiceOrder, findPredefinedByDomain, findServiceEntry,
   getAllServiceTags, getCanonicalKey, getChannelAvailability, getChannelServiceLabel, getChannelServiceTags, getChannelSource, getChannelSources, getDefaultSourceRows,

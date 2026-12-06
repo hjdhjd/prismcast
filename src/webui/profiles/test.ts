@@ -3,6 +3,7 @@
  * test.ts: A profile's test: the browser opened at a site with the profile applied, the check of the profile's selectors against the page it shows, and the test's
  * end.
  */
+
 import type { ProfileCheckBody, ProfileTestBody, ProfileTestEnd, SelectorCheck, TestSelectors } from "../../routes/config/profiles.shared.ts";
 import { escapeHtml, html, joinMarkup } from "../../utils/rules/markup.shared.ts";
 import { failedRequestSentence, postJson, refusalSentence, requestAnswer, requestOutcome, sendBodiless } from "../kit/answers.ts";

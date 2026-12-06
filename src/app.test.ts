@@ -20,6 +20,7 @@
  * The composition root's wiring of the login alert's refreshes and of the login modules' triggers and observers is the fourth, read from app.ts itself, because
  * startServer, which runs that wiring, cannot run here.
  */
+
 import type { IncomingMessage, Server } from "node:http";
 import { LOG, isGracefulShutdown, setGracefulShutdown } from "./utils/index.ts";
 import type { PathLike, Stats } from "node:fs";

@@ -2,6 +2,7 @@
  *
  * channelCustomizations.ts: Where each customized field of a channel is stored and what it would reset to.
  */
+
 import type { Channel, CustomizableField, StoredChannel } from "../../types/index.ts";
 import { PREDEFINED_CHANNELS } from "./catalog.ts";
 import { getAllowedFieldsForShape } from "./channelResolution.ts";

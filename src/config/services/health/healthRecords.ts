@@ -2,6 +2,7 @@
  *
  * healthRecords.ts: The record rules of health.json, every subject's: the entry shapes, the constants a rule reads, and the predicates and adopters.
  */
+
 import type { Nullable, PixelSize, ServiceAsk } from "../../../types/index.ts";
 import { SERVICE_ASKS, pixelArea, sameSize } from "../../../types/index.ts";
 import type { ChromeVersionRecord } from "./health.shared.ts";

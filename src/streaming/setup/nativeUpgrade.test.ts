@@ -2,6 +2,7 @@
  *
  * nativeUpgrade.test.ts: Unit tests for the native quality suffix the "Streaming..." log line carries, composed in nativeUpgrade.ts (formatNativeQuality).
  */
+
 import { afterEach, beforeEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { formatNativeQuality } from "./nativeUpgrade.ts";

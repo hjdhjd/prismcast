@@ -7,6 +7,7 @@
  * one. The probe is invoked transitively against /bin/bash (a host binary that exits 0 in response to -version) and a definitely-missing path; we cannot import
  * the private helper, so we exercise it through the context's `probe` field.
  */
+
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { createDefaultFFmpegContext } from "./ffmpeg.context.ts";

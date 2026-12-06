@@ -7,6 +7,7 @@
  * This module is intentionally synchronous. PID-file operations run in contexts where the event loop may not be available (process.on("exit") handlers), so
  * all I/O uses the synchronous fs API and process.kill() for signaling.
  */
+
 import fs from "node:fs";
 
 /**

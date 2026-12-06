@@ -3,6 +3,7 @@
  * services.shared.ts: The channel discovery route's address, its answer and the header it marks a service that needs a login with, which the route writes and the
  * page's channel browser reads.
  */
+
 import type { DiscoveredChannel } from "../../types/selection.shared.ts";
 
 // The response header that marks an answer for a service that needs a login, and the value it carries: the empty list a request without refresh=true is answered at once

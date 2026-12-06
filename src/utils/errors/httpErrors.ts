@@ -2,6 +2,7 @@
  *
  * httpErrors.ts: The request error handler every PrismCast Express application installs, and the plain-text answer a stream route refuses a request with.
  */
+
 import type { NextFunction, Request, Response } from "express";
 import { LOG } from "../logging/logger.ts";
 import { formatError } from "./errors.ts";

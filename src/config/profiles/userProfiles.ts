@@ -2,6 +2,7 @@
  *
  * userProfiles.ts: User profile and domain mapping persistence for PrismCast.
  */
+
 import type { DomainConfig, ProfilesValidationResult, SiteProfile, UserProfilesFile, UserProfilesLoadResult } from "../../types/index.ts";
 import { INTRODUCED_PROFILE_NAMES, currentProfileName, getBuiltinProfile, isProviderProfile, migrateStoredProfileName } from "./siteProfiles.ts";
 import { LOG, containsNonPrintable, hasWebScheme, isPlainObject, ownEntry, tellObserver } from "../../utils/index.ts";

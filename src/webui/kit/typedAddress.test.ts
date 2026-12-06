@@ -3,6 +3,7 @@
  * typedAddress.test.ts: Unit tests for the scheme a typed address is read with, which the channel suggestions and the profile test read. The rule runs in Node as
  * it runs in the browser, since it reads nothing but the shared reading of the scheme an address names.
  */
+
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { withScheme } from "./typedAddress.ts";

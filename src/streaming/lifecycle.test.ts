@@ -6,6 +6,7 @@
  * cleanup, preroll-timer cancellation, the abort controller the stream's registration registered signaled and released, the capture stream's destroy ahead of
  * segmenter.stop(), "terminated" event emission, and the note of the service an established stream held a slot on, made once the registry has let it go.
  */
+
 import type { FMP4SegmenterResult, KeyframeStats } from "./packaging/fmp4Segmenter.ts";
 import { LOG, getAbortController, setGracefulShutdown } from "../utils/index.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";

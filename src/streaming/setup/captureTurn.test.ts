@@ -6,6 +6,7 @@
  * stopped answering. The capture is the capture stream double, a real PassThrough, so the destroy under test is a genuine one: its close completes the
  * ordinary row's recording as an acquired capture's does, and the lapse row hands it a completion that never settles.
  */
+
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import type { LogEntry } from "../../utils/logging/logEmitter.shared.ts";

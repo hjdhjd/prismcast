@@ -2,6 +2,7 @@
  *
  * sites.ts: Fox One's builtin site rows.
  */
+
 import type { BuiltinDomainConfig } from "../../types/index.ts";
 import { foxSignIn } from "./signIn.ts";
 

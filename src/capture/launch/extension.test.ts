@@ -4,6 +4,7 @@
  * derives it, so the constant the launch passes to the allowlist flag and matches the worker by cannot drift from the key the extension carries. The directory
  * is read as a path, because a suite runs from source, where the directory holds the extension's sources and its manifest rather than the compiled worker.
  */
+
 import { CAPTURE_EXTENSION_DIRECTORY, CAPTURE_EXTENSION_ID, CAPTURE_WORKER_URL, composeLaunchOptions } from "./extension.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";

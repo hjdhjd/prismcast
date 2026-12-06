@@ -5,6 +5,7 @@
  * keys to that display order with none repeated, every entry to the title and description its surfaces render, and the selector requirement to the multiChannel
  * category alone.
  */
+
 import { describe, test } from "node:test";
 import { PROFILE_CATEGORIES } from "./profiles.ts";
 import assert from "node:assert/strict";

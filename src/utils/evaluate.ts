@@ -2,6 +2,7 @@
  *
  * evaluate.ts: Puppeteer evaluate wrapper with abort and timeout support.
  */
+
 import type { Frame, Page } from "puppeteer-core";
 import { TimeLimitError, timeoutSignal } from "./waits/delay.ts";
 import { composeSignals, waitWithSignal } from "homebridge-plugin-utils";

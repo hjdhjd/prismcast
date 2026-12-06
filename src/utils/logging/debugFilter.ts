@@ -2,6 +2,7 @@
  *
  * debugFilter.ts: Category-based debug log filtering for PrismCast.
  */
+
 import { parseDebugPattern, patternEnablesCategory } from "./debugFilter.shared.ts";
 import type { ParsedDebugPattern } from "./debugFilter.shared.ts";
 

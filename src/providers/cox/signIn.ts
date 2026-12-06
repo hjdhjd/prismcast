@@ -2,6 +2,7 @@
  *
  * signIn.ts: Cox Contour TV's sign-in record.
  */
+
 import type { SignIn } from "../../types/index.ts";
 
 // The sign-in record of Cox Contour TV, which its tuning module names and the providers' registry lists.

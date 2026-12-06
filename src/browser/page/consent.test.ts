@@ -13,6 +13,7 @@
  * rows that drive a read past its bound advance that clock. LOG is spied via the test-context mock so the logging contract is asserted directly on the production
  * LOG object.
  */
+
 import { EMBED_GATE_TARGET, consentOverlayPresent, logAutoDismiss, startOverlayHandling } from "./consent.ts";
 import { TestClock, drainClock, settle, settleUntil } from "homebridge-plugin-utils/testing";
 import { clickSelectorInPage, isSelectorAtPoint } from "./pointerClick.ts";

@@ -4,6 +4,7 @@
  * browser acquisition and given back on every exit, the notice a release or a background read gives, the waits on that notice, a background read's join and its
  * settlement, the signal it hands the page creator, and the load and overlay options a caller other than the walk sets.
  */
+
 import type { Browser, Page } from "puppeteer-core";
 import { DOCUMENT_LOAD_CEILING_MS, NAVIGATION_RELEASE_MARGIN_MS } from "../page/navigation.ts";
 import type { DiscoveredChannel, GuideLineup, Nullable, ProviderModule } from "../../types/index.ts";

@@ -3,6 +3,7 @@
  * sections.ts: The Advanced subtab's collapsible sections, each a details element its summary opens and closes, with the open state a person chose kept in the
  * browser's storage.
  */
+
 import { safeStorageGetJson, safeStorageSetJson } from "../kit/storage.ts";
 import { attributeOf } from "../kit/dom.ts";
 import { settingsForm } from "./fields.ts";

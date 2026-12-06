@@ -11,6 +11,7 @@
  * The element and layout helpers name the DOM's own Element, through globalThis, because a row hands their elements to the in-page function under test, which
  * reads the page's DOM types; the happy-dom Element imported here is the type the top-layer shim's state names.
  */
+
 import type { Element } from "happy-dom";
 import type { Nullable } from "../types/index.ts";
 import { TopLayer } from "./topLayer.helpers.ts";

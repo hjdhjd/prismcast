@@ -5,6 +5,7 @@
  * that floats at the window's foot, Backup's cards, the configuration file's path, and the line Restart Required shows beneath its sentence when a save waits
  * for the streams to end.
  */
+
 import { CHECKBOX_LIST_GRID_CLASS, DEPENDS_DISABLED_CLASS, SAVE_BAR_HEIGHT_PROPERTY } from "../../config/vocabulary.shared.ts";
 import { CHEVRON, CHEVRON_OPEN } from "../components/marks.ts";
 import { CONFIG_SUBTAB_GROUP, MAIN_TAB_GROUP } from "../../root/tabGroups.shared.ts";

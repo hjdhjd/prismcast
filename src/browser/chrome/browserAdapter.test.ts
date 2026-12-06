@@ -17,6 +17,7 @@
  * Importing this module starts nothing: the capture extension's WebSocket server starts only when a launch asks for it, and every launch a row drives goes through
  * a recording launch port, so the file exits on its own once its last test settles.
  */
+
 import type { Browser, Page } from "puppeteer-core";
 import { CaptureLaunchError, defaultBrowserAdapterPorts, observeCaptureExtensionClosed } from "./browserAdapter.ts";
 import { HOUR_WALL_STEPS, WORLD_POLICY, fakePage, makeAdapterWorld, until } from "./browserAdapter.helpers.ts";

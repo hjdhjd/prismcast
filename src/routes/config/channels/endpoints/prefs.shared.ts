@@ -3,6 +3,7 @@
  * prefs.shared.ts: The body the display preferences route reads as the page sends it, which the route reads untrusted and the page's one save of the channel
  * table's display preferences posts.
  */
+
 import type { SortDirection } from "../../../../types/common.shared.ts";
 
 /**

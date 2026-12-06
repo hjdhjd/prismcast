@@ -4,6 +4,7 @@
  * the page and browser stand-ins the shared-window and login-tab suites share. Excluded from the build emit by the *.helpers.ts pattern in
  * tsconfig.build.json.
  */
+
 import type { Browser, Page, Target } from "puppeteer-core";
 import type { CaptureBrowser, CaptureExtension } from "../../capture/index.ts";
 import type { Nullable } from "../../types/index.ts";

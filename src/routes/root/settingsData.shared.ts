@@ -2,6 +2,7 @@
  *
  * settingsData.shared.ts: The settings data block as it crosses the wire, which the landing route writes into the page and the page's settings features read.
  */
+
 import type { DataBlock } from "../kit/dataBlock.shared.ts";
 
 /**

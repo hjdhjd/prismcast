@@ -2,6 +2,7 @@
  *
  * savedLogin.ts: The automatic login's ask of Chrome for the login it saved for a page.
  */
+
 import type { Nullable } from "../../../types/index.ts";
 import type { Page } from "puppeteer-core";
 

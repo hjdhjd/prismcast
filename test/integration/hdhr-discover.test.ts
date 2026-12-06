@@ -9,6 +9,7 @@
  * the same setupHdhrEndpoints function on a dedicated test instance here so the route handlers run with the same wiring they have in production, the provider
  * of the instance's own bound port included.
  */
+
 import { CONFIG, initializeConfiguration } from "../../src/config/settings/configuration.ts";
 import { createIntegrationContext, initializePersistence } from "../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";

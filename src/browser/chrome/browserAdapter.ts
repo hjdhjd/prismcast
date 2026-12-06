@@ -2,6 +2,7 @@
  *
  * browserAdapter.ts: Browser lifecycle management for PrismCast.
  */
+
 import { BROWSER_MAX_AGE, BROWSER_RESTART_QUIET_PERIOD, decideBrowserRestart, isBrowserIdleForRestart, readRestartFacts, restartWaitStart } from "./browserRestart.ts";
 import type { Browser, LaunchOptions, Page } from "puppeteer-core";
 import type { BrowserLifecycle, BrowserPurpose, CaptureImpairment } from "./browserSupervisor.ts";

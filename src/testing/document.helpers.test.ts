@@ -5,6 +5,7 @@
  * The top layer's showing assertion earns a row of its own, because every suite that raises a video reads the top layer through it, and an assertion that passed
  * a wrong list would weaken each of those rows at once.
  */
+
 import { assertTopLayerShowing, installTopLayerShim, withDocument } from "./document.helpers.ts";
 import { describe, test } from "node:test";
 import type { Window } from "happy-dom";

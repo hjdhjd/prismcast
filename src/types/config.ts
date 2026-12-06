@@ -2,6 +2,7 @@
  *
  * config.ts: Application configuration type definitions for PrismCast.
  */
+
 import type { ChannelSortField, Nullable, SortDirection } from "./common.shared.ts";
 import type { VIDEO_BITRATE_MODES } from "./config.shared.ts";
 

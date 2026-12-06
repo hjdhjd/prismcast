@@ -4,6 +4,7 @@
  * name or a request's address, and a person can open a stream's address in a browser, so each refusal goes out as plain text the browser shows as written and
  * never draws as a page. The row reads refusals of the HLS route and the play route over the booted app, each by its status, its sentence and its type.
  */
+
 import { bootApp, createIntegrationContext, initializePersistence } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";

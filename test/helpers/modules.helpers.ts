@@ -3,6 +3,7 @@
  * modules.helpers.ts: The DOM tier's module loader, which runs the page's TypeScript modules as ES modules inside a happy-dom Window through Node's own module
  * linker.
  */
+
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { join, relative, sep } from "node:path";
 import type { Window } from "happy-dom";

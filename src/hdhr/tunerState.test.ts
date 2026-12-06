@@ -13,6 +13,7 @@
  * register/unregister scaffolding. Each test isolates its stream registrations in try/finally so a failure in one test cannot strand a stream in the registry
  * for the next test.
  */
+
 import { afterEach, describe, test } from "node:test";
 import { makeNativeIdentity, makeRegistryEntry } from "../streaming/registry.helpers.ts";
 import { registerStream, unregisterStream } from "../streaming/registry.ts";

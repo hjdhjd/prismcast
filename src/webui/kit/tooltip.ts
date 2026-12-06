@@ -2,6 +2,7 @@
  *
  * tooltip.ts: The tooltip a touch screen shows under an icon button, naming it where the browser draws no hover text of its own.
  */
+
 import type { Nullable } from "../../types/common.shared.ts";
 import { TOUCH_TOOLTIP_CLASS } from "../../routes/kit/components.shared.ts";
 

@@ -18,6 +18,7 @@
  * The resolver and composition rows record their learned sizes through the health store's own verb, with the store established on a test clock, so the
  * decision reads the store as production does.
  */
+
 import type { CaptureSurface, CaptureSurfaceOptions } from "./captureSurface.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { buildServiceGroups, getChannelSources, getFirstSource, getSourceDomain, setChannelSources } from "./services/services.ts";

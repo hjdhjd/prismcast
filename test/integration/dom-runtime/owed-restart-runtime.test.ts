@@ -4,6 +4,7 @@
  * src/routes/root/overview/overviewFacts.ts), read where a person meets it: the bar, Needs attention, the System card, What's new and Check. The release the update check
  * recorded and the owed restart are module state that nothing resets, so the row stands in a file of its own, where no other row inherits that state.
  */
+
 import { describe, mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { usePageTestCatalog } from "../../helpers/catalog.helpers.ts";

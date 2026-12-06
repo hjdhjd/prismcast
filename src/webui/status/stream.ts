@@ -4,6 +4,7 @@
  * of a page shown again, the stream's close as the page is left and its reopen as the browser restores the page, the stream list's rows drawn as its menu shows,
  * the actions of the Overview's Copy, its Hide of Get started and the stream table, and the stream count the restart dialog and the upgrade read.
  */
+
 import type { LoginAlertView, LoginCheckView } from "../../routes/root/loginAlert.shared.ts";
 import type { StatusEventType, StreamRemoval, StreamStatus, SystemStatus } from "../../streaming/statusEmitter.shared.ts";
 import { applyGetStartedHidden, hideGetStarted } from "./overview.ts";

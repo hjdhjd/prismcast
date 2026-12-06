@@ -2,6 +2,7 @@
  *
  * format.ts: Formatting utilities for PrismCast.
  */
+
 import { agreeing, plural } from "./rules/words.shared.ts";
 import type { Nullable } from "../types/index.ts";
 import { systemClock } from "homebridge-plugin-utils";

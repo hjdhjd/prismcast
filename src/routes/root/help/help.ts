@@ -3,6 +3,7 @@
  * help.ts: Help, the one home of PrismCast's documentation: the list of its sections with the search over its pieces, its home, and each piece under the title,
  * the crumb and the note, Related line and Previous and Next every piece shares.
  */
+
 import { ACTIONS, actionAttribute } from "../../kit/clientActions.shared.ts";
 import { HELP_HOME, HELP_PIECE_IDS, HELP_SECTIONS } from "./outline.shared.ts";
 import { HELP_PIECE_GROUP, helpAddress, panelIdOf } from "../tabGroups.shared.ts";

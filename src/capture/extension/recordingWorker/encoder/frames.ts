@@ -15,6 +15,7 @@
  * pictures when audio never arrives. A recording stopped before its clock is placed drops the held chunks unsent. A send is synchronous - the chunk's bytes are
  * copied into the message as it is built - so each track's messages leave in the order its encoder produced them, and a socket that has closed sends nothing.
  */
+
 import type { SampleFrameLayout, VideoClockMethod } from "../../../protocol.ts";
 import type { VideoClockDecision } from "../clock.ts";
 

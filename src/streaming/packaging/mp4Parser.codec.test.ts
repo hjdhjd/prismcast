@@ -4,6 +4,7 @@
  * helpers readDescriptorSize and findDescriptor. Basic box parsing lives in mp4Parser.test.ts; fragment parsing lives in mp4Parser.fragments.test.ts;
  * track-info parsing lives in mp4Parser.moov.test.ts.
  */
+
 import { describe, test } from "node:test";
 import { findDescriptor, parseMoovCodecConfig, readDescriptorSize } from "./mp4Parser.ts";
 import assert from "node:assert/strict";

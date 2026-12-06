@@ -7,6 +7,7 @@
  * it with `route(action, handler)`. The wrapper catches exceptions and delegates to sendErrorResponse, so handlers can early-return on validation errors and let
  * the wrapper deal with unexpected failures.
  */
+
 import type { Request, RequestHandler, Response } from "express";
 import { sendErrorResponse } from "../../http/envelope.ts";
 

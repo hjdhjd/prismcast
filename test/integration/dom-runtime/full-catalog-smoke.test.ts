@@ -11,6 +11,7 @@
  * of the Window's error and unhandledrejection events and of console.error calls is in place before the entry runs, and every row reads it empty, together with a
  * display row for every channel the server's listing holds, after the page settles.
  */
+
 import { after, before, describe, test } from "node:test";
 import { ACTIONS } from "../../../src/routes/kit/clientActions.shared.ts";
 import type { DisposableLandingPage } from "../../helpers/dom.helpers.ts";

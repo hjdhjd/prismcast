@@ -2,6 +2,7 @@
  *
  * tuning.ts: Hulu Live TV channel selection. Fetch interception for direct tuning, with guide grid fallback (binary search, position-based inference, row caching).
  */
+
 import { BROADCAST_NETWORKS, installChannelNameNormalizer, installOrReplaceOnNewDocument, logAvailableChannels, normalizeChannelName, untilRead, untilSelector,
   waitOnGuide, waitOnTunePage, walkIntoDraft } from "../../browser/tuning/shared.ts";
 import type { ChannelSelectionProfile, ChannelSelectorResult, ClickTarget, DiscoveredChannel, DocumentLoadBudget, GuideLineup, GuideRunOptions, Nullable,

@@ -9,6 +9,7 @@
  * The detectIdentityFieldLoss function compares array-valued identity fields structurally via isDeepStrictEqual. The array-equality branch matrix is an easy place
  * for a subtle regression, so the equal-array and unequal-array cases are exercised here directly.
  */
+
 import type { CanonicalChannel, ChannelSourceChoice, StoredChannelMap } from "../../../types/index.ts";
 import { describe, test } from "node:test";
 import { detectIdentityFieldLoss, validateChannelsIntegrity } from "./channelsFile.ts";

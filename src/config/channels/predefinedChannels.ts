@@ -2,6 +2,7 @@
  *
  * predefinedChannels.ts: The catalog's channels as the server reads them: membership, the predefined lookup, the Pacific and East keys and the scope counts.
  */
+
 import type { ChannelMap, ResolvedChannel } from "../../types/index.ts";
 import { LOG, ownEntry } from "../../utils/index.ts";
 import { hasPredefinedSuffix, isChannelAvailableByService, isServiceVariant } from "../services/services.ts";

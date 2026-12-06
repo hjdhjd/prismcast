@@ -2,6 +2,7 @@
  *
  * streamClock.ts: The clock stream delivery reads, and the registry its timers arm on.
  */
+
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
 import type { Clock } from "homebridge-plugin-utils";
 

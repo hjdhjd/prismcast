@@ -10,6 +10,7 @@
  * timescale and the audio track is track 2 at 48 kHz, the AAC sample rate, and each stays so across every capture and every restart, because the resume and the
  * tab replacement convert a stored decode time by the track id and timescale of the live init.
  */
+
 import { ascii, box, descriptor, fullBox, u16, u32, u8, zeros } from "./boxes.ts";
 
 // The video track's id and timescale, fixed for every capture.

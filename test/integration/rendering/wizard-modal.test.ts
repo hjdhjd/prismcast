@@ -18,6 +18,7 @@
  * HTML via regex/substring scans rather than booting the integration harness. This mirrors the rendering-tier pattern for pure renderers (channels-table.test.ts
  * does carry the harness because its renderer depends on the channel state initialized by initializePersistence; the wizard shell has no such dependency).
  */
+
 import { describe, test } from "node:test";
 import type { WizardModalButton } from "../../../src/routes/kit/components.ts";
 import assert from "node:assert/strict";

@@ -7,6 +7,7 @@
  *   - createDiscoveryPage (the guide page opened as a shared-window tab and presented, driven through a recording stand-in for the injected open)
  *   - the window sync, the shared window's renewal and the resting tab's successor on an installed adapter
  */
+
 import type { Browser, Page } from "puppeteer-core";
 import { LOG, getStreamContext, runWithStreamContext, setGracefulShutdown } from "../../utils/index.ts";
 import { SHARED_WINDOW_TOPOLOGY, createDiscoveryPage, noteSharedWindow, resolveSharedWindow, syncWindowVisibility } from "./sharedWindow.ts";

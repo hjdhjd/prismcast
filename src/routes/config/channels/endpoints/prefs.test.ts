@@ -4,6 +4,7 @@
  * markSetupCompleted helpers - the validation logic lives at the HTTP boundary, the persistence lives in config/channels/pageState.ts. We test the validation branches
  * with mock req/res and confirm the success path returns the expected envelope shape, with the unsaved-change warning when the file refuses the write.
  */
+
 import type { Express, RequestHandler } from "express";
 import { UNKNOWN_COLUMN_MESSAGE, registerPrefsRoutes } from "./prefs.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";

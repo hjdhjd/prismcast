@@ -4,6 +4,7 @@
  * a refused save leaves on it, the fields that grey out with the checkbox they depend on, the checkbox lists whose hidden input carries the boxes checked, and the
  * edits not yet saved, which the save bar counts and Discard Changes drops and which the tab keeps across a reload.
  */
+
 import { CHECKBOX_LIST_ATTRIBUTE, CHECKBOX_LIST_GRID_CLASS, DEFAULT_VALUE_ATTRIBUTE, DEPENDS_DISABLED_CLASS, DEPENDS_ON_ATTRIBUTE, PENDING_KIND_ATTRIBUTE,
   SAVE_BAR_HEIGHT_PROPERTY, SAVE_SETTINGS_LABEL, SETTINGS_IDS, formatSettingCount, readCheckboxList, writeCheckboxList } from "../../routes/config/vocabulary.shared.ts";
 import { CONFIG_SUBTAB_GROUP, panelIdOf } from "../../routes/root/tabGroups.shared.ts";

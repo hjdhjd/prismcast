@@ -6,6 +6,7 @@
  * rather than complex behavior. The first describe block saves and restores the bundle so state from one test cannot leak into another. A noted version cannot be
  * un-noted, so the version rows run after every row that reads the cache as never noted, the first of them included.
  */
+
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { getGpuCapabilities, noteChromeVersion, setGpuCapabilities } from "./gpuCapabilities.ts";
 import type { GpuCapabilities } from "./gpuCapabilities.ts";

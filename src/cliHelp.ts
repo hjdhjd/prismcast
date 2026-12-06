@@ -2,6 +2,7 @@
  *
  * cliHelp.ts: Command-line help and environment variable listing for PrismCast.
  */
+
 import { BOOTSTRAP_ENV_VARS, DATA_DIR_VARIABLE } from "./config/paths.ts";
 import { DEFAULTS, getNestedValue } from "./config/settings/userConfig.ts";
 import type { BootstrapEnvVar } from "./config/paths.ts";

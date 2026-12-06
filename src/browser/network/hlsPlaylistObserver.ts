@@ -2,6 +2,7 @@
  *
  * hlsPlaylistObserver.ts: HLS-aware observer layered on top of the tab-wide network observer.
  */
+
 import { LOG, chromeFetch, timeoutSignal } from "../../utils/index.ts";
 import type { ObservedResponse, TabNetworkObserver } from "./tabNetworkObserver.ts";
 import { classifyHlsPlaylist, extractChildPlaylistUrls, isLiveMediaPlaylist } from "../../native/probe.ts";

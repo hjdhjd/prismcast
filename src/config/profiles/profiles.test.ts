@@ -8,6 +8,7 @@
  * by declared category, is exercised as a pure function over literal ProfileInfo entries: one bucket per PROFILE_CATEGORIES entry, each profile in exactly one
  * bucket in input order, and fresh arrays that leave the input untouched.
  */
+
 import { categorizeProfiles, getDomainConfig, getProfileForChannel, getProfileForUrl, getProfiles, resolveLoginPage, resolveProfile,
   resolveSiteIcon, validateProfiles } from "./profiles.ts";
 import { describe, test } from "node:test";

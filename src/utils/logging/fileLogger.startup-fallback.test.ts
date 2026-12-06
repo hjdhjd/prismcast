@@ -5,6 +5,7 @@
  * first initialization; both rows here write into the still-open window and the second row's initialization is the one that closes it, which is why the
  * unwritable-fallback row is ordered first. The test runner gives each file its own process, so the window is this file's to spend.
  */
+
 import { afterEach, describe, test } from "node:test";
 import { flushLogBuffer, flushLogBufferSync, initializeFileLogger, shutdownFileLogger, writeLogEntry } from "./fileLogger.ts";
 import { readFile, writeFile } from "node:fs/promises";

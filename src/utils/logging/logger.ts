@@ -2,6 +2,7 @@
  *
  * logger.ts: Logging utilities with color-coded output for PrismCast.
  */
+
 import { format, styleText } from "node:util";
 import { getStreamId, resolveContextShowName } from "./streamContext.ts";
 import { initDebugFilter, isAnyDebugEnabled, isCategoryEnabled } from "./debugFilter.ts";

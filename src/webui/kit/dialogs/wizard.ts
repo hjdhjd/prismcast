@@ -3,6 +3,7 @@
  * wizard.ts: The controller every stepped wizard modal runs on: its step, its step markers, its navigation with validation, its error and its open and close,
  * and the one writer of the error sentence a dialog shows on the shell's error line.
  */
+
 import { DIALOG_CLOSE_CLASS, WIZARD_ROLE_ATTRIBUTE, WIZARD_STEP_ATTRIBUTE, WIZARD_STEP_CLASS, wizardStepsId } from "../../../routes/kit/components.shared.ts";
 import { attributeOf, pageElement, placeMarkup } from "../dom.ts";
 import type { DialogOpenOptions } from "./modal.ts";
