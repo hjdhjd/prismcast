@@ -10,11 +10,12 @@ import type { Express, Request, Response } from "express";
 import { LOG, assertNever, capitalize, readTextField } from "../../../../utils/index.ts";
 import type { PredefinedBulkBody, PredefinedToggleBody } from "./predefined.shared.ts";
 import { UNSAVED_CHANGE_WARNING, readRequestBody, sendSuccess, sendValidationError } from "../../http/envelope.ts";
-import { disablePredefinedChannels, enablePredefinedChannels, getEastWithPacificPredefinedKeys, getPacificPredefinedKeys, getPredefinedChannels,
-  isPredefinedChannel, restoreDisabledPredefined } from "../../../../config/userChannels.ts";
+import { disablePredefinedChannels, enablePredefinedChannels, restoreDisabledPredefined } from "../../../../config/channels/pageState.ts";
+import { getEastWithPacificPredefinedKeys, getPacificPredefinedKeys, getPredefinedChannels,
+  isPredefinedChannel } from "../../../../config/channels/predefinedChannels.ts";
 import { readSignedRecord, signRecord } from "../../http/signedRecord.ts";
 import type { ChannelsRestored } from "./restore.shared.ts";
-import type { ListChange } from "../../../../config/userChannels.ts";
+import type { ListChange } from "../../../../config/channels/store/writeRecords.ts";
 import { PREDEFINED_SCOPES } from "../menus.shared.ts";
 import type { PredefinedScope } from "../menus.shared.ts";
 import type { UndoableAnswer } from "../../http/envelope.shared.ts";

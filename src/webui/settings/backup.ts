@@ -3,7 +3,7 @@
  * backup.ts: The exports and imports of the settings and the channels, and the import of an M3U playlist's channels, each import read from the file its picker
  * chose.
  */
-import { ACTIONS, ACTION_ATTRIBUTES } from "../../routes/clientActions.shared.ts";
+import { ACTIONS, ACTION_ATTRIBUTES } from "../../routes/kit/clientActions.shared.ts";
 import type { M3uImport, M3uImportBody } from "../../routes/config/channels/endpoints/importExport.shared.ts";
 import { failureOutcomes, landedMessage, postJson, readBareAnswer, requestAnswer } from "../kit/answers.ts";
 import type { BareAnswer } from "../kit/answers.ts";
@@ -11,19 +11,19 @@ import { CHANNELS_EXPORT_FILE_NAME } from "../../routes/config/channels/endpoint
 import type { ConfigurationOutcome } from "../system/outcome.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { PLAYLIST_HINT } from "../../routes/config/channels/http/playlistHint.shared.ts";
-import { SETTINGS_EXPORT_FILE_NAME } from "../../routes/config/settings.shared.ts";
+import { SETTINGS_EXPORT_FILE_NAME } from "../../routes/config/settings/settings.shared.ts";
 import { SETTINGS_IDS } from "../../routes/config/vocabulary.shared.ts";
-import type { SettingsSave } from "../../routes/config/settings.shared.ts";
+import type { SettingsSave } from "../../routes/config/settings/settings.shared.ts";
 import type { UndoableAnswer } from "../../routes/config/http/envelope.shared.ts";
 import { applyConfigurationOutcome } from "../system/outcome.ts";
-import { askQuestion } from "../kit/question.ts";
-import { channelTable } from "../kit/channelTable.ts";
+import { askQuestion } from "../kit/dialogs/question.ts";
+import { channelTable } from "../kit/channelTable/channelTable.ts";
 import { forgetUnsavedEdits } from "./fields.ts";
 import { landChannelsUndo } from "../channels/tags.ts";
 import { pageElement } from "../kit/dom.ts";
-import { plural } from "../../utils/words.shared.ts";
+import { plural } from "../../utils/rules/words.shared.ts";
 import { readPickedFile } from "../kit/pickedFile.ts";
-import { registerAction } from "../kit/actionRegistry.ts";
+import { registerAction } from "../kit/actions/actionRegistry.ts";
 import { settingsData } from "./data.ts";
 import { showToast } from "../kit/toast.ts";
 import { showToastAfterReload } from "../system/pendingToast.ts";

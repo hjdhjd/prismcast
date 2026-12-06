@@ -12,7 +12,7 @@
  * PrismCast value import is dynamic, after the swap. A row reaches a kit function the page calls from inside its own flows through pageModule, which imports the
  * module at the address the page's scripts import it from, so the call acts on the page's own instance.
  */
-import type * as ChannelTableModule from "../../src/webui/kit/channelTable.ts";
+import type * as ChannelTableModule from "../../src/webui/kit/channelTable/channelTable.ts";
 import { describe, test } from "node:test";
 import type { BrowserRow } from "./browser.helpers.ts";
 import type { ChannelTablePatch } from "../../src/routes/config/channels/table.shared.ts";
@@ -24,10 +24,11 @@ import { usePageTestCatalog } from "../helpers/catalog.helpers.ts";
 usePageTestCatalog();
 
 const { PHONE, openChannelEditor, openRow, pageModule, settleFrames, showEveryColumn, useChrome } = await import("./browser.helpers.ts");
-const { ACTIONS } = await import("../../src/routes/clientActions.shared.ts");
+const { ACTIONS } = await import("../../src/routes/kit/clientActions.shared.ts");
 const { buildChannelTablePatch } = await import("../../src/routes/config/channels/table.ts");
-const { disablePredefinedChannels, mutateChannels } = await import("../../src/config/userChannels.ts");
-const { EDITOR_FOOT_RING_ROOM } = await import("../../src/routes/styles/channelEditor.ts");
+const { disablePredefinedChannels } = await import("../../src/config/channels/pageState.ts");
+const { mutateChannels } = await import("../../src/config/channels/store/loadedChannels.ts");
+const { EDITOR_FOOT_RING_ROOM } = await import("../../src/routes/styles/pages/channelEditor.ts");
 
 const chrome = useChrome();
 
@@ -183,7 +184,7 @@ async function showTagsColumn(row: BrowserRow): Promise<void> {
  */
 async function filterToLocal(row: BrowserRow): Promise<void> {
 
-  await using kit = await pageModule<typeof ChannelTableModule>(row, "webui/kit/channelTable.js");
+  await using kit = await pageModule<typeof ChannelTableModule>(row, "webui/kit/channelTable/channelTable.js");
 
   await row.page.evaluate((module) => {
 
@@ -203,7 +204,7 @@ async function filterToLocal(row: BrowserRow): Promise<void> {
  */
 async function applyPatch(row: BrowserRow, patch: ChannelTablePatch): Promise<void> {
 
-  await using kit = await pageModule<typeof ChannelTableModule>(row, "webui/kit/channelTable.js");
+  await using kit = await pageModule<typeof ChannelTableModule>(row, "webui/kit/channelTable/channelTable.js");
 
   await row.page.evaluate((module, update) => {
 
@@ -253,7 +254,7 @@ describe("kit/channelTable: a hidden row's focus in Chrome", () => {
   const focusRowControl = async (row: BrowserRow, letter: string): Promise<{ focus: { id: string; preventScroll: boolean | null }[];
     scroll: { block: string | null; id: string }[]; }> => {
 
-    await using kit = await pageModule<typeof ChannelTableModule>(row, "webui/kit/channelTable.js");
+    await using kit = await pageModule<typeof ChannelTableModule>(row, "webui/kit/channelTable/channelTable.js");
 
     await row.page.evaluate((module, key) => {
 
@@ -451,7 +452,7 @@ describe("channels/tagDropdown: the tags cell in Chrome", () => {
     const saved = row.page.waitForRequest((request) => request.method() === "PATCH");
     const patch = buildChannelTablePatch(["abc"]);
 
-    await using kit = await pageModule<typeof ChannelTableModule>(row, "webui/kit/channelTable.js");
+    await using kit = await pageModule<typeof ChannelTableModule>(row, "webui/kit/channelTable/channelTable.js");
 
     const landed = await row.page.evaluate((module, update) => {
 

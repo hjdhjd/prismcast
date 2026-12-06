@@ -15,33 +15,35 @@
  * one loginCheck event per report. collectLoginChecks is read for the checks in progress the reports keep: a checking report listing its service and a
  * verdict removing it, one entry per service, the order the checks started, the names read at the collect, and none during a graceful shutdown.
  */
-import { DOMAIN_CONFIG, getSignIn } from "../../providers/index.ts";
-import { LOGIN_ATTEMPT_STOPS, TV_EVERYWHERE_LOGIN_STOPS, clearLoginAttempt, clearSignInNeedsLogin, endLoginAttempt, endLoginAttemptTooSlow, endTvEverywhereLogin,
-  getLinkEntry, markSignInNeedsLogin, markSignInVerified, recordLoginAttempt, recordTvEverywhereLoginStart, subscribeToHealth } from "../../config/health.ts";
-import type { LoginAttemptStop, TvEverywhereLoginStop } from "../../config/health.ts";
+import { DOMAIN_CONFIG, getSignIn } from "../../providers/registry.ts";
+import { LOG, setGracefulShutdown } from "../../utils/index.ts";
+import { LOGIN_ATTEMPT_STOPS, TV_EVERYWHERE_LOGIN_STOPS } from "../../config/services/health/healthRecords.ts";
+import type { LoginAttemptStop, TvEverywhereLoginStop } from "../../config/services/health/healthRecords.ts";
 import type { SignIn, SignInSubject } from "../../types/index.ts";
 import { TestClock, waitUntil } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { buildServiceGroups, getAllServiceTags, mutateAutomaticLoginService, setAutomaticLoginListObserver, setServiceOrder } from "../../config/services.ts";
+import { buildServiceGroups, getAllServiceTags, mutateAutomaticLoginService, setAutomaticLoginListObserver, setServiceOrder } from "../../config/services/services.ts";
+import { clearLoginAttempt, clearSignInNeedsLogin, endLoginAttempt, endLoginAttemptTooSlow, endTvEverywhereLogin, getLinkEntry, markSignInNeedsLogin, markSignInVerified,
+  recordLoginAttempt, recordTvEverywhereLoginStart } from "../../config/services/health/signInHealth.ts";
 import { collectLoginAlerts, collectLoginChecks, installLoginAlertBridge, refreshLoginAlert, renderLoginAlert, renderLoginCheck, renderServiceLoginButton,
   reportLoginCheck } from "./loginAlert.ts";
 import { defaultAutomaticLoginDeps, noteAutomaticLoginCheck, requestAutomaticLogin, setAutomaticLoginStopObserver,
-  stopAutomaticLogin } from "../../browser/automaticLogin.ts";
-import { initializeUserChannels, mutateChannels, readListedSubjectChannels } from "../../config/userChannels.ts";
-import { ACTIONS } from "../clientActions.shared.ts";
-import type { AutomaticLoginDeps } from "../../browser/automaticLogin.ts";
+  stopAutomaticLogin } from "../../browser/background/automaticLogin/automaticLogin.ts";
+import { initializeUserChannels, mutateChannels } from "../../config/channels/store/loadedChannels.ts";
+import { ACTIONS } from "../kit/clientActions.shared.ts";
+import type { AutomaticLoginDeps } from "../../browser/background/automaticLogin/automaticLogin.ts";
 import type { Browser } from "puppeteer-core";
-import { CONFIG } from "../../config/index.ts";
-import { LOG } from "../../utils/index.ts";
+import { CONFIG } from "../../config/settings/configuration.ts";
 import type { LoginAlertView } from "./loginAlert.shared.ts";
-import { PREDEFINED_CHANNELS } from "../../channels/index.ts";
+import { PREDEFINED_CHANNELS } from "../../config/channels/catalog.ts";
 import type { StatusEventType } from "../../streaming/statusEmitter.shared.ts";
 import assert from "node:assert/strict";
-import { makeSignIn } from "../../providers/index.helpers.ts";
-import { mutateProfiles } from "../../config/userProfiles.ts";
-import { setGracefulShutdown } from "../../browser/index.ts";
+import { makeSignIn } from "../../providers/registry.helpers.ts";
+import { mutateProfiles } from "../../config/profiles/userProfiles.ts";
+import { readListedSubjectChannels } from "../../config/channels/userChannels.ts";
+import { subscribeToHealth } from "../../config/services/health/health.ts";
 import { subscribeToStatus } from "../../streaming/statusEmitter.ts";
-import { useHealthStoreOnClock } from "../../config/health.helpers.ts";
+import { useHealthStoreOnClock } from "../../config/services/health/healthFile.helpers.ts";
 
 // The reference instant the store's clock starts at.
 const BASE_TIME_MS = 1700000000000;

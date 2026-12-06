@@ -8,25 +8,17 @@ import path from "node:path";
 
 /* Project-local ESLint rules. Each rule enforces a convention specific to this codebase that has caused regressions in the past:
  *
- * - no-helpers-in-types: prevents test helpers from being placed under src/types/. The types/ folder is for type definitions only; test helpers belong
- *   adjacent to the production module that constructs the value (e.g., src/streaming/registry.helpers.ts next to src/streaming/registry.ts). Fires on any
- *   file whose path matches src/types/<...>/*.helpers.ts or src/types/<...>/*.helpers.test.ts.
- *
- * - testing-helpers-barrel-only: enforces a single canonical import path for the cross-cutting testing helpers. Tests outside src/testing/ must import from
- *   the barrel (src/testing.helpers.ts), not from individual submodules. The submodules are implementation details; holding callers to the barrel keeps a
- *   single canonical entry point and lets the implementation evolve without rippling through the suite.
- *
  * - clock-port: time is read and timers are armed through the library's Clock port. A direct wall-clock read, a monotonic or uptime read through
  *   process.hrtime or process.uptime where clock.monotonic() carries the reading, a platform timer call, a platform timeout signal, a platform timer handle held
  *   as a type, or an import of node:timers/promises outside a page-context callback is a completeness gap, because it is a moment a test cannot drive and
  *   production cannot redirect. The page-callback exemption is decided by ancestry - a read inside the callback each page method takes as its first argument,
  *   or the one evaluateWithAbort takes as its second, runs in the browser rather than in Node - and the client-script and helper files are exempt by path.
  *
- * - config-write-entry: the configuration is written only through config/index.ts, by saveConfiguration for the settings surface and writeProcessFields
- *   for the fields the process owns, so the file and the running configuration move together. Outside src/config/index.ts, an import or a
- *   named re-export of the store's writers (mutateConfig, mutateConfigThen) from config/userConfig.ts, a namespace import or a star re-export of that module,
- *   and an assignment, an update or a delete on a member chain rooted at CONFIG are each a write that goes around those operations. The test, helper, and
- *   client-script files are exempt by path, the same list the clock-port rule reads, because a test seeds a file through the store directly.
+ * - config-write-entry: the configuration is written only through config/settings/configuration.ts, by saveConfiguration for the settings surface and writeProcessFields
+ *   for the fields the process owns, so the file and the running configuration move together. Outside src/config/settings/configuration.ts, an import or a
+ *   named re-export of the store's writers (mutateConfig, mutateConfigThen) from config/settings/store/configFile.ts, a namespace import or a star re-export
+ *   of that module, and an assignment, an update or a delete on a member chain rooted at CONFIG are each a write that goes around those operations. The test,
+ *   helper, and client-script files are exempt by path, the same list the clock-port rule reads, because a test seeds a file through the store directly.
  *
  * - capture-entry-only: the capture module under src/capture/ is reached through its entry alone, so a file outside the module imports, re-exports, dynamically
  *   imports or names in an import type nothing under src/capture/ but src/capture/index.ts. The import source is resolved against the linted file's directory,
@@ -36,8 +28,8 @@ import path from "node:path";
  *   imports alone. A file under src/capture/ reads only a relative path that resolves under src/capture/, a Node builtin with or without its node: prefix, or
  *   a package whose root is homebridge-plugin-utils, puppeteer-core or ws, type-only imports held the same; a file under src/capture/extension/ runs in Chrome
  *   and reads only relative paths under src/capture/. A test file under src/capture/, one whose name ends .test.ts, may also read the testing barrel,
- *   src/testing.helpers.ts, because an extraction of the module carries the test helpers its suites use, and the barrel alone, because
- *   testing-helpers-barrel-only holds every suite outside src/testing/ to it. The rule reads import declarations, re-exports with a source, dynamic imports and
+ *   src/testing.helpers.ts, because an extraction of the module carries the test helpers its suites use, and the barrel alone, because the
+ *   testingSubmoduleImports ban holds every suite outside src/testing/ to it. The rule reads import declarations, re-exports with a source, dynamic imports and
  *   import types, and refuses a dynamic import whose source is not a string literal, because a source it cannot read is one it cannot prove inward.
  *
  * - log-format-arguments: a non-debug log line is one sentence with its values in its prose, so every argument an info, warn or error call hands the project
@@ -60,9 +52,9 @@ import path from "node:path";
  *   with a source, dynamic imports and import types, and in a page module or a shared file refuses a source that is not a string literal, because a source it
  *   cannot read is one it cannot place.
  *
- * Every project-local rule is exported (named) so unit tests under src/ can import it and exercise the rule logic via ESLint's RuleTester. The default
- * export of this file is the full flat config; the named `rules` export is just the rule definitions, decoupled from homebridge-plugin-utils for
- * testability.
+ * Every project-local rule is exported (named) so unit tests under src/ can import it and exercise the rule logic via ESLint's RuleTester, and each stock
+ * entry this file defines for a path convention is exported beside them, so its suite lints with the entry the config deploys. The default export of this
+ * file is the full flat config; the named `rules` export is just the rule definitions, decoupled from homebridge-plugin-utils for testability.
  */
 // A path with forward slashes, the form every rule compares paths in whatever the platform's separator.
 const slashed = (file) => file.split(path.sep).join("/");
@@ -173,7 +165,7 @@ export const rules = {
       const packages = new Set([ "homebridge-plugin-utils", "puppeteer-core", "ws" ]);
 
       // A test file may also read the testing barrel beside the module, because an extraction of the module carries the test helpers its suites use. The barrel is
-      // the one path admitted, since testing-helpers-barrel-only holds every suite outside src/testing/ to it.
+      // the one path admitted, since the testingSubmoduleImports ban holds every suite outside src/testing/ to it.
       const testingBarrel = filename.endsWith(".test.ts") ? (path.dirname(root) + "/testing.helpers.ts") : null;
 
       // A package's root: the scope and name of a scoped package, and the first segment of any other, so a subpath export of an admitted package is admitted too.
@@ -367,7 +359,7 @@ export const rules = {
       },
       messages: {
 
-        abortTimeout: "Bound a wait through the Clock port (timeoutSignal in utils/delay.ts, which carries the caller's own reason), never AbortSignal.timeout().",
+        abortTimeout: "Bound a wait through the Clock port (timeoutSignal in utils/waits/delay.ts, which carries the caller's own reason), never AbortSignal.timeout().",
         dateNow: "Read the instant through the Clock port (clock.now() or a now parameter), never Date.now(). A read inside a page.evaluate callback is exempt " +
           "by its ancestry.",
         globalTimer: "Arm and clear timers through the Clock port (clock.schedule, clock.delay, or a TimerRegistry), never the platform's {{name}}.",
@@ -376,7 +368,7 @@ export const rules = {
         processHrtime: "Read the monotonic clock through the Clock port (clock.monotonic()), never process.hrtime.",
         processUptime: "Read the process uptime through getProcessUptime() in utils/timing.ts, which counts on clock.monotonic(), never process.uptime().",
         timerHandleType: "Hold an armed timer as the Clock port's Disposable handle or under a TimerRegistry key, never as the platform's {{name}} handle type.",
-        timersImport: "Sleep through the Clock port (clock.delay or the delay policy in utils/delay.ts), never node:timers/promises."
+        timersImport: "Sleep through the Clock port (clock.delay or the delay policy in utils/waits/delay.ts), never node:timers/promises."
       },
       schema: [],
       type: "problem"
@@ -387,17 +379,17 @@ export const rules = {
     create(context) {
 
       // The configuration layer is the one module that writes the configuration, so it is the one file the rule leaves alone.
-      if(slashed(context.filename).endsWith("src/config/index.ts")) {
+      if(slashed(context.filename).endsWith("src/config/settings/configuration.ts")) {
 
         return {};
       }
 
       const writers = new Set([ "mutateConfig", "mutateConfigThen" ]);
 
-      // A source names the store module when it resolves, against the linted file's own directory, to src/config/userConfig.ts. Resolving the path rather than
-      // matching its text catches every relative spelling of the module, and leaves alone a file of the same name in another directory.
+      // A source names the store module when it resolves, against the linted file's own directory, to src/config/settings/store/configFile.ts. Resolving the path
+      // rather than matching its text catches every relative spelling of the module, and leaves alone a file of the same name in another directory.
       const namesStoreModule = (source) => (typeof source === "string") && source.startsWith(".") &&
-        resolvedSource(context.filename, source).endsWith("src/config/userConfig.ts");
+        resolvedSource(context.filename, source).endsWith("src/config/settings/store/configFile.ts");
 
       // A module export name is an identifier, or a string literal in the arbitrary-name form.
       const exportName = (node) => (node.type === "Identifier") ? node.name : node.value;
@@ -499,17 +491,20 @@ export const rules = {
 
       docs: {
 
-        description: "The configuration is written only through config/index.ts's saveConfiguration and writeProcessFields. A store writer imported from " +
-          "config/userConfig.ts, or a write to CONFIG, anywhere else bypasses them."
+        description: "The configuration is written only through config/settings/configuration.ts's saveConfiguration and writeProcessFields. A store writer " +
+          "imported from config/settings/store/configFile.ts, or a write to CONFIG, anywhere else bypasses them."
       },
       messages: {
 
-        configWrite: "Change the running configuration through config/index.ts's saveConfiguration or writeProcessFields, never by writing to CONFIG directly.",
-        namespaceImport: "Import config/userConfig.ts by name, never as a namespace, so its store writers stay out of reach outside config/index.ts.",
-        starExport: "Never re-export config/userConfig.ts wholesale, because that carries its store writers past config/index.ts.",
-        writerImport: "Write the configuration through config/index.ts's saveConfiguration or writeProcessFields, never through {{name}} imported from " +
-          "config/userConfig.ts.",
-        writerReExport: "Never re-export {{name}} from config/userConfig.ts, because the configuration is written only through config/index.ts."
+        configWrite: "Change the running configuration through config/settings/configuration.ts's saveConfiguration or writeProcessFields, never by writing to " +
+          "CONFIG directly.",
+        namespaceImport: "Import config/settings/store/configFile.ts by name, never as a namespace, so its store writers stay out of reach outside " +
+          "config/settings/configuration.ts.",
+        starExport: "Never re-export config/settings/store/configFile.ts wholesale, because that carries its store writers past config/settings/configuration.ts.",
+        writerImport: "Write the configuration through config/settings/configuration.ts's saveConfiguration or writeProcessFields, never through {{name}} " +
+          "imported from config/settings/store/configFile.ts.",
+        writerReExport: "Never re-export {{name}} from config/settings/store/configFile.ts, because the configuration is written only through " +
+          "config/settings/configuration.ts."
       },
       schema: [],
       type: "problem"
@@ -581,40 +576,6 @@ export const rules = {
       messages: {
 
         specifierCount: "A non-debug log call's arguments are each consumed by a specifier in its message; values belong in the sentence."
-      },
-      schema: [],
-      type: "problem"
-    }
-  },
-  "no-helpers-in-types": {
-
-    create(context) {
-
-      return {
-
-        Program(node) {
-
-          // ESLint 9 exposes the filename via context.filename; older builds expose getFilename(). We support both because the project may lock different
-          // ESLint majors over time.
-          const filename = context.filename ?? (typeof context.getFilename === "function" ? context.getFilename() : "");
-
-          if((/\/src\/types\/.*\.helpers(\.test)?\.ts$/).test(filename)) {
-
-            context.report({ messageId: "forbidden", node });
-          }
-        }
-      };
-    },
-    meta: {
-
-      docs: {
-
-        description: "Test helpers must not live under src/types/. Place them adjacent to the production module that constructs the value."
-      },
-      messages: {
-
-        forbidden: "Test helpers (*.helpers.ts) and their tests must not live under src/types/. Move this file adjacent to the production module that " +
-          "constructs the value (e.g., a ResolvedChannel factory belongs in src/config/userChannels.helpers.ts, not src/types/channels.helpers.ts)."
       },
       schema: [],
       type: "problem"
@@ -699,47 +660,6 @@ export const rules = {
       type: "problem"
     }
   },
-  "testing-helpers-barrel-only": {
-
-    create(context) {
-
-      return {
-
-        ImportDeclaration(node) {
-
-          const value = node.source.value;
-
-          if(typeof value !== "string") {
-
-            return;
-          }
-
-          // Match any import path that ends with /testing/<name>.helpers.ts or /testing/<name>.helpers.test.ts, regardless of how many ../ levels precede
-          // it (so the rule fires equally on "../testing/parity.helpers.ts", "../../testing/parity.helpers.ts", etc.). The barrel itself,
-          // "../testing.helpers.ts", does NOT match this pattern (no slash after "testing").
-          if((/(?:^|\/)testing\/[^/]+\.helpers(\.test)?\.ts$/).test(value)) {
-
-            context.report({ data: { importPath: value }, messageId: "barrelOnly", node });
-          }
-        }
-      };
-    },
-    meta: {
-
-      docs: {
-
-        description: "Cross-cutting testing helpers must be imported from the barrel (testing.helpers.ts), not from individual src/testing/ submodules."
-      },
-      messages: {
-
-        barrelOnly: "Import testing helpers from '../testing.helpers.ts' (the barrel), not directly from '{{importPath}}'. The src/testing/ submodules " +
-          "are implementation details of the barrel; pinning all callers to the barrel keeps a single canonical entry point and lets the implementation " +
-          "evolve without rippling through the suite."
-      },
-      schema: [],
-      type: "problem"
-    }
-  },
   "webui-imports": {
 
     create(context) {
@@ -819,12 +739,13 @@ const browserRunIgnores = ["src/webui/**/*.ts"];
 const nodeRuntimeIgnores = [ ...testOnlyIgnores, ...browserRunIgnores, "src/capture/extension/**" ];
 
 // A cast or a type predicate to Markup outside the markup helper, the one module that makes a Markup by declaration, reported as an error in a file the browser
-// runs and at the preset's warning in a server file, so every other module builds markup through the helper's joins and escapes. The selectors read a cast
-// whose written type is Markup by that name, written with as or in angle brackets, and a type predicate naming it; a cast to a type that holds Markup inside
-// another, such as Markup[] or a record of Markup, and a cast through another name for the type are not read.
+// runs and in an index file, and at the preset's warning in every other server file, so every other module builds markup through the helper's joins and
+// escapes. The selectors read a cast whose written type is Markup by that name, written with as or in angle brackets, and a type predicate naming it; a cast
+// to a type that holds Markup inside another, such as Markup[] or a record of Markup, and a cast through another name for the type are not read.
 const markupCasts = [{
 
-  message: "Build Markup through html(), joinMarkup() or escapeHtml(), because src/utils/markup.shared.ts is the one module that declares a value to be Markup.",
+  message: "Build Markup through html(), joinMarkup() or escapeHtml(), because src/utils/rules/markup.shared.ts is the one module that declares a value to be " +
+    "Markup.",
   selector: ":matches(TSAsExpression, TSTypeAssertion)[typeAnnotation.typeName.name=Markup], TSTypePredicate[typeAnnotation.typeAnnotation.typeName.name=Markup]"
 }];
 
@@ -838,6 +759,36 @@ const markupSinks = [{
     "[left.computed=true][left.property.value=/^(inner|outer)HTML$/]), CallExpression[callee.property.name=/^(insertAdjacentHTML|setHTMLUnsafe)$/]"
 }];
 
+// A top-level statement of an index.ts that is not an export from a source, reported so an index lists its folder's exports and no code sits in one. The
+// selector passes a re-export in any form, named or star, type-only or not, and reports an import, a declaration, an export with no source and any other
+// statement, each once.
+export const indexStatements = [{
+
+  message: "An index.ts holds re-exports alone, each an export from a source, so this statement belongs in a module of the folder the index re-exports.",
+  selector: "Program > :not(ExportAllDeclaration, ExportNamedDeclaration[source])"
+}];
+
+// A test helper or its test under src/types/, reported once as the whole file, because src/types/ holds type definitions alone and a helper belongs beside the
+// production module that constructs the value it builds, as src/streaming/registry.helpers.ts sits beside src/streaming/registry.ts.
+export const helpersInTypes = [{
+
+  message: "Test helpers (*.helpers.ts) and their tests must not live under src/types/. Move this file adjacent to the production module that constructs the " +
+    "value (e.g., a ResolvedChannel factory belongs in src/config/channels/userChannels.helpers.ts, not src/types/channels.helpers.ts).",
+  selector: "Program"
+}];
+
+// An import or a re-export of a testing submodule, a source ending testing/<name>.helpers.ts or testing/<name>.helpers.test.ts whatever path leads to it,
+// refused so a file outside src/testing/ reaches the testing helpers through the barrel, src/testing.helpers.ts, and the submodules can change without
+// rippling through the suites. The barrel's own source has no slash after testing and does not match, and the match is case-sensitive, so it reads a
+// submodule's name as the tree spells it.
+export const testingSubmoduleImports = [{
+
+  caseSensitive: true,
+  message: "Import testing helpers from '../testing.helpers.ts' (the barrel). The src/testing/ submodules are implementation details of the barrel; holding all " +
+    "callers to the barrel keeps a single canonical entry point and lets the implementation evolve without rippling through the suite.",
+  regex: "(?:^|/)testing/[^/]+\\.helpers(\\.test)?\\.ts$"
+}];
+
 export default hbPluginUtils({
 
   allowDefaultProject: ["eslint.config.mjs"],
@@ -846,15 +797,15 @@ export default hbPluginUtils({
    * dot-notation to the TS-aware rule so it stops fighting the tsconfig's noPropertyAccessFromIndexSignature - bracket access on index-signature
    * properties is required by tsc and must be allowed by ESLint. The block scoped to the test files relaxes these rules: describe and test from node:test
    * return Promise<void> by design (no-floating-promises would fire on every test invocation), and tests own their preconditions and use `value!` when
-   * reading out fixture-shaped data (no-non-null-assertion). The block scoped to the src types directory enforces the project-local helper-location rule
-   * against everything under it. The block scoped to the src and test TypeScript sources, excluding the testing helpers' own implementation directory,
-   * enforces barrel-only imports for the testing helpers, since that directory is itself the barrel's implementation and must import from its own submodules.
-   * The block with the same scope enforces the capture module's boundary rules, so the module imports nothing of PrismCast's and PrismCast reaches it through
-   * its entry alone; each rule reads its own scope from the linted file's path, so one block serves them all. The block scoped to the src
-   * TypeScript sources less the Node-runtime ignore list enforces the clock-port rule, so every time read and timer in server code goes through the Clock port.
+   * reading out fixture-shaped data (no-non-null-assertion). The block scoped to the src and test TypeScript sources, excluding the testing helpers' own
+   * implementation directory and the barrel, refuses an import or a re-export of a testing submodule through no-restricted-imports, so every other file reaches the
+   * testing helpers through the barrel; those are left out because the barrel re-exports the submodules and its implementation imports from them. The block scoped to
+   * the src and test TypeScript sources enforces the capture module's boundary rules, so the module imports nothing of PrismCast's and PrismCast reaches it
+   * through its entry alone; each rule reads its own scope from the linted file's path, so one block serves them all. The block scoped to the src TypeScript
+   * sources less the Node-runtime ignore list enforces the clock-port rule, so every time read and timer in server code goes through the Clock port.
    * The block with the same scope and the same ignore list enforces the config-write-entry rule, so every configuration write in server code goes through
-   * config/index.ts. The block with the same scope and the same ignore list enforces the log-format-arguments rule, so every non-debug log line in server code
-   * carries its values in its sentence. The block with the same scope less the test-only and browser-run lists enforces the no-window-open rule, so no code
+   * config/settings/configuration.ts. The block with the same scope and the same ignore list enforces the log-format-arguments rule, so every non-debug log line in
+   * server code carries its values in its sentence. The block with the same scope less the test-only and browser-run lists enforces the no-window-open rule, so no code
    * that runs in Node or in PrismCast's Chrome opens a page through window.open, which would give the page an opener. The block scoped to the browser-shipped
    * files less the test-only list turns off the preset's own-folder import rule, which refuses every .. segment and so every shared file beside its owner, in
    * favor of the webui-imports rule, and the block scoped to the src TypeScript sources less the test-only list enforces that rule, so a page module reaches only
@@ -865,8 +816,15 @@ export default hbPluginUtils({
    * an assignment to a member named innerHTML or outerHTML and a call of a member named insertAdjacentHTML or setHTMLUnsafe, so a placement in those forms goes
    * through the page's sink module, src/webui/kit/dom.ts. The block scoped to the markup helper alone refuses the write and exempts the helper from the cast
    * ban, and the block scoped to the page's sink module alone refuses the cast and exempts the module from the sink check, so each browser-shipped file outside
-   * the test-only list reads exactly one of these blocks. A block's setting for a rule replaces an earlier block's, so each carries the entries the preset sets
-   * for the files it reaches, at the preset's severity there.
+   * the test-only list reads exactly one of these blocks. The block scoped to every index.ts under src less the process entry, src/index.ts, reports through
+   * no-restricted-syntax each top-level statement but an export from a source, so an index lists its folder's exports and no code sits in one; a files glob
+   * reads a path from this file's directory, so the entry is told apart wherever the repository is checked out. It stands after every other block that sets
+   * no-restricted-syntax for an index file, so no later block replaces its setting and an index the browser runs is held as well, and it carries the
+   * server-file block's entries, leaving out those of a browser block, which the index ban covers by reporting every statement that could hold them. The block
+   * scoped to the test helpers and their tests under src/types reports each such file whole through no-restricted-syntax, so a helper sits beside the
+   * production module that constructs its value, and no later block reaches those files. A block's setting for a rule replaces an earlier block's, so each
+   * carries the entries the preset sets for the files it reaches, at the preset's severity there, but for the index and helper blocks, which set every entry
+   * they carry at error, the severity their own bans report at.
    */
   extraConfigs: [
     {
@@ -889,21 +847,11 @@ export default hbPluginUtils({
     },
     {
 
-      files: ["src/types/**/*.ts"],
-      plugins: { prismcast: prismcastPlugin },
-      rules: {
-
-        "prismcast/no-helpers-in-types": "error"
-      }
-    },
-    {
-
       files: [ "src/**/*.ts", "test/**/*.ts" ],
       ignores: [ "src/testing/**/*.ts", "src/testing.helpers.ts" ],
-      plugins: { prismcast: prismcastPlugin },
       rules: {
 
-        "prismcast/testing-helpers-barrel-only": "error"
+        "no-restricted-imports": [ "error", { patterns: testingSubmoduleImports } ]
       }
     },
     {
@@ -987,7 +935,7 @@ export default hbPluginUtils({
     {
 
       files: browserShipped,
-      ignores: [ ...testOnlyIgnores, "src/utils/markup.shared.ts", "src/webui/kit/dom.ts" ],
+      ignores: [ ...testOnlyIgnores, "src/utils/rules/markup.shared.ts", "src/webui/kit/dom.ts" ],
       rules: {
 
         "no-restricted-syntax": [ ...webuiRules["no-restricted-syntax"], ...markupCasts, ...markupSinks ]
@@ -995,7 +943,7 @@ export default hbPluginUtils({
     },
     {
 
-      files: ["src/utils/markup.shared.ts"],
+      files: ["src/utils/rules/markup.shared.ts"],
       rules: {
 
         "no-restricted-syntax": [ ...webuiRules["no-restricted-syntax"], ...markupSinks ]
@@ -1007,6 +955,23 @@ export default hbPluginUtils({
       rules: {
 
         "no-restricted-syntax": [ ...webuiRules["no-restricted-syntax"], ...markupCasts ]
+      }
+    },
+    {
+
+      files: ["src/**/index.ts"],
+      ignores: ["src/index.ts"],
+      rules: {
+
+        "no-restricted-syntax": [ "error", ...commonRules["no-restricted-syntax"].slice(1), ...markupCasts, ...indexStatements ]
+      }
+    },
+    {
+
+      files: [ "src/types/**/*.helpers.ts", "src/types/**/*.helpers.test.ts" ],
+      rules: {
+
+        "no-restricted-syntax": [ "error", ...commonRules["no-restricted-syntax"].slice(1), ...helpersInTypes ]
       }
     }
   ],

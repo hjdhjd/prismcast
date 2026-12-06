@@ -5,14 +5,14 @@
  */
 import type { Changelog, VersionCheck } from "../../routes/root/version.shared.ts";
 import { elementIn, pageElement, placeMarkup } from "../kit/dom.ts";
-import { escapeHtml, html, joinMarkup } from "../../utils/markup.shared.ts";
-import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import { escapeHtml, html, joinMarkup } from "../../utils/rules/markup.shared.ts";
+import { ACTIONS } from "../../routes/kit/clientActions.shared.ts";
 import { CHANGELOG_DIALOG_IDS } from "../../routes/root/dialogs.shared.ts";
-import { UPGRADE_INSTALLED_SENTENCE } from "../../routes/root/overview.shared.ts";
-import { modalDialog } from "../kit/modal.ts";
+import { UPGRADE_INSTALLED_SENTENCE } from "../../routes/root/overview/overview.shared.ts";
+import { modalDialog } from "../kit/dialogs/modal.ts";
 import { readBody } from "../kit/answers.ts";
-import { registerAction } from "../kit/actionRegistry.ts";
-import { showErrorSentence } from "../kit/wizard.ts";
+import { registerAction } from "../kit/actions/actionRegistry.ts";
+import { showErrorSentence } from "../kit/dialogs/wizard.ts";
 import { showToast } from "../kit/toast.ts";
 
 // How long the Check button shows the outcome of a check that found no update or failed, in milliseconds.

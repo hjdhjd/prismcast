@@ -2,9 +2,9 @@
  *
  * observer.ts: The one call that tells an observer of an event, containing the observer's throw with one warning.
  */
-import { LOG } from "./logger.ts";
+import { LOG } from "./logging/logger.ts";
 import type { Nullable } from "../types/index.ts";
-import { formatError } from "./errors.ts";
+import { formatError } from "./errors/errors.ts";
 
 /* An observer is a function the composition root or a subscriber hands a module to be told of an event the module owns, a stop it wrote or a list it changed,
  * so the module stays free of what is done about the event. Its contract is fire-and-forget: the module tells it at the event and goes on, so a throw from it

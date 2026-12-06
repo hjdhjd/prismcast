@@ -9,8 +9,8 @@ import { isDocumentReadinessRead, loadedUrlsOf, makeDocumentResponse, makeFakePa
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { flushMicrotasks } from "./fn.helpers.ts";
-import { reaffirmCaptureSurface } from "../browser/index.ts";
-import { waitForPage } from "../browser/pageWait.ts";
+import { reaffirmCaptureSurface } from "../browser/window/surfaceEmulation.ts";
+import { waitForPage } from "../browser/page/pageWait.ts";
 
 describe("makeFakePage", () => {
 

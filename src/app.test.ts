@@ -21,6 +21,7 @@
  * startServer, which runs that wiring, cannot run here.
  */
 import type { IncomingMessage, Server } from "node:http";
+import { LOG, isGracefulShutdown, setGracefulShutdown } from "./utils/index.ts";
 import type { PathLike, Stats } from "node:fs";
 import { TestClock, settle, waitUntil } from "homebridge-plugin-utils/testing";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
@@ -28,27 +29,25 @@ import { applyLogSizeChanges, createRequestLogger, defaultBootServicesDeps, defa
   setupGracefulShutdown, skipInErrorsMode, skipInFilteredMode, skipRequestLog, stampRequestStart, startBootServices } from "./app.ts";
 import { closeMainServer, disposeBackgroundServices, runExitSequence } from "./exitSequence.ts";
 import { closeServer, withTempDir } from "./testing.helpers.ts";
-import { initializeFileLogger, shutdownFileLogger } from "./utils/fileLogger.ts";
-import { isGracefulShutdown, setGracefulShutdown } from "./browser/index.ts";
+import { initializeFileLogger, shutdownFileLogger } from "./utils/logging/fileLogger.ts";
 import { promises, statSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import type { BootServicesDeps } from "./app.ts";
-import { CONFIG } from "./config/index.ts";
+import { CONFIG } from "./config/settings/configuration.ts";
 import type { Config } from "./types/index.ts";
-import type { ConfigChange } from "./config/reactivity.ts";
+import type { ConfigChange } from "./config/settings/reactivity.ts";
 import { EventEmitter } from "node:events";
 import type { Express } from "express";
 import { HTTP_LOG_LEVELS } from "./types/index.ts";
-import { LOG } from "./utils/index.ts";
 import assert from "node:assert/strict";
-import { attachCdpUpgradeHandler } from "./routes/cdp.ts";
+import { attachCdpUpgradeHandler } from "./routes/endpoints/cdp.ts";
 import { createServer } from "node:http";
-import { ensureLearnedPrerollVariants } from "./streaming/preroll.ts";
+import { ensureLearnedPrerollVariants } from "./streaming/packaging/preroll.ts";
 import express from "express";
-import { hasConfigChangeHandler } from "./config/reactivity.ts";
-import { initDebugFilter } from "./utils/debugFilter.ts";
+import { hasConfigChangeHandler } from "./config/settings/reactivity.ts";
+import { initDebugFilter } from "./utils/logging/debugFilter.ts";
 import { join } from "node:path";
-import { startHdhrServer } from "./hdhr/index.ts";
+import { startHdhrServer } from "./hdhr/emulation.ts";
 import { systemClock } from "homebridge-plugin-utils";
 
 /* startServer is not run here. It launches Chrome via puppeteer-core, binds the configured port, registers process-level signal handlers, spawns ffmpeg

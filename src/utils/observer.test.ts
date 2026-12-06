@@ -4,9 +4,9 @@
  * that throws, with LOG.warn mocked to record the format string and each argument apart, so a row reads exactly what was called and logged.
  */
 import { describe, test } from "node:test";
-import { LOG } from "./logger.ts";
+import { LOG } from "./logging/logger.ts";
 import assert from "node:assert/strict";
-import { formatError } from "./errors.ts";
+import { formatError } from "./errors/errors.ts";
 import { tellObserver } from "./observer.ts";
 
 describe("tellObserver", () => {

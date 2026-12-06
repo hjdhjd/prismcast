@@ -4,8 +4,8 @@
  * which the routes send and the page reads.
  */
 import type { ChannelTablePatch } from "../channels/table.shared.ts";
-import type { Markup } from "../../../utils/markup.shared.ts";
-import type { TagRegistry } from "../../../config/userChannels.shared.ts";
+import type { Markup } from "../../../utils/rules/markup.shared.ts";
+import type { TagRegistry } from "../../../config/channels/userChannels.shared.ts";
 
 /**
  * Rich error payload shape: a required `error` message plus arbitrary extension fields the endpoint wants to attach (e.g., `validTags`, `validFields`,

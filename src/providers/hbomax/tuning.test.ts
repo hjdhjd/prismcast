@@ -6,7 +6,7 @@
  * sent the page, and under which wait, rather than inferring them from what happened next.
  *
  * The navigator is driven through the strategy object's own navigate member rather than a module-private function, because that member is what the navigation
- * and reload functions in video.ts reach for. The cold-cache rows run a cold tune from the home page through the rail read to the watch page: one follows it with
+ * and reload functions in playback.ts reach for. The cold-cache rows run a cold tune from the home page through the rail read to the watch page: one follows it with
  * the warm tune that loads the cached watch URL, which is what the navigator exists to make work before any discovery has run, one invalidates that URL and reads
  * that it then resolves to nothing, and one tunes again over a rail that lacks a channel the first listed. The discovery rows read the rail twice, each time off a
  * page of its own, because discovery reads the rail on every call whatever the cache holds, and the stopped-walk rows close the second page while its rail read
@@ -18,19 +18,19 @@
  * loading runs on a test clock the row hands its entry, because the page wait measures its stall on the monotonic reading, which the mocked timers never move.
  */
 import type { ChannelSelectionProfile, Nullable } from "../../types/index.ts";
-import { DOCUMENT_LOAD_CEILING_MS, NAVIGATION_RELEASE_MARGIN_MS } from "../../browser/navigation.ts";
+import { DOCUMENT_LOAD_CEILING_MS, NAVIGATION_RELEASE_MARGIN_MS } from "../../browser/page/navigation.ts";
 import type { FakePage, FakePageOptions, PauseSettle, PendingPageCall } from "../../testing.helpers.ts";
 import { LOG, formatProseDuration, initDebugFilter, runWithStreamContext, subscribeToLogs } from "../../utils/index.ts";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { loadedUrlsOf, makeFakePage, mockPagePauses, rowClock, settleOnMockTimers } from "../../testing.helpers.ts";
-import { CONFIG } from "../../config/index.ts";
+import { CONFIG } from "../../config/settings/configuration.ts";
 import { DISCOVERY_WALK_TIMEOUT } from "../../browser/tuning/shared.ts";
 import type { Page } from "puppeteer-core";
-import { ProfilePickerError } from "../../browser/profilePicker.ts";
+import { ProfilePickerError } from "../../browser/page/profilePicker.ts";
 import assert from "node:assert/strict";
 import { hboProvider } from "./tuning.ts";
-import { isPageWaitError } from "../../browser/pageWait.ts";
-import { makeProfile } from "../../config/profiles.helpers.ts";
+import { isPageWaitError } from "../../browser/page/pageWait.ts";
+import { makeProfile } from "../../config/profiles/profiles.helpers.ts";
 
 // The site's home page, which has no channel rail, and the hub the navigator enters in place of it.
 const HOME_URL = "https://play.hbomax.com/";

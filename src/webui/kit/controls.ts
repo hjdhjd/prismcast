@@ -5,8 +5,8 @@
  * groups share, the indeterminate state each marked box takes once its markup stands, which the debug page and Browse share, and a disclosure opened or closed.
  */
 import { CHECKBOX_LIST_ATTRIBUTE, CHECKBOX_LIST_GRID_CLASS, DEFAULT_VALUE_ATTRIBUTE, readCheckboxList } from "../../routes/config/vocabulary.shared.ts";
-import { INDETERMINATE_ATTRIBUTE, checkboxState } from "../../routes/components.shared.ts";
-import type { CheckboxCount } from "../../routes/components.shared.ts";
+import { INDETERMINATE_ATTRIBUTE, checkboxState } from "../../routes/kit/components.shared.ts";
+import type { CheckboxCount } from "../../routes/kit/components.shared.ts";
 import { ancestorOf } from "./dom.ts";
 
 /**

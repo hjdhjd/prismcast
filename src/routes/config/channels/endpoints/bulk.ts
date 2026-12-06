@@ -9,14 +9,16 @@
 import type { AutoNumberBody, BulkTagBody, HdhrBulkBody } from "./bulk.shared.ts";
 import type { Express, Request, Response } from "express";
 import { LOG, readTextField } from "../../../../utils/index.ts";
-import { UNKNOWN_SORT_FIELD_MESSAGE, isChannelSortField, sortChannels } from "../../../../config/channelSort.ts";
-import { applyChannelDelta, getEffectiveHdhrEnabled, getVisibleChannels, isInVocabulary, isVisibleChannel, mutateChannelsRecorded, tagsMatch,
-  transformChannelTags } from "../../../../config/userChannels.ts";
+import { UNKNOWN_SORT_FIELD_MESSAGE, isChannelSortField, sortChannels } from "../../../../config/channels/channelSort.ts";
+import { applyChannelDelta, getEffectiveHdhrEnabled, getVisibleChannels, isVisibleChannel } from "../../../../config/channels/userChannels.ts";
+import { isInVocabulary, transformChannelTags } from "../../../../config/channels/tagRegistry.ts";
 import { readRequestBody, sendSuccess, sendValidationError } from "../../http/envelope.ts";
-import { DEFAULTS } from "../../../../config/userConfig.ts";
+import { DEFAULTS } from "../../../../config/settings/userConfig.ts";
 import type { UntrustedBody } from "../../../../types/common.shared.ts";
 import { channelsPrevious } from "../../http/signedRecord.ts";
+import { mutateChannelsRecorded } from "../../../../config/channels/store/undo.ts";
 import { route } from "../http/handler.ts";
+import { tagsMatch } from "../../../../config/channels/tags.ts";
 
 /**
  * Registers the bulk channel-operation endpoints on the Express application.

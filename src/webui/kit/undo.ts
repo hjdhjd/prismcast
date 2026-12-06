@@ -3,14 +3,14 @@
  * undo.ts: The Undo a toast offers after an act that runs at once, the page's one way to take such an act back.
  */
 import { failureOutcomes, landedMessage, postJson, requestAnswer } from "./answers.ts";
-import { ACTION_ATTRIBUTES } from "../../routes/clientActions.shared.ts";
-import type { ActionName } from "../../routes/clientActions.shared.ts";
+import { ACTION_ATTRIBUTES } from "../../routes/kit/clientActions.shared.ts";
+import type { ActionName } from "../../routes/kit/clientActions.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import type { RequestSteps } from "./answers.ts";
 import type { RestoreBody } from "../../routes/config/http/signedRecord.shared.ts";
 import type { SuccessEnvelope } from "../../routes/config/http/envelope.shared.ts";
-import { TOAST_ACTION_CLASS } from "../../routes/components.shared.ts";
-import type { ToastType } from "../../routes/components.shared.ts";
+import { TOAST_ACTION_CLASS } from "../../routes/kit/components.shared.ts";
+import type { ToastType } from "../../routes/kit/components.shared.ts";
 import { focusOnNothing } from "./focus.ts";
 import { showToast } from "./toast.ts";
 

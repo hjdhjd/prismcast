@@ -4,7 +4,7 @@
  */
 import { showPendingRestartDialog, waitForServerRestart } from "./restart.ts";
 import type { RestartSettle } from "./restart.ts";
-import type { SettingsSave } from "../../routes/config/settings.shared.ts";
+import type { SettingsSave } from "../../routes/config/settings/settings.shared.ts";
 import type { SuccessEnvelope } from "../../routes/config/http/envelope.shared.ts";
 import { landedMessage } from "../kit/answers.ts";
 

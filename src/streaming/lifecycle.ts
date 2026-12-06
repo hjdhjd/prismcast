@@ -2,24 +2,26 @@
  *
  * lifecycle.ts: Stream lifecycle management for PrismCast.
  */
-import type { KeyframeStats, SessionStats } from "./fmp4Segmenter.ts";
-import { LOG, extractDomain, formatDuration, formatError, getAbortController, unregisterAbortController } from "../utils/index.ts";
+import type { KeyframeStats, SessionStats } from "./packaging/fmp4Segmenter.ts";
+import { LOG, extractDomain, formatDuration, formatError, getAbortController, isGracefulShutdown, unregisterAbortController } from "../utils/index.ts";
 import { cancelPrerollTimer, getCaptureVideoRate, getStream, isEstablishedStream, unregisterStream } from "./registry.ts";
-import { formatKeyframeStatsSummary, formatSessionStatsSummary } from "./fmp4Segmenter.ts";
-import { isGracefulShutdown, restartBrowserIfImpairedAndIdle, syncWindowVisibility, unregisterManagedPage } from "../browser/index.ts";
+import { formatKeyframeStatsSummary, formatSessionStatsSummary } from "./packaging/fmp4Segmenter.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Nullable } from "../types/index.ts";
-import type { RecoveryMetrics } from "./recovery.ts";
+import type { RecoveryMetrics } from "./recovery/recovery.ts";
 import type { StreamRegistryEntry } from "./registry.ts";
 import { clearClients } from "./clients.ts";
-import { clearPretuneSafetyTimer } from "./pretuneTimers.ts";
-import { clearShowName } from "./showInfo.ts";
-import { drainPrerollEncodes } from "./preroll.ts";
+import { clearPretuneSafetyTimer } from "./dvr/pretuneTimers.ts";
+import { clearShowName } from "./dvr/showInfo.ts";
+import { drainPrerollEncodes } from "./packaging/preroll.ts";
 import { emitStreamRemoved } from "./statusEmitter.ts";
 import { format } from "node:util";
-import { formatRecoveryMetricsSummary } from "./recovery.ts";
-import { noteStreamEnded } from "../config/demotion.ts";
+import { formatRecoveryMetricsSummary } from "./recovery/recovery.ts";
+import { noteStreamEnded } from "../config/services/demotion.ts";
+import { restartBrowserIfImpairedAndIdle } from "../browser/chrome/browserAccess.ts";
+import { syncWindowVisibility } from "../browser/window/sharedWindow.ts";
 import { systemClock } from "homebridge-plugin-utils";
+import { unregisterManagedPage } from "../browser/window/managedPages.ts";
 
 /* This module provides the authoritative stream termination logic. All code paths that need to terminate a stream should call terminateStream() from this module. This
  * ensures consistent cleanup behavior including:

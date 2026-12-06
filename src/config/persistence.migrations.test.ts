@@ -15,11 +15,11 @@ import type { Migration, MigrationNote } from "./persistence.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { makeMemoryStorageBackend, makeMemoryStore, makeStore } from "./persistence.helpers.ts";
 import { readFile, writeFile } from "node:fs/promises";
-import type { LogEntry } from "../utils/logEmitter.shared.ts";
+import type { LogEntry } from "../utils/logging/logEmitter.shared.ts";
 import assert from "node:assert/strict";
 import path from "node:path";
 import { readFileSync } from "node:fs";
-import { subscribeToLogs } from "../utils/logEmitter.ts";
+import { subscribeToLogs } from "../utils/logging/logEmitter.ts";
 import { withTempDir } from "../testing.helpers.ts";
 
 /* Every log entry emitted for the duration of a test. The row that asserts how often an upgrade is announced reads it the way an operator reads the Logs tab -

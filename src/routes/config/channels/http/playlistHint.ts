@@ -9,8 +9,8 @@
  */
 import type { ChannelDelta, ResolvedChannel, StoredChannel } from "../../../../types/index.ts";
 import { PLAYLIST_HINT } from "./playlistHint.shared.ts";
-import { getChannelEffectiveTags } from "../../../../config/userChannels.ts";
-import { tagsEqual } from "../../../../config/channelForm.ts";
+import { getChannelEffectiveTags } from "../../../../config/channels/tagRegistry.ts";
+import { tagsEqual } from "../../../../config/channels/channelForm.ts";
 
 /* Fields that appear in the generated M3U playlist and affect Channels DVR's view of the channel. When any of these change, we append PLAYLIST_HINT so the
  * user knows to reload the playlist in Channels DVR for the change to take effect. The `satisfies` constraint ensures every entry is a real ResolvedChannel

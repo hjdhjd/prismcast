@@ -7,13 +7,13 @@ import type { ChannelSelectionProfile, DiscoveredChannel, GuideLineup, Nullable 
 import { LOG, formatError, getStreamId, getStreamSignal, normalizeChannelName, pollUntil, withEvaluateBound } from "../../utils/index.ts";
 import type { ProviderChannelCache, ProviderChannelCacheDraft } from "./cache.ts";
 import { composeSignals, systemClock } from "homebridge-plugin-utils";
-import { isPageWaitError, waitForPage } from "../pageWait.ts";
-import { CHANNELS } from "../../channels/index.ts";
-import { CONFIG } from "../../config/index.ts";
+import { isPageWaitError, waitForPage } from "../page/pageWait.ts";
+import { CHANNELS } from "../../config/channels/catalog.ts";
+import { CONFIG } from "../../config/settings/configuration.ts";
 import type { Clock } from "homebridge-plugin-utils";
-import type { PageWaitSlice } from "../pageWait.ts";
+import type { PageWaitSlice } from "../page/pageWait.ts";
 import type { PollUntilOptions } from "../../utils/index.ts";
-import { loadDocument } from "../navigation.ts";
+import { loadDocument } from "../page/navigation.ts";
 
 /* These utility functions are used by multiple tuning strategy files (hulu, sling, fox, etc.) and the channel selection coordinator. They live in this shared module
  * to avoid circular imports - the coordinator imports tuning strategy modules, and those modules need these utilities. Placing the utilities in the coordinator would

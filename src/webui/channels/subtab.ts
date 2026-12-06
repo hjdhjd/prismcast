@@ -2,7 +2,7 @@
  *
  * subtab.ts: The Channels tab's subtab bar: the switch its buttons, its keys and an address naming a Channels subtab run.
  */
-import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import { ACTIONS } from "../../routes/kit/clientActions.shared.ts";
 import { CHANNELS_SUBTAB_GROUP } from "../../routes/root/tabGroups.shared.ts";
 import { declareSubtabBar } from "../tabs/subtabBar.ts";
 

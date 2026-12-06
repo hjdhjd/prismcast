@@ -16,5 +16,5 @@
 
   "exclude": [],
   "extends": "../../../../tsconfig.json",
-  "include": [ "encoder/codecs.d.ts", "index.ts", "../../protocol.ts" ]
+  "include": [ "encoder/codecs.d.ts", "recordingWorker.ts", "../../protocol.ts" ]
 }

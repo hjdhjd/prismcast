@@ -8,7 +8,7 @@ import type { HelpPiece } from "./piece.ts";
 import type { HelpPiecesOf } from "./outline.shared.ts";
 import { PREDEFINED_SCOPES } from "../../config/channels/menus.shared.ts";
 import { SOURCES_OFF_SENTENCE } from "../../config/channels/editor.shared.ts";
-import { composeTagFilter } from "../../playlist.shared.ts";
+import { composeTagFilter } from "../../endpoints/playlist.shared.ts";
 
 /* A source row's pencil button is titled Settings, as the Settings tab is named, so a piece names it as the pencil (Settings) button wherever it names it, and a
  * reader never looks for it on the tab.

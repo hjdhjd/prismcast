@@ -13,16 +13,16 @@
  * leave a menu open. Every row reads the page as it stands, and opens its menus by presses through Chrome's own keyboard and pointer but the streams list's row
  * and the row of each menu's own placement, which press in the page.
  */
-import type * as ComponentsModule from "../../src/routes/components.shared.ts";
+import type * as ComponentsModule from "../../src/routes/kit/components.shared.ts";
 import type * as HandlersModule from "../../src/webui/status/handlers.ts";
 import type * as RenderModule from "../../src/webui/kit/render.ts";
 import type { AccessibleReading, BrowserRow } from "./browser.helpers.ts";
-import { MENU_EDGE_ROOM, MENU_GAP } from "../../src/routes/styles/menus.ts";
+import { MENU_EDGE_ROOM, MENU_GAP } from "../../src/routes/styles/components/menus.ts";
 import { PHONE, openRow, pageModule, plantStylesheet, readAccessible, settleFrames, showEveryColumn, useChrome } from "./browser.helpers.ts";
 import { createInitialStreamStatus, emitChannelUpdate, emitStreamAdded, emitStreamRemoved, emitSystemStatusChanged, getStatusSnapshot } from
   "../../src/streaming/statusEmitter.ts";
 import { describe, test } from "node:test";
-import { ACTIONS } from "../../src/routes/clientActions.shared.ts";
+import { ACTIONS } from "../../src/routes/kit/clientActions.shared.ts";
 import { CHANNEL_MENU_IDS } from "../../src/routes/config/channels/menus.shared.ts";
 import type { JSHandle } from "puppeteer-core";
 import { LOGIN_ALERT_MENU } from "../../src/routes/root/loginAlert.shared.ts";
@@ -31,8 +31,8 @@ import { MENU_SCROLL_CLOSE_DISTANCE } from "../../src/webui/kit/dropdowns.ts";
 import { STREAM_MENU } from "../../src/routes/root/streamMenu.shared.ts";
 import assert from "node:assert/strict";
 import { buildChannelTablePatch } from "../../src/routes/config/channels/table.ts";
-import { markSignInNeedsLogin } from "../../src/config/health.ts";
-import { mutateChannels } from "../../src/config/userChannels.ts";
+import { markSignInNeedsLogin } from "../../src/config/services/health/signInHealth.ts";
+import { mutateChannels } from "../../src/config/channels/store/loadedChannels.ts";
 import { renderLoginAlert } from "../../src/routes/root/loginAlert.ts";
 
 const chrome = useChrome();
@@ -731,7 +731,7 @@ describe("the page's menus in Chrome", () => {
 
     await using handlers = await pageModule<typeof HandlersModule>(row, "webui/status/handlers.js");
     await using render = await pageModule<typeof RenderModule>(row, "webui/kit/render.js");
-    await using components = await pageModule<typeof ComponentsModule>(row, "routes/components.shared.js");
+    await using components = await pageModule<typeof ComponentsModule>(row, "routes/kit/components.shared.js");
     await using reader = await boxReader(row);
     const stream = { ...createInitialStreamStatus({ channelName: "An Example Sports Network With A Long Regional Name East", numericStreamId: 1, serviceName: "",
       startTime: Date.now(), url: "https://example.test/long-names" }), heardAt: Date.now(),

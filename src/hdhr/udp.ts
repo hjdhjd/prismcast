@@ -7,9 +7,9 @@
  * binds the socket, dispatches incoming packets through the pure protocol codec and getHandlers dispatch table, and composes replies whose BaseURL field points
  * at the correct LAN-reachable interface address for the requesting client. The pure logic lives in free functions below; the node owns the socket, the captured
  * HTTP-port provider, and the bind/close lifecycle. Other HDHR-aware clients can speak the same protocol; their compatibility is incidental rather than supported
- * (see hdhr/index.ts for the Channels DVR port-80 caveat in particular).
+ * (see hdhr/emulation.ts for the Channels DVR port-80 caveat in particular).
  *
- * Lifecycle is driven by the controller in hdhr/index.ts, which owns one UdpSurface alongside the HTTP surface. The controller calls ensureUp after the HTTP
+ * Lifecycle is driven by the controller in hdhr/emulation.ts, which owns one UdpSurface alongside the HTTP surface. The controller calls ensureUp after the HTTP
  * server is listening (so the BaseURL the reply advertises is actually live) and ensureDown during graceful shutdown and on a live toggle of hdhr.discoveryEnabled.
  * ensureDown is also the node's [Symbol.asyncDispose], so the surface composes uniformly with the rest of the ownership tree. A bind collision on port 65001 (real
  * HDHR or another emulator on the same host) is logged at warn level and treated as graceful "discovery not available" rather than a startup failure - the HTTP
@@ -18,12 +18,12 @@
 import { HDHR_WILDCARD, PACKET_UPGRADE_REQUEST, buildDiscoverReply, buildErrorReply, buildGetReply, parsePacket } from "./protocol.ts";
 import { LOG, getPackageVersion, isCategoryEnabled } from "../utils/index.ts";
 import type { NetworkInterfaceInfo, NetworkInterfaceInfoIPv4 } from "node:os";
-import { CONFIG } from "../config/index.ts";
+import { CONFIG } from "../config/settings/configuration.ts";
 import { HDHR_DEVICE_TYPE_TUNER } from "./identity.ts";
 import type { Nullable } from "../types/index.ts";
 import type { Socket } from "node:dgram";
 import { createSocket } from "node:dgram";
-import { formatError } from "../utils/errors.ts";
+import { formatError } from "../utils/errors/errors.ts";
 import { getTunerStates } from "./tunerState.ts";
 import { networkInterfaces } from "node:os";
 import { resolveGet } from "./getHandlers.ts";

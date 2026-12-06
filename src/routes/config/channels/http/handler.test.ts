@@ -7,7 +7,7 @@
  */
 import { describe, mock, test } from "node:test";
 import assert from "node:assert/strict";
-import { makeReqRes } from "../../../express.helpers.ts";
+import { makeReqRes } from "../../../http/express.helpers.ts";
 import { route } from "./handler.ts";
 
 describe("route", () => {

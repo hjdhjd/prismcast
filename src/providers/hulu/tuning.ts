@@ -9,18 +9,18 @@ import type { ChannelSelectionProfile, ChannelSelectorResult, ClickTarget, Disco
 import type { ConsoleMessage, Frame, HTTPResponse, NewDocumentScriptEvaluation, Page } from "puppeteer-core";
 import { LOG, assertNever, evaluateWithAbort, formatError, getStreamSignal, isCategoryEnabled, pollUntil, withDisposingBound,
   withEvaluateBound } from "../../utils/index.ts";
-import { PageWaitError, isPageWaitError } from "../../browser/pageWait.ts";
-import { ProfilePickerError, waitPastProfilePicker } from "../../browser/profilePicker.ts";
-import { clickAtPoint, clickSelectorByCoordinate } from "../../browser/pointerClick.ts";
-import { CONFIG } from "../../config/index.ts";
+import { PageWaitError, isPageWaitError } from "../../browser/page/pageWait.ts";
+import { ProfilePickerError, waitPastProfilePicker } from "../../browser/page/profilePicker.ts";
+import { clickAtPoint, clickSelectorByCoordinate } from "../../browser/page/pointerClick.ts";
+import { CONFIG } from "../../config/settings/configuration.ts";
 import type { Clock } from "homebridge-plugin-utils";
-import type { DocumentLoadOptions } from "../../browser/navigation.ts";
+import type { DocumentLoadOptions } from "../../browser/page/navigation.ts";
 import type { GridProbeResult } from "../../browser/tuning/gridSearch.ts";
 import type { GuideReadListeners } from "../../browser/tuning/shared.ts";
-import type { PageWaitSlice } from "../../browser/pageWait.ts";
+import type { PageWaitSlice } from "../../browser/page/pageWait.ts";
 import type { ProviderChannelCacheTarget } from "../../browser/tuning/cache.ts";
 import { createProviderChannelCache } from "../../browser/tuning/cache.ts";
-import { loadDocument } from "../../browser/navigation.ts";
+import { loadDocument } from "../../browser/page/navigation.ts";
 import { searchVirtualizedGrid } from "../../browser/tuning/gridSearch.ts";
 import { huluSignIn as signIn } from "./signIn.ts";
 import { systemClock } from "homebridge-plugin-utils";

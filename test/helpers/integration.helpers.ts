@@ -1,6 +1,6 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * integration.helpers.ts: Foundation for the integration / e2e test tier under test/. Every integration suite composes the primitives here - per-test temp
+ * integration.helpers.ts: Foundation for the integration test tier under test/. Every integration suite composes the primitives here - per-test temp
  * data directory, cleanup registry, persisted-JSON read/write helpers, optional full-subsystem boot. The pattern is deliberately minimal and opinionated:
  * tests describe what they need by what they call, not by inheriting boot behavior they may not want.
  *
@@ -30,28 +30,29 @@
  * call to initializeDataDir (which createIntegrationContext does at construction time) ensures stores read from and write to a fresh tree without needing to
  * reset module state - the deferred path resolvers built into the file-store framework pick up the new directory automatically.
  */
-import { flushHealthStateNow, loadHealthState } from "../../src/config/health.ts";
+import { flushHealthStateNow, loadHealthState } from "../../src/config/services/health/healthFile.ts";
 import { getDataDir, initializeDataDir } from "../../src/config/paths.ts";
-import { getDefinedSourceKeys, initializeUserChannels } from "../../src/config/userChannels.ts";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { setDvrHost, stopShowInfoPolling } from "../../src/streaming/showInfo.ts";
-import { setHdhrBindSurface, stopHdhrServer } from "../../src/hdhr/index.ts";
+import { setDvrHost, stopShowInfoPolling } from "../../src/streaming/dvr/showInfo.ts";
+import { setHdhrBindSurface, stopHdhrServer } from "../../src/hdhr/emulation.ts";
 import type { AddressInfo } from "node:net";
 import type { Express } from "express";
 import type { Server } from "node:http";
 import { closeServer } from "../../src/testing.helpers.ts";
-import { delay } from "../../src/utils/delay.ts";
+import { delay } from "../../src/utils/waits/delay.ts";
 import { ensureAllMigrated } from "../../src/config/persistence.ts";
 import express from "express";
-import { formatError } from "../../src/utils/errors.ts";
-import { initializeUserProfiles } from "../../src/config/userProfiles.ts";
-import { installRequestPipeline } from "../../src/routes/requestPipeline.ts";
-import { loadProviderLineups } from "../../src/config/providerLineups.ts";
+import { formatError } from "../../src/utils/errors/errors.ts";
+import { getDefinedSourceKeys } from "../../src/config/channels/userChannels.ts";
+import { initializeUserChannels } from "../../src/config/channels/store/loadedChannels.ts";
+import { initializeUserProfiles } from "../../src/config/profiles/userProfiles.ts";
+import { installRequestPipeline } from "../../src/routes/http/requestPipeline.ts";
+import { loadProviderLineups } from "../../src/config/services/providerLineups.ts";
 import os from "node:os";
 import path from "node:path";
-import { resetSourceDemotion } from "../../src/config/demotion.ts";
-import { setupRoutes } from "../../src/routes/index.ts";
-import { stopPrecaching } from "../../src/browser/precaching.ts";
+import { resetSourceDemotion } from "../../src/config/services/demotion.ts";
+import { setupRoutes } from "../../src/routes/setup.ts";
+import { stopPrecaching } from "../../src/browser/background/precaching.ts";
 import { systemClock } from "homebridge-plugin-utils";
 import { useStreamClock } from "../../src/streaming/streamClock.ts";
 
@@ -447,8 +448,8 @@ export async function patchJson(app: Pick<BootedApp, "urlFor">, route: string, b
 /**
  * Wait long enough for the health module's debounced flush timer to fire and the file-store write that follows it to settle on disk. Health writes are
  * fire-and-forget through markSourcePlayed / markSourceFailed / markSignInVerified, which schedule the actual disk update on a 2-second debounce (`FLUSH_DELAY`
- * in `src/config/health.ts`). Tests that need to verify on-disk health state - or, contrapositively, that need to confirm an unrelated mutation did NOT
- * accidentally write to health.json - must wait past that debounce plus a small headroom for the framework's atomic write to land.
+ * in `src/config/services/health/healthFile.ts`). Tests that need to verify on-disk health state - or, contrapositively, that need to confirm an unrelated mutation did
+ * NOT accidentally write to health.json - must wait past that debounce plus a small headroom for the framework's atomic write to land.
  *
  * Shared by the health-state suite and the cross-store-isolation suite (and any future suite that asserts on health-vs-other-store interactions) so they wait
  * on the same primitive without re-deriving the timing constant. The wait is bounded so a regression that stalls the flush surfaces as a test timeout, not as
@@ -456,7 +457,8 @@ export async function patchJson(app: Pick<BootedApp, "urlFor">, route: string, b
  */
 export async function waitForHealthFlush(): Promise<void> {
 
-  // Health module's debounce is 2000ms (FLUSH_DELAY in src/config/health.ts). 2500ms gives the debounce plus the file-store write a comfortable margin.
+  // Health module's debounce is 2000ms (FLUSH_DELAY in src/config/services/health/healthFile.ts). 2500ms gives the debounce plus the file-store write a comfortable
+  // margin.
   await delay(2500);
 }
 

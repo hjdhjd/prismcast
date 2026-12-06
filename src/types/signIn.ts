@@ -53,7 +53,7 @@ export interface SignIn {
   readonly signedOutMarkers?: readonly string[];
 
   // The page a person's login by service and an automatic login's attempt each open, through the one login page override, resolveLoginPage in
-  // config/profiles.ts, so a domain configuration declaring a loginUrl for this page, a user mapping's among them, opens that page in its place.
+  // config/profiles/profiles.ts, so a domain configuration declaring a loginUrl for this page, a user mapping's among them, opens that page in its place.
   readonly startPage: string;
 
   // The controls a login page offers beyond its form. Omitted for a sign-in whose login page offers none.

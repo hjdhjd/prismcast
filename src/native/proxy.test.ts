@@ -4,8 +4,8 @@
  * surface. The polling loop, manifest parsing, segment fetching, decryption integration, and playlist generation are all encapsulated inside the factory closure.
  * The tests here focus on the factory's deterministic surface: initial-state contracts on every getter, stop() lifecycle, the token refresh state mutations exposed
  * via update* methods, and stat counter behavior. The loop's own behavior is driven in proxy.map.test.ts, whose harness virtualizes the polling cadence through the
- * clock port and routes fetches through a stub; what stays beyond unit reach is the live-Chrome and live-source behavior around it, which e2e covers. The pure
- * module-level helpers extracted from the polling loop - manifestFailureThreshold (poll failure escalation), resolveSegmentIv (explicit-versus-derived IV
+ * clock port and routes fetches through a stub; what stays beyond unit reach is the live-Chrome and live-source behavior around it, which end-to-end testing covers. The
+ * pure module-level helpers extracted from the polling loop - manifestFailureThreshold (poll failure escalation), resolveSegmentIv (explicit-versus-derived IV
  * selection), and pruneKeyCache (per-URL key cache bounding) - are exported and tested directly, asserting the manifest-hardening rules the closure delegates to
  * them.
  */

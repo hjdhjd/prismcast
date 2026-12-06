@@ -11,7 +11,7 @@ import { createInitialStreamStatus, emitChannelUpdate, emitLoginAlert, emitLogin
   emitSystemStatusChanged, getStatusSnapshot, getStreamStatus, projectSiteIcon, projectSourceAttempts, removeStreamStatus, streamDurationAt,
   subscribeToStatus } from "./statusEmitter.ts";
 import { describe, test } from "node:test";
-import { DOMAIN_CONFIG } from "../providers/index.ts";
+import { DOMAIN_CONFIG } from "../providers/registry.ts";
 import assert from "node:assert/strict";
 import { extractDomain } from "../utils/index.ts";
 import { makeSourceAttempt } from "./registry.helpers.ts";
@@ -564,7 +564,7 @@ describe("getStatusSnapshot", () => {
 
   test("does not include health state in its snapshot - the route layer composes health and the channel patch", () => {
 
-    // statusEmitter owns only the stream + system snapshot. The channel-table catch-up patch is composed in routes/streams.ts by spreading getStatusSnapshot()
+    // statusEmitter owns only the stream + system snapshot. The channel-table catch-up patch is composed in routes/endpoints/streams.ts by spreading getStatusSnapshot()
     // together with buildSnapshotChannelPatch(), so the streaming layer stays free of health, channel, and rendering concerns. Asserting that health and
     // channelPatch are absent here documents the layering boundary.
     const snapshot = getStatusSnapshot();

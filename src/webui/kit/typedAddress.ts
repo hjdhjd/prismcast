@@ -3,7 +3,7 @@
  * typedAddress.ts: The scheme a typed address is read with: any scheme the address names, which the server refuses unless it is the web's, and https otherwise.
  * The channel suggestions and the profile test read it.
  */
-import { namedScheme } from "../../utils/webUrl.shared.ts";
+import { namedScheme } from "../../utils/rules/webUrl.shared.ts";
 
 /**
  * Gives a typed address the https scheme unless it names a scheme of its own, so an address typed as its bare host, or a profile's domain, names the site it

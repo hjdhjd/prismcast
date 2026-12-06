@@ -8,7 +8,7 @@
  */
 import { describe, test } from "node:test";
 import { makeCaptureSessionDouble, makeCaptureStreamDouble } from "./capture.helpers.ts";
-import type { FMP4SegmenterResult } from "../streaming/fmp4Segmenter.ts";
+import type { FMP4SegmenterResult } from "../streaming/packaging/fmp4Segmenter.ts";
 import type { Nullable } from "../types/index.ts";
 import { PassThrough } from "node:stream";
 import type { ResolvedEncoder } from "../capture/index.ts";

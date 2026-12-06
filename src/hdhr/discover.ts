@@ -5,14 +5,14 @@
 import type { Express, Request, Response } from "express";
 import { HDHR_FIRMWARE_NAME, HDHR_MANUFACTURER, HDHR_MODEL_NUMBER } from "./identity.ts";
 import { escapeXml, formatResolution, getPackageVersion, streamPath } from "../utils/index.ts";
-import { CONFIG } from "../config/index.ts";
+import { CONFIG } from "../config/settings/configuration.ts";
 import { buildChannelMap } from "./channelMap.ts";
 import { getTunerStates } from "./tunerState.ts";
 
 /* These endpoints implement the HDHomeRun HTTP API that Plex uses to identify, configure, and monitor tuners. Plex auto-detects PrismCast on the LAN through
  * the UDP responder in udp.ts (when CONFIG.hdhr.discoveryEnabled is on) or accepts a manual IP:port via its DVR setup screen. Channels DVR and other HDHR-
  * aware clients may also reach these endpoints; their compatibility is incidental rather than supported, and Channels DVR specifically expects the HTTP
- * control plane on port 80 (see hdhr/index.ts for the discovery-flow rationale). The core endpoints are device.xml (UPnP device description), discover.json
+ * control plane on port 80 (see hdhr/emulation.ts for the discovery-flow rationale). The core endpoints are device.xml (UPnP device description), discover.json
  * (device identity), lineup.json (channel lineup), and lineup_status.json (scan status). Additional endpoints include lineup.post (scan control
  * acknowledgement) and status.json (real-time tuner activity for monitoring dashboards).
  *

@@ -6,13 +6,13 @@
 import type { ChannelSave, InlineEditBody } from "../../routes/config/channels/endpoints/crud.shared.ts";
 import { attributeOf, placeMarkup } from "../kit/dom.ts";
 import { requestAnswer, sendJson } from "../kit/answers.ts";
-import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import { ACTIONS } from "../../routes/kit/clientActions.shared.ts";
 import type { Answer } from "../kit/answers.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { channelRoute } from "../../routes/config/channels/endpoints/crud.shared.ts";
-import { channelTable } from "../kit/channelTable.ts";
-import { markupOf } from "../../utils/markup.shared.ts";
-import { registerAction } from "../kit/actionRegistry.ts";
+import { channelTable } from "../kit/channelTable/channelTable.ts";
+import { markupOf } from "../../utils/rules/markup.shared.ts";
+import { registerAction } from "../kit/actions/actionRegistry.ts";
 import { startEditInPlace } from "./editInPlace.ts";
 
 /* The saves in flight per channel key, the cell editor's and the inline tag dropdown's. Each is tracked as the promise of its request together with what follows it,

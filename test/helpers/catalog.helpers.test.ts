@@ -10,9 +10,9 @@ import assert from "node:assert/strict";
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
 usePageTestCatalog();
 
-const catalog = await import("../../src/channels/index.ts");
+const catalog = await import("../../src/config/channels/catalog.ts");
 const { createIntegrationContext, initializePersistence } = await import("./integration.helpers.ts");
-const { getChannelListing } = await import("../../src/config/userChannels.ts");
+const { getChannelListing } = await import("../../src/config/channels/userChannels.ts");
 
 // A page's channel display row for a key, the markup the row check counts.
 const displayRow = (key: string): string => "<tr id=\"display-row-" + key + "\"><td></td></tr>";
@@ -55,7 +55,7 @@ describe("usePageTestCatalog - the swapped catalog", () => {
 
     usePageTestCatalog();
 
-    const again = await import("../../src/channels/index.ts");
+    const again = await import("../../src/config/channels/catalog.ts");
 
     assert.ok(pageTestCatalogActive, "the swap should still be active");
     assert.equal(again, catalog, "an import after the repeat call should answer the same catalog module");

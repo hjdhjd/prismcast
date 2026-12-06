@@ -11,7 +11,7 @@ import type { VIDEO_BITRATE_MODES } from "./config.shared.ts";
  * is owned by the /debug UI. The configuration is validated at startup to catch misconfigurations before the server begins accepting connections.
  *
  * The field comments below state what each field means and why it exists. A setting's default lives in DEFAULTS, and its environment variable, valid range and
- * description in CONFIG_METADATA, which config/userConfig.ts declares, so the comments restate none of them.
+ * description in CONFIG_METADATA, which config/settings/settingsCatalog.ts declares, so the comments restate none of them.
  */
 
 /**

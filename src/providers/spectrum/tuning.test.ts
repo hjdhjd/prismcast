@@ -20,13 +20,13 @@ import type { FakePage, FakePageOptions, PendingPageCall } from "../../testing.h
 import { LOG, formatProseDuration, runWithStreamContext } from "../../utils/index.ts";
 import { afterEach, describe, test } from "node:test";
 import { loadedUrlsOf, makeFakePage, mockPagePauses, rowClock, settleOnMockTimers } from "../../testing.helpers.ts";
-import { CONFIG } from "../../config/index.ts";
+import { CONFIG } from "../../config/settings/configuration.ts";
 import { DISCOVERY_WALK_TIMEOUT } from "../../browser/tuning/shared.ts";
-import { NAVIGATION_RELEASE_MARGIN_MS } from "../../browser/navigation.ts";
+import { NAVIGATION_RELEASE_MARGIN_MS } from "../../browser/page/navigation.ts";
 import assert from "node:assert/strict";
 import { setImmediate as immediate } from "node:timers/promises";
-import { isPageWaitError } from "../../browser/pageWait.ts";
-import { makeProfile } from "../../config/profiles.helpers.ts";
+import { isPageWaitError } from "../../browser/page/pageWait.ts";
+import { makeProfile } from "../../config/profiles/profiles.helpers.ts";
 import { spectrumProvider } from "./tuning.ts";
 
 // One raw guide row as the strategy reads it out of the channel header and its rowheader.

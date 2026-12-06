@@ -28,18 +28,18 @@ import { advanceUntil, settle as settleQueue } from "homebridge-plugin-utils/tes
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { findCurrentEabFromPrograms, huluProvider, readStatedRowTotal } from "./tuning.ts";
 import { flushMicrotasks, isDocumentReadinessRead, loadedUrlsOf, makeDocumentResponse, makeFakePage, rowClock, withDocument } from "../../testing.helpers.ts";
-import { CONFIG } from "../../config/index.ts";
+import { CONFIG } from "../../config/settings/configuration.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { HuluListingProgram } from "./tuning.ts";
 import { PAGE_WAIT_LIMIT_MS } from "../../types/index.ts";
 import type { Page } from "puppeteer-core";
-import { ProfilePickerError } from "../../browser/profilePicker.ts";
+import { ProfilePickerError } from "../../browser/page/profilePicker.ts";
 import type { TestClock } from "homebridge-plugin-utils/testing";
 import type { Window } from "happy-dom";
 import assert from "node:assert/strict";
-import { isCaptureInfrastructureError } from "../../streaming/recovery.ts";
-import { isPageWaitError } from "../../browser/pageWait.ts";
-import { makeProfile } from "../../config/profiles.helpers.ts";
+import { isCaptureInfrastructureError } from "../../streaming/recovery/recovery.ts";
+import { isPageWaitError } from "../../browser/page/pageWait.ts";
+import { makeProfile } from "../../config/profiles/profiles.helpers.ts";
 import { systemClock } from "homebridge-plugin-utils";
 
 // One guide row as readRenderedChannels reads it out of the DOM: the lowercased data-testid name it matches on, the original-cased display name, and the
@@ -2032,7 +2032,7 @@ function makeEntryPage(options: EntryPageOptions = {}): EntryPage {
 
 /**
  * Puts a page on a URL through the Hulu strategy's own navigator, asserting on the way that the strategy registers one at all. Every row drives the entry through
- * this hook rather than through a module-private function, because the hook is what the navigation and reload paths in video.ts reach for.
+ * this hook rather than through a module-private function, because the hook is what the navigation and reload paths in playback.ts reach for.
  * @param page - The page double to navigate.
  * @param url - The URL to enter.
  * @param budget - The route's budget, none unless the row hands one, as a walk and the monitor's re-tune hand none.

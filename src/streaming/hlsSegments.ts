@@ -7,7 +7,7 @@
 import type { InitSegmentTrack, StreamRegistryEntry } from "./registry.ts";
 import { LOG, waitWithTimeout } from "../utils/index.ts";
 import { cancelPrerollTimer, getStream } from "./registry.ts";
-import { CONFIG } from "../config/index.ts";
+import { CONFIG } from "../config/settings/configuration.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import { systemClock } from "homebridge-plugin-utils";
 

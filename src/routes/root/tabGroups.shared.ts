@@ -6,7 +6,7 @@
 import { HELP_HOME, HELP_PIECE_IDS } from "./help/outline.shared.ts";
 import type { HelpView } from "./help/outline.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
-import { SETTINGS_TABS } from "../../config/uiTabs.shared.ts";
+import { SETTINGS_TABS } from "../../config/settings/settingsTabs.shared.ts";
 
 /**
  * A set of tabs that show one at a time: the main tabs, or one tab's subtabs. The page records the group's selected tab as an attribute on its root element, which

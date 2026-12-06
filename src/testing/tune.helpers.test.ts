@@ -10,12 +10,12 @@ import { LOG, getAbortController, registerAbortController } from "../utils/index
 import { describe, test } from "node:test";
 import { getStream, makePendingCaptureIdentity, registerStream } from "../streaming/registry.ts";
 import { makeAfterSetupDeps, makePlayedSetupResult } from "./tune.helpers.ts";
-import type { InitializeStreamDeps } from "../streaming/hls.ts";
-import type { StreamSetupOptions } from "../streaming/setup.ts";
+import type { InitializeStreamDeps } from "../streaming/setup/streamDeps.ts";
+import type { StreamSetupOptions } from "../streaming/setup/setup.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { capturingLog } from "./loggers.helpers.ts";
-import { createRecoveryMetrics } from "../streaming/recovery.ts";
+import { createRecoveryMetrics } from "../streaming/recovery/recovery.ts";
 import { makeCaptureStreamDouble } from "./capture.helpers.ts";
 import { makeRegistryEntry } from "../streaming/registry.helpers.ts";
 import { systemClock } from "homebridge-plugin-utils";

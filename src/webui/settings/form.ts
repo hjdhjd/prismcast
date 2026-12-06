@@ -4,17 +4,17 @@
  * save brings.
  */
 import { PENDING_KIND_ATTRIBUTE, PENDING_PATH_ATTRIBUTE, SETTINGS_IDS } from "../../routes/config/vocabulary.shared.ts";
-import type { PendingMarker, SettingsSave } from "../../routes/config/settings.shared.ts";
+import type { PendingMarker, SettingsSave } from "../../routes/config/settings/settings.shared.ts";
 import { ancestorOf, attributeOf } from "../kit/dom.ts";
 import { clearFieldRefusal, dismissFormUndos, markFieldError, markSettingsSaved, settingsForm, unsavedSettings } from "./fields.ts";
 import { failureOutcomes, fieldSentencesOf, postJson, requestAnswer } from "../kit/answers.ts";
-import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import { ACTIONS } from "../../routes/kit/clientActions.shared.ts";
 import type { ConfigurationOutcome } from "../system/outcome.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { applyConfigurationOutcome } from "../system/outcome.ts";
-import { registerAction } from "../kit/actionRegistry.ts";
-import { setNestedValue } from "../../config/userConfig.shared.ts";
-import { settingFieldId } from "../../routes/config/settings.shared.ts";
+import { registerAction } from "../kit/actions/actionRegistry.ts";
+import { setNestedValue } from "../../config/settings/userConfig.shared.ts";
+import { settingFieldId } from "../../routes/config/settings/settings.shared.ts";
 import { settleInPlace } from "../system/restart.ts";
 import { showToast } from "../kit/toast.ts";
 

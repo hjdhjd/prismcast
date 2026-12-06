@@ -6,7 +6,7 @@
  * paths) are split by grouping: install/uninstall in commands.install.test.ts, runtime lifecycle (start/stop/restart) plus dispatch helpers in
  * commands.lifecycle.test.ts, and handleStatus literal in commands.status.test.ts.
  *
- * Branches that genuinely need a real launchd/systemd/Windows Task Scheduler round trip are still e2e territory and are not exercised here.
+ * Branches that genuinely need a real launchd/systemd/Windows Task Scheduler round trip are still end-to-end territory and are not exercised here.
  */
 import { afterEach, before, beforeEach, describe, mock, test } from "node:test";
 import { handleServiceCommand, handleStart, handleStatus, handleStop, handleUninstall, printServiceUsage } from "./commands.ts";

@@ -20,19 +20,19 @@
  */
 import type { CaptureSurface, CaptureSurfaceOptions } from "./captureSurface.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { buildServiceGroups, getChannelSources, getFirstSource, getSourceDomain, setChannelSources } from "./services.ts";
+import { buildServiceGroups, getChannelSources, getFirstSource, getSourceDomain, setChannelSources } from "./services/services.ts";
 import { deliversBelowFloor, fitDeliveredSize, resolveCaptureSurface, resolveChannelCaptureSurface } from "./captureSurface.ts";
-import { CONFIG } from "./index.ts";
+import { CONFIG } from "./settings/configuration.ts";
 import type { Nullable } from "../types/index.ts";
-import { PREDEFINED_CHANNELS } from "../channels/index.ts";
-import type { StreamSettings } from "./streamSettings.ts";
+import { PREDEFINED_CHANNELS } from "./channels/catalog.ts";
+import type { StreamSettings } from "./settings/streamSettings.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { formatResolution } from "../utils/index.ts";
-import { getPresetViewportFor } from "./presets.ts";
-import { makeStreamSettings } from "./streamSettings.helpers.ts";
-import { recordDeliveredSize } from "./health.ts";
-import { useHealthStoreOnClock } from "./health.helpers.ts";
+import { getPresetViewportFor } from "./settings/presets.ts";
+import { makeStreamSettings } from "./settings/streamSettings.helpers.ts";
+import { recordDeliveredSize } from "./services/health/sourceHealth.ts";
+import { useHealthStoreOnClock } from "./services/health/healthFile.helpers.ts";
 
 // The presets the rows fit against, named for the height each carries.
 const PRESET_480 = { height: 480, width: 854 };

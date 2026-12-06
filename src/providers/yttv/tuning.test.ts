@@ -23,14 +23,14 @@ import { LOG, formatProseDuration, runWithStreamContext } from "../../utils/inde
 import { afterEach, describe, test } from "node:test";
 import { loadedUrlsOf, makeFakePage, mockPagePauses, rowClock, settleOnMockTimers, withDocument } from "../../testing.helpers.ts";
 import { readYttvLineup, yttvProvider } from "./tuning.ts";
-import { CONFIG } from "../../config/index.ts";
+import { CONFIG } from "../../config/settings/configuration.ts";
 import { DISCOVERY_WALK_TIMEOUT } from "../../browser/tuning/shared.ts";
-import { NAVIGATION_RELEASE_MARGIN_MS } from "../../browser/navigation.ts";
+import { NAVIGATION_RELEASE_MARGIN_MS } from "../../browser/page/navigation.ts";
 import type { YttvLineupRow } from "./tuning.ts";
 import assert from "node:assert/strict";
 import { setImmediate as immediate } from "node:timers/promises";
-import { isPageWaitError } from "../../browser/pageWait.ts";
-import { makeProfile } from "../../config/profiles.helpers.ts";
+import { isPageWaitError } from "../../browser/page/pageWait.ts";
+import { makeProfile } from "../../config/profiles/profiles.helpers.ts";
 import { runInNewContext } from "node:vm";
 
 // The page double, with the lineup its guide read answers swappable between reads. Its evaluations count the guide reads, which is what distinguishes a cache hit

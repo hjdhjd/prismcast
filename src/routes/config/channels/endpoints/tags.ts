@@ -8,15 +8,16 @@
  */
 import type { Express, Request, Response } from "express";
 import { LOG, readTextField } from "../../../../utils/index.ts";
-import { TAG_NAME_MAX_LENGTH, TAG_NAME_PATTERN } from "../../../../config/userChannels.shared.ts";
+import { TAG_NAME_MAX_LENGTH, TAG_NAME_PATTERN } from "../../../../config/channels/userChannels.shared.ts";
 import type { TagBody, TagRenameBody } from "./tags.shared.ts";
-import { getActiveTagVocabulary, getPredefinedChannel, getTagRegistry, isInVocabulary, setTagRegistry, tagsMatch,
-  transformChannelTags } from "../../../../config/userChannels.ts";
+import { getActiveTagVocabulary, getTagRegistry, isInVocabulary, setTagRegistry, transformChannelTags } from "../../../../config/channels/tagRegistry.ts";
 import { readRequestBody, sendConflictError, sendNotFoundError, sendSuccess, sendValidationError } from "../../http/envelope.ts";
-import { PREDEFINED_TAGS } from "../../../../channels/index.ts";
+import { PREDEFINED_TAGS } from "../../../../config/channels/catalog.ts";
 import type { UntrustedBody } from "../../../../types/common.shared.ts";
 import { channelsPrevious } from "../../http/signedRecord.ts";
+import { getPredefinedChannel } from "../../../../config/channels/predefinedChannels.ts";
 import { route } from "../http/handler.ts";
+import { tagsMatch } from "../../../../config/channels/tags.ts";
 
 // The tag-name rule TAG_NAME_PATTERN states, anchored so a name matches it whole. Enforced by validateTagName, the single source of truth for tag-name rules.
 const TAG_NAME_EXPRESSION = new RegExp("^" + TAG_NAME_PATTERN + "$");

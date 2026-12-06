@@ -3,11 +3,11 @@
  * evaluate.ts: Puppeteer evaluate wrapper with abort and timeout support.
  */
 import type { Frame, Page } from "puppeteer-core";
-import { TimeLimitError, timeoutSignal } from "./delay.ts";
+import { TimeLimitError, timeoutSignal } from "./waits/delay.ts";
 import { composeSignals, waitWithSignal } from "homebridge-plugin-utils";
 import type { Clock } from "homebridge-plugin-utils";
 import { formatProseDuration } from "./format.ts";
-import { getStreamId } from "./streamContext.ts";
+import { getStreamId } from "./logging/streamContext.ts";
 
 /* This module bounds the CDP calls PrismCast makes into a page. It keeps each stream's AbortController, keyed by the stream's id, and withEvaluateBound is the
  * one bound those calls wait under: evaluateWithAbort's evaluate runs through it, and so does any other per-page call that has to end with its stream, such as the

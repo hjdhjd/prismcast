@@ -2,11 +2,11 @@
  *
  * loggers.helpers.ts: Logger doubles passed in place of the production LOG wherever a consumer accepts a logger parameter. silentLog drops every call (used
  * when production code logs but the test isn't asserting on output); capturingLog records every call (used when the test does want to assert on log output).
- * Each satisfies the TestLogger interface, which mirrors the public surface of LOG from src/utils/logger.ts.
+ * Each satisfies the TestLogger interface, which mirrors the public surface of LOG from src/utils/logging/logger.ts.
  */
 
 /**
- * The minimal logger surface that every test consumer needs. Mirrors the public methods on LOG from src/utils/logger.ts (debug/error/info/warn) plus the bound
+ * The minimal logger surface that every test consumer needs. Mirrors the public methods on LOG from src/utils/logging/logger.ts (debug/error/info/warn) plus the bound
  * logger returned by withStreamId. Helpers in this file return an object that satisfies this shape so it can be passed in place of LOG wherever a consumer
  * accepts a logger parameter.
  */
@@ -20,7 +20,7 @@ export interface TestLogger {
 }
 
 /**
- * A captured log line. Mirrors LogEntry from src/utils/logEmitter.ts loosely - we keep our own shape so tests can match against fields without coupling to the
+ * A captured log line. Mirrors LogEntry from src/utils/logging/logEmitter.ts loosely - we keep our own shape so tests can match against fields without coupling to the
  * production type's evolution.
  */
 export interface CapturedLogLine {

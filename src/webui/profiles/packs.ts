@@ -2,22 +2,22 @@
  *
  * packs.ts: Service packs: a pack's import from a file, previewed before it is sent, and the export of chosen custom profiles as a pack.
  */
-import { ACTIONS, ACTION_ATTRIBUTES } from "../../routes/clientActions.shared.ts";
-import { PROFILE_DIALOG_IDS, PROFILE_EXPORT_DIALOG_ID, PROFILE_IMPORT_PICKER_ID } from "../../routes/config/services.shared.ts";
+import { ACTIONS, ACTION_ATTRIBUTES } from "../../routes/kit/clientActions.shared.ts";
+import { PROFILE_DIALOG_IDS, PROFILE_EXPORT_DIALOG_ID, PROFILE_IMPORT_PICKER_ID } from "../../routes/config/profiles.shared.ts";
 import { applyProfilePanel, readProfileListing } from "./panel.ts";
-import { escapeHtml, html, joinMarkup } from "../../utils/markup.shared.ts";
+import { escapeHtml, html, joinMarkup } from "../../utils/rules/markup.shared.ts";
 import { failureOutcomes, postJson } from "../kit/answers.ts";
 import { pageElement, placeMarkup } from "../kit/dom.ts";
-import type { Markup } from "../../utils/markup.shared.ts";
+import type { Markup } from "../../utils/rules/markup.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
-import type { PackImport } from "../../routes/config/services.shared.ts";
+import type { PackImport } from "../../routes/config/profiles.shared.ts";
 import type { ServicePackFields } from "../../types/profiles.shared.ts";
-import { isPlainObject } from "../../utils/plainObject.shared.ts";
-import { modalDialog } from "../kit/modal.ts";
-import { plural } from "../../utils/words.shared.ts";
+import { isPlainObject } from "../../utils/rules/plainObject.shared.ts";
+import { modalDialog } from "../kit/dialogs/modal.ts";
+import { plural } from "../../utils/rules/words.shared.ts";
 import { queueServicesSave } from "../services/saveQueue.ts";
 import { readPickedFile } from "../kit/pickedFile.ts";
-import { registerAction } from "../kit/actionRegistry.ts";
+import { registerAction } from "../kit/actions/actionRegistry.ts";
 import { showToast } from "../kit/toast.ts";
 
 // The pack import's words, which a file that cannot be read and an import that does not go through each open their sentence with.

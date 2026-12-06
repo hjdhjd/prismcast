@@ -7,7 +7,7 @@ import type { Frame, Page } from "puppeteer-core";
 import type { Clock } from "homebridge-plugin-utils";
 import type { DiscoveredChannel } from "./selection.shared.ts";
 import type { Nullable } from "./common.shared.ts";
-import type { PersistedLineupChannel } from "../config/providerLineups.ts";
+import type { PersistedLineupChannel } from "../config/services/providerLineups.ts";
 import type { SignIn } from "./signIn.ts";
 
 /**
@@ -118,16 +118,17 @@ export interface ChannelStrategyEntry {
   /**
    * Puts the page on a URL for this strategy, in place of the plain document load. A provider that owns its route onto its site declares this, whether
    * because its guide is not always reachable by requesting its URL directly or because the address a channel names is not where its guide is; the
-   * navigation and reload functions in browser/video.ts dispatch to it for every profile on this strategy, so the tune path, the re-establishment path, and
+   * navigation and reload functions in browser/playback/playback.ts dispatch to it for every profile on this strategy, so the tune path, the re-establishment path, and
    * the recovery route all enter the same way. Undefined for every strategy whose pages load by URL.
    */
   navigate?: StrategyNavigator;
 
   /**
    * Installs what this strategy's pages need before their first document load, a new-document script above all, so a script the site runs on load meets the
-   * install already in place. Every document load of a profile on this strategy runs it first: the tune's navigation and reload in browser/video.ts, the discovery
-   * walk's load in browser/precaching.ts, and the login tab's load in browser/login.ts. A static capture's single load has no strategy and runs none. It is safe
-   * to call more than once on one page, because the strategy guards its own installs. Undefined for every strategy whose pages need nothing before they load.
+   * install already in place. Every document load of a profile on this strategy runs it first: the tune's navigation and reload in browser/playback/playback.ts, the
+   * discovery walk's load in browser/background/backgroundPage.ts, and the login tab's load in browser/window/loginMode.ts. A static capture's single load has no
+   * strategy and runs none. It is safe to call more than once on one page, because the strategy guards its own installs. Undefined for every strategy whose pages need
+   * nothing before they load.
    */
   prepare?: (page: Page) => Promise<void>;
 

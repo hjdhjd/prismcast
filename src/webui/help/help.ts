@@ -5,12 +5,12 @@
  */
 import { HELP_PIECE_GROUP, panelIdOf } from "../../routes/root/tabGroups.shared.ts";
 import { attributeOf, pageElement } from "../kit/dom.ts";
-import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import { ACTIONS } from "../../routes/kit/clientActions.shared.ts";
 import { HELP_HOME } from "../../routes/root/help/outline.shared.ts";
-import { normalizeChannelName } from "../../utils/channelName.shared.ts";
-import { registerAction } from "../kit/actionRegistry.ts";
+import { normalizeChannelName } from "../../utils/rules/channelName.shared.ts";
+import { registerAction } from "../kit/actions/actionRegistry.ts";
 import { registerSubtabSwitch } from "../tabs/tabs.ts";
-import { requireSelectedTab } from "../kit/selectedTab.ts";
+import { requireSelectedTab } from "../kit/tabs/selectedTab.ts";
 
 /* The view Help shows is the root element's record, as each tab group's selection is: the load's selection records it before the first paint, an address naming
  * a view reaches the switch below through the tabs, and the stylesheet shows the view the record names. The switch marks the view's entry in Help's list and opens

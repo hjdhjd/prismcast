@@ -3,20 +3,20 @@
  * sourceRows.ts: The channel editor's Sources tab: its rows, their Settings, their order and switches, a custom source added or a row removed, and every word
  * the tab derives from them.
  */
-import { ACTIONS, ACTION_ATTRIBUTES } from "../../routes/clientActions.shared.ts";
+import { ACTIONS, ACTION_ATTRIBUTES } from "../../routes/kit/clientActions.shared.ts";
 import { EDITOR_TABS, SOURCES_VIEW_MARKS, generateSourceLines, rankingDetail, sourcesViewWords } from "../../routes/config/channels/editor.shared.ts";
 import { ancestorOf, attributeOf, elementIn, pageElement, placeMarkup } from "../kit/dom.ts";
-import { announceRowMove, createRowReorder, writeRowRanks } from "../kit/rowReorder.ts";
+import { announceRowMove, createRowReorder, writeRowRanks } from "../kit/rankedRows/rowReorder.ts";
 import { CHANNEL_EDITOR_IDS } from "../../routes/config/channels/menus.shared.ts";
 import type { EditorTab } from "../../routes/config/channels/editor.shared.ts";
-import type { SourceBand } from "../../config/health.shared.ts";
-import { channelTable } from "../kit/channelTable.ts";
-import { orderWalk } from "../../config/services.shared.ts";
-import { registerAction } from "../kit/actionRegistry.ts";
+import type { SourceBand } from "../../config/services/health/health.shared.ts";
+import { channelTable } from "../kit/channelTable/channelTable.ts";
+import { orderWalk } from "../../config/services/services.shared.ts";
+import { registerAction } from "../kit/actions/actionRegistry.ts";
 import { setDisclosure } from "../kit/controls.ts";
 import { sourceFieldName } from "../../routes/config/channels/endpoints/crud.shared.ts";
 import { updateSelectorSuggestions } from "./suggestions.ts";
-import { writeAnchorTooltip } from "../kit/serviceList.ts";
+import { writeAnchorTooltip } from "../kit/rankedRows/serviceList.ts";
 
 // The class a removed row takes until the save.
 const REMOVED_CLASS = "source-row-removed";

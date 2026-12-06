@@ -6,11 +6,12 @@
  * whose canonical only the channel store holds raises no issue.
  */
 import { describe, test } from "node:test";
-import { getStoredUserChannels, initializeUserChannels, mutateChannels } from "./userChannels.ts";
+import { initializeUserChannels, mutateChannels } from "./channels/store/loadedChannels.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import type { Channel } from "../types/index.ts";
 import { LOG } from "../utils/index.ts";
 import assert from "node:assert/strict";
+import { getStoredUserChannels } from "./channels/userChannels.ts";
 import { initializeDataDir } from "./paths.ts";
 import os from "node:os";
 import path from "node:path";

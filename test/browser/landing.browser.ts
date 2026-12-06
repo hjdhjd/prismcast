@@ -12,26 +12,27 @@
  * words centered in its pill, and the theme control's choice with the mode it resolves the page to and the theme-color tag that applies in that mode.
  * Each row asserts the page as it stands and reads no script's text, so the same rows judge the page whatever form its scripts take.
  */
-import type * as ComponentsModule from "../../src/routes/components.shared.ts";
+import type * as ComponentsModule from "../../src/routes/kit/components.shared.ts";
 import type * as HandlersModule from "../../src/webui/status/handlers.ts";
 import type * as RenderModule from "../../src/webui/kit/render.ts";
 import type * as ToastModule from "../../src/webui/kit/toast.ts";
 import { CHANNELS_SUBTABS, CHANNELS_SUBTAB_GROUP, CONFIG_SUBTABS, CONFIG_SUBTAB_GROUP, MAIN_TABS, MAIN_TAB_GROUP } from "../../src/routes/root/tabGroups.shared.ts";
 import { PHONE, assertCleanLoad, emulateTouch, openChannelEditor, openRow, pageModule, reachableControls, resolveInPage, settleFrames, useChrome } from
   "./browser.helpers.ts";
-import { ROW_LOCATED_CLASS, ROW_LOCATED_MS } from "../../src/routes/root/rowLanding.shared.ts";
+import { ROW_LOCATED_CLASS, ROW_LOCATED_MS } from "../../src/routes/styles/components/rankedRows.shared.ts";
 import { describe, test } from "node:test";
-import { markSignInNeedsLogin, markSignInVerified, noteChromeLaunchVersion } from "../../src/config/health.ts";
-import { ACTIONS } from "../../src/routes/clientActions.shared.ts";
+import { markSignInNeedsLogin, markSignInVerified } from "../../src/config/services/health/signInHealth.ts";
+import { ACTIONS } from "../../src/routes/kit/clientActions.shared.ts";
 import type { BrowserRow } from "./browser.helpers.ts";
 import { CHANNEL_MENU_IDS } from "../../src/routes/config/channels/menus.shared.ts";
 import type { KeyInput } from "puppeteer-core";
 import { MINIMUM_CHROME_VERSION } from "../../src/routes/root/minimumBrowsers.ts";
-import { SAVE_BAR_RING_ROOM } from "../../src/routes/styles/configuration.ts";
-import { STREAM_HEALTH_COLORS } from "../../src/routes/theme.shared.ts";
+import { SAVE_BAR_RING_ROOM } from "../../src/routes/styles/pages/configuration.ts";
+import { STREAM_HEALTH_COLORS } from "../../src/routes/kit/theme.shared.ts";
 import assert from "node:assert/strict";
 import { createInitialStreamStatus } from "../../src/streaming/statusEmitter.ts";
-import { mutateChannels } from "../../src/config/userChannels.ts";
+import { mutateChannels } from "../../src/config/channels/store/loadedChannels.ts";
+import { noteChromeLaunchVersion } from "../../src/config/services/health/health.ts";
 import path from "node:path";
 import { postJson } from "../helpers/integration.helpers.ts";
 import { readFile } from "node:fs/promises";
@@ -1635,7 +1636,7 @@ describe("the landing page in Chrome", () => {
 
     await using handlers = await pageModule<typeof HandlersModule>(row, "webui/status/handlers.js");
     await using render = await pageModule<typeof RenderModule>(row, "webui/kit/render.js");
-    await using components = await pageModule<typeof ComponentsModule>(row, "routes/components.shared.js");
+    await using components = await pageModule<typeof ComponentsModule>(row, "routes/kit/components.shared.js");
 
     // A stream in each health state the status stream sends, as the server's status names it, the healthy one second. The map's keys are those states, which
     // Object.keys reads as strings.

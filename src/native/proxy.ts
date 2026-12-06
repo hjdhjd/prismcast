@@ -4,17 +4,17 @@
  */
 import { LOG, chromeFetch, formatError, resolveUrl, startTimer, timeoutSignal } from "../utils/index.ts";
 import type { MediaContainer, Nullable } from "../types/index.ts";
-import { buildPrerollEntries, buildPrerollInitUri, commitPrerollBoundary, computePrerollWindow } from "../streaming/preroll.ts";
+import { buildPrerollEntries, buildPrerollInitUri, commitPrerollBoundary, computePrerollWindow } from "../streaming/packaging/preroll.ts";
 import { decryptSegment, deriveIvFromSequence, fetchDecryptionKey, parseExplicitIv } from "./decrypt.ts";
 import { findNamedInitSegment, pruneNamedInitSegments, storeAudioSegment, storeNamedInitSegment, storeSegment, updateAudioPlaylist, updatePlaylist,
   updateVideoPlaylist } from "../streaming/hlsSegments.ts";
-import { CONFIG } from "../config/index.ts";
+import { CONFIG } from "../config/settings/configuration.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { InitSegmentTrack } from "../streaming/registry.ts";
 import type { PipelineShape } from "./probe.ts";
-import type { PlaylistSegmentEntry } from "../streaming/playlistBuilder.ts";
-import type { PrerollVariantKey } from "../streaming/preroll.ts";
-import { buildPlaylist } from "../streaming/playlistBuilder.ts";
+import type { PlaylistSegmentEntry } from "../streaming/packaging/playlistBuilder.ts";
+import type { PrerollVariantKey } from "../streaming/packaging/preroll.ts";
+import { buildPlaylist } from "../streaming/packaging/playlistBuilder.ts";
 import { getStream } from "../streaming/registry.ts";
 import { systemClock } from "homebridge-plugin-utils";
 
@@ -1589,7 +1589,7 @@ async function processAudioStream(ctx: ProxyContext, audio: AudioTrackingState, 
 
 /**
  * Builds a composite playlist with fMP4 preroll entries and an fMP4 relay's real entries. Uses the same compositor and builder as the capture path's
- * generatePlaylist(), ensuring identical windowing behavior (the MAX_PREROLL_IN_WINDOW cap in streaming/preroll.ts, progressive falloff). The DISCONTINUITY
+ * generatePlaylist(), ensuring identical windowing behavior (the MAX_PREROLL_IN_WINDOW cap in streaming/packaging/preroll.ts, progressive falloff). The DISCONTINUITY
  * tag at the preroll-to-real boundary signals the transition between two independently-initialized runs of content, which is spec-compliant per RFC 8216
  * Section 4.3.3.3, and that boundary is also where the relay's own initialization reference is re-emitted. VERSION:7 is used throughout to support EXT-X-MAP.
  * An MPEG-TS relay never reaches here, because its segments cannot follow the preroll's initialization in one window.
@@ -2035,7 +2035,7 @@ export function createNativeProxy(options: NativeProxyOptions): NativeProxy {
       }
 
       // Signal playlist readiness after the first poll completes. Init readiness is a separate signal owned elsewhere: an MPEG-TS source has no separate
-      // initialization segment, so hls.ts signals it the moment the proxy starts, while an fMP4 source's signal comes from the store when this loop's first
+      // initialization segment, so nativeUpgrade.ts signals it the moment the proxy starts, while an fMP4 source's signal comes from the store when this loop's first
       // video initialization lands.
       if(lifecycle.firstPollComplete && !lifecycle.readinessSignaled) {
 
@@ -2383,7 +2383,7 @@ export function createNativeProxy(options: NativeProxyOptions): NativeProxy {
    * polling cadence on a virtual timeline rather than against real timers. Cancellation semantics: stop() flips lifecycle.stopped, and the post-sleep guard
    * catches that flip before issuing the next poll. The in-flight sleep itself is not cancelled - in production a stopped proxy lingers for at most the currently
    * scheduled poll delay, which can be as long as MANIFEST_BACKOFF_CAP once jittered, before the awaiter wakes and exits cleanly. This is the same shape
-   * retryOperation in utils/retry.ts takes, for the same reason.
+   * retryOperation in utils/waits/retry.ts takes, for the same reason.
    *
    * @param delayMs - Delay in milliseconds before the next poll.
    */

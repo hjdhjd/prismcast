@@ -4,7 +4,7 @@
  * and null are leaves, the output is sorted, and the default root is the configuration's defaults.
  */
 import { describe, test } from "node:test";
-import { DEFAULTS } from "../config/userConfig.ts";
+import { DEFAULTS } from "../config/settings/userConfig.ts";
 import assert from "node:assert/strict";
 import { listConfigLeafPaths } from "./configLeaves.helpers.ts";
 

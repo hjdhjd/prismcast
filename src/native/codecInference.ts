@@ -17,7 +17,7 @@ import { systemClock } from "homebridge-plugin-utils";
  *
  * fMP4 segments declare codec information in the moov box of an init segment referenced by #EXT-X-MAP. That path is intentionally out of scope for this module
  * and lives behind a clean extension point: future work can dispatch on the segment's file extension or content type and call parseMoovCodecConfig() from
- * src/streaming/mp4Parser.ts. Resolution is not inferred from TS segments because TS PMT does not carry resolution; recovering it would require parsing the SPS
+ * src/streaming/packaging/mp4Parser.ts. Resolution is not inferred from TS segments because TS PMT does not carry resolution; recovering it would require parsing the SPS
  * NALU inside a video access unit, which is significantly heavier than the PMT-only walk this module performs.
  *
  * On any failure (segment fetch error, malformed TS, unrecognized stream_type) the inference returns null. Codec is informational metadata for the status

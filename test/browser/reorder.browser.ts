@@ -7,7 +7,7 @@
  *
  * The page is served over the page-test catalog (test/helpers/catalog.helpers.ts), and every PrismCast value import is dynamic, after the swap.
  */
-import type * as ModalModule from "../../src/webui/kit/modal.ts";
+import type * as ModalModule from "../../src/webui/kit/dialogs/modal.ts";
 import { describe, test } from "node:test";
 import type { BrowserRow } from "./browser.helpers.ts";
 import type { HTTPRequest } from "puppeteer-core";
@@ -18,11 +18,11 @@ import { usePageTestCatalog } from "../helpers/catalog.helpers.ts";
 usePageTestCatalog();
 
 const { openChannelEditor, openRow, pageModule, resolveInPage, settleFrames, useChrome } = await import("./browser.helpers.ts");
-const { ACTIONS } = await import("../../src/routes/clientActions.shared.ts");
+const { ACTIONS } = await import("../../src/routes/kit/clientActions.shared.ts");
 // The configuration module is held whole, because each row's boot assigns its configuration anew and a name taken from it at import would keep the first.
-const configModule = await import("../../src/config/index.ts");
-const { ROW_LIFT_SHADOW, ROW_SLIDE_EASING, ROW_SLIDE_MS } = await import("../../src/routes/root/rowLanding.shared.ts");
-const { setServiceOrder } = await import("../../src/config/services.ts");
+const configModule = await import("../../src/config/settings/configuration.ts");
+const { ROW_LIFT_SHADOW, ROW_SLIDE_EASING, ROW_SLIDE_MS } = await import("../../src/routes/styles/components/rankedRows.shared.ts");
+const { setServiceOrder } = await import("../../src/config/services/services.ts");
 
 const chrome = useChrome();
 
@@ -374,7 +374,7 @@ describe("services/prompt: the upgrade prompt's list in Chrome", () => {
       assert.deepEqual(await holdNearEdge(row, rowIn("hulu") + " .service-grip", content), { pageStood: true, scrolled: true },
         "the row scrolls the modal's content, and never the page");
 
-      await using modal = await pageModule<typeof ModalModule>(row, "webui/kit/modal.js");
+      await using modal = await pageModule<typeof ModalModule>(row, "webui/kit/dialogs/modal.js");
 
       await row.page.evaluate((module, id) => {
 

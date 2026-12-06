@@ -10,16 +10,19 @@ import type { Express, Request, Response } from "express";
 import { LOG, generateChannelKey, isPlainObject, ownEntry, readTextField, sanitizeString } from "../../../../utils/index.ts";
 import type { ModifyBody, ModifyEntry } from "./browse.shared.ts";
 import { UNSAVED_CHANGE_WARNING, readRequestBody, sendSuccess, sendValidationError } from "../../http/envelope.ts";
-import { enablePredefinedChannels, isHeldChannel, isPredefinedChannel, mutateChannels, removeUserChannel, validateChannelKey,
-  validateChannelUrl } from "../../../../config/userChannels.ts";
-import { findServiceEntries, findServiceEntry, getResolvedChannel, hasAlternativeService, resolveServiceTag } from "../../../../config/services.ts";
+import { findServiceEntries, findServiceEntry, getResolvedChannel, hasAlternativeService, resolveServiceTag } from "../../../../config/services/services.ts";
+import { isHeldChannel, isPredefinedChannel } from "../../../../config/channels/predefinedChannels.ts";
+import { validateChannelKey, validateChannelUrl } from "../../../../config/channels/channelValidation.ts";
 import { MODIFY_ACTIONS } from "./browse.shared.ts";
-import { PREDEFINED_CHANNELS } from "../../../../channels/index.ts";
+import { PREDEFINED_CHANNELS } from "../../../../config/channels/catalog.ts";
 import type { ResolvedChannel } from "../../../../types/index.ts";
 import type { UntrustedBody } from "../../../../types/common.shared.ts";
-import type { UserChannel } from "../../../../config/userChannels.ts";
+import type { UserChannel } from "../../../../config/channels/userChannels.ts";
 import { buildServiceOrderWarning } from "../http/serviceWarning.ts";
-import { plural } from "../../../../utils/words.shared.ts";
+import { enablePredefinedChannels } from "../../../../config/channels/pageState.ts";
+import { mutateChannels } from "../../../../config/channels/store/loadedChannels.ts";
+import { plural } from "../../../../utils/rules/words.shared.ts";
+import { removeUserChannel } from "../../../../config/channels/userChannels.ts";
 import { route } from "../http/handler.ts";
 
 /**

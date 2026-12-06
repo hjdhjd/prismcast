@@ -9,7 +9,7 @@
  * The same graph holds the layers, each module importing its own layer and the layers below it, and is the graph the static route reads from the compiled
  * modules' import lines to name an entry's preload links, which a row holds by compiling every module as the build does and reading each entry's links.
  */
-import { PAGE_ENTRIES, entryTags, setStaticRoot } from "../routes/static.ts";
+import { PAGE_ENTRIES, entryTags, setStaticRoot } from "../routes/endpoints/static.ts";
 import { describe, test } from "node:test";
 import { importGraph, reachable, readBrowserModules, readBuildOptions, sourcePathOf } from "./browserModules.helpers.ts";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";

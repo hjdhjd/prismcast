@@ -5,15 +5,15 @@
 import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, DocumentLoadBudget, GuideLineup, GuideRunOptions, Nullable,
   ProviderModule } from "../../types/index.ts";
 import { LOG, evaluateWithAbort, formatError } from "../../utils/index.ts";
-import { ProfilePickerError, waitPastProfilePicker } from "../../browser/profilePicker.ts";
+import { ProfilePickerError, waitPastProfilePicker } from "../../browser/page/profilePicker.ts";
 import { createProviderChannelCache, dedupeCacheEntries } from "../../browser/tuning/cache.ts";
 import { logAvailableChannels, normalizeChannelName, settleGuideRead, untilSelector, waitOnGuide, walkIntoDraft } from "../../browser/tuning/shared.ts";
-import { CONFIG } from "../../config/index.ts";
-import type { DocumentLoadOptions } from "../../browser/navigation.ts";
+import { CONFIG } from "../../config/settings/configuration.ts";
+import type { DocumentLoadOptions } from "../../browser/page/navigation.ts";
 import type { Page } from "puppeteer-core";
-import type { PersistedLineupChannel } from "../../config/providerLineups.ts";
+import type { PersistedLineupChannel } from "../../config/services/providerLineups.ts";
 import type { ProviderChannelCacheTarget } from "../../browser/tuning/cache.ts";
-import { loadDocument } from "../../browser/navigation.ts";
+import { loadDocument } from "../../browser/page/navigation.ts";
 import { hboSignIn as signIn } from "./signIn.ts";
 import { systemClock } from "homebridge-plugin-utils";
 
@@ -230,10 +230,10 @@ async function readHboChannelRail(page: Page, { clock = systemClock }: GuideRunO
   /* Read the tiles until the count of those the read keeps has held for the settle's quiet window. The wait above resolves the instant the FIRST anchor appears, while
    * the IntersectionObserver-driven lazy load is still filling in tiles, so a read taken at that moment can be non-empty yet partial - and the cache population
    * downstream trusts a settled read to BE the current rail, so a partial read would shrink the cache on ordinary tuning traffic. A wait that gives up answers what it
-   * last read, unmarked. A tune races the whole playback initialization against setup.ts's 45-second deadline. On a page with no profile screen this read's worst case
-   * - the section wait and the settle each at the video timeout, and the five-second tile wait - leaves that deadline room. A page that shows the screen adds the
-   * passes the wait races, each bounded by its own ceilings and a load back under the navigation timeout, and the section wait taken again after each,
-   * which together can outrun the deadline; the deadline then ends the tune as it ends any overrun, and a pass that fails ends it sooner on its own error.
+   * last read, unmarked. A tune races the whole playback initialization against channelPlayback.ts's 45-second deadline. On a page with no profile screen this read's
+   * worst case - the section wait and the settle each at the video timeout, and the five-second tile wait - leaves that deadline room. A page that shows the screen adds
+   * the passes the wait races, each bounded by its own ceilings and a load back under the navigation timeout, and the section wait taken again after each, which together
+   * can outrun the deadline; the deadline then ends the tune as it ends any overrun, and a pass that fails ends it sooner on its own error.
    */
   const { rows: channels, settled } = await settleGuideRead({ clock, describe: "the HBO Max channel rail to fill in", page,
     read: async (): Promise<{ name: string; watchPath: string }[]> => readHboRailTiles(page, HBO_RAIL_SELECTOR) });

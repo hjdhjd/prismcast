@@ -2,7 +2,7 @@
  *
  * minimumBrowsers.ts: The oldest browsers the webUI supports, declared once.
  */
-import { html } from "../../utils/markup.shared.ts";
+import { html } from "../../utils/rules/markup.shared.ts";
 
 // The oldest Safari release the webUI supports.
 export const MINIMUM_SAFARI_VERSION = "27.2";

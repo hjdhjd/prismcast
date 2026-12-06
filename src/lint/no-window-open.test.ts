@@ -1,7 +1,7 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * no-window-open.test.ts: The reference rows for the no-window-open rule, run through ESLint's RuleTester under the TypeScript parser, each row linted as the
- * tab-selection module, which opens the shared window's pages. The rows hold each form the rule refuses - the open of window, globalThis or self, called or
+ * tabs.ts module, which opens the shared window's pages. The rows hold each form the rule refuses - the open of window, globalThis or self, called or
  * read, dotted or bracketed, an open destructured from one of them, and a bare open that no declaration binds, left unresolved or resolved to a global with no
  * definition in the source - and each form it leaves alone: an open the source imports or declares, another object's open, a neighboring property, and a string
  * of code.
@@ -27,8 +27,8 @@ const ruleTester = new RuleTester({
 
 const rule = rules["no-window-open"]!;
 
-// The file the rows are linted as: the tab-selection module, which opens the shared window's pages.
-const TAB_SELECTION = "/abs/path/to/src/browser/tabSelection.ts";
+// The file the rows are linted as: the tabs.ts module, which opens the shared window's pages.
+const TAB_SELECTION = "/abs/path/to/src/browser/window/tabs.ts";
 
 describe("prismcast/no-window-open", () => {
 

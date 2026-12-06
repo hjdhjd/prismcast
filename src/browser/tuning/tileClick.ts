@@ -4,9 +4,9 @@
  */
 import type { ChannelSelectionProfile, ChannelSelectorResult, ChannelStrategyEntry, ClickTarget, GuideRunOptions, Nullable } from "../../types/index.ts";
 import { LOG, evaluateWithAbort } from "../../utils/index.ts";
-import { CONFIG } from "../../config/index.ts";
+import { CONFIG } from "../../config/settings/configuration.ts";
 import type { Page } from "puppeteer-core";
-import { clickAtPoint } from "../pointerClick.ts";
+import { clickAtPoint } from "../page/pointerClick.ts";
 import { resolveMatchSelector } from "./shared.ts";
 import { systemClock } from "homebridge-plugin-utils";
 

@@ -9,11 +9,11 @@ import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel,
   ProviderModule } from "../../types/index.ts";
 import { LOG, evaluateWithAbort, pollUntil, withEvaluateBound } from "../../utils/index.ts";
 import { buildDiscoveredChannelsFromCache, createProviderChannelCache, dedupeCacheEntries } from "../../browser/tuning/cache.ts";
-import { CONFIG } from "../../config/index.ts";
+import { CONFIG } from "../../config/settings/configuration.ts";
 import type { Page } from "puppeteer-core";
 import type { ProviderChannelCacheTarget } from "../../browser/tuning/cache.ts";
-import { isPageWaitError } from "../../browser/pageWait.ts";
-import { logAutoDismiss } from "../../browser/consent.ts";
+import { isPageWaitError } from "../../browser/page/pageWait.ts";
+import { logAutoDismiss } from "../../browser/page/consent.ts";
 import { fiosSignIn as signIn } from "./signIn.ts";
 import { systemClock } from "homebridge-plugin-utils";
 

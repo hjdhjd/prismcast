@@ -6,12 +6,12 @@
  * words of the summary's user count and of the Quick Actions toggles' counts, which the server's first render and the page's channel table write as each patch
  * lands, and the Channels tab's data blocks, each named with its wire type, which the server writes into the page and the page's channel features read.
  */
-import { escapeHtml, html } from "../../../utils/markup.shared.ts";
-import type { CheckboxCount } from "../../components.shared.ts";
-import type { DataBlock } from "../../dataBlock.shared.ts";
-import type { Markup } from "../../../utils/markup.shared.ts";
-import { channelDisplayHtml } from "../../components.shared.ts";
-import { safeUrl } from "../../../utils/webUrl.shared.ts";
+import { escapeHtml, html } from "../../../utils/rules/markup.shared.ts";
+import type { CheckboxCount } from "../../kit/components.shared.ts";
+import type { DataBlock } from "../../kit/dataBlock.shared.ts";
+import type { Markup } from "../../../utils/rules/markup.shared.ts";
+import { channelDisplayHtml } from "../../kit/components.shared.ts";
+import { safeUrl } from "../../../utils/rules/webUrl.shared.ts";
 
 /**
  * What every channel's display row id starts with, ahead of the channel's key, by which the page tells the table's channel rows from its other rows and reads a

@@ -2,61 +2,67 @@
  *
  * app.ts: Express application builder for PrismCast.
  */
-import { CONFIG, displayConfiguration, initializeConfiguration, setConfigurationWriteObserver, validateConfiguration } from "./config/index.ts";
-import type { ChangeRejection, ConfigChange } from "./config/reactivity.ts";
+import { CONFIG, displayConfiguration, initializeConfiguration, setConfigurationWriteObserver, validateConfiguration } from "./config/settings/configuration.ts";
+import type { ChangeRejection, ConfigChange } from "./config/settings/reactivity.ts";
 import type { Config, LoggingConfig, Nullable } from "./types/index.ts";
 import type { Express, Request, RequestHandler, Response } from "express";
 import type { IncomingMessage, Server } from "node:http";
-import { LOG, assertNever, createMorganStream, formatError, formatTimestamp, getCurrentPattern, getPackageVersion, isDebugLogging, resolveFFmpegPath,
+import { LOG, assertNever, createMorganStream, formatError, formatTimestamp, getCurrentPattern, getPackageVersion, isDebugLogging, isGracefulShutdown, resolveFFmpegPath,
   setConsoleLogging, setUpdateCheckObserver, startUpdateChecking, stopUpdateChecking } from "./utils/index.ts";
-import { applyServiceOrderPicks, armFlaggedRowReading, checkLinkedSites, requestLoginCheck, resumeRequestedReads, setAutomaticLoginCheckObserver,
-  setLoginCheckObserver, startPrecaching } from "./browser/precaching.ts";
-import { armSessionRenewal, resumeSessionRenewal } from "./browser/sessionRenewal.ts";
-import { cleanupIdleStreams, serviceStreamReader } from "./streaming/hls.ts";
-import { clearStreamLimits, setServiceStreamReader } from "./config/demotion.ts";
-import { createBrowserAdapter, defaultBrowserAdapterPorts, ensureDataDirectory, getBrowserInstance, getCurrentBrowser, installBrowserAdapter, isGracefulShutdown,
-  isLoginOnScreen, killStaleChrome, setLoginModeEndObserver, startBrowserRestartChecking, startStalePageCleanup, stopBrowserRestartChecking,
-  stopStalePageCleanup } from "./browser/index.ts";
+import { applyServiceOrderPicks, checkLinkedSites, requestLoginCheck, resumeRequestedReads, startPrecaching } from "./browser/background/precaching.ts";
+import { armSessionRenewal, resumeSessionRenewal } from "./browser/background/sessionRenewal.ts";
+import { cleanupIdleStreams, serviceStreamReader } from "./streaming/capacity.ts";
+import { clearStreamLimits, setServiceStreamReader } from "./config/services/demotion.ts";
+import { createBrowserAdapter, defaultBrowserAdapterPorts } from "./browser/chrome/browserAdapter.ts";
 import { ensureAllMigrated, snapshotAllForRelease } from "./config/persistence.ts";
-import { ensureLearnedPrerollVariants, generatePreroll } from "./streaming/preroll.ts";
-import { getDebugEnv, getLogFilePath } from "./config/paths.ts";
-import { getDefinedSourceKeys, initializeUserChannels, setChannelsWriteObserver } from "./config/userChannels.ts";
-import { initializeFileLogger, setMaxLogSize } from "./utils/fileLogger.ts";
-import { initializeUserProfiles, subscribeToProfileWrites } from "./config/userProfiles.ts";
-import { installAutomaticLoginTrigger, noteAutomaticLoginCheck, setAutomaticLoginStopObserver } from "./browser/automaticLogin.ts";
+import { ensureDataDirectory, getDebugEnv, getLogFilePath } from "./config/paths.ts";
+import { ensureLearnedPrerollVariants, generatePreroll } from "./streaming/packaging/preroll.ts";
+import { getBrowserInstance, getCurrentBrowser, installBrowserAdapter } from "./browser/chrome/browserAccess.ts";
+import { initializeFileLogger, setMaxLogSize } from "./utils/logging/fileLogger.ts";
+import { initializeUserChannels, setChannelsWriteObserver } from "./config/channels/store/loadedChannels.ts";
+import { initializeUserProfiles, subscribeToProfileWrites } from "./config/profiles/userProfiles.ts";
+import { installAutomaticLoginTrigger, noteAutomaticLoginCheck, setAutomaticLoginStopObserver } from "./browser/background/automaticLogin/automaticLogin.ts";
 import { installLoginAlertBridge, refreshLoginAlert, reportLoginCheck } from "./routes/root/loginAlert.ts";
-import { installOverviewFactsBridge, refreshOverviewFacts } from "./routes/root/overviewFacts.ts";
+import { installOverviewFactsBridge, refreshOverviewFacts } from "./routes/root/overview/overviewFacts.ts";
 import { installTvEverywhereLoginTrigger, noteTvEverywhereLoginWindowEnd, retryTvEverywhereLogins,
-  setTvEverywhereLoginStopObserver } from "./browser/tvEverywhereLogin.ts";
-import { loadHealthState, noteChromeLaunchVersion } from "./config/health.ts";
-import { recheckCaptureCapability, verifyCaptureSystem } from "./streaming/setup.ts";
-import { requestCookieCarry, startCookieCarrying, stopCookieCarrying } from "./browser/cookieCarry.ts";
+  setTvEverywhereLoginStopObserver } from "./browser/background/tvEverywhereLogin.ts";
+import { isLoginOnScreen, setLoginModeEndObserver } from "./browser/window/loginMode.ts";
+import { recheckCaptureCapability, verifyCaptureSystem } from "./streaming/setup/captureProbe.ts";
+import { requestCookieCarry, startCookieCarrying, stopCookieCarrying } from "./browser/chrome/cookieCarry.ts";
 import { runExitSequence, setBackgroundServices, setMainServer } from "./exitSequence.ts";
-import { setAutomaticLoginListObserver, setServiceOrderObserver } from "./config/services.ts";
-import { startPretunePolling, stopPretunePolling } from "./streaming/pretune.ts";
-import { startShowInfoPolling, stopShowInfoPolling } from "./streaming/showInfo.ts";
-import type { CliOverrides } from "./config/index.ts";
+import { setAutomaticLoginCheckObserver, setLoginCheckObserver } from "./browser/background/loginCheck/providerCheck.ts";
+import { setAutomaticLoginListObserver, setServiceOrderObserver } from "./config/services/services.ts";
+import { startBrowserRestartChecking, stopBrowserRestartChecking } from "./browser/chrome/browserRestart.ts";
+import { startPretunePolling, stopPretunePolling } from "./streaming/dvr/pretune.ts";
+import { startShowInfoPolling, stopShowInfoPolling } from "./streaming/dvr/showInfo.ts";
+import { startStalePageCleanup, stopStalePageCleanup } from "./browser/window/managedPages.ts";
+import type { CliOverrides } from "./config/settings/configuration.ts";
 import type { EventEmitter } from "node:events";
 import type { ParsedArgs } from "./index.ts";
 import type { StreamOptions } from "morgan";
-import { attachCdpUpgradeHandler } from "./routes/cdp.ts";
+import { armFlaggedRowReading } from "./browser/background/loginCheck/pageReading.ts";
+import { attachCdpUpgradeHandler } from "./routes/endpoints/cdp.ts";
 import { claimInstanceSlot } from "./instanceSlot.ts";
 import compression from "compression";
 import express from "express";
 import { getAllStreams } from "./streaming/registry.ts";
+import { getDefinedSourceKeys } from "./config/channels/userChannels.ts";
 import { installHealthBridge } from "./routes/config/channels/healthBridge.ts";
-import { installRequestPipeline } from "./routes/requestPipeline.ts";
-import { loadProviderLineups } from "./config/providerLineups.ts";
-import { loadResumeState } from "./streaming/hlsResume.ts";
+import { installRequestPipeline } from "./routes/http/requestPipeline.ts";
+import { killStaleChrome } from "./browser/chrome/chromeProcesses.ts";
+import { loadHealthState } from "./config/services/health/healthFile.ts";
+import { loadProviderLineups } from "./config/services/providerLineups.ts";
+import { loadResumeState } from "./streaming/packaging/hlsResume.ts";
 import morgan from "morgan";
-import { registerConfigChangeHandler } from "./config/reactivity.ts";
+import { noteChromeLaunchVersion } from "./config/services/health/health.ts";
+import { registerConfigChangeHandler } from "./config/settings/reactivity.ts";
 import { runConsistencyProbeAtStartup } from "./config/consistencyProbe.ts";
-import { setupRoutes } from "./routes/index.ts";
-import { snapshotStreamSettings } from "./config/streamSettings.ts";
-import { startHdhrServer } from "./hdhr/index.ts";
+import { setupRoutes } from "./routes/setup.ts";
+import { snapshotStreamSettings } from "./config/settings/streamSettings.ts";
+import { startHdhrServer } from "./hdhr/emulation.ts";
 import { systemClock } from "homebridge-plugin-utils";
 import { terminateStream } from "./streaming/lifecycle.ts";
-import { validateProfiles } from "./config/profiles.ts";
+import { validateProfiles } from "./config/profiles/profiles.ts";
 
 // The repeating callback timer the idle stream cleanup runs on, armed through the port and disposed through its handle.
 let idleCleanupInterval: Nullable<Disposable> = null;
@@ -396,7 +402,7 @@ function buildApp(): Express {
   // and a logged request's time includes reading its body.
   app.use(createRequestLogger(createMorganStream()));
 
-  // The body parsers, every HTTP endpoint and the error handling, in the one order the e2e harness and the unit apps share.
+  // The body parsers, every HTTP endpoint and the error handling, in the one order the integration harness and the unit apps share.
   installRequestPipeline(app, setupRoutes);
 
   return app;
@@ -820,7 +826,7 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
    * requested-read queue ahead of the picks waiting there and behind any read holding the guard, and its request starts the run, which also runs the picks the
    * login session held back. The TV Everywhere login clears the TV provider notes of the subject the session was for and drops the provider checks it was waiting on for
    * that subject, whose own login check answers instead. A cookie carry comes last, so a sign-in the session kept in session cookies is persistent ahead of the
-   * schedule's next tick. Composition-root wiring - login.ts stays free of discovery, renewal, TV Everywhere login and carry knowledge.
+   * schedule's next tick. Composition-root wiring - loginMode.ts stays free of discovery, renewal, TV Everywhere login and carry knowledge.
    */
   setLoginModeEndObserver(({ service, url }): void => {
 

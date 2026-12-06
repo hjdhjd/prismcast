@@ -3,29 +3,29 @@
  * editor.ts: The channel editor: the form the server builds for a channel, opened in the one editor shell and loaded again on its row's new render, its tabs, its
  * close and the question a changed form asks first, and the saves that submit it or revert the channel.
  */
-import { ACTIONS, ACTION_ATTRIBUTES } from "../../routes/clientActions.shared.ts";
+import { ACTIONS, ACTION_ATTRIBUTES } from "../../routes/kit/clientActions.shared.ts";
 import type { ChannelEditForm, ChannelSave } from "../../routes/config/channels/endpoints/crud.shared.ts";
-import { MODIFIED_DOT_CLASS, RESET_BUTTON_CLASS } from "../../routes/components.shared.ts";
+import { MODIFIED_DOT_CLASS, RESET_BUTTON_CLASS } from "../../routes/kit/components.shared.ts";
 import { ancestorOf, attributeOf, elementIn, pageElement } from "../kit/dom.ts";
-import { askDiscardChanges, unsavedChangesSentence } from "../kit/question.ts";
+import { askDiscardChanges, unsavedChangesSentence } from "../kit/dialogs/question.ts";
 import { channelRestoredWords, landChannelsUndo } from "./tags.ts";
 import { channelRoute, erroredControlName, isSourceFieldName, sourceFieldName } from "../../routes/config/channels/endpoints/crud.shared.ts";
-import { channelTable, editFormBaseline, registerEditFormLoader } from "../kit/channelTable.ts";
-import { compareTags, joinTagField } from "../../config/userChannels.shared.ts";
+import { channelTable, editFormBaseline, registerEditFormLoader } from "../kit/channelTable/channelTable.ts";
+import { compareTags, joinTagField } from "../../config/channels/userChannels.shared.ts";
 import { expandedSourceRows, formOf, refreshSourcesView, serviceAnchored, setSourceSettings, sourceRowsOf, suggestForSourceRow } from "./sourceRows.ts";
 import { failedRequestSentence, failureOutcomes, fieldSentencesOf, landedMessage, refusalSentence, requestAnswer, requestOutcome, sendBodiless,
   sendJson } from "../kit/answers.ts";
-import { markTabs, stepTabBar } from "../kit/subtabs.ts";
+import { markTabs, stepTabBar } from "../kit/tabs/subtabs.ts";
 import { saveTagDropdownIfChanged, tagDropdownKey } from "./tagDropdown.ts";
 import { CHANNEL_EDITOR_IDS } from "../../routes/config/channels/menus.shared.ts";
-import type { ChannelPatch } from "../kit/channelTable.ts";
+import type { ChannelPatch } from "../kit/channelTable/channelTable.ts";
 import { EDITOR_TABS } from "../../routes/config/channels/editor.shared.ts";
 import type { EditorTab } from "../../routes/config/channels/editor.shared.ts";
 import { FOOT_HEIGHT_PROPERTY } from "../../routes/config/vocabulary.shared.ts";
-import type { Markup } from "../../utils/markup.shared.ts";
+import type { Markup } from "../../utils/rules/markup.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { QUESTION_IDS } from "../../routes/root/question.shared.ts";
-import type { Question } from "../kit/question.ts";
+import type { Question } from "../kit/dialogs/question.ts";
 import type { TabGroup } from "../../routes/root/tabGroups.shared.ts";
 import type { UndoableAnswer } from "../../routes/config/http/envelope.shared.ts";
 import { dropdowns } from "../kit/dropdowns.ts";
@@ -35,7 +35,7 @@ import { keepHeightProperty } from "../kit/heightProperty.ts";
 import { panelIdOf } from "../../routes/root/tabGroups.shared.ts";
 import { pressedAction } from "../kit/undo.ts";
 import { processServiceDisplays } from "../kit/render.ts";
-import { registerAction } from "../kit/actionRegistry.ts";
+import { registerAction } from "../kit/actions/actionRegistry.ts";
 import { resetToDefault } from "../kit/controls.ts";
 import { rowSavesOf } from "./inlineEdit.ts";
 import { showServiceOrderWarning } from "../services/saveQueue.ts";

@@ -5,11 +5,11 @@
  * shows, which the server's channel table and the page's Browse read too and Help's guide to a channel's sources quotes.
  */
 import type { TabBarNames, TabGroup } from "../../root/tabGroups.shared.ts";
-import { escapeHtml, html, joinMarkup } from "../../../utils/markup.shared.ts";
-import type { Markup } from "../../../utils/markup.shared.ts";
+import { escapeHtml, html, joinMarkup } from "../../../utils/rules/markup.shared.ts";
+import type { Markup } from "../../../utils/rules/markup.shared.ts";
 import type { Nullable } from "../../../types/common.shared.ts";
-import type { SourceBand } from "../../../config/health.shared.ts";
-import { plural } from "../../../utils/words.shared.ts";
+import type { SourceBand } from "../../../config/services/health/health.shared.ts";
+import { plural } from "../../../utils/rules/words.shared.ts";
 
 /**
  * The channel editor's tabs: their ids in the order the bar shows them and the names its tab bar's markup carries, which the server's editor writes and the

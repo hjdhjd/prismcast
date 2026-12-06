@@ -3,15 +3,15 @@
  * login.ts: The page's login client: a login started for a source or a service, a login alert dismissed, and login mode ended from the login box or from Service
  * Setup's login step.
  */
-import type { LoginDismissBody, LoginModeStatus, LoginStartBody } from "../../routes/auth.shared.ts";
+import type { LoginDismissBody, LoginModeStatus, LoginStartBody } from "../../routes/endpoints/auth.shared.ts";
 import { attributeOf, pageElement } from "../kit/dom.ts";
 import { postJson, readBody, requestAnswer, sendBodiless } from "../kit/answers.ts";
-import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import { ACTIONS } from "../../routes/kit/clientActions.shared.ts";
 import { LOGIN_DIALOG_ID } from "../../routes/root/dialogs.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { dropdowns } from "../kit/dropdowns.ts";
-import { modalDialog } from "../kit/modal.ts";
-import { registerAction } from "../kit/actionRegistry.ts";
+import { modalDialog } from "../kit/dialogs/modal.ts";
+import { registerAction } from "../kit/actions/actionRegistry.ts";
 import { showToast } from "../kit/toast.ts";
 import { startPolling } from "./poll.ts";
 

@@ -22,12 +22,12 @@ import type { FiosEntitlement, FiosLineupRead, FiosLineupRow } from "./tuning.ts
 import { afterEach, describe, test } from "node:test";
 import { fiosProvider, readFiosLineup } from "./tuning.ts";
 import { firstOf, makeFakePage, registeredScript, rowClock, withDocument } from "../../testing.helpers.ts";
-import { CONFIG } from "../../config/index.ts";
+import { CONFIG } from "../../config/settings/configuration.ts";
 import assert from "node:assert/strict";
-import { getProfileForUrl } from "../../config/profiles.ts";
-import { getStrategyPreparer } from "../../browser/channelSelection.ts";
+import { getProfileForUrl } from "../../config/profiles/profiles.ts";
+import { getStrategyPreparer } from "../../browser/tuning/channelSelection.ts";
 import { setImmediate as immediate } from "node:timers/promises";
-import { makeProfile } from "../../config/profiles.helpers.ts";
+import { makeProfile } from "../../config/profiles/profiles.helpers.ts";
 import { readFiosSessionExpiry } from "./signIn.ts";
 
 /**

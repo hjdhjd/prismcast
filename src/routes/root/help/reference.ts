@@ -8,7 +8,7 @@ import { HARDWARE_ACCELERATION_GLYPH } from "../../../streaming/codec.shared.ts"
 import type { HelpPiece } from "./piece.ts";
 import type { HelpPiecesOf } from "./outline.shared.ts";
 import { generateProfileGroups } from "../../config/channels/table.ts";
-import { getProfiles } from "../../../config/profiles.ts";
+import { getProfiles } from "../../../config/profiles/profiles.ts";
 
 /**
  * Writes the Reference section's pieces.

@@ -2,14 +2,14 @@
  *
  * format.ts: Formatting utilities for PrismCast.
  */
-import { agreeing, plural } from "./words.shared.ts";
+import { agreeing, plural } from "./rules/words.shared.ts";
 import type { Nullable } from "../types/index.ts";
 import { systemClock } from "homebridge-plugin-utils";
 
 // The formatters the page shares with the server live in the shared word and rate files, and are re-exported here so the server's callers read every formatter
 // from one place.
-export { capitalize, formatDuration } from "./words.shared.ts";
-export { formatResolutionLabel } from "./rates.shared.ts";
+export { capitalize, formatDuration } from "./rules/words.shared.ts";
+export { formatResolutionLabel } from "./rules/rates.shared.ts";
 
 /**
  * Formats the current date and time as a log timestamp string: `yyyy/mm/dd hh:mm:ss.mmm AM/PM`. Uses 12-hour time with decimalized seconds and AM/PM.

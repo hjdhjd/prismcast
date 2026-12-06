@@ -5,12 +5,12 @@
 import type { Express, Request, Response } from "express";
 import { availabilityMoved, readAvailability } from "./service.ts";
 import type { ChannelsRestored } from "./restore.shared.ts";
-import type { ChannelsWriteRecord } from "../../../../config/userChannels.ts";
+import type { ChannelsWriteRecord } from "../../../../config/channels/store/writeRecords.ts";
 import { LOG } from "../../../../utils/index.ts";
 import { M3U_FIELDS } from "../http/playlistHint.ts";
-import { getCanonicalKey } from "../../../../config/services.ts";
+import { getCanonicalKey } from "../../../../config/services/services.ts";
 import { readSignedRecord } from "../../http/signedRecord.ts";
-import { restoreChannelsWrite } from "../../../../config/userChannels.ts";
+import { restoreChannelsWrite } from "../../../../config/channels/store/undo.ts";
 import { route } from "../http/handler.ts";
 import { sendSuccess } from "../../http/envelope.ts";
 

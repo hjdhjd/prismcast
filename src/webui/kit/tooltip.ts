@@ -3,7 +3,7 @@
  * tooltip.ts: The tooltip a touch screen shows under an icon button, naming it where the browser draws no hover text of its own.
  */
 import type { Nullable } from "../../types/common.shared.ts";
-import { TOUCH_TOOLTIP_CLASS } from "../../routes/components.shared.ts";
+import { TOUCH_TOOLTIP_CLASS } from "../../routes/kit/components.shared.ts";
 
 /* Where the primary input cannot hover, as on an iPad, the page appends one manual popover carrying the tooltip's class to the body and shows it at each hover of
  * an icon button that carries a label, naming the button by its title, else its aria-label. A tap's hover starts at the compatibility mouseover the browser sends

@@ -4,12 +4,12 @@
  */
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
 import type { Clock } from "homebridge-plugin-utils";
-import { LOG } from "./logger.ts";
+import { LOG } from "./logging/logger.ts";
 import type { Nullable } from "../types/index.ts";
-import { formatError } from "./errors.ts";
+import { formatError } from "./errors/errors.ts";
 import packageJson from "../../package.json" with { type: "json" };
 import { tellObserver } from "./observer.ts";
-import { timeoutSignal } from "./delay.ts";
+import { timeoutSignal } from "./waits/delay.ts";
 
 // Package name for npm registry lookups.
 const NPM_PACKAGE_NAME = "prismcast";

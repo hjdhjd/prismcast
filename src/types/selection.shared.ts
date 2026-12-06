@@ -5,7 +5,7 @@
 
 /**
  * Standardized output shape for a channel discovered from a provider's guide. Produced by each provider's discoverChannels implementation and returned as
- * a JSON array from the GET /services/:slug/channels endpoint. Mirrors the shape of channel definitions in channels/index.ts so discovery output can be
+ * a JSON array from the GET /services/:slug/channels endpoint. Mirrors the shape of channel definitions in config/channels/catalog.ts so discovery output can be
  * used directly to populate new entries.
  */
 export interface DiscoveredChannel {
@@ -21,7 +21,7 @@ export interface DiscoveredChannel {
   // category) and the verifier (to confirm a captured URL's call sign belongs to the expected category set). Omitted for entries that are not category members.
   categorySelector?: string;
 
-  // The value to use as channelSelector in channels/index.ts for tuning to this channel. Always present. For most channels this equals name. For Hulu affiliates
+  // The value to use as channelSelector in config/channels/catalog.ts for tuning to this channel. Always present. For most channels this equals name. For Hulu affiliates
   // this is the network name. For YTTV affiliates this is the network name. For Fox FOXD2C entries this is the internal call sign.
   channelSelector: string;
 

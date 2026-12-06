@@ -26,8 +26,8 @@ const ruleTester = new RuleTester({
 const rule = rules["capture-entry-only"]!;
 
 // The files the rows are linted as: a PrismCast module, an integration suite outside src/, and a file inside the capture module.
-const BROWSER = "/abs/path/to/src/browser/tabCapture.ts";
-const SUITE = "/abs/path/to/test/e2e/streaming/capture.test.ts";
+const BROWSER = "/abs/path/to/src/browser/window/tabCapture.ts";
+const SUITE = "/abs/path/to/test/integration/streaming/capture.test.ts";
 const RECORDING = "/abs/path/to/src/capture/recording.ts";
 
 describe("prismcast/capture-entry-only", () => {
@@ -38,13 +38,13 @@ describe("prismcast/capture-entry-only", () => {
 
       invalid: [],
       valid: [
-        { code: "import { startTabCapture } from \"../capture/index.ts\";", filename: BROWSER },
-        { code: "import type { CaptureStream } from \"../capture/index.ts\";", filename: BROWSER },
-        { code: "export { launchWithCaptureExtension } from \"../capture/index.ts\";", filename: BROWSER },
-        { code: "export type { CaptureStream } from \"../capture/index.ts\";", filename: BROWSER },
-        { code: "export * from \"../capture/index.ts\";", filename: BROWSER },
-        { code: "const capture = await import(\"../capture/index.ts\");", filename: BROWSER },
-        { code: "type Capture = typeof import(\"../capture/index.ts\");", filename: BROWSER },
+        { code: "import { startTabCapture } from \"../../capture/index.ts\";", filename: BROWSER },
+        { code: "import type { CaptureStream } from \"../../capture/index.ts\";", filename: BROWSER },
+        { code: "export { launchWithCaptureExtension } from \"../../capture/index.ts\";", filename: BROWSER },
+        { code: "export type { CaptureStream } from \"../../capture/index.ts\";", filename: BROWSER },
+        { code: "export * from \"../../capture/index.ts\";", filename: BROWSER },
+        { code: "const capture = await import(\"../../capture/index.ts\");", filename: BROWSER },
+        { code: "type Capture = typeof import(\"../../capture/index.ts\");", filename: BROWSER },
         { code: "import { startTabCapture } from \"../../src/capture/index.ts\";", filename: SUITE.replace("/streaming", "") }
       ]
     });
@@ -57,8 +57,8 @@ describe("prismcast/capture-entry-only", () => {
 
       invalid: [],
       valid: [
-        { code: "import { LOG } from \"../utils/index.ts\";", filename: BROWSER },
-        { code: "import { x } from \"../capturer/index.ts\";", filename: BROWSER },
+        { code: "import { LOG } from \"../../utils/index.ts\";", filename: BROWSER },
+        { code: "import { x } from \"../../capturer/index.ts\";", filename: BROWSER },
         { code: "import { launch } from \"puppeteer-core\";", filename: BROWSER },
         { code: "declare const name: string; const loaded = await import(name);", filename: BROWSER },
         { code: "import { startCaptureServer } from \"./launch/server.ts\";", filename: RECORDING }
@@ -71,14 +71,14 @@ describe("prismcast/capture-entry-only", () => {
     ruleTester.run("capture-entry-only", rule, {
 
       invalid: [
-        { code: "import { startCaptureServer } from \"../capture/launch/server.ts\";",
-          errors: [{ data: { source: "../capture/launch/server.ts" }, messageId: "internalImport" }], filename: BROWSER },
-        { code: "import type { Hello } from \"../capture/protocol.ts\";", errors: [{ messageId: "internalImport" }], filename: BROWSER },
-        { code: "export { startTabCapture } from \"../capture/recording.ts\";", errors: [{ messageId: "internalImport" }], filename: BROWSER },
-        { code: "export * from \"../capture/launch/launcher.ts\";", errors: [{ messageId: "internalImport" }], filename: BROWSER },
-        { code: "const extension = await import(\"../capture/launch/extension.ts\");", errors: [{ messageId: "internalImport" }], filename: BROWSER },
-        { code: "type Hello = import(\"../capture/protocol.ts\").Hello;", errors: [{ messageId: "internalImport" }], filename: BROWSER },
-        { code: "import { x } from \"../capture\";", errors: [{ messageId: "internalImport" }], filename: BROWSER },
+        { code: "import { startCaptureServer } from \"../../capture/launch/server.ts\";",
+          errors: [{ data: { source: "../../capture/launch/server.ts" }, messageId: "internalImport" }], filename: BROWSER },
+        { code: "import type { Hello } from \"../../capture/protocol.ts\";", errors: [{ messageId: "internalImport" }], filename: BROWSER },
+        { code: "export { startTabCapture } from \"../../capture/recording.ts\";", errors: [{ messageId: "internalImport" }], filename: BROWSER },
+        { code: "export * from \"../../capture/launch/launcher.ts\";", errors: [{ messageId: "internalImport" }], filename: BROWSER },
+        { code: "const extension = await import(\"../../capture/launch/extension.ts\");", errors: [{ messageId: "internalImport" }], filename: BROWSER },
+        { code: "type Hello = import(\"../../capture/protocol.ts\").Hello;", errors: [{ messageId: "internalImport" }], filename: BROWSER },
+        { code: "import { x } from \"../../capture\";", errors: [{ messageId: "internalImport" }], filename: BROWSER },
         { code: "import { x } from \"../../../src/capture/recording.ts\";", errors: [{ messageId: "internalImport" }], filename: SUITE }
       ],
       valid: []

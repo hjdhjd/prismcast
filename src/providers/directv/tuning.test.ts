@@ -23,15 +23,15 @@ import type { FakePage, PauseSettle } from "../../testing.helpers.ts";
 import { LOG, extractDomain, formatProseDuration, registerAbortController, runWithStreamContext, unregisterAbortController } from "../../utils/index.ts";
 import { afterEach, describe, test } from "node:test";
 import { loadedUrlsOf, makeFakePage, mockPagePauses, nthOf, rowClock } from "../../testing.helpers.ts";
-import { CONFIG } from "../../config/index.ts";
+import { CONFIG } from "../../config/settings/configuration.ts";
 import type { Clock } from "homebridge-plugin-utils";
-import { NAVIGATION_RELEASE_MARGIN_MS } from "../../browser/navigation.ts";
+import { NAVIGATION_RELEASE_MARGIN_MS } from "../../browser/page/navigation.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { directvProvider } from "./tuning.ts";
-import { getProviderForDomain } from "../../browser/channelSelection.ts";
+import { getProviderForDomain } from "../../browser/tuning/channelSelection.ts";
 import { setImmediate as immediate } from "node:timers/promises";
-import { makeProfile } from "../../config/profiles.helpers.ts";
+import { makeProfile } from "../../config/profiles/profiles.helpers.ts";
 
 // The guide URL discovery loads and the logo click fallback opens.
 const DIRECTV_GUIDE_URL = "https://stream.directv.com/guide";

@@ -6,28 +6,32 @@
  * exercised end-to-end by the panel route handlers; we test only that they return non-empty strings and include the expected key fragments rather than diffing
  * the full markup.
  */
-import { CHANNEL_KEY_PATTERN, getActiveTagVocabulary, getChannelEffectiveTags, getChannelListing, initializeUserChannels, mutateChannels, setTagRegistry,
-  transformChannelTags } from "../../../config/userChannels.ts";
 import { OPTIONAL_COLUMNS, VALID_OPTIONAL_COLUMNS, buildChannelTablePatch, buildChannelTableState, generateChannelRowHtml, generateChannelToolbar,
   generateChannelsPanel, generateTagFilterContent, generateTagManagerBody } from "./table.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { getResolvedChannel, getSourceDomain, getSourceLabel, setServiceOrder } from "../../../config/services.ts";
-import { loadHealthState, markSignInNeedsLogin, markSignInVerified, markSourceFailed, markSourcePlayed } from "../../../config/health.ts";
+import { getActiveTagVocabulary, getChannelEffectiveTags, setTagRegistry, transformChannelTags } from "../../../config/channels/tagRegistry.ts";
+import { getResolvedChannel, getSourceDomain, getSourceLabel, setServiceOrder } from "../../../config/services/services.ts";
+import { initializeUserChannels, mutateChannels } from "../../../config/channels/store/loadedChannels.ts";
+import { markSignInNeedsLogin, markSignInVerified } from "../../../config/services/health/signInHealth.ts";
+import { markSourceFailed, markSourcePlayed } from "../../../config/services/health/sourceHealth.ts";
 import { mkdtemp, rm } from "node:fs/promises";
-import { ACTIONS } from "../../clientActions.shared.ts";
-import { CONFIG } from "../../../config/index.ts";
-import type { MarkedTune } from "../../../config/health.ts";
-import { TAG_NAME_PATTERN } from "../../../config/userChannels.shared.ts";
+import { ACTIONS } from "../../kit/clientActions.shared.ts";
+import { CHANNEL_KEY_PATTERN } from "../../../config/channels/channelValidation.ts";
+import { CONFIG } from "../../../config/settings/configuration.ts";
+import type { MarkedTune } from "../../../config/services/health/sourceHealth.ts";
+import { TAG_NAME_PATTERN } from "../../../config/channels/userChannels.shared.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
-import { VALID_SORT_FIELDS } from "../../../config/channelSort.ts";
+import { VALID_SORT_FIELDS } from "../../../config/channels/channelSort.ts";
 import assert from "node:assert/strict";
 import { firstOf } from "../../../testing.helpers.ts";
-import { generateBadge } from "../../components.shared.ts";
+import { generateBadge } from "../../kit/components.shared.ts";
 import { generateChannelEditor } from "./editor.ts";
+import { getChannelListing } from "../../../config/channels/userChannels.ts";
 import { initializeDataDir } from "../../../config/paths.ts";
+import { loadHealthState } from "../../../config/services/health/healthFile.ts";
 import os from "node:os";
 import path from "node:path";
-import { resetSourceDemotion } from "../../../config/demotion.ts";
+import { resetSourceDemotion } from "../../../config/services/demotion.ts";
 
 /**
  * Builds what a tune of a source names in its result: the source's channel and domain as a tune of it resolves them.

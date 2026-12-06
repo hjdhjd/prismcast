@@ -4,7 +4,7 @@
  */
 import { SESSION_STORAGE, safeStorageSetJson, safeStorageTakeJson } from "../kit/storage.ts";
 import type { Nullable } from "../../types/common.shared.ts";
-import type { ToastType } from "../../routes/components.shared.ts";
+import type { ToastType } from "../../routes/kit/components.shared.ts";
 import { showToast } from "../kit/toast.ts";
 
 /* The toast waits in the tab's session storage, which the page that loads next reads and removes in one step. A queued toast is a message the page can do without,

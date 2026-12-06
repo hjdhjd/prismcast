@@ -7,14 +7,14 @@
  * mutate a CONFIG field restore it in a finally block, and the rows that hold the configured port apart from the bound one re-initialize CONFIG from an
  * in-memory store at their start.
  */
-import { CONFIG, initializeConfiguration } from "../config/index.ts";
+import { CONFIG, initializeConfiguration } from "../config/settings/configuration.ts";
 import { after, before, describe, test } from "node:test";
 import { closeServer, firstOf } from "../testing.helpers.ts";
 import { makeNativeIdentity, makeRegistryEntry } from "../streaming/registry.helpers.ts";
 import { registerStream, unregisterStream } from "../streaming/registry.ts";
 import type { AddressInfo } from "node:net";
-import type { ConfigStore } from "../config/index.ts";
-import { SEEDED_DEVICE_ID } from "../config/index.helpers.ts";
+import type { ConfigStore } from "../config/settings/configuration.ts";
+import { SEEDED_DEVICE_ID } from "../config/settings/configuration.helpers.ts";
 import type { Server } from "node:http";
 import assert from "node:assert/strict";
 import express from "express";
@@ -357,7 +357,7 @@ describe("setupHdhrEndpoints - GET /status.json", () => {
 
     // Pick the first key from the predefined map so the tuner entry hydrates from buildChannelMap. We emit a deterministic id (1000001) to avoid colliding with
     // any concurrent test stream registration; the registry keys by id.
-    const all = await import("../config/userChannels.ts");
+    const all = await import("../config/channels/userChannels.ts");
     const channels = all.getAllChannels();
     const firstKey = firstOf(Object.keys(channels), "predefined channel key");
 

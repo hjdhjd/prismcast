@@ -48,16 +48,16 @@ describe("the capture extension's server at import", () => {
 
   test("a process that imports the browser module and does nothing else exits on its own", async () => {
 
-    assert.equal(await importAlone("../browser/index.ts"), "exited", "importing browser/index.ts starts nothing that holds the process");
+    assert.equal(await importAlone("../browser/chrome/browserAdapter.ts"), "exited", "importing browser/chrome/browserAdapter.ts starts nothing that holds the process");
   });
 
   test("a process that imports the capture acquisition and does nothing else exits on its own", async () => {
 
-    assert.equal(await importAlone("../browser/tabCapture.ts"), "exited", "importing browser/tabCapture.ts starts nothing that holds the process");
+    assert.equal(await importAlone("../browser/window/tabCapture.ts"), "exited", "importing browser/window/tabCapture.ts starts nothing that holds the process");
   });
 
   test("a process that imports the preroll module and does nothing else exits on its own", async () => {
 
-    assert.equal(await importAlone("../streaming/preroll.ts"), "exited", "importing streaming/preroll.ts starts nothing that holds the process");
+    assert.equal(await importAlone("../streaming/packaging/preroll.ts"), "exited", "importing streaming/packaging/preroll.ts starts nothing that holds the process");
   });
 });

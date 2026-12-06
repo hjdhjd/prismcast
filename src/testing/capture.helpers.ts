@@ -14,9 +14,9 @@
  * disposed throughout.
  */
 import type { CaptureStream, ResolvedEncoder, VideoClock, VideoRate } from "../capture/index.ts";
-import type { CaptureSession } from "../streaming/captureSession.ts";
+import type { CaptureSession } from "../streaming/setup/captureSession.ts";
 import type { Clock } from "homebridge-plugin-utils";
-import type { FMP4SegmenterResult } from "../streaming/fmp4Segmenter.ts";
+import type { FMP4SegmenterResult } from "../streaming/packaging/fmp4Segmenter.ts";
 import type { Nullable } from "../types/index.ts";
 import { PassThrough } from "node:stream";
 import { systemClock } from "homebridge-plugin-utils";

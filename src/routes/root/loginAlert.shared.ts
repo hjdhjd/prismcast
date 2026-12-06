@@ -3,9 +3,9 @@
  * loginAlert.shared.ts: The login alert's view and a login check's view, which the server renders for the status stream and the page writes into its places,
  * what the Browse window's login card hears of a login check, and the id of the badge's menu.
  */
-import type { LoginCheckState } from "../../browser/precaching.shared.ts";
-import type { Markup } from "../../utils/markup.shared.ts";
-import type { ToastType } from "../components.shared.ts";
+import type { LoginCheckState } from "../../browser/background/loginCheck/loginCheck.shared.ts";
+import type { Markup } from "../../utils/rules/markup.shared.ts";
+import type { ToastType } from "../kit/components.shared.ts";
 
 /**
  * The id of the login alert's menu, which the server renders beside the badge with its rows' Log in closing it, and which the page names on the badge while the

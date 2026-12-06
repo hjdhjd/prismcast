@@ -7,21 +7,21 @@
  * HDHomeRun emulator bound on loopback and OS-assigned ports and stopped after every other cleanup).
  *
  * These tests live under test/ because they exercise the integration tier and need the same runtime as integration tests (the npm run test:integration
- * harness runs with a 120s timeout). They run in the same e2e batch as the suites they support.
+ * harness runs with a 120s timeout). They run in the same integration batch as the suites they support.
  */
 import { access, readFile, writeFile } from "node:fs/promises";
 import { bootStubServer, createIntegrationContext, patchJson, pathInDataDir, postJson, readPersistedJson, stubDvrHostFetch,
   writePersistedJson } from "./integration.helpers.ts";
 import { describe, test } from "node:test";
-import { getChannelLogo, getChannelStationId, setChannelLogo } from "../../src/config/userChannels.ts";
-import { CONFIG } from "../../src/config/index.ts";
+import { getChannelLogo, getChannelStationId, setChannelLogo } from "../../src/config/channels/logos.ts";
+import { CONFIG } from "../../src/config/settings/configuration.ts";
 import { HDHR_DISCOVERY_PORT } from "../../src/hdhr/udp.ts";
-import type { LogEntry } from "../../src/utils/logEmitter.shared.ts";
+import type { LogEntry } from "../../src/utils/logging/logEmitter.shared.ts";
 import assert from "node:assert/strict";
 import { getDataDir } from "../../src/config/paths.ts";
-import { getDvrHost } from "../../src/streaming/showInfo.ts";
-import { startHdhrServer } from "../../src/hdhr/index.ts";
-import { subscribeToLogs } from "../../src/utils/logEmitter.ts";
+import { getDvrHost } from "../../src/streaming/dvr/showInfo.ts";
+import { startHdhrServer } from "../../src/hdhr/emulation.ts";
+import { subscribeToLogs } from "../../src/utils/logging/logEmitter.ts";
 
 describe("createIntegrationContext - lifecycle", () => {
 

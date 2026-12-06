@@ -3,33 +3,33 @@
  * loginAlert.ts: The login alert and the login check's pop-ups for PrismCast: the enabled services and the listed sites whose login lapsed, and where each check
  * of a login stands, rendered on the server for the status stream and the page.
  */
-import { ACTIONS, ACTION_ATTRIBUTES } from "../clientActions.shared.ts";
+import { ACTIONS, ACTION_ATTRIBUTES } from "../kit/clientActions.shared.ts";
 import { CHANNELS_SUBTAB_GROUP, subtabAddressOf } from "./tabGroups.shared.ts";
-import { LOGIN_STATE_WORDS, loginStateClass, menuHideAttributes, serviceDisplaySpan } from "../components.ts";
+import { LOGIN_STATE_WORDS, loginStateClass, menuHideAttributes, serviceDisplaySpan } from "../kit/components.ts";
 import type { LoginAlertView, LoginCheckView } from "./loginAlert.shared.ts";
-import type { LoginAttemptStop, TvEverywhereLoginStop } from "../../config/health.ts";
+import type { LoginAttemptStop, TvEverywhereLoginStop } from "../../config/services/health/healthRecords.ts";
 import type { Nullable, ServiceAsk, SignInSubject } from "../../types/index.ts";
-import { SIGN_INS, TV_PROVIDERS, getSignIn, getSignInName } from "../../providers/index.ts";
-import { agreeing, plural } from "../../utils/words.shared.ts";
-import { assertNever, escapeHtml, html, joinMarkup, serializeAttrs } from "../../utils/index.ts";
+import { SIGN_INS, TV_PROVIDERS, getSignIn, getSignInName } from "../../providers/registry.ts";
+import { agreeing, plural } from "../../utils/rules/words.shared.ts";
+import { assertNever, escapeHtml, html, isGracefulShutdown, joinMarkup, serializeAttrs } from "../../utils/index.ts";
 import { emitLoginAlert, emitLoginCheck } from "../../streaming/statusEmitter.ts";
 import { getAllServiceTags, getServiceDisplayName, isAutomaticLoginInEffect, isChannelWebsite, isServiceTagEnabled, linksThroughTvProvider,
-  offersAutomaticLogin } from "../../config/services.ts";
+  offersAutomaticLogin } from "../../config/services/services.ts";
 import { getLinkEntry, getLoginAttemptEnd, getSignInState, getSignInsWithStoppedLoginAttempts, getSubjectsNeedingLogin, getSubjectsWithTvEverywhereLoginStops,
-  isLoginAttemptStop, subscribeToHealth } from "../../config/health.ts";
-import { CHANNEL_WEBSITE_TAG } from "../../config/services.shared.ts";
-import { ICON_LOGIN } from "../icons.ts";
+  isLoginAttemptStop } from "../../config/services/health/signInHealth.ts";
+import { CHANNEL_WEBSITE_TAG } from "../../config/services/services.shared.ts";
+import { ICON_LOGIN } from "../kit/icons.ts";
 import { LOGIN_ALERT_MENU } from "./loginAlert.shared.ts";
-import type { ListedSubjectChannels } from "../../config/userChannels.ts";
-import type { LoginCheck } from "../../browser/precaching.ts";
+import type { ListedSubjectChannels } from "../../config/channels/userChannels.ts";
+import type { LoginCheck } from "../../browser/background/loginCheck/providerCheck.ts";
 import type { Markup } from "../../utils/index.ts";
 import { SERVICE_CONTROL } from "../config/channels/servicesPanel.shared.ts";
-import { isAutomaticLoginTooSlow } from "../../browser/automaticLogin.ts";
+import { isAutomaticLoginTooSlow } from "../../browser/background/automaticLogin/automaticLogin.ts";
 import { isDeepStrictEqual } from "node:util";
-import { isGracefulShutdown } from "../../browser/index.ts";
-import { needsLink } from "../../browser/tvEverywhereLogin.ts";
-import { readListedSubjectChannels } from "../../config/userChannels.ts";
-import { resolveSiteIcon } from "../../config/profiles.ts";
+import { needsLink } from "../../browser/background/tvEverywhereLogin.ts";
+import { readListedSubjectChannels } from "../../config/channels/userChannels.ts";
+import { resolveSiteIcon } from "../../config/profiles/profiles.ts";
+import { subscribeToHealth } from "../../config/services/health/health.ts";
 
 /* The login alert names each service the user needs to log in to again: a sign-in record, a provider's or a row's, whose state the health store reads as
  * needing login, among the services the running service list enables, since a service the user has turned off serves no channels, a record among them whose

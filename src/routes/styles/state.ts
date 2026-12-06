@@ -3,9 +3,9 @@
  * state.ts: The rules of the state layer, the last of the stylesheet's layers.
  */
 import { LOAD_NOTICE_CLASS, LOAD_PENDING_ATTRIBUTE } from "../root/loadNotice.shared.ts";
-import { DIALOG_ENTRANCE_CLASS } from "../components.shared.ts";
+import { DIALOG_ENTRANCE_CLASS } from "../kit/components.shared.ts";
 import { MAIN_TAB_GROUP } from "../root/tabGroups.shared.ts";
-import { ROW_LOCATED_CLASS } from "../root/rowLanding.shared.ts";
+import { ROW_LOCATED_CLASS } from "./components/rankedRows.shared.ts";
 
 /* The state layer comes after every other layer, so each rule here outranks every rule of the layers before it whatever their selectors, with no !important: an
  * element carrying the hidden attribute stays hidden whatever display its own rules give it, and the guard for reduced motion holds over every animation and

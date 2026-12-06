@@ -58,7 +58,7 @@ export interface ChannelIdentity {
   name?: string;
 
   // Gracenote station ID for the Pacific timezone feed. When present on a canonical entry, the Pacific generator auto-creates a sibling ChannelDefinition with
-  // this station ID, inheriting services (filtered for East/West-specific channelSelectors). See generatePacificDefinitions() in channels/index.ts.
+  // this station ID, inheriting services (filtered for East/West-specific channelSelectors). See generatePacificDefinitions() in config/channels/catalog.ts.
   pacificStationId?: string;
 
   // Gracenote station ID for electronic program guide integration. When set, this ID is included in the M3U playlist as the tvc-guide-stationid attribute,
@@ -101,7 +101,7 @@ export interface ChannelServiceBinding {
   // Whether to scroll to the bottom of the page before channel selection. Service-specific lazy-load handling.
   scrollToBottom?: boolean;
 
-  // Display name override for the name this binding's source shows. Normally auto-derived from the URL domain via DOMAIN_CONFIG in config/profiles.ts.
+  // Display name override for the name this binding's source shows. Normally auto-derived from the URL domain via DOMAIN_CONFIG in config/profiles/profiles.ts.
   // Only needed when a binding's display name should differ from the domain-level default.
   service?: string;
 
@@ -117,14 +117,14 @@ export interface ChannelServiceBinding {
  *
  * Predefined canonicals are produced by the flattener; standalone user channels (no predefined parent) take this same shape.
  *
- * Sibling-variant non-overlap rule (a storage-layer rule that always holds): a canonical override's binding fields exist to customize the canonical
- * service's binding - NOT to express "I'd rather default this channel to a sibling service." When the user wants a sibling service to be the default
- * for a channel, that intent is expressed via channelSources (config/services.ts), not by overriding the canonical URL. The storage layer enforces
- * this: any canonical override whose binding URL extracts to a sibling variant's domain and reads that sibling's service is normalized at write time by
- * inferTargetVariant + normalizeChannelDeltas in config/userChannels.ts, and an override whose profile puts it on a service of its own stands as a custom source. Binding
- * fields are stripped from the canonical override, propagated to the matching variant entry as a binding-only override (when they diverge from the variant's predefined
- * defaults), and channelSources[canonicalKey] names the matching variant key. The producer (the PUT handler in routes/config/channels/endpoints/crud.ts), the startup
- * heal in initializeUserChannels, and the normalizer all share one inferTargetVariant helper, so the rule lives in exactly one place.
+ * Sibling-variant non-overlap rule (a storage-layer rule that always holds): a canonical override's binding fields exist to customize the canonical service's binding -
+ * NOT to express "I'd rather default this channel to a sibling service." When the user wants a sibling service to be the default for a channel, that intent is expressed
+ * via channelSources (config/services/services.ts), not by overriding the canonical URL. The storage layer enforces this: any canonical override whose binding URL
+ * extracts to a sibling variant's domain and reads that sibling's service is normalized at write time by inferTargetVariant + normalizeChannelDeltas in
+ * config/channels/store/normalize.ts, and an override whose profile puts it on a service of its own stands as a custom source. Binding fields are stripped from the
+ * canonical override, propagated to the matching variant entry as a binding-only override (when they diverge from the variant's predefined defaults), and
+ * channelSources[canonicalKey] names the matching variant key. The producer (the PUT handler in routes/config/channels/endpoints/crud.ts), the startup heal in
+ * initializeUserChannels, and the normalizer all share one inferTargetVariant helper, so the rule lives in exactly one place.
  */
 export interface CanonicalChannel extends ChannelIdentity, ChannelServiceBinding {
 
@@ -143,8 +143,8 @@ export interface CanonicalChannel extends ChannelIdentity, ChannelServiceBinding
  *   1. Type system (this declaration): VariantChannel extends only ChannelServiceBinding. The type structurally refuses to admit identity fields on
  *      variants in code; identity always inherits from the canonical at resolution time.
  *   2. Catalog source (ServiceVariant in this file): carries binding fields only. The catalog flattener cannot produce identity-bearing variants.
- *   3. Resolver (overlayVariantBinding in userChannels.ts): variant overlays apply CHANNEL_BINDING_KEYS only. Identity fields encountered in a variant entry
- *      (legacy data, hand-edited files, future migrations) are silently dropped during resolution - canonical's identity always wins.
+ *   3. Resolver (overlayVariantBinding in channelResolution.ts): variant overlays apply CHANNEL_BINDING_KEYS only. Identity fields encountered in a variant entry (legacy
+ *      data, hand-edited files, future migrations) are silently dropped during resolution - canonical's identity always wins.
  *   4. PUT handler routing (the save in routes/config/channels/endpoints/crud.ts): identity-field edits route to the canonical entry, and each source's binding fields
  *      to that source's entry. Users cannot create identity-on-variant state through the UI.
  *
@@ -256,9 +256,9 @@ export const DELTA_ELIGIBLE_BINDING_KEYS = [
 ] as const satisfies readonly typeof CHANNEL_BINDING_KEYS[number][];
 
 /**
- * The universe of fields that may legitimately appear in a stored override (ChannelDelta) or be customized by the user. Used to type the customization
- * accessor's Map keys, drive the runtime DELTA_ALLOWED_FIELDS Set in userChannels.ts, and underpin every "is this field user-overridable?" question across the
- * codebase. Equal to DELTA_ELIGIBLE_IDENTITY_KEYS ∪ DELTA_ELIGIBLE_BINDING_KEYS.
+ * The universe of fields that may legitimately appear in a stored override (ChannelDelta) or be customized by the user. Used to type the customization accessor's Map
+ * keys, drive the runtime DELTA_ALLOWED_FIELDS Set in channelResolution.ts, and underpin every "is this field user-overridable?" question across the codebase. Equal to
+ * DELTA_ELIGIBLE_IDENTITY_KEYS ∪ DELTA_ELIGIBLE_BINDING_KEYS.
  */
 export type CustomizableField = typeof DELTA_ELIGIBLE_IDENTITY_KEYS[number] | typeof DELTA_ELIGIBLE_BINDING_KEYS[number];
 
@@ -282,7 +282,7 @@ interface _DeltaShapeError {
 const _deltaCompleteness: [_DeltaExtraKeys, _DeltaMissingKeys] extends [never, never] ? true : _DeltaShapeError = true;
 
 /**
- * Nested channel definition - the AUTHORING shape for predefined channels in channels/index.ts. Already correctly partitioned: identity at the top level,
+ * Nested channel definition - the AUTHORING shape for predefined channels in config/channels/catalog.ts. Already correctly partitioned: identity at the top level,
  * services map below. The flattener compiles these into the runtime Channel discriminated union.
  */
 export interface ChannelDefinition {

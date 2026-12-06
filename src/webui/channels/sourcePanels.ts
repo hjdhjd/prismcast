@@ -4,15 +4,15 @@
  */
 import { attributeOf, elementIn, placeMarkup } from "../kit/dom.ts";
 import { failureOutcomes, requestOutcome, sendBodiless } from "../kit/answers.ts";
-import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import { ACTIONS } from "../../routes/kit/clientActions.shared.ts";
 import { CHANNEL_MENU_IDS } from "../../routes/config/channels/menus.shared.ts";
 import type { LoginPanel } from "../../routes/config/channels/endpoints/service.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { channelRoute } from "../../routes/config/channels/endpoints/crud.shared.ts";
-import { channelTable } from "../kit/channelTable.ts";
+import { channelTable } from "../kit/channelTable/channelTable.ts";
 import { dropdowns } from "../kit/dropdowns.ts";
 import { processServiceDisplays } from "../kit/render.ts";
-import { registerAction } from "../kit/actionRegistry.ts";
+import { registerAction } from "../kit/actions/actionRegistry.ts";
 
 /* The panel is one menu every row shares, rendered after the table rather than in a row, so a patch rebuilding the row while it is open leaves it open with what
  * it holds, standing beside the rebuilt row's icon. The record of what it shows names the channel and the view rather than resting on the icon, which that rebuild

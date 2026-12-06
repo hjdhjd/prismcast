@@ -15,10 +15,11 @@
  * Adding a new check is a single function returning ConsistencyIssue[]; collectConsistencyIssues calls each registered check function and aggregates the
  * results into one array.
  */
-import { getStoredUserChannels, isHeldChannel } from "./userChannels.ts";
-import { getUserDomains, isKnownProfile } from "./userProfiles.ts";
+import { getUserDomains, isKnownProfile } from "./profiles/userProfiles.ts";
 import type { Channel } from "../types/index.ts";
 import { LOG } from "../utils/index.ts";
+import { getStoredUserChannels } from "./channels/userChannels.ts";
+import { isHeldChannel } from "./channels/predefinedChannels.ts";
 
 /**
  * A single consistency issue detected by the probe. Each carries enough metadata for the probe runner to log it uniformly.

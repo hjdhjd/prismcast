@@ -1,14 +1,14 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * vocabulary.ts: The words the settings page and the page's code share.
+ * vocabulary.ts: The server's words for the settings badges and for when a save takes effect. The page's code reads the restart sentence through the settings data block.
  */
 import type { Nullable, ReactivityClass } from "../../types/index.ts";
-import type { BadgeVariant } from "../components.shared.ts";
+import type { BadgeVariant } from "../kit/components.shared.ts";
 
-/* This module holds the words the settings page and the page's code share, so every sentence that names a badge, or promises when a save takes effect, is composed
- * from one statement of them, as every sentence that names the Save button or counts settings reads vocabulary.shared.ts beside it. Every import here is a type
- * import and the module imports no value, so it is a leaf no module-initialization cycle can reach, and every consumer imports it directly rather than through a
- * barrel.
+/* This module holds the server's words for the settings badges and for when a save takes effect, so every sentence that names a badge, or promises when a save takes
+ * effect, is composed from one statement of them, as every sentence that names the Save button or counts settings reads vocabulary.shared.ts beside it. Every import here
+ * is a type import and the module imports no value, so it is a leaf no module-initialization cycle can reach, and every consumer imports it directly rather than through
+ * a barrel.
  */
 
 // The badge a reactivity class carries on a settings field, its style the badge variant the table below pairs with the class.

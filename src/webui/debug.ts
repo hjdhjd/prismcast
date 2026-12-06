@@ -3,16 +3,16 @@
  * debug.ts: The /debug page's entry module, which keeps the category checkboxes and the pattern field in step and posts the field through the page's form.
  */
 import { ACTIONS_CLASS, ACTION_APPLY, ACTION_DESELECT_ALL, ACTION_SELECT_ALL, ATTR_ACTION, ATTR_CATEGORY, ATTR_GROUP, FORM_ID, FORM_PATTERN_ID, PANE_CLASS,
-  PATTERN_FIELD_ID, SECTION_ID_PREFIX } from "../routes/debug.shared.ts";
+  PATTERN_FIELD_ID, SECTION_ID_PREFIX } from "../routes/endpoints/debug.shared.ts";
 import { applyIndeterminate, drawCheckboxState } from "./kit/controls.ts";
 import { attributeOf, pageElement } from "./kit/dom.ts";
-import { parseDebugPattern, patternEnablesCategory } from "../utils/debugFilter.shared.ts";
-import type { StartUp } from "./kit/startUps.ts";
-import { runStartUps } from "./kit/startUps.ts";
-import { startTheme } from "./kit/theme.ts";
+import { parseDebugPattern, patternEnablesCategory } from "../utils/logging/debugFilter.shared.ts";
+import type { StartUp } from "./kit/startUps/startUps.ts";
+import { runStartUps } from "./kit/startUps/startUps.ts";
+import { startTheme } from "./kit/theme/theme.ts";
 
-/* The server renders the page (src/routes/debug.ts) with every state the boxes and the field start in, naming its ids, id prefixes, class names, attribute names
- * and action values from debug.shared.ts, which this module imports too, so the markup and the script cannot disagree on them, and the group toggles take the
+/* The server renders the page (src/routes/endpoints/debug.ts) with every state the boxes and the field start in, naming its ids, id prefixes, class names, attribute
+ * names and action values from debug.shared.ts, which this module imports too, so the markup and the script cannot disagree on them, and the group toggles take the
  * tri-state rule and the partly enabled marker the channel table's toggles take, through the kit's controls. The page names this entry in its head with a tag
  * that holds the first paint until it has run, and the entry applies the stored theme first, as the landing page does, and keeps it in step with the choice
  * another tab stores. The page's own one effect at load is the indeterminate state of each partly enabled group's toggle, which no HTML attribute can express:

@@ -12,7 +12,7 @@ import type { Platform, ServiceManager } from "../utils/platform.ts";
 import { SERVICE_ID, SERVICE_NAME } from "../identity.ts";
 import { escapeXml, unescapeXml } from "../utils/index.ts";
 import { getNodeExecutablePath, getPrismCastEntryPoint, getPrismCastWorkingDirectory } from "../utils/platform.ts";
-import { CONFIG_METADATA } from "../config/userConfig.ts";
+import { CONFIG_METADATA } from "../config/settings/settingsCatalog.ts";
 import type { Nullable } from "../types/index.ts";
 import type { ProcessInfo } from "../utils/index.ts";
 import { createDefaultGeneratorIO } from "./generators.context.ts";

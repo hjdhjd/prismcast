@@ -15,7 +15,7 @@ import type { NativeProxy } from "../native/proxy.ts";
 import type { StreamingMode } from "../types/index.ts";
 import assert from "node:assert/strict";
 import { makePendingCaptureIdentity } from "./registry.ts";
-import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
+import { makeStreamSettings } from "../config/settings/streamSettings.helpers.ts";
 
 describe("the stream identity union", () => {
 

@@ -3,8 +3,8 @@
  * subtabBar.ts: A subtab bar as its feature declares it: the start-up that creates its switch, registers the actions its buttons and its keys run and registers the
  * switch the tabs run for an address naming one of its subtabs, and the switch itself, which runs once the bar has started.
  */
-import type { SubtabBar, SubtabSwitch, TabBarActions } from "../kit/subtabs.ts";
-import { createSubtabSwitch, registerTabBarActions } from "../kit/subtabs.ts";
+import type { SubtabBar, SubtabSwitch, TabBarActions } from "../kit/tabs/subtabs.ts";
+import { createSubtabSwitch, registerTabBarActions } from "../kit/tabs/subtabs.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { registerSubtabSwitch } from "./tabs.ts";
 import { subtabBarName } from "../../routes/root/tabGroups.shared.ts";

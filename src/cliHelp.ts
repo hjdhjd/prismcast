@@ -3,10 +3,12 @@
  * cliHelp.ts: Command-line help and environment variable listing for PrismCast.
  */
 import { BOOTSTRAP_ENV_VARS, DATA_DIR_VARIABLE } from "./config/paths.ts";
-import { CONFIG_METADATA, DEFAULTS, getNestedValue, getSettingsSections } from "./config/userConfig.ts";
+import { DEFAULTS, getNestedValue } from "./config/settings/userConfig.ts";
 import type { BootstrapEnvVar } from "./config/paths.ts";
-import { SETTINGS_TABS } from "./config/uiTabs.shared.ts";
-import type { SettingMetadata } from "./config/userConfig.ts";
+import { CONFIG_METADATA } from "./config/settings/settingsCatalog.ts";
+import { SETTINGS_TABS } from "./config/settings/settingsTabs.shared.ts";
+import type { SettingMetadata } from "./config/settings/settingsCatalog.ts";
+import { getSettingsSections } from "./config/settings/settingsLayout.ts";
 
 /* The usage text and the environment listing render here, apart from the entry point, because importing the entry point starts the server, and a module that
  * only renders text can be read by a test. Nothing they print is stated here a second time: every setting's description and default come from CONFIG_METADATA

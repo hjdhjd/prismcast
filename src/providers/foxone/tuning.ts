@@ -6,7 +6,7 @@ import type { CategoryResolution, ChannelSelectionProfile, ChannelSelectorResult
   ProviderModule } from "../../types/index.ts";
 import { LOG, evaluateWithAbort, formatError } from "../../utils/index.ts";
 import { logAvailableChannels, settleGuideRead, untilSelector, waitOnGuide, waitOnTunePage, walkIntoDraft } from "../../browser/tuning/shared.ts";
-import { CONFIG } from "../../config/index.ts";
+import { CONFIG } from "../../config/settings/configuration.ts";
 import type { Page } from "puppeteer-core";
 import { createProviderChannelCache } from "../../browser/tuning/cache.ts";
 import { foxSignIn as signIn } from "./signIn.ts";
@@ -79,13 +79,12 @@ function extractCallSignFromManifestUrl(url: string): Nullable<string> {
 }
 
 /**
- * Failsafe verifier called by streaming/setup.ts (setupStream's tune-verification step) after the master manifest URL has been captured for a Fox tune. Confirms
- * the URL belongs to the channel the user asked for. The selector is compared lowercase against the call sign extracted from the URL path - both cable channels
- * (FBN, FNC, FS1, etc.) and local affiliate
- * call signs (WXXD, WQQCDT, etc.) follow the same lowercase convention in Fox's CDN paths. Returns null on match. Returns null when the URL shape is unrecognized
- * (fail-open: better to accept a stream we cannot inspect than to reject a working one when Fox restructures their CDN). Returns a failure reason when the URL
- * decodes cleanly to a different call sign - that is the unmistakable signature of a click that did not switch the player, and we want the stream to fail loudly
- * rather than silently deliver the wrong channel.
+ * Failsafe verifier called by streaming/setup/channelPlayback.ts (setupStream's tune-verification step) after the master manifest URL has been captured for a Fox tune.
+ * Confirms the URL belongs to the channel the user asked for. The selector is compared lowercase against the call sign extracted from the URL path - both cable channels
+ * (FBN, FNC, FS1, etc.) and local affiliate call signs (WXXD, WQQCDT, etc.) follow the same lowercase convention in Fox's CDN paths. Returns null on match. Returns null
+ * when the URL shape is unrecognized (fail-open: better to accept a stream we cannot inspect than to reject a working one when Fox restructures their CDN). Returns a
+ * failure reason when the URL decodes cleanly to a different call sign - that is the unmistakable signature of a click that did not switch the player, and we want the
+ * stream to fail loudly rather than silently deliver the wrong channel.
  * @param url - The master manifest URL captured by the interceptor.
  * @param channelSelector - The expected channel selector for this tune.
  * @returns Null on match or unrecognizable URL. Failure reason string when the URL belongs to a different channel.

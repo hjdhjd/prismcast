@@ -13,11 +13,11 @@
  * The floor is read from the preset table rather than restated here, so it follows the table.
  */
 import type { Nullable, PixelSize } from "../types/index.ts";
-import { getPresetViewportFor, getSmallestPresetViewport } from "./presets.ts";
+import { getPresetViewportFor, getSmallestPresetViewport } from "./settings/presets.ts";
 import type { CaptureSurfaceReason } from "./captureSurface.shared.ts";
-import type { StreamSettings } from "./streamSettings.ts";
-import { getLearnedSize } from "./health.ts";
-import { getSourceDomain } from "./services.ts";
+import type { StreamSettings } from "./settings/streamSettings.ts";
+import { getLearnedSize } from "./services/health/sourceHealth.ts";
+import { getSourceDomain } from "./services/services.ts";
 import { sameSize } from "../types/index.ts";
 
 /**

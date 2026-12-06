@@ -3,9 +3,9 @@
  * toast.ts: The page's toast notifications, shown in the one toast container, announced to a screen reader and dismissed by their own close button, their timer
  * or their caller, and the container's place above the dialog the page serves and the menus opened over it.
  */
-import { TOAST_ACTION_CLASS, TOAST_BUSY_CLASS, TOAST_EXIT_CLASS, TOAST_HOST_ID, TOAST_SHOWN_CLASS, buttonClass } from "../../routes/components.shared.ts";
+import { TOAST_ACTION_CLASS, TOAST_BUSY_CLASS, TOAST_EXIT_CLASS, TOAST_HOST_ID, TOAST_SHOWN_CLASS, buttonClass } from "../../routes/kit/components.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
-import type { ToastType } from "../../routes/components.shared.ts";
+import type { ToastType } from "../../routes/kit/components.shared.ts";
 import { announce } from "./announce.ts";
 
 /* The toast container is the toast host: one manual popover, so it stands in the browser's top layer, above the page. A modal dialog shown after it would stand

@@ -1,18 +1,20 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * predefined.test.ts: Tests for the predefined channel toggle endpoints. These endpoints validate input shape, route to enable/disable helpers, and return a
- * patch-style success envelope. We exercise the validation paths with mock req/res objects since the success path delegates entirely to helpers in
- * userChannels.ts that are tested in their own file, and the unsaved-change warning a success carries when the configuration file refuses the write.
+ * predefined.test.ts: Tests for the predefined channel toggle endpoints. These endpoints validate input shape, route to enable/disable helpers, and return a patch-style
+ * success envelope. We exercise the validation paths with mock req/res objects since the success path delegates entirely to helpers - pageState.ts's, which the
+ * integration tier drives, and predefinedChannels.ts's, which have a suite of their own - and the unsaved-change warning a success carries when the configuration file
+ * refuses the write.
  */
 import type { Express, RequestHandler } from "express";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { getPredefinedScopeCounts, initializeUserChannels } from "../../../../config/userChannels.ts";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { LOG } from "../../../../utils/index.ts";
 import { UNSAVED_CHANGE_WARNING } from "../../http/envelope.ts";
 import assert from "node:assert/strict";
+import { getPredefinedScopeCounts } from "../../../../config/channels/predefinedChannels.ts";
 import { initializeDataDir } from "../../../../config/paths.ts";
-import { makeReqRes } from "../../../express.helpers.ts";
+import { initializeUserChannels } from "../../../../config/channels/store/loadedChannels.ts";
+import { makeReqRes } from "../../../http/express.helpers.ts";
 import os from "node:os";
 import path from "node:path";
 import { registerPredefinedRoutes } from "./predefined.ts";

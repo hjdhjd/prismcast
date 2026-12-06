@@ -171,7 +171,7 @@ export interface RenderedSystemStatus {
 
 /**
  * Initial snapshot sent when an SSE client connects. The channel table catch-up patch, the login alert's view and the Checking views of the login checks in
- * progress are composed beside it at the route layer (routes/streams.ts) - this snapshot covers only the stream and system state that statusEmitter owns.
+ * progress are composed beside it at the route layer (routes/endpoints/streams.ts) - this snapshot covers only the stream and system state that statusEmitter owns.
  */
 export interface StatusSnapshot {
 
@@ -188,8 +188,9 @@ export interface StreamRemoval {
 }
 
 /**
- * The full set of SSE wire event types. This is broader than the events this emitter dispatches... "snapshot" originates from the route layer (routes/streams.ts)
- * rather than from the in-process status emitter, so it appears in the union but is absent from the emitter's event map in statusEmitter.ts.
+ * The full set of SSE wire event types. This is broader than the events this emitter dispatches... "snapshot" originates from the route layer
+ * (routes/endpoints/streams.ts) rather than from the in-process status emitter, so it appears in the union but is absent from the emitter's event map in
+ * statusEmitter.ts.
  */
 export type StatusEventType = "channelUpdate" | "loginAlert" | "loginCheck" | "overviewFacts" | "snapshot" | "streamAdded" | "streamHealthChanged" |
   "streamRemoved" | "systemStatusChanged";

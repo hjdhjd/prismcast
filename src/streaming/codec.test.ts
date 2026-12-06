@@ -1,8 +1,8 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * codec.test.ts: Unit tests for the capture codec module in codec.ts. getEffectiveCaptureCodec decides from the allowlist it is handed and the GPU capabilities
- * cached in browser/display.ts; isCaptureCodecSupported and isCaptureCodecHardwareEncoded read the GPU capabilities alone, and the codec string reads neither,
- * each answering for the codec it is handed. resolveVideoBitrateMode reads the hardware answer beside the platform each row passes explicitly. The level
+ * cached in browser/chrome/gpuCapabilities.ts; isCaptureCodecSupported and isCaptureCodecHardwareEncoded read the GPU capabilities alone, and the codec string reads
+ * neither, each answering for the codec it is handed. resolveVideoBitrateMode reads the hardware answer beside the platform each row passes explicitly. The level
  * derivation, the FFmpeg arguments, the keyframe cadence, the retune floor and the codec's name and label are pure functions of their arguments. Tests save
  * and restore the global state around each case so they're independent of one another and of any other test files that touch it.
  * The capabilities read null until detection first runs and setGpuCapabilities cannot set them back, so the rows for that state run first in the file, ahead
@@ -12,13 +12,13 @@ import type { CaptureCodec, Nullable } from "../types/index.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { captureCodecName, deriveCodecLevel, frameRateFloorFor, getCaptureCodecString, getCaptureProfileArguments, getEffectiveCaptureCodec,
   isCaptureCodecHardwareEncoded, isCaptureCodecSupported, keyFrameIntervalSecondsFor, resolveVideoBitrateMode, shedBoundFramesFor } from "./codec.ts";
-import { getGpuCapabilities, setGpuCapabilities } from "../browser/display.ts";
-import { CONFIG } from "../config/index.ts";
-import type { GpuCapabilities } from "../browser/display.ts";
+import { getGpuCapabilities, setGpuCapabilities } from "../browser/chrome/gpuCapabilities.ts";
+import { CONFIG } from "../config/settings/configuration.ts";
+import type { GpuCapabilities } from "../browser/chrome/gpuCapabilities.ts";
 import { RECOGNIZED_CODECS } from "../types/index.ts";
 import assert from "node:assert/strict";
 import { formatCaptureCodecLabel } from "./codec.shared.ts";
-import { makeGpuCapabilities } from "../browser/display.helpers.ts";
+import { makeGpuCapabilities } from "../browser/chrome/gpuCapabilities.helpers.ts";
 
 describe("isCaptureCodecSupported before detection", () => {
 

@@ -3,25 +3,25 @@
  * wizard.ts: The profile builder wizard: a custom profile's base, its channel selection strategy, its fields and its domains, created new or edited, saved through
  * the Services tab's save queue and, on its Save & Test, tested at once.
  */
-import { ACTIONS, actionAttribute } from "../../routes/clientActions.shared.ts";
-import { PROFILE_DIALOG_IDS, PROFILE_WIZARD_DATA } from "../../routes/config/services.shared.ts";
-import { PROFILE_KEY_MAX_LENGTH, PROFILE_KEY_PATTERN } from "../../config/userProfiles.shared.ts";
+import { ACTIONS, actionAttribute } from "../../routes/kit/clientActions.shared.ts";
+import { PROFILE_DIALOG_IDS, PROFILE_WIZARD_DATA } from "../../routes/config/profiles.shared.ts";
+import { PROFILE_KEY_MAX_LENGTH, PROFILE_KEY_PATTERN } from "../../config/profiles/userProfiles.shared.ts";
 import type { ProfileDomain, ProfileSaveBody, ProfileWizardData, ProfileWrite, StoredProfile, TestSelectors, WizardFieldDescriptor }
-  from "../../routes/config/services.shared.ts";
-import type { WizardController, WizardOpenOptions } from "../kit/wizard.ts";
+  from "../../routes/config/profiles.shared.ts";
+import type { WizardController, WizardOpenOptions } from "../kit/dialogs/wizard.ts";
 import { applyProfilePanel, readProfileListing } from "./panel.ts";
 import { attributeOf, elementIn, insertMarkup, pageElement, placeMarkup } from "../kit/dom.ts";
-import { escapeHtml, html, joinMarkup } from "../../utils/markup.shared.ts";
+import { escapeHtml, html, joinMarkup } from "../../utils/rules/markup.shared.ts";
 import { extractErrorMessage, failedRequestSentence, postJson } from "../kit/answers.ts";
-import type { Markup } from "../../utils/markup.shared.ts";
+import type { Markup } from "../../utils/rules/markup.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
-import { createWizardController } from "../kit/wizard.ts";
+import { createWizardController } from "../kit/dialogs/wizard.ts";
 import { queueServicesSave } from "../services/saveQueue.ts";
 import { readPageData } from "../kit/pageData.ts";
-import { registerAction } from "../kit/actionRegistry.ts";
+import { registerAction } from "../kit/actions/actionRegistry.ts";
 import { runProfileTest } from "./test.ts";
 import { showToast } from "../kit/toast.ts";
-import { unsavedChangesSentence } from "../kit/question.ts";
+import { unsavedChangesSentence } from "../kit/dialogs/question.ts";
 
 /* The wizard draws each step from its state and from the registries the server writes into the page: the base profiles by category, the strategies with their
  * fields, and the profile fields, booleans as boxes and text as inputs. Each step's inputs write back into the state as they change, so a step drawn again shows

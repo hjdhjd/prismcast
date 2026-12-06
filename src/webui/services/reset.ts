@@ -6,8 +6,8 @@ import type { SourceOrdersReset, SourceOrdersRestore } from "../../routes/config
 import { applySavedServiceOrder, queueServicesRestore, queueServicesSave } from "./saveQueue.ts";
 import { failureOutcomes, landedMessage, sendBodiless } from "../kit/answers.ts";
 import { offerRecordUndo, pressedAction, undoMayFocus } from "../kit/undo.ts";
-import { ACTIONS } from "../../routes/clientActions.shared.ts";
-import { registerAction } from "../kit/actionRegistry.ts";
+import { ACTIONS } from "../../routes/kit/clientActions.shared.ts";
+import { registerAction } from "../kit/actions/actionRegistry.ts";
 import { showToast } from "../kit/toast.ts";
 
 /**

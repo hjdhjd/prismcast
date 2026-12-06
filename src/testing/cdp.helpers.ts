@@ -1,8 +1,8 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * cdp.helpers.ts: Shared structural stubs for puppeteer's CDP surface, used by the tests that drive CDP commands and events through a shared session double: those of
- * browser/tabNetworkObserver.ts and of the modules layered on top of it (browser/hlsPlaylistObserver.ts; manifestInterceptor.ts's own tests inject a fake observe
- * factory instead of driving raw CDP events through these stubs), the shared tuning tests of the guide recovery's site-data clear, the Comcast Polymer tests
+ * browser/network/tabNetworkObserver.ts and of the modules layered on top of it (browser/network/hlsPlaylistObserver.ts; manifestInterceptor.ts's own tests inject a fake
+ * observe factory instead of driving raw CDP events through these stubs), the shared tuning tests of the guide recovery's site-data clear, the Comcast Polymer tests
  * of the channelmap replay, which hand their session to the general page double in page.helpers.ts through its cdpSession option, the tests of Chrome's
  * graceful close, which answer its cookie read and sets method by method, and the debugging proxy's tests, which answer its attaches and detaches on the
  * browser session and route the sessions it attaches by their ids. It also drives Puppeteer's own protocol timeout for the tests that classify one.

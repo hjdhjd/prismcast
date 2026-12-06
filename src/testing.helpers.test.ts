@@ -1,7 +1,7 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * testing.helpers.test.ts: Tests for the cross-cutting testing-helpers barrel. The barrel is the canonical import path for tests outside `src/testing/`
- * (enforced by the `prismcast/testing-helpers-barrel-only` ESLint rule). These tests assert the barrel's runtime export surface so a forgotten re-export, a
+ * (enforced by the `testingSubmoduleImports` ban in eslint.config.mjs). These tests assert the barrel's runtime export surface so a forgotten re-export, a
  * renamed submodule symbol, or an unintended addition surfaces immediately at unit-tier rather than as a confusing import error in some downstream test file.
  *
  * Three checks form a symmetric drift catch:

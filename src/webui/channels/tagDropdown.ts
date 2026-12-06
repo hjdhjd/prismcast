@@ -4,14 +4,14 @@
  * unless Escape closes it.
  */
 import { ancestorOf, attributeOf } from "../kit/dom.ts";
-import { joinTagList, splitTagList } from "../../config/userChannels.shared.ts";
+import { joinTagList, splitTagList } from "../../config/channels/userChannels.shared.ts";
 import { saveRowCells, trackRowSave } from "./inlineEdit.ts";
-import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import { ACTIONS } from "../../routes/kit/clientActions.shared.ts";
 import { CHANNEL_MENU_IDS } from "../../routes/config/channels/menus.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
-import { channelTable } from "../kit/channelTable.ts";
+import { channelTable } from "../kit/channelTable/channelTable.ts";
 import { dropdowns } from "../kit/dropdowns.ts";
-import { registerAction } from "../kit/actionRegistry.ts";
+import { registerAction } from "../kit/actions/actionRegistry.ts";
 
 /* One menu serves every row: a press on a row's tags cell, whose button fills the cell, draws the boxes from the cell's data-tags attribute and names that button
  * as the menu's, and the hook that runs before the menu hides, on every close, saves the change it holds. Escape cancels, as it does in a table cell and in a

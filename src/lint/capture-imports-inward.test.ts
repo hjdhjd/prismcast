@@ -30,7 +30,7 @@ const rule = rules["capture-imports-inward"]!;
 const SERVER = "/abs/path/to/src/capture/launch/server.ts";
 const ENTRY = "/abs/path/to/src/capture/index.ts";
 const WORKER = "/abs/path/to/src/capture/extension/worker.ts";
-const BROWSER = "/abs/path/to/src/browser/tabCapture.ts";
+const BROWSER = "/abs/path/to/src/browser/window/tabCapture.ts";
 const SUITE = "/abs/path/to/src/capture/launch/launcher.test.ts";
 
 describe("prismcast/capture-imports-inward", () => {
@@ -78,7 +78,7 @@ describe("prismcast/capture-imports-inward", () => {
 
       invalid: [],
       valid: [
-        { code: "import { LOG } from \"../utils/index.ts\";", filename: BROWSER },
+        { code: "import { LOG } from \"../../utils/index.ts\";", filename: BROWSER },
         { code: "import express from \"express\";", filename: BROWSER }
       ]
     });
@@ -93,11 +93,11 @@ describe("prismcast/capture-imports-inward", () => {
         { code: "import { LOG } from \"../../utils/index.ts\";", errors: [{ data: { source: "../../utils/index.ts" }, messageId: "outsideImport" }],
           filename: SERVER },
         { code: "import type { Nullable } from \"../../types/index.ts\";", errors: [{ messageId: "outsideImport" }], filename: SERVER },
-        { code: "export { CONFIG } from \"../config/index.ts\";", errors: [{ messageId: "outsideImport" }], filename: ENTRY },
+        { code: "export { CONFIG } from \"../config/settings/configuration.ts\";", errors: [{ messageId: "outsideImport" }], filename: ENTRY },
         { code: "export type { Config } from \"../types/index.ts\";", errors: [{ messageId: "outsideImport" }], filename: ENTRY },
         { code: "export * from \"../utils/index.ts\";", errors: [{ messageId: "outsideImport" }], filename: ENTRY },
         { code: "const loaded = await import(\"../../utils/index.ts\");", errors: [{ messageId: "outsideImport" }], filename: SERVER },
-        { code: "type Config = typeof import(\"../../config/index.ts\").CONFIG;", errors: [{ messageId: "outsideImport" }], filename: SERVER },
+        { code: "type Config = typeof import(\"../../config/settings/configuration.ts\").CONFIG;", errors: [{ messageId: "outsideImport" }], filename: SERVER },
         { code: "import { x } from \"../../capturer/index.ts\";", errors: [{ messageId: "outsideImport" }], filename: SERVER }
       ],
       valid: []

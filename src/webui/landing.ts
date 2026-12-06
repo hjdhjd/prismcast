@@ -3,9 +3,9 @@
  * landing.ts: The landing page's entry, which starts every feature of the page in order before the first paint.
  */
 import { showAddressedRow, startTabs } from "./tabs/tabs.ts";
-import { KIT_START_UPS } from "./kit/start.ts";
-import type { StartUp } from "./kit/startUps.ts";
-import { runStartUps } from "./kit/startUps.ts";
+import { KIT_START_UPS } from "./kit/startUps/start.ts";
+import type { StartUp } from "./kit/startUps/startUps.ts";
+import { runStartUps } from "./kit/startUps/startUps.ts";
 import { startAddForm } from "./channels/addForm.ts";
 import { startBackup } from "./settings/backup.ts";
 import { startBrowse } from "./channels/browse.ts";
@@ -43,7 +43,7 @@ import { startSuggestions } from "./channels/suggestions.ts";
 import { startTabSelection } from "./tabs/selection.ts";
 import { startTagDropdown } from "./channels/tagDropdown.ts";
 import { startTags } from "./channels/tags.ts";
-import { startTheme } from "./kit/theme.ts";
+import { startTheme } from "./kit/theme/theme.ts";
 import { startUpgradeButton } from "./system/upgrade.ts";
 
 /* The page names this entry in its head with a tag that holds the first paint until it has run, so every load-time effect is in the first frame: the stored

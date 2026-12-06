@@ -10,7 +10,7 @@ import { clearNativeInitState, findNamedInitSegment, getAudioPlaylist, getAudioS
   getSegmentCount, getVideoPlaylist, pruneNamedInitSegments, storeAudioSegment, storeInitSegment, storeNamedInitSegment, storeSegment, updateAudioPlaylist,
   updatePlaylist, updateVideoPlaylist } from "./hlsSegments.ts";
 import { getStream, registerStream, unregisterStream } from "./registry.ts";
-import { CONFIG } from "../config/index.ts";
+import { CONFIG } from "../config/settings/configuration.ts";
 import type { StreamRegistryEntry } from "./registry.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";

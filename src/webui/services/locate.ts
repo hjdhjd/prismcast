@@ -4,8 +4,8 @@
  */
 import { SERVICE_CONTROL, serviceControlSelector } from "../../routes/config/channels/servicesPanel.shared.ts";
 import { serviceRowOf, servicesSection } from "./saveQueue.ts";
-import { ROW_LOCATED_CLASS } from "../../routes/root/rowLanding.shared.ts";
-import { modalDialog } from "../kit/modal.ts";
+import { ROW_LOCATED_CLASS } from "../../routes/styles/components/rankedRows.shared.ts";
+import { modalDialog } from "../kit/dialogs/modal.ts";
 import { prefersReducedMotion } from "../kit/motion.ts";
 import { registerRowLocator } from "../tabs/tabs.ts";
 

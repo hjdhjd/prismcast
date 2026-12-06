@@ -37,20 +37,20 @@ import { FakeCdpSession, assertNoUnhandledRejections, firstOf, makeFakePage, mak
   withDocument } from "../../testing.helpers.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { CHANNELS } from "../../channels/index.ts";
-import { CONFIG } from "../../config/index.ts";
+import { CHANNELS } from "../../config/channels/catalog.ts";
+import { CONFIG } from "../../config/settings/configuration.ts";
 import type { FakePage } from "../../testing.helpers.ts";
-import type { LogEntry } from "../../utils/logEmitter.shared.ts";
-import { NAVIGATION_RELEASE_MARGIN_MS } from "../navigation.ts";
-import type { PageWaitError } from "../pageWait.ts";
+import type { LogEntry } from "../../utils/logging/logEmitter.shared.ts";
+import { NAVIGATION_RELEASE_MARGIN_MS } from "../page/navigation.ts";
+import type { PageWaitError } from "../page/pageWait.ts";
 import assert from "node:assert/strict";
 import { createProviderChannelCache } from "./cache.ts";
 import { getEventListeners } from "node:events";
 import { setImmediate as immediate } from "node:timers/promises";
-import { isPageWaitError } from "../pageWait.ts";
-import { makeProfile } from "../../config/profiles.helpers.ts";
+import { isPageWaitError } from "../page/pageWait.ts";
+import { makeProfile } from "../../config/profiles/profiles.helpers.ts";
 import { runInNewContext } from "node:vm";
-import { subscribeToLogs } from "../../utils/logEmitter.ts";
+import { subscribeToLogs } from "../../utils/logging/logEmitter.ts";
 
 /* makePage returns a minimal object that stands in for a Puppeteer Page. installOncePerPage only uses the reference as a WeakMap key and never reads any property,
  * so an empty object cast through unknown is a faithful stub. Each call produces a distinct identity, which is exactly what the per-page isolation tests need.

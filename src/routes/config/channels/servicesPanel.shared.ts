@@ -10,8 +10,8 @@
  * link above the channel table, and the page rewrites each as a patch's counts apply or the list's boxes change, so each reads one function, which the server and
  * the page both import. Words written out on each side would read apart the first time one side changed.
  */
-import { agreeing, plural } from "../../../utils/words.shared.ts";
-import { CHANNEL_WEBSITE_TAG } from "../../../config/services.shared.ts";
+import { agreeing, plural } from "../../../utils/rules/words.shared.ts";
+import { CHANNEL_WEBSITE_TAG } from "../../../config/services/services.shared.ts";
 
 // The class a service row's login note takes while it is open: the page's note toggle puts it on and takes it off, a placed panel opens again the notes that held
 // it, and the Services stylesheet shows the note's details and hides its summary from it.

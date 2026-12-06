@@ -10,10 +10,10 @@ import { mkdtemp, rm } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { buildServiceOrderWarning } from "./serviceWarning.ts";
 import { initializeDataDir } from "../../../../config/paths.ts";
-import { mutateProfiles } from "../../../../config/userProfiles.ts";
+import { mutateProfiles } from "../../../../config/profiles/userProfiles.ts";
 import os from "node:os";
 import path from "node:path";
-import { setServiceOrder } from "../../../../config/services.ts";
+import { setServiceOrder } from "../../../../config/services/services.ts";
 
 describe("buildServiceOrderWarning", () => {
 

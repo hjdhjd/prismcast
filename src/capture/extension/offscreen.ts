@@ -102,13 +102,13 @@ function stopTracks(stream: MediaStream): void {
 }
 
 /**
- * Creates a recording worker: a dedicated module worker running the recording worker's entry, which the build emits at recordingWorker/index.js beside this
- * document.
+ * Creates a recording worker: a dedicated module worker running the recording worker's entry, which the build emits at recordingWorker/recordingWorker.js
+ * beside this document.
  * @returns The worker.
  */
 function createRecordingWorker(): Worker {
 
-  return new Worker(new URL("recordingWorker/index.js", location.href), { type: "module" });
+  return new Worker(new URL("recordingWorker/recordingWorker.js", location.href), { type: "module" });
 }
 
 /**

@@ -4,21 +4,21 @@
  */
 import type { Nullable, StreamingMode } from "../types/index.ts";
 import type { RenderedSystemStatus, SourceAttemptStatus, StatusEventType, StatusSnapshot, StreamRemoval, StreamStatus, SystemStatus } from "./statusEmitter.shared.ts";
-import { CONFIG } from "../config/index.ts";
+import { CONFIG } from "../config/settings/configuration.ts";
 import { EventEmitter } from "node:events";
 import type { SourceAttempt } from "./registry.ts";
 import type { VideoBitrateMode } from "../capture/index.ts";
 import { extractDomain } from "../utils/index.ts";
 import { isDeepStrictEqual } from "node:util";
-import { resolveSiteIcon } from "../config/profiles.ts";
+import { resolveSiteIcon } from "../config/profiles/profiles.ts";
 
 /**
  * Typed event map for status notifications. Ensures event names and argument types are checked at compile time. The channelUpdate payload is intentionally
  * opaque - statusEmitter is a transport for what its senders send, a channel table patch or a patch carrying the logos map alone, each applied by
  * channelTable.applyPatch, whose shapes are ChannelUpdate in routes/config/channels/table.shared.ts. The loginAlert and loginCheck payloads are opaque for the
  * same reason: their shapes are LoginAlertView and LoginCheckView in routes/root/loginAlert.shared.ts, and routes/root/loginAlert.ts renders each and decides
- * when the alert changed. So is the overviewFacts payload, OverviewFacts in routes/root/overviewFacts.shared.ts, which routes/root/overviewFacts.ts composes
- * and sends only when the facts changed.
+ * when the alert changed. So is the overviewFacts payload, OverviewFacts in routes/root/overview/overviewFacts.shared.ts, which routes/root/overview/overviewFacts.ts
+ * composes and sends only when the facts changed.
  */
 interface StatusEmitterEventMap {
 
@@ -54,8 +54,8 @@ statusEmitter.setMaxListeners(100);
 /**
  * Counts how long a stream has run at a monotonic reading: the seconds from its monotonic start to the reading, rounded to the nearest whole second. The start
  * and the reading are each the Clock port's monotonic milliseconds, so a step of the server's clock moves no count. Every running time the server sends reads it,
- * so each send carries the count as it stands when it is sent: the monitor's statuses (emitStatusUpdate and emitNativeStatus), a new stream's first status and a
- * switched stream's status in hls.ts, and the stream listing and the snapshot a connecting page receives in routes/streams.ts.
+ * so each send carries the count as it stands when it is sent: the monitor's statuses (emitStatusUpdate and emitNativeStatus), a new stream's first status in
+ * completion.ts and a switched stream's status in failover.ts, and the stream listing and the snapshot a connecting page receives in routes/endpoints/streams.ts.
  * @param startMonotonic - The stream's monotonic start, its registry entry's, in milliseconds.
  * @param nowMonotonic - The clock's monotonic reading at the send, in milliseconds.
  * @returns The stream's running time, in whole seconds.

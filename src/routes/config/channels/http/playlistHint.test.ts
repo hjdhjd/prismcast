@@ -10,7 +10,7 @@ import { M3U_FIELDS, playlistHintForChange, playlistHintForDelta, playlistHintFo
 import { describe, test } from "node:test";
 import { PLAYLIST_HINT } from "./playlistHint.shared.ts";
 import assert from "node:assert/strict";
-import { makeChannel } from "../../../../config/userChannels.helpers.ts";
+import { makeChannel } from "../../../../config/channels/userChannels.helpers.ts";
 
 describe("M3U_FIELDS", () => {
 

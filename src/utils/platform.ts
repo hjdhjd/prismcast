@@ -2,10 +2,10 @@
  *
  * platform.ts: Platform detection and service-related utilities for PrismCast.
  */
-import { LOG } from "./logger.ts";
+import { LOG } from "./logging/logger.ts";
 import type { Nullable } from "../types/index.ts";
 import fs from "node:fs";
-import { isCategoryEnabled } from "./debugFilter.ts";
+import { isCategoryEnabled } from "./logging/debugFilter.ts";
 import os from "node:os";
 import path from "node:path";
 import url from "node:url";

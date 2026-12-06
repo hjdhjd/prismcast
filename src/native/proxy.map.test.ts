@@ -16,14 +16,14 @@
 import { LOG, TimeLimitError } from "../utils/index.ts";
 import { TestClock, waitUntil } from "homebridge-plugin-utils/testing";
 import { afterEach, before, describe, test } from "node:test";
-import { computePrerollWindow, computeProgressiveReveal, ensurePrerollVariant, getPrerollSegmentCount } from "./../streaming/preroll.ts";
+import { computePrerollWindow, computeProgressiveReveal, ensurePrerollVariant, getPrerollSegmentCount } from "../streaming/packaging/preroll.ts";
 import { createNativeProxy, manifestFailureThreshold } from "./proxy.ts";
 import { getNamedInitSegment, getSegment } from "./../streaming/hlsSegments.ts";
 import { getStream, registerStream, unregisterStream } from "./../streaming/registry.ts";
-import { makeSyntheticFmp4, makeSyntheticPrerollEncoder, presetVariantKey } from "./../streaming/preroll.helpers.ts";
-import { CONFIG } from "../config/index.ts";
+import { makeSyntheticFmp4, makeSyntheticPrerollEncoder, presetVariantKey } from "../streaming/packaging/preroll.helpers.ts";
+import { CONFIG } from "../config/settings/configuration.ts";
 import type { NativeProxyOptions } from "./proxy.ts";
-import type { PrerollVariantKey } from "./../streaming/preroll.ts";
+import type { PrerollVariantKey } from "../streaming/packaging/preroll.ts";
 import type { StreamRegistryEntry } from "./../streaming/registry.ts";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -1260,8 +1260,8 @@ describe("fMP4 relay: pruning and lifecycle", () => {
      * once the window has rotated past it - and the metadata's own per-fragment record must be pruned alongside, which is observable as the outgoing MAP
      * reference disappearing from the emitted playlist.
      */
-    const originalMax = (await import("../config/index.ts")).CONFIG.hls.maxSegments;
-    const config = (await import("../config/index.ts")).CONFIG;
+    const originalMax = (await import("../config/settings/configuration.ts")).CONFIG.hls.maxSegments;
+    const config = (await import("../config/settings/configuration.ts")).CONFIG;
 
     config.hls.maxSegments = 2;
 

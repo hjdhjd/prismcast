@@ -8,12 +8,12 @@
  */
 import { afterEach, describe, test } from "node:test";
 import { generateServiceList, generateServicesPanel, generateUpgradePromptModal } from "./servicesPanel.ts";
-import { isAutomaticLoginSwitchOn, offersAutomaticLogin, setServiceOrder } from "../../../config/services.ts";
-import { ACTIONS } from "../../clientActions.shared.ts";
-import { CONFIG } from "../../../config/index.ts";
+import { isAutomaticLoginSwitchOn, offersAutomaticLogin, setServiceOrder } from "../../../config/services/services.ts";
+import { ACTIONS } from "../../kit/clientActions.shared.ts";
+import { CONFIG } from "../../../config/settings/configuration.ts";
 import type { Element } from "happy-dom";
 import type { Nullable } from "../../../types/index.ts";
-import { SIGN_INS } from "../../../providers/index.ts";
+import { SIGN_INS } from "../../../providers/registry.ts";
 import assert from "node:assert/strict";
 import { generateChannelsPanel } from "./table.ts";
 import { ownOrderLabel } from "./servicesPanel.shared.ts";

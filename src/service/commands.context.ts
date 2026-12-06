@@ -5,14 +5,15 @@
  * delegates the platform-specific generator factory and the path and platform queries to their respective helpers. Tests bypass this file entirely by constructing
  * ServiceContext literals inline.
  */
-import { DEFAULTS, readConfig } from "../config/userConfig.ts";
 import type { ServiceContext, StreamsResponse } from "./commands.ts";
 import { buildServiceDefinition, detectStalePaths, getServiceGenerator, readInstalledService } from "./generators.ts";
 import { getDataDir, getServiceFilePath } from "../config/paths.ts";
 import { getNodeExecutablePath, getPlatform, getPrismCastEntryPoint } from "../utils/platform.ts";
 import { print, printError } from "../utils/cliOutput.ts";
+import { DEFAULTS } from "../config/settings/userConfig.ts";
 import type { Platform } from "../utils/platform.ts";
-import { timeoutSignal } from "../utils/delay.ts";
+import { readConfig } from "../config/settings/store/configFile.ts";
+import { timeoutSignal } from "../utils/waits/delay.ts";
 
 /**
  * Builds the default ServiceContext from real runtime I/O.

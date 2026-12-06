@@ -2,30 +2,30 @@
  *
  * setup.ts: The Service Setup wizard: the services a user has, ranked in a list and saved, a login to each in turn, and a summary that finishes the setup.
  */
-import { ACTIONS, actionAttribute } from "../../routes/clientActions.shared.ts";
+import { ACTIONS, actionAttribute } from "../../routes/kit/clientActions.shared.ts";
 import { LIST_SAVE_FAILURE, applySavedServiceOrder, postServiceOrder, queueServicesSave, readSavedServiceOrder } from "../services/saveQueue.ts";
 import { endLoginMode, requestLoginMode } from "../system/login.ts";
-import { escapeHtml, html } from "../../utils/markup.shared.ts";
+import { escapeHtml, html } from "../../utils/rules/markup.shared.ts";
 import { extractErrorMessage, failedRequestSentence, requestOutcome, sendBodiless, showPersistenceWarning } from "../kit/answers.ts";
 import { pageElement, placeMarkup } from "../kit/dom.ts";
 import type { Answer } from "../kit/answers.ts";
-import { CHANNEL_WEBSITE_TAG } from "../../config/services.shared.ts";
+import { CHANNEL_WEBSITE_TAG } from "../../config/services/services.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { SETUP_DIALOG_IDS } from "../../routes/config/channels/menus.shared.ts";
 import { SETUP_SERVICES_DATA } from "../../routes/config/channels/table.shared.ts";
-import type { ServiceList } from "../kit/serviceList.ts";
+import type { ServiceList } from "../kit/rankedRows/serviceList.ts";
 import type { ServiceOrderSave } from "../../routes/config/channels/endpoints/service.shared.ts";
 import type { SetupService } from "../../routes/config/channels/table.shared.ts";
 import type { SuccessEnvelope } from "../../routes/config/http/envelope.shared.ts";
-import type { WizardController } from "../kit/wizard.ts";
-import { channelTable } from "../kit/channelTable.ts";
-import { createServiceList } from "../kit/serviceList.ts";
-import { createWizardController } from "../kit/wizard.ts";
+import type { WizardController } from "../kit/dialogs/wizard.ts";
+import { channelTable } from "../kit/channelTable/channelTable.ts";
+import { createServiceList } from "../kit/rankedRows/serviceList.ts";
+import { createWizardController } from "../kit/dialogs/wizard.ts";
 import { formatNewStreamsWarning } from "../../routes/root/loginVocabulary.shared.ts";
-import { modalDialog } from "../kit/modal.ts";
-import { plural } from "../../utils/words.shared.ts";
+import { modalDialog } from "../kit/dialogs/modal.ts";
+import { plural } from "../../utils/rules/words.shared.ts";
 import { readPageData } from "../kit/pageData.ts";
-import { registerAction } from "../kit/actionRegistry.ts";
+import { registerAction } from "../kit/actions/actionRegistry.ts";
 import { setupOwed } from "../services/prompt.ts";
 
 /* The wizard's list saves nothing until its first step's Next, which saves the whole list through the Services tab's save queue, behind any list the Services tab

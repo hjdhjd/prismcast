@@ -13,19 +13,20 @@ import { ANCHORED_NOT_BOOLEAN_MESSAGE, ANCHOR_NEEDS_LIST_MESSAGE, AUTOMATIC_LOGI
 import type { Express, RequestHandler } from "express";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { format, isDeepStrictEqual } from "node:util";
-import { getChannelListing, initializeUserChannels } from "../../../../config/userChannels.ts";
-import { getChannelSource, getServiceOrder, getTuneWalk, mutateServiceOrder, readTuneWalk, setServiceOrder } from "../../../../config/services.ts";
+import { getChannelSource, getServiceOrder, getTuneWalk, mutateServiceOrder, readTuneWalk, setServiceOrder } from "../../../../config/services/services.ts";
 import { mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
-import { CONFIG } from "../../../../config/index.ts";
+import { CONFIG } from "../../../../config/settings/configuration.ts";
 import { LOG } from "../../../../utils/index.ts";
 import { UNHELD_CHANNEL_MESSAGE } from "./crud.ts";
 import { UNSAVED_CHANGE_WARNING } from "../../http/envelope.ts";
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
 import { generateServicesPanel } from "../servicesPanel.ts";
+import { getChannelListing } from "../../../../config/channels/userChannels.ts";
 import { initializeDataDir } from "../../../../config/paths.ts";
-import { makeReqRes } from "../../../express.helpers.ts";
-import { mutateConfigThen } from "../../../../config/userConfig.ts";
+import { initializeUserChannels } from "../../../../config/channels/store/loadedChannels.ts";
+import { makeReqRes } from "../../../http/express.helpers.ts";
+import { mutateConfigThen } from "../../../../config/settings/store/configFile.ts";
 import os from "node:os";
 import path from "node:path";
 

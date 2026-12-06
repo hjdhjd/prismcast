@@ -19,11 +19,11 @@ import type { FakePage, FakePageOptions, PendingPageCall } from "../../testing.h
 import { LOG, registerAbortController, runWithStreamContext, unregisterAbortController } from "../../utils/index.ts";
 import { afterEach, describe, test } from "node:test";
 import { makeFakePage, mockPagePauses, rowClock, settleOnMockTimers } from "../../testing.helpers.ts";
-import { CONFIG } from "../../config/index.ts";
+import { CONFIG } from "../../config/settings/configuration.ts";
 import { DISCOVERY_WALK_TIMEOUT } from "../../browser/tuning/shared.ts";
 import assert from "node:assert/strict";
 import { foxProvider } from "./tuning.ts";
-import { makeProfile } from "../../config/profiles.helpers.ts";
+import { makeProfile } from "../../config/profiles/profiles.helpers.ts";
 
 // One guide row as the channel reader returns it: the logo button's station code, the internal code from the first program's impression id, and the lock.
 interface FoxRow {

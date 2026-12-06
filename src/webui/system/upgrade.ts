@@ -2,18 +2,18 @@
  *
  * upgrade.ts: The in-place upgrade the changelog's Upgrade button starts, asked first in the page's question dialog while streams may be running.
  */
-import type { UpgradeInfo, UpgradeOutcome } from "../../routes/upgrade.shared.ts";
-import { agreeing, plural } from "../../utils/words.shared.ts";
+import type { UpgradeInfo, UpgradeOutcome } from "../../routes/endpoints/upgrade.shared.ts";
+import { agreeing, plural } from "../../utils/rules/words.shared.ts";
 import { askToInterrupt, settleInPlace, streamCountOrAsk, waitForServerRestart } from "./restart.ts";
 import { dismissToast, showToast } from "../kit/toast.ts";
 import { extractErrorMessage, failedRequestSentence, landedMessage, readBareAnswer, readBody, refusalSentence, requestOutcome, sendBodiless } from "../kit/answers.ts";
-import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import { ACTIONS } from "../../routes/kit/clientActions.shared.ts";
 import type { BareAnswer } from "../kit/answers.ts";
 import { CONFLICT_STATUS } from "../../routes/config/http/envelope.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import type { RestartSettle } from "./restart.ts";
 import { closeChangelogModal } from "./changelog.ts";
-import { registerAction } from "../kit/actionRegistry.ts";
+import { registerAction } from "../kit/actions/actionRegistry.ts";
 
 // How long the upgrade's outcome toasts stay, in milliseconds: an advisory about a manual step or a finished upgrade, and the longer one about an upgrade a helper
 // is still running.

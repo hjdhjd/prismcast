@@ -1,21 +1,21 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * prefs.test.ts: Tests for the channel display-preferences and setup-completed endpoints. The endpoints validate input shape and route to mutateChannelDisplayPrefs
- * / markSetupCompleted helpers - the validation logic lives at the HTTP boundary, the persistence lives in config/userChannels.ts. We test the validation
- * branches with mock req/res and confirm the success path returns the expected envelope shape, with the unsaved-change warning when the file refuses the write.
+ * prefs.test.ts: Tests for the channel display-preferences and setup-completed endpoints. The endpoints validate input shape and route to mutateChannelDisplayPrefs /
+ * markSetupCompleted helpers - the validation logic lives at the HTTP boundary, the persistence lives in config/channels/pageState.ts. We test the validation branches
+ * with mock req/res and confirm the success path returns the expected envelope shape, with the unsaved-change warning when the file refuses the write.
  */
 import type { Express, RequestHandler } from "express";
 import { UNKNOWN_COLUMN_MESSAGE, registerPrefsRoutes } from "./prefs.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import type { ChannelTablePatch } from "../table.shared.ts";
-import { UNKNOWN_SORT_FIELD_MESSAGE } from "../../../../config/channelSort.ts";
+import { UNKNOWN_SORT_FIELD_MESSAGE } from "../../../../config/channels/channelSort.ts";
 import { UNSAVED_CHANGE_WARNING } from "../../http/envelope.ts";
 import assert from "node:assert/strict";
 import { buildChannelTablePatch } from "../table.ts";
 import { initializeDataDir } from "../../../../config/paths.ts";
-import { initializeUserChannels } from "../../../../config/userChannels.ts";
-import { makeReqRes } from "../../../express.helpers.ts";
+import { initializeUserChannels } from "../../../../config/channels/store/loadedChannels.ts";
+import { makeReqRes } from "../../../http/express.helpers.ts";
 import os from "node:os";
 import path from "node:path";
 

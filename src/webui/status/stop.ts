@@ -2,10 +2,10 @@
  *
  * stop.ts: Stop stream, the control on each stream's row of the Overview: the question it asks first and the stop it sends.
  */
-import { agreeing, plural } from "../../utils/words.shared.ts";
+import { agreeing, plural } from "../../utils/rules/words.shared.ts";
 import { failureOutcomes, requestAnswer, sendBodiless } from "../kit/answers.ts";
 import type { ErrorAnswer } from "../kit/answers.ts";
-import { askQuestion } from "../kit/question.ts";
+import { askQuestion } from "../kit/dialogs/question.ts";
 
 // The status the streams route answers a stop with when the stream it names has already ended.
 const STREAM_GONE_STATUS = 404;

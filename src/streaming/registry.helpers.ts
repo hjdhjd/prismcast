@@ -21,16 +21,16 @@ import { createHLSState, getNextStreamId, makePendingCaptureIdentity } from "./r
 import { registerAbortController, unregisterAbortController } from "../utils/index.ts";
 import { CAPTURE_BASELINE_CODEC } from "../types/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
-import { DEFAULTS } from "../config/userConfig.ts";
-import type { ManifestInterceptionResult } from "../browser/manifestInterceptor.ts";
+import { DEFAULTS } from "../config/settings/userConfig.ts";
+import type { ManifestInterceptionResult } from "../browser/network/manifestInterceptor.ts";
 import type { Nullable } from "../types/index.ts";
 import type { Page } from "puppeteer-core";
 import { declareKeysOf } from "../testing.helpers.ts";
-import { generateStreamId } from "./setup.ts";
+import { generateStreamId } from "./setup/setup.ts";
 import { getCaptureCodecString } from "./codec.ts";
-import { getPresetViewport } from "../config/presets.ts";
+import { getPresetViewport } from "../config/settings/presets.ts";
 import { getStreamClock } from "./streamClock.ts";
-import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
+import { makeStreamSettings } from "../config/settings/streamSettings.helpers.ts";
 
 /**
  * Compile-time-complete enumeration of every key in StreamRegistryEntry. Pair with assertSameShape in registry.helpers.test.ts to catch drift in either

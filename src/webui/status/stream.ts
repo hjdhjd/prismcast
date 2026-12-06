@@ -14,21 +14,21 @@ import { buildStreamPopoverContent, copyOverviewAddress, createInitialState, han
 import { dismissToast, showToast } from "../kit/toast.ts";
 import { processServiceDisplays, serviceIconHtml } from "../kit/render.ts";
 import { registerStreamCount, updateRestartDialogStatus } from "../system/restart.ts";
-import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import { ACTIONS } from "../../routes/kit/clientActions.shared.ts";
 import type { ChannelUpdate } from "../../routes/config/channels/table.shared.ts";
 import type { HandlerContext } from "./handlers.ts";
 import type { Nullable } from "../../types/common.shared.ts";
-import type { OverviewFacts } from "../../routes/root/overviewFacts.shared.ts";
+import type { OverviewFacts } from "../../routes/root/overview/overviewFacts.shared.ts";
 import { STREAM_MENU } from "../../routes/root/streamMenu.shared.ts";
-import type { SnapshotEvent } from "../../routes/streams.shared.ts";
+import type { SnapshotEvent } from "../../routes/endpoints/streams.shared.ts";
 import type { StampedListen } from "../kit/eventStream.ts";
 import { announce } from "../kit/announce.ts";
 import { attributeOf } from "../kit/dom.ts";
-import { channelDisplayHtml } from "../../routes/components.shared.ts";
-import { channelTable } from "../kit/channelTable.ts";
+import { channelDisplayHtml } from "../../routes/kit/components.shared.ts";
+import { channelTable } from "../kit/channelTable/channelTable.ts";
 import { copyToClipboard } from "../kit/clipboard.ts";
 import { dropdowns } from "../kit/dropdowns.ts";
-import { registerAction } from "../kit/actionRegistry.ts";
+import { registerAction } from "../kit/actions/actionRegistry.ts";
 import { stopStream } from "./stop.ts";
 import { updateBrowseLoginCard } from "../channels/browse.ts";
 

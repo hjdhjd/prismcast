@@ -2,23 +2,23 @@
  *
  * logs.ts: The Logs tab's log viewer, which draws the log's recent history and streams each entry PrismCast writes while the tab shows.
  */
-import { LOG_LEVEL_FILTERS, LOG_VIEWER_ENTRIES } from "../../routes/logs.shared.ts";
-import type { LogLevelFilter, LogsResponse } from "../../routes/logs.shared.ts";
-import { TAB_ACTIVATED, activatedTab } from "../kit/tabActivated.ts";
+import { LOG_LEVEL_FILTERS, LOG_VIEWER_ENTRIES } from "../../routes/endpoints/logs.shared.ts";
+import type { LogLevelFilter, LogsResponse } from "../../routes/endpoints/logs.shared.ts";
+import { TAB_ACTIVATED, activatedTab } from "../kit/tabs/tabActivated.ts";
 import { armStalenessCheck, closeWhileLeft, listenStamped, readStreamEvent } from "../kit/eventStream.ts";
-import { escapeHtml, html, joinMarkup } from "../../utils/markup.shared.ts";
+import { escapeHtml, html, joinMarkup } from "../../utils/rules/markup.shared.ts";
 import { insertMarkup, pageElement, placeMarkup } from "../kit/dom.ts";
 import { readBody, thrownMessage } from "../kit/answers.ts";
-import { ACTIONS } from "../../routes/clientActions.shared.ts";
-import type { LogEntry } from "../../utils/logEmitter.shared.ts";
+import { ACTIONS } from "../../routes/kit/clientActions.shared.ts";
+import type { LogEntry } from "../../utils/logging/logEmitter.shared.ts";
 import { MAIN_TAB_GROUP } from "../../routes/root/tabGroups.shared.ts";
 import type { MainTabId } from "../../routes/root/tabGroups.shared.ts";
-import type { Markup } from "../../utils/markup.shared.ts";
+import type { Markup } from "../../utils/rules/markup.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import type { StreamHealthStatus } from "../../streaming/statusEmitter.shared.ts";
-import { generateStatusDot } from "../../routes/components.shared.ts";
-import { registerAction } from "../kit/actionRegistry.ts";
-import { selectedTab } from "../kit/selectedTab.ts";
+import { generateStatusDot } from "../../routes/kit/components.shared.ts";
+import { registerAction } from "../kit/actions/actionRegistry.ts";
+import { selectedTab } from "../kit/tabs/selectedTab.ts";
 
 /* The viewer connects to the log stream when its tab shows and disconnects when another tab does, so a page that never opens Logs holds no stream and no check
  * of one. It disconnects as the page is left too, so a page the browser keeps in its back-forward cache holds no connection, and connects again as the browser

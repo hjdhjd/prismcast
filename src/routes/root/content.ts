@@ -2,20 +2,20 @@
  *
  * content.ts: Tab content HTML generators for the PrismCast landing page.
  */
-import { ACTIONS, PREVENT_DEFAULT_ATTRIBUTES, actionAttribute } from "../clientActions.shared.ts";
+import { ACTIONS, PREVENT_DEFAULT_ATTRIBUTES, actionAttribute } from "../kit/clientActions.shared.ts";
 import { CHANNELS_SUBTABS, CHANNELS_SUBTAB_GROUP, CONFIG_SUBTABS, CONFIG_SUBTAB_GROUP, helpAddress, subtabBarName } from "./tabGroups.shared.ts";
 import { REACTIVITY_BADGES, RESTART_TIMING } from "../config/vocabulary.ts";
 import { SAVE_SETTINGS_LABEL, SETTINGS_IDS } from "../config/vocabulary.shared.ts";
 import { collectPendingSettings, generateAdvancedTabContent, generateChannelSummary, generateChannelToolbar, generateChannelsPanel, generateCustomProfilesPanel,
   generateProfileToolbar, generateProfileWizardModal, generateServicesPanel, generateSettingsFormFooter, generateSettingsTabContent } from "../config/index.ts";
 import { escapeHtml, html, joinMarkup } from "../../utils/index.ts";
-import { generateTabBar, generateTabPanel, tabsOf } from "../ui.ts";
-import { LOG_LEVEL_FILTERS } from "../logs.shared.ts";
+import { generateTabBar, generateTabPanel, tabsOf } from "../kit/pageWrapper.ts";
+import { LOG_LEVEL_FILTERS } from "../endpoints/logs.shared.ts";
 import type { Markup } from "../../utils/index.ts";
-import { PROFILE_DIALOG_IDS } from "../config/services.shared.ts";
-import type { TabBarDescription } from "../ui.ts";
-import { generateWizardModal } from "../components.ts";
-import { getEnvOverrides } from "../../config/userConfig.ts";
+import { PROFILE_DIALOG_IDS } from "../config/profiles.shared.ts";
+import type { TabBarDescription } from "../kit/pageWrapper.ts";
+import { generateWizardModal } from "../kit/components.ts";
+import { getEnvOverrides } from "../../config/settings/userConfig.ts";
 
 /* The subtab bars, each named by the main tab it stands under and carrying the names of its group. Each renders its buttons unselected, because the root element
  * carries the selection, the stylesheet marking the selected button from it and the subtab switch marking it for assistive technology and the keyboard. A press
@@ -102,7 +102,7 @@ function generateBackupPanel(): Markup {
 
 /**
  * Generates the Channels tab content. This wraps the channel summary, the toolbar and the channels panel from routes/config/channels/table.ts, the Services
- * panel from routes/config/channels/servicesPanel.ts, the Custom Profiles panel and profile wizard modal from routes/config/services.ts, and includes the
+ * panel from routes/config/channels/servicesPanel.ts, the Custom Profiles panel and profile wizard modal from routes/config/profiles.ts, and includes the
  * profile-test dialog. The summary follows the tab's title, and the subtab bar heads a row that holds the Channels subtab's toolbar and Custom Profiles' beside
  * the tab list, outside its element, the stylesheet showing the summary and each toolbar on its own subtab alone.
  * @returns HTML content for the Channels tab.

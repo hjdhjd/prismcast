@@ -6,18 +6,19 @@
  */
 import type { Express, RequestHandler } from "express";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { getChannelSources, getFirstSource, setServiceOrder } from "../../../../config/services.ts";
-import { initializeUserChannels, mutateChannels, readChannels } from "../../../../config/userChannels.ts";
+import { getChannelSources, getFirstSource, setServiceOrder } from "../../../../config/services/services.ts";
+import { initializeUserChannels, mutateChannels } from "../../../../config/channels/store/loadedChannels.ts";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import type { ChannelSourceChoice } from "../../../../types/index.ts";
 import { LOG } from "../../../../utils/index.ts";
 import { PLAYLIST_HINT } from "../http/playlistHint.shared.ts";
-import { PREDEFINED_CHANNELS } from "../../../../channels/index.ts";
+import { PREDEFINED_CHANNELS } from "../../../../config/channels/catalog.ts";
 import assert from "node:assert/strict";
 import { initializeDataDir } from "../../../../config/paths.ts";
-import { makeReqRes } from "../../../express.helpers.ts";
+import { makeReqRes } from "../../../http/express.helpers.ts";
 import os from "node:os";
 import path from "node:path";
+import { readChannels } from "../../../../config/channels/store/channelsFile.ts";
 import { readFileSync } from "node:fs";
 import { registerCrudRoutes } from "./crud.ts";
 
@@ -236,7 +237,7 @@ describe("PUT /config/channels/:key on a catalog channel", () => {
 
     // Name Hulu first for ABC through the channels file before the test exercises the PUT, rather than through the channel's sources route, because the test surface is
     // the PUT handler. Writing the choice directly stores what naming the source first stores.
-    const { mutateChannels } = await import("../../../../config/userChannels.ts");
+    const { mutateChannels } = await import("../../../../config/channels/store/loadedChannels.ts");
 
     await mutateChannels((data) => {
 
@@ -275,7 +276,7 @@ describe("PUT /config/channels/:key on a catalog channel", () => {
     // When only identity fields differ, the canonical-relative delta has identity changes but the binding-relative delta against the variant is empty (the
     // user's submitted URL still matches the variant's predefined URL). The handler must NOT create an empty variant override row - it should leave the
     // variant entry alone (no key in the stored map).
-    const { mutateChannels } = await import("../../../../config/userChannels.ts");
+    const { mutateChannels } = await import("../../../../config/channels/store/loadedChannels.ts");
 
     await mutateChannels((data) => {
 
@@ -303,7 +304,7 @@ describe("PUT /config/channels/:key on a catalog channel", () => {
 
   test("a save matching the catalog's values collapses the stored override, naming the change a playlist shows", async () => {
 
-    const { mutateChannels } = await import("../../../../config/userChannels.ts");
+    const { mutateChannels } = await import("../../../../config/channels/store/loadedChannels.ts");
 
     await mutateChannels((data) => {
 

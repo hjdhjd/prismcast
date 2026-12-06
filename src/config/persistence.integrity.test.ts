@@ -19,10 +19,10 @@
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { makeMemoryStorageBackend, makeMemoryStore } from "./persistence.helpers.ts";
 import { FileStoreReadError } from "./persistence.ts";
-import type { LogEntry } from "../utils/logEmitter.shared.ts";
+import type { LogEntry } from "../utils/logging/logEmitter.shared.ts";
 import type { ValidationIssue } from "./persistence.ts";
 import assert from "node:assert/strict";
-import { subscribeToLogs } from "../utils/logEmitter.ts";
+import { subscribeToLogs } from "../utils/logging/logEmitter.ts";
 
 // Every emitted log entry for the duration of a test. Populated by the subscribeToLogs subscription installed in beforeEach and reset per test so one test's
 // framework output cannot leak into another's assertions. Filtered by level and message substring the same way an operator would scan the Logs tab.

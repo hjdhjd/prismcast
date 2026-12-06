@@ -2,43 +2,49 @@
  *
  * table.ts: Channel table rendering for the PrismCast configuration interface.
  */
-import { ACTIONS, ACTION_ATTRIBUTES, PREVENT_DEFAULT_ATTRIBUTES, actionAttribute } from "../../clientActions.shared.ts";
+import { ACTIONS, ACTION_ATTRIBUTES, PREVENT_DEFAULT_ATTRIBUTES, actionAttribute } from "../../kit/clientActions.shared.ts";
 import { BROWSE_DIALOG_IDS, CHANNEL_ACT_ATTRIBUTE, CHANNEL_EDITOR_IDS, CHANNEL_MENU_IDS, PREDEFINED_SCOPES, QUICK_ACTION_IDS, SETUP_COMPLETED_FLAG, SETUP_DIALOG_IDS,
   SHOW_DISABLED, TAG_FILTER_TOGGLE, TAG_MANAGER_IDS } from "./menus.shared.ts";
 import { BROWSE_GUIDE_URLS_DATA, BROWSE_SERVICES_DATA, CHANNEL_NAME_CLASSES, CHANNEL_SELECTOR_DATA, SCOPE_COUNT_UNIT, SETUP_SERVICES_DATA, bulkCountText,
   channelNameHtml, channelRowId, userCountText } from "./table.shared.ts";
 import type { BrowseGuideUrls, BrowseService, ChannelSelectorData, ChannelTableCounts, ChannelTablePatch, SelectorSuggestion, SetupService } from "./table.shared.ts";
-import { CHANNEL_KEY_PATTERN, getActiveTagVocabulary, getChannelEffectiveTags, getChannelListing,
-  getChannelsParseErrorMessage, getEffectiveHdhrEnabled, getPredefinedScopeCounts, getTagRegistry, getUserChannelsFilePath, hasChannelsParseError,
-  isPredefinedChannel, isPredefinedChannelDisabled, isUserChannel, isVisibleChannel, resolveChannelLogo, tagsMatch } from "../../../config/userChannels.ts";
-import type { ChannelAvailability, ServiceMeta } from "../../../config/services.ts";
+import type { ChannelAvailability, ServiceMeta } from "../../../config/services/services.ts";
 import type { ChannelListingEntry, ChannelSortField, Nullable, ResolvedChannel } from "../../../types/index.ts";
 import { DEFAULT_VALUE_ATTRIBUTE, SETTINGS_IDS } from "../vocabulary.shared.ts";
 import { ICON_ADD, ICON_BOLT, ICON_BROWSE, ICON_COLUMNS, ICON_COPY, ICON_DELETE, ICON_DISABLE, ICON_EDIT, ICON_ENABLE, ICON_EXPORT, ICON_FILTER, ICON_HEALTH,
-  ICON_IMPORT, ICON_LINK, ICON_LOGIN, ICON_MANAGE, ICON_MORE, ICON_REVERT, ICON_SETUP, ICON_TAG, ICON_TRANSFER } from "../../icons.ts";
-import { MODIFIED_DOT_CLASS, RESET_BUTTON_CLASS, checkboxState, generateBadge } from "../../components.shared.ts";
+  ICON_IMPORT, ICON_LINK, ICON_LOGIN, ICON_MANAGE, ICON_MORE, ICON_REVERT, ICON_SETUP, ICON_TAG, ICON_TRANSFER } from "../../kit/icons.ts";
+import { MODIFIED_DOT_CLASS, RESET_BUTTON_CLASS, checkboxState, generateBadge } from "../../kit/components.shared.ts";
 import { NO_SOURCES_LABEL, NO_SOURCES_SENTENCE } from "./editor.shared.ts";
-import { TAG_NAME_MAX_LENGTH, TAG_NAME_PATTERN, joinTagList, splitTagField } from "../../../config/userChannels.shared.ts";
-import { categorizeProfiles, getProfileForChannel, getProfiles } from "../../../config/profiles.ts";
+import { TAG_NAME_MAX_LENGTH, TAG_NAME_PATTERN, joinTagList, splitTagField } from "../../../config/channels/userChannels.shared.ts";
+import { categorizeProfiles, getProfileForChannel, getProfiles } from "../../../config/profiles/profiles.ts";
 import { countOwnOrders, getAllServiceTags, getChannelAvailability, getChannelServiceLabel, getChannelSource, getPredefinedDomainMap, getServiceMeta,
   getServiceTagForChannel, getSourceLabel, hasOwnOrder, listChannelSources, readTuneWalk, resolvePredefinedVariant, resolveSourceIcon,
-  resolveSourceRead } from "../../../config/services.ts";
+  resolveSourceRead } from "../../../config/services/services.ts";
 import { describeSourceLogin, generateServiceList, generateServicesLink, generateSourcePanelShell, offeredServiceOrder } from "./servicesPanel.ts";
 import { escapeHtml, formatTimeAgo, html, joinMarkup, serializeAttrs } from "../../../utils/index.ts";
-import { generateDataBlock, generateWizardModal, loginStateClass, menuAttributes, menuHideAttributes, serviceDisplaySpan } from "../../components.ts";
-import { getCachedProviderChannels, getProviderDomainMap, getProviderGuideUrls, getProviderModuleInfo } from "../../../browser/channelSelection.ts";
-import { getChannelSortKey, getSourcesSortKey, sortChannels } from "../../../config/channelSort.ts";
-import type { ActionName } from "../../clientActions.shared.ts";
-import { CHANNEL_WEBSITE_TAG } from "../../../config/services.shared.ts";
-import { CONFIG } from "../../../config/index.ts";
+import { generateDataBlock, generateWizardModal, loginStateClass, menuAttributes, menuHideAttributes, serviceDisplaySpan } from "../../kit/components.ts";
+import { getActiveTagVocabulary, getChannelEffectiveTags, getTagRegistry } from "../../../config/channels/tagRegistry.ts";
+import { getCachedProviderChannels, getProviderDomainMap, getProviderGuideUrls, getProviderModuleInfo } from "../../../browser/tuning/channelSelection.ts";
+import { getChannelListing, getEffectiveHdhrEnabled, isUserChannel, isVisibleChannel } from "../../../config/channels/userChannels.ts";
+import { getChannelSortKey, getSourcesSortKey, sortChannels } from "../../../config/channels/channelSort.ts";
+import { getChannelsParseErrorMessage, hasChannelsParseError } from "../../../config/channels/store/loadedChannels.ts";
+import { getPredefinedScopeCounts, isPredefinedChannel } from "../../../config/channels/predefinedChannels.ts";
+import type { ActionName } from "../../kit/clientActions.shared.ts";
+import { CHANNEL_KEY_PATTERN } from "../../../config/channels/channelValidation.ts";
+import { CHANNEL_WEBSITE_TAG } from "../../../config/services/services.shared.ts";
+import { CONFIG } from "../../../config/settings/configuration.ts";
 import type { Markup } from "../../../utils/index.ts";
-import { PREDEFINED_CHANNELS } from "../../../channels/index.ts";
+import { PREDEFINED_CHANNELS } from "../../../config/channels/catalog.ts";
 import { PROFILE_CATEGORIES } from "../../../types/index.ts";
 import type { PredefinedScope } from "./menus.shared.ts";
-import type { ProfileInfo } from "../../../config/profiles.ts";
+import type { ProfileInfo } from "../../../config/profiles/profiles.ts";
+import { getUserChannelsFilePath } from "../../../config/channels/store/channelsFile.ts";
+import { isPredefinedChannelDisabled } from "../../../config/channels/pageState.ts";
 import { randomUUID } from "node:crypto";
-import { readChannelTune } from "../../../config/health.ts";
-import { sortMarks } from "../../../config/channelSort.shared.ts";
+import { readChannelTune } from "../../../config/services/health/sourceHealth.ts";
+import { resolveChannelLogo } from "../../../config/channels/logos.ts";
+import { sortMarks } from "../../../config/channels/channelSort.shared.ts";
+import { tagsMatch } from "../../../config/channels/tags.ts";
 
 // Optional column definitions for the channels table. These columns can be shown or hidden by the user via the column picker. The order here determines the
 // column order in the table, slotted between Sources and Actions. Every optional column is sortable, so each field is one of the server's sort fields.

@@ -6,7 +6,7 @@
  */
 import { EDITOR_TABS } from "../config/channels/editor.shared.ts";
 import { MEDIA } from "./widths.ts";
-import { PAGE_BACKGROUND_TOKEN } from "../theme.ts";
+import { PAGE_BACKGROUND_TOKEN } from "../kit/theme.ts";
 
 /**
  * The declarations that turn text selection off, for a rule whose text a double-click or a drag would otherwise select: the prefixed form, the one Safari reads,

@@ -9,16 +9,19 @@
 import type { Express, RequestHandler } from "express";
 import { LOG, generateChannelKey } from "../../../../utils/index.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { getChannelSources, setServiceOrder } from "../../../../config/services.ts";
-import { initializeUserChannels, isPredefinedChannelDisabled, isUserChannel, mutateChannels, promoteSource } from "../../../../config/userChannels.ts";
+import { getChannelSources, setServiceOrder } from "../../../../config/services/services.ts";
+import { initializeUserChannels, mutateChannels } from "../../../../config/channels/store/loadedChannels.ts";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { UNSAVED_CHANGE_WARNING } from "../../http/envelope.ts";
 import assert from "node:assert/strict";
 import { format } from "node:util";
 import { initializeDataDir } from "../../../../config/paths.ts";
-import { makeReqRes } from "../../../express.helpers.ts";
+import { isPredefinedChannelDisabled } from "../../../../config/channels/pageState.ts";
+import { isUserChannel } from "../../../../config/channels/userChannels.ts";
+import { makeReqRes } from "../../../http/express.helpers.ts";
 import os from "node:os";
 import path from "node:path";
+import { promoteSource } from "../../../../config/channels/store/storedSources.ts";
 import { registerBrowseRoutes } from "./browse.ts";
 
 interface CapturedRoute {

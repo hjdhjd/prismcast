@@ -7,21 +7,21 @@
 import { CHECKBOX_LIST_ATTRIBUTE, CHECKBOX_LIST_GRID_CLASS, DEFAULT_VALUE_ATTRIBUTE, DEPENDS_DISABLED_CLASS, DEPENDS_ON_ATTRIBUTE, PENDING_KIND_ATTRIBUTE,
   SAVE_BAR_HEIGHT_PROPERTY, SAVE_SETTINGS_LABEL, SETTINGS_IDS, formatSettingCount, readCheckboxList, writeCheckboxList } from "../../routes/config/vocabulary.shared.ts";
 import { CONFIG_SUBTAB_GROUP, panelIdOf } from "../../routes/root/tabGroups.shared.ts";
-import { MODIFIED_DOT_CLASS, RESET_BUTTON_CLASS } from "../../routes/components.shared.ts";
+import { MODIFIED_DOT_CLASS, RESET_BUTTON_CLASS } from "../../routes/kit/components.shared.ts";
 import { SESSION_STORAGE, safeStorageGetJson, safeStorageRemove, safeStorageSetJson } from "../kit/storage.ts";
 import { attributeOf, insertMarkup, pageElement } from "../kit/dom.ts";
 import { dismissToast, showToast } from "../kit/toast.ts";
-import { generateSettingModifiedDot, generateSettingResetButton, settingFieldId } from "../../routes/config/settings.shared.ts";
+import { generateSettingModifiedDot, generateSettingResetButton, settingFieldId } from "../../routes/config/settings/settings.shared.ts";
 import { offerUndo, pressedAction, undoMayFocus } from "../kit/undo.ts";
 import { resetToDefault, setInputValue } from "../kit/controls.ts";
-import { sameMembers, sameSettingValue } from "../../config/userConfig.shared.ts";
-import { ACTIONS } from "../../routes/clientActions.shared.ts";
-import type { ActionName } from "../../routes/clientActions.shared.ts";
+import { sameMembers, sameSettingValue } from "../../config/settings/userConfig.shared.ts";
+import { ACTIONS } from "../../routes/kit/clientActions.shared.ts";
+import type { ActionName } from "../../routes/kit/clientActions.shared.ts";
 import type { FormControl } from "../kit/controls.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { keepHeightProperty } from "../kit/heightProperty.ts";
-import { registerAction } from "../kit/actionRegistry.ts";
-import { requireSelectedTab } from "../kit/selectedTab.ts";
+import { registerAction } from "../kit/actions/actionRegistry.ts";
+import { requireSelectedTab } from "../kit/tabs/selectedTab.ts";
 
 /**
  * A settings field's control: any form control but a text area, which no setting renders.

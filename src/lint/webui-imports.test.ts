@@ -30,9 +30,9 @@ const rule = rules["webui-imports"]!;
 // src/webui/, and a server file.
 const ENTRY = "/abs/path/to/src/webui/debug.ts";
 const PAGE = "/abs/path/to/src/webui/channels/table.ts";
-const SHARED = "/abs/path/to/src/routes/debug.shared.ts";
+const SHARED = "/abs/path/to/src/routes/endpoints/debug.shared.ts";
 const PAGE_SHARED = "/abs/path/to/src/webui/kit.shared.ts";
-const SERVER = "/abs/path/to/src/routes/debug.ts";
+const SERVER = "/abs/path/to/src/routes/endpoints/debug.ts";
 
 describe("prismcast/webui-imports", () => {
 
@@ -44,7 +44,7 @@ describe("prismcast/webui-imports", () => {
       valid: [
         { code: "import { openMenu } from \"./kit/menus.ts\";", filename: ENTRY },
         { code: "import { openMenu } from \"../kit/menus.ts\";", filename: PAGE },
-        { code: "import { ATTR_GROUP } from \"../routes/debug.shared.ts\";", filename: ENTRY },
+        { code: "import { ATTR_GROUP } from \"../routes/endpoints/debug.shared.ts\";", filename: ENTRY },
         { code: "import type { TablePatch } from \"../../routes/config/channels/table.shared.ts\";", filename: PAGE },
         { code: "export { openMenu } from \"../kit/menus.ts\";", filename: PAGE },
         { code: "export type { TablePatch } from \"../../routes/config/channels/table.shared.ts\";", filename: PAGE },
@@ -62,16 +62,16 @@ describe("prismcast/webui-imports", () => {
     ruleTester.run("webui-imports", rule, {
 
       invalid: [
-        { code: "import { generateDebugBody } from \"../routes/debug.ts\";", errors: [{ data: { source: "../routes/debug.ts" }, messageId: "pageImport" }],
-          filename: ENTRY },
+        { code: "import { generateDebugBody } from \"../routes/endpoints/debug.ts\";",
+          errors: [{ data: { source: "../routes/endpoints/debug.ts" }, messageId: "pageImport" }], filename: ENTRY },
         { code: "import type { Nullable } from \"../../types/index.ts\";", errors: [{ messageId: "pageImport" }], filename: PAGE },
         { code: "export { LOG } from \"../utils/index.ts\";", errors: [{ messageId: "pageImport" }], filename: ENTRY },
         { code: "export type { Config } from \"../../types/index.ts\";", errors: [{ messageId: "pageImport" }], filename: PAGE },
         { code: "export * from \"../utils/index.ts\";", errors: [{ messageId: "pageImport" }], filename: ENTRY },
         { code: "const loaded = await import(\"../../utils/index.ts\");", errors: [{ messageId: "pageImport" }], filename: PAGE },
-        { code: "type Config = typeof import(\"../config/index.ts\").CONFIG;", errors: [{ messageId: "pageImport" }], filename: ENTRY },
+        { code: "type Config = typeof import(\"../config/settings/configuration.ts\").CONFIG;", errors: [{ messageId: "pageImport" }], filename: ENTRY },
         { code: "import { openMenu } from \"../webuix/menus.ts\";", errors: [{ messageId: "pageImport" }], filename: ENTRY },
-        { code: "import { ATTR_GROUP } from \"../routes/debug.shared.js\";", errors: [{ messageId: "pageImport" }], filename: ENTRY }
+        { code: "import { ATTR_GROUP } from \"../routes/endpoints/debug.shared.js\";", errors: [{ messageId: "pageImport" }], filename: ENTRY }
       ],
       valid: []
     });
@@ -96,14 +96,14 @@ describe("prismcast/webui-imports", () => {
 
       invalid: [],
       valid: [
-        { code: "import { escapeHtml } from \"../utils/escape.shared.ts\";", filename: SHARED },
-        { code: "import type { TabGroupName } from \"./root/tabGroups.shared.ts\";", filename: SHARED },
-        { code: "export { escapeHtml } from \"../utils/escape.shared.ts\";", filename: SHARED },
-        { code: "export type { TabGroupName } from \"./root/tabGroups.shared.ts\";", filename: SHARED },
-        { code: "export * from \"./root/tabGroups.shared.ts\";", filename: SHARED },
-        { code: "const loaded = await import(\"../utils/escape.shared.ts\");", filename: SHARED },
-        { code: "type Name = import(\"./root/tabGroups.shared.ts\").TabGroupName;", filename: SHARED },
-        { code: "import { ATTR_GROUP } from \"../routes/debug.shared.ts\";", filename: PAGE_SHARED }
+        { code: "import { escapeHtml } from \"../../utils/escape.shared.ts\";", filename: SHARED },
+        { code: "import type { TabGroupName } from \"../root/tabGroups.shared.ts\";", filename: SHARED },
+        { code: "export { escapeHtml } from \"../../utils/escape.shared.ts\";", filename: SHARED },
+        { code: "export type { TabGroupName } from \"../root/tabGroups.shared.ts\";", filename: SHARED },
+        { code: "export * from \"../root/tabGroups.shared.ts\";", filename: SHARED },
+        { code: "const loaded = await import(\"../../utils/escape.shared.ts\");", filename: SHARED },
+        { code: "type Name = import(\"../root/tabGroups.shared.ts\").TabGroupName;", filename: SHARED },
+        { code: "import { ATTR_GROUP } from \"../routes/endpoints/debug.shared.ts\";", filename: PAGE_SHARED }
       ]
     });
   });
@@ -115,13 +115,13 @@ describe("prismcast/webui-imports", () => {
 
       invalid: [
         { code: "import { generateDebugBody } from \"./debug.ts\";", errors: [{ data: { source: "./debug.ts" }, messageId: "sharedImport" }], filename: SHARED },
-        { code: "import type { Nullable } from \"../types/index.ts\";", errors: [{ messageId: "sharedImport" }], filename: SHARED },
-        { code: "import { openMenu } from \"../webui/kit/menus.ts\";", errors: [{ messageId: "sharedImport" }], filename: SHARED },
-        { code: "export { LOG } from \"../utils/index.ts\";", errors: [{ messageId: "sharedImport" }], filename: SHARED },
-        { code: "export type { Config } from \"../types/index.ts\";", errors: [{ messageId: "sharedImport" }], filename: SHARED },
+        { code: "import type { Nullable } from \"../../types/index.ts\";", errors: [{ messageId: "sharedImport" }], filename: SHARED },
+        { code: "import { openMenu } from \"../../webui/kit/menus.ts\";", errors: [{ messageId: "sharedImport" }], filename: SHARED },
+        { code: "export { LOG } from \"../../utils/index.ts\";", errors: [{ messageId: "sharedImport" }], filename: SHARED },
+        { code: "export type { Config } from \"../../types/index.ts\";", errors: [{ messageId: "sharedImport" }], filename: SHARED },
         { code: "export * from \"./debug.ts\";", errors: [{ messageId: "sharedImport" }], filename: SHARED },
         { code: "const loaded = await import(\"./debug.ts\");", errors: [{ messageId: "sharedImport" }], filename: SHARED },
-        { code: "type Config = typeof import(\"../config/index.ts\").CONFIG;", errors: [{ messageId: "sharedImport" }], filename: SHARED },
+        { code: "type Config = typeof import(\"../../config/settings/configuration.ts\").CONFIG;", errors: [{ messageId: "sharedImport" }], filename: SHARED },
         { code: "import { join } from \"node:path\";", errors: [{ messageId: "sharedImport" }], filename: SHARED },
         { code: "import { openMenu } from \"./kit/menus.ts\";", errors: [{ messageId: "sharedImport" }], filename: PAGE_SHARED }
       ],
@@ -149,9 +149,9 @@ describe("prismcast/webui-imports", () => {
       invalid: [],
       valid: [
         { code: "import { ATTR_GROUP } from \"./debug.shared.ts\";", filename: SERVER },
-        { code: "import { LOG } from \"../utils/index.ts\";", filename: SERVER },
+        { code: "import { LOG } from \"../../utils/index.ts\";", filename: SERVER },
         { code: "import express from \"express\";", filename: SERVER },
-        { code: "import { openMenu } from \"../webuix/menus.ts\";", filename: SERVER },
+        { code: "import { openMenu } from \"../../webuix/menus.ts\";", filename: SERVER },
         { code: "declare const name: string; const loaded = await import(name);", filename: SERVER }
       ]
     });
@@ -162,15 +162,15 @@ describe("prismcast/webui-imports", () => {
     ruleTester.run("webui-imports", rule, {
 
       invalid: [
-        { code: "import { openMenu } from \"../webui/kit/menus.ts\";", errors: [{ data: { source: "../webui/kit/menus.ts" }, messageId: "serverImport" }],
+        { code: "import { openMenu } from \"../../webui/kit/menus.ts\";", errors: [{ data: { source: "../../webui/kit/menus.ts" }, messageId: "serverImport" }],
           filename: SERVER },
-        { code: "import type { MenuOptions } from \"../webui/kit/menus.ts\";", errors: [{ messageId: "serverImport" }], filename: SERVER },
-        { code: "export { openMenu } from \"../webui/kit/menus.ts\";", errors: [{ messageId: "serverImport" }], filename: SERVER },
-        { code: "export type { MenuOptions } from \"../webui/kit/menus.ts\";", errors: [{ messageId: "serverImport" }], filename: SERVER },
-        { code: "export * from \"../webui/debug.ts\";", errors: [{ messageId: "serverImport" }], filename: SERVER },
-        { code: "const loaded = await import(\"../webui/debug.ts\");", errors: [{ messageId: "serverImport" }], filename: SERVER },
-        { code: "type Options = import(\"../webui/kit/menus.ts\").MenuOptions;", errors: [{ messageId: "serverImport" }], filename: SERVER },
-        { code: "import \"../webui\";", errors: [{ messageId: "serverImport" }], filename: SERVER }
+        { code: "import type { MenuOptions } from \"../../webui/kit/menus.ts\";", errors: [{ messageId: "serverImport" }], filename: SERVER },
+        { code: "export { openMenu } from \"../../webui/kit/menus.ts\";", errors: [{ messageId: "serverImport" }], filename: SERVER },
+        { code: "export type { MenuOptions } from \"../../webui/kit/menus.ts\";", errors: [{ messageId: "serverImport" }], filename: SERVER },
+        { code: "export * from \"../../webui/debug.ts\";", errors: [{ messageId: "serverImport" }], filename: SERVER },
+        { code: "const loaded = await import(\"../../webui/debug.ts\");", errors: [{ messageId: "serverImport" }], filename: SERVER },
+        { code: "type Options = import(\"../../webui/kit/menus.ts\").MenuOptions;", errors: [{ messageId: "serverImport" }], filename: SERVER },
+        { code: "import \"../../webui\";", errors: [{ messageId: "serverImport" }], filename: SERVER }
       ],
       valid: []
     });

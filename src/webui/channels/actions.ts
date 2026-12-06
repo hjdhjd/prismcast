@@ -3,7 +3,7 @@
  * actions.ts: The channel table's actions: the More menu every row shares, which copies a channel's stream address and holds its delete, enable and disable,
  * and the Quick Actions over every visible channel.
  */
-import { ACTIONS, ACTION_ATTRIBUTES } from "../../routes/clientActions.shared.ts";
+import { ACTIONS, ACTION_ATTRIBUTES } from "../../routes/kit/clientActions.shared.ts";
 import type { AutoNumberBody, BulkTagBody, HdhrBulkBody } from "../../routes/config/channels/endpoints/bulk.shared.ts";
 import { CHANNEL_ACT_ATTRIBUTE, CHANNEL_MENU_IDS, PREDEFINED_SCOPES } from "../../routes/config/channels/menus.shared.ts";
 import type { PredefinedBulkBody, PredefinedToggleBody } from "../../routes/config/channels/endpoints/predefined.shared.ts";
@@ -16,13 +16,13 @@ import { PLAYLIST_HINT } from "../../routes/config/channels/http/playlistHint.sh
 import type { UndoableAnswer } from "../../routes/config/http/envelope.shared.ts";
 import { attributeOf } from "../kit/dom.ts";
 import { channelRoute } from "../../routes/config/channels/endpoints/crud.shared.ts";
-import { channelTable } from "../kit/channelTable.ts";
+import { channelTable } from "../kit/channelTable/channelTable.ts";
 import { copyToClipboard } from "../kit/clipboard.ts";
 import { dropdowns } from "../kit/dropdowns.ts";
-import { ownEntry } from "../../utils/plainObject.shared.ts";
-import { registerAction } from "../kit/actionRegistry.ts";
+import { ownEntry } from "../../utils/rules/plainObject.shared.ts";
+import { registerAction } from "../kit/actions/actionRegistry.ts";
 import { showToast } from "../kit/toast.ts";
-import { streamPath } from "../../utils/streamPaths.shared.ts";
+import { streamPath } from "../../utils/rules/streamPaths.shared.ts";
 
 // The channel the More menu is open for, which its items act on, null while it is closed.
 let moreMenuKey: Nullable<string> = null;

@@ -7,15 +7,15 @@
 // the background-services stack in app.ts and the resource stacks in the stream setup path - reads a global that exists. It must be the first import here, before
 // any module that constructs one evaluates, and every launch path (the bin wrapper, the Docker entrypoint, the platform services) funnels through this file.
 import "homebridge-plugin-utils/polyfills";
-import { LOG, formatError, getPackageVersion, initDebugFilter, isSessionClosedError, setDebugLogging } from "./utils/index.ts";
+import { LOG, formatError, getPackageVersion, initDebugFilter, isGracefulShutdown, isSessionClosedError, setDebugLogging } from "./utils/index.ts";
 import { getDebugEnv, getStartupLogFilePath, initializeDataDir } from "./config/paths.ts";
 import { handleStartupFailure, startServer } from "./app.ts";
-import { isGracefulShutdown, killStaleChrome } from "./browser/index.ts";
 import { renderEnvironmentVariables, renderUsage } from "./cliHelp.ts";
-import { flushLogBufferSync } from "./utils/fileLogger.ts";
-import { getEnvOverrideValue } from "./config/userConfig.ts";
+import { flushLogBufferSync } from "./utils/logging/fileLogger.ts";
+import { getEnvOverrideValue } from "./config/settings/userConfig.ts";
 import { handleServiceCommand } from "./service/index.ts";
 import { handleUpgradeCommand } from "./upgrade/index.ts";
+import { killStaleChrome } from "./browser/chrome/chromeProcesses.ts";
 import path from "node:path";
 import { releaseInstanceSlot } from "./instanceSlot.ts";
 

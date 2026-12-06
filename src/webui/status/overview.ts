@@ -5,13 +5,13 @@
  * the uptime the status stream last carried, and Get started's Hide, which the browser keeps.
  */
 import { OVERVIEW_FIGURES, OVERVIEW_PLACES, formatRunningFor, readOverviewFigures, renderAttentionRows, renderBarChips, renderGetStarted, renderOverviewStatus,
-  renderPlexPlayer, renderStreamsCount, renderSystemFacts } from "../../routes/root/overview.shared.ts";
-import type { OverviewFigure, OverviewView } from "../../routes/root/overview.shared.ts";
+  renderPlexPlayer, renderStreamsCount, renderSystemFacts } from "../../routes/root/overview/overview.shared.ts";
+import type { OverviewFigure, OverviewView } from "../../routes/root/overview/overview.shared.ts";
 import { safeStorageGetFlag, safeStorageSetFlag } from "../kit/storage.ts";
-import type { Markup } from "../../utils/markup.shared.ts";
+import type { Markup } from "../../utils/rules/markup.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { findCounterpart } from "../kit/focus.ts";
-import { html } from "../../utils/markup.shared.ts";
+import { html } from "../../utils/rules/markup.shared.ts";
 import { placeMarkup } from "../kit/dom.ts";
 
 /* The server renders every card into the page it serves, and the page writes a card again only once its status stream has carried the facts and the system status,

@@ -31,15 +31,15 @@ import { after, afterEach, before, beforeEach, describe, test } from "node:test"
 import { setTimeout as delay, setImmediate as immediate } from "node:timers/promises";
 import { isDocumentReadinessRead, loadedUrlsOf, makeFakePage, makePageRequest, mockPagePauses, nthOf, rowClock, settleOnMockTimers, stubRect,
   withDocument } from "../../testing.helpers.ts";
-import { CONFIG } from "../../config/index.ts";
+import { CONFIG } from "../../config/settings/configuration.ts";
 import type { Clock } from "homebridge-plugin-utils";
-import { NAVIGATION_RELEASE_MARGIN_MS } from "../../browser/navigation.ts";
-import { ProfilePickerError } from "../../browser/profilePicker.ts";
+import { NAVIGATION_RELEASE_MARGIN_MS } from "../../browser/page/navigation.ts";
+import { ProfilePickerError } from "../../browser/page/profilePicker.ts";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { getProfilePicker } from "../../config/services.ts";
-import { isPageWaitError } from "../../browser/pageWait.ts";
-import { makeProfile } from "../../config/profiles.helpers.ts";
+import { getProfilePicker } from "../../config/services/services.ts";
+import { isPageWaitError } from "../../browser/page/pageWait.ts";
+import { makeProfile } from "../../config/profiles/profiles.helpers.ts";
 import { slingProvider } from "./tuning.ts";
 
 // The provider's completeness threshold: a walk reaching this many channels marks its lineup complete.

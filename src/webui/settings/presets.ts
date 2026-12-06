@@ -3,7 +3,7 @@
  * presets.ts: The quality preset select, whose change fills in the preset's bitrate and frame rate.
  */
 import type { PresetFill } from "../../routes/root/settingsData.shared.ts";
-import { settingFieldId } from "../../routes/config/settings.shared.ts";
+import { settingFieldId } from "../../routes/config/settings/settings.shared.ts";
 import { settingsData } from "./data.ts";
 
 // Fills in a preset's bitrate and frame rate, each field found by its setting's path and hearing an input as a person's edit makes, so its check and its mark

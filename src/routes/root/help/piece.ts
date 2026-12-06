@@ -7,7 +7,7 @@ import { escapeHtml, html, joinMarkup } from "../../../utils/index.ts";
 import type { HelpPieceId } from "./outline.shared.ts";
 import type { Markup } from "../../../utils/index.ts";
 import { foxSignIn } from "../../../providers/foxone/signIn.ts";
-import { getProviderModuleInfo } from "../../../browser/channelSelection.ts";
+import { getProviderModuleInfo } from "../../../browser/tuning/channelSelection.ts";
 
 /* A piece is one task or one fact. Its text is markup built from static text, a bold label as the page's label and a term a reader types as code, and its links
  * name pieces by id, so a link to a piece that does not exist fails the compile. A field the list and the search read as plain text, the title, is a string

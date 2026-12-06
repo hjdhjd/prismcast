@@ -8,8 +8,8 @@ import type { AutomaticLoginBody, AutomaticLoginSave, AutomaticRankingBody, Auto
 import { LOGIN_NOTE_OPEN_CLASS, SERVICE_CONTROL, serviceControlSelector } from "../../routes/config/channels/servicesPanel.shared.ts";
 import { ancestorOf, attributeOf, elementIn, parseMarkup } from "../kit/dom.ts";
 import { createImmediateSave, readAcceptedServicesPanel, serviceRowOf, serviceTagOf, servicesSection } from "./saveQueue.ts";
-import { ACTIONS } from "../../routes/clientActions.shared.ts";
-import { registerAction } from "../kit/actionRegistry.ts";
+import { ACTIONS } from "../../routes/kit/clientActions.shared.ts";
+import { registerAction } from "../kit/actions/actionRegistry.ts";
 import { setDisclosure } from "../kit/controls.ts";
 
 // The selector of a service row's automatic login switch.

@@ -34,14 +34,14 @@ import { after, before } from "node:test";
 import { bootApp, createIntegrationContext, initializePersistence, postJson } from "../helpers/integration.helpers.ts";
 import { execFile, spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
-import { setStaticRoot, staticUrl } from "../../src/routes/static.ts";
-import { ACTIONS } from "../../src/routes/clientActions.shared.ts";
+import { setStaticRoot, staticUrl } from "../../src/routes/endpoints/static.ts";
+import { ACTIONS } from "../../src/routes/kit/clientActions.shared.ts";
 import { FOCUSABLE } from "../../src/webui/kit/focus.ts";
 import { MINIMUM_CHROME_VERSION } from "../../src/routes/root/minimumBrowsers.ts";
 import type { Nullable } from "../../src/types/common.shared.ts";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
-import { initializeConfiguration } from "../../src/config/index.ts";
+import { initializeConfiguration } from "../../src/config/settings/configuration.ts";
 import { launch } from "puppeteer-core";
 import { once } from "node:events";
 import os from "node:os";
@@ -696,7 +696,7 @@ export async function showEveryColumn(row: BrowserRow): Promise<void> {
  * namespace this answers is the one those scripts hold, its state among it, and a call through it acts on the page as the page's own code does. A row reaches a
  * module this way only for code no control of the page calls directly, a kit function the page calls from inside its own flows among it.
  * @param row - The row, its page loaded.
- * @param file - The module's path under the compiled tree, with forward slashes, such as "webui/kit/channelTable.js".
+ * @param file - The module's path under the compiled tree, with forward slashes, such as "webui/kit/channelTable/channelTable.js".
  * @returns The module's namespace, as a handle the caller passes into its page reads and disposes.
  */
 export async function pageModule<Module>(row: BrowserRow, file: string): Promise<JSHandle<Module>> {

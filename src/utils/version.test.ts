@@ -405,7 +405,7 @@ describe("checkForUpdates", () => {
     // The isNewUpdate flag is true when (previousLatest !== latest) && (current < latest). On the second call where latest changes (or first ever where there's
     // a newer version), the flag fires the LOG.info call. We capture LOG output via the SSE log emitter, not by stubbing LOG itself - the emitter is the
     // observable channel the rest of the codebase already uses.
-    const { subscribeToLogs } = await import("./logEmitter.ts");
+    const { subscribeToLogs } = await import("./logging/logEmitter.ts");
     const captured: { level: string; message: string }[] = [];
     const unsubscribe = subscribeToLogs((entry) => { captured.push({ level: entry.level, message: entry.message }); });
 

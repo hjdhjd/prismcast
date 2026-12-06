@@ -1,7 +1,7 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * protocol.helpers.ts: Test-only packet builders and readers for the HDHR UDP wire protocol. Co-located with protocol.ts per the helper-location convention -
- * tests in protocol.test.ts, udp.test.ts and index.test.ts need to manufacture wire-formatted request packets to feed parsePacket or push through a dgram
+ * tests in protocol.test.ts, udp.test.ts and emulation.test.ts need to manufacture wire-formatted request packets to feed parsePacket or push through a dgram
  * socket, and the responder rows need to exchange a datagram with a bound responder and read the BaseURL its Discover reply advertises. Inlining those in each
  * file would duplicate the framing and the reading, so the canonical helpers live here.
  *

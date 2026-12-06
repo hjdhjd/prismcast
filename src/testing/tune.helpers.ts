@@ -3,15 +3,15 @@
  * tune.helpers.ts: The doubles a tune suite composes over initializeStream's port: the collaborators a tune reaches after its setup returns, and the result a
  * played attempt's setup answers with.
  */
-import type { StreamSetupOptions, StreamSetupResult } from "../streaming/setup.ts";
+import type { StreamSetupOptions, StreamSetupResult } from "../streaming/setup/setup.ts";
 import type { CaptureStreamDouble } from "./capture.helpers.ts";
 import type { Clock } from "homebridge-plugin-utils";
-import type { InitializeStreamDeps } from "../streaming/hls.ts";
+import type { InitializeStreamDeps } from "../streaming/setup/streamDeps.ts";
 import type { Page } from "puppeteer-core";
-import { createCaptureSession } from "../streaming/captureSession.ts";
-import { createRecoveryMetrics } from "../streaming/recovery.ts";
+import { createCaptureSession } from "../streaming/setup/captureSession.ts";
+import { createRecoveryMetrics } from "../streaming/recovery/recovery.ts";
 import { makeCaptureStreamDouble } from "./capture.helpers.ts";
-import { makeProfile } from "../config/profiles.helpers.ts";
+import { makeProfile } from "../config/profiles/profiles.helpers.ts";
 import { unregisterAbortController } from "../utils/index.ts";
 import { unregisterStream } from "../streaming/registry.ts";
 

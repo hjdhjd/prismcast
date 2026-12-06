@@ -5,21 +5,21 @@
 import type { CaptureCodec, MediaContainer, Nullable } from "../types/index.ts";
 import { LOG, formatError } from "../utils/index.ts";
 import type { VideoBitrateMode, VideoRate } from "../capture/index.ts";
-import type { CaptureSession } from "./captureSession.ts";
+import type { CaptureSession } from "./setup/captureSession.ts";
 import type { CaptureSurface } from "../config/captureSurface.ts";
 import { EventEmitter } from "node:events";
-import type { FMP4SegmenterResult } from "./fmp4Segmenter.ts";
-import type { ManifestInterceptionResult } from "../browser/manifestInterceptor.ts";
-import type { MonitorHandle } from "./recovery.ts";
+import type { FMP4SegmenterResult } from "./packaging/fmp4Segmenter.ts";
+import type { ManifestInterceptionResult } from "../browser/network/manifestInterceptor.ts";
+import type { MonitorHandle } from "./recovery/recovery.ts";
 import type { NativeProxy } from "../native/proxy.ts";
 import type { Page } from "puppeteer-core";
-import type { PrerollVariantKey } from "./preroll.ts";
+import type { PrerollVariantKey } from "./packaging/preroll.ts";
 import type { ProbeCacheIdentity } from "../native/probe.ts";
-import type { RefreshedFeedMetadata } from "../native/index.ts";
-import type { ResumePosition } from "./hlsResume.ts";
-import type { StreamFailover } from "./hls.ts";
-import type { StreamSettings } from "../config/streamSettings.ts";
-import type { TuneFailureReading } from "./setup.ts";
+import type { RefreshedFeedMetadata } from "../native/coordinator.ts";
+import type { ResumePosition } from "./packaging/hlsResume.ts";
+import type { StreamFailover } from "./sources/failover.ts";
+import type { StreamSettings } from "../config/settings/streamSettings.ts";
+import type { TuneFailureReading } from "./setup/setupFailure.ts";
 
 /* The stream registry is the single source of truth for all active streaming sessions. Each stream is tracked in a single StreamRegistryEntry containing browser
  * state, HLS segment storage, and the segmenter reference. This consolidation prevents data desync issues that could occur with separate Maps for each concern. The
@@ -110,7 +110,7 @@ export interface HLSState {
   audioSegments: Map<string, Buffer>;
 
   // Running total of all audio segment buffer sizes in bytes. Updated by storeSegmentToMap on add and rotate. Must be reset to zero when audioSegments is cleared
-  // directly (e.g., native-to-capture fallback in monitor.ts).
+  // directly (e.g., native-to-capture fallback in monitor/nativeRelay.ts).
   audioSegmentBytes: number;
 
   /* Initialization segments a native fMP4 relay has fetched from upstream #EXT-X-MAP references, indexed by track and keyed by the name they are served under.
@@ -659,7 +659,7 @@ export function getCaptureSurface(entry: StreamRegistryEntry): Nullable<CaptureS
 
 /**
  * Records the quality a token refresh has bound this stream to. The registry owns the mechanics because more than one layer relays the same refresh (the native
- * upgrade in hls.ts, the monitor's L2 recovery), and a hand-copied guard-then-spread in each would be one more chance to get it wrong.
+ * upgrade in nativeUpgrade.ts, the monitor's L2 recovery), and a hand-copied guard-then-spread in each would be one more chance to get it wrong.
  *
  * The narrow happens here, freshly, because every caller invokes this from an asynchronous callback that can fire long after any earlier check: a refresh that
  * completes while a capture fallback is mid-flight finds a capture identity and is skipped. Skipping is right in every case - quality metadata for a stream
@@ -765,8 +765,8 @@ export function createHLSState(): HLSState {
 /**
  * Disarms a stream's deferred preroll timer and clears the handle. This is the single disarm point for the preroll timer: every path that invalidates preroll state -
  * the first real playlist arriving (updatePlaylist in hlsSegments.ts), a relay with separate audio or of MPEG-TS segments, whose first playlist replaces a
- * placeholder not yet seeded (startNativeProxy in hls.ts), and stream teardown (terminateStream in lifecycle.ts) - routes through here so the timer can never fire
- * against state that has already moved on. Safe to call when no timer is armed: the handle is already null and the call is a no-op.
+ * placeholder not yet seeded (startNativeProxy in nativeUpgrade.ts), and stream teardown (terminateStream in lifecycle.ts) - routes through here so the timer can never
+ * fire against state that has already moved on. Safe to call when no timer is armed: the handle is already null and the call is a no-op.
  * @param hls - The HLS state whose preroll timer to disarm.
  */
 export function cancelPrerollTimer(hls: HLSState): void {

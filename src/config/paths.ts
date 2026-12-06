@@ -3,11 +3,15 @@
  * paths.ts: Centralized filesystem path resolution for PrismCast.
  */
 import type { Config, Nullable } from "../types/index.ts";
+import { LOG } from "../utils/logging/logger.ts";
 import { SERVICE_ID } from "../identity.ts";
+import { formatError } from "../utils/errors/errors.ts";
 import fs from "node:fs";
 import { getPlatform } from "../utils/platform.ts";
 import os from "node:os";
 import path from "node:path";
+
+const { promises: fsPromises } = fs;
 
 /* This module is the single source of truth for all filesystem paths used by PrismCast. All other modules import path getters from here instead of computing paths
  * independently. The data directory is resolved once at startup via initializeDataDir(), before config.json is loaded - this is necessary because the data directory
@@ -120,6 +124,84 @@ export function getDataDir(): string {
   }
 
   return resolvedDataDir;
+}
+
+/**
+ * Ensures the data directory exists, creating it if necessary. This should be called during application startup before any operations that depend on the data
+ * directory, browser launch above all, because the directory holds the Chrome profile data (cookies, local storage, session state).
+ */
+export async function ensureDataDirectory(): Promise<void> {
+
+  try {
+
+    await fsPromises.mkdir(getDataDir(), { recursive: true });
+
+    LOG.debug("browser:lifecycle", "Data directory ready: %s.", getDataDir());
+  } catch(error) {
+
+    LOG.error("Failed to create data directory %s: %s.", getDataDir(), formatError(error));
+
+    throw error;
+  }
+
+  // Purge on-disk artifacts retired in earlier releases. The data directory is the right boundary for this work - it runs once per startup, after the directory
+  // exists, before any subsequent step reads it. Future retirements add an entry to RETIRED_ARTIFACTS; neither purgeLegacyArtifacts nor this call site changes.
+  await purgeLegacyArtifacts();
+}
+
+/* The retirement registry. Each entry documents one on-disk artifact that earlier PrismCast versions wrote and the current code no longer maintains, along with
+ * the version that retired it and a short explanation of what replaced it. Adding a future retirement is one entry appended to the list - the loop in
+ * purgeLegacyArtifacts picks it up automatically and the structured metadata becomes part of the codebase's history. The list is data, not logic: the "what"
+ * and "why" of every retirement is captured here in one place rather than scattered across cleanup call sites.
+ */
+interface RetiredArtifact {
+
+  // The filename inside the data directory (relative path, no leading slash).
+  readonly filename: string;
+
+  // The PrismCast version in which this artifact stopped being written. Informational; appears in the debug log on successful purge.
+  readonly retiredIn: string;
+
+  // One-sentence rationale for why this artifact is no longer needed. Informational; appears in the debug log on successful purge.
+  readonly replacedBy: string;
+}
+
+const RETIRED_ARTIFACTS: readonly RetiredArtifact[] = [
+
+  {
+
+    filename: "chrome.pid",
+    replacedBy: "OS process-table discovery in utils/processInspector",
+    retiredIn: "1.10.3"
+  }
+];
+
+/**
+ * Removes every on-disk artifact in RETIRED_ARTIFACTS. Failures are non-fatal: a missing file is the steady-state expectation (fresh installs and any
+ * post-first-run startup) and any other I/O error is logged but does not interrupt startup - the user's running configuration is not at risk from a leftover
+ * artifact. The data-directory boundary in ensureDataDirectory is the natural caller: it runs once per startup, after the directory exists, before any
+ * subsequent step reads it.
+ */
+async function purgeLegacyArtifacts(): Promise<void> {
+
+  for(const artifact of RETIRED_ARTIFACTS) {
+
+    const filePath = path.join(getDataDir(), artifact.filename);
+
+    try {
+
+      // eslint-disable-next-line no-await-in-loop
+      await fsPromises.unlink(filePath);
+
+      LOG.debug("browser:lifecycle", "Purged legacy artifact %s (retired in %s, replaced by %s).", filePath, artifact.retiredIn, artifact.replacedBy);
+    } catch(error: unknown) {
+
+      if((error as NodeJS.ErrnoException).code !== "ENOENT") {
+
+        LOG.warn("Failed to remove legacy artifact %s: %s.", filePath, formatError(error));
+      }
+    }
+  }
 }
 
 /**

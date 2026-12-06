@@ -21,21 +21,21 @@
  * rows read: the pattern it pauses, and for each paused request whether it was fulfilled from the replay cells, with what bytes and headers, or continued.
  */
 import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, Nullable, ProviderModule } from "../types/index.ts";
-import { DOCUMENT_LOAD_CEILING_MS, NAVIGATION_RELEASE_MARGIN_MS } from "../browser/navigation.ts";
+import { DOCUMENT_LOAD_CEILING_MS, NAVIGATION_RELEASE_MARGIN_MS } from "../browser/page/navigation.ts";
 import { EvaluateTimeoutError, LOG, registerAbortController, runWithStreamContext, unregisterAbortController } from "../utils/index.ts";
 import { FakeCdpSession, assertNoUnhandledRejections, makeFakePage, makePageRequest, mockPagePauses, nthOf } from "../testing.helpers.ts";
 import type { FakePage, FakePageOptions, PauseSettle } from "../testing.helpers.ts";
 import { TestClock, advanceThroughSchedule } from "homebridge-plugin-utils/testing";
 import { describe, test } from "node:test";
-import { CONFIG } from "../config/index.ts";
+import { CONFIG } from "../config/settings/configuration.ts";
 import type { ComcastPolymerProviderConfig } from "./comcastPolymer.ts";
 import type { Page } from "puppeteer-core";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { createComcastPolymerProvider } from "./comcastPolymer.ts";
 import { setImmediate as immediate } from "node:timers/promises";
-import { makeProfile } from "../config/profiles.helpers.ts";
-import { makeSignIn } from "./index.helpers.ts";
+import { makeProfile } from "../config/profiles/profiles.helpers.ts";
+import { makeSignIn } from "./registry.helpers.ts";
 
 // The guide URL the test provider loads, and the channelmap URL its response arrives on. The URL carries the API's host and path the provider matches on.
 const GUIDE_URL = "https://comcast-polymer.test/stream/listings";

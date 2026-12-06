@@ -16,7 +16,7 @@
 import { afterEach, describe, test } from "node:test";
 import { makeNativeIdentity, makeRegistryEntry } from "../streaming/registry.helpers.ts";
 import { registerStream, unregisterStream } from "../streaming/registry.ts";
-import { CONFIG } from "../config/index.ts";
+import { CONFIG } from "../config/settings/configuration.ts";
 import assert from "node:assert/strict";
 import { buildChannelMap } from "./channelMap.ts";
 import { firstOf } from "../testing.helpers.ts";

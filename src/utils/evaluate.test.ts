@@ -12,7 +12,7 @@ import { afterEach, describe, test } from "node:test";
 import type { Page } from "puppeteer-core";
 import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
-import { runWithStreamContext } from "./streamContext.ts";
+import { runWithStreamContext } from "./logging/streamContext.ts";
 
 // makeFakePage builds an object that satisfies the parts of Page/Frame that evaluateWithAbort touches. We type as Page to feed into the wrapper but expose a
 // minimal surface - the wrapper only calls .evaluate() with a function and optional args.

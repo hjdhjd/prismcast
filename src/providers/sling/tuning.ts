@@ -6,16 +6,16 @@ import type { ChannelSelectionProfile, ChannelSelectorResult, ClickTarget, Disco
   ProviderModule } from "../../types/index.ts";
 import type { HTTPRequest, HTTPResponse, Page } from "puppeteer-core";
 import { LOG, chromeFetch, evaluateWithAbort, formatError, getStreamSignal, pollUntil, startTimer, timeoutSignal, withEvaluateBound } from "../../utils/index.ts";
-import { ProfilePickerError, waitPastProfilePicker } from "../../browser/profilePicker.ts";
+import { ProfilePickerError, waitPastProfilePicker } from "../../browser/page/profilePicker.ts";
 import { composeSignals, systemClock } from "homebridge-plugin-utils";
 import { installChannelNameNormalizer, logAvailableChannels, normalizeChannelName, untilCountHolds, untilSelector, waitOnGuide, waitOnTunePage,
   walkIntoDraft } from "../../browser/tuning/shared.ts";
-import { CONFIG } from "../../config/index.ts";
+import { CONFIG } from "../../config/settings/configuration.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { GridProbeResult } from "../../browser/tuning/gridSearch.ts";
 import type { ProviderChannelCacheDraft } from "../../browser/tuning/cache.ts";
 import { createProviderChannelCache } from "../../browser/tuning/cache.ts";
-import { loadDocument } from "../../browser/navigation.ts";
+import { loadDocument } from "../../browser/page/navigation.ts";
 import { searchVirtualizedGrid } from "../../browser/tuning/gridSearch.ts";
 import { slingSignIn as signIn } from "./signIn.ts";
 

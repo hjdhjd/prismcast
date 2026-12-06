@@ -2,24 +2,24 @@
  *
  * exitSequence.ts: The one sequence that ends the PrismCast process, and the exit latch, the main HTTP server and the background services it drains.
  */
-import { LOG, boundedWait, formatError, formatProseDuration } from "./utils/index.ts";
-import { closeBrowser, setGracefulShutdown } from "./browser/index.ts";
+import { LOG, boundedWait, formatError, formatProseDuration, setGracefulShutdown } from "./utils/index.ts";
 import { getAllStreams, isCaptureIdentity } from "./streaming/registry.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Nullable } from "./types/index.ts";
-import type { ResumeStreamData } from "./streaming/hlsResume.ts";
+import type { ResumeStreamData } from "./streaming/packaging/hlsResume.ts";
 import type { Server } from "node:http";
 import type { StreamRegistryEntry } from "./streaming/registry.ts";
-import { flushHealthStateNow } from "./config/health.ts";
+import { closeBrowser } from "./browser/chrome/browserAccess.ts";
+import { flushHealthStateNow } from "./config/services/health/healthFile.ts";
 import { releaseInstanceSlot } from "./instanceSlot.ts";
-import { saveResumeState } from "./streaming/hlsResume.ts";
+import { saveResumeState } from "./streaming/packaging/hlsResume.ts";
 import { scheduleRelaunch } from "./service/relaunch.ts";
-import { shutdownFileLogger } from "./utils/fileLogger.ts";
-import { stopAutomaticLogin } from "./browser/automaticLogin.ts";
-import { stopHdhrServer } from "./hdhr/index.ts";
-import { stopPrecaching } from "./browser/precaching.ts";
-import { stopSessionRenewal } from "./browser/sessionRenewal.ts";
-import { stopTvEverywhereLogin } from "./browser/tvEverywhereLogin.ts";
+import { shutdownFileLogger } from "./utils/logging/fileLogger.ts";
+import { stopAutomaticLogin } from "./browser/background/automaticLogin/automaticLogin.ts";
+import { stopHdhrServer } from "./hdhr/emulation.ts";
+import { stopPrecaching } from "./browser/background/precaching.ts";
+import { stopSessionRenewal } from "./browser/background/sessionRenewal.ts";
+import { stopTvEverywhereLogin } from "./browser/background/tvEverywhereLogin.ts";
 import { systemClock } from "homebridge-plugin-utils";
 import { terminateStream } from "./streaming/lifecycle.ts";
 
@@ -113,9 +113,9 @@ export async function disposeBackgroundServices(): Promise<void> {
 
 /**
  * Closes the main HTTP server, the exit sequence's step for the listener the boot's tail bound. Connections are destroyed first because the status and log SSE
- * streams (routes/streams.ts and routes/logs.ts) hold their sockets open with a heartbeat, and the close waits on every one of them; the CDP proxy's WebSocket
- * clients have already closed themselves with 1001 in response to the browser disconnect the sequence awaits before this step. An in-flight request ends with the
- * process, because the exit follows immediately. The server reference is taken and cleared before the close, so a close that runs again finds no server. The
+ * streams (routes/endpoints/streams.ts and routes/endpoints/logs.ts) hold their sockets open with a heartbeat, and the close waits on every one of them; the CDP proxy's
+ * WebSocket clients have already closed themselves with 1001 in response to the browser disconnect the sequence awaits before this step. An in-flight request ends with
+ * the process, because the exit follows immediately. The server reference is taken and cleared before the close, so a close that runs again finds no server. The
  * sequence's step runner bounds the close and catches a close that throws, so this step carries neither.
  * @returns A promise that resolves once the server closes, and at once when no server is bound.
  */

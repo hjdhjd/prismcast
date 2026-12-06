@@ -5,17 +5,17 @@
 import { LIST_SAVE_FAILURE, ORDER_SAVE_TOASTS, applySavedServiceOrder, postServiceOrder, queueServicesSave, recountLeaveNotice } from "./saveQueue.ts";
 import { SETUP_COMPLETED_FLAG, SETUP_DIALOG_IDS } from "../../routes/config/channels/menus.shared.ts";
 import { extractErrorMessage, failedRequestSentence, requestOutcome, sendBodiless, showPersistenceWarning } from "../kit/answers.ts";
-import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import { ACTIONS } from "../../routes/kit/clientActions.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { SERVICES_PROMPT_IDS } from "../../routes/config/channels/servicesPanel.shared.ts";
-import type { ServiceList } from "../kit/serviceList.ts";
+import type { ServiceList } from "../kit/rankedRows/serviceList.ts";
 import type { ServiceOrderSave } from "../../routes/config/channels/endpoints/service.shared.ts";
 import type { SuccessEnvelope } from "../../routes/config/http/envelope.shared.ts";
-import { createServiceList } from "../kit/serviceList.ts";
-import { modalDialog } from "../kit/modal.ts";
+import { createServiceList } from "../kit/rankedRows/serviceList.ts";
+import { modalDialog } from "../kit/dialogs/modal.ts";
 import { pageElement } from "../kit/dom.ts";
-import { registerAction } from "../kit/actionRegistry.ts";
-import { showErrorSentence } from "../kit/wizard.ts";
+import { registerAction } from "../kit/actions/actionRegistry.ts";
+import { showErrorSentence } from "../kit/dialogs/wizard.ts";
 import { showToast } from "../kit/toast.ts";
 
 /* The prompt's list saves nothing until Save My Order, so a change only recounts its notice. Save lands as any list save does and closes the prompt, and a refusal

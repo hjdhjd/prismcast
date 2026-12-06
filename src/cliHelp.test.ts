@@ -6,11 +6,13 @@
  * that compared the text against a copy written here would hold the help to a second source of the very values the module exists to state once.
  */
 import { BOOTSTRAP_ENV_VARS, DATA_DIR_VARIABLE } from "./config/paths.ts";
-import { CONFIG_METADATA, DEFAULTS, getNestedValue, getSettingsSections } from "./config/userConfig.ts";
+import { DEFAULTS, getNestedValue } from "./config/settings/userConfig.ts";
 import { describe, test } from "node:test";
 import { renderEnvironmentVariables, renderUsage } from "./cliHelp.ts";
-import { SETTINGS_TABS } from "./config/uiTabs.shared.ts";
+import { CONFIG_METADATA } from "./config/settings/settingsCatalog.ts";
+import { SETTINGS_TABS } from "./config/settings/settingsTabs.shared.ts";
 import assert from "node:assert/strict";
+import { getSettingsSections } from "./config/settings/settingsLayout.ts";
 
 // Every CONFIG_METADATA setting that carries an environment variable, the population the listing prints.
 const VARIABLE_SETTINGS = Object.values(CONFIG_METADATA).flat().flatMap((setting) => (setting.envVar === null) ? [] : [{ envVar: setting.envVar, setting }]);

@@ -10,19 +10,24 @@ import type { Channel, StoredChannelMap } from "../../../../types/index.ts";
 import type { ConflictMode, M3uImport, M3uImportBody } from "./importExport.shared.ts";
 import type { Express, Request, Response } from "express";
 import { LOG, generateChannelKey, isPlainObject, parseM3U, sanitizeString, stringifySorted } from "../../../../utils/index.ts";
-import { describeVariantRefusal, getDefinedChannelKeys, getUserChannels, mutateChannels, mutateChannelsRecorded, parseChannelSources, resolveStoredChannel,
-  validateChannelName, validateChannelProfile, validateChannelUrl, validateImportedChannels } from "../../../../config/userChannels.ts";
-import { hasProfilesParseError, isKnownProfile } from "../../../../config/userProfiles.ts";
+import { describeVariantRefusal, validateChannelName, validateChannelProfile, validateChannelUrl,
+  validateImportedChannels } from "../../../../config/channels/channelValidation.ts";
+import { getDefinedChannelKeys, getUserChannels } from "../../../../config/channels/userChannels.ts";
+import { hasProfilesParseError, isKnownProfile } from "../../../../config/profiles/userProfiles.ts";
 import { readRequestBody, sendSuccess, sendValidationError } from "../../http/envelope.ts";
 import { CHANNELS_EXPORT_FILE_NAME } from "./importExport.shared.ts";
 import type { UndoableAnswer } from "../../http/envelope.shared.ts";
 import type { UntrustedBody } from "../../../../types/common.shared.ts";
-import type { UserChannel } from "../../../../config/userChannels.ts";
+import type { UserChannel } from "../../../../config/channels/userChannels.ts";
 import { buildChannelTablePatch } from "../table.ts";
 import { channelsPrevious } from "../../http/signedRecord.ts";
-import { currentProfileName } from "../../../../config/sites.ts";
-import { getChannelSources } from "../../../../config/services.ts";
-import { plural } from "../../../../utils/words.shared.ts";
+import { currentProfileName } from "../../../../config/profiles/siteProfiles.ts";
+import { getChannelSources } from "../../../../config/services/services.ts";
+import { mutateChannels } from "../../../../config/channels/store/loadedChannels.ts";
+import { mutateChannelsRecorded } from "../../../../config/channels/store/undo.ts";
+import { parseChannelSources } from "../../../../config/channels/store/channelsFile.ts";
+import { plural } from "../../../../utils/rules/words.shared.ts";
+import { resolveStoredChannel } from "../../../../config/channels/channelResolution.ts";
 import { route } from "../http/handler.ts";
 
 /**

@@ -7,10 +7,10 @@ import type { Nullable, UntrustedBody } from "../../../types/common.shared.ts";
 import type { Request, Response } from "express";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { readRequestBody, sendValidationError } from "./envelope.ts";
-import type { ChannelsWriteRecord } from "../../../config/userChannels.ts";
+import type { ChannelsWriteRecord } from "../../../config/channels/store/writeRecords.ts";
 import type { RestoreBody } from "./signedRecord.shared.ts";
 import type { UndoableAnswer } from "./envelope.shared.ts";
-import { isUnchangedRecord } from "../../../config/userChannels.ts";
+import { isUnchangedRecord } from "../../../config/channels/store/writeRecords.ts";
 
 /* A restore writes back what its record names, and no reader checks the record's shapes or values, so a restore accepts only a record this server made. Each
  * record crosses the wire as text the page never reads: its JSON, then a signature over its kind and that JSON under a key the process makes as it starts and

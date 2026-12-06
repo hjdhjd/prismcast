@@ -5,11 +5,11 @@
  */
 import { QUICK_ACTION_IDS, SHOW_DISABLED } from "../../routes/config/channels/menus.shared.ts";
 import { safeStorageGetFlag, safeStorageSetFlag } from "../kit/storage.ts";
-import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import { ACTIONS } from "../../routes/kit/clientActions.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { attributeOf } from "../kit/dom.ts";
-import { persistDisplayPrefs } from "../kit/displayPrefs.ts";
-import { registerAction } from "../kit/actionRegistry.ts";
+import { persistDisplayPrefs } from "../kit/channelTable/displayPrefs.ts";
+import { registerAction } from "../kit/actions/actionRegistry.ts";
 
 // The storage key Show disabled keeps its choice under, present only while it shows them.
 const SHOW_DISABLED_KEY = "prismcast-show-disabled-channels";

@@ -4,16 +4,16 @@
  * followed links within the page it takes from the browser, and the row step that locates the Services tab row an address names.
  */
 import { CHANNELS_SUBTAB_GROUP, MAIN_TAB_GROUP, TAB_GROUPS, addressOf } from "../../routes/root/tabGroups.shared.ts";
-import { openAddress, writeAddress } from "../kit/history.ts";
+import { openAddress, writeAddress } from "../kit/tabs/history.ts";
 import { parseAddress, readPageAddress } from "./address.ts";
-import { registerTabBarActions, selectTab } from "../kit/subtabs.ts";
-import { requireSelectedTab, selectedTab } from "../kit/selectedTab.ts";
-import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import { registerTabBarActions, selectTab } from "../kit/tabs/subtabs.ts";
+import { requireSelectedTab, selectedTab } from "../kit/tabs/selectedTab.ts";
+import { ACTIONS } from "../../routes/kit/clientActions.shared.ts";
 import type { AddressView } from "./address.ts";
 import type { ChannelsSubtabId } from "../../routes/root/tabGroups.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
-import type { SubtabSwitch } from "../kit/subtabs.ts";
-import { announceTabActivated } from "../kit/tabActivated.ts";
+import type { SubtabSwitch } from "../kit/tabs/subtabs.ts";
+import { announceTabActivated } from "../kit/tabs/tabActivated.ts";
 
 /* The main tab's selection is the root element's attribute, which the entry's tab selection records before the first paint and each switch here records after,
  * so the stylesheet shows the selected panel from the first frame and nothing resolves the selection again. A switch marks the buttons for assistive technology

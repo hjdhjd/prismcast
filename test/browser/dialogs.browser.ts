@@ -11,27 +11,27 @@
  * dialog and on the page.
  * Each row presses through Chrome's own keyboard and pointer and reads the page as it stands.
  */
-import type * as ModalModule from "../../src/webui/kit/modal.ts";
+import type * as ModalModule from "../../src/webui/kit/dialogs/modal.ts";
 import type * as ProfileTestModule from "../../src/webui/profiles/test.ts";
 import type * as ToastModule from "../../src/webui/kit/toast.ts";
 import { PHONE, emulateTouch, openChannelEditor, openRow, pageModule, reachableControls, readAccessible, resolveInPage, settleFrames, useChrome } from
   "./browser.helpers.ts";
 import { describe, test } from "node:test";
-import { ACTIONS } from "../../src/routes/clientActions.shared.ts";
+import { ACTIONS } from "../../src/routes/kit/clientActions.shared.ts";
 import type { BrowserRow } from "./browser.helpers.ts";
-import { CONFIG } from "../../src/config/index.ts";
-import { DIALOG_FADE_MS } from "../../src/routes/styles/dialogs.ts";
+import { CONFIG } from "../../src/config/settings/configuration.ts";
+import { DIALOG_FADE_MS } from "../../src/routes/styles/components/dialogs.ts";
 import type { JSHandle } from "puppeteer-core";
 import { MAIN_TAB_GROUP } from "../../src/routes/root/tabGroups.shared.ts";
-import { MENU_GAP } from "../../src/routes/styles/menus.ts";
+import { MENU_GAP } from "../../src/routes/styles/components/menus.ts";
 import type { Nullable } from "../../src/types/common.shared.ts";
 import { QUESTION_IDS } from "../../src/routes/root/question.shared.ts";
-import { ROW_SLIDE_EASING } from "../../src/routes/root/rowLanding.shared.ts";
-import { TOAST_EXIT_CLASS } from "../../src/routes/components.shared.ts";
-import { TOAST_SLIDE_MS } from "../../src/routes/styles/toasts.ts";
+import { ROW_SLIDE_EASING } from "../../src/routes/styles/components/rankedRows.shared.ts";
+import { TOAST_EXIT_CLASS } from "../../src/routes/kit/components.shared.ts";
+import { TOAST_SLIDE_MS } from "../../src/routes/styles/components/toasts.ts";
 import assert from "node:assert/strict";
 import { postJson } from "../helpers/integration.helpers.ts";
-import { setServiceOrder } from "../../src/config/services.ts";
+import { setServiceOrder } from "../../src/config/services/services.ts";
 
 const chrome = useChrome();
 
@@ -703,7 +703,7 @@ describe("the page's dialogs in Chrome", () => {
     await row.page.click("[data-click-action=\"" + ACTIONS.openBrowseModal + "\"]");
     await waitForDialog(row, "browse-modal");
 
-    await using modal = await pageModule<typeof ModalModule>(row, "webui/kit/modal.js");
+    await using modal = await pageModule<typeof ModalModule>(row, "webui/kit/dialogs/modal.js");
 
     // The Service Login box opens above Browse through the page's own stack, standing for the press on Browse's login card.
     await row.page.evaluate((module) => {

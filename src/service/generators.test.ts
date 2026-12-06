@@ -8,7 +8,7 @@
  *
  * The install/start/stop/uninstall paths on each generator spawn external subprocesses (launchctl, systemctl, powershell.exe), and those branches are exercised
  * against GeneratorIO fakes in the per-platform sibling files rather than here; only genuine cross-process behavior against the real launchctl/systemctl/powershell.exe
- * binaries is left to e2e coverage.
+ * binaries is left to end-to-end coverage.
  */
 import { afterEach, before, beforeEach, describe, test } from "node:test";
 import { buildServiceDefinition, collectServiceEnvironment, getServiceGenerator } from "./generators.ts";

@@ -3,17 +3,17 @@
  * addForm.ts: The add channel form: its open and close, the service pills that fill its address, its advanced fields, the hints its address raises, the station ID
  * its selector fills, and the profile reference it and the channel editor show.
  */
-import { ACTIONS, PREVENT_DEFAULT_ATTRIBUTES, actionAttribute } from "../../routes/clientActions.shared.ts";
-import { PROFILE_REFERENCE_EXPANDED, channelTable } from "../kit/channelTable.ts";
-import { agreeing, plural } from "../../utils/words.shared.ts";
+import { ACTIONS, PREVENT_DEFAULT_ATTRIBUTES, actionAttribute } from "../../routes/kit/clientActions.shared.ts";
+import { PROFILE_REFERENCE_EXPANDED, channelTable } from "../kit/channelTable/channelTable.ts";
+import { agreeing, plural } from "../../utils/rules/words.shared.ts";
 import { elementIn, pageElement, placeMarkup } from "../kit/dom.ts";
-import { escapeHtml, html, joinMarkup } from "../../utils/markup.shared.ts";
+import { escapeHtml, html, joinMarkup } from "../../utils/rules/markup.shared.ts";
 import { lookupAddressSelectors, parseTypedAddress, selectorData, updateSelectorSuggestions } from "./suggestions.ts";
 import { pressedByKey, tabStops } from "../kit/focus.ts";
 import { CHANNEL_EDITOR_IDS } from "../../routes/config/channels/menus.shared.ts";
-import { domainOfHostname } from "../../utils/domain.shared.ts";
-import { ownEntry } from "../../utils/plainObject.shared.ts";
-import { registerAction } from "../kit/actionRegistry.ts";
+import { domainOfHostname } from "../../utils/rules/domain.shared.ts";
+import { ownEntry } from "../../utils/rules/plainObject.shared.ts";
+import { registerAction } from "../kit/actions/actionRegistry.ts";
 
 /**
  * Selects a service pill in the add form. A press on an inactive pill highlights it, fills the address, sets the profile to autodetect, disabled, and opens the

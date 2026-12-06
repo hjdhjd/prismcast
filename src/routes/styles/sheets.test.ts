@@ -5,7 +5,7 @@
  * read to the markup and the page scripts that write them, every rule that turns text selection off to the prefixed form beside the plain one, and every rule
  * but a status dot's to writing its text and icons in a text or an icon color rather than in a fill.
  */
-import { HEALTH_ATTRIBUTE, STREAM_HEALTH_COLORS } from "../theme.shared.ts";
+import { HEALTH_ATTRIBUTE, STREAM_HEALTH_COLORS } from "../kit/theme.shared.ts";
 import { LAYERS, SHEETS } from "./sheets.ts";
 import { describe, test } from "node:test";
 import { readFileSync, readdirSync } from "node:fs";
@@ -77,11 +77,13 @@ function fillForegrounds(text: string): string[] {
 }
 
 /* The source of the markup and the page scripts: every module under the source root but the style modules and the theme, which write the rules, the ESLint
- * rules, the declarations of types alone, and the tests and test doubles, which write none of the page.
+ * rules, the declarations of types alone, and the tests and test doubles, which write none of the page. A shared file among the style modules is a writer,
+ * because it names the classes the page's scripts put on the markup.
  */
 const WRITERS = readdirSync(SOURCE, { encoding: "utf8", recursive: true }).filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts") &&
-  !file.endsWith(".d.ts") && !file.includes(".helpers.") && (file !== path.join("routes", "theme.ts")) &&
-  ![ path.join("routes", "styles"), "lint", "testing" ].some((directory) => file.startsWith(directory + path.sep)))
+  !file.endsWith(".d.ts") && !file.includes(".helpers.") && (file !== path.join("routes", "kit", "theme.ts")) &&
+  !(file.startsWith(path.join("routes", "styles") + path.sep) && !file.endsWith(".shared.ts")) &&
+  ![ "lint", "testing" ].some((directory) => file.startsWith(directory + path.sep)))
   .map((file) => ({ file, text: readFileSync(path.join(SOURCE, file), "utf8") }));
 
 describe("the composed stylesheets", () => {

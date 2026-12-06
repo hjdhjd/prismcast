@@ -16,35 +16,44 @@
  */
 import { CUSTOM_SOURCE_TOKEN, NEW_CUSTOM_SOURCE, PREDEFINED_SUFFIX, getCanonicalKey, getChannelAvailability, getChannelSource, getResolvedChannel, hasPredefinedSuffix,
   holdsCustomSource, isSameChoice, isSameNaming, isServiceTagEnabled, listChannelSources, readAnchor, sourceEntry,
-  wouldBeCustomSource } from "../../../../config/services.ts";
-import type { ChannelBindingValues, ChannelFormValues } from "../../../../config/channelForm.ts";
+  wouldBeCustomSource } from "../../../../config/services/services.ts";
+import type { ChannelBindingValues, ChannelFormValues } from "../../../../config/channels/channelForm.ts";
 import type { ChannelDelta, ChannelSourceChoice, ResolvedChannel, StoredChannel } from "../../../../types/index.ts";
 import type { ChannelEditForm, ChannelSave, InlineEditBody } from "./crud.shared.ts";
-import type { ChannelsFileData, SourceOrderWrite, UserChannel } from "../../../../config/userChannels.ts";
 import type { Express, Request, Response } from "express";
 import { LOG, isPlainObject, ownEntry, readTextField, sanitizeString } from "../../../../utils/index.ts";
 import { M3U_FIELDS, playlistHintForChange, playlistHintForDelta, playlistHintForStored } from "../http/playlistHint.ts";
 import { NotFoundRefusalError, readRequestBody, sendFormErrors, sendNotFoundError, sendSuccess, sendValidationError } from "../../http/envelope.ts";
-import { applyChannelDelta, applySourceOrder, clearSourceOverrides, getPredefinedChannel, getUserChannels, hasChannelOverrides, inferTargetVariant,
-  intersectBindingDeltas, isHeldChannel, isPredefinedChannel, isRemovableSource, isUserChannel, mutateChannels, mutateChannelsRecorded, normalizeTags, parseTagInput,
-  promoteSource, readSourceOrderWrite, readStoredSources, removeUserChannel, renamedAnchors, renamedSourceKeys, replaceVariantBinding, settleChannelSources,
-  validateChannelKey, validateChannelName, validateChannelNumber, validateChannelProfile, validateChannelUrl } from "../../../../config/userChannels.ts";
-import { bindingMatches, channelMatches, computePredefinedDelta } from "../../../../config/channelForm.ts";
-import { pickBindingFields, pickIdentityFields } from "../../../../config/channelIdentity.ts";
-import { ConfigurationRejectedError } from "../../../../config/index.ts";
+import { applyChannelDelta, clearSourceOverrides, getUserChannels, hasChannelOverrides, isUserChannel,
+  removeUserChannel } from "../../../../config/channels/userChannels.ts";
+import { applySourceOrder, promoteSource, readSourceOrderWrite, readStoredSources, renamedAnchors, renamedSourceKeys,
+  settleChannelSources } from "../../../../config/channels/store/storedSources.ts";
+import { bindingMatches, channelMatches, computePredefinedDelta } from "../../../../config/channels/channelForm.ts";
+import { getPredefinedChannel, isHeldChannel, isPredefinedChannel, isRemovableSource } from "../../../../config/channels/predefinedChannels.ts";
+import { inferTargetVariant, intersectBindingDeltas, replaceVariantBinding } from "../../../../config/channels/store/normalize.ts";
+import { normalizeTags, parseTagInput } from "../../../../config/channels/tags.ts";
+import { pickBindingFields, pickIdentityFields } from "../../../../config/channels/channelIdentity.ts";
+import { validateChannelKey, validateChannelName, validateChannelNumber, validateChannelProfile,
+  validateChannelUrl } from "../../../../config/channels/channelValidation.ts";
+import type { ChannelsFileData } from "../../../../config/channels/store/channelsFile.ts";
+import { ConfigurationRejectedError } from "../../../../config/settings/configuration.ts";
 import { PLAYLIST_HINT } from "../http/playlistHint.shared.ts";
-import { PREDEFINED_CHANNELS } from "../../../../channels/index.ts";
-import type { SourceEntry } from "../../../../config/services.ts";
+import { PREDEFINED_CHANNELS } from "../../../../config/channels/catalog.ts";
+import type { SourceEntry } from "../../../../config/services/services.ts";
+import type { SourceOrderWrite } from "../../../../config/channels/store/storedSources.ts";
 import type { UndoableAnswer } from "../../http/envelope.shared.ts";
 import type { UntrustedBody } from "../../../../types/common.shared.ts";
+import type { UserChannel } from "../../../../config/channels/userChannels.ts";
 import { buildServiceOrderWarning } from "../http/serviceWarning.ts";
 import { channelsPrevious } from "../../http/signedRecord.ts";
 import { generateChannelEditor } from "../editor.ts";
-import { getProfiles } from "../../../../config/profiles.ts";
-import { isKnownProfile } from "../../../../config/userProfiles.ts";
+import { getProfiles } from "../../../../config/profiles/profiles.ts";
+import { isKnownProfile } from "../../../../config/profiles/userProfiles.ts";
+import { mutateChannels } from "../../../../config/channels/store/loadedChannels.ts";
+import { mutateChannelsRecorded } from "../../../../config/channels/store/undo.ts";
 import { route } from "../http/handler.ts";
 import { sourceErrorKey } from "./crud.shared.ts";
-import { updateChannelLogo } from "../../../../streaming/showInfo.ts";
+import { updateChannelLogo } from "../../../../streaming/dvr/showInfo.ts";
 
 /* Single source of truth for fields that PATCH /config/channels/:key accepts, the allowlist the route reads the body by. The INLINE_EDIT_LABELS record derives
  * from it, and adding a new inline-editable field is a single-line change to the tuple plus a label entry and the field's case in readInlineEdit, which the

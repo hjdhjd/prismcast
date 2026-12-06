@@ -4,10 +4,10 @@
  */
 import type { CaptureCodec, PixelSize } from "../types/index.ts";
 import { CAPTURE_BASELINE_CODEC } from "../types/index.ts";
-import type { GpuCapabilities } from "../browser/display.ts";
+import type { GpuCapabilities } from "../browser/chrome/gpuCapabilities.ts";
 import type { Platform } from "../utils/platform.ts";
 import type { VideoBitrateMode } from "../capture/index.ts";
-import { getGpuCapabilities } from "../browser/display.ts";
+import { getGpuCapabilities } from "../browser/chrome/gpuCapabilities.ts";
 import { getPlatform } from "../utils/platform.ts";
 
 // Re-export the CaptureCodec type so streaming and native modules can take the codec type from the module that decides it.

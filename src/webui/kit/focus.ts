@@ -7,7 +7,7 @@
  * which the menus and the add form share. A caller that finds no counterpart falls back by its own rule, which is the caller's alone: the Tag Manager's place
  * among its action's controls, and the Services panel's row box.
  */
-import { ACTION_ATTRIBUTES } from "../../routes/clientActions.shared.ts";
+import { ACTION_ATTRIBUTES } from "../../routes/kit/clientActions.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 
 /**

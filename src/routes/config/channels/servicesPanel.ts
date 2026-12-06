@@ -8,28 +8,28 @@
  * do, each out of sight in Other Services so a service unchecked keeps them for its return. The login panel a channel's row opens lives here as well, because it
  * reads each source's login as the list reads each service's, and so does the link above the channel table, which draws the list's icons.
  */
-import { ACTIONS, ACTION_ATTRIBUTES, actionAttribute } from "../../clientActions.shared.ts";
+import { ACTIONS, ACTION_ATTRIBUTES, actionAttribute } from "../../kit/clientActions.shared.ts";
 import { CHANNELS_SUBTAB_GROUP, helpAddress, subtabAddressOf } from "../../root/tabGroups.shared.ts";
-import { CHANNEL_WEBSITE_TAG, rankChannelWebsite } from "../../../config/services.shared.ts";
+import { CHANNEL_WEBSITE_TAG, rankChannelWebsite } from "../../../config/services/services.shared.ts";
 import type { ChannelListingEntry, Nullable, SignInSteps, SignInSubject } from "../../../types/index.ts";
 import { LOGIN_STATE_WORDS, generateAnchorToggle, generateRowGrip, generateWizardModal, loginStateClass, menuHideAttributes, serviceDisplaySpan }
-  from "../../components.ts";
+  from "../../kit/components.ts";
 import { SERVICES_PROMPT_IDS, SERVICE_CONTROL, leaveNoticeLabel, ownOrderLabel } from "./servicesPanel.shared.ts";
 import { countOwnOrders, getAllServiceTags, getChannelServiceTags, getEffectiveOrder, getResolvedChannel, getServiceMeta, getServiceOrder, getSourceLabel,
   getSourceSignInSubject, getTuneWalk, isAutomaticLoginSwitchOn, isChannelWebsite, isServiceAnchored, isUntrackedSource, linksThroughTvProvider, listChannelSources,
-  offersAutomaticLogin, readTuneCut, resolveSignInSubject, resolveSourceIcon } from "../../../config/services.ts";
+  offersAutomaticLogin, readTuneCut, resolveSignInSubject, resolveSourceIcon } from "../../../config/services/services.ts";
 import { escapeHtml, html, joinMarkup, serializeAttrs } from "../../../utils/index.ts";
-import { getChannelListing, isVisibleChannel } from "../../../config/userChannels.ts";
+import { getChannelListing, isVisibleChannel } from "../../../config/channels/userChannels.ts";
 import { CHANNEL_MENU_IDS } from "./menus.shared.ts";
-import { CONFIG } from "../../../config/index.ts";
+import { CONFIG } from "../../../config/settings/configuration.ts";
 import type { ChannelTagSet } from "./servicesPanel.shared.ts";
-import { ICON_GLOBE } from "../../icons.ts";
-import type { LoginStatus } from "../../components.ts";
+import { ICON_GLOBE } from "../../kit/icons.ts";
+import type { LoginStatus } from "../../kit/components.ts";
 import type { Markup } from "../../../utils/index.ts";
-import type { SourceEntry } from "../../../config/services.ts";
-import { getSignIn } from "../../../providers/index.ts";
-import { getSignInState } from "../../../config/health.ts";
-import { plural } from "../../../utils/words.shared.ts";
+import type { SourceEntry } from "../../../config/services/services.ts";
+import { getSignIn } from "../../../providers/registry.ts";
+import { getSignInState } from "../../../config/services/health/signInHealth.ts";
+import { plural } from "../../../utils/rules/words.shared.ts";
 import { renderServiceLoginButton } from "../../root/loginAlert.ts";
 
 // The examples the side column shows.

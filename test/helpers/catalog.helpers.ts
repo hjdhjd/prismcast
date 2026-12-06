@@ -24,7 +24,7 @@ export const PAGE_TEST_CHANNEL_KEYS: readonly string[] = [ "abc", "ae", "cnn", "
 
 // The URL every PrismCast module imports the catalog at, and the URL the swapped module loads the real catalog under. The query makes the real catalog a module
 // of its own beneath the swap, so the process holds the real definitions once and every consumer of the catalog reads the subset.
-const CATALOG_URL = new URL("../../src/channels/index.ts", import.meta.url).href;
+const CATALOG_URL = new URL("../../src/config/channels/catalog.ts", import.meta.url).href;
 const FULL_CATALOG_URL = CATALOG_URL + "?catalog=full";
 
 // The swapped catalog module: every export of the real one, with the channel map narrowed to the listed channels and the variants whose canonical is listed.

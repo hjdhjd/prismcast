@@ -4,41 +4,41 @@
  * the status stream sends, which keeps the Overview's live cards current as well, and the header's and the Overview's controls, each a function over the
  * display's context.
  */
-import { ACTIONS, actionAttribute } from "../../routes/clientActions.shared.ts";
-import { BYTES_PER_MEGABYTE, formatCaptureRate, formatMegabytes, formatResolutionLabel, formatVariantQuality } from "../../utils/rates.shared.ts";
-import type { ChannelPatch, channelTable } from "../kit/channelTable.ts";
+import { ACTIONS, actionAttribute } from "../../routes/kit/clientActions.shared.ts";
+import { BYTES_PER_MEGABYTE, formatCaptureRate, formatMegabytes, formatResolutionLabel, formatVariantQuality } from "../../utils/rules/rates.shared.ts";
+import type { ChannelPatch, channelTable } from "../kit/channelTable/channelTable.ts";
 import { HARDWARE_ACCELERATION_GLYPH, HARDWARE_ACCELERATION_TITLE, formatCaptureCodecLabel } from "../../streaming/codec.shared.ts";
 import type { LoginAlertView, LoginCheckView } from "../../routes/root/loginAlert.shared.ts";
 import { OVERVIEW_ADDRESSES, PAGE_STATES, STREAMS_COLUMNS, STREAMS_EMPTY_ROW, formatChromeState, isOverviewAddress, readChromeState,
-  renderHealthLine } from "../../routes/root/overview.shared.ts";
+  renderHealthLine } from "../../routes/root/overview/overview.shared.ts";
 import type { OverviewReadings, UptimeReading } from "./overview.ts";
 import type { RenderedSystemStatus, SourceAttemptStatus, StreamRemoval, StreamStatus, SystemStatus } from "../../streaming/statusEmitter.shared.ts";
-import { capitalize, formatDuration, plural } from "../../utils/words.shared.ts";
+import { capitalize, formatDuration, plural } from "../../utils/rules/words.shared.ts";
 import { captureSurfaceReasonLabels, clientTypeLabels, healthLabels } from "./labels.ts";
 import { countHeardSeconds, renderOverview, tickOverview } from "./overview.ts";
 import type { dismissToast, showToast } from "../kit/toast.ts";
-import { escapeHtml, html, joinMarkup } from "../../utils/markup.shared.ts";
-import { generateBadge, generateStatusDot } from "../../routes/components.shared.ts";
+import { escapeHtml, html, joinMarkup } from "../../utils/rules/markup.shared.ts";
+import { generateBadge, generateStatusDot } from "../../routes/kit/components.shared.ts";
 import { parseMarkup, placeMarkup } from "../kit/dom.ts";
 import type { processServiceDisplays, serviceIconHtml } from "../kit/render.ts";
-import type { DurationOptions } from "../../utils/words.shared.ts";
-import { HEALTH_ATTRIBUTE } from "../../routes/theme.shared.ts";
-import type { HealthState } from "../../routes/root/overview.shared.ts";
+import type { DurationOptions } from "../../utils/rules/words.shared.ts";
+import { HEALTH_ATTRIBUTE } from "../../routes/kit/theme.shared.ts";
+import type { HealthState } from "../../routes/root/overview/overview.shared.ts";
 import { LOGIN_ALERT_MENU } from "../../routes/root/loginAlert.shared.ts";
 import { MAIN_TAB_GROUP } from "../../routes/root/tabGroups.shared.ts";
-import type { Markup } from "../../utils/markup.shared.ts";
+import type { Markup } from "../../utils/rules/markup.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
-import type { OverviewFacts } from "../../routes/root/overviewFacts.shared.ts";
+import type { OverviewFacts } from "../../routes/root/overview/overviewFacts.shared.ts";
 import { STREAM_MENU } from "../../routes/root/streamMenu.shared.ts";
-import type { SnapshotEvent } from "../../routes/streams.shared.ts";
+import type { SnapshotEvent } from "../../routes/endpoints/streams.shared.ts";
 import type { announce } from "../kit/announce.ts";
-import { announceTabActivated } from "../kit/tabActivated.ts";
-import type { channelDisplayHtml } from "../../routes/components.shared.ts";
+import { announceTabActivated } from "../kit/tabs/tabActivated.ts";
+import type { channelDisplayHtml } from "../../routes/kit/components.shared.ts";
 import type { copyToClipboard } from "../kit/clipboard.ts";
 import type { dropdowns } from "../kit/dropdowns.ts";
-import { extractDomain } from "../../utils/domain.shared.ts";
+import { extractDomain } from "../../utils/rules/domain.shared.ts";
 import { findCounterpart } from "../kit/focus.ts";
-import { selectedTab } from "../kit/selectedTab.ts";
+import { selectedTab } from "../kit/tabs/selectedTab.ts";
 import type { updateBrowseLoginCard } from "../channels/browse.ts";
 import type { updateRestartDialogStatus } from "../system/restart.ts";
 
@@ -336,7 +336,7 @@ function streamFallbackText(s: StreamView): string {
 }
 
 // Resolve the recovery-level label for a stream in the recovering state. Kept as a dedicated helper because the mapping is level-based, not string-based, so it
-// cannot fold into the same lookup map as the top-level health labels. The escalation ladder lives in streaming/recovery.ts (getRecoveryMethod and
+// cannot fold into the same lookup map as the top-level health labels. The escalation ladder lives in streaming/recovery/recovery.ts (getRecoveryMethod and
 // computeNextRecoveryLevel): L1=play/unmute, L2=source reload, L3=page navigation. Only levels 1 and 2 reach the browser as "recovering", because
 // deriveStreamHealth reports level 3 and above as "error", and native streams, which have no ladder, send level 2 as a severity code for any recovering state.
 // The level 3 and level 4+ arms below never run for a stream the server reports as recovering; they label levels the server does not send in that state.
@@ -1279,7 +1279,7 @@ function handleVisibilityChange(ctx: HandlerContext, reconnect: () => void): voi
   }
 }
 
-// Each handler the status display's start-up wires, which the suite at test/e2e/dom-runtime/status-handlers-runtime.test.ts also calls over a context of its own.
+// Each handler the status display's start-up wires, which the suite at test/integration/dom-runtime/status-handlers-runtime.test.ts also calls over a context of its own.
 export {
 
   applyLoginAlert,

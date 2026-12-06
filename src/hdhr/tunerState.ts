@@ -16,7 +16,7 @@
  */
 import type { Nullable, PixelSize } from "../types/index.ts";
 import { getAllStreams, getCaptureSurface } from "../streaming/registry.ts";
-import { CONFIG } from "../config/index.ts";
+import { CONFIG } from "../config/settings/configuration.ts";
 import { buildChannelMap } from "./channelMap.ts";
 import { normalizeClientAddress } from "../utils/index.ts";
 

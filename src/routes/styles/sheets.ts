@@ -3,31 +3,31 @@
  * sheets.ts: The composer of each page's stylesheet and the order of its cascade layers.
  */
 import { createHash } from "node:crypto";
-import { generateBarStyles } from "./bar.ts";
+import { generateBarStyles } from "./pages/bar.ts";
 import { generateBaseLayer } from "./base.ts";
-import { generateBoxStyles } from "./boxes.ts";
-import { generateButtonStyles } from "./buttons.ts";
-import { generateCardStyles } from "./cards.ts";
-import { generateChannelEditorStyles } from "./channelEditor.ts";
-import { generateChannelFormStyles } from "./channelForms.ts";
-import { generateChannelTableStyles } from "./channelTable.ts";
-import { generateConfigurationStyles } from "./configuration.ts";
-import { generateDebugPageStyles } from "./debug.ts";
-import { generateDialogStyles } from "./dialogs.ts";
-import { generateDocumentationStyles } from "./documentation.ts";
-import { generateFieldStyles } from "./fields.ts";
+import { generateBoxStyles } from "./components/boxes.ts";
+import { generateButtonStyles } from "./components/buttons.ts";
+import { generateCardStyles } from "./components/cards.ts";
+import { generateChannelEditorStyles } from "./pages/channelEditor.ts";
+import { generateChannelFormStyles } from "./pages/channelForms.ts";
+import { generateChannelTableStyles } from "./pages/channelTable.ts";
+import { generateConfigurationStyles } from "./pages/configuration.ts";
+import { generateDebugPageStyles } from "./pages/debug.ts";
+import { generateDialogStyles } from "./components/dialogs.ts";
+import { generateDocumentationStyles } from "./pages/documentation.ts";
+import { generateFieldStyles } from "./components/fields.ts";
 import { generateFrameStyles } from "./frame.ts";
-import { generateLogsStyles } from "./logs.ts";
-import { generateMarkStyles } from "./marks.ts";
-import { generateMenuStyles } from "./menus.ts";
-import { generateOverviewStyles } from "./overview.ts";
-import { generateRankedRowStyles } from "./rankedRows.ts";
-import { generateSegmentedStyles } from "./segmented.ts";
-import { generateServicesStyles } from "./services.ts";
+import { generateLogsStyles } from "./pages/logs.ts";
+import { generateMarkStyles } from "./components/marks.ts";
+import { generateMenuStyles } from "./components/menus.ts";
+import { generateOverviewStyles } from "./pages/overview.ts";
+import { generateRankedRowStyles } from "./components/rankedRows.ts";
+import { generateSegmentedStyles } from "./components/segmented.ts";
+import { generateServicesStyles } from "./pages/services.ts";
 import { generateStateLayer } from "./state.ts";
-import { generateStepStyles } from "./steps.ts";
-import { generateThemeStyles } from "../theme.ts";
-import { generateToastStyles } from "./toasts.ts";
+import { generateStepStyles } from "./components/steps.ts";
+import { generateThemeStyles } from "../kit/theme.ts";
+import { generateToastStyles } from "./components/toasts.ts";
 
 /* Each page's stylesheet is composed once, as this module loads with the server, from the theme's declarations and the rules the page draws with, and is held
  * with its version, a hash of the sheet's own text. A page names its sheet at an address carrying that version, so a changed rule moves the address, and the

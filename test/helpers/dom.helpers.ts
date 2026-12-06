@@ -1,6 +1,6 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * dom.helpers.ts: Foundation for the DOM-runtime test tier under test/e2e/dom-runtime/. Where the integration tier exercises production routes end-to-end at
+ * dom.helpers.ts: Foundation for the DOM-runtime test tier under test/integration/dom-runtime/. Where the integration tier exercises production routes end-to-end at
  * the HTTP boundary, the DOM-runtime tier exercises the code a page runs in the browser: the page modules under src/webui/ that a page names through
  * <script type="module" src>, run through the page's real entry. Unit tests assert "the server emits X"; this tier asserts "when the page runs, it does Y."
  *
@@ -75,7 +75,7 @@ import type { Document, HTMLOptionElement } from "happy-dom";
 import { Element, Window } from "happy-dom";
 import { bootApp, createIntegrationContext, initializePersistence } from "./integration.helpers.ts";
 import type { ModuleNamespace } from "./modules.helpers.ts";
-import { TOAST_EXIT_CLASS } from "../../src/routes/components.shared.ts";
+import { TOAST_EXIT_CLASS } from "../../src/routes/kit/components.shared.ts";
 import assert from "node:assert/strict";
 import { checkPageTestCatalogRows } from "./catalog.helpers.ts";
 import { createModuleLoader } from "./modules.helpers.ts";

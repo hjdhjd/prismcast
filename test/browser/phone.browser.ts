@@ -7,31 +7,32 @@
  * and reads it where it stands, and reads the rows a surface lists for one of a row's parts lying over another. The last row holds every tab, subtab, dialog,
  * menu and panel the page holds to a reading of its content by the rows before it.
  */
-import type * as ComponentsModule from "../../src/routes/components.shared.ts";
+import type * as ComponentsModule from "../../src/routes/kit/components.shared.ts";
 import type * as HandlersModule from "../../src/webui/status/handlers.ts";
 import type * as ProfileTestModule from "../../src/webui/profiles/test.ts";
-import type * as QuestionModule from "../../src/webui/kit/question.ts";
+import type * as QuestionModule from "../../src/webui/kit/dialogs/question.ts";
 import type * as RenderModule from "../../src/webui/kit/render.ts";
 import type * as ToastModule from "../../src/webui/kit/toast.ts";
-import type { AnnotatedChannel, LineupState } from "../../src/routes/services.shared.ts";
+import type { AnnotatedChannel, LineupState } from "../../src/routes/endpoints/services.shared.ts";
 import { CHANNELS_SUBTAB_GROUP, HELP_PIECE_GROUP, MAIN_TABS, MAIN_TAB_GROUP, panelIdOf } from "../../src/routes/root/tabGroups.shared.ts";
 import type { JSHandle, Protocol } from "puppeteer-core";
 import { PHONE, openChannelEditor, openRow, pageModule, resolveInPage, settleFrames, showEveryColumn, useChrome } from "./browser.helpers.ts";
 import { describe, test } from "node:test";
-import { getResolvedChannel, getSourceDomain, setServiceOrder } from "../../src/config/services.ts";
-import { markSignInNeedsLogin, markSignInVerified, markSourceFailed } from "../../src/config/health.ts";
-import { ACTIONS } from "../../src/routes/clientActions.shared.ts";
+import { getResolvedChannel, getSourceDomain, setServiceOrder } from "../../src/config/services/services.ts";
+import { markSignInNeedsLogin, markSignInVerified } from "../../src/config/services/health/signInHealth.ts";
+import { ACTIONS } from "../../src/routes/kit/clientActions.shared.ts";
 import type { BrowserRow } from "./browser.helpers.ts";
 import { CHANNEL_MENU_IDS } from "../../src/routes/config/channels/menus.shared.ts";
-import { CONFIG } from "../../src/config/index.ts";
+import { CONFIG } from "../../src/config/settings/configuration.ts";
 import type { Changelog } from "../../src/routes/root/version.shared.ts";
-import { PREDEFINED_TAGS } from "../../src/channels/index.ts";
-import { PROFILE_EXPORT_BUTTON_ID } from "../../src/routes/config/services.shared.ts";
+import { PREDEFINED_TAGS } from "../../src/config/channels/catalog.ts";
+import { PROFILE_EXPORT_BUTTON_ID } from "../../src/routes/config/profiles.shared.ts";
 import { QUESTION_IDS } from "../../src/routes/root/question.shared.ts";
 import assert from "node:assert/strict";
 import { createInitialStreamStatus } from "../../src/streaming/statusEmitter.ts";
-import { mutateChannels } from "../../src/config/userChannels.ts";
-import { mutateProfiles } from "../../src/config/userProfiles.ts";
+import { markSourceFailed } from "../../src/config/services/health/sourceHealth.ts";
+import { mutateChannels } from "../../src/config/channels/store/loadedChannels.ts";
+import { mutateProfiles } from "../../src/config/profiles/userProfiles.ts";
 import path from "node:path";
 import { postJson } from "../helpers/integration.helpers.ts";
 import { writeFile } from "node:fs/promises";
@@ -544,7 +545,7 @@ describe("the page at a phone's width in Chrome", () => {
       // The streams list, opened as the stream count opens it while a stream runs and filled by the status display's own writer.
       await using handlers = await pageModule<typeof HandlersModule>(row, "webui/status/handlers.js");
       await using render = await pageModule<typeof RenderModule>(row, "webui/kit/render.js");
-      await using components = await pageModule<typeof ComponentsModule>(row, "routes/components.shared.js");
+      await using components = await pageModule<typeof ComponentsModule>(row, "routes/kit/components.shared.js");
       const stream = { ...createInitialStreamStatus({ channelName: "A Channel Whose Name Runs Past The Width Of A Phone", numericStreamId: 1, serviceName: "",
         startTime: Date.now(), url: "https://example.test/measure" }), heardAt: Date.now(),
       showName: "A Show Whose Name Runs Past The Width Of A Phone And Then Some" };
@@ -665,7 +666,7 @@ describe("the page at a phone's width in Chrome", () => {
       findings.push(...(await measure(row, measured, { clearOfTabBar: false, selectors: ["#changelog-modal"] })).map((finding) => "changelog-modal: " + finding));
       await row.page.keyboard.press("Escape");
 
-      await using question = await pageModule<typeof QuestionModule>(row, "webui/kit/question.js");
+      await using question = await pageModule<typeof QuestionModule>(row, "webui/kit/dialogs/question.js");
 
       await row.page.evaluate((module) => {
 
@@ -1359,7 +1360,7 @@ describe("the page at a phone's width in Chrome", () => {
     await using measured = await measurement(row);
     await using handlers = await pageModule<typeof HandlersModule>(row, "webui/status/handlers.js");
     await using render = await pageModule<typeof RenderModule>(row, "webui/kit/render.js");
-    await using components = await pageModule<typeof ComponentsModule>(row, "routes/components.shared.js");
+    await using components = await pageModule<typeof ComponentsModule>(row, "routes/kit/components.shared.js");
     const found: string[] = [];
     const now = Date.now();
     const attempt = (label: string, domain: string, phrase: string | null, failedMidStream?: true): unknown => ({ durationMs: 5000, failedMidStream, icon: { domain },

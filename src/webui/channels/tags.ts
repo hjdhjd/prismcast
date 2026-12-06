@@ -3,28 +3,28 @@
  * tags.ts: Channel tags: the Tag Manager's create, delete, restore and rename, the one place a tag change's answer lands, the Undo and the landing every undoable
  * channel change shares, the tag column filter's toggle and the playlist address a filter names.
  */
-import { ACTIONS, ACTION_ATTRIBUTES, actionAttribute } from "../../routes/clientActions.shared.ts";
+import { ACTIONS, ACTION_ATTRIBUTES, actionAttribute } from "../../routes/kit/clientActions.shared.ts";
 import { CHANNEL_MENU_IDS, TAG_MANAGER_IDS } from "../../routes/config/channels/menus.shared.ts";
 import type { SuccessEnvelope, UndoableAnswer } from "../../routes/config/http/envelope.shared.ts";
-import { TAG_NAME_MAX_LENGTH, TAG_NAME_PATTERN } from "../../config/userChannels.shared.ts";
+import { TAG_NAME_MAX_LENGTH, TAG_NAME_PATTERN } from "../../config/channels/userChannels.shared.ts";
 import type { TagBody, TagRenameBody } from "../../routes/config/channels/endpoints/tags.shared.ts";
 import { UNDO_FAILURE, offerRecordUndo, postRestore, pressedAction, undoMayFocus } from "../kit/undo.ts";
 import { attributeOf, pageElement, placeMarkup } from "../kit/dom.ts";
-import { escapeHtml, html, joinMarkup } from "../../utils/markup.shared.ts";
+import { escapeHtml, html, joinMarkup } from "../../utils/rules/markup.shared.ts";
 import { extractErrorMessage, landedMessage, postJson, requestAnswer, sendBodiless, showPersistenceWarning } from "../kit/answers.ts";
 import type { ChannelTablePatch } from "../../routes/config/channels/table.shared.ts";
 import type { ChannelsRestored } from "../../routes/config/channels/endpoints/restore.shared.ts";
-import type { Markup } from "../../utils/markup.shared.ts";
+import type { Markup } from "../../utils/rules/markup.shared.ts";
 import { PLAYLIST_HINT } from "../../routes/config/channels/http/playlistHint.shared.ts";
 import type { RecordUndoOffer } from "../kit/undo.ts";
-import { channelTable } from "../kit/channelTable.ts";
-import { composeTagFilter } from "../../routes/playlist.shared.ts";
+import { channelTable } from "../kit/channelTable/channelTable.ts";
+import { composeTagFilter } from "../../routes/endpoints/playlist.shared.ts";
 import { copyToClipboard } from "../kit/clipboard.ts";
 import { dropdowns } from "../kit/dropdowns.ts";
 import { findCounterpart } from "../kit/focus.ts";
-import { modalDialog } from "../kit/modal.ts";
-import { registerAction } from "../kit/actionRegistry.ts";
-import { showErrorSentence } from "../kit/wizard.ts";
+import { modalDialog } from "../kit/dialogs/modal.ts";
+import { registerAction } from "../kit/actions/actionRegistry.ts";
+import { showErrorSentence } from "../kit/dialogs/wizard.ts";
 import { showToast } from "../kit/toast.ts";
 import { startEditInPlace } from "./editInPlace.ts";
 

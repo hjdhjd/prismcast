@@ -89,7 +89,7 @@ export interface ChannelSelectionConfig {
  * defining their characteristics.
  *
  * Profiles support inheritance via the "extends" field, allowing common patterns to be defined once and reused. For example, the "brightcove" profile in
- * config/sites.ts extends the "standard" base profile and only overrides the flags Brightcove players need on top of it.
+ * config/profiles/siteProfiles.ts extends the "standard" base profile and only overrides the flags Brightcove players need on top of it.
  */
 
 /**
@@ -185,7 +185,7 @@ export interface SiteProfile {
   // CSS selector for an intermittent modal or overlay to dismiss after page load. Some sites (e.g., Paramount+) occasionally display a "Watch Live" or "Continue
   // Watching" prompt that blocks video playback. When set, a background poll checks for this element - an immediate check followed by periodic rechecks - and
   // clicks it if found. The poll runs once per navigated phase (channel discovery, precaching, static capture, tune setup, and the video wait), since
-  // browser/consent.ts's PHASE_POLICY enables dismissSelector handling uniformly across every phase rather than only the video wait. The poll is fire-and-forget
+  // browser/page/consent.ts's PHASE_POLICY enables dismissSelector handling uniformly across every phase rather than only the video wait. The poll is fire-and-forget
   // and never blocks navigation.
   dismissSelector?: Nullable<string>;
 
@@ -318,7 +318,7 @@ export interface DomainConfig {
   // CSS selector for an intermittent modal or overlay to dismiss after page load. Some sites (e.g., Paramount+) occasionally display a "Watch Live" or "Continue
   // Watching" prompt that blocks video playback. When set, a background poll checks for this element - an immediate check followed by periodic rechecks - and
   // clicks it if found. The poll runs once per navigated phase (channel discovery, precaching, static capture, tune setup, and the video wait) via
-  // browser/consent.ts's startOverlayHandling. Omit for sites without intermittent modals.
+  // browser/page/consent.ts's startOverlayHandling. Omit for sites without intermittent modals.
   dismissSelector?: string;
 
   // CSS selector for site-owned overlay elements to hide for every channel on the domain, whatever profile those channels resolve to. A persistent stylesheet
@@ -412,7 +412,7 @@ export interface ProfilePickerRoute {
 }
 
 /**
- * A site's "who's watching" profile selection screen, which the profile picker pass (browser/profilePicker.ts) answers with the account's first profile so a tune
+ * A site's "who's watching" profile selection screen, which the profile picker pass (browser/page/profilePicker.ts) answers with the account's first profile so a tune
  * or a guide read continues past it. A discriminated union on kind, because a site lays the screen over the page it loaded or routes to the screen after
  * its load, and the pass recognizes and clears each kind differently.
  */

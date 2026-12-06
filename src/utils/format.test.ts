@@ -8,9 +8,9 @@
 import { capitalize, extractPathname, formatDuration, formatProseDuration, formatResolution, formatResolutionLabel, formatTimeAgo, formatTimestamp, resolveUrl,
   stringifySorted } from "./format.ts";
 import { describe, test } from "node:test";
-import { formatCaptureRate, formatMegabits, formatMegabytes } from "./rates.shared.ts";
+import { formatCaptureRate, formatMegabits, formatMegabytes } from "./rules/rates.shared.ts";
 import assert from "node:assert/strict";
-import { formatDuration as sharedFormatDuration } from "./words.shared.ts";
+import { formatDuration as sharedFormatDuration } from "./rules/words.shared.ts";
 
 // The reference instant every row in this file measures from, so a row's expected timestamps read as offsets rather than absolute epochs.
 const BASE_TIME_MS = 1700000000000;

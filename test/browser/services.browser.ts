@@ -17,9 +17,9 @@ import { usePageTestCatalog } from "../helpers/catalog.helpers.ts";
 usePageTestCatalog();
 
 const { openRow, settleFrames, useChrome } = await import("./browser.helpers.ts");
-const { ACTIONS } = await import("../../src/routes/clientActions.shared.ts");
+const { ACTIONS } = await import("../../src/routes/kit/clientActions.shared.ts");
 // The configuration module is held whole, because each row's boot assigns its configuration anew and a name taken from it at import would keep the first.
-const configModule = await import("../../src/config/index.ts");
+const configModule = await import("../../src/config/settings/configuration.ts");
 const { generateServiceList, offeredServiceOrder } = await import("../../src/routes/config/channels/servicesPanel.ts");
 const { postJson } = await import("../helpers/integration.helpers.ts");
 

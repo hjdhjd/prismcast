@@ -8,10 +8,10 @@ import type { ChannelSelectionProfile, ResolvedSiteProfile } from "./index.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { isChannelSelectionProfile } from "./selection.ts";
-import { makeProfile } from "../config/profiles.helpers.ts";
+import { makeProfile } from "../config/profiles/profiles.helpers.ts";
 
 /* makeProfile builds a ResolvedSiteProfile literal with sensible defaults so each test can override only the field it cares about. The resolver in
- * config/profiles.ts produces values of this shape from SiteProfile inheritance chains; we mirror that contract here without hitting the resolver itself.
+ * config/profiles/profiles.ts produces values of this shape from SiteProfile inheritance chains; we mirror that contract here without hitting the resolver itself.
  */
 
 describe("isChannelSelectionProfile", () => {

@@ -11,27 +11,30 @@
 import { ANCHORS_MESSAGE, RANKING_CHOICE_MESSAGE, UNHELD_CHANNEL_MESSAGE, isAnchorRecord, isRankingChoice, refuseSourceNames } from "./crud.ts";
 import type { AutomaticLoginBody, AutomaticLoginSave, AutomaticRankingBody, AutomaticRankingSave, LoginPanel, ServiceAnchorBody, ServiceAnchorSave, ServiceOrderBody,
   ServiceOrderSave, ServicesPanelRead, SourceOrdersReset, SourceOrdersRestore } from "./service.shared.ts";
-import type { ChannelAvailability, TuneWalk } from "../../../../config/services.ts";
-import { ConfigurationRejectedError, settleProcessWrites } from "../../../../config/index.ts";
+import type { ChannelAvailability, TuneWalk } from "../../../../config/services/services.ts";
+import { ConfigurationRejectedError, settleProcessWrites } from "../../../../config/settings/configuration.ts";
 import type { Express, Request, Response } from "express";
 import { LOG, ownEntry, readTextField } from "../../../../utils/index.ts";
 import { NotFoundRefusalError, UNSAVED_CHANGE_WARNING, readRequestBody, sendErrorResponse, sendNotFoundError, sendSuccess,
   sendValidationError } from "../../http/envelope.ts";
 import type { Nullable, UntrustedBody } from "../../../../types/common.shared.ts";
-import { agreeing, plural } from "../../../../utils/words.shared.ts";
-import { applySourceOrder, getChannelListing, getUserChannels, isHeldChannel, mutateChannels, mutateChannelsRecorded,
-  restoreChannelsWrite } from "../../../../config/userChannels.ts";
+import { agreeing, plural } from "../../../../utils/rules/words.shared.ts";
 import { automaticLoginLabel, generateLoginPanel, generateServicesLink, generateServicesPanel } from "../servicesPanel.ts";
 import { channelsPrevious, readSignedRecord } from "../../http/signedRecord.ts";
 import { choiceNames, getAllServiceTags, getCanonicalKey, getChannelAvailability, getChannelSource, getResolvedChannel, getServiceMeta, getServiceOrder,
   hasOwnOrder, listChannelSources, mutateAutomaticLoginService, mutateAutomaticRanking, mutateServiceAnchor, mutateServiceOrder, offersAutomaticLogin,
-  readTuneWalk } from "../../../../config/services.ts";
+  readTuneWalk } from "../../../../config/services/services.ts";
+import { getChannelListing, getUserChannels } from "../../../../config/channels/userChannels.ts";
+import { mutateChannelsRecorded, restoreChannelsWrite } from "../../../../config/channels/store/undo.ts";
 import type { ChannelSourceChoice } from "../../../../types/index.ts";
-import type { ChannelsWriteRecord } from "../../../../config/userChannels.ts";
+import type { ChannelsWriteRecord } from "../../../../config/channels/store/writeRecords.ts";
 import { PLAYLIST_HINT } from "../http/playlistHint.shared.ts";
+import { applySourceOrder } from "../../../../config/channels/store/storedSources.ts";
 import { buildChannelTablePatch } from "../table.ts";
 import { isDeepStrictEqual } from "node:util";
-import { rankChannelWebsite } from "../../../../config/services.shared.ts";
+import { isHeldChannel } from "../../../../config/channels/predefinedChannels.ts";
+import { mutateChannels } from "../../../../config/channels/store/loadedChannels.ts";
+import { rankChannelWebsite } from "../../../../config/services/services.shared.ts";
 import { route } from "../http/handler.ts";
 
 // The sentence the service order endpoint refuses a service with when it is neither one PrismCast offers nor one the saved list already names.

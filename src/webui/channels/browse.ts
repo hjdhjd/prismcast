@@ -3,35 +3,35 @@
  * browse.ts: The Browse Channels window: a service picked from the list's services, its channels read from the server and drawn as boxes checked, indeterminate
  * or empty, the login card of a service that needs a login, and the changes the boxes ask for applied in one request.
  */
-import { ACTIONS, actionAttribute } from "../../routes/clientActions.shared.ts";
-import type { AnnotatedChannel, LineupState } from "../../routes/services.shared.ts";
+import { ACTIONS, actionAttribute } from "../../routes/kit/clientActions.shared.ts";
+import type { AnnotatedChannel, LineupState } from "../../routes/endpoints/services.shared.ts";
 import { BROWSE_GUIDE_URLS_DATA, BROWSE_SERVICES_DATA } from "../../routes/config/channels/table.shared.ts";
 import type { BrowseGuideUrls, BrowseService } from "../../routes/config/channels/table.shared.ts";
-import { INDETERMINATE_ATTRIBUTE, channelDisplayHtml, generateBadge } from "../../routes/components.shared.ts";
-import { LOGIN_NEEDED, LOGIN_STATUS_HEADER, serviceChannelsPath } from "../../routes/services.shared.ts";
+import { INDETERMINATE_ATTRIBUTE, channelDisplayHtml, generateBadge } from "../../routes/kit/components.shared.ts";
+import { LOGIN_NEEDED, LOGIN_STATUS_HEADER, serviceChannelsPath } from "../../routes/endpoints/services.shared.ts";
 import type { ModifyAction, ModifyBody, ModifyEntry } from "../../routes/config/channels/endpoints/browse.shared.ts";
 import { attributeOf, pageElement, placeMarkup } from "../kit/dom.ts";
 import { dismissToast, showToast } from "../kit/toast.ts";
-import { escapeHtml, html, joinMarkup } from "../../utils/markup.shared.ts";
+import { escapeHtml, html, joinMarkup } from "../../utils/rules/markup.shared.ts";
 import { extractErrorMessage, landedMessage, postJson, readBareAnswer, readBody, requestAnswer, showPersistenceWarning, thrownMessage } from "../kit/answers.ts";
 import { offerUndo, undoMayFocus } from "../kit/undo.ts";
 import { readSavedServiceOrder, showServiceOrderWarning } from "../services/saveQueue.ts";
 import { BROWSE_DIALOG_IDS } from "../../routes/config/channels/menus.shared.ts";
 import type { BareAnswer } from "../kit/answers.ts";
 import type { BrowseLoginCardUpdate } from "../../routes/root/loginAlert.shared.ts";
-import type { Markup } from "../../utils/markup.shared.ts";
+import type { Markup } from "../../utils/rules/markup.shared.ts";
 import { NO_SOURCES_LABEL } from "../../routes/config/channels/editor.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
-import type { WizardController } from "../kit/wizard.ts";
+import type { WizardController } from "../kit/dialogs/wizard.ts";
 import { applyIndeterminate } from "../kit/controls.ts";
-import { channelTable } from "../kit/channelTable.ts";
-import { createWizardController } from "../kit/wizard.ts";
-import { modalDialog } from "../kit/modal.ts";
-import { normalizeChannelName } from "../../utils/channelName.shared.ts";
-import { ownEntry } from "../../utils/plainObject.shared.ts";
-import { plural } from "../../utils/words.shared.ts";
+import { channelTable } from "../kit/channelTable/channelTable.ts";
+import { createWizardController } from "../kit/dialogs/wizard.ts";
+import { modalDialog } from "../kit/dialogs/modal.ts";
+import { normalizeChannelName } from "../../utils/rules/channelName.shared.ts";
+import { ownEntry } from "../../utils/rules/plainObject.shared.ts";
+import { plural } from "../../utils/rules/words.shared.ts";
 import { readPageData } from "../kit/pageData.ts";
-import { registerAction } from "../kit/actionRegistry.ts";
+import { registerAction } from "../kit/actions/actionRegistry.ts";
 import { serviceIconHtml } from "../kit/render.ts";
 
 /* The window steps from the service picker to the picked service's channels, and the channels belong to the service picked, so going back forgets the second

@@ -4,18 +4,18 @@
  * profile.
  */
 import { CHANNELS_SUBTAB_GROUP, panelIdOf } from "../../routes/root/tabGroups.shared.ts";
-import { PROFILE_EXPORT_BUTTON_ID, PROFILE_EXPORT_DIALOG_ID } from "../../routes/config/services.shared.ts";
-import type { ProfileListing, ProfilePanels, ProfileWrite } from "../../routes/config/services.shared.ts";
+import { PROFILE_EXPORT_BUTTON_ID, PROFILE_EXPORT_DIALOG_ID } from "../../routes/config/profiles.shared.ts";
+import type { ProfileListing, ProfilePanels, ProfileWrite } from "../../routes/config/profiles.shared.ts";
 import type { SuccessEnvelope, UndoableAnswer } from "../../routes/config/http/envelope.shared.ts";
 import { UNDO_FAILURE, offerRecordUndo, pressedAction, undoMayFocus } from "../kit/undo.ts";
 import { applySavedServiceOrder, queueServicesRestore, queueServicesSave } from "../services/saveQueue.ts";
 import { attributeOf, pageElement, placeMarkup } from "../kit/dom.ts";
 import { failureOutcomes, landedMessage, requestAnswer, sendBodiless } from "../kit/answers.ts";
-import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import { ACTIONS } from "../../routes/kit/clientActions.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
-import { modalDialog } from "../kit/modal.ts";
+import { modalDialog } from "../kit/dialogs/modal.ts";
 import { processServiceDisplays } from "../kit/render.ts";
-import { registerAction } from "../kit/actionRegistry.ts";
+import { registerAction } from "../kit/actions/actionRegistry.ts";
 import { showToast } from "../kit/toast.ts";
 
 /**

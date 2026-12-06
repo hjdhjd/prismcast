@@ -5,7 +5,7 @@
  * class with the read and the write of the list's value, the ids of the settings form and of Backup's controls, the Save button's label, Restart Required's
  * opening sentences, the count of settings, and the custom properties Edit Channel's foot, the save bar and the bar keep their heights in.
  */
-import { plural } from "../../utils/words.shared.ts";
+import { plural } from "../../utils/rules/words.shared.ts";
 
 // The attribute a pending-marker slot carries, naming its setting's path. Both sides of the slot, the server that renders it and the script that fills it, read
 // the attribute's name from this one constant.

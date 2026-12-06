@@ -13,11 +13,11 @@ import { NotFoundRefusalError, UNSAVED_CHANGE_WARNING, handleClientRequestError,
   sendErrorResponse, sendFormErrors, sendNotFoundError, sendSuccess, sendValidationError } from "./envelope.ts";
 import { describe, mock, test } from "node:test";
 import type { ChannelTablePatch } from "../channels/table.shared.ts";
-import { ConfigurationRejectedError } from "../../../config/index.ts";
+import { ConfigurationRejectedError } from "../../../config/settings/configuration.ts";
 import { LOG } from "../../../utils/index.ts";
 import { PLAYLIST_HINT } from "../channels/http/playlistHint.shared.ts";
 import assert from "node:assert/strict";
-import { makeReqRes } from "../../express.helpers.ts";
+import { makeReqRes } from "../../http/express.helpers.ts";
 import { subscribeToStatus } from "../../../streaming/statusEmitter.ts";
 
 /* The envelope tests use the canonical makeReqRes helper; they only inspect res / status / json from the returned tuple - the req side is unused.

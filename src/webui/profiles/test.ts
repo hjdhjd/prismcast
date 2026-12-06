@@ -3,19 +3,19 @@
  * test.ts: A profile's test: the browser opened at a site with the profile applied, the check of the profile's selectors against the page it shows, and the test's
  * end.
  */
-import type { ProfileCheckBody, ProfileTestBody, ProfileTestEnd, SelectorCheck, TestSelectors } from "../../routes/config/services.shared.ts";
-import { escapeHtml, html, joinMarkup } from "../../utils/markup.shared.ts";
+import type { ProfileCheckBody, ProfileTestBody, ProfileTestEnd, SelectorCheck, TestSelectors } from "../../routes/config/profiles.shared.ts";
+import { escapeHtml, html, joinMarkup } from "../../utils/rules/markup.shared.ts";
 import { failedRequestSentence, postJson, refusalSentence, requestAnswer, requestOutcome, sendBodiless } from "../kit/answers.ts";
 import { pageElement, placeMarkup } from "../kit/dom.ts";
-import { ACTIONS } from "../../routes/clientActions.shared.ts";
-import type { Markup } from "../../utils/markup.shared.ts";
-import { PROFILE_DIALOG_IDS } from "../../routes/config/services.shared.ts";
+import { ACTIONS } from "../../routes/kit/clientActions.shared.ts";
+import type { Markup } from "../../utils/rules/markup.shared.ts";
+import { PROFILE_DIALOG_IDS } from "../../routes/config/profiles.shared.ts";
 import { announce } from "../kit/announce.ts";
 import { applyProfilePanel } from "./panel.ts";
-import { generateStatusChip } from "../../routes/components.shared.ts";
-import { modalDialog } from "../kit/modal.ts";
-import { plural } from "../../utils/words.shared.ts";
-import { registerAction } from "../kit/actionRegistry.ts";
+import { generateStatusChip } from "../../routes/kit/components.shared.ts";
+import { modalDialog } from "../kit/dialogs/modal.ts";
+import { plural } from "../../utils/rules/words.shared.ts";
+import { registerAction } from "../kit/actions/actionRegistry.ts";
 import { withScheme } from "../kit/typedAddress.ts";
 
 // The selectors of the test that stands, which its check sends.

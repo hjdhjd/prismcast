@@ -8,12 +8,12 @@ import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel,
   ProviderModule } from "../../types/index.ts";
 import { LOG, evaluateWithAbort, formatError } from "../../utils/index.ts";
 import { createProviderChannelCache, dedupeCacheEntries } from "../../browser/tuning/cache.ts";
-import { CONFIG } from "../../config/index.ts";
+import { CONFIG } from "../../config/settings/configuration.ts";
 import type { GuideSettle } from "../../browser/tuning/shared.ts";
 import type { Page } from "puppeteer-core";
-import type { PersistedLineupChannel } from "../../config/providerLineups.ts";
+import type { PersistedLineupChannel } from "../../config/services/providerLineups.ts";
 import type { ProviderChannelCacheTarget } from "../../browser/tuning/cache.ts";
-import { loadDocument } from "../../browser/navigation.ts";
+import { loadDocument } from "../../browser/page/navigation.ts";
 import { spectrumSignIn as signIn } from "./signIn.ts";
 import { systemClock } from "homebridge-plugin-utils";
 

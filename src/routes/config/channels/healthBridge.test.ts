@@ -5,28 +5,32 @@
  * resolution, the reach of the sign-in fan-out across rows the listing hides and across every source a row's walk or its editor names, the demotion memory's
  * patches, the snapshot-time catch-up patch, the changes naming a source no channel lists, and the unsubscribe contract.
  */
-import type { HealthEvent, MarkedTune } from "../../../config/health.ts";
-import { RECENT_FAILURE_MS, clearSourceFailure, recordSourceFailure, recordStreamLimit, resetSourceDemotion, setServiceStreamReader } from "../../../config/demotion.ts";
+import { RECENT_FAILURE_MS, clearSourceFailure, recordSourceFailure, recordStreamLimit, resetSourceDemotion,
+  setServiceStreamReader } from "../../../config/services/demotion.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { buildChannelTablePatch, readChannelRecord } from "./table.ts";
 import { buildSnapshotChannelPatch, installHealthBridge, resolveAffectedKeys } from "./healthBridge.ts";
-import { disablePredefinedChannels, enablePredefinedChannels, getChannelListing, initializeUserChannels, mutateChannels,
-  removeUserChannel } from "../../../config/userChannels.ts";
-import { flushHealthStateNow, loadHealthState, markSignInVerified, markSourceFailed, markSourcePlayed, subscribeToHealth } from "../../../config/health.ts";
+import { disablePredefinedChannels, enablePredefinedChannels } from "../../../config/channels/pageState.ts";
+import { flushHealthStateNow, loadHealthState } from "../../../config/services/health/healthFile.ts";
+import { getChannelListing, removeUserChannel } from "../../../config/channels/userChannels.ts";
 import { getResolvedChannel, getSourceDomain, getSourceRows, getSourceSignInSubject, getUnlistedSources, mutateServiceOrder, readTuneWalk, setChannelSources,
-  setServiceOrder } from "../../../config/services.ts";
+  setServiceOrder } from "../../../config/services/services.ts";
+import { initializeUserChannels, mutateChannels } from "../../../config/channels/store/loadedChannels.ts";
+import { markSourceFailed, markSourcePlayed } from "../../../config/services/health/sourceHealth.ts";
 import { mkdtemp, rm } from "node:fs/promises";
+import { BAND_WINDOW_MS } from "../../../config/services/health/healthRecords.ts";
 import type { ChannelTablePatch } from "./table.shared.ts";
+import type { HealthEvent } from "../../../config/services/health/healthFile.ts";
+import type { MarkedTune } from "../../../config/services/health/sourceHealth.ts";
 import type { SignInSubject } from "../../../types/index.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { initializeDataDir } from "../../../config/paths.ts";
+import { markSignInVerified } from "../../../config/services/health/signInHealth.ts";
 import os from "node:os";
 import path from "node:path";
+import { subscribeToHealth } from "../../../config/services/health/health.ts";
 import { subscribeToStatus } from "../../../streaming/statusEmitter.ts";
-
-// How long a failure holds its source in a lower band, a copy of the health store's window, which the module does not export.
-const BAND_WINDOW_MS = 2 * 60 * 60 * 1000;
 
 // Every row starts with no list saved and an empty demotion memory and leaves them so, because each moves which sources a row's walk names.
 beforeEach(() => {

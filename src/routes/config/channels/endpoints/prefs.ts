@@ -2,14 +2,14 @@
  *
  * prefs.ts: Channel table display preferences and setup state endpoints.
  *
- * These endpoints are thin adapters over the display-prefs and setup-state helpers in config/userChannels. Validation happens here (HTTP boundary); the actual
+ * These endpoints are thin adapters over the display-prefs and setup-state helpers in config/channels/pageState.ts. Validation happens here (HTTP boundary); the actual
  * state mutation and persistence lives in the config layer.
  */
 import type { Express, Request, Response } from "express";
-import { UNKNOWN_SORT_FIELD_MESSAGE, isChannelSortField } from "../../../../config/channelSort.ts";
+import { UNKNOWN_SORT_FIELD_MESSAGE, isChannelSortField } from "../../../../config/channels/channelSort.ts";
 import { UNSAVED_CHANGE_WARNING, readRequestBody, sendSuccess, sendValidationError } from "../../http/envelope.ts";
 import { VALID_OPTIONAL_COLUMNS, buildChannelTablePatch } from "../table.ts";
-import { closeServicesPrompt, markSetupCompleted, mutateChannelDisplayPrefs } from "../../../../config/userChannels.ts";
+import { closeServicesPrompt, markSetupCompleted, mutateChannelDisplayPrefs } from "../../../../config/channels/pageState.ts";
 import type { DisplayPrefsBody } from "./prefs.shared.ts";
 import type { UntrustedBody } from "../../../../types/common.shared.ts";
 import { route } from "../http/handler.ts";

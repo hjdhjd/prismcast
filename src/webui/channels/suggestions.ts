@@ -2,7 +2,7 @@
  *
  * suggestions.ts: The channel selector suggestions the add form and the channel editor offer for a source's address, with the guide page a near miss suggests.
  */
-import { ACTIONS, ACTION_ATTRIBUTES, PREVENT_DEFAULT_ATTRIBUTES } from "../../routes/clientActions.shared.ts";
+import { ACTIONS, ACTION_ATTRIBUTES, PREVENT_DEFAULT_ATTRIBUTES } from "../../routes/kit/clientActions.shared.ts";
 import type { ChannelSelectorData, SelectorSuggestion } from "../../routes/config/channels/table.shared.ts";
 import { ancestorOf, attributeOf, elementById } from "../kit/dom.ts";
 import { readBareAnswer, readBody } from "../kit/answers.ts";
@@ -10,11 +10,11 @@ import type { BareAnswer } from "../kit/answers.ts";
 import { CHANNEL_SELECTOR_DATA } from "../../routes/config/channels/table.shared.ts";
 import type { DiscoveredChannel } from "../../types/selection.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
-import { hasWebScheme } from "../../utils/webUrl.shared.ts";
-import { ownEntry } from "../../utils/plainObject.shared.ts";
+import { hasWebScheme } from "../../utils/rules/webUrl.shared.ts";
+import { ownEntry } from "../../utils/rules/plainObject.shared.ts";
 import { readPageData } from "../kit/pageData.ts";
-import { registerAction } from "../kit/actionRegistry.ts";
-import { serviceChannelsPath } from "../../routes/services.shared.ts";
+import { registerAction } from "../kit/actions/actionRegistry.ts";
+import { serviceChannelsPath } from "../../routes/endpoints/services.shared.ts";
 import { withScheme } from "../kit/typedAddress.ts";
 
 // The channel selector data block, once it has been read.

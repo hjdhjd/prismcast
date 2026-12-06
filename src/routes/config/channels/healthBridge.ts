@@ -13,12 +13,12 @@
  * Client code never composes channel row HTML, classes, or titles imperatively; every change flows through
  * buildChannelTablePatch...emitChannelUpdate...channelTable.applyPatch.
  */
-import { getCanonicalKey, getSourceDomain, getSourceRows, getSourceSignInSubject } from "../../../config/services.ts";
-import { getChannelListing, isDefinedSource } from "../../../config/userChannels.ts";
-import { getHealthSnapshot, subscribeToHealth } from "../../../config/health.ts";
-import { readDemotionKeys, subscribeToDemotion } from "../../../config/demotion.ts";
+import { getCanonicalKey, getSourceDomain, getSourceRows, getSourceSignInSubject } from "../../../config/services/services.ts";
+import { getChannelListing, isDefinedSource } from "../../../config/channels/userChannels.ts";
+import { getHealthSnapshot, subscribeToHealth } from "../../../config/services/health/health.ts";
+import { readDemotionKeys, subscribeToDemotion } from "../../../config/services/demotion.ts";
 import type { ChannelTablePatch } from "./table.shared.ts";
-import type { HealthEvent } from "../../../config/health.ts";
+import type { HealthEvent } from "../../../config/services/health/healthFile.ts";
 import type { SignInSubject } from "../../../types/index.ts";
 import { buildChannelTablePatch } from "./table.ts";
 import { emitChannelUpdate } from "../../../streaming/statusEmitter.ts";
@@ -118,11 +118,11 @@ export function resolveAffectedKeys(event: HealthEvent): string[] {
 }
 
 /**
- * Installs the health-to-patch bridge. Subscribes to health events from config/health.ts and to the demotion memory's changes from config/demotion.ts and, for
- * each one, emits a channel table patch via emitChannelUpdate: a health event's affected rows, a recent failure's change in its source's channel, whose Sources
- * cell and editor read the failure, and a service's at-limit reading turning on or off in every channel whose row reads its domain, whose Sources cell and editor
- * read the reading. A change naming a source no defined channel lists emits nothing. Returns the unsubscribe function so callers can tear down the subscriptions
- * if needed (production never does - the bridge lives for the process lifetime).
+ * Installs the health-to-patch bridge. Subscribes to health events from config/services/health/health.ts and to the demotion memory's changes from
+ * config/services/demotion.ts and, for each one, emits a channel table patch via emitChannelUpdate: a health event's affected rows, a recent failure's change in its
+ * source's channel, whose Sources cell and editor read the failure, and a service's at-limit reading turning on or off in every channel whose row reads its domain, whose
+ * Sources cell and editor read the reading. A change naming a source no defined channel lists emits nothing. Returns the unsubscribe function so callers can tear down
+ * the subscriptions if needed (production never does - the bridge lives for the process lifetime).
  * @returns The function that ends the subscriptions.
  */
 export function installHealthBridge(): () => void {

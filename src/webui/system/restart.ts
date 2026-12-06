@@ -5,17 +5,17 @@
  */
 import { dismissToast, showToast } from "../kit/toast.ts";
 import { failedRequestSentence, refusalSentence, requestAnswer, requestOutcome, sendBodiless } from "../kit/answers.ts";
-import { ACTIONS } from "../../routes/clientActions.shared.ts";
+import { ACTIONS } from "../../routes/kit/clientActions.shared.ts";
 import type { Answer } from "../kit/answers.ts";
-import type { DialogOpenOptions } from "../kit/modal.ts";
+import type { DialogOpenOptions } from "../kit/dialogs/modal.ts";
 import type { Nullable } from "../../types/common.shared.ts";
 import { RESTART_DIALOG_IDS } from "../../routes/root/restartDialog.shared.ts";
 import { RESTART_OPENINGS } from "../../routes/config/vocabulary.shared.ts";
-import type { ToastType } from "../../routes/components.shared.ts";
-import { askQuestion } from "../kit/question.ts";
-import { modalDialog } from "../kit/modal.ts";
+import type { ToastType } from "../../routes/kit/components.shared.ts";
+import { askQuestion } from "../kit/dialogs/question.ts";
+import { modalDialog } from "../kit/dialogs/modal.ts";
 import { pageElement } from "../kit/dom.ts";
-import { registerAction } from "../kit/actionRegistry.ts";
+import { registerAction } from "../kit/actions/actionRegistry.ts";
 import { settingsData } from "../settings/data.ts";
 import { showToastAfterReload } from "./pendingToast.ts";
 import { startPolling } from "./poll.ts";

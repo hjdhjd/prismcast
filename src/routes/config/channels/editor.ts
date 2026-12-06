@@ -6,40 +6,42 @@
  * place as a hidden order input and its switch as a box valued by the source's key, and a save reads the whole form. Every panel stays in the document, so what the user
  * types on one tab is there when the other saves.
  */
-import { ACTIONS, PREVENT_DEFAULT_ATTRIBUTES, actionAttribute } from "../../clientActions.shared.ts";
+import { ACTIONS, PREVENT_DEFAULT_ATTRIBUTES, actionAttribute } from "../../kit/clientActions.shared.ts";
 import type { ChannelListingEntry, Nullable } from "../../../types/index.ts";
-import type { DemotionReason, RankInputs, RankKey, ServiceMeta, SourceRow } from "../../../config/services.ts";
+import type { DemotionReason, RankInputs, RankKey, ServiceMeta, SourceRow } from "../../../config/services/services.ts";
 import { EDITOR_TABS, SOURCES_VIEW_MARKS, generateSourceLines, rankingDetail, sourcesViewWords } from "./editor.shared.ts";
 import type { EditorTab, SourceLine } from "./editor.shared.ts";
-import { HELD_NONE_MS, RECENT_FAILURE_MS } from "../../../config/demotion.ts";
+import { HELD_NONE_MS, RECENT_FAILURE_MS } from "../../../config/services/demotion.ts";
 import { NEW_CUSTOM_SOURCE, compareRankedSources, getChannelAvailability, getChannelServiceLabel, getChannelSource, getDefaultSourceRows,
   getDemotionReasons, getRecentFailurePhrase, getResolvedChannel, getServiceMeta, getServiceOrder, getSourceLabel, getSourceRows, getStreamLimitReading,
   getUnlistedSources, hasOwnOrder, hasPredefinedSuffix, isAutomaticRanking, isServiceAnchored, isSourceAnchored, listChannelSources, readRankedInputs, readTuneWalk,
-  resolveSourceIcon } from "../../../config/services.ts";
-import type { TabBarDescription, TabMarkup } from "../../ui.ts";
+  resolveSourceIcon } from "../../../config/services/services.ts";
+import type { TabBarDescription, TabMarkup } from "../../kit/pageWrapper.ts";
 import { channelHealthSentence, formField, generateChannelFieldGroups, generateChannelSelectorField, generateProfileDropdown, generateTextField,
   readChannelRecord, resolveChannelRowInputs } from "./table.ts";
 import { escapeHtml, html, joinMarkup } from "../../../utils/index.ts";
 import { formatResolution, formatResolutionLabel, formatTimeAgo } from "../../../utils/format.ts";
-import { generateAnchorToggle, generateRowGrip, generateSelect, serviceDisplaySpan } from "../../components.ts";
-import { generateTabBar, generateTabPanel } from "../../ui.ts";
-import { getChannelCustomizations, getEffectiveHdhrEnabled, hasChannelOverrides, isPredefinedChannel, isRemovableSource } from "../../../config/userChannels.ts";
-import { CONFIG } from "../../../config/index.ts";
-import type { ChannelCustomizations } from "../../../config/userChannels.ts";
+import { generateAnchorToggle, generateRowGrip, generateSelect, serviceDisplaySpan } from "../../kit/components.ts";
+import { generateTabBar, generateTabPanel } from "../../kit/pageWrapper.ts";
+import { getEffectiveHdhrEnabled, hasChannelOverrides } from "../../../config/channels/userChannels.ts";
+import { isPredefinedChannel, isRemovableSource } from "../../../config/channels/predefinedChannels.ts";
+import { CONFIG } from "../../../config/settings/configuration.ts";
+import type { ChannelCustomizations } from "../../../config/channels/channelCustomizations.ts";
 import type { CustomizableField } from "../../../types/channels.ts";
-import { ICON_EDIT } from "../../icons.ts";
+import { ICON_EDIT } from "../../kit/icons.ts";
 import type { Markup } from "../../../utils/index.ts";
-import type { ProfileInfo } from "../../../config/profiles.ts";
-import type { SourceBand } from "../../../config/health.shared.ts";
-import type { SourceDelivery } from "../../../config/health.ts";
+import type { ProfileInfo } from "../../../config/profiles/profiles.ts";
+import type { SourceBand } from "../../../config/services/health/health.shared.ts";
+import type { SourceDelivery } from "../../../config/services/health/healthRecords.ts";
 import type { SourceLogin } from "./servicesPanel.ts";
-import type { StatusChip } from "../../components.shared.ts";
+import type { StatusChip } from "../../kit/components.shared.ts";
 import { describeSourceLogin } from "./servicesPanel.ts";
 import { editFormId } from "./table.shared.ts";
-import { formatMegabits } from "../../../utils/rates.shared.ts";
-import { generateStatusChip } from "../../components.shared.ts";
-import { joinTagField } from "../../../config/userChannels.shared.ts";
-import { readSourceBand } from "../../../config/health.ts";
+import { formatMegabits } from "../../../utils/rules/rates.shared.ts";
+import { generateStatusChip } from "../../kit/components.shared.ts";
+import { getChannelCustomizations } from "../../../config/channels/channelCustomizations.ts";
+import { joinTagField } from "../../../config/channels/userChannels.shared.ts";
+import { readSourceBand } from "../../../config/services/health/sourceHealth.ts";
 import { sourceFieldName } from "./endpoints/crud.shared.ts";
 
 // A list of source names in the page's sentences, with no comma before the last.

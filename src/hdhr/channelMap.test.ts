@@ -8,7 +8,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { buildChannelMap } from "./channelMap.ts";
-import { getAllChannels } from "../config/userChannels.ts";
+import { getAllChannels } from "../config/channels/userChannels.ts";
 
 // AUTO_ASSIGN_START is a private constant in channelMap.ts. The tests duplicate the value here rather than re-export it because the constant defines the
 // public contract (numbers >= 1000 are auto-assigned) which would lose meaning if the test could rename it freely.

@@ -29,21 +29,21 @@
  * makeGetRequest), the shared framing helper (sealPacket), the datagram exchange (sendAndReceive) with its no-reply window (NO_REPLY_WINDOW_MS) and the BaseURL
  * reader (readBaseUrl) come from protocol.helpers.ts so every HDHomeRun test speaks and reads the same wire format.
  */
-import { CONFIG, initializeConfiguration } from "../config/index.ts";
+import { CONFIG, initializeConfiguration } from "../config/settings/configuration.ts";
 import { HDHR_DISCOVERY_PORT, createUdpSurface, selectLanAddress } from "./udp.ts";
 import { NO_REPLY_WINDOW_MS, makeDiscoverRequest, makeGetRequest, readBaseUrl, sealPacket, sendAndReceive } from "./protocol.helpers.ts";
 import { PACKET_DISCOVER_REPLY, PACKET_GET_REPLY, PACKET_UPGRADE_REQUEST, TLV_BASE_URL, TLV_DEVICE_ID, TLV_DEVICE_TYPE, TLV_ERROR, TLV_GETSET_NAME,
   TLV_GETSET_VALUE, TLV_TUNER_COUNT } from "./protocol.ts";
 import { describe, test } from "node:test";
-import type { ConfigStore } from "../config/index.ts";
+import type { ConfigStore } from "../config/settings/configuration.ts";
 import { HDHR_DEVICE_TYPE_TUNER } from "./identity.ts";
-import type { LogEntry } from "../utils/logEmitter.shared.ts";
+import type { LogEntry } from "../utils/logging/logEmitter.shared.ts";
 import type { NetworkInterfaceInfo } from "node:os";
 import type { Nullable } from "../types/index.ts";
-import { SEEDED_DEVICE_ID } from "../config/index.helpers.ts";
+import { SEEDED_DEVICE_ID } from "../config/settings/configuration.helpers.ts";
 import type { UdpSurface } from "./udp.ts";
 import assert from "node:assert/strict";
-import { subscribeToLogs } from "../utils/logEmitter.ts";
+import { subscribeToLogs } from "../utils/logging/logEmitter.ts";
 
 // The HTTP port the round-trip responders advertise. Nothing binds it: the controller hands a responder the HTTP surface's bound port through a provider, and
 // these rows hand it this value the same way.

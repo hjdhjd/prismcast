@@ -6,18 +6,17 @@
  * cleanup, preroll-timer cancellation, the abort controller the stream's registration registered signaled and released, the capture stream's destroy ahead of
  * segmenter.stop(), "terminated" event emission, and the note of the service an established stream held a slot on, made once the registry has let it go.
  */
-import type { FMP4SegmenterResult, KeyframeStats } from "./fmp4Segmenter.ts";
-import { LOG, getAbortController } from "../utils/index.ts";
+import type { FMP4SegmenterResult, KeyframeStats } from "./packaging/fmp4Segmenter.ts";
+import { LOG, getAbortController, setGracefulShutdown } from "../utils/index.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { capturingLog, makeCaptureStreamDouble } from "../testing.helpers.ts";
 import { createHLSState, getNextStreamId, getStream, makePendingCaptureIdentity, registerStream } from "./registry.ts";
-import { createPendingEntry, serviceStreamReader } from "./hls.ts";
 import { deleteChannelStreamId, getChannelStreamId, isTerminationInitiated, setChannelStreamId, terminateStream } from "./lifecycle.ts";
 import { makeNativeIdentity, makeRegistryEntry } from "./registry.helpers.ts";
-import { noteStreamEstablished, readStreamLimit, resetSourceDemotion, setServiceStreamReader, subscribeToDemotion } from "../config/demotion.ts";
-import type { CaptureSession } from "./captureSession.ts";
+import { noteStreamEstablished, readStreamLimit, resetSourceDemotion, setServiceStreamReader, subscribeToDemotion } from "../config/services/demotion.ts";
+import type { CaptureSession } from "./setup/captureSession.ts";
 import type { CaptureStreamDouble } from "../testing.helpers.ts";
-import type { DemotionEvent } from "../config/demotion.ts";
+import type { DemotionEvent } from "../config/services/demotion.ts";
 import type { NativeProxy } from "../native/proxy.ts";
 import type { StreamRegistryEntry } from "./registry.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
@@ -25,10 +24,11 @@ import type { TestContext } from "node:test";
 import { VIDEO_RATE_EVENT } from "../capture/index.ts";
 import type { VideoRate } from "../capture/index.ts";
 import assert from "node:assert/strict";
-import { createCaptureSession } from "./captureSession.ts";
-import { createRecoveryMetrics } from "./recovery.ts";
-import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
-import { setGracefulShutdown } from "../browser/index.ts";
+import { createCaptureSession } from "./setup/captureSession.ts";
+import { createPendingEntry } from "./setup/registration.ts";
+import { createRecoveryMetrics } from "./recovery/recovery.ts";
+import { makeStreamSettings } from "../config/settings/streamSettings.helpers.ts";
+import { serviceStreamReader } from "./capacity.ts";
 
 // The wall reading the clock of each row that measures a stream's lifetime starts at. Each such row seeds its entry's starts as offsets from that clock's own
 // readings, since the clock's monotonic reading starts at an origin of its own rather than at this seed.

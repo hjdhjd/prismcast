@@ -7,7 +7,7 @@
  * runs and reports the page's entries in page order and refuses a module tag naming no address under the static route, arbitrary code can be evaluated in the
  * Window's global scope, and disposal closes the Window before the bootApp listener (LIFO) so happy-dom's async tasks settle before the listener tears down.
  *
- * The tests deliberately avoid asserting on the production scripts themselves; that is the dedicated suite in test/e2e/dom-runtime/. Here we only confirm the
+ * The tests deliberately avoid asserting on the production scripts themselves; that is the dedicated suite in test/integration/dom-runtime/. Here we only confirm the
  * harness's own primitives behave as advertised.
  */
 import { access, readFile } from "node:fs/promises";
@@ -20,10 +20,10 @@ import { usePageTestCatalog } from "./catalog.helpers.ts";
 usePageTestCatalog();
 
 const { createDomTestContext, openLandingPage } = await import("./dom.helpers.ts");
-const { mutateChannels } = await import("../../src/config/userChannels.ts");
+const { mutateChannels } = await import("../../src/config/channels/store/loadedChannels.ts");
 const { LOAD_PENDING_ATTRIBUTE } = await import("../../src/routes/root/loadNotice.shared.ts");
 const { MAIN_TAB_GROUP } = await import("../../src/routes/root/tabGroups.shared.ts");
-const { THEME_CHOICE } = await import("../../src/routes/theme.shared.ts");
+const { THEME_CHOICE } = await import("../../src/routes/kit/theme.shared.ts");
 
 /* What a stand-in for the page's storage module exports beside its string read, since the page's modules import every one: the session area's options, each write
  * doing nothing, and each other read answering as a storage that holds nothing does.
@@ -118,7 +118,8 @@ describe("createDomTestContext - HTML loading and the page's entry", () => {
       await using _page = await openLandingPage({ standIns: { "webui/kit/storage.ts": DOUBLE_EXPORT } });
     }, {
 
-      message: /^The page modules webui\/kit\/(?:storage|theme)\.ts and webui\/kit\/(?:storage|theme)\.ts each export applyTheme, which a page's exports name once\.$/
+      message: new RegExp("^The page modules webui/kit/(?:storage|theme/theme)\\.ts and webui/kit/(?:storage|theme/theme)\\.ts each export applyTheme, which a " +
+        "page's exports name once\\.$")
     });
   });
 

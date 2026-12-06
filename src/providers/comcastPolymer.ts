@@ -8,11 +8,11 @@ import type { ChannelSelectionProfile, ChannelSelectionStrategy, ChannelSelector
 import { LOG, evaluateWithAbort, formatError, withDisposingBound, withEvaluateBound } from "../utils/index.ts";
 import { installOncePerPage, logAvailableChannels, normalizeChannelName, untilRead, untilSelector, waitOnGuide, walkIntoDraft } from "../browser/tuning/shared.ts";
 import type { Clock } from "homebridge-plugin-utils";
-import type { PageWaitSlice } from "../browser/pageWait.ts";
+import type { PageWaitSlice } from "../browser/page/pageWait.ts";
 import type { ProviderChannelCacheTarget } from "../browser/tuning/cache.ts";
 import { createProviderChannelCache } from "../browser/tuning/cache.ts";
-import { loadDocument } from "../browser/navigation.ts";
-import { logAutoDismiss } from "../browser/consent.ts";
+import { loadDocument } from "../browser/page/navigation.ts";
+import { logAutoDismiss } from "../browser/page/consent.ts";
 import { systemClock } from "homebridge-plugin-utils";
 
 /* Comcast's Polymer SPA (`TV-APP`) manages channel playback via an internal `channelMap` object. The `channelMap.channels` property is populated from the channelmap
@@ -33,7 +33,7 @@ import { systemClock } from "homebridge-plugin-utils";
  * 1. resolveDirectUrl: sets up channelmap API response interception and opens the channelmap replay (once per page), a page-scoped CDP session that pauses only
  *    channelmap requests, returning null. On warm tunes the replay serves the cached channelmap response instantly, eliminating the 3-5s network round-trip, and
  *    every other request the guide makes loads untouched.
- * 2. The tune path (initial setup in streaming/setup.ts, or tuneToChannel in video.ts on recovery) navigates to the guide URL, loading the Polymer SPA.
+ * 2. The tune path (initial setup in streaming/setup/pageCapture.ts, or tuneToChannel in playback.ts on recovery) navigates to the guide URL, loading the Polymer SPA.
  * 3. The guide load's responses reach the interception: its document starts a new load, its home status says whether the service counts the connection as the
  *    account's home network, and its channelmap response files the lineup that status calls for. A status reading away from home files only TV Everywhere records,
  *    and every other answer, or none, files the home lineup.
@@ -103,7 +103,7 @@ const CALLSIGN_SUFFIXES =
 // ~2-3 second in-page channel switch the modal follows, giving it room to render on slower channels without the fire-and-forget poll running indefinitely.
 const WATCH_NOW_POLL_DURATION = 5000;
 
-// Interval in milliseconds between Watch Now modal poll checks. Mirrors the overlay-handling poll cadence in browser/consent.ts (OVERLAY_POLL_INTERVAL).
+// Interval in milliseconds between Watch Now modal poll checks. Mirrors the overlay-handling poll cadence in browser/page/consent.ts (OVERLAY_POLL_INTERVAL).
 const WATCH_NOW_POLL_INTERVAL = 500;
 
 // Unified channel cache entry combining discovery metadata and tuning data.

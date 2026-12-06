@@ -6,7 +6,7 @@
  * warning payload tells the client to show a toast with an Add X action. The browse endpoint (bulk add) and the CRUD endpoint (single add and each source a save moves)
  * use this helper so the warning policy is defined exactly once.
  */
-import { getChannelServiceLabel, getServiceOrder, isServiceTagEnabled, resolveServiceTag } from "../../../../config/services.ts";
+import { getChannelServiceLabel, getServiceOrder, isServiceTagEnabled, resolveServiceTag } from "../../../../config/services/services.ts";
 import type { ResolvedChannel } from "../../../../types/index.ts";
 
 /**

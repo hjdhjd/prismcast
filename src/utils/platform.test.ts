@@ -9,6 +9,7 @@ import { getNodeExecutablePath, getNodeFirstEnvironment, getOneMinuteLoad, getPl
   isRunningAsService, isRunningInContainer, preferHomebrewOptPath } from "./platform.ts";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import assert from "node:assert/strict";
+import { findPackageJSON } from "node:module";
 import os from "node:os";
 import path from "node:path";
 
@@ -330,12 +331,15 @@ describe("getNodeFirstEnvironment", () => {
 
 describe("getPrismCastEntryPoint", () => {
 
-  test("returns an absolute path ending in index.js", () => {
+  test("returns index.js in the src directory of the package root", () => {
 
-    const result = getPrismCastEntryPoint();
+    // The package root is the directory of the nearest package.json, so the expectation holds wherever this suite sits under it. The entry point is read
+    // from platform.ts's own position and the service installer writes it into the service file, so platform.ts one folder deeper would answer an index.js
+    // in the wrong directory, and this row fails on it.
+    const packageJson = findPackageJSON(import.meta.url);
 
-    assert.ok(path.isAbsolute(result));
-    assert.match(result, /index\.js$/);
+    assert.ok(packageJson !== undefined, "precondition: the suite sits under a package root");
+    assert.equal(getPrismCastEntryPoint(), path.join(path.dirname(packageJson), "src", "index.js"));
   });
 });
 

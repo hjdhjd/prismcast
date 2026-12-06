@@ -6,15 +6,15 @@ import type { Nullable } from "../types/index.ts";
 
 /* When PrismCast fetches manifests, segments, decryption keys, and other resources from service CDNs, the requests should appear to originate from the same Chrome
  * browser that is rendering the page. This module stores the Chrome User-Agent string (captured at browser launch) and provides a drop-in fetch() wrapper that
- * injects it into outgoing requests. The setter/getter pattern avoids a circular dependency between utils/ and browser/ - browser/index.ts calls the setter at
- * launch and cleanup, while consumer modules import chromeFetch() without importing from browser/.
+ * injects it into outgoing requests. The setter/getter pattern avoids a circular dependency between utils/ and browser/ - browser/chrome/browserAdapter.ts calls the
+ * setter at launch and cleanup, while consumer modules import chromeFetch() without importing from browser/.
  */
 
 // The Chrome User-Agent string captured at browser launch. Null when the browser is not running.
 let currentUserAgent: Nullable<string> = null;
 
 /**
- * Sets the Chrome User-Agent string. Called by browser/index.ts when the browser launches (with the UA) and when it disconnects or closes (with null).
+ * Sets the Chrome User-Agent string. Called by browser/chrome/browserAdapter.ts when the browser launches (with the UA) and when it disconnects or closes (with null).
  * @param ua - The User-Agent string from the Chrome browser, or null to clear.
  */
 export function setChromeUserAgent(ua: Nullable<string>): void {

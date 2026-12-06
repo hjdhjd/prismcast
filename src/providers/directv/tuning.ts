@@ -8,10 +8,10 @@ import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel,
   ProviderModule } from "../../types/index.ts";
 import type { ConsoleMessage, Page } from "puppeteer-core";
 import { LOG, evaluateWithAbort, formatError, startTimer, withEvaluateBound } from "../../utils/index.ts";
-import { CONFIG } from "../../config/index.ts";
+import { CONFIG } from "../../config/settings/configuration.ts";
 import type { ProviderChannelCacheTarget } from "../../browser/tuning/cache.ts";
 import { createProviderChannelCache } from "../../browser/tuning/cache.ts";
-import { loadDocument } from "../../browser/navigation.ts";
+import { loadDocument } from "../../browser/page/navigation.ts";
 import { directvSignIn as signIn } from "./signIn.ts";
 import { systemClock } from "homebridge-plugin-utils";
 

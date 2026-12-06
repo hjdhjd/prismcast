@@ -6,11 +6,12 @@
  */
 import type { Express, RequestHandler } from "express";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { getUserChannels, initializeUserChannels, mutateChannels } from "../../../../config/userChannels.ts";
+import { initializeUserChannels, mutateChannels } from "../../../../config/channels/store/loadedChannels.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import assert from "node:assert/strict";
+import { getUserChannels } from "../../../../config/channels/userChannels.ts";
 import { initializeDataDir } from "../../../../config/paths.ts";
-import { makeReqRes } from "../../../express.helpers.ts";
+import { makeReqRes } from "../../../http/express.helpers.ts";
 import os from "node:os";
 import path from "node:path";
 import { registerImportExportRoutes } from "./importExport.ts";

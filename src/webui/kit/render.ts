@@ -4,12 +4,12 @@
  * fails to load, with its start.
  */
 import { IMAGE_FALLBACK_ATTRIBUTE, SERVICE_DISPLAY, SERVICE_ICON_CLASSES, SERVICE_ICON_TILE_CLASS, displayNameSpan,
-  markedImage } from "../../routes/components.shared.ts";
-import { escapeHtml, html } from "../../utils/markup.shared.ts";
-import type { DisplayMode } from "../../routes/components.shared.ts";
-import type { Markup } from "../../utils/markup.shared.ts";
+  markedImage } from "../../routes/kit/components.shared.ts";
+import { escapeHtml, html } from "../../utils/rules/markup.shared.ts";
+import type { DisplayMode } from "../../routes/kit/components.shared.ts";
+import type { Markup } from "../../utils/rules/markup.shared.ts";
 import { placeMarkup } from "./dom.ts";
-import { safeUrl } from "../../utils/webUrl.shared.ts";
+import { safeUrl } from "../../utils/rules/webUrl.shared.ts";
 
 /* A service's icon and name are drawn through the image and name writers the channel display shares, so the service renderer escapes the name once and vets a
  * URL for its scheme before escaping it, as the channel display does, and a service's classes are the shared classes of the size the caller asks for, which the
