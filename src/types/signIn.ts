@@ -190,7 +190,8 @@ export type AutomaticLoginRoute = "askChrome" | "chromeFill";
 export interface SessionRenewalConfig {
 
   // The longest the renewal page stays open after its load, in milliseconds. It covers the site's own renewal round trip after the page loads, and a page that
-  // has not renewed by then is closed.
+  // has not renewed by then is closed. A longer hold lengthens more than the renewal: the wait beside a held page, which heldPageWaitMs calculates for every
+  // provider from the longest hold declared, and how long a Chrome restart that falls due meanwhile is held off, since a restart waits until no page is in flight.
   readonly holdMs: number;
 
   // How long before the stored expiry the renewal page opens, in milliseconds. It sits inside the window in which the site renews its token from an open page, so

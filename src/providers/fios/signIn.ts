@@ -9,12 +9,12 @@ import type { Nullable, SignIn } from "../../types/index.ts";
 // storage holds the session, and its load runs the site's bootup, the step that renews a token inside the renewal window.
 const FIOS_HOME_URL = "https://tv.verizon.com/watch/home/";
 
-/* The session renewal's timings. The lead places the renewal page's open inside the site's six-minute renewal window, where a load renews at once, with room
- * before the expiry for the hold and a failed attempt's re-arm. The hold, counted from the document's load, covers the renewal a load of the home page was
- * measured making within about twenty-five seconds of its start.
+/* The session renewal's timings. The lead opens the renewal page inside the site's six-minute renewal window, where a load renews at once, and early enough
+ * that a hold which runs out still leaves room before the expiry for further tries. The hold, counted from the document's load, gives a site that is slow to
+ * renew time well past the renewal a load of the home page was measured making within about twenty-five seconds of its start.
  */
-const FIOS_RENEWAL_LEAD_MS = 240000;
-const FIOS_RENEWAL_HOLD_MS = 30000;
+const FIOS_RENEWAL_LEAD_MS = 330000;
+const FIOS_RENEWAL_HOLD_MS = 75000;
 
 /**
  * In-page reader of the stored session expiry, the expiry reader the session renewal declares. The site counts as signed in exactly when the tokens it keeps in

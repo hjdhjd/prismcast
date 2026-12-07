@@ -11,8 +11,10 @@
  * queue the row writes, falling back to one standing answer, so a row states exactly what the renewal page reported at each read.
  *
  * The describes split the lifecycle table, one row per boundary, from the hold's own rules: the baseline and the hold's ceiling, the renewal's re-arm and its
- * clamp, the bound on transient failures with its warning and its resets, the re-arm a launch or a sign-in asks for during a run, and the stop. The confirmed
- * login a cycle records when it finds the session live has a describe of its own, with the cookie carry the same finding asks for.
+ * clamp, a lapsed hold's warning and its sooner retry, the bound on transient failures with its warning and its resets, the re-arm a launch or a sign-in asks
+ * for during a run, and the stop. The confirmed login a cycle records when it finds the session live has a describe of its own, with the cookie carry the same
+ * finding asks for, and so does the logged-out warning's statement of how the stored login stood when the page loaded, with the skips and the login's end
+ * that leave the slot no stored expiry. Another holds the wait beside a held page against a real renewal page held to each declared hold.
  */
 
 import type { Browser, Page } from "puppeteer-core";
@@ -22,6 +24,7 @@ import type { Nullable, SignIn, SignInSubject } from "../../types/index.ts";
 import { TestClock, advanceThroughSchedule, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { armSessionRenewal, defaultSessionRenewalDeps, resumeSessionRenewal, stopSessionRenewal } from "./sessionRenewal.ts";
+import { awaitBackgroundPageNotice, heldPageWaitMs, isBackgroundPageHeld } from "./backgroundPage.ts";
 import { createDiscoveryPage, syncWindowVisibility } from "../window/sharedWindow.ts";
 import { getCaptureImpairment, getCurrentBrowser, isBrowserConnected } from "../chrome/browserAccess.ts";
 import { getProviderForDomain, getSessionRenewalProviders, isSignInInUse } from "../tuning/channelSelection.ts";
@@ -40,7 +43,6 @@ import assert from "node:assert/strict";
 import { emulateLayoutSurface } from "../window/surfaceEmulation.ts";
 import { format } from "node:util";
 import { getAllStreams } from "../../streaming/registry.ts";
-import { isBackgroundPageHeld } from "./backgroundPage.ts";
 import { isLoginModeActive } from "../window/loginMode.ts";
 import { makeSignIn } from "../../providers/registry.helpers.ts";
 import { nthOf } from "../../testing.helpers.ts";
@@ -55,11 +57,12 @@ import { useHealthStoreOnClock } from "../../config/services/health/healthFile.h
 // The instant every row's clock starts at, so the stored expiries the rows state read as epoch instants the scheduler compares against its clock.
 const START = 1700000000000;
 
-/* The scheduler's own timings, mirroring the module-private constants in sessionRenewal.ts: the re-arm delay, the bounds a re-arm computed from an expiry is
- * clamped to, the hold's read cadence, and the most transient failures in a row that re-arm. The module keeps them to itself, so the rows name the same values
- * and go red against a schedule that moves without them.
+/* The scheduler's own timings, mirroring the module-private constants in sessionRenewal.ts: the re-arm delay, the shorter one after a hold that lapsed with the
+ * stored expiry still ahead, the bounds a re-arm computed from an expiry is clamped to, the hold's read cadence, and the most transient failures in a row that
+ * re-arm. The module keeps them to itself, so the rows name the same values and go red against a schedule that moves without them.
  */
 const REARM_DELAY_MS = 60000;
+const LAPSE_REARM_DELAY_MS = 15000;
 const MIN_RENEWAL_DELAY_MS = 60000;
 const MAX_RENEWAL_DELAY_MS = 3600000;
 const HOLD_CADENCE_MS = 1000;
@@ -335,6 +338,54 @@ async function failCycles(count: number): Promise<boolean> {
   }
 
   return clock.pending === 1;
+}
+
+/**
+ * Fires the armed cycle and holds its page through a whole hold, once for each lapse asked for, every read answering the row's standing expiry, and reads how
+ * far out each lapse armed the next cycle, so a row reads every retry's delay. A cycle that armed nothing reads as null.
+ * @param count - How many lapsing cycles to fire.
+ * @returns How far out each cycle armed the next one, in order, or null for a cycle that armed nothing.
+ */
+async function lapseCycles(count: number): Promise<Nullable<number>[]> {
+
+  const delays: Nullable<number>[] = [];
+
+  for(let fired = 0; fired < count; fired++) {
+
+    // eslint-disable-next-line no-await-in-loop -- Each lapse's re-arm has to fire before the next one can.
+    await fireArmed();
+    // eslint-disable-next-line no-await-in-loop -- The hold has to run out before the next fire.
+    await advanceThroughSchedule(clock, FULL_HOLD);
+
+    const deadline = clock.nextDeadline;
+
+    delays.push((deadline === null) ? null : (deadline - clock.monotonic()));
+  }
+
+  return delays;
+}
+
+/**
+ * Renders a logged line as the logger renders it, so a format argument missing for any value shows as a raw specifier.
+ * @param args - The arguments the line was logged with, its message first.
+ * @returns The rendered line.
+ */
+function rendered(args: readonly unknown[]): string {
+
+  const [ message, ...values ] = args;
+
+  return format(message, ...values);
+}
+
+/**
+ * The warning the stand-in provider's session found signed out logs, around the evidence it states.
+ * @param evidence - What the renewal page found, as the warning's parenthesis states it.
+ * @returns The warning as the logger renders it.
+ */
+function loggedOutLine(evidence: string): string {
+
+  return "Stub Renewal is logged out (" + evidence + "), so PrismCast has stopped keeping its session alive. Log in to Stub Renewal from the alert at the top " +
+    "of PrismCast's web page, or from any Stub Renewal channel's login icon in the channel table.";
 }
 
 beforeEach(async () => {
@@ -846,8 +897,9 @@ describe("session renewal - the hold", () => {
     assert.equal(clock.nextDeadline, dueIn(baseline - LEAD_MS - clock.now()), "the next cycle is armed at the baseline less the lead");
   });
 
-  test("a hold that lapses with the stored expiry still ahead is a transient failure, and the page stays open no longer than the hold", async () => {
+  test("a hold that lapses with the stored expiry ahead warns once and fires again after the lapse's retry delay, its page held no longer than the hold", async (t) => {
 
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
     const ahead = START + REARM_DELAY_MS + 200000;
     const page = await launchAndOpen([], ahead);
 
@@ -859,7 +911,90 @@ describe("session renewal - the hold", () => {
 
     assert.equal(page.closed, true, "and closed once the hold ran out");
     assert.equal(getSignInState(SUBJECT), null, "an expiry still ahead is no sign-out");
-    assert.equal(clock.nextDeadline, dueIn(REARM_DELAY_MS), "the failure re-arms the re-arm delay out");
+    assert.equal(warn.mock.calls.length, 1, "the lapse warned once");
+
+    const expected = "The Stub Renewal site did not renew its session within the " + String(HOLD_MS / 1000) + "s its renewal page was held, so PrismCast " +
+      "tries again in " + String(LAPSE_REARM_DELAY_MS / 1000) + "s.";
+
+    assert.equal(rendered(warn.mock.calls[0]?.arguments ?? []), expected, "naming the provider, the hold and the retry");
+    assert.equal(clock.nextDeadline, dueIn(LAPSE_REARM_DELAY_MS), "the lapse re-arms the lapse's retry delay out");
+
+    await fireArmed();
+
+    assert.equal(acquisitions, 2, "and the retry's fire opened the renewal page again");
+  });
+
+  test("lapsed holds and other transient failures count in one run under one bound, and a lapse past the bound warns once, naming the hold", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+
+    // A run of lapses up to the bound, every read answering an expiry still ahead, leaves the failure after it past the bound.
+    armSessionRenewal(deps);
+    fallbackAnswer = START + REARM_DELAY_MS + 200000;
+
+    assert.deepEqual(await lapseCycles(MAX_TRANSIENT_REARMS), Array.from({ length: MAX_TRANSIENT_REARMS }, () => LAPSE_REARM_DELAY_MS),
+      "each lapse within the bound re-armed the lapse's retry delay out");
+    assert.equal(await failCycles(1), false, "and the failure after them is past the bound, so it leaves the slot");
+
+    // A launch resets the run, and a lapse after a run of other failures up to the bound is past it in turn.
+    armSessionRenewal(deps);
+
+    assert.ok(await failCycles(MAX_TRANSIENT_REARMS), "a run of other failures up to the bound re-arms");
+
+    fallbackAnswer = nextFire() + 200000;
+    warn.mock.resetCalls();
+
+    assert.deepEqual(await lapseCycles(1), [null], "and the lapse after them is past the bound, so it leaves the slot");
+    assert.equal(warn.mock.calls.length, 1, "with one warning");
+
+    const expected = "The Stub Renewal session renewal failed " + String(MAX_TRANSIENT_REARMS + 1) + " times in a row (the stored expiry did not move within " +
+      String(HOLD_MS / 1000) + "s), so PrismCast resumes it at the next Chrome launch.";
+
+    assert.equal(rendered(warn.mock.calls[0]?.arguments ?? []), expected, "naming the provider, the run and the hold that lapsed");
+  });
+
+  test("a renewal after a run of lapsed holds up to the bound resets the run", async () => {
+
+    const ahead = START + REARM_DELAY_MS + 200000;
+
+    armSessionRenewal(deps);
+    fallbackAnswer = ahead;
+
+    assert.deepEqual(await lapseCycles(MAX_TRANSIENT_REARMS), Array.from({ length: MAX_TRANSIENT_REARMS }, () => LAPSE_REARM_DELAY_MS),
+      "precondition: each lapse within the bound re-armed the lapse's retry delay out");
+
+    // The next cycle's page holds the same expiry, still ahead and inside the window, and the read after one cadence finds it renewed.
+    expiryAnswers = [ ahead, ahead, nextFire() + HOLD_CADENCE_MS + 1800000 ];
+
+    await fireArmed();
+    await step(HOLD_CADENCE_MS);
+
+    assert.ok(await failCycles(MAX_TRANSIENT_REARMS), "after the renewal, a fresh run up to the bound still re-arms");
+    assert.equal(await failCycles(1), false, "and the failure past the bound leaves the slot");
+  });
+
+  test("a try whose hold spans the expiry after a run of lapsed holds up to the bound is a signed-out finding, which stops the slot and warns once", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+
+    /* Each lapse holds its page for the hold and re-arms the lapse's retry delay out, so the try after the run loads one hold and one retry per lapse after the
+     * first fire. The stored expiry falls inside that try's hold, ahead of every earlier lapse's end, so that try alone lapses past it.
+     */
+    const lastTryLoad = START + REARM_DELAY_MS + (MAX_TRANSIENT_REARMS * (HOLD_MS + LAPSE_REARM_DELAY_MS));
+    const shortMs = 10000;
+
+    armSessionRenewal(deps);
+    fallbackAnswer = lastTryLoad + shortMs;
+
+    assert.deepEqual(await lapseCycles(MAX_TRANSIENT_REARMS), Array.from({ length: MAX_TRANSIENT_REARMS }, () => LAPSE_REARM_DELAY_MS),
+      "precondition: each lapse within the bound re-armed the lapse's retry delay out");
+    assert.equal(nextFire(), lastTryLoad, "precondition: the try after the run fires where the row expects it to load");
+    assert.deepEqual(await lapseCycles(1), [null], "the try whose hold spans the expiry armed nothing");
+    assert.equal(getSignInState(SUBJECT)?.status, "needsLogin", "it reads as signed out and marks the sign-in");
+    assert.equal(clock.pending, 0, "and the slot stopped");
+    assert.equal(warn.mock.calls.length, MAX_TRANSIENT_REARMS + 1, "each lapse warned, and the finding warned once more");
+    assert.equal(rendered(warn.mock.calls.at(-1)?.arguments ?? []), loggedOutLine("its stored session expired without a renewal on www.stub-renewal.test, and " +
+      "the page loaded " + String(shortMs / 1000) + "s short of the stored expiry last read"), "the last warning is the logged-out one, with no bound's warning");
   });
 
   test("a stored expiry read below the baseline is no renewal, so the page stays held", async () => {
@@ -1497,6 +1632,337 @@ describe("session renewal - the confirmed login", () => {
     await fireArmed();
 
     assert.equal(acquisitions, 2, "and its renewal keeps running");
+  });
+});
+
+/* The logged-out warning states how far past or short of the stored expiry the page loaded, from the stored expiry the page read or, when it held none, from
+ * the one the slot kept from an earlier cycle, a lapsed hold's reading among them. With neither known it states the finding alone, which the lifecycle table's
+ * row for a page that reads no session holds to its whole line. The slot keeps no expiry after a skip at a fire that finds a login session on screen, a stream
+ * on the provider or another page of its site held, whichever gate skipped, or after a login on the site ends, so the warning that follows states the finding
+ * alone.
+ */
+describe("session renewal - the logged-out warning", () => {
+
+  // The stored expiry a current session leaves the slot, read by the launch's first cycle far enough out that its page closes at once.
+  const KEPT = START + REARM_DELAY_MS + LEAD_MS + 600000;
+
+  test("a hold that lapses past the expiry its page held states how far past that expiry the page loaded", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+    const pastMs = 5000;
+
+    await launchAndFire([], START + REARM_DELAY_MS - pastMs);
+    await advanceThroughSchedule(clock, FULL_HOLD);
+
+    assert.equal(warn.mock.calls.length, 1, "precondition: the lapse past the expiry warned once");
+    assert.equal(rendered(warn.mock.calls[0]?.arguments ?? []), loggedOutLine("its stored session expired without a renewal on www.stub-renewal.test, and the " +
+      "page loaded " + String(pastMs / 1000) + "s past the stored expiry last read"), "the warning states the page loaded past the expiry it held");
+  });
+
+  test("a page that drops its session during the hold states how far short of the expiry it held the page loaded, over the one the slot kept", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+    const shortMs = 100000;
+
+    // A current session leaves the slot its expiry, and the next cycle's page holds a nearer one, inside the window, and then reads no session.
+    await launchAndFire([KEPT]);
+
+    expiryAnswers = [ nextFire() + shortMs, null ];
+
+    await fireArmed();
+
+    assert.equal(warn.mock.calls.length, 1, "precondition: the finding warned once");
+    assert.equal(rendered(warn.mock.calls[0]?.arguments ?? []), loggedOutLine("its page held no session on www.stub-renewal.test, and the page loaded " +
+      String(shortMs / 1000) + "s short of the stored expiry last read"), "the warning reads the expiry the page held rather than the slot's");
+  });
+
+  test("a page that holds no session states how far short of the expiry the slot kept the page loaded", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+
+    // A current session leaves the slot its expiry, and the next cycle, armed the lead ahead of that expiry, opens a page that holds no session.
+    await launchAndFire([KEPT]);
+
+    expiryAnswers = [null];
+
+    await fireArmed();
+
+    assert.equal(warn.mock.calls.length, 1, "precondition: the finding warned once");
+    assert.equal(rendered(warn.mock.calls[0]?.arguments ?? []), loggedOutLine("its page held no session on www.stub-renewal.test, and the page loaded " +
+      String(LEAD_MS / 1000) + "s short of the stored expiry last read"), "the warning reads the expiry the slot kept");
+  });
+
+  test("a page that holds no session after the time of day stepped past the expiry the slot kept states how far past it the page loaded", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+    const pastMs = 60000;
+
+    // The time of day steps past the kept expiry before the next cycle fires, as across a sleep, and the cycle's deadline, on the monotonic timeline, stays put.
+    await launchAndFire([KEPT]);
+
+    clock.stepWall(LEAD_MS + pastMs);
+    expiryAnswers = [null];
+
+    await fireArmed();
+
+    assert.equal(warn.mock.calls.length, 1, "precondition: the finding warned once");
+    assert.equal(rendered(warn.mock.calls[0]?.arguments ?? []), loggedOutLine("its page held no session on www.stub-renewal.test, and the page loaded " +
+      String(pastMs / 1000) + "s past the stored expiry last read"), "the warning reads the page's load past the expiry the slot kept");
+  });
+
+  test("a retry after a hold that ran out whose page holds no session states how far short of the expiry the lapsed page read it loaded, over the slot's", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+
+    // A current session leaves the slot its expiry, and the next cycle's page holds a nearer one, inside the window, that never moves, so its hold runs out.
+    await launchAndFire([KEPT]);
+
+    const lapsedRead = nextFire() + 200000;
+
+    fallbackAnswer = lapsedRead;
+
+    assert.deepEqual(await lapseCycles(1), [LAPSE_REARM_DELAY_MS], "precondition: the hold ran out and armed the lapse's retry");
+
+    // The retry's page holds no session.
+    const retryLoad = nextFire();
+
+    expiryAnswers = [null];
+
+    await fireArmed();
+
+    assert.equal(warn.mock.calls.length, 2, "precondition: the lapse and the finding each warned once");
+    assert.equal(rendered(warn.mock.calls[1]?.arguments ?? []), loggedOutLine("its page held no session on www.stub-renewal.test, and the page loaded " +
+      String((lapsedRead - retryLoad) / 1000) + "s short of the stored expiry last read"), "the warning reads the expiry the lapsed page read rather than the slot's");
+  });
+
+  /* A page of the provider's site other than the renewal's own can move the stored expiry, so a skip at a fire that finds a login session on screen, a stream on
+   * the provider or another page of its site held keeps none. The impaired browser's case skips at the impairment gate, which runs ahead of the stream gate,
+   * while a stream is on the provider. Each case leaves the slot a current session's expiry, skips one fire, and clears what skipped it before the launch the
+   * row reads.
+   */
+  const providerStream = (): StreamRegistryEntry => makeRegistryEntry({ page: {} as unknown as Page, url: "https://www." + DOMAIN + "/watch/guide/" });
+  const skipCases = [
+    { name: "a stream on the provider", skip: (): void => { streams = [providerStream()]; } },
+    { name: "another page of its site held through the helper", skip: (): void => { heldSlugs.add(PROVIDER.slug); } },
+    { name: "a login session on screen", skip: (): void => { loginActive = true; } },
+    { name: "an impaired browser with a stream on the provider", skip: (): void => {
+
+      impairment = { reason: "The capture probe failed.", since: START };
+      streams = [providerStream()];
+    } }
+  ];
+
+  for(const { name, skip } of skipCases) {
+
+    test("after a skip at a fire that finds " + name + ", a launch keeps no stored expiry and a page that holds no session states no standing", async (t) => {
+
+      const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+      const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
+
+      await launchAndFire([KEPT]);
+
+      skip();
+
+      await fireArmed();
+
+      assert.equal(acquisitions, 1, "precondition: the fire skipped, opening no page");
+
+      heldSlugs.clear();
+      impairment = null;
+      loginActive = false;
+      streams = [];
+
+      armSessionRenewal(deps);
+
+      const launchLine = debug.mock.calls.findLast((call) => String(call.arguments[1]).includes("after a browser launch"))?.arguments ?? [];
+
+      assert.equal(launchLine[4], "it keeps no stored expiry", "the launch's line reads that the slot keeps no stored expiry");
+
+      expiryAnswers = [null];
+
+      await fireArmed();
+
+      assert.equal(warn.mock.calls.length, 1, "precondition: the finding warned once");
+      assert.equal(rendered(warn.mock.calls[0]?.arguments ?? []), loggedOutLine("its page held no session on www.stub-renewal.test"),
+        "the warning states the finding alone, with no standing");
+    });
+  }
+
+  test("after a login on the provider's site ends while its slot is armed, a page that holds no session states no standing", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+
+    // A current session leaves the slot its expiry, and the login's end arms the slot afresh.
+    await launchAndFire([KEPT]);
+
+    resumeSessionRenewal("https://secure." + DOMAIN + "/sign-in", deps);
+    expiryAnswers = [null];
+
+    await fireArmed();
+
+    assert.equal(warn.mock.calls.length, 1, "precondition: the finding warned once");
+    assert.equal(rendered(warn.mock.calls[0]?.arguments ?? []), loggedOutLine("its page held no session on www.stub-renewal.test"),
+      "the warning states the finding alone, with no standing");
+  });
+
+  test("after a login on the provider's site ends during a run that renews the session, a page that holds no session states no standing", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+
+    // A current session leaves the slot its expiry, the next cycle's page is held inside the window, a login ends meanwhile, and the renewal then lands.
+    await launchAndFire([KEPT]);
+
+    const firesAt = nextFire();
+
+    fallbackAnswer = firesAt + 200000;
+
+    await fireArmed();
+
+    resumeSessionRenewal("https://secure." + DOMAIN + "/sign-in", deps);
+    expiryAnswers = [firesAt + HOLD_CADENCE_MS + 1800000];
+
+    await step(HOLD_CADENCE_MS);
+
+    assert.equal(clock.nextDeadline, dueIn(REARM_DELAY_MS), "precondition: the run's end honored the login end's re-arm");
+
+    expiryAnswers = [null];
+
+    await fireArmed();
+
+    assert.equal(warn.mock.calls.length, 1, "precondition: the finding warned once");
+    assert.equal(rendered(warn.mock.calls[0]?.arguments ?? []), loggedOutLine("its page held no session on www.stub-renewal.test"),
+      "the warning states the finding alone, with no standing, over the expiry the renewal read");
+  });
+});
+
+/* The wait beside a held page, heldPageWaitMs, bounds how long a channel browse or a login check waits for another page of a service to close, and a session
+ * renewal's page is the longest such page: its load runs up to the document load's ceiling, and its hold runs the provider's declared hold after that. The row
+ * holds a real renewal page to each declaring provider's hold on its worst ordinary path, a load a moment short of its ceiling and a hold that runs out, and
+ * waits on the provider's notice for the bound from the moment the page opens.
+ */
+describe("session renewal - the wait beside its page", () => {
+
+  // The members of the page double the wrapper reaches.
+  interface PageCore {
+
+    close: () => Promise<void>;
+    goto: (url: string, options: unknown) => Promise<void>;
+    on: (event: string) => void;
+  }
+
+  /**
+   * Opens one renewal page of the stand-in provider held to the hold given, whose load runs to a moment short of the document load's ceiling and whose hold
+   * then runs out, and waits heldPageWaitMs on the provider's notice from the helper's browser acquisition, which the helper reaches in the turn it takes the
+   * page's hold. The page's goto tells the shared load that a main-frame navigation has started, so its page wait reads the page as loading and its stall
+   * window stands down, as it does on a slow real load. The clock steps one deadline at a time, so every timer fires at its own deadline, until the wait has
+   * answered and the page has closed, so a wait that runs out first still lets the row read the page's whole load and hold.
+   * @param holdMs - The hold the renewal declares.
+   * @returns The wait's answer, and the load's and the close's times from the page's open.
+   */
+  async function waitBesideLapsingPage(holdMs: number): Promise<{ closedMs: Nullable<number>; loadedMs: Nullable<number>; noticed: Nullable<boolean> }> {
+
+    const provider: SessionRenewalProvider = { ...PROVIDER, signIn: { ...PROVIDER.signIn, renewal: { ...PROVIDER.signIn.renewal, holdMs } } };
+    const timeline: { closedAt: Nullable<number>; loadedAt: Nullable<number>; noticed: Nullable<boolean>; openedAt: Nullable<number> } =
+      { closedAt: null, loadedAt: null, noticed: null, openedAt: null };
+
+    deps = {
+
+      ...deps,
+      createDiscoveryPage: async (): Promise<Page> => {
+
+        const inner = makeRenewalPage() as unknown as PageCore;
+        const frame = {};
+        const requestListeners: ((request: unknown) => void)[] = [];
+
+        return {
+
+          ...inner,
+          close: async (): Promise<void> => {
+
+            timeline.closedAt ??= clock.monotonic();
+
+            await inner.close();
+          },
+          goto: async (url: string, options: unknown): Promise<void> => {
+
+            for(const listener of requestListeners) {
+
+              listener({ frame: (): unknown => frame, isNavigationRequest: (): boolean => true, url: (): string => url });
+            }
+
+            await clock.delay(DOCUMENT_LOAD_CEILING_MS - 1);
+            await inner.goto(url, options);
+
+            timeline.loadedAt = clock.monotonic();
+          },
+          mainFrame: (): unknown => frame,
+          on: (event: string, listener: (request: unknown) => void): void => {
+
+            inner.on(event);
+
+            if(event === "request") {
+
+              requestListeners.push(listener);
+            }
+          }
+        } as unknown as Page;
+      },
+      getCurrentBrowser: async (): Promise<Browser> => {
+
+        timeline.openedAt = clock.monotonic();
+
+        void awaitBackgroundPageNotice(provider.signIn.id, { clock, signal: new AbortController().signal, timeoutMs: heldPageWaitMs() }).then((answer) => {
+
+          timeline.noticed = answer;
+        });
+
+        return {} as unknown as Browser;
+      },
+      getSessionRenewalProviders: (): SessionRenewalProvider[] => [provider]
+    };
+
+    armSessionRenewal(deps);
+
+    // The stored expiry stands inside the window, ahead of the hold's end, and never moves.
+    fallbackAnswer = nextFire() + 200000;
+
+    while(((timeline.noticed === null) || (timeline.closedAt === null)) && clock.advanceToNext()) {
+
+      // eslint-disable-next-line no-await-in-loop -- Each deadline's continuations run before the next deadline is stepped to.
+      await settle(SETTLE_TURNS);
+    }
+
+    // The lapse armed its retry, which the next provider's page must not meet.
+    stopSessionRenewal();
+
+    const { closedAt, loadedAt, noticed, openedAt } = timeline;
+
+    return { closedMs: ((closedAt === null) || (openedAt === null)) ? null : (closedAt - openedAt),
+      loadedMs: ((loadedAt === null) || (openedAt === null)) ? null : (loadedAt - openedAt), noticed };
+  }
+
+  test("for every declaring provider's hold, a renewal page whose load runs a moment short of its ceiling and whose hold runs out closes inside the wait", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+    const declaring = getSessionRenewalProviders();
+
+    assert.ok(declaring.length > 0, "precondition: a provider declares a renewal, so the row holds the wait to a real hold");
+
+    for(const { signIn } of declaring) {
+
+      const { holdMs } = signIn.renewal;
+
+      warn.mock.resetCalls();
+
+      // eslint-disable-next-line no-await-in-loop -- Each provider's page runs to its close before the next one opens.
+      const { closedMs, loadedMs, noticed } = await waitBesideLapsingPage(holdMs);
+
+      assert.equal(loadedMs, DOCUMENT_LOAD_CEILING_MS - 1, "precondition: the " + signIn.name + " hold's page loaded a moment short of the load's ceiling");
+      assert.ok(warn.mock.calls.some((call) => String(call.arguments[0]).includes("did not renew its session within")),
+        "precondition: and its hold ran out with the stored expiry ahead");
+      assert.equal(closedMs, (DOCUMENT_LOAD_CEILING_MS - 1) + holdMs, "precondition: and it closed at its load plus the " + signIn.name + " hold");
+      assert.equal(noticed, true, "the wait beside the page held to the " + signIn.name + " hold was told of its close before the wait ran out");
+    }
   });
 });
 

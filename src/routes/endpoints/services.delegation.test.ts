@@ -1125,9 +1125,10 @@ describe("setupServicesEndpoint - a request that would walk the guide waits for 
       await service.lookup(0).promise;
 
       // The renewal page a channel browser read waits beside loads under the document load's ceiling, which no navigation timeout moves, so neither does the bound.
-      assert.deepEqual(service.waits, [80000], "the wait took the bound the load ceiling and the allowance give, whatever the navigation timeout");
+      assert.deepEqual(service.waits, [125000],
+        "the wait took the bound the load ceiling, the longest declared hold and the margin give, whatever the navigation timeout");
 
-      sequencedClock.advance(79999);
+      sequencedClock.advance(124999);
       await settle(SETTLE_TURNS);
 
       assert.equal(service.started(), 0, "the refresh still waits a moment short of the bound");
@@ -1138,7 +1139,7 @@ describe("setupServicesEndpoint - a request that would walk the guide waits for 
       const body = await res.json() as { error: string };
 
       assert.equal(res.status, 500, "the wait that ran out is a failed read, with no lineup held to fall back on");
-      assert.equal(body.error, "Channel discovery failed: Another page of " + slug + " stayed open for 80 seconds.", "naming the bound in force");
+      assert.equal(body.error, "Channel discovery failed: Another page of " + slug + " stayed open for 125 seconds.", "naming the bound in force");
       assert.equal(warn.mock.callCount(), 1, "logged as every discovery failure the route answers is");
       assert.equal(service.started(), 0, "with no page opened");
       assert.deepEqual(reattempts, [], "and no re-attempt armed, since no walk ran");

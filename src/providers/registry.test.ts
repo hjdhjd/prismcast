@@ -72,7 +72,7 @@ const FOLDER_RECORDS: readonly SignIn[] = [
   { domain: "directv.com", id: "directv", name: "DirecTV Stream", route: "askChrome", startPage: "https://stream.directv.com",
     wall: { selectors: ["input[type=\"email\"][autocomplete=\"username\"]"] } },
   { domain: "verizon.com", id: "fios", name: "Fios TV",
-    renewal: { holdMs: 30000, leadMs: 240000, readExpiry: readFiosSessionExpiry, url: "https://tv.verizon.com/watch/home/" },
+    renewal: { holdMs: 75000, leadMs: 330000, readExpiry: readFiosSessionExpiry, url: "https://tv.verizon.com/watch/home/" },
     startPage: "https://tv.verizon.com/watch/home/", wall: { hosts: ["secure.verizon.com"], selectors: ["#signInDiv .signInButton"] } },
   { domain: "fox.com", id: "foxone", name: "Fox One", startPage: "https://www.fox.com", tvProviderLink: "TV Provider", wall: { selectors: ["#email-input"] } },
   { domain: "hbomax.com", id: "hbomax", name: "HBO Max", route: "chromeFill", startPage: "https://play.hbomax.com/channels",

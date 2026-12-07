@@ -6,6 +6,7 @@
 import { DOCUMENT_LOAD_CEILING_MS, loadDocument } from "../page/navigation.ts";
 import type { Nullable, ResolvedSiteProfile } from "../../types/index.ts";
 import { boundedWait, withEvaluateBound } from "../../utils/index.ts";
+import { getSessionRenewalProviders, getStrategyPreparer } from "../tuning/channelSelection.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { DocumentReadiness } from "../page/navigation.ts";
 import type { OverlayPhase } from "../page/consent.ts";
@@ -13,7 +14,6 @@ import type { Page } from "puppeteer-core";
 import type { PrecachingDeps } from "./precachingDeps.ts";
 import { defaultPrecachingDeps } from "./precachingDeps.ts";
 import { getProfileForUrl } from "../../config/profiles/profiles.ts";
-import { getStrategyPreparer } from "../tuning/channelSelection.ts";
 import { waitWithSignal } from "homebridge-plugin-utils";
 
 /**
@@ -160,23 +160,23 @@ function releaseBackgroundPage(holder: string): void {
   noticeBackgroundPage(holder);
 }
 
-/* What the wait for another page of a sign-in record's service to close allows beyond the document load's ceiling. The longest page a channel browser read
- * waits on is a session renewal's, whose load holds while the page makes progress up to that ceiling and whose hold, last read, sign-in check and close fit
- * inside this allowance with a margin, so a read beside such a page waits out the page rather than failing on one whose load ran long.
+/* What the wait for another page of a sign-in record's service to close allows past the document load's ceiling and the longest declared renewal hold, for
+ * the rest of a session renewal's page: its preparation ahead of its load, the hold's last cadence and read, the sign-in check and the close.
  */
-const HELD_PAGE_ALLOWANCE_MS = 50000;
+const HELD_PAGE_MARGIN_MS = 20000;
 
 /**
  * The bound on a wait for another page of a sign-in record's service to close: the document load's default ceiling, which a session renewal's load runs
- * under, plus the held-page allowance. This is the one home of that bound, read when a wait starts. A channel browser read waits this bound alone, so beside
- * an automatic login's attempt, which can run past it, the read can fail busy. A login check waits through its own record's attempt instead: its wait runs to
- * this bound past the end the attempt's page declared, when that is later, through checkWaitDeadline, and the requested reads queued behind a provider's check
- * wait with it, for up to the attempt's cap plus this bound.
+ * under, plus the longest hold any sign-in record's renewal declares, read at each call, plus the margin, so a read beside a renewal page waits out a load that
+ * runs to its ceiling and a hold that runs out. This is the one home of that bound, read when a wait starts. A channel browser read waits this bound alone, so
+ * beside an automatic login's attempt, which can run past it, the read can fail busy. A login check waits through its own record's attempt instead: its wait
+ * runs to this bound past the end the attempt's page declared, when that is later, through checkWaitDeadline, and the requested reads queued behind a
+ * provider's check wait with it, for up to the attempt's cap plus this bound.
  * @returns The bound, in milliseconds.
  */
 export function heldPageWaitMs(): number {
 
-  return DOCUMENT_LOAD_CEILING_MS + HELD_PAGE_ALLOWANCE_MS;
+  return DOCUMENT_LOAD_CEILING_MS + Math.max(0, ...getSessionRenewalProviders().map((provider) => provider.signIn.renewal.holdMs)) + HELD_PAGE_MARGIN_MS;
 }
 
 /**

@@ -302,7 +302,7 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (a refresh whose 
   /**
    * Serves one refresh request while another page of the service stays open past every wait: the held-page check always finds it, and each wait on the notice
    * lapses at once. The navigation timeout is raised for the request, so the bound the busy failure names shows it does not follow that timeout: it is the
-   * document load's ceiling plus the held-page allowance.
+   * document load's ceiling plus the longest renewal hold a sign-in record declares plus the held-page margin.
    * @param held - The lineup the stub provider's cache holds, or null.
    * @returns The response, and the bound each wait was handed.
    */
@@ -343,9 +343,9 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (a refresh whose 
     const { answer, waits } = await refreshBesideOpenPage(HELD);
 
     assert.deepEqual(answer, { body: HELD, header: "incomplete", status: 200 }, "the held lineup answers, marked incomplete");
-    assert.deepEqual(waits, [80000], "the wait took the held-page bound, whatever the navigation timeout");
+    assert.deepEqual(waits, [125000], "the wait took the held-page bound, whatever the navigation timeout");
     assert.deepEqual(warn.mock.calls.map((call) => call.arguments), [[ "Channel discovery failed for %s: %s.", "Stub Refresh",
-      "Another page of Stub Refresh stayed open for 80 seconds" ]], "the busy failure logs the discovery-failure warning, naming that bound in seconds");
+      "Another page of Stub Refresh stayed open for 125 seconds" ]], "the busy failure logs the discovery-failure warning, naming that bound in seconds");
     assert.deepEqual(reattempts, [], "and arms no re-attempt, since no walk ran");
   });
 
@@ -355,7 +355,7 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (a refresh whose 
     const { answer } = await refreshBesideOpenPage(null);
 
     assert.equal(answer.status, 500, "the busy failure is the answer");
-    assert.equal((answer.body as { error: string }).error, "Channel discovery failed: Another page of Stub Refresh stayed open for 80 seconds.",
+    assert.equal((answer.body as { error: string }).error, "Channel discovery failed: Another page of Stub Refresh stayed open for 125 seconds.",
       "naming the bound in force");
     assert.equal(warn.mock.callCount(), 1, "and it logs its warning once");
     assert.deepEqual(reattempts, [], "and arms no re-attempt");
@@ -392,7 +392,7 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (a refresh whose 
         precachingDeps: { ...defaultPrecachingDeps, clock }
       });
 
-      assert.deepEqual(waits, [ 80000, 50000 ], "the second wait is handed what the bound leaves after the first wait's 30 seconds");
+      assert.deepEqual(waits, [ 125000, 95000 ], "the second wait is handed what the bound leaves after the first wait's 30 seconds");
       assert.deepEqual(answer, { body: HELD, header: "incomplete", status: 200 }, "and its lapse answers the held lineup, marked incomplete");
     });
   }
