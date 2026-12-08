@@ -1,18 +1,20 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * bulk.test.ts: Tests for the bulk channel-operation endpoints (auto-number, hdhr-bulk, bulk-tags). The endpoints validate input shape, derive the visible
- * channel set, and route to the shared mutation helpers. We exercise the validation paths, the no-op paths and the store's read and parse refusals with mock
- * req/res; the success-with-changes paths delegate to helpers tested in their own files.
+ * bulk.test.ts: Tests for the bulk channel-operation endpoints (auto-number, hdhr-bulk, bulk-tags), each handler called with mock req/res. The rows cover the
+ * validation paths, the no-op paths, the success answers, the store's read and parse refusals, auto-number's order under the sort field and direction it is
+ * passed, and a write queued ahead of a request, which the handler reads because it decides inside its own write. The queued-write rows live here rather than in
+ * the integration suite, since over HTTP the request would race the write it means to follow.
  */
 
 import type { Express, RequestHandler } from "express";
 import { afterEach, beforeEach, describe, test } from "node:test";
+import { initializeUserChannels, mutateChannels } from "../../../../config/channels/store/loadedChannels.ts";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { PLAYLIST_HINT } from "../http/playlistHint.shared.ts";
 import { UNKNOWN_SORT_FIELD_MESSAGE } from "../../../../config/channels/channelSort.ts";
 import assert from "node:assert/strict";
+import { getResolvedChannel } from "../../../../config/services/services.ts";
 import { initializeDataDir } from "../../../../config/paths.ts";
-import { initializeUserChannels } from "../../../../config/channels/store/loadedChannels.ts";
 import { makeReqRes } from "../../../http/express.helpers.ts";
 import os from "node:os";
 import path from "node:path";
@@ -189,6 +191,47 @@ describe("POST /config/channels/auto-number", () => {
     assert.ok(((body["patch"] as { rows?: unknown[] } | undefined)?.rows?.length ?? 0) > 0, "the run numbered at least one channel");
     assert.ok((body["message"] as string).endsWith(PLAYLIST_HINT), "the success message carries the reload hint");
   });
+
+  test("numbers a channel that a write queued ahead of the request adds", async () => {
+
+    // The add is queued and left unawaited, so its write lands after the handler starts and ahead of the handler's own write.
+    const added = mutateChannels((data) => {
+
+      data.channels["bulk-queued"] = { name: "Queued Channel", url: "https://example.test/queued" };
+    });
+    const { json, req, res } = makeReqRes({ body: { start: 1 } });
+
+    await autoNumber(req, res, () => undefined);
+    await added;
+
+    assert.equal((json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["success"], true);
+    assert.equal(typeof getResolvedChannel("bulk-queued")?.channelNumber, "number", "the channel the queued write added is numbered");
+  });
+
+  test("numbers the visible channels by the sort field and direction it is passed", async () => {
+
+    // Each channel's key sorts opposite to its name, so the field and the direction each decide which of them numbers first. The key pass names a field other
+    // than the default, so a handler that sorted by the default whatever field it is passed would fail it.
+    await mutateChannels((data) => {
+
+      data.channels["aa-bulk-zulu"] = { name: "Zulu Sort Channel", url: "https://example.test/zulu" };
+      data.channels["zz-bulk-alpha"] = { name: "Alpha Sort Channel", url: "https://example.test/alpha" };
+    });
+
+    for(const [ sortField, sortDirection, alphaFirst ] of [ [ "name", "asc", true ], [ "name", "desc", false ], [ "key", "asc", false ] ] as const) {
+
+      const { req, res } = makeReqRes({ body: { sortDirection, sortField, start: 1 } });
+
+      // eslint-disable-next-line no-await-in-loop
+      await autoNumber(req, res, () => undefined);
+
+      const alpha = getResolvedChannel("zz-bulk-alpha")?.channelNumber;
+      const zulu = getResolvedChannel("aa-bulk-zulu")?.channelNumber;
+
+      assert.ok((typeof alpha === "number") && (typeof zulu === "number"), "each channel is numbered by " + sortField + " " + sortDirection);
+      assert.equal(alpha < zulu, alphaFirst, "the " + sortField + " sort " + sortDirection + " decides which channel numbers first");
+    }
+  });
 });
 
 describe("POST /config/channels/hdhr-bulk", () => {
@@ -237,6 +280,21 @@ describe("POST /config/channels/hdhr-bulk", () => {
 
     assert.equal(body["success"], true);
     assert.match(body["message"] as string, /^\d+ channel\(s\) excluded from the HDHomeRun lineup\.$/);
+  });
+
+  test("includes in the lineup a channel that a write queued ahead of the request adds out of it", async () => {
+
+    // Every predefined channel starts in the lineup, so the channel the queued write adds is the one channel the request has to change.
+    const added = mutateChannels((data) => {
+
+      data.channels["bulk-queued"] = { hdhrEnabled: false, name: "Queued Channel", url: "https://example.test/queued" };
+    });
+    const { json, req, res } = makeReqRes({ body: { enable: true } });
+
+    await hdhrBulk(req, res, () => undefined);
+    await added;
+
+    assert.equal((json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["message"], "1 channel(s) included in the HDHomeRun lineup.");
   });
 
   for(const [ description, requestBody ] of [

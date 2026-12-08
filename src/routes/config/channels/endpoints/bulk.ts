@@ -57,10 +57,12 @@ export function registerBulkRoutes(app: Express): void {
       return;
     }
 
-    const listing = sortChannels(getVisibleChannels(), { direction: sortDir, field: sortField, read: (entry) => entry });
     const affectedKeys: string[] = [];
 
     const record = await mutateChannelsRecorded((data) => {
+
+      // A write that depends on current state decides inside the write's callback, so the listing it reads holds every write queued ahead of this one.
+      const listing = sortChannels(getVisibleChannels(), { direction: sortDir, field: sortField, read: (entry) => entry });
 
       // Bulk channelNumber operations target canonical entries: channelNumber is identity (canonical-only by architectural principle), and getVisibleChannels
       // filters out variants so listing entries are always canonical keys. applyChannelDelta merges the partial delta with any existing stored entry, handling
@@ -124,22 +126,24 @@ export function registerBulkRoutes(app: Express): void {
       return;
     }
 
-    const listing = getVisibleChannels();
-
     const affectedKeys: string[] = [];
 
-    // Pre-compute which channels need updating. The listing snapshot is consistent since no concurrent mutation can change it before we enter the lock.
-    for(const entry of listing) {
+    const record = await mutateChannelsRecorded((data) => {
 
-      const current = getEffectiveHdhrEnabled(entry.channel);
+      // A write that depends on current state decides inside the write's callback, so the channels it changes are read after every write queued ahead of this
+      // one. Same canonical-only narrowing as the channel-number bulk endpoint: hdhrEnabled is identity (canonical-only), and getVisibleChannels filters out
+      // variants so listing keys are always canonical. applyChannelDelta handles the merge with any existing stored entry.
+      for(const entry of getVisibleChannels()) {
 
-      if(current === enable) {
+        if(getEffectiveHdhrEnabled(entry.channel) === enable) {
 
-        continue;
+          continue;
+        }
+
+        data.channels[entry.key] = applyChannelDelta(data.channels[entry.key], { hdhrEnabled: enable ? null : false });
+        affectedKeys.push(entry.key);
       }
-
-      affectedKeys.push(entry.key);
-    }
+    });
 
     if(affectedKeys.length === 0) {
 
@@ -147,16 +151,6 @@ export function registerBulkRoutes(app: Express): void {
 
       return;
     }
-
-    const record = await mutateChannelsRecorded((data) => {
-
-      // Same canonical-only narrowing as the channel-number bulk endpoint: hdhrEnabled is identity (canonical-only), and getVisibleChannels filters out
-      // variants so listing keys are always canonical. applyChannelDelta handles the merge with any existing stored entry.
-      for(const key of affectedKeys) {
-
-        data.channels[key] = applyChannelDelta(data.channels[key], { hdhrEnabled: enable ? null : false });
-      }
-    });
 
     const action = enable ? "included in" : "excluded from";
 
