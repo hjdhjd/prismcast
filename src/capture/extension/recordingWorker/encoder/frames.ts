@@ -3,9 +3,10 @@
  * frames.ts: The recording worker's writer of sample frames, the binary messages a recording's socket carries to the host's muxer.
  *
  * The layout is the protocol's SampleFrameLayout, spelled here for this program and held to the protocol's literals by satisfies, so the writing cannot drift
- * from the host's reading without failing this program's compile. Every encoded chunk goes out as one message, and each track's decoder description goes out
- * once, ahead of the first chunk whose metadata carries it, because the host writes its init from the video and audio descriptions and reads no sample ahead
- * of its track's.
+ * from the host's reading without failing this program's compile. Every encoded chunk goes out as one message, and so does every buffer of uncompressed audio
+ * the host encodes, and each track's decoder description goes out once, ahead of the first chunk whose metadata carries it, because the host writes its init
+ * from the video and audio descriptions and reads no sample ahead of its track's. The audio description carries the bits per second the recording's audio is
+ * encoded at, which the host's init declares.
  *
  * Every sample timestamp that crosses the socket is on the recording worker's clock: an audio chunk's as the encoder stamped it, and a video chunk's shifted by
  * the offset the worker decided for the recording, which placeVideoClock hands the writer once, sending the clock frame ahead of every video chunk. Until then
@@ -26,8 +27,8 @@ const SAMPLE_FRAME = {
   headerLength: 20,
   keyOffset: 1,
   kindOffset: 0,
-  kinds: { audioDescription: 4, audioGap: 6, audioSample: 2, startSkew: 5, videoClockArrival: 9, videoClockBridge: 8, videoDescription: 3, videoGap: 7,
-    videoRate: 10, videoSample: 1 },
+  kinds: { audioDescription: 4, audioGap: 6, audioPcm: 11, audioSample: 2, startSkew: 5, videoClockArrival: 9, videoClockBridge: 8, videoDescription: 3,
+    videoGap: 7, videoRate: 10, videoSample: 1 },
   payloadLengthOffset: 16,
   timestampOffset: 4
 } as const satisfies SampleFrameLayout;
@@ -38,6 +39,18 @@ const VIDEO_CLOCK_KINDS = { arrival: SAMPLE_FRAME.kinds.videoClockArrival, bridg
 
 // Microseconds in a millisecond, the unit the recording worker's clock reads in.
 const MICROSECONDS_PER_MILLISECOND = 1000;
+
+/**
+ * One buffer of uncompressed audio as the frame writer sends it: its channel count, its sample rate in hertz, its samples interleaved as little-endian 32-bit
+ * floats and its capture timestamp in microseconds.
+ */
+export interface AudioPcm {
+
+  readonly channels: number;
+  readonly sampleRate: number;
+  readonly samples: Uint8Array;
+  readonly timestampUs: number;
+}
 
 /**
  * One recording's frame writer.
@@ -54,6 +67,10 @@ export interface SampleFrameWriter {
   // Sends one audio gap: the signed gap in microseconds, a buffer's capture timestamp less the one expected from its predecessor, carried in the frame's
   // timestamp field, and the microseconds of silence encoded ahead of that buffer, carried in its duration field.
   sendAudioGap(gapUs: number, filledUs: number): void;
+
+  // Sends one buffer of uncompressed audio for the host to encode: its samples as the payload, its capture timestamp in the timestamp field, its sample rate
+  // in the duration field and its channel count in the key byte.
+  sendAudioPcm(pcm: AudioPcm): void;
 
   // Sends the start skew once: the recording worker's first read of the audio stream less its first read of the video stream, each on the worker's own clock in
   // milliseconds, carried in the frame's timestamp field in microseconds. The one feed hands both transferred streams over together, so media the processors
@@ -85,10 +102,12 @@ function descriptionBytes(description: AllowSharedBufferSource): Uint8Array {
 
 /**
  * Creates the frame writer of one recording's socket.
- * @param socket - The recording's socket.
+ * @param options - What the writer writes with.
+ * @param options.audioBitsPerSecond - The bits per second the recording's audio is encoded at, which the audio description carries.
+ * @param options.socket - The recording's socket.
  * @returns The writer.
  */
-export function createSampleFrameWriter(socket: WebSocket): SampleFrameWriter {
+export function createSampleFrameWriter({ audioBitsPerSecond, socket }: { audioBitsPerSecond: number; socket: WebSocket }): SampleFrameWriter {
 
   const described = { audio: false, video: false };
 
@@ -98,8 +117,9 @@ export function createSampleFrameWriter(socket: WebSocket): SampleFrameWriter {
 
   let videoOffsetUs: number | null = null;
 
-  // Builds one message - the header, then the payload - and sends it while the socket is open.
-  const send = (frame: { durationUs: number; key: boolean; kind: number; payload: Uint8Array; timestampUs: number }): void => {
+  // Builds one message - the header, then the payload - and sends it while the socket is open. The key byte is 1 for a video key chunk, the channel count for
+  // an uncompressed audio frame, and 0 otherwise.
+  const send = (frame: { durationUs: number; key: number; kind: number; payload: Uint8Array; timestampUs: number }): void => {
 
     if(socket.readyState !== WebSocket.OPEN) {
 
@@ -110,7 +130,7 @@ export function createSampleFrameWriter(socket: WebSocket): SampleFrameWriter {
     const view = new DataView(message.buffer);
 
     view.setUint8(SAMPLE_FRAME.kindOffset, frame.kind);
-    view.setUint8(SAMPLE_FRAME.keyOffset, frame.key ? 1 : 0);
+    view.setUint8(SAMPLE_FRAME.keyOffset, frame.key);
     view.setBigInt64(SAMPLE_FRAME.timestampOffset, BigInt(Math.round(frame.timestampUs)));
     view.setUint32(SAMPLE_FRAME.durationOffset, Math.max(0, Math.round(frame.durationUs)));
     view.setUint32(SAMPLE_FRAME.payloadLengthOffset, frame.payload.byteLength);
@@ -118,7 +138,7 @@ export function createSampleFrameWriter(socket: WebSocket): SampleFrameWriter {
     socket.send(message);
   };
 
-  // Sends a track's decoder description the first time a chunk's metadata carries one.
+  // Sends a track's decoder description the first time a chunk's metadata carries one, the audio's carrying its bits per second in the duration field.
   const describe = (track: "audio" | "video", timestampUs: number, description: AllowSharedBufferSource | undefined): void => {
 
     if(described[track] || !description) {
@@ -127,8 +147,8 @@ export function createSampleFrameWriter(socket: WebSocket): SampleFrameWriter {
     }
 
     described[track] = true;
-    send({ durationUs: 0, key: false, kind: (track === "video") ? SAMPLE_FRAME.kinds.videoDescription : SAMPLE_FRAME.kinds.audioDescription,
-      payload: descriptionBytes(description), timestampUs });
+    send({ durationUs: (track === "video") ? 0 : audioBitsPerSecond, key: 0,
+      kind: (track === "video") ? SAMPLE_FRAME.kinds.videoDescription : SAMPLE_FRAME.kinds.audioDescription, payload: descriptionBytes(description), timestampUs });
   };
 
   // Copies an encoded chunk's bytes out of the encoder.
@@ -148,7 +168,7 @@ export function createSampleFrameWriter(socket: WebSocket): SampleFrameWriter {
     const timestampUs = chunk.timestamp + offsetUs;
 
     describe("video", timestampUs, metadata?.decoderConfig?.description);
-    send({ durationUs: chunk.duration ?? 0, key: chunk.type === "key", kind: SAMPLE_FRAME.kinds.videoSample, payload: chunkBytes(chunk), timestampUs });
+    send({ durationUs: chunk.duration ?? 0, key: (chunk.type === "key") ? 1 : 0, kind: SAMPLE_FRAME.kinds.videoSample, payload: chunkBytes(chunk), timestampUs });
   };
 
   return {
@@ -161,7 +181,7 @@ export function createSampleFrameWriter(socket: WebSocket): SampleFrameWriter {
       }
 
       videoOffsetUs = decision.offsetUs;
-      send({ durationUs: 0, key: false, kind: VIDEO_CLOCK_KINDS[decision.method], payload: new Uint8Array(0), timestampUs: decision.latencyUs });
+      send({ durationUs: 0, key: 0, kind: VIDEO_CLOCK_KINDS[decision.method], payload: new Uint8Array(0), timestampUs: decision.latencyUs });
 
       for(const { chunk, metadata } of held.splice(0)) {
 
@@ -172,17 +192,22 @@ export function createSampleFrameWriter(socket: WebSocket): SampleFrameWriter {
     sendAudio: (chunk: EncodedAudioChunk, metadata?: EncodedAudioChunkMetadata): void => {
 
       describe("audio", chunk.timestamp, metadata?.decoderConfig?.description);
-      send({ durationUs: chunk.duration ?? 0, key: false, kind: SAMPLE_FRAME.kinds.audioSample, payload: chunkBytes(chunk), timestampUs: chunk.timestamp });
+      send({ durationUs: chunk.duration ?? 0, key: 0, kind: SAMPLE_FRAME.kinds.audioSample, payload: chunkBytes(chunk), timestampUs: chunk.timestamp });
     },
 
     sendAudioGap: (gapUs: number, filledUs: number): void => {
 
-      send({ durationUs: filledUs, key: false, kind: SAMPLE_FRAME.kinds.audioGap, payload: new Uint8Array(0), timestampUs: gapUs });
+      send({ durationUs: filledUs, key: 0, kind: SAMPLE_FRAME.kinds.audioGap, payload: new Uint8Array(0), timestampUs: gapUs });
+    },
+
+    sendAudioPcm: (pcm: AudioPcm): void => {
+
+      send({ durationUs: pcm.sampleRate, key: pcm.channels, kind: SAMPLE_FRAME.kinds.audioPcm, payload: pcm.samples, timestampUs: pcm.timestampUs });
     },
 
     sendStartSkew: (audioFirstMs: number, videoFirstMs: number): void => {
 
-      send({ durationUs: 0, key: false, kind: SAMPLE_FRAME.kinds.startSkew, payload: new Uint8Array(0),
+      send({ durationUs: 0, key: 0, kind: SAMPLE_FRAME.kinds.startSkew, payload: new Uint8Array(0),
         timestampUs: (audioFirstMs - videoFirstMs) * MICROSECONDS_PER_MILLISECOND });
     },
 
@@ -200,12 +225,12 @@ export function createSampleFrameWriter(socket: WebSocket): SampleFrameWriter {
 
     sendVideoGap: (gapUs: number): void => {
 
-      send({ durationUs: 0, key: false, kind: SAMPLE_FRAME.kinds.videoGap, payload: new Uint8Array(0), timestampUs: gapUs });
+      send({ durationUs: 0, key: 0, kind: SAMPLE_FRAME.kinds.videoGap, payload: new Uint8Array(0), timestampUs: gapUs });
     },
 
     sendVideoRate: (configuredFps: number, deliveredFps: number): void => {
 
-      send({ durationUs: deliveredFps, key: false, kind: SAMPLE_FRAME.kinds.videoRate, payload: new Uint8Array(0), timestampUs: configuredFps });
+      send({ durationUs: deliveredFps, key: 0, kind: SAMPLE_FRAME.kinds.videoRate, payload: new Uint8Array(0), timestampUs: configuredFps });
     }
   };
 }

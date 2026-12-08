@@ -7,12 +7,12 @@
  *
  * The document is the extension's one long-lived context, living as long as the browser. It reads its host's address from its own URL, opens the control
  * connection and says hello with the launch's token, and then records whichever tabs the worker relays starts for. For each recording it holds what only a
- * window can: the tab capture, the two track processors and the tracks' endings. Everything else - the recording socket, the two WebCodecs encoders, the pumps
+ * window can: the tab capture, the two track processors and the tracks' endings. Everything else - the recording socket, the WebCodecs encoders, the pumps
  * that read the tracks, the decision of the video clock and the frame writer - runs in a recording worker the document creates for that recording and
  * terminates once the worker has reported its end, or at a bound, so a pause of the document's main thread pauses no recording.
  *
  * A start runs in two phases. The capture comes first, so a refused capture leaves nothing behind, and then the recording worker, which opens the socket and
- * resolves both encoder configurations before it says ready; only then does the document build the track processors, with their explicit queues, and transfer
+ * resolves its encoders before it says ready; only then does the document build the track processors, with their explicit queues, and transfer
  * their streams to the worker, so the worker reads each track's first media as it arrives rather than behind its own setup. The start resolves once the worker
  * reports the first video key chunk handed to its frame writer, with the encoder the worker resolved, and rejects on every ending before that, so no start is
  * left waiting: on the worker's own refusal or failure with the worker's text, on the worker's error event with a text the document composes, on a reply the
@@ -116,7 +116,7 @@ function createRecordingWorker(): Worker {
  * Starts one recording: the tab's capture, then its recording worker, resolving once the worker reports the first video key chunk handed to its frame writer.
  * @param settings - The recording's settings.
  * @param streamId - The stream id the worker obtained for the recording's tab.
- * @returns The encoder the recording worker resolved for the recording's video.
+ * @returns The encoders the recording worker resolved for the recording.
  * @throws Chrome's own refusal of the capture or of the worker's creation, a missing track, the recording worker's own refusal or failure, its error event, or a
  * recording that ended before its first keyframe was sent, with every track stopped in each case.
  */

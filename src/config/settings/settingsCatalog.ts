@@ -605,7 +605,8 @@ export const CONFIG_METADATA: Record<string, SettingMetadata[]> = {
     },
     {
 
-      description: "Audio bitrate for Chrome capture. The capture encodes its audio as AAC at this rate. 256kbps provides high-quality stereo audio.",
+      description: "Audio bitrate for Chrome capture. The capture encodes its audio as AAC at this rate, and Chrome on Windows encodes at up to 192kbps. " +
+        "256kbps provides high-quality stereo audio.",
       displayDivisor: 1000,
       displayUnit: "kbps",
       envVar: "AUDIO_BITRATE",

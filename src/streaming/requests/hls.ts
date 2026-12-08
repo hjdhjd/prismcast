@@ -28,9 +28,9 @@ import { registerClient } from "../clients.ts";
 import { reserveStreamSlot } from "../capacity.ts";
 import { validateStreamUrl } from "../setup/setup.ts";
 
-/* This module handles HLS (HTTP Live Streaming) output using fMP4 (fragmented MP4) segments. HLS mode captures the tab through the capture extension's
- * encoders (the stream's capture codec and AAC audio), whose samples the capture module muxes to fMP4 before the fMP4 segmenter cuts it. The stream
- * initialization flow has these phases:
+/* This module handles HLS (HTTP Live Streaming) output using fMP4 (fragmented MP4) segments. HLS mode captures the tab through the capture extension, its
+ * video encoded by Chrome in the stream's capture codec and its AAC audio by Chrome or, where Chrome has no AAC encoder, by the host's FFmpeg child, and the
+ * capture module muxes the samples to fMP4 before the fMP4 segmenter cuts it. The stream initialization flow has these phases:
  *
  * Phase 1 - Registration (synchronous, in the request handler):
  *   The client requests a playlist. If no stream exists and preroll is available, a pending registry entry is registered immediately with a deferred preroll timer.

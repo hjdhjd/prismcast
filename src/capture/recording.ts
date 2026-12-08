@@ -6,13 +6,16 @@
  * so the socket the recording worker opens is never one nobody was listening for. The start resolves only once both halves are in hand - the worker's answer
  * and the recording's socket - because the two travel on different channels and either can arrive first, and a started recording has to hold its socket: its
  * stop waits on that socket's close, which is the recording worker's signal that its encoders closed and every frame they output was sent.
- * The encoders close without a flush, so a frame still inside one at the stop is dropped.
+ * The encoders close without a flush, so a frame still inside one at the stop is dropped. Where the host encodes the recording's audio, an encoder still
+ * running at the socket's close drains there, its child's last frames reaching the muxer before the muxer ends, and the stop completes after that drain. A
+ * stream destroyed first has already killed the child at the muxer's close.
  *
  * The frames arrive as they are sent, one binary message per sample frame, written in order into the muxer, whose readable side is the stream an owner reads:
- * the init once, then one fragment per group of pictures. Nothing pushes back on the socket, which is the encoders' own pace. The module logs nothing, having
- * no logger and no stream to name, but it holds one silent error listener on the muxer from its creation: a muxer refusal during the start rejects the start,
- * which unwinds it like any other failed start, and one after the start is reported by the owner's own listener while this one keeps the event from ever going
- * unhandled.
+ * the init once, then one fragment per group of pictures. A recording whose Chrome has no AAC encoder sends its audio as uncompressed audio frames instead,
+ * which go to the host's audio encoder, an FFmpeg child the caller's spawn function starts, and the muxer takes the frames that encoder writes as it takes
+ * Chrome's. Nothing pushes back on the socket, which is the encoders' own pace. The module logs nothing, having no logger and no stream to name, but it holds
+ * one silent error listener on the muxer from its creation: a muxer refusal during the start rejects the start, which unwinds it like any other failed start,
+ * and one after the start is reported by the owner's own listener while this one keeps the event from ever going unhandled.
  *
  * The start carries the host's clock reading: its boot-relative monotonic clock and its wall clock, read back to back as the start goes out. The monotonic
  * value is on the clock Chrome stamps a tab capture's video frames with, which the capture extension has no way to read, and the wall value is the instant the
@@ -28,7 +31,10 @@ import type { Browser } from "puppeteer-core";
 import type { CaptureExtension } from "./launch/launcher.ts";
 import type { CaptureServer } from "./launch/server.ts";
 import type { Clock } from "homebridge-plugin-utils";
+import type { HostAudioSpawn } from "./hostAudio.ts";
 import type { Readable } from "node:stream";
+import { SAMPLE_FRAME } from "./mux/frames.ts";
+import { createHostAudioEncoder } from "./hostAudio.ts";
 import { createSampleMuxer } from "./mux/muxer.ts";
 import { waitWithSignal } from "homebridge-plugin-utils";
 
@@ -56,8 +62,8 @@ const MICROSECONDS_PER_MILLISECOND = 1000;
  */
 export interface CaptureStream extends Readable {
 
-  // The encoder the recording worker resolved for the recording's video: the bitrate mode it configured and whether it preferred a hardware encoder. Settled
-  // before the stream is returned, because the start waits on the extension's answer.
+  // The encoders the recording worker resolved for the recording: the video's bitrate mode and whether it preferred a hardware encoder, and the audio's rate
+  // and whether Chrome or the host encodes it. Settled before the stream is returned, because the start waits on the extension's answer.
   readonly encoder: ResolvedEncoder;
 
   // Answers when each track's last sample frame reached the host, in milliseconds on the clock the recording was started with, or null for a track that has
@@ -71,8 +77,9 @@ export interface CaptureStream extends Readable {
   // Asks the extension to stop the recording. Safe to call more than once - the request goes out once and every call resolves to the same stopped promise below.
   stop(): Promise<void>;
 
-  // Resolves once the recording has finished: the recording worker closed its socket after the encoders stopped and its sends drained. It never
-  // rejects, so a caller bounds it rather than catching it.
+  // Resolves once the recording has finished: the recording worker closed its socket after the encoders stopped and its sends drained, and a host audio
+  // encoder still running at that close drained its child's output, or killed the child at its bound. A stream destroyed first has already killed the child.
+  // It never rejects, so a caller bounds it rather than catching it.
   readonly stopped: Promise<void>;
 
   // Settles with the video clock the recording worker placed from the host's clock reading, the method that placed it and the first video frame's delivery
@@ -82,7 +89,8 @@ export interface CaptureStream extends Readable {
 
 /**
  * What a recording is started with: the browser, its extension and its server, the clock the host's monotonic and wall reads go through, the recording's
- * settings less the host's clock reading and the index the recording takes itself, and the caller's signal bounding the start.
+ * settings less the host's clock reading and the index the recording takes itself, the caller's signal bounding the start, and the spawn function that starts
+ * the FFmpeg child encoding the recording's audio where Chrome sends it uncompressed.
  */
 export interface StartTabCaptureOptions {
 
@@ -92,6 +100,7 @@ export interface StartTabCaptureOptions {
   readonly server: CaptureServer;
   readonly settings: Omit<RecordingSettings, "hostClock" | "index">;
   readonly signal: AbortSignal;
+  readonly spawnAudioEncoder: HostAudioSpawn;
 }
 
 // The index each recording publishes under. It only moves forward, so no two recordings in this process - a relaunched browser's included - can be taken for
@@ -107,11 +116,25 @@ let nextIndex = 0;
  */
 export async function startTabCapture(options: StartTabCaptureOptions): Promise<CaptureStream> {
 
-  const { browser, clock, extension, server, settings, signal } = options;
+  const { browser, clock, extension, server, settings, signal, spawnAudioEncoder } = options;
   const index = nextIndex++;
   const { maxHeight: height, maxWidth: width } = settings.videoConstraints.mandatory;
-  const muxer = createSampleMuxer({ audioBitsPerSecond: settings.audioBitsPerSecond, clock, codec: settings.codec, height,
-    highWaterMark: CAPTURE_STREAM_HIGH_WATER_MARK, width });
+  const muxer = createSampleMuxer({ clock, codec: settings.codec, height, highWaterMark: CAPTURE_STREAM_HIGH_WATER_MARK, width });
+
+  /* The host's encoder of the recording's audio where Chrome sends it uncompressed, idle and spawning nothing for a recording whose Chrome encodes it. The
+   * recording worker sends uncompressed audio only where its plan names the host, and that plan's rate is the one asked for, so the host encodes at the
+   * settings' rate. Its frames reach the muxer under the guard the socket's do, and its failure destroys the muxer. An FFmpeg failure carries no
+   * capture-extension phrase, so recovery reads it as the stream's own failure rather than the capture system's.
+   */
+  const hostAudio = createHostAudioEncoder({ bitsPerSecond: settings.audioBitsPerSecond, clock, onError: (error: Error): void => { muxer.destroy(error); },
+    onFrame: (frame: Buffer): void => {
+
+      if(!muxer.destroyed && !muxer.writableEnded) {
+
+        muxer.write(frame);
+      }
+    }, spawn: spawnAudioEncoder });
+
   const arrived = Promise.withResolvers<WebSocket>();
   const refused = Promise.withResolvers<never>();
   // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
@@ -124,26 +147,44 @@ export async function startTabCapture(options: StartTabCaptureOptions): Promise<
   void refused.promise.catch(() => { /* Observed so a refusal after the start is never an unhandled rejection. */ });
   muxer.on("error", (error: Error) => { refused.reject(error); });
 
+  // The muxer's close, after its end or its destruction, kills a host audio child that still runs, so none outlives the recording's stream.
+  muxer.once("close", () => { hostAudio.kill(); });
+
   const withdraw = server.routeRecording(index, (connected: WebSocket): void => {
 
+    // A buffer opening with a header whose kind is uncompressed audio goes to the host's encoder, and every other message to the muxer, which reads and refuses
+    // what it cannot write. Every message is taken under the muxer's guard, so a recording whose stream has gone spawns no child for late audio on its socket.
     connected.on("message", (data: RawData) => {
 
-      if(!muxer.destroyed && !muxer.writableEnded) {
+      if(muxer.destroyed || muxer.writableEnded) {
 
-        muxer.write(data);
+        return;
       }
+
+      if(Buffer.isBuffer(data) && (data.length >= SAMPLE_FRAME.headerLength) && (data.readUInt8(SAMPLE_FRAME.kindOffset) === SAMPLE_FRAME.kinds.audioPcm)) {
+
+        hostAudio.write(data);
+
+        return;
+      }
+
+      muxer.write(data);
     });
 
     // The recording worker closes its socket only after the encoders stopped and its sends drained, so this close is the completion an owner waits on before it closes
-    // the tab out from under the recording. Ending the muxer's writable side writes the fragments it still holds.
+    // the tab out from under the recording. The host's encoder drains first, so the audio FFmpeg still holds reaches the muxer, and ending the muxer's writable
+    // side then writes the fragments it still holds.
     connected.on("close", () => {
 
-      if(!muxer.destroyed && !muxer.writableEnded) {
+      void hostAudio.end().then(() => {
 
-        muxer.end();
-      }
+        if(!muxer.destroyed && !muxer.writableEnded) {
 
-      stopped.resolve();
+          muxer.end();
+        }
+
+        stopped.resolve();
+      });
     });
 
     arrived.resolve(connected);

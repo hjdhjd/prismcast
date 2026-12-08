@@ -5,13 +5,14 @@
  *
  * This extension's recording sequence derives from puppeteer-stream by Samuel Scheit, used under the MIT license.
  *
- * One recording's socket, its two WebCodecs encoders, the pumps that read its tracks, the decision of its video clock and its frame writer run here, on a thread
- * of the worker's own, so nothing the document's main thread does - its message handling, its garbage collection, a stall of whole seconds - pauses them. The
- * track processors stay with the document, the one realm that can build them, and their queues hold the media while this thread is busy. The start runs in two
- * phases: the start message brings the settings and the host's address, and the worker opens the recording socket and resolves both encoder configurations
- * before it posts ready, and the feed message then brings the two transferred streams, which the pumps read from that moment, so each track's first media is read
- * as it arrives rather than behind the worker's setup. The first video key chunk handed to the frame writer posts started, with the encoder the configuration
- * resolved, so a started recording has proved the encoder produces rather than merely accepted its configuration.
+ * One recording's socket, its WebCodecs video encoder and its audio's sink, Chrome's AAC encoder or the uncompressed sink that sends the audio for the host to encode,
+ * the pumps that read its tracks, the decision of its video clock and its frame writer run here, on a thread of the worker's own, so nothing the document's main thread
+ * does - its message handling, its garbage collection, a stall of whole seconds - pauses them. The track processors stay with the document, the one realm that can build
+ * them, and their queues hold the media while this thread is busy. The start runs in two phases: the start message brings the settings and the host's address, and the
+ * worker opens the recording socket and resolves the video encoder's configuration and the audio's plan before it posts ready, and the feed message then brings the two
+ * transferred streams, which the pumps read from that moment, so each track's first media is read as it arrives rather than behind the worker's setup. The first video
+ * key chunk handed to the frame writer posts started, with the encoder the configuration resolved, so a started recording has proved the encoder produces rather than
+ * merely accepted its configuration.
  *
  * The ending runs the same way whatever ends the recording - the document's end, the host closing the socket, an encoder or a pump failing, or a request the worker
  * cannot read: both encodings stop, and the socket closes behind the last frame the writer sent, which is the host's signal that the recording is complete. The worker
@@ -24,14 +25,14 @@
  * configuration come from one place.
  */
 
-import { AUDIO_CODEC, isAudioEncodingSupported, startAudioEncoding } from "./encoder/audio.ts";
-import { CAPTURE_HOST, DOCUMENT_UNREADABLE_REQUEST_MESSAGE, failureText } from "./contract.ts";
+import type { AudioEncoding, AudioPlan } from "./encoder/audio.ts";
+import { CAPTURE_HOST, DOCUMENT_UNREADABLE_REQUEST_MESSAGE, failureText, startedEncoder } from "./contract.ts";
 import type { ClockPair, FirstMedia } from "./clock.ts";
 import type { HardwareSupport, HardwareSupportQuery, RecordingSettings } from "../../protocol.ts";
 import type { RecordingReply, RecordingRequest } from "./contract.ts";
 import type { ResolvedVideoEncoderConfig, VideoEncoding } from "./encoder/video.ts";
 import { isVideoCaptureSupported, resolveVideoEncoderConfig, startVideoEncoding } from "./encoder/video.ts";
-import type { AudioEncoding } from "./encoder/audio.ts";
+import { resolveAudioPlan, startAudioEncoding } from "./encoder/audio.ts";
 import type { SampleFrameWriter } from "./encoder/frames.ts";
 import { createSampleFrameWriter } from "./encoder/frames.ts";
 import { decideVideoClock } from "./clock.ts";
@@ -41,16 +42,18 @@ import { decideVideoClock } from "./clock.ts";
 const scope = self as DedicatedWorkerGlobalScope;
 
 /* The failures this worker raises itself. Each carries the phrase "capture extension", because the host classifies a capture failure as capture infrastructure
- * by that phrase: a socket that would not open, and an encoder configuration the platform refused at both accelerations.
+ * by that phrase: a socket that would not open, and a video encoder configuration the platform refused at both accelerations.
  */
 const SOCKET_REFUSED_MESSAGE = "The capture extension could not open its recording socket.";
 const ENCODER_REFUSED_PREFIX = "The capture extension's encoder refused ";
 
 /**
- * The recording's parts as its start prepared them: its settings, the worker's own clock pair, the video encoder's resolved configuration and the frame writer.
+ * The recording's parts as its start prepared them: its audio plan, its settings, the worker's own clock pair, the video encoder's resolved configuration and
+ * the frame writer.
  */
 interface PreparedRecording {
 
+  readonly audioPlan: AudioPlan;
   readonly pair: ClockPair;
   readonly resolved: ResolvedVideoEncoderConfig;
   readonly settings: RecordingSettings;
@@ -105,28 +108,25 @@ async function openSocket({ index, port, token }: { index: number; port: string;
 }
 
 /**
- * Checks that the platform encodes a recording's video and audio, and answers the video encoder's configuration with the step of the ladder it was accepted at.
+ * Resolves a recording's encoders: the video encoder's configuration with the step of the ladder it was accepted at, and beside it the audio plan, which names
+ * Chrome's encoder or the host's and so refuses no recording for its audio.
  * @param settings - The recording's settings.
- * @returns The video encoder's configuration and its step, the first step of the ladder for the recording's bitrate mode that the platform accepts.
- * @throws When the platform refuses either encoder's configuration, naming the refused codec.
+ * @returns The audio plan, and the video encoder's configuration and its step, the first step of the ladder for the recording's bitrate mode that the platform
+ * accepts.
+ * @throws When the platform refuses the video encoder's configuration, naming the refused codec.
  */
-async function resolveEncoderConfig(settings: RecordingSettings): Promise<ResolvedVideoEncoderConfig> {
+async function resolveEncoderConfig(settings: RecordingSettings): Promise<{ audioPlan: AudioPlan; resolved: ResolvedVideoEncoderConfig }> {
 
   const { maxHeight: height, maxWidth: width } = settings.videoConstraints.mandatory;
-  const [ resolved, audioSupported ] = await Promise.all([ resolveVideoEncoderConfig({ bitrate: settings.videoBitsPerSecond, codec: settings.codec,
-    frameRate: settings.frameRate, height, width }, settings.bitrateMode), isAudioEncodingSupported(settings.audioBitsPerSecond) ]);
+  const [ resolved, audioPlan ] = await Promise.all([ resolveVideoEncoderConfig({ bitrate: settings.videoBitsPerSecond, codec: settings.codec,
+    frameRate: settings.frameRate, height, width }, settings.bitrateMode), resolveAudioPlan(settings.audioBitsPerSecond) ]);
 
   if(!resolved) {
 
     throw new Error(ENCODER_REFUSED_PREFIX + settings.codec + ".");
   }
 
-  if(!audioSupported) {
-
-    throw new Error(ENCODER_REFUSED_PREFIX + AUDIO_CODEC + ".");
-  }
-
-  return resolved;
+  return { audioPlan, resolved };
 }
 
 /* The one ending, safe to call twice. Both encodings stop, and the socket closes behind the last frame the writer sent: every send goes out synchronously, as
@@ -199,7 +199,7 @@ async function start(request: Extract<RecordingRequest, { type: "start" }>): Pro
     socket = opened;
     socket.addEventListener("close", end);
 
-    const resolved = await resolveEncoderConfig(request.settings);
+    const { audioPlan, resolved } = await resolveEncoderConfig(request.settings);
 
     // An end that arrived while the encoders were being configured has closed the socket, so the recording starts no encoder and asks for no stream.
     // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the ending sets this flag from its listeners during the await; TS can't track that.
@@ -208,7 +208,8 @@ async function start(request: Extract<RecordingRequest, { type: "start" }>): Pro
       return;
     }
 
-    prepared = { pair, resolved, settings: request.settings, writer: createSampleFrameWriter(opened) };
+    prepared = { audioPlan, pair, resolved, settings: request.settings,
+      writer: createSampleFrameWriter({ audioBitsPerSecond: audioPlan.bitsPerSecond, socket: opened }) };
     post({ type: "ready" });
   } catch(error) {
 
@@ -234,7 +235,7 @@ function feed({ audio, video }: Extract<RecordingRequest, { type: "feed" }>): vo
 
   try {
 
-    const { pair, resolved, settings, writer } = prepared;
+    const { audioPlan, pair, resolved, settings, writer } = prepared;
     const first: { audio: FirstMedia | null; video: FirstMedia | null } = { audio: null, video: null };
 
     let videoClockPlaced = false;
@@ -270,10 +271,10 @@ function feed({ audio, video }: Extract<RecordingRequest, { type: "feed" }>): vo
 
     videoEncoding = startVideoEncoding({ config: resolved.config, keyFrameIntervalUs: settings.keyFrameIntervalUs, minFrameRate: settings.minFrameRate,
       onError: fail, onFirstFrame: (timestampUs: number) => { arrive("video", timestampUs); }, readable: video, shedBoundFrames: settings.shedBoundFrames, writer });
-    audioEncoding = startAudioEncoding({ bitrate: settings.audioBitsPerSecond, onError: fail, onFirstData: (timestampUs: number) => { arrive("audio", timestampUs); },
-      readable: audio, writer });
+    audioEncoding = startAudioEncoding({ onError: fail, onFirstData: (timestampUs: number) => { arrive("audio", timestampUs); }, plan: audioPlan, readable: audio,
+      writer });
 
-    // The start's reply: the bitrate mode of the step the platform accepted, and whether that step preferred a hardware encoder.
+    // The start's reply: the encoders the start resolved, the video's at the step the platform accepted and the audio's plan.
     void videoEncoding.firstKey.then(() => {
 
       if(ended) {
@@ -282,7 +283,7 @@ function feed({ audio, video }: Extract<RecordingRequest, { type: "feed" }>): vo
       }
 
       startedPosted = true;
-      post({ encoder: { bitrateMode: resolved.step.bitrateMode, hardware: resolved.step.acceleration === "prefer-hardware" }, type: "started" });
+      post({ encoder: startedEncoder({ audio: audioPlan, step: resolved.step }), type: "started" });
     });
   } catch(error) {
 

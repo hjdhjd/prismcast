@@ -1,12 +1,13 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * frames.ts: The host's reading of a sample frame, the binary message the recording worker sends on a recording socket for each encoded chunk, each decoder
- * description, the start skew, the video clock whichever its method, each audio gap, each video gap and each video rate report.
+ * description, the start skew, the video clock whichever its method, each audio gap, each video gap, each video rate report and each buffer of uncompressed
+ * audio, and the host's writing of one, which the host's audio encoder writes the audio it encoded in.
  *
  * The layout is the protocol's SampleFrameLayout, spelled here for this program and held to the protocol's literals by satisfies, so the reading cannot drift
  * from the recording worker's writing without failing this program's compile. A message that does not read as a frame - shorter than its header, carrying a payload
  * whose length differs from the one its header declares, or naming a kind outside the table - is refused with an Error naming the fault, because a recording
- * whose framing is lost has no byte left that can be trusted.
+ * whose framing is lost has no byte left that can be trusted. The writing is the reading's mirror, so a frame the host writes reads back as the one it wrote.
  */
 
 import type { SampleFrameLayout } from "../protocol.ts";
@@ -18,8 +19,8 @@ export const SAMPLE_FRAME = {
   headerLength: 20,
   keyOffset: 1,
   kindOffset: 0,
-  kinds: { audioDescription: 4, audioGap: 6, audioSample: 2, startSkew: 5, videoClockArrival: 9, videoClockBridge: 8, videoDescription: 3, videoGap: 7,
-    videoRate: 10, videoSample: 1 },
+  kinds: { audioDescription: 4, audioGap: 6, audioPcm: 11, audioSample: 2, startSkew: 5, videoClockArrival: 9, videoClockBridge: 8, videoDescription: 3,
+    videoGap: 7, videoRate: 10, videoSample: 1 },
   payloadLengthOffset: 16,
   timestampOffset: 4
 } as const satisfies SampleFrameLayout;
@@ -95,4 +96,23 @@ export function readSampleFrame(message: unknown): SampleFrame {
     payload: message.subarray(SAMPLE_FRAME.headerLength),
     timestampUs: Number(message.readBigInt64BE(SAMPLE_FRAME.timestampOffset))
   };
+}
+
+/**
+ * Writes one sample frame: the header, its unused bytes zero, then the payload.
+ * @param frame - The frame.
+ * @returns The frame's bytes.
+ */
+export function writeSampleFrame(frame: SampleFrame): Buffer {
+
+  const message = Buffer.alloc(SAMPLE_FRAME.headerLength + frame.payload.length);
+
+  message.writeUInt8(frame.kind, SAMPLE_FRAME.kindOffset);
+  message.writeUInt8(frame.key ? 1 : 0, SAMPLE_FRAME.keyOffset);
+  message.writeBigInt64BE(BigInt(frame.timestampUs), SAMPLE_FRAME.timestampOffset);
+  message.writeUInt32BE(frame.durationUs, SAMPLE_FRAME.durationOffset);
+  message.writeUInt32BE(frame.payload.length, SAMPLE_FRAME.payloadLengthOffset);
+  frame.payload.copy(message, SAMPLE_FRAME.headerLength);
+
+  return message;
 }

@@ -105,7 +105,7 @@ async function relay<Reply extends DocumentReply | StartReply | SupportReply>(re
 /**
  * Relays a start and turns the document's reply into its outcome: the encoder the document resolved, or a rejection carrying the reply's error text unchanged.
  * @param request - The start to relay.
- * @returns The encoder the document resolved for the recording's video.
+ * @returns The encoders the document resolved for the recording.
  */
 async function relayStart(request: Extract<DocumentRequest, { type: "start" }>): Promise<ResolvedEncoder> {
 
@@ -151,7 +151,7 @@ async function hardwareSupport(query: HardwareSupportQuery): Promise<SupportRepl
 /**
  * Starts a recording: the stream id for the tab, then the document's capture of it.
  * @param settings - The recording's settings.
- * @returns The encoder the document resolved for the recording's video.
+ * @returns The encoders the document resolved for the recording.
  */
 async function startCapture(settings: RecordingSettings): Promise<ResolvedEncoder> {
 

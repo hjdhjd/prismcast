@@ -50,7 +50,7 @@ import { watchTuneLink } from "../../browser/signIn/linkReading.ts";
  *
  * createPageWithCapture() handles:
  * - Browser page creation with CSP bypass
- * - Media stream initialization (the capture extension's encoded samples, muxed to fMP4)
+ * - Media stream initialization (the recording's encoded samples, muxed to fMP4)
  * - Navigation with retry
  * - Video element detection and playback setup
  */
@@ -249,7 +249,7 @@ export function firstTuneReload(options: Pick<CreatePageWithCaptureOptions, "sig
  * Creates a browser page with media capture and navigates to the URL. This is the reusable core function used by both initial stream setup and tab replacement
  * recovery. It handles:
  * - Creating a new browser page with CSP bypass
- * - Initializing media capture (the capture extension's encoded samples, muxed to fMP4)
+ * - Initializing media capture (the recording's encoded samples, muxed to fMP4)
  * - Navigating to the URL with retry
  * - Setting up video playback via navigateToPage() + initializePlayback()
  * - Re-entering itself once, on a fresh page through a freshly acquired browser, when Chrome refuses the capture start and the mid-life probe's verdict says a

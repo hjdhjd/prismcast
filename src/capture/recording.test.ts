@@ -3,30 +3,34 @@
  * recording.test.ts: Unit tests for one recording's host side: a route registered on the launch's server before the worker is asked to start, the host's clock
  * reading carried in the settings the worker is asked with, a start that resolves only once both the worker's answer and the recording's socket are in hand,
  * the sample frames delivered in order to the muxer whose fragmented MP4 the stream yields, a muxer refusal that rejects a start still waiting and is never
- * unhandled after it, the start skew and the video clock settling on the stream, the encoder the worker's start answered carried on the stream, and a stop
- * that goes out once and completes when the recording worker closes its socket.
+ * unhandled after it, uncompressed audio handed to the host's encoder and never to the muxer, a message that is no byte buffer still meeting the muxer's
+ * refusal, the host encoder's failure destroying the stream, the start skew and the video clock settling on the stream, the encoder the worker's start
+ * answered carried on the stream, a stop that goes out once and completes when the recording worker closes its socket, the host encoder drained on that close
+ * ahead of the muxer's end and the completion, and the stream's close killing the encoder's child.
  *
- * Every double but one target wait is built in this file: a server that records the routes registered on it and hands a socket double to one on demand, a
- * socket double over an emitter, an extension whose worker evaluate dispatches on the source text of the callback it is handed, and a browser that reports
- * whether it is connected. The row that reads a worker Chrome stopped between a start and its stop runs the launcher's own extension handle instead, over a
- * browser double whose service-worker targets the row replaces and whose target wait is the testing layer's target-wait double, and worker doubles that answer
- * the start and the stop, so the lookup it reads is the handle's rather than a double's.
+ * Every double but one target wait and the audio encoder's child is built in this file: a server that records the routes registered on it and hands a socket double to
+ * one on demand, a socket double over an emitter, an extension whose worker evaluate dispatches on the source text of the callback it is handed, a spawn function that
+ * hands back the shared child double at once, and a browser that reports whether it is connected. The row that reads a worker Chrome stopped between a start and its stop
+ * runs the launcher's own extension handle instead, over a browser double whose service-worker targets the row replaces and whose target wait is the testing layer's
+ * target-wait double, and worker doubles that answer the start and the stop, so the lookup it reads is the handle's rather than a double's.
  */
 
 import type { Browser, Extension, Target, WebWorker } from "puppeteer-core";
 import { CAPTURE_EXTENSION_ID, CAPTURE_WORKER_URL } from "./launch/extension.ts";
 import { CAPTURE_STREAM_HIGH_WATER_MARK, startTabCapture } from "./recording.ts";
-import type { CaptureBrowser, CaptureExtension, CaptureServer, CaptureStream } from "./index.ts";
-import { FRAME_KIND, audioFrame, descriptionFrames, makeSampleFrame, videoFrame, walkBoxes } from "./mux/mux.helpers.ts";
+import type { CaptureBrowser, CaptureExtension, CaptureServer, CaptureStream, HostAudioChild, HostAudioSpawn, HostAudioSpawnOptions } from "./index.ts";
+import { FRAME_KIND, audioFrame, descriptionFrames, makeSampleFrame, pcmFrame, videoFrame, walkBoxes } from "./mux/mux.helpers.ts";
+import type { RawData, WebSocket } from "ws";
 import type { RecordingSettings, ResolvedEncoder } from "./protocol.ts";
 import { describe, test } from "node:test";
+import type { AudioChildDouble } from "./hostAudio.helpers.ts";
 import { EventEmitter } from "node:events";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import { Transform } from "node:stream";
-import type { WebSocket } from "ws";
 import assert from "node:assert/strict";
 import { setImmediate as immediate } from "node:timers/promises";
 import { launchWithCaptureExtension } from "./index.ts";
+import { makeAudioChildDouble } from "./hostAudio.helpers.ts";
 import { makeTargetWait } from "../testing.helpers.ts";
 
 // The settings every row starts with, less the host's clock reading and the index the recording takes itself. The numbers are incidental - what matters is that
@@ -46,7 +50,7 @@ const SETTINGS: Omit<RecordingSettings, "hostClock" | "index"> = {
 };
 
 // The encoder a worker double's start answers unless a row states its own.
-const ENCODER: ResolvedEncoder = Object.freeze({ bitrateMode: "variable", hardware: true });
+const ENCODER: ResolvedEncoder = Object.freeze<ResolvedEncoder>({ audio: { bitsPerSecond: 128000, encoder: "chrome" }, bitrateMode: "variable", hardware: true });
 
 // A frame the muxer refuses: a kind outside the frame table.
 const REFUSED_FRAME = makeSampleFrame({ kind: 255 });
@@ -62,7 +66,7 @@ interface FakeSocket {
 
   closes: number;
   emitClose: () => void;
-  emitMessage: (data: Buffer) => void;
+  emitMessage: (data: RawData) => void;
   socket: WebSocket;
 }
 
@@ -70,6 +74,9 @@ interface FakeSocket {
 interface World {
 
   browser: Browser;
+
+  // The child double each spawn of the recording's audio encoder delivered, and the options it was asked with, in order.
+  children: AudioChildDouble[];
   connect: (index: number) => FakeSocket;
   disconnect: () => void;
   extension: CaptureExtension;
@@ -78,6 +85,10 @@ interface World {
   lifetime: AbortSignal;
   routes: Map<number, (socket: WebSocket) => void>;
   server: CaptureServer;
+
+  // The spawn function the recording starts its audio's encoder through, which delivers a child double at once.
+  spawnAudioEncoder: HostAudioSpawn;
+  spawns: HostAudioSpawnOptions[];
   starts: RecordingSettings[];
 
   // The signal each stop request was issued under, in order.
@@ -98,7 +109,7 @@ function makeSocket(): FakeSocket {
 
     closes: 0,
     emitClose: (): void => { emitter.emit("close"); },
-    emitMessage: (data: Buffer): void => { emitter.emit("message", data); },
+    emitMessage: (data: RawData): void => { emitter.emit("message", data); },
     socket: {
 
       close: (): void => { double.closes++; },
@@ -126,6 +137,7 @@ function makeWorld(options: { encoder?: ResolvedEncoder; onStart?: () => Promise
   const world: World = {
 
     browser: { get connected(): boolean { return connected; } } as unknown as Browser,
+    children: [],
     connect: (index: number): FakeSocket => {
 
       const socket = makeSocket();
@@ -183,6 +195,16 @@ function makeWorld(options: { encoder?: ResolvedEncoder; onStart?: () => Promise
         };
       }
     } as unknown as CaptureServer,
+    spawnAudioEncoder: async (spawnOptions: HostAudioSpawnOptions): Promise<HostAudioChild> => {
+
+      const double = makeAudioChildDouble();
+
+      world.spawns.push(spawnOptions);
+      world.children.push(double);
+
+      return double.child;
+    },
+    spawns: [],
     starts: [],
     stopSignals: [],
     stops: [],
@@ -201,7 +223,7 @@ function makeWorld(options: { encoder?: ResolvedEncoder; onStart?: () => Promise
 async function startWithSocket(world: World, clock: TestClock = CLOCK): Promise<{ socket: FakeSocket; stream: CaptureStream }> {
 
   const starting = startTabCapture({ browser: world.browser, clock, extension: world.extension, server: world.server, settings: SETTINGS,
-    signal: NEVER_ABORTS });
+    signal: NEVER_ABORTS, spawnAudioEncoder: world.spawnAudioEncoder });
 
   await immediate();
 
@@ -322,7 +344,7 @@ describe("startTabCapture", () => {
     let started = false;
 
     const starting = startTabCapture({ browser: world.browser, clock: CLOCK, extension: world.extension, server: world.server, settings: SETTINGS,
-      signal: NEVER_ABORTS });
+      signal: NEVER_ABORTS, spawnAudioEncoder: world.spawnAudioEncoder });
 
     void starting.then(() => { started = true; });
 
@@ -337,7 +359,7 @@ describe("startTabCapture", () => {
 
     const answerFirst = makeWorld();
     const pending = startTabCapture({ browser: answerFirst.browser, clock: CLOCK, extension: answerFirst.extension, server: answerFirst.server, settings: SETTINGS,
-      signal: NEVER_ABORTS });
+      signal: NEVER_ABORTS, spawnAudioEncoder: answerFirst.spawnAudioEncoder });
 
     let answeredFirst = false;
 
@@ -394,7 +416,7 @@ describe("startTabCapture", () => {
     const answered = Promise.withResolvers<undefined>();
     const world = makeWorld({ onStart: async (): Promise<void> => { await answered.promise; } });
     const starting = startTabCapture({ browser: world.browser, clock: CLOCK, extension: world.extension, server: world.server, settings: SETTINGS,
-      signal: NEVER_ABORTS });
+      signal: NEVER_ABORTS, spawnAudioEncoder: world.spawnAudioEncoder });
 
     await immediate();
 
@@ -427,6 +449,99 @@ describe("startTabCapture", () => {
     assert.match(stream.errored?.message ?? "", /kind 255, outside the frame table/, "with the muxer's error");
   });
 
+  test("hands an uncompressed audio frame to the host's encoder, whose child reads its samples, and never to the muxer", async () => {
+
+    // The muxer refuses uncompressed audio by destroying the stream, so a stream still standing is one the frame never reached.
+    const world = makeWorld();
+    const { socket, stream } = await startWithSocket(world);
+    const samples = Buffer.alloc(480 * 2 * 4, 7);
+
+    socket.emitMessage(pcmFrame({ channels: 2, sampleRate: 48000, samples, timestampUs: 5000000 }));
+    await immediate();
+
+    assert.equal(world.spawns.length, 1, "one child is spawned");
+    assert.deepEqual({ ...world.spawns[0], onError: null }, { bitsPerSecond: 128000, channels: 2, onError: null, sampleRate: 48000 },
+      "at the settings' rate, for the frame's rate and channel count");
+    assert.deepEqual(Buffer.concat(world.children[0]?.written ?? []), samples, "its stdin reads the frame's samples");
+    assert.equal(stream.destroyed, false, "and the muxer never saw the frame");
+  });
+
+  test("hands a message that is no byte buffer to the muxer, whose refusal destroys the stream, whatever its first byte", async () => {
+
+    // The routing reads only a byte buffer's kind, so an ArrayBuffer opening with the uncompressed kind still meets the muxer's refusal.
+    const world = makeWorld();
+    const { socket, stream } = await startWithSocket(world);
+    const raw = new Uint8Array(36).fill(FRAME_KIND.audioPcm, 0, 1);
+
+    socket.emitMessage(raw.buffer);
+    await immediate();
+    await immediate();
+
+    assert.equal(world.spawns.length, 0, "no child is spawned");
+    assert.match(stream.errored?.message ?? "", /not a byte buffer/, "and the muxer refused the message");
+  });
+
+  test("a host encoder's failure destroys the stream with its error", async () => {
+
+    const world = makeWorld();
+    const { socket, stream } = await startWithSocket(world);
+
+    socket.emitMessage(pcmFrame({ channels: 2, sampleRate: 48000, samples: Buffer.alloc(16), timestampUs: 5000000 }));
+    await immediate();
+    world.children[0]?.stdout.end();
+    await immediate();
+    await immediate();
+
+    assert.equal(stream.destroyed, true, "the failure destroyed the stream");
+    assert.match(stream.errored?.message ?? "", /stopped writing audio before the recording ended/, "with the encoder's error");
+  });
+
+  test("on the socket's close drains the host's encoder, then ends the muxer, then resolves stopped", async () => {
+
+    // The stream is the recording's muxer, so its writable side reads whether the muxer was ended at the moment stopped resolved.
+    const world = makeWorld();
+    const { socket, stream } = await startWithSocket(world);
+    const muxer = stream as unknown as Transform;
+
+    let endedAtStopped: boolean | null = null;
+
+    void stream.stopped.then(() => { endedAtStopped = muxer.writableEnded; });
+
+    socket.emitMessage(pcmFrame({ channels: 2, sampleRate: 48000, samples: Buffer.alloc(16), timestampUs: 5000000 }));
+    await immediate();
+
+    const [child] = world.children;
+
+    assert.ok(child, "precondition: the frame spawned a child");
+
+    socket.emitClose();
+    await immediate();
+
+    assert.equal(child.stdin.writableEnded, true, "the close ends the child's stdin");
+    assert.equal(muxer.writableEnded, false, "the muxer waits on the drain");
+    assert.equal(endedAtStopped, null, "and so does stopped");
+
+    child.stdout.end();
+    await stream.stopped;
+
+    assert.equal(endedAtStopped, true, "once the child's output closed, the muxer ended ahead of stopped");
+    assert.equal(child.kills, 0, "and the drained child was not killed");
+  });
+
+  test("the stream's close kills the host's child", async () => {
+
+    const world = makeWorld();
+    const { socket, stream } = await startWithSocket(world);
+
+    socket.emitMessage(pcmFrame({ channels: 2, sampleRate: 48000, samples: Buffer.alloc(16), timestampUs: 5000000 }));
+    await immediate();
+    stream.destroy();
+    await immediate();
+
+    assert.equal(world.children.length, 1, "precondition: the frame spawned a child");
+    assert.equal(world.children[0]?.kills, 1, "and the stream's close killed it");
+  });
+
   test("settles startSkewMs on the stream with the skew the recording worker measured, for an owner that reads it after the start", async () => {
 
     const world = makeWorld();
@@ -450,7 +565,7 @@ describe("startTabCapture", () => {
   test("carries the encoder the worker's start answered on the stream, settled by the time the start resolves", async () => {
 
     // The row's encoder differs from the default answer in every member, so a stream that carried a constant or the default reads another value.
-    const encoder: ResolvedEncoder = Object.freeze({ bitrateMode: "constant", hardware: false });
+    const encoder: ResolvedEncoder = Object.freeze<ResolvedEncoder>({ audio: { bitsPerSecond: 96000, encoder: "host" }, bitrateMode: "constant", hardware: false });
     const world = makeWorld({ encoder });
     const { stream } = await startWithSocket(world);
 
@@ -541,7 +656,7 @@ describe("startTabCapture", () => {
     try {
 
       const starting = startTabCapture({ browser: capture.browser, clock: CLOCK, extension: capture.extension, server: world.server, settings: SETTINGS,
-        signal: NEVER_ABORTS });
+        signal: NEVER_ABORTS, spawnAudioEncoder: world.spawnAudioEncoder });
 
       await immediate();
 
@@ -578,7 +693,7 @@ describe("startTabCapture", () => {
     const refusal = new Error("Cannot capture a tab with an active stream.");
     const world = makeWorld({ onStart: async (): Promise<void> => { throw refusal; } });
     const starting = startTabCapture({ browser: world.browser, clock: CLOCK, extension: world.extension, server: world.server, settings: SETTINGS,
-      signal: NEVER_ABORTS });
+      signal: NEVER_ABORTS, spawnAudioEncoder: world.spawnAudioEncoder });
 
     await assert.rejects(starting, (error: unknown) => error === refusal, "Chrome's refusal is the start's own rejection");
 
@@ -600,7 +715,7 @@ describe("startTabCapture", () => {
     const deadline = new AbortController();
     const lapse = new Error("The capture start's deadline passed.");
     const starting = startTabCapture({ browser: world.browser, clock: CLOCK, extension: world.extension, server: world.server, settings: SETTINGS,
-      signal: deadline.signal });
+      signal: deadline.signal, spawnAudioEncoder: world.spawnAudioEncoder });
 
     await immediate();
 

@@ -77,8 +77,8 @@ export interface CaptureSession extends Disposable {
   // Tears the pipeline down in the destroy -> stop order. Safe to call more than once and from any teardown path. Aliased to [Symbol.dispose].
   readonly dispose: () => void;
 
-  // The encoder the capture resolved for its video, read from the capture stream when the session is created. The stream's identity reads its
-  // hardware-acceleration mark from it each time the identity is written.
+  // The encoders the capture resolved, read from the capture stream when the session is created. The stream's identity reads its hardware-acceleration mark
+  // from it each time the identity is written.
   readonly encoder: ResolvedEncoder;
 
   // Aborted once the recording died under the stream: with the stream's error as its reason when the capture stream failed, or with an error naming the

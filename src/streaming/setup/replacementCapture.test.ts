@@ -293,7 +293,8 @@ describe("createTabReplacementHandler: the replacement builds before it tears do
   test("a successful replacement swaps the pipeline, carries the codec label across and reads the acceleration off the fresh capture's encoder", async () => {
 
     // The fresh capture resolved no hardware encoder while the outgoing identity's mark reads hardware, so a swap that carried the outgoing mark reads another value.
-    const establishment = makeEstablishment({ encoder: Object.freeze({ bitrateMode: "variable", hardware: false }) });
+    const establishment = makeEstablishment({ encoder: Object.freeze<ResolvedEncoder>({ audio: { bitsPerSecond: 128000, encoder: "chrome" }, bitrateMode: "variable",
+      hardware: false }) });
     const handler = makeHandler(async (): Promise<CreatePageWithCaptureResult> => establishment.result);
 
     assert.equal((getStream(entry.id)?.identity as { hardwareAccelerated: boolean }).hardwareAccelerated, true,

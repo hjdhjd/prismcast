@@ -1,17 +1,17 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * recordingWorker.test.ts: Unit tests for the pure functions and the texts of the contract the capture extension's offscreen document and its recording workers share:
- * the text a recording worker's error event rejects with, the texts a message the other realm could not read fails with, and the reading of a failure's text whichever
- * shape it arrives in. The error event's text is read for a message with no trailing period, for one that already ends in one, as Chrome's text for an uncaught exception
- * does, and for an event that carries no message, as an event for a worker whose script failed to load carries none.
+ * the text a recording worker's error event rejects with, the texts a message the other realm could not read fails with, the reading of a failure's text whichever shape
+ * it arrives in, and the encoders a started reply carries. The error event's text is read for a message with no trailing period, for one that already ends in one, as
+ * Chrome's text for an uncaught exception does, and for an event that carries no message, as an event for a worker whose script failed to load carries none.
  *
  * The suite sits at the capture module's root beside encoder.test.ts, for the reason that suite gives: the host's program excludes the extension's directory and
  * the extension's programs include only the sources Chrome runs. The contract imports nothing but the protocol's types and reads no global of either realm, so
  * every row runs with no document and no worker.
  */
 
-import { DOCUMENT_UNREADABLE_REQUEST_MESSAGE, RECORDING_WORKER_UNREADABLE_REPLY_MESSAGE, failureText,
-  recordingWorkerFailureText } from "./extension/recordingWorker/contract.ts";
+import { DOCUMENT_UNREADABLE_REQUEST_MESSAGE, RECORDING_WORKER_UNREADABLE_REPLY_MESSAGE, failureText, recordingWorkerFailureText,
+  startedEncoder } from "./extension/recordingWorker/contract.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 
@@ -66,5 +66,20 @@ describe("failureText", () => {
 
     assert.equal(failureText("a thrown string"), "a thrown string", "a thrown string, as it was thrown");
     assert.equal(failureText(42), "42", "and any other value stringified");
+  });
+});
+
+describe("startedEncoder", () => {
+
+  test("carries the accepted step's bitrate mode, a hardware preference as hardware, and the audio plan unchanged", () => {
+
+    assert.deepEqual(startedEncoder({ audio: { bitsPerSecond: 128000, encoder: "chrome" }, step: { acceleration: "prefer-hardware", bitrateMode: "constant" } }),
+      { audio: { bitsPerSecond: 128000, encoder: "chrome" }, bitrateMode: "constant", hardware: true });
+  });
+
+  test("reads a step with no preference as no hardware, beside a plan the host encodes", () => {
+
+    assert.deepEqual(startedEncoder({ audio: { bitsPerSecond: 256000, encoder: "host" }, step: { acceleration: "no-preference", bitrateMode: "variable" } }),
+      { audio: { bitsPerSecond: 256000, encoder: "host" }, bitrateMode: "variable", hardware: false });
   });
 });

@@ -19,7 +19,7 @@ import type { Config } from "../../types/index.ts";
  */
 export interface StreamSettings {
 
-  // The audio bitrate, in bits per second, the stream's captures encode their AAC audio at.
+  // The audio bitrate, in bits per second, the stream's captures ask their AAC audio to be encoded at, Chrome on Windows encoding at the nearest rate it accepts.
   readonly audioBitsPerSecond: Config["streaming"]["audioBitsPerSecond"];
 
   // Whether the stream's captures stay at the quality preset's resolution rather than the size its channel delivers.

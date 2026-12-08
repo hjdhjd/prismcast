@@ -763,13 +763,14 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
     }
   }
 
-  // Check FFmpeg availability on every boot, because the startup picture is encoded with FFmpeg and every MPEG-TS stream is remuxed through it. This must be
-  // after file logger initialization so the log message is captured.
+  // Check FFmpeg availability on every boot, because the startup picture is encoded with FFmpeg, every MPEG-TS stream is remuxed through it, and a capture's
+  // audio is encoded with it where Chrome has no AAC encoder. This must be after file logger initialization so the log message is captured.
   const ffmpegPath = await resolveFFmpegPath();
 
   if(!ffmpegPath) {
 
-    LOG.error("FFmpeg is not available. PrismCast needs FFmpeg to encode the startup picture and to serve MPEG-TS streams.");
+    LOG.error("FFmpeg is not available. PrismCast needs FFmpeg to encode the startup picture, to serve MPEG-TS streams and to encode capture audio where " +
+      "Chrome has no AAC encoder.");
     LOG.error("Install FFmpeg in the system PATH and start PrismCast again.");
 
     process.exit(1);

@@ -28,6 +28,7 @@ import type { MonitorDeps } from "./monitor.ts";
 import type { MonitorStreamInfo } from "./monitor/contract.ts";
 import type { NativeProxy } from "../../native/proxy.ts";
 import type { Nullable } from "../../types/index.ts";
+import type { ResolvedEncoder } from "../../capture/index.ts";
 import { STREAM_END_REASONS } from "./monitor/endings.ts";
 import type { StreamSettings } from "../../config/settings/streamSettings.ts";
 import type { StreamStatus } from "../statusEmitter.shared.ts";
@@ -3077,7 +3078,8 @@ describe("executeNativeL3Fallback: the relay is released on exactly the exits th
     const clock = new TestClock();
 
     const relay = makeProxyDouble({ errored: true });
-    const swapped = makeCaptureSessionDouble({ encoder: Object.freeze({ bitrateMode: "constant", hardware: false }), lastSampleArrivals: null, segmenter: null });
+    const swapped = makeCaptureSessionDouble({ encoder: Object.freeze<ResolvedEncoder>({ audio: { bitsPerSecond: 128000, encoder: "chrome" }, bitrateMode: "constant",
+      hardware: false }), lastSampleArrivals: null, segmenter: null });
 
     entry = { ...makeEntry(9317), bitrateMode: "variable", codec: "hevc", codecString: "hvc1.1.6.L123.B0",
       identity: makeNativeIdentity({ captureCodec: "H264", nativeProxy: relay.proxy }) };

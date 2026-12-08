@@ -1,10 +1,11 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * ffmpeg.ts: FFmpeg process management for PrismCast: the binary's resolution, the MPEG-TS remuxer's spawn, and the classification of an FFmpeg exit. A capture
- * reaches the segmenter without FFmpeg, so the remuxer that turns the segmenter's fMP4 into MPEG-TS is the one FFmpeg child a stream runs, and it runs through
- * the shared spawn helper and the exit classifier here. The path-resolution algorithm is a pure function over an FFmpegContext, and the remuxer's args builder is
- * a pure function with no inputs. The default I/O wiring for the FFmpegContext lives in ffmpeg.context.ts. Tests construct context literals inline to exercise
- * the resolution algorithm against synthetic filesystem scenarios without spawning real probe processes.
+ * ffmpeg.ts: FFmpeg process management for PrismCast: the binary's resolution, the spawns of the MPEG-TS remuxer and of a capture's AAC encoder, and the classification
+ * of an FFmpeg exit. A capture's video reaches the segmenter without FFmpeg, and so does its audio wherever Chrome encodes AAC, so the FFmpeg children a stream runs are
+ * the remuxer that turns the segmenter's fMP4 into MPEG-TS and, where Chrome has no AAC encoder, the AAC encoder of each capture's audio, each through the shared spawn
+ * helper and the exit classifier here. The path-resolution algorithm is a pure function over an FFmpegContext, and each args builder is a pure function of its inputs.
+ * The default I/O wiring for the FFmpegContext lives in ffmpeg.context.ts. Tests construct context literals inline to exercise the resolution algorithm against synthetic
+ * filesystem scenarios without spawning real probe processes.
  */
 
 import type { Readable, Writable } from "node:stream";
@@ -77,8 +78,9 @@ async function probeSystemFFmpeg(ctx: FFmpegContext): Promise<string | undefined
   return undefined;
 }
 
-// The input-side flags the spawned FFmpeg reads with. They silence the banner and per-frame stats, restrict logging to warnings and errors, tolerate corrupt
-// input frames rather than aborting on read errors, and cap input probing at 16KB so the encoder begins emitting output as soon as the first segment lands.
+// The input-side flags every spawned FFmpeg reads with, the remuxer's and the AAC encoder's alike. They silence the banner and per-frame stats, restrict logging
+// to warnings and errors, tolerate corrupt input frames rather than aborting on read errors, and cap input probing at 16KB so FFmpeg begins emitting output
+// as soon as its first input lands.
 const FFMPEG_INPUT_FLAGS: readonly string[] = [
   "-hide_banner",
   "-nostats",
@@ -403,7 +405,59 @@ export function buildMpegTsRemuxerArgs(): string[] {
   ];
 }
 
+/**
+ * What an AAC encoder reads and makes: the sample rate in hertz and the channel count of the uncompressed audio it reads, and the bits per second of the AAC it
+ * encodes.
+ */
+export interface AacEncoderArgsOptions {
+
+  readonly bitsPerSecond: number;
+  readonly channels: number;
+  readonly sampleRate: number;
+}
+
+/**
+ * Builds the argv for an FFmpeg invocation that encodes a capture's uncompressed audio as AAC: interleaved little-endian 32-bit float samples in on stdin at the
+ * capture's own rate and channel count, and ADTS out on stdout, AAC-LC at the asked rate in 48 kHz stereo, the layout the capture's audio track declares, each
+ * frame flushed as it is encoded. Pure, so tests read the command line's shape without launching a subprocess.
+ *
+ * The audio reads with the shared input flags, whose probing bound keeps FFmpeg from holding the audio back while it reads the input's first bytes. The input
+ * takes no -fflags nobuffer, because that flag drops audio.
+ * @param options - The input's rate and channel count, and the AAC's bits per second.
+ * @returns The FFmpeg argv array (excluding the binary itself).
+ */
+export function buildAacEncoderArgs({ bitsPerSecond, channels, sampleRate }: AacEncoderArgsOptions): string[] {
+
+  return [
+    ...FFMPEG_INPUT_FLAGS,
+    "-f", "f32le",
+    "-ar", String(sampleRate),
+    "-ac", String(channels),
+    "-i", "pipe:0",
+    "-c:a", "aac",
+    "-b:a", String(bitsPerSecond),
+    "-ar", "48000",
+    "-ac", "2",
+    "-f", "adts",
+    "-flush_packets", "1",
+    "pipe:1"
+  ];
+}
+
 // Public FFmpeg Spawners.
+
+/**
+ * Spawns an FFmpeg process that encodes a capture's uncompressed audio as AAC, reading the samples on stdin and writing ADTS on stdout, as buildAacEncoderArgs
+ * states. Its stdin carries no error listener of its own, so the caller attaches one before it writes.
+ * @param options - The input's rate and channel count, the AAC's bits per second, the binary and the callback.
+ * @param options.ffmpegBin - The FFmpeg binary, typically the result of resolveFFmpegPath().
+ * @param options.onError - Callback invoked when FFmpeg exits unexpectedly or encounters an error.
+ * @returns FFmpeg process wrapper with stdin, stdout, and kill function.
+ */
+export function spawnAacEncoder({ ffmpegBin, onError, ...args }: AacEncoderArgsOptions & { ffmpegBin: string; onError: (error: Error) => void }): FFmpegProcess {
+
+  return spawnFFmpegProcess({ args: buildAacEncoderArgs(args), ffmpegBin, label: "AAC encoder", onError });
+}
 
 /**
  * Spawns an FFmpeg process configured to remux fMP4 input to MPEG-TS output with codec copy. The process reads a continuous fMP4 stream (init segment followed by

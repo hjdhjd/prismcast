@@ -2,8 +2,8 @@
  *
  * capture.helpers.ts: The capture doubles a suite stands in for a capture: the capture stream double a real capture session owns, and the capture session double a
  * suite stands in for a real session, so each shape lives in one place and a member its interface gains reaches every suite through one literal. Each double
- * models a healthy capture from the same defaults: its recording worker resolved a hardware encoder at the variable mode, and its sound arrives at every read on
- * the row's clock with no picture frame read.
+ * models a healthy capture from the same defaults: its recording worker resolved a hardware encoder at the variable mode and Chrome's AAC encoder for its
+ * audio, and its sound arrives at every read on the row's clock with no picture frame read.
  *
  * The stream double is a real PassThrough, as a capture's muxer is a real stream, so a session over it destroys, ends and fails a genuine one. Its start skew
  * and its video clock settle at once, as a healthy recording worker sends each as it starts, and its recording completes as an acquired capture's does: at the
@@ -23,13 +23,13 @@ import { PassThrough } from "node:stream";
 import { systemClock } from "homebridge-plugin-utils";
 
 /**
- * Answers the encoder a healthy capture's recording worker resolves, a hardware encoder at the variable mode, fresh for each double as each recording resolves its
- * own, so a row that reads a session's encoder by identity tells one capture's from another's.
- * @returns The encoder.
+ * Answers the encoders a healthy capture's recording worker resolves, a hardware encoder at the variable mode and Chrome's AAC encoder at 128 kbps, fresh for
+ * each double as each recording resolves its own, so a row that reads a session's encoder by identity tells one capture's from another's.
+ * @returns The encoders.
  */
 function healthyEncoder(): ResolvedEncoder {
 
-  return Object.freeze({ bitrateMode: "variable", hardware: true });
+  return Object.freeze<ResolvedEncoder>({ audio: { bitsPerSecond: 128000, encoder: "chrome" }, bitrateMode: "variable", hardware: true });
 }
 
 /**

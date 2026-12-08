@@ -9,8 +9,12 @@
  * its candidate. The encoding's own handling of those decisions is read by running it over a stubbed VideoEncoder global and frames that carry only a
  * timestamp, through the recording's frame writer: what it reports and configures for a steady page, across a pause, and for a page whose reading flips. The
  * audio pump's functions are read on plain timings and layouts, with no AudioData: the expectation each buffer leaves for the next, the gap a buffer reads
- * against it and the tolerance around it, the plan of the silence that fills a gap, and the init of a slice of silence in each sample format. The writer is
- * read over a socket double and chunk-shaped objects, each frame it sends read back through the host's own reader.
+ * against it and the tolerance around it, the plan of the silence that fills a gap, and the init of a slice of silence in each sample format. The audio
+ * encoding itself is run over stubbed AudioEncoder and AudioData globals and AudioData doubles holding 32-bit float planes, through the recording's frame
+ * writer: through Chrome's encoder, what it configures and encodes, a gap's silence, the state guard and the stop, and through the uncompressed sink, the
+ * interleaved little-endian floats it sends for a buffer and for a gap's silence, and its refusal of a buffer whose layout changed. The audio plan is read over
+ * a stubbed capability check. The writer is read over a socket double and chunk-shaped objects, each frame it sends read back through the host's own reader:
+ * its hold of the video, its rate report, its audio description's bits per second and its uncompressed audio frame.
  *
  * The suite sits at the capture module's root rather than beside the encoder, because the host's program excludes the extension's directory and the extension's
  * programs include only the sources Chrome runs, so a suite beside the encoder would sit in no typecheck or lint program. The encoder's source reaches this
@@ -20,16 +24,18 @@
 
 // eslint-disable-next-line @typescript-eslint/triple-slash-reference -- the declaration file is a global script, which no import can bring in.
 /// <reference path="./extension/recordingWorker/encoder/codecs.d.ts" />
-import type { AudioBufferLayout, AudioBufferTiming } from "./extension/recordingWorker/encoder/audio.ts";
+import type { AudioBufferLayout, AudioBufferTiming, AudioPlan } from "./extension/recordingWorker/encoder/audio.ts";
 import type { EncoderStep, RateWindowReading, VideoCapture } from "./extension/recordingWorker/encoder/video.ts";
 import { RATE_WINDOW_US, deliveredFrameRate, encoderAttempts, rateWindowDecision, retunedFrameRate, startVideoEncoding, videoEncoderConfig,
   videoInputGapUs } from "./extension/recordingWorker/encoder/video.ts";
 import { SAMPLE_FRAME, readSampleFrame } from "./mux/frames.ts";
-import { audioGapUs, expectedNextUs, silenceInit, silenceSlices } from "./extension/recordingWorker/encoder/audio.ts";
+import { audioGapUs, expectedNextUs, nearestAacRates, resolveAudioPlan, silenceInit, silenceSlices,
+  startAudioEncoding } from "./extension/recordingWorker/encoder/audio.ts";
 import { describe, test } from "node:test";
 import type { SampleFrame } from "./mux/frames.ts";
 import assert from "node:assert/strict";
 import { createSampleFrameWriter } from "./extension/recordingWorker/encoder/frames.ts";
+import { setImmediate as immediate } from "node:timers/promises";
 
 // The capture every builder row configures, less the codec string the row states. The numbers are incidental - what matters is that they arrive unchanged.
 const CAPTURE: Omit<VideoCapture, "codec"> = { bitrate: 8000000, frameRate: 60, height: 1080, width: 1920 };
@@ -319,7 +325,7 @@ async function encodeDelivery(timestamps: readonly number[]): Promise<{ configur
     onFirstFrame: (): void => undefined,
     readable,
     shedBoundFrames: 30,
-    writer: createSampleFrameWriter(socket as unknown as WebSocket)
+    writer: createSampleFrameWriter({ audioBitsPerSecond: 128000, socket: socket as unknown as WebSocket })
   });
 
   try {
@@ -506,6 +512,383 @@ describe("silenceInit", () => {
 });
 
 /**
+ * An AudioData double built from an init, as the pump builds a slice of silence: the members the pump reads, its samples, a copy of one plane out as 32-bit
+ * floats, and a count of its closes. Every double in this suite holds 32-bit float planes, so a plane copies out as it is held, and a copy asked for in any
+ * other form throws, so a sink that asked for another form fails its row.
+ */
+class StubAudioData {
+
+  closes = 0;
+
+  readonly data: Uint8Array;
+
+  readonly format: AudioSampleFormat;
+
+  readonly numberOfChannels: number;
+
+  readonly numberOfFrames: number;
+
+  readonly sampleRate: number;
+
+  readonly timestamp: number;
+
+  constructor(init: AudioDataInit) {
+
+    this.data = ArrayBuffer.isView(init.data) ? new Uint8Array(init.data.buffer, init.data.byteOffset, init.data.byteLength) : new Uint8Array(init.data);
+    this.format = init.format;
+    this.numberOfChannels = init.numberOfChannels;
+    this.numberOfFrames = init.numberOfFrames;
+    this.sampleRate = init.sampleRate;
+    this.timestamp = init.timestamp;
+  }
+
+  close(): void {
+
+    this.closes++;
+  }
+
+  copyTo(destination: Float32Array, options: AudioDataCopyToOptions): void {
+
+    if((this.format !== "f32-planar") || (options.format !== "f32-planar")) {
+
+      throw new Error("The AudioData double copies 32-bit float planes alone.");
+    }
+
+    const planeBytes = this.numberOfFrames * 4;
+
+    destination.set(new Float32Array(this.data.slice(options.planeIndex * planeBytes, (options.planeIndex + 1) * planeBytes).buffer));
+  }
+}
+
+/**
+ * What one run of the audio encoding did: each configuration the encoder took, each buffer it was handed, how often it was closed, each first data the pump
+ * reported, each frame the writer sent and its raw message, each buffer's closes, each slice of silence the pump built, and how often the track's stream was
+ * cancelled.
+ */
+interface AudioRun {
+
+  readonly bufferCloses: number[];
+  readonly cancels: number;
+  readonly configures: AudioEncoderConfig[];
+  readonly encoded: { frames: number; silence: boolean; timestamp: number }[];
+  readonly encoderCloses: number;
+  readonly errors: unknown[];
+  readonly firstData: number[];
+  readonly frames: SampleFrame[];
+  readonly messages: Buffer[];
+  readonly silences: StubAudioData[];
+}
+
+/**
+ * Builds a buffer of ten milliseconds of audio as the tab capture delivers it, 48 kHz stereo held in 32-bit float planes unless a row states its own rate and
+ * channels, stamped at a capture timestamp, every frame of each channel holding that channel's sample.
+ * @param timestamp - The buffer's capture timestamp in microseconds.
+ * @param samples - Each channel's sample. Silence in two channels by default.
+ * @param sampleRate - The buffer's sample rate. 48000 by default.
+ * @returns The buffer.
+ */
+function stereoBuffer(timestamp: number, samples: readonly number[] = [ 0, 0 ], sampleRate = 48000): StubAudioData {
+
+  const frames = sampleRate / 100;
+  const data = new Float32Array(samples.flatMap((sample) => Array.from({ length: frames }, () => sample)));
+
+  return new StubAudioData({ data: new Uint8Array(data.buffer), format: "f32-planar", numberOfChannels: samples.length, numberOfFrames: frames, sampleRate,
+    timestamp });
+}
+
+/**
+ * Runs the real audio encoding over the buffers given, through the recording's frame writer over a socket double, each frame it sends read back through the
+ * host's reader. The AudioEncoder global is a stub for the run's length that records each configuration and each buffer it is handed and encodes nothing,
+ * reading the state a row states once it is configured, and the AudioData global is the double the pump builds each slice of silence from. The track's stream
+ * stays open behind the last buffer, so the last buffer's close ends the run once every buffer has been taken, a turn later so a failure the pump met has
+ * reached its callback, and the encoding is then stopped twice, which cancels the stream.
+ * @param buffers - The buffers the track delivers, in order.
+ * @param options - What the run states.
+ * @param options.plan - The recording's audio plan. Chrome's encoder at 128 kbps by default.
+ * @param options.state - The state the encoder reads once configured. "configured" by default.
+ * @returns What the run did.
+ */
+async function encodeAudio(buffers: readonly StubAudioData[], { plan = { bitsPerSecond: 128000, encoder: "chrome" }, state = "configured" }: { plan?: AudioPlan;
+  state?: CodecState; } = {}): Promise<AudioRun> {
+
+  const configures: AudioEncoderConfig[] = [];
+  const drained = Promise.withResolvers<undefined>();
+  const encoded: { frames: number; silence: boolean; timestamp: number }[] = [];
+  const errors: unknown[] = [];
+  const firstData: number[] = [];
+  const frames: SampleFrame[] = [];
+  const messages: Buffer[] = [];
+  const realAudioData = globalThis.AudioData;
+  const realAudioEncoder = globalThis.AudioEncoder;
+  const silences: StubAudioData[] = [];
+  const counts = { cancels: 0, encoderCloses: 0 };
+
+  const socket = { readyState: WebSocket.OPEN, send: (message: Uint8Array): void => {
+
+    messages.push(Buffer.from(message));
+    frames.push(readSampleFrame(Buffer.from(message)));
+  } };
+
+  // The stub never calls its output callback, because no row reads an encoded chunk.
+  globalThis.AudioEncoder = class {
+
+    state: CodecState = "unconfigured";
+
+    close(): void {
+
+      counts.encoderCloses++;
+      this.state = "closed";
+    }
+
+    configure(config: AudioEncoderConfig): void {
+
+      configures.push(config);
+      this.state = state;
+    }
+
+    encode(data: StubAudioData): void {
+
+      encoded.push({ frames: data.numberOfFrames, silence: silences.includes(data), timestamp: data.timestamp });
+    }
+  } as unknown as typeof AudioEncoder;
+
+  globalThis.AudioData = class extends StubAudioData {
+
+    constructor(init: AudioDataInit) {
+
+      super(init);
+      silences.push(this);
+    }
+  } as unknown as typeof AudioData;
+
+  const last = buffers.at(-1);
+
+  if(last) {
+
+    const close = last.close.bind(last);
+
+    last.close = (): void => {
+
+      close();
+      drained.resolve(undefined);
+    };
+  }
+
+  const readable = new ReadableStream<AudioData>({
+
+    cancel: (): void => { counts.cancels++; },
+    start: (controller): void => {
+
+      for(const buffer of buffers) {
+
+        controller.enqueue(buffer as unknown as AudioData);
+      }
+    }
+  });
+
+  const encoding = startAudioEncoding({ onError: (error: unknown): void => { errors.push(error); },
+    onFirstData: (timestampUs: number): void => { firstData.push(timestampUs); }, plan, readable,
+    writer: createSampleFrameWriter({ audioBitsPerSecond: plan.bitsPerSecond, socket: socket as unknown as WebSocket }) });
+
+  try {
+
+    await drained.promise;
+    await immediate();
+  } finally {
+
+    encoding.stop();
+    encoding.stop();
+    globalThis.AudioData = realAudioData;
+    globalThis.AudioEncoder = realAudioEncoder;
+  }
+
+  return { bufferCloses: buffers.map((buffer) => buffer.closes), cancels: counts.cancels, configures, encoded, encoderCloses: counts.encoderCloses, errors,
+    firstData, frames, messages, silences };
+}
+
+describe("startAudioEncoding - the Chrome encoder", () => {
+
+  test("configures AAC at the bitrate once and encodes each buffer as it arrives, reporting the first buffer's capture time and closing every buffer", async () => {
+
+    const run = await encodeAudio([ stereoBuffer(5000000), stereoBuffer(5010000) ]);
+
+    assert.deepEqual(run.configures, [{ aac: { format: "aac" }, bitrate: 128000, codec: "mp4a.40.2", numberOfChannels: 2, sampleRate: 48000 }],
+      "one configuration, raw AAC-LC at 48 kHz in stereo at the bitrate");
+    assert.deepEqual(run.encoded, [ { frames: 480, silence: false, timestamp: 5000000 }, { frames: 480, silence: false, timestamp: 5010000 } ],
+      "each buffer is encoded in order");
+    assert.deepEqual(run.firstData, [5000000], "the first buffer's capture time is reported once");
+    assert.deepEqual(run.frames, [], "and a buffer at its expectation sends no gap frame");
+    assert.deepEqual(run.bufferCloses, [ 1, 1 ], "every buffer is closed once it is taken");
+  });
+
+  test("encodes a gap's silence ahead of the buffer after it, slice by slice from the expectation, and sends one gap frame naming the gap and the silence",
+    async () => {
+
+      // The second buffer arrives a second and a half past its expectation, so the gap fills with a second of silence and then half a second.
+      const run = await encodeAudio([ stereoBuffer(5000000), stereoBuffer(6510000) ]);
+
+      assert.deepEqual(run.encoded, [
+
+        { frames: 480, silence: false, timestamp: 5000000 },
+        { frames: 48000, silence: true, timestamp: 5010000 },
+        { frames: 24000, silence: true, timestamp: 6010000 },
+        { frames: 480, silence: false, timestamp: 6510000 }
+      ], "the silence goes to the encoder ahead of the buffer, in slices of at most a second");
+      assert.deepEqual(run.frames.map(plainFrame), [{ durationUs: 1500000, key: false, kind: SAMPLE_FRAME.kinds.audioGap, payload: "", timestampUs: 1500000 }],
+        "one gap frame, its timestamp the gap and its duration the silence");
+      assert.deepEqual(run.silences.map((silence) => silence.closes), [ 1, 1 ], "each slice of silence is closed once it is handed to the encoder");
+    });
+
+  test("drops every buffer while the encoder reads any state but configured, still reporting the first data and closing each buffer", async () => {
+
+    // An encoder the platform closed with an error reads closed, and the pump hands it nothing more.
+    const run = await encodeAudio([ stereoBuffer(5000000), stereoBuffer(6510000) ], { state: "closed" });
+
+    assert.deepEqual(run.encoded, [], "nothing is encoded");
+    assert.deepEqual(run.frames, [], "and no gap is filled or reported");
+    assert.deepEqual(run.firstData, [5000000], "the first buffer's capture time is still reported");
+    assert.deepEqual(run.bufferCloses, [ 1, 1 ], "and every buffer is closed");
+  });
+
+  test("stop() closes the encoder once across repeated calls, cancels the track's stream and reports no error", async () => {
+
+    const run = await encodeAudio([stereoBuffer(5000000)]);
+
+    assert.equal(run.encoderCloses, 1, "the encoder is closed once");
+    assert.equal(run.cancels, 1, "the stream is cancelled once");
+    assert.deepEqual(run.errors, [], "and the cancelled read reports no error");
+  });
+});
+
+// The plan of a recording whose audio the host encodes, at the rate every uncompressed row asks for.
+const HOST_PLAN: AudioPlan = { bitsPerSecond: 128000, encoder: "host" };
+
+/**
+ * Reads the uncompressed audio frames among a run's messages: each one's channel count from its key byte, its sample rate, its capture timestamp and its
+ * payload's bytes.
+ * @param run - The run.
+ * @returns The frames, in the order they were sent.
+ */
+function pcmFramesOf(run: AudioRun): { channels: number; sampleRate: number; samples: Buffer; timestampUs: number }[] {
+
+  return run.messages.filter((message) => message.readUInt8(SAMPLE_FRAME.kindOffset) === SAMPLE_FRAME.kinds.audioPcm).map((message) => {
+
+    const { durationUs, payload, timestampUs } = readSampleFrame(message);
+
+    return { channels: message.readUInt8(SAMPLE_FRAME.keyOffset), sampleRate: durationUs, samples: payload, timestampUs };
+  });
+}
+
+describe("startAudioEncoding - the uncompressed sink", () => {
+
+  test("sends each buffer's planes interleaved as little-endian 32-bit floats, 1.0 reading 00 00 80 3f, with its rate and channel count, and builds no encoder",
+    async () => {
+
+      // The left channel holds 1.0 and the right -0.5 in every frame, so the interleaved bytes alternate the two little-endian floats.
+      const run = await encodeAudio([stereoBuffer(5000000, [ 1, -0.5 ])], { plan: HOST_PLAN });
+      const [frame] = pcmFramesOf(run);
+
+      assert.equal(pcmFramesOf(run).length, 1, "one uncompressed audio frame");
+      assert.ok(frame);
+      assert.deepEqual({ channels: frame.channels, sampleRate: frame.sampleRate, timestampUs: frame.timestampUs }, { channels: 2, sampleRate: 48000,
+        timestampUs: 5000000 }, "carrying the buffer's channel count, rate and capture timestamp");
+      assert.equal(frame.samples.length, 480 * 2 * 4, "every frame of both channels, four bytes a sample");
+      assert.deepEqual(frame.samples.subarray(0, 16), Buffer.from([ 0x00, 0x00, 0x80, 0x3f, 0x00, 0x00, 0x00, 0xbf, 0x00, 0x00, 0x80, 0x3f, 0x00, 0x00, 0x00, 0xbf ]),
+        "left then right, frame by frame, little-endian");
+      assert.deepEqual(run.configures, [], "and no AudioEncoder is configured");
+      assert.deepEqual(run.errors, [], "and nothing failed");
+    });
+
+  test("sends a gap's silence the same way, between the buffers it separates, beside the gap frame", async () => {
+
+    // The second buffer arrives 20 milliseconds past its expectation, so 960 frames of silence fill the gap ahead of it.
+    const run = await encodeAudio([ stereoBuffer(5000000, [ 1, -0.5 ]), stereoBuffer(5030000, [ 1, -0.5 ]) ], { plan: HOST_PLAN });
+
+    assert.deepEqual(pcmFramesOf(run).map((frame) => [ frame.timestampUs, frame.samples.length ]), [ [ 5000000, 3840 ], [ 5010000, 7680 ], [ 5030000, 3840 ] ],
+      "the first buffer, the silence at the expectation and the second buffer, in order");
+    assert.ok(pcmFramesOf(run)[1]?.samples.every((byte) => byte === 0), "the silence is zero in every sample");
+    assert.deepEqual(pcmFramesOf(run)[2]?.samples.subarray(0, 8), Buffer.from([ 0x00, 0x00, 0x80, 0x3f, 0x00, 0x00, 0x00, 0xbf ]), "and the buffer after it interleaved");
+    assert.deepEqual(run.frames.filter((frame) => frame.kind === SAMPLE_FRAME.kinds.audioGap).map(plainFrame),
+      [{ durationUs: 20000, key: false, kind: SAMPLE_FRAME.kinds.audioGap, payload: "", timestampUs: 20000 }], "and one gap frame naming the gap and the silence");
+    assert.deepEqual(run.silences.map((silence) => silence.closes), [1], "the slice of silence is closed once it is sent");
+  });
+
+  test("refuses a buffer whose rate or channel count differs from the recording's first, through the encoding's failure", async () => {
+
+    for(const changed of [ stereoBuffer(5010000, [ 0, 0 ], 44100), stereoBuffer(5010000, [0]) ]) {
+
+      // eslint-disable-next-line no-await-in-loop -- each layout runs on an encoding of its own, one after the other.
+      const run = await encodeAudio([ stereoBuffer(5000000), changed ], { plan: HOST_PLAN });
+
+      assert.equal(pcmFramesOf(run).length, 1, "the first buffer is sent and the changed one is not");
+      assert.equal(run.errors.length, 1, "one failure");
+      assert.match(String(run.errors[0]), /The capture extension's tab audio changed from 48000 Hz in 2 channels to/, "naming the layout the recording opened at");
+    }
+  });
+});
+
+describe("resolveAudioPlan", () => {
+
+  /**
+   * Resolves a plan with AudioEncoder.isConfigSupported stubbed to accept the rates given.
+   * @param bitsPerSecond - The configured rate.
+   * @param accepted - The rates the stub accepts.
+   * @returns The plan and each rate the resolver asked about.
+   */
+  const resolveWith = async (bitsPerSecond: number, accepted: readonly number[]): Promise<{ asked: number[]; plan: AudioPlan }> => {
+
+    const asked: number[] = [];
+    const realAudioEncoder = globalThis.AudioEncoder;
+
+    globalThis.AudioEncoder = {
+
+      isConfigSupported: async (config: AudioEncoderConfig): Promise<AudioEncoderSupport> => {
+
+        asked.push(config.bitrate ?? 0);
+
+        return { config, supported: accepted.includes(config.bitrate ?? 0) };
+      }
+    } as unknown as typeof AudioEncoder;
+
+    try {
+
+      return { asked, plan: await resolveAudioPlan(bitsPerSecond) };
+    } finally {
+
+      globalThis.AudioEncoder = realAudioEncoder;
+    }
+  };
+
+  test("answers Chrome's encoder at the configured rate where it accepts AAC at that rate", async () => {
+
+    assert.deepEqual(await resolveWith(256000, [256000]), { asked: [256000], plan: { bitsPerSecond: 256000, encoder: "chrome" } });
+  });
+
+  test("answers the host at the configured rate where Chrome accepts no AAC", async () => {
+
+    assert.deepEqual((await resolveWith(256000, [])).plan, { bitsPerSecond: 256000, encoder: "host" });
+  });
+
+  test("asks Windows' rates in order of distance from a refused rate and takes the first Chrome accepts", async () => {
+
+    assert.deepEqual(await resolveWith(256000, [ 96000, 128000 ]), { asked: [ 256000, 192000, 160000, 128000 ], plan: { bitsPerSecond: 128000, encoder: "chrome" } },
+      "256 kbps refused, then 192, 160 and 128, the first accepted");
+  });
+
+  test("asks the lower of two rates equally far from the refused one first, and never asks the refused rate twice", async () => {
+
+    assert.deepEqual(nearestAacRates(144000), [ 128000, 160000, 96000, 192000 ], "each tie broken toward the lower rate");
+    assert.deepEqual(await resolveWith(128000, [ 96000, 160000 ]), { asked: [ 128000, 96000 ], plan: { bitsPerSecond: 96000, encoder: "chrome" } },
+      "a refused 128 kbps asks 96 before 160, and 128 once");
+  });
+
+  test("answers the host at the configured rate once Chrome has refused it and every rate of Windows' encoder", async () => {
+
+    assert.deepEqual(await resolveWith(256000, []), { asked: [ 256000, 192000, 160000, 128000, 96000 ], plan: { bitsPerSecond: 256000, encoder: "host" } });
+  });
+});
+
+/**
  * Builds a chunk-shaped object: the members the frame writer reads of an encoded chunk, its bytes the payload's text so a frame names the chunk it carries.
  * @param timestamp - The chunk's timestamp in microseconds.
  * @param type - Whether it is a key chunk or a delta chunk.
@@ -540,7 +923,7 @@ describe("createSampleFrameWriter", () => {
        */
       const frames: SampleFrame[] = [];
       const socket = { readyState: WebSocket.OPEN, send: (message: Uint8Array): void => { frames.push(readSampleFrame(Buffer.from(message))); } };
-      const writer = createSampleFrameWriter(socket as unknown as WebSocket);
+      const writer = createSampleFrameWriter({ audioBitsPerSecond: 128000, socket: socket as unknown as WebSocket });
       const sent = (): ReturnType<typeof plainFrame>[] => frames.splice(0).map(plainFrame);
 
       writer.sendVideo(chunkOf(1423152997900, "key", "k0"), { decoderConfig: { codec: "avc1.64002A", description: Buffer.from("avcC") } });
@@ -576,10 +959,46 @@ describe("createSampleFrameWriter", () => {
     // The report goes out with the clock undecided, as a gap does, because it is no video chunk and carries no time the clock places.
     const frames: SampleFrame[] = [];
     const socket = { readyState: WebSocket.OPEN, send: (message: Uint8Array): void => { frames.push(readSampleFrame(Buffer.from(message))); } };
-    const writer = createSampleFrameWriter(socket as unknown as WebSocket);
+    const writer = createSampleFrameWriter({ audioBitsPerSecond: 128000, socket: socket as unknown as WebSocket });
 
     writer.sendVideoRate(30, 29);
 
     assert.deepEqual(frames.map(plainFrame), [{ durationUs: 29, key: false, kind: SAMPLE_FRAME.kinds.videoRate, payload: "", timestampUs: 30 }]);
+  });
+
+  test("sends the audio description with the recording's audio bits per second in its duration field, ahead of the chunk that carries it", () => {
+
+    const frames: SampleFrame[] = [];
+    const socket = { readyState: WebSocket.OPEN, send: (message: Uint8Array): void => { frames.push(readSampleFrame(Buffer.from(message))); } };
+    const writer = createSampleFrameWriter({ audioBitsPerSecond: 160000, socket: socket as unknown as WebSocket });
+
+    writer.sendAudio(chunkOf(1563000, "key", "a0"), { decoderConfig: { codec: "mp4a.40.2", description: Buffer.from("asc"), numberOfChannels: 2, sampleRate: 48000 } });
+
+    assert.deepEqual(frames.map(plainFrame), [
+
+      { durationUs: 160000, key: false, kind: SAMPLE_FRAME.kinds.audioDescription, payload: "asc", timestampUs: 1563000 },
+      { durationUs: 20000, key: false, kind: SAMPLE_FRAME.kinds.audioSample, payload: "a0", timestampUs: 1563000 }
+    ], "the description carries the rate, and the chunk follows it");
+  });
+
+  test("sends a buffer of uncompressed audio at once, its sample rate in the duration field and its channel count in the key byte", () => {
+
+    const messages: Buffer[] = [];
+    const socket = { readyState: WebSocket.OPEN, send: (message: Uint8Array): void => { messages.push(Buffer.from(message)); } };
+    const writer = createSampleFrameWriter({ audioBitsPerSecond: 128000, socket: socket as unknown as WebSocket });
+
+    writer.sendAudioPcm({ channels: 6, sampleRate: 44100, samples: new Uint8Array([ 0x00, 0x00, 0x80, 0x3f ]), timestampUs: 1563000 });
+
+    const [message] = messages;
+
+    assert.equal(messages.length, 1, "one message was sent");
+    assert.ok(message);
+
+    const { durationUs, kind, payload, timestampUs } = readSampleFrame(message);
+
+    assert.deepEqual({ durationUs, kind, timestampUs }, { durationUs: 44100, kind: SAMPLE_FRAME.kinds.audioPcm, timestampUs: 1563000 },
+      "an uncompressed audio frame at the buffer's capture timestamp, read back through the host's reader");
+    assert.equal(message.readUInt8(SAMPLE_FRAME.keyOffset), 6, "its key byte the channel count");
+    assert.deepEqual(payload, Buffer.from([ 0x00, 0x00, 0x80, 0x3f ]), "and its payload the samples as handed over");
   });
 });

@@ -43,8 +43,8 @@ const SECOND_US = 1000000;
 const KEY_FLAGS = 0x02000000;
 const DELTA_FLAGS = 0x01010000;
 
-// The audio bitrate every driver's muxer is configured with, which the esds declares.
-const AUDIO_BITS_PER_SECOND = 128000;
+// The audio bitrate the esds row's audio description carries, other than the one every other row's description carries, so the esds reads the frame's rate.
+const DESCRIBED_BITS_PER_SECOND = 96000;
 
 /**
  * One fragment as the walker reads it.
@@ -78,7 +78,7 @@ interface Driver {
  */
 function createDriver(codec = "avc1.64002A", clock: Clock = new TestClock()): Driver {
 
-  const muxer = createSampleMuxer({ audioBitsPerSecond: AUDIO_BITS_PER_SECOND, clock, codec, height: 720, highWaterMark: 8 * 1024 * 1024, width: 1280 });
+  const muxer = createSampleMuxer({ clock, codec, height: 720, highWaterMark: 8 * 1024 * 1024, width: 1280 });
   const chunks: Buffer[] = [];
   const errors: Error[] = [];
   const finished = Promise.withResolvers<undefined>();
@@ -409,11 +409,12 @@ describe("createSampleMuxer - the init", () => {
     assert.ok(esds.body.includes(AUDIO_DESCRIPTION), "the esds holds the audio description");
   });
 
-  test("declares the configured audio bitrate as the esds's maximum and average bitrate", async () => {
+  test("declares the audio description frame's bitrate as the esds's maximum and average bitrate", async () => {
 
+    // The muxer takes no bitrate of its own, so the rate the esds declares is the one the description frame carried from its encoder.
     const driver = createDriver();
 
-    await driver.write(...recording({ endUs: SECOND_US }));
+    await driver.write(...descriptionFrames(DESCRIBED_BITS_PER_SECOND), videoFrame(FIRST_KEY_US, true, STEP_US), audioFrame(FIRST_KEY_US, STEP_US));
     await driver.end();
 
     const audioTrak = walkBoxes(boxAt(driver.output(), ["moov"]).body).filter((box) => box.type === "trak")[1];
@@ -426,8 +427,8 @@ describe("createSampleMuxer - the init", () => {
     // Past the esds's version and flags, the ES_Descriptor's tag, size, ES_ID and flags take five bytes, and its DecoderConfigDescriptor's tag, size, object
     // type, stream type and buffer size take seven more, so the maximum bitrate sits at byte 16 and the average at byte 20.
     assert.equal(esds.body.readUInt8(9), 0x04, "precondition: the DecoderConfigDescriptor opens at byte 9");
-    assert.equal(esds.body.readUInt32BE(16), AUDIO_BITS_PER_SECOND, "the maximum bitrate is the configured rate");
-    assert.equal(esds.body.readUInt32BE(20), AUDIO_BITS_PER_SECOND, "and so is the average");
+    assert.equal(esds.body.readUInt32BE(16), DESCRIBED_BITS_PER_SECOND, "the maximum bitrate is the description frame's rate");
+    assert.equal(esds.body.readUInt32BE(20), DESCRIBED_BITS_PER_SECOND, "and so is the average");
   });
 
   test("carries the capture's surface in the video track header's width and height as 16.16 fixed point", async () => {
@@ -960,6 +961,8 @@ describe("createSampleMuxer - refusals", () => {
     { expected: /declaring a 9-byte payload that carries 3 bytes/, frames: () => [Buffer.concat([ makeSampleFrame({ kind: FRAME_KIND.videoSample,
       payload: Buffer.alloc(9) }).subarray(0, 20), Buffer.alloc(3) ])], name: "a frame whose declared payload length differs from its message's" },
     { expected: /kind 255, outside the frame table/, frames: () => [makeSampleFrame({ kind: 255 })], name: "a kind outside the table" },
+    { expected: /sent uncompressed audio to the muxer, which writes encoded samples alone/, frames: () => [ ...descriptionFrames(),
+      makeSampleFrame({ durationUs: 48000, kind: FRAME_KIND.audioPcm, payload: Buffer.alloc(16), timestampUs: FIRST_KEY_US }) ], name: "an uncompressed audio frame" },
     { expected: /video sample at 4511000 microseconds does not follow its predecessor at 4531000 microseconds/, frames: () => [
       ...descriptionFrames(), videoFrame(FIRST_KEY_US, true), videoFrame(FIRST_KEY_US - STEP_US) ], name: "a video sample earlier than its predecessor" },
     { expected: /audio sample at 4511000 microseconds does not follow its predecessor at 4531000 microseconds/, frames: () => [ ...descriptionFrames(),
@@ -1003,7 +1006,7 @@ describe("createSampleMuxer - refusals", () => {
 
   test("refuses a codec string whose family it writes no sample entry for", () => {
 
-    assert.throws(() => createSampleMuxer({ audioBitsPerSecond: 128000, clock: new TestClock(), codec: "av01.0.08M.08", height: 720, highWaterMark: 1024,
-      width: 1280 }), /no video sample entry for the codec av01\.0\.08M\.08/, "an AV1 codec string has no sample entry");
+    assert.throws(() => createSampleMuxer({ clock: new TestClock(), codec: "av01.0.08M.08", height: 720, highWaterMark: 1024, width: 1280 }),
+      /no video sample entry for the codec av01\.0\.08M\.08/, "an AV1 codec string has no sample entry");
   });
 });

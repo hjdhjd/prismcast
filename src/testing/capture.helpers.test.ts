@@ -48,10 +48,11 @@ describe("makeCaptureStreamDouble", () => {
 
   test("answers the encoder it is handed, and a hardware encoder at the variable mode when it is handed none", () => {
 
-    const encoder: ResolvedEncoder = Object.freeze({ bitrateMode: "constant", hardware: false });
+    const encoder: ResolvedEncoder = Object.freeze<ResolvedEncoder>({ audio: { bitsPerSecond: 96000, encoder: "host" }, bitrateMode: "constant", hardware: false });
 
     assert.equal(makeCaptureStreamDouble({ encoder }).encoder, encoder, "the handed encoder is the one the stream answers");
-    assert.deepEqual(makeCaptureStreamDouble().encoder, { bitrateMode: "variable", hardware: true }, "and the default is a hardware encoder at the variable mode");
+    assert.deepEqual(makeCaptureStreamDouble().encoder, { audio: { bitsPerSecond: 128000, encoder: "chrome" }, bitrateMode: "variable", hardware: true },
+      "and the default is a hardware encoder at the variable mode");
   });
 
   test("calls the hook it is handed at each destroy, ahead of the stream's own destroy, a call on a destroyed stream included", () => {
@@ -154,10 +155,11 @@ describe("makeCaptureSessionDouble", () => {
 
   test("answers the encoder it is handed, and a hardware encoder at the variable mode when it is handed none", () => {
 
-    const encoder: ResolvedEncoder = Object.freeze({ bitrateMode: "constant", hardware: false });
+    const encoder: ResolvedEncoder = Object.freeze<ResolvedEncoder>({ audio: { bitsPerSecond: 96000, encoder: "host" }, bitrateMode: "constant", hardware: false });
 
     assert.equal(makeCaptureSessionDouble({ encoder }).encoder, encoder, "the handed encoder is the one the session answers");
-    assert.deepEqual(makeCaptureSessionDouble().encoder, { bitrateMode: "variable", hardware: true }, "and the default is a hardware encoder at the variable mode");
+    assert.deepEqual(makeCaptureSessionDouble().encoder, { audio: { bitsPerSecond: 128000, encoder: "chrome" }, bitrateMode: "variable", hardware: true },
+      "and the default is a hardware encoder at the variable mode");
   });
 
   test("reads its recording ended from the flag or the reader it is handed at every read, and running when it is handed no end", () => {

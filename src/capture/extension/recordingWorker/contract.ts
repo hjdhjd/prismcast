@@ -1,14 +1,14 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * contract.ts: What the capture extension's offscreen document and its recording workers share: the messages each sends the other, the loopback address both
- * dial, the texts of a failure between them, and the readers of a failure's text.
+ * contract.ts: What the capture extension's offscreen document and its recording workers share: the messages each sends the other, the builder of the encoders
+ * a started reply carries, the loopback address both dial, the texts of a failure between them, and the readers of a failure's text.
  *
  * Both of the extension's programs compile this module, the document's under the DOM library and the recording worker's under the worker library, so it imports
  * nothing but the protocol's types, reads no global of either realm, and names only types both libraries declare. The document creates a recording worker for
  * one recording, or for one capability question, and the two speak only in the messages stated here, each an object tagged by its type.
  */
 
-import type { CaptureHost, HardwareSupport, HardwareSupportQuery, RecordingSettings, ResolvedEncoder } from "../../protocol.ts";
+import type { CaptureHost, HardwareSupport, HardwareSupportQuery, RecordingSettings, ResolvedEncoder, VideoBitrateMode } from "../../protocol.ts";
 
 // The loopback address the host's server binds, held to the protocol's literal. The document dials it for its control connection and each recording worker for
 // its recording socket.
@@ -28,7 +28,7 @@ export const DOCUMENT_UNREADABLE_REQUEST_MESSAGE = "The capture extension's reco
 
 /**
  * A request the document posts to a recording worker. A start brings the recording's settings and the host's address, and the worker answers ready once its
- * socket is open and both encoder configurations are resolved. A feed then brings the two track processors' streams, transferred, which the worker's pumps read
+ * socket is open and its encoders are resolved. A feed then brings the two track processors' streams, transferred, which the worker's pumps read
  * from that moment. An end asks the worker to end the recording, which it answers with ended once its socket has closed. A capability question, asked of a worker
  * created for it alone, is answered with support.
  */
@@ -59,15 +59,14 @@ export type RecordingRequest = {
 };
 
 /**
- * A reply a recording worker posts to the document. Ready says the recording socket is open and both encoder configurations are resolved, so the streams can be
+ * A reply a recording worker posts to the document. Ready says the recording socket is open and its encoders are resolved, so the streams can be
  * transferred. Started says the first video key chunk has been handed to the frame writer. Failed carries the worker's own refusal or failure, posted only while
  * the start still waits and before ended. Ended says the recording has ended and its socket has closed, posted once, after which the document terminates the
  * worker. Support answers the capability question.
  */
 export type RecordingReply = { readonly type: "ready" } | {
 
-  // The encoder the worker resolved for the recording's video: the bitrate mode of the step the platform accepted, and whether that step preferred a hardware
-  // encoder.
+  // The encoders the worker resolved for the recording, as startedEncoder builds them.
   readonly encoder: ResolvedEncoder;
   readonly type: "started";
 } | {
@@ -81,6 +80,20 @@ export type RecordingReply = { readonly type: "ready" } | {
   readonly support: HardwareSupport;
   readonly type: "support";
 };
+
+/**
+ * Builds the encoders the started reply carries: for the video, the bitrate mode of the step the platform accepted and whether that step preferred a hardware
+ * encoder, and for the audio, the recording's plan as its start resolved it.
+ * @param options - The resolved encoders.
+ * @param options.audio - The recording's audio plan.
+ * @param options.step - The video encoder's accepted step: its acceleration and its bitrate mode.
+ * @returns The encoders.
+ */
+export function startedEncoder({ audio, step }: { audio: ResolvedEncoder["audio"]; step: { acceleration: HardwareAcceleration; bitrateMode: VideoBitrateMode } }):
+ResolvedEncoder {
+
+  return { audio, bitrateMode: step.bitrateMode, hardware: step.acceleration === "prefer-hardware" };
+}
 
 /**
  * Reads a failure's text, whichever shape it arrives in, so the host receives Chrome's own words.

@@ -61,7 +61,8 @@ interface Rig {
  */
 function createRig(options: { encoder?: ResolvedEncoder; startDestroyed?: boolean } = {}): Rig {
 
-  const { encoder = Object.freeze({ bitrateMode: "variable", hardware: true }), startDestroyed = false } = options;
+  const { encoder = Object.freeze<ResolvedEncoder>({ audio: { bitsPerSecond: 128000, encoder: "chrome" }, bitrateMode: "variable", hardware: true }),
+    startDestroyed = false } = options;
 
   const calls: RigCalls = { destroyCount: 0, order: [], stopCount: 0 };
   const errors = new EventEmitter();
@@ -849,12 +850,13 @@ describe("createCaptureSession - the resolved encoder", () => {
   test("reads the encoder its capture stream resolved as its own", () => {
 
     // The row's encoder differs from the rig's default in every member, so a session that answered a constant or the default reads another value.
-    const encoder: ResolvedEncoder = Object.freeze({ bitrateMode: "constant", hardware: false });
+    const encoder: ResolvedEncoder = Object.freeze<ResolvedEncoder>({ audio: { bitsPerSecond: 96000, encoder: "host" }, bitrateMode: "constant", hardware: false });
     const rig = createRig({ encoder });
     const session = createCaptureSession({ rawCaptureStream: rig.rawCaptureStream });
 
     assert.equal(session.encoder, rig.rawCaptureStream.encoder, "the session's encoder is the stream's");
-    assert.deepEqual(session.encoder, { bitrateMode: "constant", hardware: false }, "with the members the capture resolved");
+    assert.deepEqual(session.encoder, { audio: { bitsPerSecond: 96000, encoder: "host" }, bitrateMode: "constant", hardware: false },
+      "with the members the capture resolved");
   });
 });
 

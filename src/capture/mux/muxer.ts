@@ -17,17 +17,16 @@
  * init is out, and the muxer logs nothing about it, the consumer's own silence detection being what reads a stalled audio track. At the recording's end every
  * held fragment emits with every held sample.
  *
- * The muxer refuses what it cannot write truthfully - a frame that does not read as one, a sample ahead of its track's description, a sample whose timestamp
- * is earlier than its predecessor's - by destroying the stream with an Error naming the fault, which emits error and no end. A repeated description is ignored
- * and the first is kept, because the init is written once and a second init mid-stream is something the segmenter cannot read, and a sample whose timestamp
- * repeats its predecessor's is dropped and the first kept, because it carries no new time, with its report saying whether its bytes copy the kept predecessor's,
- * which tells a frame the capture delivered twice from a second encode. The start-skew frame settles startSkewMs and the video clock frame, whichever its method,
- * settles videoClock, so an owner that attaches after the recording started still reads each, and the muxer itself stays free of any logger. An audio gap frame
- * writes nothing to the readable side and is emitted as AUDIO_GAP_EVENT with its AudioGap instead, a video gap frame likewise as VIDEO_GAP_EVENT with its
- * VideoGap, a video rate frame as VIDEO_RATE_EVENT with its VideoRate, and a dropped repeat as SAMPLE_REPEAT_EVENT with its SampleRepeat, each an event where
- * the skew and the clock are promises because a recording can meet any number of them and has one skew and one clock, so an owner reads those that arrive once
- * its listener is attached. Each track's last sample frame is stamped on the recording's clock where its kind is read, so an owner can tell how long each
- * track has gone without a frame.
+ * The muxer refuses what it cannot write truthfully - a frame that does not read as one, uncompressed audio, a sample ahead of its track's description, a sample whose
+ * timestamp is earlier than its predecessor's - by destroying the stream with an Error naming the fault, which emits error and no end. A repeated description is ignored
+ * and the first is kept, because the init is written once and a second init mid-stream is something the segmenter cannot read, and a sample whose timestamp repeats its
+ * predecessor's is dropped and the first kept, because it carries no new time, with its report saying whether its bytes copy the kept predecessor's, which tells a frame
+ * the capture delivered twice from a second encode. The start-skew frame settles startSkewMs and the video clock frame, whichever its method, settles videoClock, so an
+ * owner that attaches after the recording started still reads each, and the muxer itself stays free of any logger. An audio gap frame writes nothing to the readable side
+ * and is emitted as AUDIO_GAP_EVENT with its AudioGap instead, a video gap frame likewise as VIDEO_GAP_EVENT with its VideoGap, a video rate frame as VIDEO_RATE_EVENT
+ * with its VideoRate, and a dropped repeat as SAMPLE_REPEAT_EVENT with its SampleRepeat, each an event where the skew and the clock are promises because a recording can
+ * meet any number of them and has one skew and one clock, so an owner reads those that arrive once its listener is attached. Each track's last sample frame is stamped on
+ * the recording's clock where its kind is read, so an owner can tell how long each track has gone without a frame.
  */
 
 import { SAMPLE_FRAME, readSampleFrame } from "./frames.ts";
@@ -135,12 +134,12 @@ export interface TrackArrivals {
 }
 
 /**
- * What a muxer is constructed with: the audio bitrate the esds declares, the recording's clock each track's sample arrival is stamped on, the codec string whose
- * family picks the video sample entry, the capture's surface the video track header and sample entry carry, and the mark the readable side buffers to.
+ * What a muxer is constructed with: the recording's clock each track's sample arrival is stamped on, the codec string whose family picks the video sample entry,
+ * the capture's surface the video track header and sample entry carry, and the mark the readable side buffers to. The audio bitrate the esds declares is the
+ * audio description frame's, so the init states the rate the audio's encoder made, whichever encoder made it.
  */
 export interface SampleMuxerOptions {
 
-  readonly audioBitsPerSecond: number;
   readonly clock: Clock;
   readonly codec: string;
   readonly height: number;
@@ -188,13 +187,13 @@ interface OpenFragment extends GroupOfPictures {
 
 /**
  * Creates a muxer for one recording.
- * @param options - The audio bitrate, the recording's clock, the codec string, the surface and the readable side's mark.
+ * @param options - The recording's clock, the codec string, the surface and the readable side's mark.
  * @returns The muxer.
  * @throws When the codec string names a family the muxer writes no sample entry for.
  */
 export function createSampleMuxer(options: SampleMuxerOptions): SampleMuxer {
 
-  const { audioBitsPerSecond, clock, height, width } = options;
+  const { clock, height, width } = options;
   const sampleEntry = videoSampleEntryOf(options.codec);
   const audio: Track = createTrack("audio");
   const video: Track = createTrack("video");
@@ -208,7 +207,8 @@ export function createSampleMuxer(options: SampleMuxerOptions): SampleMuxer {
   // When each track's last sample frame arrived, written as each one is read.
   const arrivals: { audio: number | null; video: number | null } = { audio: null, video: null };
 
-  let audioDescription: Buffer | null = null;
+  // The first audio description, kept with the bits per second its frame carried, and null until it arrives.
+  let audioDescription: { bitsPerSecond: number; config: Buffer } | null = null;
   let ended = false;
   let initWritten = false;
   let open: OpenFragment | null = null;
@@ -269,7 +269,8 @@ export function createSampleMuxer(options: SampleMuxerOptions): SampleMuxer {
     }
 
     initWritten = true;
-    muxer.push(writeInit({ audioBitsPerSecond, audioDescription, height, sampleEntry, videoDescription, width }));
+    muxer.push(writeInit({ audioBitsPerSecond: audioDescription.bitsPerSecond, audioDescription: audioDescription.config, height, sampleEntry, videoDescription,
+      width }));
     drain();
   };
 
@@ -299,7 +300,7 @@ export function createSampleMuxer(options: SampleMuxerOptions): SampleMuxer {
 
       case SAMPLE_FRAME.kinds.audioDescription: {
 
-        audioDescription ??= Buffer.from(frame.payload);
+        audioDescription ??= { bitsPerSecond: frame.durationUs, config: Buffer.from(frame.payload) };
         writeInitWhenReady();
 
         break;
@@ -312,6 +313,12 @@ export function createSampleMuxer(options: SampleMuxerOptions): SampleMuxer {
         muxer.emit(AUDIO_GAP_EVENT, gap);
 
         break;
+      }
+
+      // Uncompressed audio is the host's audio encoder's to encode, so a recording routes it there, and one reaching the muxer is a frame it cannot write.
+      case SAMPLE_FRAME.kinds.audioPcm: {
+
+        throw new Error("The recording sent uncompressed audio to the muxer, which writes encoded samples alone.");
       }
 
       case SAMPLE_FRAME.kinds.audioSample: {

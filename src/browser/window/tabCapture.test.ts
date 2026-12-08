@@ -1,9 +1,9 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * tabCapture.test.ts: Unit tests for PrismCast's acquisition of a tab capture. The recording itself is the capture module's, so what is asserted here is the
- * acquisition around it as a sequence of observable acts: the page's tab identified through the browser's capture extension, one start for that tab by id carrying
- * the caller's settings and clock, the one warning a refusal earns, and the one warning a start whose encoder settled on another bitrate mode earns beside the acquired
- * line naming that encoder.
+ * tabCapture.test.ts: Unit tests for PrismCast's acquisition of a tab capture. The recording itself is the capture module's, so what is asserted here is the acquisition
+ * around it as a sequence of observable acts: the page's tab identified through the browser's capture extension, one start for that tab by id carrying the caller's
+ * settings and clock and the deps' audio spawn function, the one warning a refusal earns, and the one warning a start whose encoder settled on another bitrate mode earns
+ * beside the acquired line naming that encoder.
  *
  * Everything is faked in this file rather than mocked at the loader, following the convention the bespoke page doubles in browser/tuning use: a capture module
  * whose lookup answers a browser double whose extension answers the window read a refusal takes, a recording start that records what it was asked for, a page
@@ -11,7 +11,7 @@
  */
 
 import type { Browser, Page } from "puppeteer-core";
-import type { CaptureBrowser, CaptureExtension, CaptureStream, ResolvedEncoder, StartTabCaptureOptions } from "../../capture/index.ts";
+import type { CaptureBrowser, CaptureExtension, CaptureStream, HostAudioChild, ResolvedEncoder, StartTabCaptureOptions } from "../../capture/index.ts";
 import type { CaptureStreamOptions, TabCaptureDeps } from "./tabCapture.ts";
 import { describe, test } from "node:test";
 import { CAPTURE_SOURCE_UNAVAILABLE_MESSAGE } from "../../types/index.ts";
@@ -44,7 +44,7 @@ const OPTIONS: CaptureStreamOptions = {
 
 // The encoder a recording double answers unless a row states its own. It honors the constant rate OPTIONS asks for, so only a row that states a refusal reaches
 // the mode warning.
-const ENCODER: ResolvedEncoder = Object.freeze({ bitrateMode: "constant", hardware: true });
+const ENCODER: ResolvedEncoder = Object.freeze<ResolvedEncoder>({ audio: { bitsPerSecond: 128000, encoder: "chrome" }, bitrateMode: "constant", hardware: true });
 
 // The warning a start whose encoder settled on another bitrate mode than the one asked for earns.
 const MODE_REFUSED_WARNING = "The encoder refused the constant bitrate mode for this capture, so it encodes at a variable bitrate.";
@@ -163,6 +163,9 @@ function makeDeps(fake: FakeCapture, { encoder = ENCODER, lookup, onIdentify, on
 
       return 42;
     },
+
+    // The recording double sends no uncompressed audio, so the spawn function a start carries is only ever compared, never called.
+    spawnAudioEncoder: async (): Promise<HostAudioChild> => { throw new Error("The capture module double spawns no audio encoder."); },
     startTabCapture: async (start: StartTabCaptureOptions): Promise<CaptureStream> => {
 
       fake.starts.push(start);
@@ -208,6 +211,19 @@ describe("acquireCaptureStream", () => {
     assert.equal(start.clock, clock, "the start reads the acquisition's clock");
     assert.equal(fake.identifications[0].signal, BOUND, "the identification runs under the caller's bound");
     assert.equal(start.signal, BOUND, "and so does the start");
+  });
+
+  test("hands the start the spawn function its recording starts the audio's FFmpeg child through", async () => {
+
+    // A recording whose Chrome has no AAC encoder starts its audio's encoder through this function, so the start carries the one the acquisition's deps name.
+    const fake = makeFakeCapture();
+    const page = makeFakePage();
+    const deps = makeDeps(fake);
+
+    await acquireCaptureStream(page.page, OPTIONS, { clock: new TestClock(), deps, signal: BOUND });
+
+    assert.equal(fake.starts.length, 1, "precondition: one start was made");
+    assert.equal(fake.starts[0]?.spawnAudioEncoder, deps.spawnAudioEncoder, "the start carries the deps' spawn function");
   });
 
   test("a source-unavailable refusal fails after a single start and logs the window state", async () => {
@@ -283,7 +299,8 @@ describe("acquireCaptureStream", () => {
     const debug = t.mock.method(LOG, "debug", () => undefined);
     const fake = makeFakeCapture();
     const page = makeFakePage();
-    const deps = makeDeps(fake, { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }) });
+    const deps = makeDeps(fake, { encoder: Object.freeze<ResolvedEncoder>({ audio: { bitsPerSecond: 128000, encoder: "chrome" }, bitrateMode: "variable",
+      hardware: true }) });
 
     const warnings = await captureWarnings(async () => {
 
@@ -303,7 +320,8 @@ describe("acquireCaptureStream", () => {
     const debug = t.mock.method(LOG, "debug", () => undefined);
     const fake = makeFakeCapture();
     const page = makeFakePage();
-    const deps = makeDeps(fake, { encoder: Object.freeze({ bitrateMode: "constant", hardware: false }) });
+    const deps = makeDeps(fake, { encoder: Object.freeze<ResolvedEncoder>({ audio: { bitsPerSecond: 128000, encoder: "chrome" }, bitrateMode: "constant",
+      hardware: false }) });
 
     const warnings = await captureWarnings(async () => {
 

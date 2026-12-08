@@ -17,8 +17,8 @@
  * establishment's question, settled by its capture probe, so this layer holds no retry policy of its own.
  */
 
-import type { CaptureStream, RecordingSettings } from "../../capture/index.ts";
-import { LOG, formatError, formatProseDuration, startTimer } from "../../utils/index.ts";
+import type { CaptureStream, HostAudioChild, HostAudioSpawn, HostAudioSpawnOptions, RecordingSettings } from "../../capture/index.ts";
+import { LOG, formatError, formatProseDuration, resolveFFmpegPath, spawnAacEncoder, startTimer } from "../../utils/index.ts";
 import { getCaptureExtension, startTabCapture } from "../../capture/index.ts";
 import { identifyTab, readWindows } from "./tabs.ts";
 import { CAPTURE_SOURCE_UNAVAILABLE_MESSAGE } from "../../types/index.ts";
@@ -37,12 +37,14 @@ export type CaptureStreamOptions = Omit<RecordingSettings, "hostClock" | "index"
 
 /**
  * The collaborators this module talks through, injected so a test can drive the whole acquisition without a browser or a listening socket: the capture module's
- * lookup and recording start, and the identification that names the page's tab.
+ * lookup and recording start, the identification that names the page's tab, and the spawn function the recording starts its audio's FFmpeg child through where
+ * Chrome has no AAC encoder.
  */
 export interface TabCaptureDeps {
 
   readonly getCaptureExtension: typeof getCaptureExtension;
   readonly identifyTab: typeof identifyTab;
+  readonly spawnAudioEncoder: HostAudioSpawn;
   readonly startTabCapture: typeof startTabCapture;
 }
 
@@ -86,8 +88,18 @@ class CaptureStartRefusedError extends Error {
   }
 }
 
-// The production collaborators.
-export const defaultTabCaptureDeps: TabCaptureDeps = { getCaptureExtension, identifyTab, startTabCapture };
+/* The production collaborators. The audio's spawn resolves the FFmpeg binary inside the call, which a recording makes at its first uncompressed buffer alone, so
+ * neither importing this module nor acquiring a capture whose Chrome encodes its audio probes for FFmpeg. The resolver is memoized, so every later recording
+ * reads the one resolution the boot's check made.
+ */
+export const defaultTabCaptureDeps: TabCaptureDeps = {
+
+  getCaptureExtension,
+  identifyTab,
+  spawnAudioEncoder: async (options: HostAudioSpawnOptions): Promise<HostAudioChild> => spawnAacEncoder({ ...options,
+    ffmpegBin: (await resolveFFmpegPath()) ?? "ffmpeg" }),
+  startTabCapture
+};
 
 // Acquisition.
 
@@ -122,7 +134,7 @@ export async function acquireCaptureStream(page: Page, options: CaptureStreamOpt
 
   try {
 
-    stream = await deps.startTabCapture({ ...capture, clock, settings: { ...options, tabId }, signal });
+    stream = await deps.startTabCapture({ ...capture, clock, settings: { ...options, tabId }, signal, spawnAudioEncoder: deps.spawnAudioEncoder });
   } catch(error) {
 
     /* Every rejection of the start becomes this acquisition's verdict here, normalized where it crosses from the browser, so a refusal that arrives as a bare
@@ -155,6 +167,18 @@ export async function acquireCaptureStream(page: Page, options: CaptureStreamOpt
   if(stream.encoder.bitrateMode !== options.bitrateMode) {
 
     LOG.warn("The encoder refused the constant bitrate mode for this capture, so it encodes at a variable bitrate.");
+  }
+
+  if(stream.encoder.audio.encoder === "host") {
+
+    LOG.debug("streaming:capture", "Capture audio encoded by FFmpeg at %d bps, Chrome refusing AAC at every rate asked.", stream.encoder.audio.bitsPerSecond);
+  }
+
+  // Chrome encodes at the nearest rate it accepts where it refuses the one asked for, as on Windows past 192 kbps, which earns a line of its own.
+  if(stream.encoder.audio.bitsPerSecond !== options.audioBitsPerSecond) {
+
+    LOG.debug("streaming:capture", "Capture audio encoded by Chrome at %d bps, the nearest rate it accepts to the %d bps asked for.",
+      stream.encoder.audio.bitsPerSecond, options.audioBitsPerSecond);
   }
 
   LOG.debug("timing:startup", "Capture acquired in %dms, encoding at a %s bitrate with %s.", acquisitionElapsed(), stream.encoder.bitrateMode,

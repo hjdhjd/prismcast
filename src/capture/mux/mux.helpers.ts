@@ -8,16 +8,21 @@
  * consumer reads - the tfhd's track id, the tfdt's version and decode time, and the trun's flags, data offset and per-sample entries.
  */
 
+import { SAMPLE_FRAME, writeSampleFrame } from "./frames.ts";
+import type { SampleFrameKind } from "./frames.ts";
 import type { SampleFrameLayout } from "../protocol.ts";
 
 // The frame kinds, the protocol's table as the suites spell it, held to the protocol's literals by satisfies as the recording worker's and the host's own tables are.
-export const FRAME_KIND = { audioDescription: 4, audioGap: 6, audioSample: 2, startSkew: 5, videoClockArrival: 9, videoClockBridge: 8, videoDescription: 3,
-  videoGap: 7, videoRate: 10, videoSample: 1 } as const satisfies SampleFrameLayout["kinds"];
+export const FRAME_KIND = { audioDescription: 4, audioGap: 6, audioPcm: 11, audioSample: 2, startSkew: 5, videoClockArrival: 9, videoClockBridge: 8,
+  videoDescription: 3, videoGap: 7, videoRate: 10, videoSample: 1 } as const satisfies SampleFrameLayout["kinds"];
 
 // A stand-in AVC decoder configuration record and AudioSpecificConfig. The muxer writes descriptions verbatim and reads nothing inside them, so their bytes need
 // only be recognizable in the output.
 export const VIDEO_DESCRIPTION = Buffer.from([ 0x01, 0x64, 0x00, 0x2a, 0xff, 0xe1, 0x00, 0x04, 0x67, 0x64, 0x00, 0x2a, 0x01, 0x00, 0x02, 0x68, 0xee ]);
 export const AUDIO_DESCRIPTION = Buffer.from([ 0x11, 0x90 ]);
+
+// The bits per second the audio description carries unless a suite states its own, which the muxer's esds declares.
+export const AUDIO_BITS_PER_SECOND = 128000;
 
 /**
  * One frame as a suite describes it. The times are in microseconds.
@@ -32,22 +37,33 @@ export interface FrameSpec {
 }
 
 /**
- * Writes one sample frame: the 20-byte header, then the payload.
+ * Writes one sample frame through the host's own writer: the 20-byte header, then the payload. A suite's kind is any byte, a refused one included, so it is
+ * handed to the writer as the kind it writes.
  * @param spec - The frame.
  * @returns The frame's bytes.
  */
 export function makeSampleFrame(spec: FrameSpec): Buffer {
 
-  const payload = spec.payload ?? Buffer.alloc(0);
-  const header = Buffer.alloc(20);
+  return writeSampleFrame({ durationUs: spec.durationUs ?? 0, key: spec.key ?? false, kind: spec.kind as SampleFrameKind, payload: spec.payload ?? Buffer.alloc(0),
+    timestampUs: spec.timestampUs ?? 0 });
+}
 
-  header.writeUInt8(spec.kind, 0);
-  header.writeUInt8(spec.key ? 1 : 0, 1);
-  header.writeBigInt64BE(BigInt(spec.timestampUs ?? 0), 4);
-  header.writeUInt32BE(spec.durationUs ?? 0, 12);
-  header.writeUInt32BE(payload.length, 16);
+/**
+ * Writes an uncompressed audio frame as the recording worker sends one: its samples, its sample rate in the duration field and its channel count in the key byte.
+ * @param options - The frame.
+ * @param options.channels - The buffer's channel count.
+ * @param options.sampleRate - The buffer's sample rate in hertz.
+ * @param options.samples - The buffer's samples, interleaved little-endian 32-bit floats.
+ * @param options.timestampUs - The buffer's capture timestamp.
+ * @returns The frame.
+ */
+export function pcmFrame({ channels, sampleRate, samples, timestampUs }: { channels: number; sampleRate: number; samples: Buffer; timestampUs: number }): Buffer {
 
-  return Buffer.concat([ header, payload ]);
+  const frame = makeSampleFrame({ durationUs: sampleRate, kind: FRAME_KIND.audioPcm, payload: samples, timestampUs });
+
+  frame.writeUInt8(channels, SAMPLE_FRAME.keyOffset);
+
+  return frame;
 }
 
 /**
@@ -74,13 +90,14 @@ export function audioFrame(timestampUs: number, durationUs = 0): Buffer {
 }
 
 /**
- * The video and audio description frames, video first.
+ * The video and audio description frames, video first, the audio description carrying its encoder's bits per second in its duration field.
+ * @param audioBitsPerSecond - The bits per second the audio description carries. AUDIO_BITS_PER_SECOND by default.
  * @returns The frames.
  */
-export function descriptionFrames(): Buffer[] {
+export function descriptionFrames(audioBitsPerSecond = AUDIO_BITS_PER_SECOND): Buffer[] {
 
-  return [ makeSampleFrame({ kind: FRAME_KIND.videoDescription, payload: VIDEO_DESCRIPTION }), makeSampleFrame({ kind: FRAME_KIND.audioDescription,
-    payload: AUDIO_DESCRIPTION }) ];
+  return [ makeSampleFrame({ kind: FRAME_KIND.videoDescription, payload: VIDEO_DESCRIPTION }), makeSampleFrame({ durationUs: audioBitsPerSecond,
+    kind: FRAME_KIND.audioDescription, payload: AUDIO_DESCRIPTION }) ];
 }
 
 /**

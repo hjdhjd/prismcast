@@ -23,6 +23,7 @@ import { describe, test } from "node:test";
 import { makeNativeIdentity, makeRegistryEntry } from "./streaming/registry.helpers.ts";
 import type { ExitSequenceDeps } from "./exitSequence.ts";
 import type { FMP4SegmenterResult } from "./streaming/packaging/fmp4Segmenter.ts";
+import type { ResolvedEncoder } from "./capture/index.ts";
 import type { ResumeStreamData } from "./streaming/packaging/hlsResume.ts";
 import type { Server } from "node:http";
 import assert from "node:assert/strict";
@@ -255,7 +256,8 @@ StreamRegistryEntry {
   const identity: CaptureStreamIdentity = {
 
     captureCodec: null,
-    captureSession: makeCaptureSessionDouble({ encoder: Object.freeze({ bitrateMode: "variable", hardware: false }), segmenter: segmenter ? fake : null }),
+    captureSession: makeCaptureSessionDouble({ encoder: Object.freeze<ResolvedEncoder>({ audio: { bitsPerSecond: 128000, encoder: "chrome" }, bitrateMode: "variable",
+      hardware: false }), segmenter: segmenter ? fake : null }),
     hardwareAccelerated: false,
     mode: "capture"
   };

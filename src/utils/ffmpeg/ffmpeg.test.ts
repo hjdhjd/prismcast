@@ -5,21 +5,21 @@
  * 1. probeFFmpegPath - the pure path-resolution algorithm. Tested by passing inline FFmpegContext literals that fake the platform, filesystem, home directory,
  *    probe results, and the bundled FFmpeg path. No real spawn, no real fs, no real platform check.
  *
- * 2. buildMpegTsRemuxerArgs - the pure argv builder. Tested by inspecting the returned array for the exact flag positions and values the MPEG-TS path
- *    depends on.
+ * 2. buildMpegTsRemuxerArgs and buildAacEncoderArgs - the pure argv builders. Tested by inspecting the returned arrays for the exact flag positions and values
+ *    the MPEG-TS path and the capture's host audio encoding depend on.
  *
  * 3. probePrerollFFmpegPath - the preroll-specific resolution order (bundled, then system PATH, never Channels DVR), same context-injection style.
  *
  * 4. classifyFfmpegExit - the pure exit-code and signal classifier. Tested by calling it directly with synthetic (code, signal, label) combinations.
  *
- * The spawner, spawnMpegTsRemuxer, drives a real subprocess and is not exercised here - it is a thin wrapper around the spawn() primitive plus the arg builder
- * above. Their integration with the real FFmpeg binary belongs in end-to-end coverage.
+ * The spawners, spawnMpegTsRemuxer and spawnAacEncoder, drive a real subprocess and are not exercised here - each is a thin wrapper around the spawn() primitive
+ * plus its arg builder above. Their integration with the real FFmpeg binary belongs in end-to-end coverage.
  *
  * resolveFFmpegPath, resolvePrerollFFmpegPath, and isFFmpegAvailable are the production-cached singletons that probe the real filesystem; they offer no way for
  * tests to substitute their dependencies and take no parameters because their caching contract is intentionally sealed.
  */
 
-import { buildMpegTsRemuxerArgs, classifyFfmpegExit, probeFFmpegPath, probePrerollFFmpegPath } from "./ffmpeg.ts";
+import { buildAacEncoderArgs, buildMpegTsRemuxerArgs, classifyFfmpegExit, probeFFmpegPath, probePrerollFFmpegPath } from "./ffmpeg.ts";
 import { describe, test } from "node:test";
 import type { FFmpegContext } from "./ffmpeg.ts";
 import assert from "node:assert/strict";
@@ -469,4 +469,21 @@ describe("buildMpegTsRemuxerArgs", () => {
     // result locally.
     assert.deepEqual(buildMpegTsRemuxerArgs(), buildMpegTsRemuxerArgs());
   });
+});
+
+describe("buildAacEncoderArgs", () => {
+
+  test("reads float samples at the capture's rate and channels from stdin after the shared input flags, and writes AAC-LC ADTS at the asked rate in 48 kHz stereo",
+    () => {
+
+      // The input's own rate and channel count come in, so a tab capturing 44.1 kHz mono is resampled to the 48 kHz stereo the capture's audio track declares.
+      // The shared input flags carry the probing bound, and no -fflags nobuffer joins them, because that flag drops audio.
+      assert.deepEqual(buildAacEncoderArgs({ bitsPerSecond: 256000, channels: 1, sampleRate: 44100 }), [
+
+        "-hide_banner", "-nostats", "-loglevel", "warning", "-fflags", "+discardcorrupt", "-err_detect", "ignore_err", "-probesize", "16384",
+        "-f", "f32le", "-ar", "44100", "-ac", "1", "-i", "pipe:0",
+        "-c:a", "aac", "-b:a", "256000", "-ar", "48000", "-ac", "2",
+        "-f", "adts", "-flush_packets", "1", "pipe:1"
+      ]);
+    });
 });

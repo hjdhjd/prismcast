@@ -69,18 +69,18 @@ export interface HostClockReading {
 export type VideoClockMethod = "arrival" | "bridge";
 
 /**
- * One recording's settings. The index names the recording on the host's server and in the capture extension, the tab id names the tab Chrome captures, and the
- * rest configure the encoders. The codec is the WebCodecs codec string the video encoder is configured with, an avc1. or an hvc1. string naming its profile and
- * level, and the audio is AAC-LC at audioBitsPerSecond. frameRate is the rate the host asks for, the video encoder's starting rate and the ceiling of every
- * retune: the recording worker measures the rate the tab delivers and holds the encoder to it, no lower than minFrameRate. minFrameRate is the lowest rate the
- * recording worker may retune the video encoder to, the host's floor: half the rate asked for where the host allows a retune, and frameRate itself where it
- * wants none. keyFrameIntervalUs is the media time between keyframes in microseconds rather than a frame count, because a frame count would scale with the rate
- * the tab delivers, which can sit well under the frame rate asked for. shedBoundFrames is the video encoder's queue depth past which an arriving frame is dropped
- * unencoded, so an encoder that falls behind the tab sheds frames rather than holding the capture back. videoConstraints is required because it is the only
- * thing tying the encoder to the emulated surface, and a recording made without it would compose whatever the window was presenting. bitrateMode is the rate
- * control the video encoder is asked for first: the recording worker falls back to variable where the platform refuses it, and answers the mode it configured
- * on the start's reply. hostClock is the host's clock reading at the recording's start, which the recording worker places the video's timestamps on its own
- * clock by.
+ * One recording's settings. The index names the recording on the host's server and in the capture extension, the tab id names the tab Chrome captures, and the rest
+ * configure the encoders. The codec is the WebCodecs codec string the video encoder is configured with, an avc1. or an hvc1. string naming its profile and level, and
+ * audioBitsPerSecond is the rate asked of the AAC-LC the audio is encoded as, by Chrome at that rate or the nearest it accepts, and by the host at that rate where Chrome
+ * accepts none. frameRate is the rate the host asks for, the video encoder's starting rate and the ceiling of every retune: the recording worker measures the rate the
+ * tab delivers and holds the encoder to it, no lower than minFrameRate. minFrameRate is the lowest rate the recording worker may retune the video encoder to, the host's
+ * floor: half the rate asked for where the host allows a retune, and frameRate itself where it wants none. keyFrameIntervalUs is the media time between keyframes in
+ * microseconds rather than a frame count, because a frame count would scale with the rate the tab delivers, which can sit well under the frame rate asked for.
+ * shedBoundFrames is the video encoder's queue depth past which an arriving frame is dropped unencoded, so an encoder that falls behind the tab sheds frames rather than
+ * holding the capture back. videoConstraints is required because it is the only thing tying the encoder to the emulated surface, and a recording made without it would
+ * compose whatever the window was presenting. bitrateMode is the rate control the video encoder is asked for first: the recording worker falls back to variable where the
+ * platform refuses it, and answers the mode it configured on the start's reply. hostClock is the host's clock reading at the recording's start, which the recording
+ * worker places the video's timestamps on its own clock by.
  */
 export interface RecordingSettings {
 
@@ -99,11 +99,14 @@ export interface RecordingSettings {
 }
 
 /**
- * The encoder the recording worker resolved for a recording's video: the bitrate mode it configured, and whether the configuration it accepted preferred a hardware
- * encoder, which VideoEncoder.isConfigSupported accepts only where one exists, as HardwareSupport.hardware reads.
+ * The encoders the recording worker resolved for a recording. For its video: the bitrate mode it configured, and whether the configuration it accepted preferred
+ * a hardware encoder, which VideoEncoder.isConfigSupported accepts only where one exists, as HardwareSupport.hardware reads. For its audio: the bits per second
+ * the AAC is encoded at, the rate asked for or the nearest Chrome accepts, and whether Chrome encodes it, or the host does at the rate asked for because
+ * Chrome's AudioEncoder refused AAC at every rate it was asked, in which case the recording worker sends the audio uncompressed.
  */
 export interface ResolvedEncoder {
 
+  readonly audio: { readonly bitsPerSecond: number; readonly encoder: "chrome" | "host" };
   readonly bitrateMode: VideoBitrateMode;
   readonly hardware: boolean;
 }
@@ -119,9 +122,11 @@ export interface ResolvedEncoder {
  *   the encoder reported with its first chunk (an avcC or hvcC record for video, the AudioSpecificConfig for audio), the start skew is sent once with an empty
  *   payload, a video clock frame is sent once per recording when the recording worker decides the video's clock, ahead of every video chunk, its kind naming
  *   the method that placed it and its payload empty, an audio gap frame is sent once per gap the audio pump met in its buffers' capture timestamps, a video gap
- *   frame is sent once per pause the video pump met in its frames' capture timestamps, each gap frame's payload empty too, and a video rate frame is sent at the
- *   first settlement of the measured rate and on each retune of the video encoder's frame rate, its payload empty too.
- * - byte keyOffset: 1 for a video key chunk, 0 otherwise.
+ *   frame is sent once per pause the video pump met in its frames' capture timestamps, each gap frame's payload empty too, a video rate frame is sent at the
+ *   first settlement of the measured rate and on each retune of the video encoder's frame rate, its payload empty too, and an uncompressed audio frame carries
+ *   one buffer of the tab's audio, or one slice of the silence filling a gap, in place of the audio samples of a recording whose audio the host encodes, its
+ *   payload the buffer's samples interleaved as little-endian 32-bit floats, the order FFmpeg's f32le reads, unlike the header's big-endian integers.
+ * - byte keyOffset: 1 for a video key chunk, the channel count for an uncompressed audio frame, 0 otherwise.
  * - bytes timestampOffset to timestampOffset + 7: the chunk's timestamp in microseconds as a signed 64-bit big-endian integer. For the start skew it is the
  *   signed difference, in microseconds on the recording worker's own clock, between its first read of the audio stream and its first read of the video stream,
  *   which the recording worker receives together, so media queued ahead of them is read at once and the skew reads compressed toward zero by that hop.
@@ -129,10 +134,11 @@ export interface ResolvedEncoder {
  *   frame's arrival less its capture time as the reading places it, the figure the recording worker's plausibility window judged. For an audio gap it is the signed gap
  *   in microseconds, the arriving buffer's capture timestamp less the one expected from its predecessor. For a video gap it is the pause in microseconds, the
  *   arriving frame's capture timestamp less its predecessor's. For a video rate frame it is the frames a second the encoder runs at, the rate it settled on or
- *   was reconfigured to.
+ *   was reconfigured to. For an uncompressed audio frame it is the buffer's capture timestamp.
  * - bytes durationOffset to durationOffset + 3: the chunk's duration in microseconds as an unsigned 32-bit big-endian integer, 0 when the encoder gave none. For
- *   an audio gap it is the microseconds of silence the pump inserted ahead of that buffer, 0 when it inserted none, for a video rate frame it is the frames a
- *   second the tab delivered over the window that decided the report, and for a video gap or a video clock frame it is 0.
+ *   an audio description it is the bits per second its encoder encodes at, for an uncompressed audio frame the buffer's sample rate in hertz, for an audio gap
+ *   the microseconds of silence the pump inserted ahead of that buffer, 0 when it inserted none, for a video rate frame the frames a second the tab delivered
+ *   over the window that decided the report, and for a video description, a video gap or a video clock frame it is 0.
  * - bytes payloadLengthOffset to payloadLengthOffset + 3: the payload's length as an unsigned 32-bit big-endian integer.
  * - bytes headerLength onward: the payload. The bytes between the key flag and the timestamp are zero.
  */
@@ -146,6 +152,7 @@ export interface SampleFrameLayout {
 
     readonly audioDescription: 4;
     readonly audioGap: 6;
+    readonly audioPcm: 11;
     readonly audioSample: 2;
     readonly startSkew: 5;
     readonly videoClockArrival: 9;
@@ -206,8 +213,8 @@ export type DocumentRequest = { readonly index: number; readonly target: "offscr
 export type DocumentReply = { readonly error: string; readonly ok: false } | { readonly ok: true };
 
 /**
- * The document's answer to a start, which the worker turns into the start's outcome: the encoder the recording worker resolved for the recording's video, or the
- * text of the failure exactly as Chrome raised it. It is a type of its own for the reason SupportReply is, so each reply's ok tag tells exactly two outcomes apart.
+ * The document's answer to a start, which the worker turns into the start's outcome: the encoders the recording worker resolved for the recording, or the text
+ * of the failure exactly as Chrome raised it. It is a type of its own for the reason SupportReply is, so each reply's ok tag tells exactly two outcomes apart.
  */
 export type StartReply = { readonly error: string; readonly ok: false } | { readonly encoder: ResolvedEncoder; readonly ok: true };
 

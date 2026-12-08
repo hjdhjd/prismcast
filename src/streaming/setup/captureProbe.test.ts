@@ -126,9 +126,10 @@ async function launchBrowser(): Promise<LaunchedBrowser> {
 
       if(source.includes("startCapture")) {
 
+        const encoder: ResolvedEncoder = Object.freeze<ResolvedEncoder>({ audio: { bitsPerSecond: 128000, encoder: "chrome" }, bitrateMode: "variable", hardware: true });
         const held = Promise.withResolvers<ResolvedEncoder>();
 
-        starts.push({ release: (): void => { held.resolve(Object.freeze({ bitrateMode: "variable", hardware: true })); }, settings: argument as RecordingSettings });
+        starts.push({ release: (): void => { held.resolve(encoder); }, settings: argument as RecordingSettings });
 
         return held.promise;
       }

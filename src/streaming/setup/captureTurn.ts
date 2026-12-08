@@ -35,9 +35,10 @@ export function countCaptureWaiters(): number {
 
 // The bound on how long the capture extension may take to confirm a recording stopped, after a raw capture stream is destroyed and before the owning page is
 // closed. Destroying the stream sends the stop request; the extension answers by closing its socket once its encoders have closed without a flush, its tracks
-// have stopped and its pending sends have drained, and that answer is what CaptureStream.stopped carries. The stop has to land while the browser is still
-// connected, or Chrome's tabCapture state lingers and the next acquisition draws "Cannot capture a tab with an active stream". The ceiling bounds the case
-// where the answer can never arrive - a browser that is already gone - so a page close is never held hostage to it.
+// have stopped and its pending sends have drained, and that answer is what CaptureStream.stopped carries. The destroy also kills the FFmpeg child of a host
+// audio encoder, so a capture whose audio the host encodes adds nothing to the wait. The stop has to land while the browser is still connected, or Chrome's
+// tabCapture state lingers and the next acquisition draws "Cannot capture a tab with an active stream". The ceiling bounds the case where the answer can never
+// arrive - a browser that is already gone - so a page close is never held hostage to it.
 export const STOP_RECORDING_CEILING_MS = 3000;
 const STOP_RECORDING_CEILING_MESSAGE = "The capture extension did not confirm the recording stopped in time.";
 

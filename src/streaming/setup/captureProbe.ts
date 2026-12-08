@@ -237,6 +237,12 @@ async function attemptCaptureProbe(browser: Browser, mode: CaptureProbeMode, clo
 
       LOG.info("Capture system verified successfully.");
 
+      // A launch whose Chrome encodes no AAC sends every capture's audio to FFmpeg, so each launch gate that finds it so says it once.
+      if(stream.encoder.audio.encoder === "host") {
+
+        LOG.info("Capture audio is encoded by FFmpeg on this system.");
+      }
+
       return null;
     }
 

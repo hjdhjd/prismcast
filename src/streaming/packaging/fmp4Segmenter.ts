@@ -23,9 +23,10 @@ import { keyFrameIntervalSecondsFor } from "../codec.ts";
 import { systemClock } from "homebridge-plugin-utils";
 
 /* This module transforms the capture's fragmented MP4 into HLS fMP4 segments. The overall flow is: (1) receive fMP4 data from the capture stream, which the
- * capture module muxes from the capture extension's encoded samples (the configured capture codec, H.264 or HEVC per codec.ts, paired with AAC audio, one
- * fragment per group of pictures), (2) parse MP4 box structure to identify ftyp + moov (initialization segment) and
- * moof + mdat pairs (media fragments), (3) store init segment and accumulate media fragments into segments, and (4) generate and update the m3u8 playlist.
+ * capture module muxes from the recording's encoded samples (the configured capture codec, H.264 or HEVC per codec.ts, paired with AAC audio, Chrome's or,
+ * where Chrome has no AAC encoder, the host's FFmpeg child's, one fragment per group of pictures), (2) parse MP4 box structure to identify ftyp + moov
+ * (initialization segment) and moof + mdat pairs (media fragments), (3) store init segment and accumulate media fragments into segments, and (4) generate
+ * and update the m3u8 playlist.
  *
  * Keyframe detection is available for diagnostics through the streaming:segmenter debug category. While the category is on, each moof's traf/trun sample flags
  * are parsed (ISO 14496-12) to determine whether fragments start with sync samples (keyframes), which is useful for diagnosing frozen screen issues in

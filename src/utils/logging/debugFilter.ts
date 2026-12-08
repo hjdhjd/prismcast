@@ -170,7 +170,8 @@ export const DEBUG_CATEGORIES: readonly DebugCategory[] = [
     "and task time readings every five minutes." },
   { category: "retry", description: "Retry attempts, page-closed aborts." },
   { category: "streaming:capture", description: "Capture pipeline: audio input gaps and the silence inserted for them, video input pauses, samples dropped " +
-    "for a repeated timestamp, the frame rate the video encoder settles on, the machine's load beside an audio gap or audio-video drift warning, and how long " +
+    "for a repeated timestamp, the capture audio FFmpeg encodes where Chrome has no AAC encoder, the rate Chrome encodes audio at where it differs from the " +
+    "one asked, the frame rate the video encoder settles on, the machine's load beside an audio gap or audio-video drift warning, and how long " +
     "each track has gone without a frame at a segment stall." },
   { category: "streaming:ffmpeg", description: "FFmpeg stderr output, pipe errors." },
   { category: "streaming:hls", description: "HLS segment storage, page close errors." },
