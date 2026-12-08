@@ -169,6 +169,12 @@ export function setupHdhrEndpoints(app: Express, boundPort: () => number): void 
     const mainBaseUrl = "http://" + hostname + ":" + String(CONFIG.server.port);
     const channelMap = buildChannelMap();
 
+    /* The codec fields are fixed labels rather than a reading of each channel's stream. SiliconDust's HTTP API documents neither field, and of the clients that
+     * read a lineup, Jellyfin and Emby take them as the stream's stated codecs only until their own probe of the stream replaces them, Channels DVR stores
+     * them, and Kodi and tvheadend ignore them...what Plex does with them is not known. The stream is the authority on its own codecs: the MPEG-TS route copies
+     * a capture's video, H.264 or HEVC, with its AAC audio, and a native relay carries its source's. The labels stay fixed because Plex, the client this lineup
+     * serves, plays under them, and a label that followed the capture codec would be an input to Plex that no measurement covers.
+     */
     const lineup = channelMap.map((entry) => ({
 
       AudioCodec: "AAC",
