@@ -99,8 +99,10 @@ RUN sed -i 's/^Components: main$/Components: main contrib non-free non-free-firm
     vainfo \
     && rm -rf /var/lib/apt/lists/*
 
-# Install PrismCast globally from npm.
-RUN npm install -g prismcast
+# Install PrismCast globally from npm. A release build passes the version its tag names, so the image always holds the version it is tagged with, and a version the
+# registry does not serve fails the build rather than packaging the release before it. A build that passes none installs the latest release.
+ARG PRISMCAST_VERSION=latest
+RUN npm install -g prismcast@${PRISMCAST_VERSION}
 
 # Install the Chrome wrapper that passes --no-sandbox for container environments and enables Intel VA-API hardware video encoding.
 COPY docker/chrome-no-sandbox.sh /usr/local/bin/chrome-no-sandbox

@@ -57,6 +57,10 @@ jobs:
       - name: Build and push Docker image.
         uses: docker/build-push-action@v7
         with:
+
+          # A release installs the version its tag names, and a manual build installs the latest release.
+          build-args: |
+            PRISMCAST_VERSION=${{ github.event_name == 'release' && steps.version.outputs.VERSION || 'latest' }}
           context: .
           push: true
           tags: |
@@ -79,30 +83,22 @@ jobs:
         id: version
         run: echo "VERSION=${GITHUB_REF#refs/tags/v}" >> $GITHUB_OUTPUT
 
-      - name: Wait for npm registry and compute sha256.
+      - name: Download the published tarball and compute sha256.
         id: npm
         run: |
           VERSION="${{ steps.version.outputs.VERSION }}"
-          TARBALL_URL="https://registry.npmjs.org/prismcast/-/prismcast-${VERSION}.tgz"
 
-          # Poll until the tarball is available (npm publish propagation delay).
-          for i in $(seq 1 12); do
-            STATUS=$(curl -s -o /dev/null -w "%{http_code}" "$TARBALL_URL")
-            if [ "$STATUS" = "200" ]; then
-              break
-            fi
-            echo "Waiting for npm tarball (attempt $i/12)..."
-            sleep 5
-          done
+          # The publish job ends only once the registry lists the version, so the tarball is downloaded once, with no polling ahead of it. A download that fails stops
+          # the job rather than being hashed, and the file is held to the checksum the registry publishes for the version before the formula takes its hash.
+          URL=$(npm view "prismcast@${VERSION}" dist.tarball)
+          EXPECTED=$(npm view "prismcast@${VERSION}" dist.shasum)
 
-          if [ "$STATUS" != "200" ]; then
-            echo "::error::npm tarball not available after 60 seconds."
-            exit 1
-          fi
+          curl -fsSL --retry 5 --retry-delay 10 "$URL" -o prismcast.tgz
+          echo "${EXPECTED}  prismcast.tgz" | sha1sum -c -
 
-          SHA256=$(curl -sL "$TARBALL_URL" | sha256sum | awk '{print $1}')
+          SHA256=$(sha256sum prismcast.tgz | cut -d " " -f 1)
           echo "SHA256=${SHA256}" >> $GITHUB_OUTPUT
-          echo "URL=${TARBALL_URL}" >> $GITHUB_OUTPUT
+          echo "URL=${URL}" >> $GITHUB_OUTPUT
 
       - name: Update Homebrew formula.
         env:
