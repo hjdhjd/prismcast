@@ -37,6 +37,32 @@ function syncSleep(ms: number): void {
 }
 
 /**
+ * Sends SIGKILL to a Chrome main's process group, the SIGKILL rung of the sweep and of the teardown alike. Puppeteer launches Chrome as the leader of its own
+ * process group, and a negative pid addresses only that group, never PrismCast's own. A SIGKILL ends the main before it can end its helpers, so the rung signals
+ * the group and ends them with it, where SIGTERM goes to the main alone, which then ends its helpers itself. A group signal that throws, as one to a pid that
+ * leads no group does, falls back to the main alone, as does every SIGKILL on Windows, where a negative pid addresses no group.
+ * @param pid - The Chrome main's process ID, which is its process group's ID.
+ * @param killMain - Sends SIGKILL to the main alone.
+ */
+function killChromeGroup(pid: number, killMain: () => void): void {
+
+  if(process.platform !== "win32") {
+
+    try {
+
+      process.kill(-pid, "SIGKILL");
+
+      return;
+    } catch {
+
+      // The group could not be signalled, so the main alone is, below.
+    }
+  }
+
+  killMain();
+}
+
+/**
  * Reports whether a process's command line runs Chrome on the given profile directory: the first stage of the kill filter and of the holder test, so they agree
  * on which processes are on the profile.
  * @param commandLine - The process's command line as the OS reports it.
@@ -126,8 +152,8 @@ export function findProfileHolder(processes: readonly ProcessInfo[], profileDir:
  * The termination strategy escalates from SIGTERM to SIGKILL, the same escalation the teardown falls back to once Chrome's own close has not ended it. The sweep
  * holds no DevTools connection to ask Chrome to close over, so the signals are all it has. On macOS and Linux, SIGTERM first lets Chrome commit its
  * preferences and record its session as ended rather than crashed, and Chrome then ends at once, without the cookie store's final commit; on Windows, SIGTERM is
- * as abrupt as SIGKILL. If Chrome does not exit within the SIGTERM wait, SIGKILL is sent as a fallback. The order matters most from the process exit handler,
- * where Chrome may still be running normally (e.g., after a capture probe timeout).
+ * as abrupt as SIGKILL. If Chrome does not exit within the SIGTERM wait, SIGKILL is sent to its process group as a fallback, ending the helpers with the main.
+ * The order matters most from the process exit handler, where Chrome may still be running normally (e.g., after a capture probe timeout).
  *
  * The ownership filter and the holder test together make this function safe to call from any context, including a rejected-duplicate startup's exit handler: a
  * duplicate that never spawned Chrome finds nothing matching its ownership criteria, signals nothing, and leaves the profile's lock files to the live Chrome
@@ -158,12 +184,13 @@ export function killStaleChrome(): void {
 
       if(!waitForChromeExit(pid, { pollIntervalMs: POLL_INTERVAL_MS, timeoutMs: TERM_WAIT_MS })) {
 
-        // SIGTERM didn't work. Escalate to SIGKILL. Orphaned Chrome processes (from a crashed parent or previous container) may not respond to SIGTERM.
+        // SIGTERM didn't work. Escalate to SIGKILL on Chrome's process group, so the helpers end with the main. Orphaned Chrome processes (from a crashed parent
+        // or previous container) may not respond to SIGTERM.
         LOG.debug("browser:lifecycle", "Chrome did not exit after SIGTERM. Escalating to SIGKILL.");
 
         try {
 
-          process.kill(pid, "SIGKILL");
+          killChromeGroup(pid, () => process.kill(pid, "SIGKILL"));
         } catch(_error) {
 
           // ESRCH - Chrome exited between the poll check and the kill call.
@@ -304,8 +331,8 @@ const chromeTeardowns = new WeakMap<Browser, Promise<void>>();
  *
  * A Chrome whose DevTools connection is live is first asked to close through its own shutdown (gracefulClose.ts), which commits its pending writes and removes its
  * profile lock files. Only a close that does not end Chrome within its bound, or a Chrome whose connection is already gone, falls back to the signal ladder:
- * SIGTERM, and then SIGKILL, each with a bounded wait. A Chrome that has already exited costs no wait at all. Chrome's exit is detected through Puppeteer's
- * ChildProcess handle and its `exit` event, rather than through Puppeteer's own close or disconnect, or a poll:
+ * SIGTERM to the main, and then SIGKILL to Chrome's process group, each with a bounded wait. A Chrome that has already exited costs no wait at all. Chrome's exit
+ * is detected through Puppeteer's ChildProcess handle and its `exit` event, rather than through Puppeteer's own close or disconnect, or a poll:
  *
  * - browser.close() sends CDP Browser.close and waits for Chrome's process to exit, with no bound of its own on that wait.
  * - browser.disconnect() drops the DevTools connection instantly but orphans Chrome as a Node child process, creating a zombie that process.kill(pid, 0) cannot detect.
@@ -369,10 +396,11 @@ async function endChromeInstance(browser: Browser, clock: Clock): Promise<void> 
 
       if(!exitedAfterTerm) {
 
-        // SIGTERM didn't work within the bound. Escalate to SIGKILL. A wedged or hung Chrome can fail to exit on SIGTERM within the bound.
+        // SIGTERM didn't work within the bound. Escalate to SIGKILL on Chrome's process group, so the helpers end with the main. A wedged or hung Chrome can fail
+        // to exit on SIGTERM within the bound.
         LOG.debug("browser:lifecycle", "Chrome did not exit after SIGTERM. Escalating to SIGKILL.");
 
-        chromeProcess.kill("SIGKILL");
+        killChromeGroup(chromeProcess.pid, () => chromeProcess.kill("SIGKILL"));
 
         // The same exit promise serves the second wait: if it already resolved, this returns its value immediately.
         await boundedWait(exited, KILL_WAIT_MS, { clock });

@@ -25,8 +25,8 @@ export interface ProcessInfo {
   // The process ID. Stable for the lifetime of the process.
   readonly pid: number;
 
-  // The parent process ID at the moment of enumeration. After the parent dies, the kernel reparents the child to the init process (PID 1 on Linux/macOS,
-  // distinct system process on Windows); a ppid that points at a dead PID or at init signals an orphan.
+  // The parent process ID at the moment of enumeration. A process that adopts an orphan, such as init, is alive, so only a ppid naming a dead process marks an
+  // orphan.
   readonly ppid: number;
 }
 

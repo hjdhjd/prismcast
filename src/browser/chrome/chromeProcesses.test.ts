@@ -11,7 +11,7 @@
  */
 
 import { KILL_WAIT_MS, TERM_WAIT_MS, cleanStaleProfileFiles, findChromeProcessesUsingProfile, findProfileHolder, waitForChromeExit } from "./chromeProcesses.ts";
-import { describe, test } from "node:test";
+import { describe, mock, test } from "node:test";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { makeChildProcessDouble, withTempDir } from "../../testing.helpers.ts";
 import type { Browser } from "puppeteer-core";
@@ -72,18 +72,17 @@ describe("findChromeProcessesUsingProfile", () => {
     assert.deepEqual(findChromeProcessesUsingProfile(processes, "/home/x/.prismcast/chromedata", 50, aliveSet(new Set([999]))), []);
   });
 
-  test("includes orphaned Chrome whose parent is no longer alive", () => {
+  test("includes a Chrome whose parent is dead and excludes one whose parent is a live init", () => {
 
-    // A previous PrismCast died without killing its Chrome. The OS reparented Chrome to init (or it has a dead-PID parent on Windows). We launched fresh and
-    // claimed the instance slot; this orphan needs to go before we spawn our own Chrome.
+    // A Chrome whose process table row still names its dead parent is an orphan, and ours to end. A Chrome whose parent is init reads as init's, because init
+    // is alive and is not us, so the filter leaves it alone.
     const processes = [
 
-      { commandLine: "/usr/bin/chrome --user-data-dir=/home/x/.prismcast/chromedata", pid: 100, ppid: 1 }
+      { commandLine: "/usr/bin/chrome --user-data-dir=/home/x/.prismcast/chromedata", pid: 100, ppid: 999 },
+      { commandLine: "/usr/bin/chrome --user-data-dir=/home/x/.prismcast/chromedata", pid: 101, ppid: 1 }
     ];
 
-    // PID 1 (init) is alive but is not us; without further info this would be excluded. The test injects ppid=1 as NOT alive in the predicate, which captures
-    // the typical orphan signature on systems where the original parent died and the kernel reparented to init. The discovery filter trusts the predicate.
-    assert.deepEqual(findChromeProcessesUsingProfile(processes, "/home/x/.prismcast/chromedata", 50, aliveSet(new Set())), [100]);
+    assert.deepEqual(findChromeProcessesUsingProfile(processes, "/home/x/.prismcast/chromedata", 50, aliveSet(new Set([1]))), [100]);
   });
 
   test("rejects substring matches that extend past the profile dir (no false positives on path prefixes)", () => {
@@ -420,6 +419,23 @@ describe("cleanStaleProfileFiles", () => {
   });
 });
 
+// A signal the ladder rows' mock of process.kill recorded: the pid it addressed, negative for a process group, and the signal.
+interface SentSignal {
+
+  readonly pid: number;
+  readonly signal: number | string | undefined;
+}
+
+// What a ladder row changes about its teardown run.
+interface TeardownOptions {
+
+  // What the mock of process.kill does with a signal it records: "sent" answers it as sent, and "esrch" throws ESRCH. Defaults to "sent".
+  readonly groupSignal?: "esrch" | "sent";
+
+  // The browser members a row adds, a live connection among them.
+  readonly members?: Record<string, unknown>;
+}
+
 describe("the production teardown port's signal ladder", () => {
 
   // The ladder's waits are chromeProcesses.ts's TERM_WAIT_MS and KILL_WAIT_MS, so each row reads its moments off the clock it drives: SIGKILL follows SIGTERM once the
@@ -427,52 +443,83 @@ describe("the production teardown port's signal ladder", () => {
   // Chrome to close through, mirrored from gracefulClose.ts, where it is module-private.
   const PREPARATION_BOUND_MS = 2000;
 
+  // The double's pid, a number above any that macOS or Linux assigns. Every row runs under the mock of process.kill, and a signal that left the mock, as one sent
+  // once a failed row has restored it would, addresses no process and no group.
+  const CHROME_PID = 2147483646;
+
+  // The SIGKILL rung signals Chrome's process group off Windows and the handle alone on Windows, so the group rows assert the form the host runs.
+  const isWindows = process.platform === "win32";
+
   /**
-   * Runs the production teardown over a child process double and a virtual clock, with the profile's lock-file sweep pointed at a temporary directory. The
-   * Chrome's DevTools connection is gone unless the row hands members of its own, so the teardown goes straight to the signal ladder.
+   * Runs the production teardown over a child process double and a virtual clock, with the profile's lock-file sweep pointed at a temporary directory and
+   * process.kill mocked, so a signal to the group the double's pid names reaches no real process. The mock records each signal it is sent other than the
+   * liveness check's signal 0, which goes to the real process.kill saved before the mock, and answers the signal as sent, or throws ESRCH as it does for a pid
+   * that leads no group. The Chrome's DevTools connection is gone unless the row hands members of its own, so the teardown goes straight to the signal ladder.
    * @param child - The Chrome process double.
-   * @param drive - What the row does with the clock and the teardown's end while the teardown runs.
-   * @param members - The browser members a row adds, a live connection among them.
+   * @param drive - What the row does with the clock, the teardown's end and the signals the mock recorded while the teardown runs.
+   * @param options - What the row changes about the run.
    */
-  const runTeardown = async (child: ChildProcessDouble, drive: (clock: TestClock, ended: () => boolean) => Promise<void>,
-    members: Record<string, unknown> = {}): Promise<void> => withTempDir(async (dir) => {
+  const runTeardown = async (child: ChildProcessDouble, drive: (clock: TestClock, ended: () => boolean, signalled: readonly SentSignal[]) => Promise<void>,
+    { groupSignal = "sent", members = {} }: TeardownOptions = {}): Promise<void> => withTempDir(async (dir) => {
 
     const savedProfileDir = CONFIG.paths.chromeDataDir;
     const clock = new TestClock();
     const browser = { connected: false, process: (): ChildProcess => child.process, ...members } as unknown as Browser;
+    const realKill = process.kill.bind(process);
+    const signalled: SentSignal[] = [];
     let ended = false;
 
     CONFIG.paths.chromeDataDir = dir;
+
+    const kill = mock.method(process, "kill", (pid: number, signal?: number | string): true => {
+
+      if(signal === 0) {
+
+        return realKill(pid, 0);
+      }
+
+      signalled.push({ pid, signal });
+
+      if(groupSignal === "esrch") {
+
+        throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });
+      }
+
+      return true;
+    });
 
     try {
 
       const teardown = defaultBrowserAdapterPorts.terminateChrome(browser, clock).then(() => { ended = true; });
 
-      await drive(clock, () => ended);
+      await drive(clock, () => ended, signalled);
       await teardown;
     } finally {
 
+      kill.mock.restore();
       CONFIG.paths.chromeDataDir = savedProfileDir;
     }
   });
 
-  test("sends SIGKILL to a Chrome that ignores SIGTERM once the SIGTERM wait runs out, and ends the teardown once the SIGKILL wait does", async () => {
+  test("sends SIGKILL to Chrome's process group once a SIGTERM it ignores runs out its wait, and ends the teardown once the SIGKILL wait does", async () => {
 
     // The process ignores every signal, as a wedged Chrome can, so each wait runs its whole length on the adapter's clock.
-    const child = makeChildProcessDouble();
+    const child = makeChildProcessDouble({ pid: CHROME_PID });
 
-    await runTeardown(child, async (clock, ended) => {
+    await runTeardown(child, async (clock, ended, signalled) => {
 
       await immediate();
       clock.advance(TERM_WAIT_MS - 1);
       await immediate();
 
-      assert.deepEqual(child.signals, ["SIGTERM"], "SIGTERM first, and nothing more before its wait runs out");
+      assert.deepEqual({ group: signalled, handle: child.signals }, { group: [], handle: ["SIGTERM"] },
+        "SIGTERM to the handle first, and nothing more before its wait runs out");
 
       clock.advance(1);
       await immediate();
 
-      assert.deepEqual(child.signals, [ "SIGTERM", "SIGKILL" ], "SIGKILL the moment it does");
+      assert.deepEqual({ group: signalled, handle: child.signals }, isWindows ? { group: [], handle: [ "SIGTERM", "SIGKILL" ] } :
+        { group: [{ pid: -CHROME_PID, signal: "SIGKILL" }], handle: ["SIGTERM"] }, "SIGKILL to Chrome's process group the moment it does");
 
       clock.advance(KILL_WAIT_MS - 1);
       await immediate();
@@ -484,6 +531,27 @@ describe("the production teardown port's signal ladder", () => {
 
       assert.equal(ended(), true, "and ends there");
     });
+  });
+
+  test("sends SIGKILL to the handle when the signal to Chrome's process group throws", async () => {
+
+    // The group signal throws ESRCH, as it does for a pid that leads no group, so the rung falls back to the main alone.
+    const child = makeChildProcessDouble({ pid: CHROME_PID });
+
+    await runTeardown(child, async (clock, ended, signalled) => {
+
+      await immediate();
+      clock.advance(TERM_WAIT_MS);
+      await immediate();
+
+      assert.deepEqual({ group: signalled, handle: child.signals }, { group: isWindows ? [] : [{ pid: -CHROME_PID, signal: "SIGKILL" }],
+        handle: [ "SIGTERM", "SIGKILL" ] }, "SIGKILL to the handle once the group signal throws");
+
+      clock.advance(KILL_WAIT_MS);
+      await immediate();
+
+      assert.equal(ended(), true, "and the teardown ends once the SIGKILL wait runs out");
+    }, { groupSignal: "esrch" });
   });
 
   test("asks a connected Chrome to close first, and falls to SIGTERM when the close's session does not open within its bound on the same clock", async () => {
@@ -507,19 +575,19 @@ describe("the production teardown port's signal ladder", () => {
 
       assert.deepEqual(child.signals, ["SIGTERM"], "SIGTERM the moment the stage's bound runs out");
       assert.equal(ended(), true, "and the teardown ended on the exit it brought");
-    }, members);
+    }, { members });
   });
 
   test("sends no SIGKILL to a Chrome that exits on SIGTERM, leaving no wait on the clock", async () => {
 
     const child = makeChildProcessDouble({ exitsOn: ["SIGTERM"] });
 
-    await runTeardown(child, async (clock, ended) => {
+    await runTeardown(child, async (clock, ended, signalled) => {
 
       await immediate();
 
       assert.equal(ended(), true, "the teardown ended on the exit");
-      assert.deepEqual(child.signals, ["SIGTERM"], "after SIGTERM alone");
+      assert.deepEqual({ group: signalled, handle: child.signals }, { group: [], handle: ["SIGTERM"] }, "after SIGTERM alone, and no signal to a group");
       assert.equal(clock.pending, 0, "and its wait is gone from the clock");
     });
   });
@@ -532,5 +600,6 @@ describe("the production teardown port's signal ladder", () => {
  *   gracefulClose.test.ts, and the close and restart paths that reach the teardown through createBrowserAdapter over a recording teardown port.
  *
  * - killStaleChrome (process.kill, fs.unlinkSync, Atomics.wait against the real process tree). Its exit wait, waitForChromeExit, is covered on a synthetic pid
- *   with an injected clock, liveness check and pause, and its discovery filter through findChromeProcessesUsingProfile.
+ *   with an injected clock, liveness check and pause, its discovery filter through findChromeProcessesUsingProfile, and the helper its SIGKILL rung shares
+ *   with the teardown's, which signals Chrome's process group, through the signal ladder's rows.
  */
