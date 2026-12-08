@@ -285,6 +285,9 @@ function isSortDirection(value: string): value is SortDirection {
   return directions.has(value);
 }
 
+// The sentence a playlist link carrying the provider parameter is refused with.
+const PROVIDER_PARAMETER_REFUSAL = "The playlist's service filter is the service parameter.";
+
 /**
  * Creates the playlist endpoint that serves an M3U playlist in Channels DVR format. The playlist lists all configured channels with their stream URLs, allowing
  * Channels DVR to import them as custom channels. The endpoint dynamically constructs URLs using the request host header so the playlist works regardless of how
@@ -305,6 +308,15 @@ export function setupPlaylistEndpoint(app: Express): void {
     const fallbackOff = readFallbackOff(req.query["fallback"]);
     let serviceFilter: IncludeExcludeFilter | undefined;
     let tagFilter: IncludeExcludeFilter | undefined;
+
+    // A saved playlist link can carry provider where the service filter belongs. A parameter the endpoint does not read is ignored, which would answer such a
+    // link with every channel and its filter dropped without a word, so this one is refused with the sentence that names the parameter to use.
+    if(req.query["provider"] !== undefined) {
+
+      sendValidationError(res, PROVIDER_PARAMETER_REFUSAL);
+
+      return;
+    }
 
     // Parse and validate the service filter if specified.
     if(serviceParam) {

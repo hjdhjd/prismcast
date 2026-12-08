@@ -365,6 +365,20 @@ describe("setupPlaylistEndpoint - GET /playlist (validation paths)", () => {
     assert.equal((await fetch(urlFor("/playlist?fallback=OFF"))).status, 200);
   });
 
+  test("returns 400 naming the service parameter when the link carries provider, with a value, with none and beside a service filter", async () => {
+
+    // A link carrying provider would otherwise be answered with every channel, its filter dropped without a word.
+    for(const query of [ "provider=hulu", "provider=", "provider=-hulu&service=hulu" ]) {
+
+      // eslint-disable-next-line no-await-in-loop -- each query is its own request, asserted in turn.
+      const refused = await fetch(urlFor("/playlist?" + query));
+
+      assert.equal(refused.status, 400, query);
+      // eslint-disable-next-line no-await-in-loop -- the body belongs to the request above.
+      assert.equal((await refused.json() as { error: string }).error, "The playlist's service filter is the service parameter.", query);
+    }
+  });
+
   test("accepts mixed-case direction (lowercased before validation)", async () => {
 
     // Boundary: the handler trims and lowercases direction before checking. ASC and DESC both work.
