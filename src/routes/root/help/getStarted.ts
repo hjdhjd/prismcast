@@ -79,8 +79,8 @@ export function getStartedPieces({ baseUrl }: HelpContext): Readonly<Record<Help
         "<p>Plex lists your channels but can't play them? Plex plays each channel from PrismCast's web port, 5589...it needs to reach that port as well as ",
         "5004.</p>"),
       next: "run-as-service",
-      note: html("The numbers PrismCast assigns can change when you add or remove channels...if you want a channel to keep its place in Plex's guide, give it a ",
-        "<strong>Channel Number</strong> of its own."),
+      note: html("The numbers PrismCast assigns can change when your lineup changes - including when a PrismCast update adds channels...if you want a channel to ",
+        "keep its place in Plex's guide, give it a <strong>Channel Number</strong> of its own."),
       related: [ "choose-services", "number-channels", "turn-channels-on-or-off" ],
       title: "Add PrismCast to Plex"
     },
