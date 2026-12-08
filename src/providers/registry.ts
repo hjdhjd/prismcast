@@ -12,6 +12,8 @@ import { coxSignIn } from "./cox/signIn.ts";
 import { coxSites } from "./cox/sites.ts";
 import { directvSignIn } from "./directv/signIn.ts";
 import { directvSites } from "./directv/sites.ts";
+import { discoverySignIn } from "./discovery/signIn.ts";
+import { discoverySites } from "./discovery/sites.ts";
 import { fiosSignIn } from "./fios/signIn.ts";
 import { fiosSites } from "./fios/sites.ts";
 import { foxSignIn } from "./foxone/signIn.ts";
@@ -152,13 +154,13 @@ function checkTvProviders(providers: readonly TvProvider[]): void {
  * An entry with a profilePicker declares the site's "who's watching" screen, which the profile picker pass in browser/page/profilePicker.ts answers. Only a builtin
  * entry carries one, because it names selectors on the site's own markup, which is why this table is typed as BuiltinDomainConfig rather than DomainConfig.
  */
-export const DOMAIN_CONFIG: Record<string, BuiltinDomainConfig> = composeSiteTable([ SITE_ROWS, coxSites, directvSites, fiosSites, foxSites, hboSites, huluSites,
-  slingSites, spectrumSites, xfinitySites, yttvSites ]);
+export const DOMAIN_CONFIG: Record<string, BuiltinDomainConfig> = composeSiteTable([ SITE_ROWS, coxSites, directvSites, discoverySites, fiosSites, foxSites,
+  hboSites, huluSites, slingSites, spectrumSites, xfinitySites, yttvSites ]);
 
 // Every sign-in record: each one a provider's folder declares, in the order the channel selection coordinator lists the providers, then each row of the
 // sign-in rows table, in its order. The list is fixed at import, so a record read from it holds for the life of the process.
 export const SIGN_INS: readonly SignIn[] = [
-  coxSignIn, directvSignIn, fiosSignIn, foxSignIn, hboSignIn, huluSignIn, slingSignIn, spectrumSignIn, xfinitySignIn, yttvSignIn, ...SIGN_IN_ROWS
+  coxSignIn, directvSignIn, discoverySignIn, fiosSignIn, foxSignIn, hboSignIn, huluSignIn, slingSignIn, spectrumSignIn, xfinitySignIn, yttvSignIn, ...SIGN_IN_ROWS
 ];
 
 /* Each record with its subject, built once from the list and frozen, and the records by id and by the domain each declares, each index derived once from those

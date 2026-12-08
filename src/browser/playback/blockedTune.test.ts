@@ -1024,7 +1024,7 @@ describe("classifyBlockedTune - a channel website's TV provider link", () => {
     notBefore: READING_START_MS, type: "regular" } } }), url: "https://sp.auth.adobe.com/api/v2/casemedia/profiles" });
   const emptyProfiles = (): HTTPResponse => makePageResponse({ body: JSON.stringify({ profiles: {} }), url: "https://sp.auth.adobe.com/api/v2/casemedia/profiles" });
   const foodUser = (anonymous: boolean): HTTPResponse => makePageResponse({ body: JSON.stringify({ data: { attributes: anonymous ? { anonymous, packages: ["Free"] } :
-    { anonymous, authProviders: ["gauth"] }, type: "user" } }), url: "https://us1-prod-direct.watch.foodnetwork.com/users/me" });
+    { anonymous, authProviders: ["gauth"] }, type: "user" } }), url: "https://default.tve-amer.prd.api.bolt.foodnetwork.com/users/me" });
 
   /**
    * Starts the tune's watch on a link page and hands it one answer of the site, letting the body read settle.
@@ -1064,7 +1064,7 @@ describe("classifyBlockedTune - a channel website's TV provider link", () => {
     async (t) => {
 
       // Food Network's page reads its link control while linked, and its user answer is what tells a linked page apart.
-      const url = "https://watch.foodnetwork.com/channel/food-network";
+      const url = "https://play.foodnetwork.com/channel/watch/case-channel/case-program";
       const site: SignInSubject = { domain: "foodnetwork.com", kind: "site" };
 
       t.mock.method(LOG, "warn", () => { /* The wall's warning is not under test here. */ });

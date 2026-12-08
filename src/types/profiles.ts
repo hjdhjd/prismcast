@@ -18,6 +18,9 @@ import type { ServicePackFields } from "./profiles.shared.ts";
  *
  * - "directvGrid": Tune via webpack injection - captures __webpack_require__, extracts the Redux store from the React fiber tree, matches by channel name, and
  *   dispatches playConsumable. Falls back to logo aria-label click when the interceptor fails. Used by DirecTV Stream.
+ * - "discoveryHub": Enter the live schedule hub, visit each schedule rail for its one live channel tile, and navigate to the matching channel's watch page.
+ *   Caches every channel's watch URL from the schedule so later tunes navigate to it directly, and answers a channel the schedule lists as outside the
+ *   account's plan with the plan's refusal. Used by Discovery Networks. Shares implementation with hboGrid via the wbdHub factory.
  * - "fiosGuide": Read the lineup from the guide's Redux store, close any dialog over the guide, wait for the channel's guide row to render and scroll it into view,
  *   wait for its current program cell, click it, then click Watch now on the program card. Used by Fios TV, whose pages it prepares before every load with an
  *   opt-out from the site's devtools detector, the notification and push API the site's messaging checks for, and a watcher that closes the site's own prompts.
@@ -25,7 +28,7 @@ import type { ServicePackFields } from "./profiles.shared.ts";
  * - "guideGrid": Find channel by data-testid in a virtualized guide grid via binary search, click the on-now program cell, then click the play button tile.
  *   Optionally clicks a tab to reveal the list first. Used by Hulu Live TV.
  * - "hboGrid": Enter the live channel hub, read the channel tile rail for a matching channel name, and navigate to its watch page. Caches every channel's
- *   watch URL from the rail so later tunes navigate to it directly. Used by HBO Max.
+ *   watch URL from the rail so later tunes navigate to it directly. Used by HBO Max. Shares implementation with discoveryHub via the wbdHub factory.
  * - "none": No channel selection needed (single-channel sites). This is the default.
  * - "slingGrid": Find channel by data-testid in a virtualized A-Z guide grid, scroll via binary search on .guide-cell scrollTop, click the on-now program
  *   cell. Used by Sling TV.
@@ -45,8 +48,8 @@ import type { ServicePackFields } from "./profiles.shared.ts";
  *   its watch URL. Used by YouTube TV.
  */
 export type ChannelSelectionStrategy =
-  "coxDirect" | "directvGrid" | "fiosGuide" | "foxGrid" | "guideGrid" | "hboGrid" | "none" | "slingGrid" | "spectrumGrid" | "thumbnailRow" | "tileClick" |
-  "xfinityDirect" | "youtubeGrid";
+  "coxDirect" | "directvGrid" | "discoveryHub" | "fiosGuide" | "foxGrid" | "guideGrid" | "hboGrid" | "none" | "slingGrid" | "spectrumGrid" | "thumbnailRow" |
+  "tileClick" | "xfinityDirect" | "youtubeGrid";
 
 /**
  * Configuration for channel selection behavior within a site profile.

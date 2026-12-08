@@ -376,12 +376,12 @@ describe("isAutomaticLoginInEffect", () => {
 });
 
 /* The answers every surface of the automatic login switch reads: whether a service has a switch, and which form its words take. Each reads the sign-in record
- * the tag names, so a record declaring an automatic login route, one declaring the control that opens its TV provider picker and one declaring neither each
- * answer by their own declarations.
+ * the tag names, so a record declaring an automatic login route, one declaring its TV provider link and one declaring neither each answer by their own
+ * declarations.
  */
 describe("offersAutomaticLogin and linksThroughTvProvider", () => {
 
-  // The sign-in records of each kind: those declaring an automatic login route, those declaring a TV provider link control, and those declaring neither.
+  // The sign-in records of each kind: those declaring an automatic login route, those declaring a TV provider link, and those declaring neither.
   const ROUTE_IDS = SIGN_INS.filter(({ route }) => route !== undefined).map(({ id }) => id);
   const TV_PROVIDER_IDS = SIGN_INS.filter(({ tvProviderLink }) => tvProviderLink !== undefined).map(({ id }) => id);
   const NEITHER_IDS = SIGN_INS.filter(({ route, tvProviderLink }) => (route === undefined) && (tvProviderLink === undefined)).map(({ id }) => id);

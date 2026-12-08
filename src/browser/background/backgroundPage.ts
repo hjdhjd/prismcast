@@ -60,8 +60,8 @@ export interface BackgroundPageOptions<T> {
   // Whether the overlay poll may click on the session's page, handed to the poll bound to the page the helper opened, which the poll reads before each click,
   // clicking nothing on a false answer. An automatic login hands its give-way, which reads no page, so the poll on its page clicks nothing once the attempt would
   // give way. A TV Everywhere login hands its give-way, its walk's end and the page's committed domain, so the poll on its page clicks nothing once the login
-  // would give way, once its walk has ended, or while the page stands off the subject's own domain and the one its link control was found on. Absent, the poll
-  // clicks whenever its phase allows.
+  // would give way, once its walk has ended, or while the page stands off the subject's own domain and the one the login found the page's way in on, its link
+  // control or its TV provider picker. Absent, the poll clicks whenever its phase allows.
   readonly mayClick?: (page: Page) => boolean;
 
   // The phase the overlay poll runs in from before the page's first load until the work stops it or the session ends, or none for no poll. A guide walk and an

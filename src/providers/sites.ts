@@ -4,6 +4,7 @@
  */
 
 import type { BuiltinDomainConfig } from "../types/index.ts";
+import { discoverySignIn } from "./discovery/signIn.ts";
 
 /* The builtin site rows whose service has no folder of its own under providers/. A row whose service has a provider folder sits in that folder's sites.ts
  * instead, and the providers' registry composes these rows and every folder's into the builtin site table.
@@ -24,7 +25,10 @@ export const SITE_ROWS: Readonly<Record<string, BuiltinDomainConfig>> = {
   "disneyplus.com": { iconUrl: "https://www.disneyplus.com/apple-touch-icon.png", profile: "disneyPlus",
     profilePicker: { kind: "route", lock: ["/enter-pin"], path: "/profiles/select", tile: "[role=\"listitem\"] button" }, service: "Disney+", serviceTag: "disneyplus" },
   "espn.com": { profile: "multiVideo", service: "ESPN.com" },
-  "foodnetwork.com": { iconUrl: "https://www.foodnetwork.com/favicon.ico", profile: "standard", service: "Food Network" },
+  // Food Network's site sits on the platform Discovery Networks' does and shows the same Legal Terms and Privacy prompt, which a profile agrees to at each site
+  // apart, so the row's dismissal is that record's agree control and the overlay poll clicks it in a tune's phases as it does on the service's own pages.
+  "foodnetwork.com": { dismissSelector: discoverySignIn.steps?.agree, iconUrl: "https://www.foodnetwork.com/favicon.ico", profile: "standard",
+    service: "Food Network" },
   "foxbusiness.com": { profile: "embeddedDynamicMultiVideo", service: "Fox Business" },
   "foxnews.com": { profile: "embeddedDynamicMultiVideo", service: "Fox News" },
   "foxsports.com": { profile: "standard", service: "Fox Sports" },

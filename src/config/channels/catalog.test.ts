@@ -5,7 +5,8 @@
  * concern: the tag vocabulary, the two exports sharing one map, the catalog-wide structural guarantees (every entry well-formed, canonical/variant key shapes,
  * identity vs binding partition), the canonical resolution rules (site-wins, alphabetically-first, single-service, identity inheritance, tags copy,
  * pacificStationId presence, variant binding-only), the Pacific generation rules (auto-generation step 1, service merging step 2, manual-override precedence,
- * timezone-feed skip), and a sampling of known catalog entries. isTimezoneSpecificSelector is exported for the table-driven fixture that holds its rule.
+ * timezone-feed skip), a sampling of known catalog entries, and the Discovery Networks family's bindings to its schedule hub with their Pacific siblings'.
+ * isTimezoneSpecificSelector is exported for the table-driven fixture that holds its rule.
  */
 
 import { CHANNELS, PREDEFINED_CHANNELS, PREDEFINED_TAGS, isTimezoneSpecificSelector } from "./catalog.ts";
@@ -498,6 +499,70 @@ describe("known catalog entries (sampling)", () => {
       }
     }
   });
+});
+
+describe("the Discovery Networks family", () => {
+
+  // The schedule hub every channel of the family tunes through.
+  const SCHEDULE_URL = "https://play.discovery.com/schedule";
+
+  // Each family channel's key with the selector its site source carries, the name its tile shows on the schedule.
+  const FAMILY_SELECTORS: Readonly<Record<string, string>> = {
+
+    ahc: "AHC",
+    animal: "Animal Planet",
+    cooking: "Cooking Channel",
+    destinationamerica: "Destination America",
+    discovery: "Discovery",
+    discoverylife: "Discovery Life",
+    discoveryturbo: "Discovery Turbo",
+    food: "Food Network",
+    hgtv: "HGTV",
+    id: "ID",
+    magnolia: "Magnolia",
+    own: "OWN",
+    science: "SCI",
+    tlc: "TLC",
+    travel: "TRVL Channel"
+  };
+
+  // The family channels with a Pacific sibling, which the catalog generates from the East definition.
+  const PACIFIC_FAMILY = [ "animal", "discovery", "food", "hgtv", "id", "magnolia", "tlc", "travel" ];
+
+  for(const [ key, selector ] of Object.entries(FAMILY_SELECTORS)) {
+
+    test(key + " stays canonical on its site source, bound to the schedule hub under the selector " + selector, () => {
+
+      // The site source keeps the canonical slot, so the channel's key and every stored choice naming it stand, and its binding names the hub and the tile.
+      const channel = CHANNELS[key];
+
+      assert.ok(channel, key + " exists");
+      assert.equal(isVariant(channel), false, key + " is canonical");
+      assert.equal(channel.url, SCHEDULE_URL, key + " tunes through the schedule hub");
+      assert.equal(channel.channelSelector, selector, key + " names its tile");
+    });
+  }
+
+  test("the Pacific siblings are exactly the family channels whose definitions name a Pacific station", () => {
+
+    const siblings = Object.keys(FAMILY_SELECTORS).filter((key) => CHANNELS[key + "p"] !== undefined);
+
+    assert.deepEqual(siblings, PACIFIC_FAMILY, "every family channel with a Pacific sibling, and no other");
+  });
+
+  for(const key of PACIFIC_FAMILY) {
+
+    test(key + "p inherits its East channel's binding to the schedule hub", () => {
+
+      // No family selector ends in East or West, so the generated sibling carries the East site source's binding as it is.
+      const sibling = CHANNELS[key + "p"];
+
+      assert.ok(sibling, key + "p exists");
+      assert.equal(isVariant(sibling), false, key + "p is canonical");
+      assert.equal(sibling.url, SCHEDULE_URL, key + "p tunes through the schedule hub");
+      assert.equal(sibling.channelSelector, FAMILY_SELECTORS[key], key + "p names its East channel's tile");
+    });
+  }
 });
 
 describe("isTimezoneSpecificSelector", () => {

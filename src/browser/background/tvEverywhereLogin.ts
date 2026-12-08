@@ -1,6 +1,7 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * tvEverywhereLogin.ts: TV Everywhere login for PrismCast, linking a channel website or Fox One through a TV provider the person is logged in to.
+ * tvEverywhereLogin.ts: TV Everywhere login for PrismCast, linking a channel website or a sign-in record declaring its TV provider link through a TV provider
+ * the person is logged in to.
  */
 
 import { ARM_DELAY_MS, ATTEMPT_CAP_MS, ATTEMPT_DEADLINE_MS, PAGE_WAIT_MS, REARM_DELAY_MS } from "./automaticLogin/automaticLogin.ts";
@@ -54,17 +55,21 @@ import { watchLinkAnswers } from "../signIn/linkReading.ts";
  * Google's pages the one account its chooser shows and the Continue of its consent page where that page shows nothing to fill in or choose, each at most
  * once per provider tried. A TV Everywhere login stops, and the login alert asks for the person, wherever the page shows anything else, save that anything else over
  * the link control or the provider's tile, a second terms prompt over the link control aside, is first waited out through that control's wait, PAGE_WAIT_MS for the
- * link control, and stops it only where it still stands at the wait's lapse. A sign-in record declaring the text of its start page's TV provider link, Fox One's, is
- * linked the same way from that start page while its own switch is on, its control found by that text, and since its page reads alike linked and unlinked, a try's
- * limit asks for the record's guide read to confirm the link. Wherever this module reads a subject's switch, the request's arm, the fire's switch gate and the
- * give-way among them, it reads isAutomaticLoginInEffect for the switch's tag, the switch on and the service list enabling the service: Channel Website's tag is
- * always enabled, and a sign-in record a saved list leaves out reads as one whose switch is off, its saved switch acting again once the service is enabled.
+ * link control, and stops it only where it still stands at the wait's lapse. A sign-in record declaring its start page's TV provider link is linked the same
+ * way from that start page while its own switch is on, by the kind it declares: a link control found by the text the record declares and clicked, or
+ * a start page that is the picker itself, the picker waited for where a link control is clicked. Since a record's page reads alike linked and unlinked, a try's
+ * limit with no confirmed reading asks for the record's guide read to confirm the link, save on a start page that is the picker itself with another provider
+ * still to try: there the try ends unanswered, nothing noted of its provider, and the next provider follows, since the tab loads the page again between tries
+ * and the next try reads the site's own answer before it looks for a tile. Wherever this module reads a subject's switch, the request's arm, the fire's
+ * switch gate and the give-way among them, it reads isAutomaticLoginInEffect for the switch's tag, the switch on and the service list enabling the service:
+ * Channel Website's tag is always enabled, and a sign-in record a saved list leaves out reads as one whose switch is off, its saved switch acting again once
+ * the service is enabled.
  *
  * Each subject has one slot, held under the holder its page is held under, a site's domain or a sign-in record's id, and written only through the module's slot
  * scheduler: armed with the timer of its TV Everywhere login, or running. How each lifecycle event moves the state this module keeps:
  *
  * - A needs-login mark carrying no ask reaches the trigger, a site's only where its state carries the TV provider link kind and a sign-in record's only where
- *   the record declares its link control, and arms the subject's slot ARM_DELAY_MS out while its switch is on and no slot stands, so a repeat mark arms nothing
+ *   the record declares its TV provider link, and arms the subject's slot ARM_DELAY_MS out while its switch is on and no slot stands, so a repeat mark arms nothing
  *   more. A TV provider's verified event asks the same for every subject still marked as needing its link, so a subject whose fire found no TV provider logged
  *   in, or whose mark stood across a restart or a relaunch, arms once a provider reads logged in again. A site marked at its own account's sign-in, a plain
  *   YouTube channel's among them, carries no kind and arms nothing. The trigger's handler runs as no stream's work: a link wall's mark is raised inside the
@@ -75,23 +80,28 @@ import { watchLinkAnswers } from "../signIn/linkReading.ts";
  *   provider to try and a login on screen each drop the slot; an impaired browser, a stream on the subject's domain, another page held under its holder and
  *   another TV Everywhere login running each re-arm it REARM_DELAY_MS out, so one runs at a time.
  * - A running TV Everywhere login loads its page, a site's listed channel or a sign-in record's start page, with its network watch and its window handler on, waits
- *   PAGE_WAIT_MS for the link control, ends at once on a subject that reads linked, and otherwise writes its start before the first click, so a crash, a
- *   relaunch or a restart never repeats one that clicked until its retry falls due. The start and every stop are stamped on the dependencies' clock, the one the
- *   walk of the retries reads.
+ *   PAGE_WAIT_MS for the page's way in, its link control or, on a start page that is the picker itself, the picker, ends at once on a subject that reads
+ *   linked, and otherwise writes its start before the first click, so a crash, a relaunch or a restart never repeats one that clicked until its retry falls
+ *   due. The start and every stop are stamped on the dependencies' clock, the one the walk of the retries reads.
  *   Each try is one TV provider's turn, held to ATTEMPT_DEADLINE_MS, and the whole TV Everywhere login to ATTEMPT_CAP_MS. A confirmed reading since a tile's
  *   click holds the page, reading no page and taking no act, until an answer shows the site itself using the link or LINK_HOLD_MS passes, since Adobe's
- *   profiles answer and its classic session answer say only that the provider's login took and the site records its link with its own calls after it; the TV
- *   Everywhere login then notes the provider the link came through and marks the site verified, which lifts the start. A provider that does not link is noted
- *   refused and the next follows; a provider's login page, a page off the site's own domains showing a password or email field after the tile's click or a page
- *   on the provider's login host standing with no field, ends the try, asks for that provider's guide read, and the next follows. A password or email field
- *   anywhere else, an ask page the site declares, a page dialog, a second terms prompt over the link control, and a link control or a provider's tile that
- *   shows and takes no click by its wait's lapse, covered or not, stop the TV Everywhere login, its end written and the stop observer told;
+ *   profiles answer, its classic session answer and the Warner Bros. Discovery platform's user answer say only that the provider's login took and the site
+ *   records its link with its own calls after it; the TV Everywhere login then notes the provider the link came through and marks the site verified, which
+ *   lifts the start. A provider that does not link is noted refused and the next follows; a provider's login page, a page off the site's own domains showing a
+ *   password or email field after the tile's click or a page on the provider's login host standing with no field, ends the try, asks for that provider's guide
+ *   read, and the next follows. A password or email field anywhere else, an ask page the site declares, a page dialog, a second terms prompt over the link
+ *   control, a link control or a provider's tile that shows and takes no click by its wait's lapse, covered or not, and a picker that has not shown by its
+ *   wait's lapse stop the TV Everywhere login, its end written and the stop observer told;
  *   the providers running out stop it too, needing a person where a try reached a provider's login page, and so does its time running out with no reading
  *   confirming the link, at the cap or at a channel website's try's limit, as having no answer. The cap reads the network watch first, so an answer its last
  *   turn brought ends the TV Everywhere login linked.
  *   Between tries the tab loads the page again, and the next try begins only once that load has settled, since until its navigation commits the tab still shows the
  *   document the last try left, a provider's login page that drew its field after its try ended among them. That wait reads no page, only the load's settle and the
  *   network watch, whose confirmed answer ends the TV Everywhere login linked, and a load that fails ends it as a failed page call does, its start standing.
+ *   On a start page that is the picker itself, each try opens with the standing link's wait for the picker where a control page's try clicks its link control,
+ *   so a returned page that draws no picker, as a linked one does, ends the TV Everywhere login linked through the last tile's provider on the network watch's
+ *   confirmed answer, and stops it at the wait's lapse with none. A try there that runs to its limit unanswered while another provider follows notes
+ *   nothing of its provider, since that opening read answers for it, and the next provider follows.
  * - The switch turned off, a login on screen and, past the first try's limit, an impaired browser are read before every click, again once its settle has
  *   passed, and at every turn of every wait, and so is the site's own state: a site that reads verified ends the TV Everywhere login there. Each ends it with no
  *   end written and every window closed, the start standing where it was written, as the shutdown's stop and a relaunch killing the page do. During a linked
@@ -124,8 +134,8 @@ import { watchLinkAnswers } from "../signIn/linkReading.ts";
  * login phase and its windows live and die with the page. A window the tab or any window it followed opens while the walk is walking is followed and closed
  * before the next try begins or at the walk's end, so a linked try's windows stand through the page's hold, and one that arrives between tries, a linked page's
  * hold among them, or once the run has ended is closed at once, since nothing else closes a page PrismCast did not open. The overlay poll clicks only while the
- * run does not give way, the walk has not ended and the tab stands on the subject's own domain or the one its link control was found on. Every timer runs on the
- * clock the dependencies carry.
+ * run does not give way, the walk has not ended and the tab stands on the subject's own domain or the one the standing link found the page's way in on. Every
+ * timer runs on the clock the dependencies carry.
  */
 
 // How long the provider's tile is waited for once its name is typed into a picker's search box.
@@ -206,7 +216,12 @@ export type TvEverywhereLoginGoogleRead = { readonly act: "account" } | { readon
  */
 export interface TvEverywhereLoginReadOptions {
 
-  // The rule whose provider-out words find the link control, or null for a read that looks for none, as a window's.
+  // The selector of the agree control a terms prompt shows that the sign-in record being linked declares, or null for a read of a site's page, of a record
+  // declaring none, or of a window. A prompt holding exactly one shown match over the link control or the provider's tile has that match tagged agree.
+  readonly agree: Nullable<string>;
+
+  // The rule whose provider-out words find the link control, or null for a read that looks for none, as a window's and every read of a start page that is the
+  // picker itself, which shows no link control.
   readonly control: Nullable<SignInPageRule>;
 
   // How many levels above a tile's label the read looks for another provider's label, the classifier's container bound, and how many levels above the element
@@ -215,6 +230,9 @@ export interface TvEverywhereLoginReadOptions {
 
   // What the read looks for on one of Google's pages, or null for a read of any other page. See TvEverywhereLoginGoogleRead.
   readonly google: Nullable<TvEverywhereLoginGoogleRead>;
+
+  // Whether the read answers if the page shows a TV provider picker, a label counted as a tile, which the wait for a start page that is the picker itself asks.
+  readonly picker: boolean;
 
   // Every TV provider's names, one list per provider, by which a label names a provider.
   readonly providers: readonly (readonly string[])[];
@@ -226,7 +244,7 @@ export interface TvEverywhereLoginReadOptions {
   readonly tile: Nullable<readonly string[]>;
 
   // The cookie banner vendors the overlay poll recognizes: a banner one of them detects over the link control or the provider's tile waits for the poll's
-  // reject, and no terms prompt one of them matches is ever agreed to.
+  // reject, and the generic terms rule agrees to no prompt one of them matches.
   readonly vendors: readonly { readonly detect: string; readonly reject: string }[];
 }
 
@@ -246,6 +264,9 @@ export interface TvEverywhereLoginPageReading {
 
   // Whether the read tagged the control of the act it looked for on one of Google's pages.
   readonly google: boolean;
+
+  // Whether a label counts as a tile, which a picker read alone answers.
+  readonly picker: boolean;
 
   // Whether the read tagged a picker's search box, which a field read alone answers.
   readonly searchBox: boolean;
@@ -337,7 +358,8 @@ let stopObserver: Nullable<() => void> = null;
  * How a TV Everywhere login ended. Aborted: the stop ended it. Failed: its page or a call on it rejected, as a relaunch killing the page makes it. GaveWay: the switch
  * turned off, a login on screen or an impaired browser ended it. Linked: the subject reads linked, through the provider it names or with none tried. Stopped: it met a
  * page it cannot finish or ran out of time with no reading confirming the link, on the evidence it carries and with what a declared ask page asks for.
- * Unfinished: a sign-in record's try ran to its limit with no reading of the link, naming the provider whose link the record's guide read is asked to confirm.
+ * Unfinished: a sign-in record's try on a control page, or the last provider's on a page that is the picker itself, ran to its limit with no confirmed
+ * reading of the link, naming the provider whose link the record's guide read is asked to confirm.
  * Unstarted: health.json did not take its start, so nothing was clicked. Verified: the subject read verified by another reading while it ran.
  */
 type TvEverywhereLoginOutcome = { readonly kind: "aborted" } | { readonly error: unknown; readonly kind: "failed" } |
@@ -345,21 +367,30 @@ type TvEverywhereLoginOutcome = { readonly kind: "aborted" } | { readonly error:
   { readonly ask?: ServiceAsk; readonly evidence: string; readonly kind: "stopped"; readonly stop: TvEverywhereLoginStop } |
   { readonly kind: "unfinished"; readonly linkCheck: TvProvider; readonly reason: string } | { readonly kind: "unstarted" } | { readonly kind: "verified" };
 
-// How a try ended short of the TV Everywhere login's end: at a provider's login page, whose guide read was asked for, or refused, on the evidence it carries.
-type TryEnd = { readonly kind: "loginPage" } | { readonly kind: "refused"; readonly why: string };
+// How a try ended short of the TV Everywhere login's end: at a provider's login page, whose guide read was asked for; refused, on the evidence it carries; or
+// unanswered at its limit, where the next try reads the site's own answer and nothing is noted of the provider.
+type TryEnd = { readonly kind: "loginPage" } | { readonly kind: "refused"; readonly why: string } | { readonly kind: "unanswered" };
 
 // Where the walk stands: walking, from the run's start through each try; between tries, from a try's end until the next try starts once its return load has
 // settled, or until the walk ends, a linked page's hold among them; or ended, once the walk is over.
 type WalkStage = "betweenTries" | "ended" | "walking";
 
 /**
- * What a TV Everywhere login opens and how it finds its link control: the registrable domain its subject's pages sit on, the rule its link control is found by, and the
- * address it loads.
+ * How a TV Everywhere login's page offers its TV provider picker, the way in the walk waits for: a link control, found by the rule the control kind holds and
+ * clicked to open the picker, or the picker itself, which the picker kind declares for a start page drawing its providers with no click.
+ */
+type TvEverywhereLoginLink = { readonly kind: "control"; readonly rule: SignInPageRule } | { readonly kind: "picker" };
+
+/**
+ * What a TV Everywhere login opens and how it finds its way into the TV provider picker: the agree control of a terms prompt its sign-in record declares, or
+ * null for a site and for a record declaring none, the registrable domain its subject's pages sit on, its link, the link control it clicks or the picker it
+ * waits for, and the address it loads.
  */
 interface TvEverywhereLoginPage {
 
+  readonly agree: Nullable<string>;
   readonly domain: string;
-  readonly rule: SignInPageRule;
+  readonly link: TvEverywhereLoginLink;
   readonly url: string;
 }
 
@@ -387,10 +418,6 @@ interface TvEverywhereLoginRun extends TvEverywhereLoginPage {
   // The clock's monotonic reading at which the cap ends the TV Everywhere login, set as the page's work begins.
   capAt: number;
 
-  // The registrable domain the tab had committed when the standing wait found the link control, or null before then, which onSiteDomains reads beside the
-  // subject's own domain as the site's own, since a site's listed address can land on another domain.
-  controlDomain: Nullable<string>;
-
   // Whether the page or a window raised a JavaScript dialog, which stops the TV Everywhere login at the next turn.
   dialogShown: boolean;
 
@@ -403,6 +430,10 @@ interface TvEverywhereLoginRun extends TvEverywhereLoginPage {
   // Where the walk stands, walking from the run's start: a window arriving while it walks is followed, and one arriving between tries or once it has ended is
   // closed at once, and the overlay poll's click gate refuses once it has ended.
   stage: WalkStage;
+
+  // The registrable domain the tab had committed when the standing wait found the page's way in, its link control or its picker, or null before then, which
+  // onSiteDomains reads beside the subject's own domain as the site's own, since a site's listed address can land on another domain.
+  wayInDomain: Nullable<string>;
 
   // The windows the tab and every followed window opened while the walk was walking, in the order they arrived, each closed before the next try begins or at
   // the walk's end.
@@ -436,12 +467,14 @@ interface TurnRead {
   readonly reading: Nullable<TvEverywhereLoginPageReading>;
 }
 
-// What a turn's reads look for: whether the tab's read looks for the link control, the provider whose tile it looks for or null, what it does for a picker's
-// search box or null, and, by a page's committed address, what each page's read looks for on Google's pages, absent for a turn that looks for neither act.
+// What a turn's reads look for: whether the tab's read looks for the link control, whether it answers if the picker shows, the provider whose tile it looks for
+// or null, what it does for a picker's search box or null, and, by a page's committed address, what each page's read looks for on Google's pages, absent for a
+// turn that looks for neither act.
 interface TurnScope {
 
   readonly control: boolean;
   readonly google?: (url: string) => Nullable<TvEverywhereLoginGoogleRead>;
+  readonly picker: boolean;
   readonly search: Nullable<TvEverywhereLoginSearchRead>;
   readonly tile: Nullable<TvProvider>;
 }
@@ -670,7 +703,7 @@ function subjectName(subject: SignInSubject): string {
 
 /**
  * Asks for a TV Everywhere login of a subject marked as needing its link: a site whose mark carries its TV provider link's kind, raised at a tune's link wall or
- * by the background check's reading of the site's own answer, or a sign-in record declaring its link control. It arms one ARM_DELAY_MS out while mayArm allows
+ * by the background check's reading of the site's own answer, or a sign-in record declaring its TV provider link. It arms one ARM_DELAY_MS out while mayArm allows
  * the subject and no slot stands, so a repeat mark arms nothing more. Everything else is read again when it fires.
  * @param subject - The subject the mark names.
  * @param deps - The injected dependencies.
@@ -690,9 +723,9 @@ function requestTvEverywhereLogin(subject: SignInSubject, deps: TvEverywhereLogi
 
 /**
  * Whether a subject's TV Everywhere login may be armed, the one reading the request and the walk of the retries share: no graceful shutdown, a subject that
- * declares a link, a site always and a sign-in record only with its link control, a mark that reads as needing its link, and its switch in effect. A mark
- * carrying an ask, a site's mark carrying no TV provider link kind, its own account's sign-in among them, a dismissed mark, a record declaring no link control
- * and a switch that is off or a service the list disables each refuse it.
+ * declares a link, a site always and a sign-in record only with its TV provider link, a mark that reads as needing its link, and its switch in effect. A mark
+ * carrying an ask, a site's mark carrying no TV provider link kind, its own account's sign-in among them, a dismissed mark, a record declaring no TV provider
+ * link and a switch that is off or a service the list disables each refuse it.
  * @param subject - The subject.
  * @param deps - The injected dependencies.
  * @returns True when the subject's TV Everywhere login may be armed.
@@ -854,10 +887,10 @@ function candidatesOf(subject: SignInSubject): TvProvider[] {
 }
 
 /**
- * The page a TV Everywhere login of a subject opens and the rule its link control is found by: a site's listed channel, when that channel reads as a channel website, by
- * the sign-in rule's provider-out words; and a sign-in record's start page after the one login page override, while PrismCast counts the record as in use, by the
- * control text the record declares. The override is resolved once, with nothing awaited, so the page the helper prepares, the opening line and the load name
- * one address.
+ * The page a TV Everywhere login of a subject opens and its link: a site's listed channel, when that channel reads as a channel website, its link control found
+ * by the sign-in rule's provider-out words; and a sign-in record's start page after the one login page override, while PrismCast counts the record as in use,
+ * its link of the kind the record declares, a link control found by the control text the record declares or the picker the start page itself is. The
+ * override is resolved once, with nothing awaited, so the page the helper prepares, the opening line and the load name one address.
  * @param subject - The subject.
  * @param deps - The injected dependencies.
  * @returns The page, or null when the subject has none a TV Everywhere login opens.
@@ -868,7 +901,8 @@ function pageOf(subject: SignInSubject, deps: TvEverywhereLoginDeps): Nullable<T
 
     const channel = deps.readListedSubjectChannels().sites.get(subject.domain) ?? null;
 
-    return ((channel === null) || !isChannelWebsite(channel)) ? null : { domain: subject.domain, rule: SIGN_IN_PAGE_RULE, url: channel.url };
+    return ((channel === null) || !isChannelWebsite(channel)) ? null :
+      { agree: null, domain: subject.domain, link: { kind: "control", rule: SIGN_IN_PAGE_RULE }, url: channel.url };
   }
 
   const signIn = getSignIn(subject.id);
@@ -878,7 +912,25 @@ function pageOf(subject: SignInSubject, deps: TvEverywhereLoginDeps): Nullable<T
     return null;
   }
 
-  return { domain: signIn.domain, rule: declaredLinkRule(signIn.tvProviderLink), url: resolveLoginPage(signIn.startPage) };
+  const target = { agree: signIn.steps?.agree ?? null, domain: signIn.domain, url: resolveLoginPage(signIn.startPage) };
+
+  switch(signIn.tvProviderLink.kind) {
+
+    case "control": {
+
+      return { ...target, link: { kind: "control", rule: declaredLinkRule(signIn.tvProviderLink.text) } };
+    }
+
+    case "picker": {
+
+      return { ...target, link: { kind: "picker" } };
+    }
+
+    default: {
+
+      return assertNever(signIn.tvProviderLink);
+    }
+  }
 }
 
 /**
@@ -1028,8 +1080,9 @@ async function runTvEverywhereLogin(subject: SignInSubject, deps: TvEverywhereLo
   }
 
   const running: TvEverywhereLoginSlot = { kind: "running" };
-  const run: TvEverywhereLoginRun = { ...target, candidates, capAt: Number.POSITIVE_INFINITY, controlDomain: null, deps, dialogShown: false, firstTryLimitAt: null,
-    loginHosts: [...new Set(candidates.flatMap(loginHostsOf))], metLoginPage: false, name, signal: scheduler.signal(), stage: "walking", subject, tag, windows: [] };
+  const run: TvEverywhereLoginRun = { ...target, candidates, capAt: Number.POSITIVE_INFINITY, deps, dialogShown: false, firstTryLimitAt: null,
+    loginHosts: [...new Set(candidates.flatMap(loginHostsOf))], metLoginPage: false, name, signal: scheduler.signal(), stage: "walking", subject, tag, wayInDomain: null,
+    windows: [] };
 
   scheduler.write(holder, running);
 
@@ -1100,18 +1153,18 @@ function overlayMayClick(run: TvEverywhereLoginRun, page: Page): boolean {
 }
 
 /**
- * Whether an address sits on the site's own domains: the subject's registrable domain, or the one the tab had committed when the standing wait found the link
- * control, since a site's listed address can land on another domain. The overlay poll's click gate reads it, and so does the try's watch, for which a password
- * or email field off these domains shows the provider's login page.
+ * Whether an address sits on the site's own domains: the subject's registrable domain, or the one the tab had committed when the standing wait found the page's
+ * way in, its link control or its picker, since a site's listed address can land on another domain. The overlay poll's click gate reads it, and so does the
+ * try's watch, for which a password or email field off these domains shows the provider's login page.
  * @param run - The TV Everywhere login.
  * @param url - The address.
  * @returns True when the address's registrable domain is one of the site's own.
  */
-function onSiteDomains({ controlDomain, domain }: TvEverywhereLoginRun, url: string): boolean {
+function onSiteDomains({ domain, wayInDomain }: TvEverywhereLoginRun, url: string): boolean {
 
   const at = extractDomain(url);
 
-  return (at === domain) || (at === controlDomain);
+  return (at === domain) || (at === wayInDomain);
 }
 
 /**
@@ -1222,12 +1275,13 @@ async function walkLink(session: TvEverywhereLoginSession): Promise<TvEverywhere
 
 /**
  * Holds the page of a TV Everywhere login that linked through a tile it clicked, with every window the walk still holds, so the site records its link before
- * the page closes: a provider's login taking, which Adobe's profiles answer and its classic session answer show, comes before the site's own calls that use the link,
- * and a provider's window can still be handing its result to the tab. The hold reads no page and takes no act, each turn reading what ends the walk, then whether the
- * tab is gone, a local read that sends nothing to the page, and then the network watch, at the login watch's cadence. It leaves the walk's stage as it stands, so a
- * window arriving during it is closed at once. It ends at the first of an answer since the last tile's click showing the site using the link, the tab gone, as a
- * relaunch leaves it, LINK_HOLD_MS from its start, and anything that ends the walk. The stop controller's abort ends the TV Everywhere login aborted, and every other
- * end, a give-way, the cap, a page dialog and the tab gone among them, keeps the linked end, since without the hold the page would have closed at once.
+ * the page closes: a provider's login taking, which Adobe's profiles answer, its classic session answer and the Warner Bros. Discovery platform's user answer
+ * show, comes before the site's own calls that use the link, and a provider's window can still be handing its result to the tab. The hold reads no page and
+ * takes no act, each turn reading what ends the walk, then whether the tab is gone, a local read that sends nothing to the page, and then the network watch,
+ * at the login watch's cadence. It leaves the walk's stage as it stands, so a window arriving during it is closed at once. It ends at the first of an answer
+ * since the last tile's click showing the site using the link, the tab gone, as a relaunch leaves it, LINK_HOLD_MS from its start, and anything that ends the
+ * walk. The stop controller's abort ends the TV Everywhere login aborted, and every other end, a give-way, the cap, a page dialog and the tab gone among them,
+ * keeps the linked end, since without the hold the page would have closed at once.
  * @param session - The page's walk.
  * @param by - The provider the link came through, the last tile's.
  * @returns The TV Everywhere login linked through the provider, or aborted.
@@ -1248,45 +1302,19 @@ async function holdLink(session: TvEverywhereLoginSession, by: string): Promise<
 /**
  * Walks the link up to its end: the standing link first, then one try per provider, each try after the first beginning once the tab is back on the TV
  * Everywhere login's own page. A subject that reads linked before anything is clicked ends the TV Everywhere login linked with nothing noted, a page with no
- * link control ends it unrecognized, and otherwise the start is written before the first click. The providers running out stop it as needing a person where a
- * try reached a provider's login page, and as having no service otherwise.
+ * link control, or with no picker where the start page is the picker itself, ends it unrecognized, and otherwise the start is written before the first click.
+ * The providers running out stop it as needing a person where a try reached a provider's login page, and as having no service otherwise.
  * @param session - The page's walk.
  * @returns How the walk ended.
  */
 async function walkTries(session: TvEverywhereLoginSession): Promise<TvEverywhereLoginOutcome> {
 
-  const { page, run, watch } = session;
-  const startedAt = run.deps.clock.monotonic();
+  const { run } = session;
+  const standing = await waitForWayIn(session);
 
-  // The standing link: the page wait for the link control, which a confirmed reading ends early. The domain the tab committed where it found the control is
-  // recorded once, at that finding, since a site's listed address can land on another domain, which stays one of the site's own: the overlay poll still
-  // rejects its banners, and a password or email field on it still stops the TV Everywhere login.
-  const standing = await pollTurns(session, { lapseAt: startedAt + PAGE_WAIT_MS, scope: { control: true, search: null, tile: null },
-    turn: async (read): Promise<Nullable<true>> => {
-
-      if((read.reading?.control ?? null) !== null) {
-
-        run.controlDomain = extractDomain(committedUrlOf(page));
-
-        return true;
-      }
-
-      return (watch.latest()?.verdict === "confirmed") ? true : null;
-    } });
-
-  if((standing.kind !== "satisfied") && (standing.kind !== "lapsed")) {
+  if(standing !== null) {
 
     return standing;
-  }
-
-  if((watch.latest()?.verdict === "confirmed") || await readsLinked(session)) {
-
-    return { by: null, kind: "linked" };
-  }
-
-  if(standing.kind === "lapsed") {
-
-    return stopped("unrecognized", "no TV provider link control on " + landedPageOf(page));
   }
 
   if(!await run.deps.recordTvEverywhereLoginStart(run.subject, run.deps.clock.now())) {
@@ -1318,13 +1346,23 @@ async function walkTries(session: TvEverywhereLoginSession): Promise<TvEverywher
     run.stage = "betweenTries";
 
     // A try that ends the walk leaves its windows to the walk's end, so a linked try's windows stand through the page's hold.
-    if((ended.kind !== "loginPage") && (ended.kind !== "refused")) {
+    if((ended.kind !== "loginPage") && (ended.kind !== "refused") && (ended.kind !== "unanswered")) {
 
       return ended;
     }
 
     // eslint-disable-next-line no-await-in-loop -- A try's windows close before the next try begins.
     await closeWindows(run);
+
+    // A try left unanswered at its limit says nothing lasting of its provider, a slow minute among its causes, so nothing is noted: the next try's first read
+    // answers for it, and a later TV Everywhere login tries the provider again.
+    if(ended.kind === "unanswered") {
+
+      LOG.debug("browser:tvEverywhereLogin", "The try of %s to link %s ran to its limit with nothing confirming the link, so the next provider follows.",
+        providerName(provider), run.name);
+
+      continue;
+    }
 
     if(ended.kind === "loginPage") {
 
@@ -1343,6 +1381,115 @@ async function walkTries(session: TvEverywhereLoginSession): Promise<TvEverywher
   }
 
   return run.metLoginPage ? stopped("needsPerson", "a TV provider's own login page") : stopped("noService", "none of the TV providers you are logged in to linked it");
+}
+
+/**
+ * The standing link: the page wait for the page's way in, which a confirmed reading ends early, the subject linked with nothing clicked and no provider named.
+ * The domain the tab committed where the wait found the way in is recorded once, at that finding, since a site's listed address can land on another domain,
+ * which stays one of the site's own: the overlay poll still rejects its banners, and a password or email field on it still stops the TV Everywhere login. A
+ * control page's way in is its link control, and a page that is the picker itself has the picker's wait in the control's place, the one wait every try on
+ * that page opens with.
+ * @param session - The page's walk.
+ * @returns Null once the way in shows and the start may be written, or the TV Everywhere login's end.
+ */
+async function waitForWayIn(session: TvEverywhereLoginSession): Promise<Nullable<TvEverywhereLoginOutcome>> {
+
+  const { page, run, watch } = session;
+
+  switch(run.link.kind) {
+
+    case "control": {
+
+      const startedAt = run.deps.clock.monotonic();
+      const standing = await pollTurns(session, { lapseAt: startedAt + PAGE_WAIT_MS, scope: { control: true, picker: false, search: null, tile: null },
+        turn: async (read): Promise<Nullable<true>> => {
+
+          if((read.reading?.control ?? null) !== null) {
+
+            run.wayInDomain = extractDomain(committedUrlOf(page));
+
+            return true;
+          }
+
+          return (watch.latest()?.verdict === "confirmed") ? true : null;
+        } });
+
+      if((standing.kind !== "satisfied") && (standing.kind !== "lapsed")) {
+
+        return standing;
+      }
+
+      if((watch.latest()?.verdict === "confirmed") || await readsLinked(session)) {
+
+        return { by: null, kind: "linked" };
+      }
+
+      return (standing.kind === "lapsed") ? stopped("unrecognized", "no TV provider link control on " + landedPageOf(page)) : null;
+    }
+
+    case "picker": {
+
+      const shown = await waitForPicker(session);
+
+      if(shown.kind !== "shown") {
+
+        return shown;
+      }
+
+      run.wayInDomain = shown.domain;
+
+      return null;
+    }
+
+    default: {
+
+      return assertNever(run.link);
+    }
+  }
+}
+
+/**
+ * Waits the page wait for the TV provider picker on a page that is the picker itself, the standing link's wait and the one each try opens with where a control
+ * page's try clicks its link control. Each turn reads the network watch first, whose confirmed answer since the last tile's click, or since the page's load
+ * before any tile was clicked, ends the TV Everywhere login linked through that tile's provider or with none named, since a linked page draws no picker, and
+ * then whether a label counts as a tile, the picker showing. A picker that has not shown by the wait's lapse ends the TV Everywhere login unrecognized. The wait
+ * clicks nothing and keeps no state of its own.
+ * @param session - The page's walk.
+ * @returns The picker shown, with the registrable domain the tab had committed at the turn that found it, or the TV Everywhere login's end.
+ */
+async function waitForPicker(session: TvEverywhereLoginSession): Promise<TvEverywhereLoginOutcome | { readonly domain: string; readonly kind: "shown" }> {
+
+  const { page, run } = session;
+  const waited = await pollTurns(session, { lapseAt: run.deps.clock.monotonic() + PAGE_WAIT_MS, scope: { control: false, picker: true, search: null, tile: null },
+    turn: async (read): Promise<Nullable<TvEverywhereLoginOutcome | string>> => {
+
+      const linked = watchEnd(session);
+
+      if(linked !== null) {
+
+        return linked;
+      }
+
+      return (read.reading?.picker === true) ? extractDomain(committedUrlOf(page)) : null;
+    } });
+
+  switch(waited.kind) {
+
+    case "satisfied": {
+
+      return (typeof waited.value === "string") ? { domain: waited.value, kind: "shown" } : waited.value;
+    }
+
+    case "lapsed": {
+
+      return stopped("unrecognized", "no TV provider picker on " + landedPageOf(page));
+    }
+
+    default: {
+
+      return waited;
+    }
+  }
 }
 
 /**
@@ -1399,7 +1546,8 @@ async function returnToPage(session: TvEverywhereLoginSession): Promise<Nullable
 }
 
 /**
- * One try: the link control clicked, the provider's tile clicked, and the try watched through its limit.
+ * One try: the picker opened, by the link control's click or, on a page that is the picker itself, by the picker's wait in its place, the provider's tile
+ * clicked, and the try watched through its limit.
  * @param session - The page's walk.
  * @param provider - The provider the try is for.
  * @returns How the try ended, or the TV Everywhere login's end.
@@ -1413,11 +1561,11 @@ async function tryProvider(session: TvEverywhereLoginSession, provider: TvProvid
 
   LOG.debug("browser:tvEverywhereLogin", "Trying %s to link %s.", providerName(provider), run.name);
 
-  const control = await clickLinkControl(session);
+  const opened = await openPicker(session);
 
-  if(control !== null) {
+  if(opened !== null) {
 
-    return control;
+    return opened;
   }
 
   const tile = await clickTile(session, provider);
@@ -1428,6 +1576,38 @@ async function tryProvider(session: TvEverywhereLoginSession, provider: TvProvid
   }
 
   return watchTry(session, provider, limitAt);
+}
+
+/**
+ * Opens the TV provider picker for a try: a control page's link control clicked, and on a page that is the picker itself the picker's wait, which reads the
+ * network watch before the picker, so a link that took after the last try ended, on a returned page that draws no picker, ends the TV Everywhere login linked
+ * before any tile is looked for.
+ * @param session - The page's walk.
+ * @returns Null once the picker is open, or the TV Everywhere login's end.
+ */
+async function openPicker(session: TvEverywhereLoginSession): Promise<Nullable<TvEverywhereLoginOutcome>> {
+
+  const { run } = session;
+
+  switch(run.link.kind) {
+
+    case "control": {
+
+      return clickLinkControl(session);
+    }
+
+    case "picker": {
+
+      const shown = await waitForPicker(session);
+
+      return (shown.kind === "shown") ? null : shown;
+    }
+
+    default: {
+
+      return assertNever(run.link);
+    }
+  }
 }
 
 /**
@@ -1445,7 +1625,7 @@ async function clickLinkControl(session: TvEverywhereLoginSession): Promise<Null
 
   let agreed = false;
 
-  const waited = await pollTurns(session, { lapseAt: run.deps.clock.monotonic() + PAGE_WAIT_MS, scope: { control: true, search: null, tile: null },
+  const waited = await pollTurns(session, { lapseAt: run.deps.clock.monotonic() + PAGE_WAIT_MS, scope: { control: true, picker: false, search: null, tile: null },
     turn: async (read): Promise<Nullable<TvEverywhereLoginOutcome | true>> => {
 
       const linked = watchEnd(session);
@@ -1582,7 +1762,7 @@ async function searchPicker(session: TvEverywhereLoginSession, provider: TvProvi
     return ended;
   }
 
-  const read = await readTurn(session, { control: false, search: "focus", tile: null });
+  const read = await readTurn(session, { control: false, picker: false, search: "focus", tile: null });
   const field = fieldStop(read);
 
   if(field !== null) {
@@ -1642,7 +1822,8 @@ async function searchPicker(session: TvEverywhereLoginSession, provider: TvProvi
 async function waitForTile(session: TvEverywhereLoginSession, provider: TvProvider, { answers, lapseAt, search }: TileWaitScope): Promise<TileWait> {
 
   const { page, run } = session;
-  const waited = await pollTurns(session, { lapseAt, scope: { control: false, search, tile: provider }, turn: async (read): Promise<Nullable<TileWait>> => {
+  const scope: TurnScope = { control: false, picker: false, search, tile: provider };
+  const waited = await pollTurns(session, { lapseAt, scope, turn: async (read): Promise<Nullable<TileWait>> => {
 
     const cover = read.reading?.tile ?? null;
 
@@ -1709,16 +1890,17 @@ async function waitForTile(session: TvEverywhereLoginSession, provider: TvProvid
 /**
  * Watches a try after its tile's click through the try's limit, the tab and every window read at the login watch's cadence, a reading counting only when its
  * answer arrived after that click. A confirmed reading ends the try linked through the provider, and the walk then keeps the page open until the site uses the
- * link, as it does for every linked end naming a provider. A password or email field on a page off the site's own domains, the subject's and the one its link
- * control was found on, is the provider's login page: its guide read is asked for, nothing is typed, and the try ends, so the next provider follows. A field on
- * the site's own domains ends the TV Everywhere login as needing a person, and so does a page the site declares as asking for something, with that ask. On
- * Google's pages, on a login host the provider declares, an account chooser showing one account takes that account's click and a consent page meeting its
- * conditions takes Continue, each once in the try, whichever shows. A committed page on a login host the provider declares, standing LOGIN_WATCH_HOLD_MS on
- * every read with no field, is the provider's login page: its guide read is asked for and the try ends. On Google's chooser and consent page the hold counts
- * only once the page wait has passed with the page's act not taken, so a control that draws late still takes its click, and never once the act was taken, the
- * watch then standing through the try's limit. At the limit, the latest reading decides, and with none, one read of the tab: logged out refuses the provider,
- * confirmed ends the try linked through it, and anything else stops the TV Everywhere login as having no answer, a sign-in record's try asking for its guide
- * read in its place, as answerTryLimit states.
+ * link, as it does for every linked end naming a provider. A password or email field on a page off the site's own domains, the subject's and the one the
+ * standing link found the page's way in on, is the provider's login page: its guide read is asked for, nothing is typed, and the try ends, so the next
+ * provider follows. A field on the site's own domains ends the TV Everywhere login as needing a person, and so does a page the site declares as asking for
+ * something, with that ask. On Google's pages, on a login host the provider declares, an account chooser showing one account takes that account's click and a
+ * consent page meeting its conditions takes Continue, each once in the try, whichever shows. A committed page on a login host the provider declares, standing
+ * LOGIN_WATCH_HOLD_MS on every read with no field, is the provider's login page: its guide read is asked for and the try ends. On Google's chooser and consent
+ * page the hold counts only once the page wait has passed with the page's act not taken, so a control that draws late still takes its click, and never once
+ * the act was taken, the watch then standing through the try's limit. At the limit, the latest reading decides, and with none, one read of the tab: logged out
+ * refuses the provider, confirmed ends the try linked through it, and anything else stops the TV Everywhere login as having no answer. A sign-in record's try
+ * reads no page there: short of a confirmed reading it ends unanswered on a page that is the picker itself while another provider follows, and otherwise ends
+ * the TV Everywhere login unfinished, asking for the record's guide read, as answerTryLimit states.
  * @param session - The page's walk.
  * @param provider - The provider the try is for.
  * @param limitAt - The clock's monotonic reading at which the try's limit comes due.
@@ -1760,7 +1942,7 @@ async function watchTry(session: TvEverywhereLoginSession, provider: TvProvider,
   };
 
   // The try's watch alone hands its wait the end at the provider's login page, so a field off the site's own domains ends the try there.
-  const watched = await pollTurns(session, { lapseAt: limitAt, loginPage, scope: { control: false, google, search: null, tile: null },
+  const watched = await pollTurns(session, { lapseAt: limitAt, loginPage, scope: { control: false, google, picker: false, search: null, tile: null },
     turn: async (read): Promise<Nullable<TvEverywhereLoginOutcome | TryEnd>> => {
 
       if(watch.latest(tileAt)?.verdict === "confirmed") {
@@ -1844,20 +2026,55 @@ async function watchTry(session: TvEverywhereLoginSession, provider: TvProvider,
 
 /**
  * Answers a try at its limit: the latest reading since its tile's click, and with none, one read of the tab as a channel website's page, a page that cannot tell
- * stopping the TV Everywhere login as having no answer. A sign-in record's page reads alike linked and unlinked, so its try reads no page: short of a confirmed
- * reading it ends the TV Everywhere login unfinished, naming the provider whose link the record's guide read is then asked to confirm.
+ * stopping the TV Everywhere login as having no answer. A sign-in record's page reads alike linked and unlinked, so its try reads no page, and short of a
+ * confirmed reading its end turns on the kind of the page's link. On a page that is the picker itself, a try another provider follows ends unanswered and the
+ * next provider follows: the tab loads the page again between tries, and the next try reads the site's own answer before it looks for a tile, a confirmed
+ * one ending the walk linked through the last tile's provider, and a linked page draws no picker, so a link that took late is not followed by another
+ * provider's click. A control page can keep its link control in view once linked, so a next try there could click another provider's tile on a site already
+ * linked; its try, and the last provider's on a page that is the picker itself, with no next try to read the site after it, end the TV Everywhere login
+ * unfinished, naming the provider whose link the record's guide read is then asked to confirm.
  * @param session - The page's walk.
  * @param provider - The provider the try is for.
  * @param tileAt - The clock's monotonic reading at the try's tile click.
- * @returns The try refused, the subject linked through the provider, or the TV Everywhere login stopped with no answer, a sign-in record's ended unfinished.
+ * @returns The try refused or unanswered, the subject linked through the provider, or the TV Everywhere login stopped with no answer, a sign-in record's ended
+ *   unfinished.
  */
 async function answerTryLimit(session: TvEverywhereLoginSession, provider: TvProvider, tileAt: number): Promise<TvEverywhereLoginOutcome | TryEnd> {
 
-  const latest = session.watch.latest(tileAt);
+  const { run, watch } = session;
+  const latest = watch.latest(tileAt);
 
-  if(session.run.subject.kind === "signIn") {
+  if(run.subject.kind === "signIn") {
 
-    return (latest?.verdict === "confirmed") ? { by: provider.id, kind: "linked" } : { kind: "unfinished", linkCheck: provider,
+    if(latest?.verdict === "confirmed") {
+
+      return { by: provider.id, kind: "linked" };
+    }
+
+    switch(run.link.kind) {
+
+      case "control": {
+
+        break;
+      }
+
+      case "picker": {
+
+        if(provider !== run.candidates.at(-1)) {
+
+          return { kind: "unanswered" };
+        }
+
+        break;
+      }
+
+      default: {
+
+        return assertNever(run.link);
+      }
+    }
+
+    return { kind: "unfinished", linkCheck: provider,
       reason: "the try of " + providerName(provider) + " ran to its limit with nothing to say whether it linked, so its guide read is asked to confirm the link" };
   }
 
@@ -1899,9 +2116,9 @@ function askForGuideRead(run: TvEverywhereLoginRun, provider: TvProvider): void 
 }
 
 /**
- * Asks for the guide read of a sign-in record whose TV Everywhere login ran a try to its limit with no reading of its link, once its page has closed, and leaves a
- * link check's pending note on the record for the try's provider, which the record's next verified event notes as the provider it linked through and its next
- * needs-login event answers with the stop noAnswer.
+ * Asks for the guide read of a sign-in record whose TV Everywhere login ended at a try's limit with no confirmed reading of its link, once its page has closed,
+ * and leaves a link check's pending note on the record for the try's provider, which the record's next verified event notes as the provider it linked through
+ * and its next needs-login event answers with the stop noAnswer.
  * @param subject - The sign-in record.
  * @param provider - The try's provider.
  * @param deps - The injected dependencies.
@@ -1920,7 +2137,8 @@ function askForLinkCheck(subject: SignInRecordSubject, provider: TvProvider, dep
  * Reads what ends the walk at any turn, before its read and before every click: the stop, a give-way, the subject read verified by another reading, the cap,
  * and a dialog the page or a window raised. The fire's gate read the subject needing login, so a verified state at any turn is one the subject took after the
  * TV Everywhere login began. The cap reads the network watch first, so a confirmed answer the last turn's interval brought ends the TV Everywhere login
- * linked, and only a cap with no such answer stops it as having no answer, whether or not its start was written, as a page with no link control stops it.
+ * linked, and only a cap with no such answer stops it as having no answer, whether or not its start was written, as a page with no link control or no picker
+ * stops it.
  * @param session - The page's walk.
  * @returns The TV Everywhere login's end, or null when the walk goes on.
  */
@@ -2061,16 +2279,18 @@ async function typeName(session: TvEverywhereLoginSession, name: string): Promis
 
 /**
  * Reads the tab, and every window still open for a password or email field, each page also for the act its committed address calls for on Google's pages. A
- * tab whose read fails while the page stands, as one navigating does, reads nothing this turn, and a window's failed read reads no field and no act.
+ * tab whose read fails while the page stands, as one navigating does, reads nothing this turn, and a window's failed read reads no field and no act. The tab's
+ * read looks for the link control by the rule a control page's link holds, and a page that is the picker itself hands no rule, since it shows no link control.
+ * The tab's read carries the agree control the sign-in record declares, and a window's carries none, since a window's read reads no cover.
  * @param session - The page's walk.
  * @param scope - What the turn's reads look for. See TurnScope.
  * @returns The turn's read.
  */
-async function readTurn({ page, run }: TvEverywhereLoginSession, { control, google, search, tile }: TurnScope): Promise<TurnRead> {
+async function readTurn({ page, run }: TvEverywhereLoginSession, { control, google, picker, search, tile }: TurnScope): Promise<TurnRead> {
 
-  const options: TvEverywhereLoginReadOptions = { control: control ? run.rule : null, depth: CONTAINER_SEARCH_DEPTH, google: null,
-    providers: TV_PROVIDERS.map(({ names }) => names), search, tile: tile?.names ?? null, vendors: CMP_REGISTRY };
-  const fieldsOnly: TvEverywhereLoginReadOptions = { ...options, control: null, search: null, tile: null };
+  const options: TvEverywhereLoginReadOptions = { agree: run.agree, control: control ? linkRuleOf(run.link) : null, depth: CONTAINER_SEARCH_DEPTH, google: null,
+    picker, providers: TV_PROVIDERS.map(({ names }) => names), search, tile: tile?.names ?? null, vendors: CMP_REGISTRY };
+  const fieldsOnly: TvEverywhereLoginReadOptions = { ...options, agree: null, control: null, picker: false, search: null, tile: null };
   const pages = [ page, ...run.windows.filter((window) => !window.isClosed()) ];
 
   // Each page's act is read off its address once, so the act a read tagged is the one its read looked for.
@@ -2099,15 +2319,41 @@ async function readTurn({ page, run }: TvEverywhereLoginSession, { control, goog
 }
 
 /**
+ * The rule a page's link control is found by: the one a control page's link holds, or null for a page that is the picker itself.
+ * @param link - The page's link.
+ * @returns The rule, or null.
+ */
+function linkRuleOf(link: TvEverywhereLoginLink): Nullable<SignInPageRule> {
+
+  switch(link.kind) {
+
+    case "control": {
+
+      return link.rule;
+    }
+
+    case "picker": {
+
+      return null;
+    }
+
+    default: {
+
+      return assertNever(link);
+    }
+  }
+}
+
+/**
  * Runs a wait's turns at the login watch's cadence, the one loop every wait of the walk goes through, so each reads its ends, the page and its fields in one
  * order. A turn reads what ends the walk; then, for a wait whose scope reads the page, the tab and its windows, and their password or email field: in the
  * try's watch a field on a page off the site's own domains ends the wait at the provider's login page, and the field stop ends the TV Everywhere login on
  * every other; then the wait's own turn, which does what one read calls for, an act included, and answers a value that ends the wait or nothing; then the
  * wait's lapse; and then it waits the cadence out under the stop's signal.
  * @param session - The page's walk.
- * @param wait - The wait: its scope, the link control, the provider whose tile the tab's read looks for, the read a picker's search box takes and, by a page's
- * committed address, what each page's read looks for on Google's pages, or null for a wait that reads no page; its end at the provider's login page, which the
- * try's watch alone hands; its own turn; and when it lapses. See TurnWait and TurnScope.
+ * @param wait - The wait: its scope, the link control or the picker, the provider whose tile the tab's read looks for, the read a picker's search box takes
+ * and, by a page's committed address, what each page's read looks for on Google's pages, or null for a wait that reads no page; its end at the provider's
+ * login page, which the try's watch alone hands; its own turn; and when it lapses. See TurnWait and TurnScope.
  * @returns The value the wait's own turn or its login page answered, the wait's lapse with the read of the turn it lapsed on, or the TV Everywhere login's end.
  */
 async function pollTurns<T>(session: TvEverywhereLoginSession, wait: TurnWait<T>): Promise<TurnPoll<T>> {
@@ -2313,8 +2559,8 @@ function stopped(stop: TvEverywhereLoginStop, evidence: string, ask?: ServiceAsk
  * Acts on how a TV Everywhere login ended, its page already closed, and for a link through a provider's tile closed only once the page's hold has ended, so
  * nothing is noted or marked before the site has had its time to record the link. A linked subject notes the provider it linked through and is marked verified
  * through the sign-in state writer, which lifts the start. A stop is written to the link entry through writeStop, a declared ask page's logged-out verdict
- * carrying its ask recorded ahead of it, unless the subject read verified meanwhile, over which no end is written. A sign-in record's try that ran to its
- * limit asks for the record's guide read to confirm the link, whose answer writes the stop when the link did not take. Every other end writes nothing and logs
+ * carrying its ask recorded ahead of it, unless the subject read verified meanwhile, over which no end is written. A sign-in record's unfinished end, at a try's
+ * limit, asks for the record's guide read to confirm the link, whose answer writes the stop when the link did not take. Every other end writes nothing and logs
  * at debug, the start standing where it was written.
  * @param run - The TV Everywhere login.
  * @param outcome - How it ended.
@@ -2424,23 +2670,29 @@ function settleTvEverywhereLogin({ deps, name, subject }: TvEverywhereLoginRun, 
  * - Control: the first shown control the rule names whose aria-label, link path, data-testid or text carries the rule's provider-out words, tagged control and
  *   scrolled into view at once. It is clear when the element painted at its center, read from its root node and through open shadow roots, is the control or
  *   inside it, so a control inside a dialog of its own takes its click. Otherwise a painted element inside a shown match of a vendor's detect selector is a
- *   cookie banner, and the nearest shown dialog enclosing the painted element is a terms prompt when it does not enclose the control, its rendered text names
- *   terms as a whole word and none of cookie, cookies, tracking, personal information, opt out, sign up or subscribe, it shows no input, select or textarea, no
- *   vendor selector matches it, encloses it or sits inside it, and it shows exactly one button, button role or link whose trimmed text is Agree or Continue,
- *   which is tagged agree. Anything else is other.
+ *   cookie banner, and the nearest shown dialog enclosing the painted element, where it does not enclose the control, can be a terms prompt. A read handed
+ *   the agree control a sign-in record declares reads it as one when it holds exactly one shown element that selector matches, which is tagged agree,
+ *   whatever its words. Otherwise it is one when its rendered text names terms as a whole word and none of cookie, cookies, tracking, personal
+ *   information, opt out, sign up or subscribe, it shows no input, select or textarea, no vendor selector matches it, encloses it or sits inside it, and it
+ *   shows exactly one button, button role or link whose trimmed text is Agree or Continue, which is tagged agree. Anything else is other.
  * - Tile: a label is a shown a, button, button role, option role, link role or li element, or a shown img with an alt, read as its aria-label, title, rendered
  *   text and every image alt in it, case-folded with whitespace collapsed, and it names a provider when it equals one of the provider's names or opens with
  *   one as whole words. A label counts as a tile only when its element's nearest ancestor within the depth that holds a label naming another provider, or
  *   that ancestor's parent, holds labels naming at least three providers, and, where exactly one shown dialog holds labels naming three providers, only when
  *   it sits inside that dialog, more than one such dialog counting none; a label inside any other shown dialog, dialog role, alertdialog role or aria-modal
  *   element never counts. Once the provider's name is typed, a scoped read counts every label inside the
- *   search's scope instead. The pick tries the provider's names in order, within a name a label equal to it and then one opening with it, the shortest in each,
- *   and tags the tile it picks, scrolled into view, and reads what covers it by the control's rule, the tile standing in the control's place, so a terms prompt
- *   over the tile has its agree control tagged. Ahead of the terms prompt's test, a tile read reads a provider confirmation: the nearest shown dialog, dialog
+ *   search's scope instead. The pick tries the provider's names in order, within a name a label equal to it and then one opening with it, the shortest in each.
+ *   A picked img that does not paint at its own center gives its place to its nearest a, button, button role, option role, link role or li ancestor within the
+ *   depth where that ancestor is or holds the element painted there, as an image the pointer passes through to its control does; any other pick stays the
+ *   tile. The read tags the tile, scrolled into view, and reads what covers it by the control's rule, the tile standing in the control's place, so a terms
+ *   prompt over the tile has its agree control tagged. Ahead of the terms prompt's test, a tile read reads a provider confirmation: the nearest shown dialog, dialog
  *   role, alertdialog role or aria-modal element enclosing the painted element, else the one shown such element inside it, as an overlay holds its dialog,
  *   when it does not enclose the tile, shows no input, select or textarea, its rendered text holds "is <name> your tv provider", and it shows exactly one
  *   button or button role whose whole text is Yes and exactly one whose whole text is No, without regard to case. It is confirm, its Yes tagged confirm, where
  *   the name, case-folded with whitespace collapsed, equals one of the tile's provider's names, and decline, its No tagged decline, for every other name.
+ * - Picker: for a picker read, whether any label counts as a tile by the tile's count above, its cluster and its dialog bounds included, with no tile asked and
+ *   nothing tagged, so the wait for a start page that is the picker itself reads the picker as shown once a provider's tile counts. Any other read answers
+ *   false.
  * - Search box: where a field read counts tiles and none of them is the provider's, the element every counted tile shares is level 0, and the read looks at it
  *   and each element above it through the depth, stopping at the picker's own element, its dialog or the body. A box is a shown input of type search or text,
  *   or of none, whose placeholder, aria-label or bound label holds provider or providers as a whole word, case-folded. The first level holding exactly one box
@@ -2454,13 +2706,13 @@ function settleTvEverywhereLogin({ deps, name, subject }: TvEverywhereLoginRun, 
  *
  * This function crosses the page.evaluate boundary by source serialization, so it is self-contained: it references only its argument and the page's document
  * and window globals. Exported so unit tests can run it against a synthetic DOM.
- * @param options - The rule, the depth, the act on Google's pages, the providers' names, the search read, the tile's provider and the cookie vendors. See
- *   TvEverywhereLoginReadOptions.
+ * @param options - The declared agree control, the rule, the depth, the act on Google's pages, the picker read, the providers' names, the search read, the
+ *   tile's provider and the cookie vendors. See TvEverywhereLoginReadOptions.
  * @returns What the page shows.
  */
 export function readTvEverywhereLoginPage(options: TvEverywhereLoginReadOptions): TvEverywhereLoginPageReading {
 
-  const { control: rule, depth, google, providers, search, tile, vendors } = options;
+  const { agree, control: rule, depth, google, picker, providers, search, tile, vendors } = options;
 
   // The walk visits each root it appends, so every open shadow root at any depth joins the list after the root that hosts it.
   const roots: (Document | ShadowRoot)[] = [document];
@@ -2628,8 +2880,9 @@ export function readTvEverywhereLoginPage(options: TvEverywhereLoginReadOptions)
     return "decline";
   };
 
-  // What covers the link control or the provider's tile, once the read found it, read by one rule for every target a read finds.
-  const coverOf = (target: Element): TvEverywhereLoginCover => {
+  // The element painted at an element's center once it is scrolled into view, read from its root node and through open shadow roots, or null where nothing
+  // paints there.
+  const paintedAt = (target: Element): Nullable<Element> => {
 
     target.scrollIntoView({ behavior: "instant", block: "center" });
 
@@ -2650,6 +2903,14 @@ export function readTvEverywhereLoginPage(options: TvEverywhereLoginReadOptions)
 
       painted = inner;
     }
+
+    return painted;
+  };
+
+  // What covers the link control or the provider's tile, once the read found it, read by one rule for every target a read finds.
+  const coverOf = (target: Element): TvEverywhereLoginCover => {
+
+    const painted = paintedAt(target);
 
     if(painted === null) {
 
@@ -2695,6 +2956,21 @@ export function readTvEverywhereLoginPage(options: TvEverywhereLoginReadOptions)
     }
 
     const promptElement = prompt;
+
+    /* A terms prompt whose agree control the sign-in record declares takes that control's click whatever the prompt's words, ahead of the generic test below and
+     * apart from its exclusions: a platform's legal prompt can name cookies, which the generic test refuses so a channel website never agrees to a cookie
+     * prompt, and the record's declaration is what says this prompt is agreed to. The prompt holds exactly one shown match, read through the catching match,
+     * so a selector the page rejects matches nothing and a prompt holding more than one takes no click.
+     */
+    const declared = (agree === null) ? [] : Array.from(promptElement.querySelectorAll("*")).filter((element) => matches(element, agree) && shown(element));
+
+    if(declared.length === 1) {
+
+      declared[0]?.setAttribute("data-prismcast-tv-everywhere-login", "agree");
+
+      return "agree";
+    }
+
     const words = textOf(promptElement).toLowerCase();
     const vendorSelectors = vendors.flatMap(({ detect, reject }) => [ detect, reject ]);
     const vendorMatched = vendorSelectors.some((selector) => {
@@ -2770,10 +3046,11 @@ export function readTvEverywhereLoginPage(options: TvEverywhereLoginReadOptions)
     }
   }
 
+  let pickerShown = false;
   let searchBox = false;
   let tileCover: Nullable<TvEverywhereLoginCover> = null;
 
-  if(tile !== null) {
+  if((tile !== null) || picker) {
 
     const labels = all("a, button, [role=button], [role=option], [role=link], li, img[alt]").filter(shown).map((element) => {
 
@@ -2788,7 +3065,7 @@ export function readTvEverywhereLoginPage(options: TvEverywhereLoginReadOptions)
     const dialogs = all("dialog, [role=dialog], [role=alertdialog], [aria-modal=true]").filter((element) => shown(element) && (distinct(element) >= 3));
 
     // The picker's own element, the one dialog holding labels of three providers, or none for a picker drawn on the page; more than one such dialog counts no tile.
-    const picker = (dialogs.length === 1) ? (dialogs[0] ?? null) : null;
+    const pickerDialog = (dialogs.length === 1) ? (dialogs[0] ?? null) : null;
     const scattered = dialogs.length > 1;
 
     // A label's cluster: its element's nearest ancestor within the depth holding a label that names a provider the label does not, or null when none does.
@@ -2813,14 +3090,15 @@ export function readTvEverywhereLoginPage(options: TvEverywhereLoginReadOptions)
 
     // A label inside a shown dialog other than the picker's own is never a tile, so the image a site's question shows of the provider it asks about is never
     // taken for that provider's tile.
-    const asides = all("dialog, [role=dialog], [role=alertdialog], [aria-modal=true]").filter((element) => (element !== picker) && shown(element));
+    const asides = all("dialog, [role=dialog], [role=alertdialog], [aria-modal=true]").filter((element) => (element !== pickerDialog) && shown(element));
 
     const counted = labels.filter((entry) => {
 
       const cluster = clusterOf(entry);
       const above = (cluster === null) ? null : parentOf(cluster);
 
-      if(scattered || (cluster === null) || ((picker !== null) && !within(picker, entry.element)) || asides.some((aside) => within(aside, entry.element))) {
+      if(scattered || (cluster === null) || ((pickerDialog !== null) && !within(pickerDialog, entry.element)) ||
+        asides.some((aside) => within(aside, entry.element))) {
 
         return false;
       }
@@ -2828,13 +3106,49 @@ export function readTvEverywhereLoginPage(options: TvEverywhereLoginReadOptions)
       return (distinct(cluster) >= 3) || ((above !== null) && (distinct(above) >= 3));
     });
 
+    // A picker read answers whether the page shows the picker by this count alone, whatever the tile, the cluster and the dialog bounds deciding as they do
+    // for a tile, so a page holding a lone provider's label, or the picker drawn twice, shows none.
+    pickerShown = picker && (counted.length > 0);
+
     // Once the provider's name is typed, a label counts by sitting inside the search's scope the field read tagged, the level it found the box at, since the
     // results belong to the box they were typed into: the list the search leaves can hold the provider's tile alone, and a page can draw its results beside the
     // tiles rather than in their place.
     const scope = (search === "scoped") ? (all("[data-prismcast-tv-everywhere-login-scope]")[0] ?? null) : null;
     const tiles = (search === "scoped") ? labels.filter(({ element }) => (scope !== null) && within(scope, element)) : counted;
 
-    for(const name of tile) {
+    /* A picker can draw a tile as an image the pointer passes through to the control holding it, so the image, whose label alone equals the provider's name and
+     * wins the pick, is not what paints at its own center. Such an image gives the tile's place to its nearest a, button, button role, option role, link role or
+     * li ancestor within the depth where that ancestor is or holds what paints there, so the tag and the click land on the control a person's pointer reaches.
+     * An image that paints at its own center stays the tile, and so does one whose painted element sits outside that ancestor, its cover read as it stands.
+     */
+    const tileOf = (element: Element): Element => {
+
+      const painted = (element.tagName === "IMG") ? paintedAt(element) : null;
+
+      if((painted === null) || within(element, painted)) {
+
+        return element;
+      }
+
+      let at = parentOf(element);
+
+      for(let level = 1; (at !== null) && (level <= depth); level++) {
+
+        const container = at;
+
+        if(matches(container, "a, button, [role=button], [role=option], [role=link], li")) {
+
+          return within(container, painted) ? container : element;
+        }
+
+        at = parentOf(container);
+      }
+
+      return element;
+    };
+
+    // A read asking no tile picks none.
+    for(const name of tile ?? []) {
 
       const folded = fold(name);
       const tiers = [ tiles.filter(({ label }) => label === folded), tiles.filter(({ label }) => (label !== folded) && opens(label, name)) ];
@@ -2842,8 +3156,10 @@ export function readTvEverywhereLoginPage(options: TvEverywhereLoginReadOptions)
 
       if(chosen) {
 
-        chosen.element.setAttribute("data-prismcast-tv-everywhere-login", "tile");
-        tileCover = coverOf(chosen.element);
+        const tileElement = tileOf(chosen.element);
+
+        tileElement.setAttribute("data-prismcast-tv-everywhere-login", "tile");
+        tileCover = coverOf(tileElement);
 
         break;
       }
@@ -2873,7 +3189,7 @@ export function readTvEverywhereLoginPage(options: TvEverywhereLoginReadOptions)
         return shown(input) && ((type === null) || (type === "search") || (type === "text")) && /(^|[^a-z0-9])providers?([^a-z0-9]|$)/.test(words);
       });
 
-      const bound = picker ?? document.body;
+      const bound = pickerDialog ?? document.body;
 
       let at = shared;
 
@@ -2960,5 +3276,5 @@ export function readTvEverywhereLoginPage(options: TvEverywhereLoginReadOptions)
     }
   }
 
-  return { control, field, focused, google: googleAct, searchBox, tile: tileCover };
+  return { control, field, focused, google: googleAct, picker: pickerShown, searchBox, tile: tileCover };
 }

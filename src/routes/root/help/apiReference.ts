@@ -177,7 +177,7 @@ export function apiRoutes(): readonly ApiRoute[] {
       "is saved. Returns a channel table patch of every row whose order moved."), group: "api-services", method: "POST", path: "/config/service-anchors" },
     { description: html("Turn one service's automatic login on or off. Body: <code>{ \"enabled\": true, \"service\": \"hulu\" }</code>. The service is one whose row ",
       "on the Services tab shows an Automatic login or Automatic TV Everywhere login switch: a service PrismCast can log back in with the password Chrome saved, ",
-      "Channel Website or Fox One. Off by default for every service. Returns the Services panel."), group: "api-services", method: "POST",
+      "Channel Website, Fox One or Discovery Networks. Off by default for every service. Returns the Services panel."), group: "api-services", method: "POST",
     path: "/config/automatic-login" },
     { description: html("Returns the Services panel."), group: "api-services", method: "GET", path: "/config/services-panel" },
     { description: html("Save a channel's whole source order, its switches, its anchors and its automatic-ranking choice. Body: <code>{ \"anchors\": { \"nbc\": true }, ",

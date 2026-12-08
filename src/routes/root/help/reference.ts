@@ -34,8 +34,8 @@ export function referencePieces(): Readonly<Record<HelpPiecesOf<"reference">, He
           [ html("Disney+"), html("Chooses to log in with a password where Disney+ offers other ways.") ],
           [ html("Hulu"), html("Closes a popup that covers the login.") ]
         ]),
-        "<p>On a channel website or Fox One, with <strong>Automatic TV Everywhere login</strong> on, PrismCast links the site to your TV provider. One switch ",
-        "covers every channel website, and Fox One has its own. Here's what it does there:</p>",
+        "<p>On a channel website, Fox One or Discovery Networks, with <strong>Automatic TV Everywhere login</strong> on, PrismCast links the site to your TV ",
+        "provider. One switch covers every channel website, and Fox One and Discovery Networks each have their own. Here's what it does there:</p>",
         bullets(
           html("Clicks the site's TV provider button and picks a service you're logged in to, in the order of your list. It remembers which service linked each ",
             "site and tries that one first next time."),

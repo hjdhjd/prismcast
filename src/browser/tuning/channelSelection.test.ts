@@ -655,7 +655,7 @@ describe("exportDurableLineup registration", () => {
      */
     const exporters = getProviderSlugs().filter((slug) => getProviderBySlug(slug)?.exportDurableLineup !== undefined).sort();
 
-    assert.deepEqual(exporters, [ "hbomax", "spectrum", "yttv" ], "the page-independent providers are the only ones that export a durable lineup");
+    assert.deepEqual(exporters, [ "discovery", "hbomax", "spectrum", "yttv" ], "the page-independent providers are the only ones that export a durable lineup");
   });
 
   test("every published hook reports nothing while its cache is cold", () => {
@@ -664,7 +664,7 @@ describe("exportDurableLineup registration", () => {
     // only answer the state supports before a walk has happened, and the store's own empty-array guard is what would otherwise have to catch the mistake.
     clearChannelSelectionCaches();
 
-    for(const slug of [ "hbomax", "spectrum", "yttv" ]) {
+    for(const slug of [ "discovery", "hbomax", "spectrum", "yttv" ]) {
 
       assert.equal(getProviderBySlug(slug)?.exportDurableLineup?.(), null, slug + " exports nothing before its cache is filled");
     }
@@ -724,11 +724,12 @@ describe("automaticLogin registration", () => {
       "Xfinity's DRM session call at its host and path, and no other record's");
   });
 
-  test("HBO Max alone among the sign-in records declares the agree control of a terms prompt over its sign-in", () => {
+  test("the sign-in records declaring the agree control of a terms prompt over their pages each declare their own, and no other record declares one", () => {
 
     const declared = Object.fromEntries(SIGN_INS.flatMap(({ id, steps }) => (steps?.agree === undefined) ? [] : [[ id, steps.agree ] as const]));
 
-    assert.deepEqual(declared, { hbomax: "#modal-test-id-consent-modal button" }, "HBO Max's Agree button, and no other record's");
+    assert.deepEqual(declared, { discovery: "div[role=\"alertdialog\"][data-testid=\"consent-modal-dialog\"] button[data-testid=\"consent-modal-button-0\"]",
+      hbomax: "#modal-test-id-consent-modal button" }, "Discovery Networks' and HBO Max's Agree buttons, and no other record's");
   });
 
   test("Hulu alone among the sign-in records declares the close control of a popup over its sign-in", () => {

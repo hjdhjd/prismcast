@@ -26,6 +26,7 @@ import type { Nullable, ResolvedChannel, SignInSubject } from "../../types/index
 import type { SignInPageRule, SignInWatchAnswer } from "../signIn/signInState.ts";
 import { TV_EVERYWHERE_LOGIN_TAG_SELECTORS, installTvEverywhereLoginTrigger, needsLink, noteTvEverywhereLoginWindowEnd, readTvEverywhereLoginPage,
   retryTvEverywhereLogins, setTvEverywhereLoginStopObserver, stopTvEverywhereLogin } from "./tvEverywhereLogin.ts";
+import { TV_PROVIDERS, getSignIn } from "../../providers/registry.ts";
 import { TestClock, settle, waitUntil } from "homebridge-plugin-utils/testing";
 import type { TvEverywhereLoginCover, TvEverywhereLoginDeps, TvEverywhereLoginGoogleRead, TvEverywhereLoginPageReading, TvEverywhereLoginReadOptions,
   TvEverywhereLoginSearchRead } from "./tvEverywhereLogin.ts";
@@ -43,7 +44,6 @@ import type { LoginAlertView } from "../../routes/root/loginAlert.shared.ts";
 import { SIGN_IN_PAGE_RULE } from "../signIn/signInState.ts";
 import type { StartOverlayHandlingOptions } from "../page/consent.ts";
 import type { StreamRegistryEntry } from "../../streaming/registry.ts";
-import { TV_PROVIDERS } from "../../providers/registry.ts";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { getHealthFilePath } from "../../config/paths.ts";
@@ -92,6 +92,10 @@ const AUTHORIZE_URL = "https://api.auth.adobe.com/api/v2/stubtve/decisions/autho
 // The Adobe classic session answer a site on Adobe's classic sign-in receives once the provider's login completes, which shows that login took.
 const SESSION_URL = "https://sp.auth.adobe.com/adobe-services/session";
 
+// The hosts Warner Bros. Discovery's platform answers its user question from, Food Network's and Discovery Networks', whose answer for an account signed in
+// through its TV provider shows that the provider's login took.
+const PLATFORM_HOSTS = [ "default.tve-amer.prd.api.bolt.foodnetwork.com", "default.tve-amer.prd.api.bolt.discovery.com" ] as const;
+
 // The debug category every TV Everywhere login line logs under.
 const CATEGORY = "browser:tvEverywhereLogin";
 
@@ -102,12 +106,12 @@ const STOP_LINE = "PrismCast couldn't finish linking %s to your TV provider auto
 const UNFINISHED_DEBUG = "The TV Everywhere login of %s ended unfinished";
 
 // What a page shows a read of it, as readTvEverywhereLoginPage answers: what covers the link control, or null for no control, whether a password or email field shows,
-// whether the focus rests on the picker's search box, whether the control of the act a read looks for on Google's pages shows, whether the picker offers its
-// search box, and what covers the provider's tile, or null for no tile.
+// whether the focus rests on the picker's search box, whether the control of the act a read looks for on Google's pages shows, whether a label counts as a
+// tile, the picker showing, whether the picker offers its search box, and what covers the provider's tile, or null for no tile.
 type View = TvEverywhereLoginPageReading;
 
 // A page showing nothing the TV Everywhere login reads.
-const NOTHING: View = { control: null, field: false, focused: false, google: false, searchBox: false, tile: null };
+const NOTHING: View = { control: null, field: false, focused: false, google: false, picker: false, searchBox: false, tile: null };
 
 // One click the TV Everywhere login made: the clock's reading, the page, the control it resolved and the options it passed.
 interface Click {
@@ -160,7 +164,8 @@ let uninstallTrigger: () => void;
 
 /**
  * Answers a read of a page by the view handed: the cover only for a read looking for the link control, the tile only for a read looking for one, the search box
- * only for a field read, the focus only for a focus read, and the act's control on Google's pages only for a read looking for an act.
+ * only for a field read, the focus only for a focus read, the picker only for a picker read, and the act's control on Google's pages only for a read looking
+ * for an act.
  * @param call - The evaluate call.
  * @param shows - What the page shows.
  */
@@ -178,7 +183,7 @@ function answerRead(call: PendingPageCall<unknown>, shows: View): void {
   const options = call.args[1] as TvEverywhereLoginReadOptions;
 
   call.resolve({ control: (options.control === null) ? null : shows.control, field: shows.field, focused: (options.search === "focus") && shows.focused,
-    google: (options.google !== null) && shows.google, searchBox: (options.search === "field") && shows.searchBox,
+    google: (options.google !== null) && shows.google, picker: options.picker && shows.picker, searchBox: (options.search === "field") && shows.searchBox,
     tile: (options.tile === null) ? null : shows.tile } satisfies TvEverywhereLoginPageReading);
   readAnswered(options);
 }
@@ -434,6 +439,17 @@ function authorizeAnswer(): HTTPResponse {
 function sessionAnswer(): HTTPResponse {
 
   return makePageResponse({ body: "<result><authnToken>stub-token-StubTV</authnToken><userMeta>stub</userMeta></result>", method: "POST", url: SESSION_URL });
+}
+
+/**
+ * Builds the platform's user answer on one of its hosts for an account signed in through its TV provider, which confirms the link.
+ * @param host - The host.
+ * @returns The answer.
+ */
+function userAnswer(host: string): HTTPResponse {
+
+  return makePageResponse({ body: JSON.stringify({ data: { attributes: { anonymous: false, authProviders: ["gauth"] }, id: "stub-user", type: "user" } }),
+    url: "https://" + host + "/users/me" });
 }
 
 /**
@@ -1519,6 +1535,41 @@ describe("TV Everywhere login - a try", () => {
       assert.equal(getSignInState(SITE)?.status, "verified", "the site reads linked");
       assert.deepEqual(getLinkEntry(SITE), { linkedBy: "hulu" }, "the provider is noted and the start lifted");
     });
+
+  test("hands every read of a site's page, its window's among them, no declared agree control, since a channel website declares none", async () => {
+
+    const agrees: Nullable<string>[] = [];
+
+    let windowReads = 0;
+
+    loggedIn("hulu");
+    readAnswered = (options): void => { agrees.push(options.agree); };
+    afterClick = (target): void => {
+
+      if(target === "control") {
+
+        view = { ...view, tile: "clear" };
+      }
+
+      // The tile's click opens the provider's window, which the try's turns read, and the site's answer then links it.
+      if(target === "tile") {
+
+        openWindow("https://auth.stub-provider.test/login", () => {
+
+          windowReads++;
+
+          return NOTHING;
+        });
+        answerSoon(true);
+      }
+    };
+
+    await markAndFire();
+    await runToEnd();
+
+    assert.ok((windowReads > 0) && (agrees.length > windowReads), "precondition: the tab and the window were read");
+    assert.deepEqual(agrees.filter((agree) => agree !== null), [], "no read carried a declared agree control");
+  });
 
   test("an answer confirming the link after the control was found and before its click ends the TV Everywhere login with nothing clicked", async () => {
 
@@ -3161,6 +3212,30 @@ describe("TV Everywhere login - the hold of a linked page", () => {
       assert.equal(getSignInState(SITE)?.status, "verified", "and reads linked");
     });
 
+  for(const host of PLATFORM_HOSTS) {
+
+    test("the platform's user answer on " + host + " alone after the tile's click ends the try linked through its provider and holds the page LINK_HOLD_MS " +
+      "from the hold's start", async (t) => {
+
+      const lines = recordDebug(t);
+
+      loggedIn("hulu");
+      answerAfterTile([[ STEP_MS, (): HTTPResponse => userAnswer(host) ]]);
+
+      await markAndFire();
+      await runToEnd();
+
+      const [hold] = holdsIn(lines);
+
+      assert.ok(hold, "the user answer began the page's hold");
+      assert.equal(hold.provider, "Hulu", "its line names the provider");
+      assert.ok((closedAt() >= (hold.at + LINK_HOLD_MS)) && (closedAt() <= (hold.at + LINK_HOLD_MS + LOGIN_WATCH_INTERVAL_MS)),
+        "the page closed at the turn the hold's bound came due");
+      assert.deepEqual(getLinkEntry(SITE), { linkedBy: "hulu" }, "the site linked through the provider");
+      assert.equal(getSignInState(SITE)?.status, "verified", "and reads linked");
+    });
+  }
+
   test("an authorize answer after the profiles answer ends the hold at the turn that reads it, the site linked through the provider", async (t) => {
 
     const lines = recordDebug(t);
@@ -4160,7 +4235,7 @@ describe("TV Everywhere login - Fox One", () => {
   });
 
   test("Fox One's needs-login mark arms its TV Everywhere login while its switch is on, which opens its start page and finds its control by its declared text, whole " +
-    "and without regard to case; nothing arms with its switch off or for a record declaring no link control", async (t) => {
+    "and without regard to case; nothing arms with its switch off or for a record declaring no TV provider link", async (t) => {
 
     const { debug } = mockLog(t);
     const rules: SignInPageRule[] = [];
@@ -4207,13 +4282,46 @@ describe("TV Everywhere login - Fox One", () => {
 
       (document as unknown as { elementFromPoint: () => Nullable<Element> }).elementFromPoint = paintedAt;
 
-      return readTvEverywhereLoginPage({ control: rule, depth: CONTAINER_SEARCH_DEPTH, google: null, providers: TV_PROVIDERS.map(({ names }) => names), search: null,
-        tile: null, vendors: CMP_REGISTRY });
+      return readTvEverywhereLoginPage({ agree: null, control: rule, depth: CONTAINER_SEARCH_DEPTH, google: null, picker: false,
+        providers: TV_PROVIDERS.map(({ names }) => names), search: null, tile: null, vendors: CMP_REGISTRY });
     }).control;
 
     assert.equal(found("<button>TV Provider</button>"), "clear", "the declared text");
     assert.equal(found("<button>tv provider</button>"), "clear", "without regard to case");
     assert.equal(found("<button>Link TV Provider</button>"), null, "and whole: a longer text is no control");
+  });
+
+  test("hands every read of its page, its window's among them, no declared agree control, since its record declares none", async () => {
+
+    const agrees: Nullable<string>[] = [];
+
+    let windowReads = 0;
+
+    loggedIn("hulu");
+    readAnswered = (options): void => { agrees.push(options.agree); };
+    afterClick = (target): void => {
+
+      view = (target === "control") ? { ...view, tile: "clear" } : view;
+
+      // The tile's click opens the provider's window, which the try's turns read, and Fox One's answer then links it.
+      if(target === "tile") {
+
+        openWindow("https://auth.stub-provider.test/login", () => {
+
+          windowReads++;
+
+          return NOTHING;
+        });
+        answerSoon(true);
+      }
+    };
+
+    await markFoxAndFire();
+    await runToEnd();
+
+    assert.deepEqual(clicked(), [ "control", "tile" ], "precondition: the try clicked its control and Hulu's tile");
+    assert.ok((windowReads > 0) && (agrees.length > windowReads), "precondition: the tab and the window were read");
+    assert.deepEqual(agrees.filter((agree) => agree !== null), [], "no read carried a declared agree control");
   });
 
   // Each gate that reads Fox One's record, the condition a row sets for it, whether it re-arms, and the reason its line gives.
@@ -4473,12 +4581,557 @@ describe("TV Everywhere login - Fox One", () => {
   });
 });
 
+describe("TV Everywhere login - Discovery Networks", () => {
+
+  // Discovery Networks' sign-in record as the subject its TV Everywhere login links, the start page that login opens, which is the TV provider picker itself,
+  // that page as a stop line names it, and the platform's host its user answer arrives from.
+  const DISCOVERY: SignInSubject = { id: "discovery", kind: "signIn" };
+  const DISCOVERY_URL = "https://play.discovery.com/auth/providers";
+  const DISCOVERY_PAGE = "play.discovery.com/auth/providers";
+  const DISCOVERY_HOST = PLATFORM_HOSTS[1];
+
+  // How long after the page's load a row's picker draws, past several turns of the walk's cadence.
+  const PICKER_AFTER_MS = 3000;
+
+  /**
+   * Marks Discovery Networks needing login, as its wall does when its link lapses, and fires the TV Everywhere login it arms.
+   */
+  async function markDiscoveryAndFire(): Promise<void> {
+
+    markSignInNeedsLogin(DISCOVERY);
+
+    await step(ARM_DELAY_MS);
+  }
+
+  /**
+   * Has the site's user answer confirm the link a step after the click that asks for it.
+   */
+  function linkSoon(): void {
+
+    clock.schedule(() => { tab().emit("response", userAnswer(DISCOVERY_HOST)); }, STEP_MS);
+  }
+
+  /**
+   * Builds the site's user answer for an anonymous account, which reads the service logged out.
+   * @returns The answer.
+   */
+  function anonymousAnswer(): HTTPResponse {
+
+    return makePageResponse({ body: JSON.stringify({ data: { attributes: { anonymous: true }, id: "stub-user", type: "user" } }),
+      url: "https://" + DISCOVERY_HOST + "/users/me" });
+  }
+
+  /**
+   * Has the first tile's click open its provider's login page in a window showing a password field off the site's domains, so that try ends at the provider's
+   * login page and the next provider follows on the returned page, and every later tile's click do what the row hands.
+   * @param later - What a later tile's click does.
+   */
+  function loginPageFirst(later: () => void): void {
+
+    let tiles = 0;
+
+    afterClick = (target): void => {
+
+      if(target !== "tile") {
+
+        return;
+      }
+
+      tiles++;
+
+      if(tiles === 1) {
+
+        openWindow("https://auth.stub-provider.test/login", { ...NOTHING, field: true });
+
+        return;
+      }
+
+      later();
+    };
+  }
+
+  /**
+   * Counts each write of the start on its way to the store, with the clock's reading as it was asked for.
+   * @returns The readings, in order.
+   */
+  function countStarts(): number[] {
+
+    const recordStart = deps.recordTvEverywhereLoginStart;
+    const asked: number[] = [];
+
+    deps = { ...deps, recordTvEverywhereLoginStart: async (subject, at): Promise<boolean> => {
+
+      asked.push(clock.now());
+
+      return recordStart(subject, at);
+    } };
+    uninstallTrigger();
+    uninstallTrigger = installTvEverywhereLoginTrigger(deps);
+
+    return asked;
+  }
+
+  beforeEach(() => {
+
+    enabled = new Set<string>(["discovery"]);
+
+    // The tab commits the address each load sends, so a stop names the start page, and the page shows the picker with the provider's tile clear and no link
+    // control.
+    onLoad = (fake, url): void => { fake.setUrl(url); };
+    view = { ...NOTHING, picker: true, tile: "clear" };
+    afterClick = (): void => { /* The picker stays as it is. */ };
+  });
+
+  test("waits for a picker drawn late, writes its start once the picker shows and then clicks the provider's tile, with no control to click", async () => {
+
+    const starts = countStarts();
+
+    let drawnAt = Number.NaN;
+
+    loggedIn("hulu");
+    view = NOTHING;
+    onLoad = (fake, url): void => {
+
+      fake.setUrl(url);
+      clock.schedule(() => {
+
+        drawnAt = clock.now();
+        view = { ...NOTHING, picker: true, tile: "clear" };
+      }, PICKER_AFTER_MS);
+    };
+    afterClick = (target): void => {
+
+      if(target === "tile") {
+
+        linkSoon();
+      }
+    };
+
+    await markDiscoveryAndFire();
+    await runToEnd();
+
+    assert.deepEqual(loads.map(({ url }) => url), [DISCOVERY_URL], "its start page");
+    assert.equal(starts.length, 1, "one start was written");
+    assert.ok((starts[0] ?? Number.NaN) >= drawnAt, "once the picker showed");
+    assert.deepEqual(clicked(), ["tile"], "the provider's tile, and no control");
+    assert.ok((clicks[0]?.at ?? Number.NaN) >= (starts[0] ?? Number.NaN), "after the start");
+    assert.deepEqual(getLinkEntry(DISCOVERY), { linkedBy: "hulu" }, "the service linked through the provider");
+  });
+
+  test("stops unrecognized at the page wait on a page that never shows the picker, naming the landed page, with nothing clicked and no start written",
+    async (t) => {
+
+      const { warn } = mockLog(t);
+      const starts = countStarts();
+
+      loggedIn("hulu");
+      view = NOTHING;
+
+      await markDiscoveryAndFire();
+      await runToEnd();
+
+      assert.deepEqual(clicked(), [], "nothing was clicked");
+      assert.deepEqual(starts, [], "no start was written");
+      assert.deepEqual(stopEvidence(warn), ["no TV provider picker on " + DISCOVERY_PAGE], "one stop line, in the picker lapse's words");
+      assert.equal(getLinkEntry(DISCOVERY)?.end, "unrecognized", "the stop");
+    });
+
+  test("ends linked with no provider named, nothing clicked and no start written when the site's user answer confirms the link at the page's load", async (t) => {
+
+    const { debug } = mockLog(t);
+    const starts = countStarts();
+
+    loggedIn("hulu");
+
+    // A signed-in page draws no picker, and its load brings the site's answer confirming the link.
+    view = NOTHING;
+    onLoad = (fake, url): void => {
+
+      fake.setUrl(url);
+      fake.emit("response", userAnswer(DISCOVERY_HOST));
+    };
+
+    await markDiscoveryAndFire();
+    await runToEnd();
+
+    assert.deepEqual(clicked(), [], "nothing was clicked");
+    assert.deepEqual(starts, [], "no start was written");
+    assert.equal(getSignInState(DISCOVERY)?.status, "verified", "the service reads linked");
+    assert.equal(getLinkEntry(DISCOVERY), null, "and no end or note was written");
+    assert.ok(linesOf(debug).some((line) => (line[1] === "Linked %s through %s.") && (line[2] === "Discovery Networks") &&
+      (line[3] === "the TV provider it already held")), "its line names no provider");
+  });
+
+  test("returns to its start page between tries and opens each try with the picker's wait, clicking no control", async () => {
+
+    loggedIn("hulu", "sling");
+    loginPageFirst(linkSoon);
+
+    await markDiscoveryAndFire();
+    await runToEnd();
+
+    assert.deepEqual(clicked(), [ "tile", "tile" ], "each try clicked its provider's tile alone");
+    assert.deepEqual(loads.map(({ url }) => url), [ DISCOVERY_URL, DISCOVERY_URL ], "the return between the tries loaded the start page again");
+    assert.deepEqual(guideReads, ["hulu"], "the first try ended at its provider's login page");
+    assert.equal(getLinkEntry(DISCOVERY)?.linkedBy, "sling", "and the second linked the service");
+  });
+
+  test("agrees to the terms prompt over the provider's tile once in each try", async () => {
+
+    loggedIn("hulu", "sling");
+    loginPageFirst(linkSoon);
+
+    // Each load draws the prompt over the tile, and its agree's click clears it.
+    view = { ...NOTHING, picker: true, tile: "agree" };
+    onLoad = (fake, url): void => {
+
+      fake.setUrl(url);
+      view = { ...NOTHING, picker: true, tile: "agree" };
+    };
+
+    const later = afterClick;
+
+    afterClick = (target): void => {
+
+      if(target === "agree") {
+
+        view = { ...view, tile: "clear" };
+      }
+
+      later(target);
+    };
+
+    await markDiscoveryAndFire();
+    await runToEnd();
+
+    assert.deepEqual(clicked(), [ "agree", "tile", "agree", "tile" ], "one agree and one tile in each try");
+    assert.equal(getLinkEntry(DISCOVERY)?.linkedBy, "sling", "and the second try linked the service");
+  });
+
+  test("stops on the tile lapse's words when the terms prompt stands over the tile after its agree", async (t) => {
+
+    const { warn } = mockLog(t);
+
+    loggedIn("hulu");
+    view = { ...NOTHING, picker: true, tile: "agree" };
+
+    await markDiscoveryAndFire();
+    await runToEnd();
+
+    assert.deepEqual(clicked(), ["agree"], "the prompt's agree once, and nothing more");
+    assert.deepEqual(stopEvidence(warn), ["something it does not recognize over the TV provider's tile on " + DISCOVERY_PAGE], "one stop line");
+    assert.equal(getLinkEntry(DISCOVERY)?.end, "unrecognized", "the stop");
+  });
+
+  test("hands its tab's reads its record's agree control and asks for the picker where it waits for it, and a window's read neither", async () => {
+
+    const declared = getSignIn("discovery")?.steps?.agree ?? null;
+    const reads: { agree: Nullable<string>; picker: boolean }[] = [];
+
+    let windowReads = 0;
+
+    loggedIn("hulu");
+    readAnswered = (options): void => { reads.push({ agree: options.agree, picker: options.picker }); };
+
+    // The page's load opens a window of the site's own, which every turn reads until the walk's end.
+    onLoad = (fake, url): void => {
+
+      fake.setUrl(url);
+      openWindow("https://play.discovery.com/stub-help", () => {
+
+        windowReads++;
+
+        return NOTHING;
+      });
+    };
+    afterClick = (target): void => {
+
+      if(target === "tile") {
+
+        linkSoon();
+      }
+    };
+
+    await markDiscoveryAndFire();
+    await runToEnd();
+
+    const tabReads = reads.filter(({ agree }) => agree !== null);
+    const others = reads.filter(({ agree }) => agree === null);
+
+    assert.ok((declared !== null) && (windowReads > 0) && (tabReads.length > 0), "precondition: the record declares its agree, and the tab and the window were read");
+    assert.ok(tabReads.every(({ agree }) => agree === declared), "each of the tab's reads carries the record's agree control");
+    assert.ok(tabReads.some(({ picker }) => picker), "and those of the picker's wait ask for the picker");
+    assert.equal(others.length, windowReads, "every read carrying no agree control is the window's");
+    assert.ok(others.every(({ picker }) => !picker), "and the window's never asks for the picker");
+  });
+
+  test("ends linked through the last try's provider, with no next provider refused and no stop, when the returned page draws no picker and confirms the link",
+    async (t) => {
+
+      const { warn } = mockLog(t);
+
+      let answered = false;
+
+      loggedIn("hulu", "sling");
+      loginPageFirst(() => { /* No later tile is clicked. */ });
+
+      // The returned page draws no picker, as a linked one does, and the site's answer confirming the link arrives at its first read.
+      onLoad = (fake, url): void => {
+
+        fake.setUrl(url);
+
+        if(loads.length === 2) {
+
+          view = NOTHING;
+        }
+      };
+      readAnswered = (options): void => {
+
+        if((loads.length === 2) && (options.agree !== null) && !answered) {
+
+          answered = true;
+          tab().emit("response", userAnswer(DISCOVERY_HOST));
+        }
+      };
+
+      await markDiscoveryAndFire();
+      await runToEnd();
+
+      assert.ok(answered, "precondition: the returned page was read");
+      assert.deepEqual(clicked(), ["tile"], "nothing was clicked after the first try");
+      assert.deepEqual(getLinkEntry(DISCOVERY), { linkedBy: "hulu" }, "the service linked through the first try's provider, the next never noted refused");
+      assert.deepEqual(stopEvidence(warn), [], "with no stop written");
+      assert.equal(stops, 0, "or told");
+    });
+
+  test("stops in the picker lapse's words when the returned page draws no picker and answers nothing", async (t) => {
+
+    const { warn } = mockLog(t);
+
+    loggedIn("hulu", "sling");
+    loginPageFirst(() => { /* No later tile is clicked. */ });
+    onLoad = (fake, url): void => {
+
+      fake.setUrl(url);
+
+      if(loads.length === 2) {
+
+        view = NOTHING;
+      }
+    };
+
+    await markDiscoveryAndFire();
+    await runToEnd();
+
+    assert.deepEqual(clicked(), ["tile"], "nothing was clicked after the first try");
+    assert.deepEqual(stopEvidence(warn), ["no TV provider picker on " + DISCOVERY_PAGE], "one stop line, in the picker lapse's words");
+    assert.equal(getLinkEntry(DISCOVERY)?.end, "unrecognized", "the stop");
+  });
+
+  // The debug line a try logs when it runs to its limit unanswered and the next provider follows.
+  const UNANSWERED_DEBUG = "The try of %s to link %s ran to its limit with nothing confirming the link, so the next provider follows.";
+
+  // What the first try's tile click brings by its limit in each case of the row below: nothing, or the site's answer reading the service logged out, which
+  // ends the try no differently.
+  const FIRST_TILE_ANSWERS: readonly (readonly [ string, () => void ])[] = [
+    [ "nothing", (): void => { /* The click brings no answer. */ } ],
+    [ "a logged-out answer", (): void => { clock.schedule(() => { tab().emit("response", anonymousAnswer()); }, STEP_MS); } ]
+  ];
+
+  for(const [ name, answerFirst ] of FIRST_TILE_ANSWERS) {
+
+    test("leaves a try whose tile's click brought " + name + " unanswered at its limit while another provider follows, noting nothing of its provider and " +
+      "asking no guide read, and the next provider's tile on the start page loaded again links the service", async (t) => {
+
+      const { debug } = mockLog(t);
+
+      let tiles = 0;
+
+      loggedIn("hulu", "sling");
+      afterClick = (target): void => {
+
+        if(target !== "tile") {
+
+          return;
+        }
+
+        tiles++;
+
+        if(tiles === 1) {
+
+          answerFirst();
+
+          return;
+        }
+
+        linkSoon();
+      };
+
+      await markDiscoveryAndFire();
+      await runToEnd();
+
+      assert.deepEqual(linesOf(debug).filter((line) => line[1] === UNANSWERED_DEBUG).map((line) => line.slice(2)), [[ "Hulu", "Discovery Networks" ]],
+        "the first try ran unanswered to its limit");
+      assert.deepEqual(guideReads, [], "no guide read was asked for");
+      assert.deepEqual(loads.map(({ url }) => url), [ DISCOVERY_URL, DISCOVERY_URL ], "the start page loaded again for the next try");
+      assert.deepEqual(clicked(), [ "tile", "tile" ], "each try clicked its provider's tile");
+      assert.deepEqual(getLinkEntry(DISCOVERY), { linkedBy: "sling" }, "the service linked through the second provider, with nothing noted of the first");
+    });
+  }
+
+  test("goes on past each provider whose try ran unanswered to its limit, and a later provider's tile links the service", async () => {
+
+    let tiles = 0;
+
+    loggedIn("hulu", "sling", "xfinity");
+    afterClick = (target): void => {
+
+      if(target !== "tile") {
+
+        return;
+      }
+
+      tiles++;
+
+      // Every tile's click before the last brings nothing, and the last's brings the site's answer confirming the link.
+      if(tiles === 3) {
+
+        linkSoon();
+      }
+    };
+
+    await markDiscoveryAndFire();
+    await runToEnd();
+
+    assert.deepEqual(clicked(), [ "tile", "tile", "tile" ], "each provider's tile was clicked in turn");
+    assert.deepEqual(guideReads, [], "no guide read was asked for");
+    assert.deepEqual(getLinkEntry(DISCOVERY), { linkedBy: "xfinity" }, "the service linked through the third provider, with nothing noted of the first two");
+  });
+
+  test("ends the last provider's try unfinished at its limit after the first one ran unanswered, asking for its guide read once its page closed, with no stop " +
+    "written, and the service's next verified event notes the last provider as the one it linked through", async (t) => {
+
+    const { debug, warn } = mockLog(t);
+    const closedAtAsk: boolean[] = [];
+
+    loggedIn("hulu", "sling");
+    deps = { ...deps, requestServiceReads: (slugs): void => {
+
+      guideReads.push(...slugs);
+      closedAtAsk.push(tab().page.isClosed());
+    } };
+    uninstallTrigger();
+    uninstallTrigger = installTvEverywhereLoginTrigger(deps);
+
+    await markDiscoveryAndFire();
+    await runToEnd();
+
+    assert.deepEqual(clicked(), [ "tile", "tile" ], "each try clicked its provider's tile, and neither click brought an answer");
+    assert.deepEqual(getLinkEntry(DISCOVERY), { end: "unfinished", endedAt: STARTED_AT, endedBy: VERSION },
+      "nothing was noted of the first provider, and the start stands");
+    assert.deepEqual(linesOf(debug).filter((line) => String(line[1]).startsWith(UNFINISHED_DEBUG)).map((line) => line.slice(2)),
+      [[ "Discovery Networks", "the try of Sling TV ran to its limit with nothing to say whether it linked, so its guide read is asked to confirm the link" ]],
+      "the last provider's try ended the TV Everywhere login unfinished");
+    assert.deepEqual(guideReads, ["discovery"], "the service's guide read was asked for");
+    assert.deepEqual(closedAtAsk, [true], "once its page had closed");
+    assert.deepEqual(stopEvidence(warn), [], "with no stop line written");
+    assert.equal(stops, 0, "or told");
+
+    markSignInVerified(DISCOVERY);
+
+    assert.deepEqual(getLinkEntry(DISCOVERY), { linkedBy: "sling" }, "the verified event noted the last provider, whose link the guide read was asked to confirm");
+  });
+
+  test("ends linked through a provider whose try ran unanswered to its limit, with no next tile clicked, when the start page loaded again for the next try " +
+    "draws no picker and its load confirms the link", async (t) => {
+
+    const { debug } = mockLog(t);
+
+    loggedIn("hulu", "sling");
+
+    // The first tile's click brings nothing by the try's limit, and the load for the next try brings the site's answer confirming the link that took late, on
+    // a page that draws no picker, as a linked one does.
+    onLoad = (fake, url): void => {
+
+      fake.setUrl(url);
+
+      if(loads.length === 2) {
+
+        view = NOTHING;
+        fake.emit("response", userAnswer(DISCOVERY_HOST));
+      }
+    };
+
+    await markDiscoveryAndFire();
+    await runToEnd();
+
+    assert.ok(linesOf(debug).some((line) => (line[1] === UNANSWERED_DEBUG) && (line[2] === "Hulu")), "precondition: the first try ran unanswered to its limit");
+    assert.deepEqual(clicked(), ["tile"], "no next tile was clicked");
+    assert.deepEqual(getLinkEntry(DISCOVERY), { linkedBy: "hulu" }, "the service linked through the first provider");
+    assert.equal(getSignInState(DISCOVERY)?.status, "verified", "the service reads linked");
+  });
+
+  test("ends its only provider's try unfinished at its limit, asking for its guide read, with nothing noted of the provider and no stop written", async (t) => {
+
+    const { warn } = mockLog(t);
+
+    loggedIn("hulu");
+
+    await markDiscoveryAndFire();
+    await runToEnd();
+
+    assert.deepEqual(clicked(), ["tile"], "the one provider's tile was clicked, and its click brought no answer");
+    assert.deepEqual(getLinkEntry(DISCOVERY), { end: "unfinished", endedAt: STARTED_AT, endedBy: VERSION },
+      "nothing was noted of the provider, and the start stands");
+    assert.deepEqual(guideReads, ["discovery"], "the service's guide read was asked for");
+    assert.deepEqual(stopEvidence(warn), [], "with no stop line written");
+    assert.equal(stops, 0, "or told");
+  });
+
+  test("closes the window a try opened before the next provider's try when that try ran unanswered to its limit", async () => {
+
+    const closedAtNextTile: number[] = [];
+
+    let tiles = 0;
+    let window: Nullable<FakePage> = null;
+
+    loggedIn("hulu", "sling");
+    afterClick = (target): void => {
+
+      if(target !== "tile") {
+
+        return;
+      }
+
+      tiles++;
+
+      // The first tile's click opens its provider's window, which shows nothing to fill in and brings no answer, and the next tile's click links the service.
+      if(tiles === 1) {
+
+        window = openWindow("https://auth.stub-provider.test/pending");
+
+        return;
+      }
+
+      closedAtNextTile.push(window?.closes.length ?? 0);
+      linkSoon();
+    };
+
+    await markDiscoveryAndFire();
+    await runToEnd();
+
+    assert.deepEqual(clicked(), [ "tile", "tile" ], "each try clicked its provider's tile");
+    assert.deepEqual(closedAtNextTile, [1], "the first try's window had closed by the next tile's click");
+    assert.deepEqual(getLinkEntry(DISCOVERY), { linkedBy: "sling" }, "and the next provider linked the service");
+  });
+});
+
 describe("readTvEverywhereLoginPage", () => {
 
   // The read's options for the link control and a provider's tile.
   const options = (tile: Nullable<readonly string[]> = null, search: Nullable<TvEverywhereLoginSearchRead> = null, google: Nullable<TvEverywhereLoginGoogleRead> = null):
-    TvEverywhereLoginReadOptions => ({ control: SIGN_IN_PAGE_RULE, depth: CONTAINER_SEARCH_DEPTH, google, providers: TV_PROVIDERS.map(({ names }) => names), search, tile,
-    vendors: CMP_REGISTRY });
+    TvEverywhereLoginReadOptions => ({ agree: null, control: SIGN_IN_PAGE_RULE, depth: CONTAINER_SEARCH_DEPTH, google, picker: false,
+    providers: TV_PROVIDERS.map(({ names }) => names), search, tile, vendors: CMP_REGISTRY });
 
   test("reads a password or email field by its type, its autocomplete, its name or its id, and no other input", () => {
 
@@ -4686,6 +5339,35 @@ describe("readTvEverywhereLoginPage", () => {
   });
 
   /**
+   * Runs a picker read asking no tile and looking for no link control over the markup handed, as the wait for a start page that is the picker itself reads it,
+   * and answers whether it read the picker.
+   * @param html - The markup.
+   * @param overrides - The options a row sets beside those; defaults to none.
+   * @returns The read's picker answer.
+   */
+  function pickerRead(html: string, overrides: Partial<TvEverywhereLoginReadOptions> = {}): boolean {
+
+    return withDocument(html, () => {
+
+      layOut();
+
+      return readTvEverywhereLoginPage({ ...options(), control: null, picker: true, ...overrides }).picker;
+    });
+  }
+
+  test("a picker read asking no tile finds a list naming three providers, and neither a nav holding one provider's label nor the list drawn in each of two " +
+    "dialogs, and a read that does not ask answers false, a tile read counting the same labels among them", () => {
+
+    const list = "<ul><li>Hulu</li><li>Xfinity</li><li>Spectrum</li></ul>";
+
+    assert.equal(pickerRead(list), true, "a list naming three providers");
+    assert.equal(pickerRead("<nav><a href=\"/shows\">Shows</a><a href=\"/hulu\">Hulu</a></nav>"), false, "a nav holding one provider's label");
+    assert.equal(pickerRead("<div role=\"dialog\">" + list + "</div><div role=\"dialog\">" + list + "</div>"), false, "the list inside each of two dialogs");
+    assert.equal(pickerRead(list, { picker: false }), false, "the option off");
+    assert.equal(pickerRead(list, { picker: false, tile: namesOf("hulu") }), false, "the option off on a tile read, which counts the same labels");
+  });
+
+  /**
    * Reads what covers Hulu's tile in NBC's list beside markup that may paint over it, and answers the cover with the text of the agree control the read tagged.
    * @param painted - The selector of the element painted at the tile's center, or null for the tile itself.
    * @param beside - The markup beside the list.
@@ -4739,15 +5421,17 @@ describe("readTvEverywhereLoginPage", () => {
    * @param html - The markup.
    * @param id - The provider whose tile the read looks for.
    * @param painted - The selector of the element painted at the tile's center, or null for the tile itself; defaults to the question's overlay.
+   * @param agree - The agree control the read is handed as a sign-in record's declaration; defaults to none.
    * @returns The tile's cover, and each tagged control in document order.
    */
-  function questionRead(html: string, id: string, painted: Nullable<string> = ".ReactModal__Overlay"): { tagged: Tagged[]; tile: Nullable<TvEverywhereLoginCover> } {
+  function questionRead(html: string, id: string, painted: Nullable<string> = ".ReactModal__Overlay",
+    agree: Nullable<string> = null): { tagged: Tagged[]; tile: Nullable<TvEverywhereLoginCover> } {
 
     return withDocument(html.replace("LIST", NBC_LIST), () => {
 
       layOut(painted);
 
-      const { tile } = readTvEverywhereLoginPage(options(namesOf(id)));
+      const { tile } = readTvEverywhereLoginPage({ ...options(namesOf(id)), agree });
 
       return { tagged: Array.from(document.querySelectorAll("[data-prismcast-tv-everywhere-login]"), (element) => ({ inList: element.closest("#tiles") !== null,
         tag: element.getAttribute("data-prismcast-tv-everywhere-login") ?? "", text: element.textContent.trim() })), tile };
@@ -4835,6 +5519,101 @@ describe("readTvEverywhereLoginPage", () => {
     assert.deepEqual(questionRead("<div role=\"dialog\" aria-modal=\"true\" id=\"picker\"><h2>Is Hulu your TV Provider?</h2>LIST<button>Yes</button>" +
       "<button>No</button></div>", "hulu", "#picker h2"), { tagged: [{ inList: true, tag: "tile", text: "Hulu" }], tile: "other" },
     "a dialog holding the tile is no question over it");
+  });
+
+  // A platform's legal prompt, as an invented site draws it: an alertdialog naming cookies beside its terms, its links and its one Agree button, and the
+  // selector a sign-in record would declare for that button.
+  const LEGAL = "<div role=\"alertdialog\" aria-modal=\"true\" id=\"legal\"><p>Legal Terms. We use cookies and similar tools, as our Terms of Use and Privacy " +
+    "Policy say.</p><a href=\"#\">Terms of Use</a><a href=\"#\">Privacy Policy</a><button data-testid=\"stub-legal-agree\">Agree</button></div>";
+  const LEGAL_AGREE = "div[role=\"alertdialog\"] button[data-testid=\"stub-legal-agree\"]";
+
+  /**
+   * Reads what covers Hulu's tile in NBC's list beside markup painted over it, the read handed a declared agree control, and answers the cover with the
+   * element the read tagged agree.
+   * @param beside - The markup beside the list.
+   * @param painted - The selector of the element painted at the tile's center.
+   * @param agree - The declared agree control, or null for none.
+   * @returns The tile's cover, and the tagged agree element's data-testid and text, or null when the read tagged none.
+   */
+  function declaredRead(beside: string, painted: string, agree: Nullable<string>): { agree: Nullable<string>; tile: Nullable<TvEverywhereLoginCover> } {
+
+    return withDocument(NBC_LIST + beside, () => {
+
+      layOut(painted);
+
+      const { tile } = readTvEverywhereLoginPage({ ...options(namesOf("hulu")), agree });
+      const tagged = document.querySelector("[data-prismcast-tv-everywhere-login=\"agree\"]");
+
+      return { agree: tagged ? ((tagged.getAttribute("data-testid") ?? "") + " " + tagged.textContent.trim()) : null, tile };
+    });
+  }
+
+  test("reads a prompt naming cookies over the tile, holding one element the declared agree control matches, as agree with that element tagged, and as other " +
+    "with no declaration or holding two matches", () => {
+
+    assert.deepEqual(declaredRead(LEGAL, "#legal p", LEGAL_AGREE), { agree: "stub-legal-agree Agree", tile: "agree" }, "the declared Agree tagged");
+    assert.deepEqual(declaredRead(LEGAL, "#legal p", null), { agree: null, tile: "other" }, "with no declaration the generic rule refuses a prompt naming cookies");
+    assert.deepEqual(declaredRead(LEGAL.replace("</div>", "<button data-testid=\"stub-legal-agree\">Agree</button></div>"), "#legal p", LEGAL_AGREE),
+      { agree: null, tile: "other" }, "a prompt holding two matches takes no click");
+  });
+
+  test("reads a vendor banner and a provider confirmation each holding a declared agree control's match as the banner and the confirmation they are", () => {
+
+    const banner = "<div id=\"didomi-host\" role=\"dialog\"><div class=\"didomi-popup-notice\"><p id=\"cookies\">Cookies</p><button class=\"stub-agree\">Agree</button>" +
+      "</div></div>";
+
+    assert.deepEqual(declaredRead(banner, "#cookies", ".stub-agree"), { agree: null, tile: "banner" }, "a Didomi banner holding a match");
+    assert.deepEqual(questionRead("LIST" + QUESTION, "hulu", ".modal__header", ".mvpd-modal__cta"), { tagged: [ { inList: true, tag: "tile", text: "Hulu" },
+      { inList: false, tag: "confirm", text: "Yes" } ], tile: "confirm" }, "a provider confirmation holding a match, its Yes tagged confirm");
+  });
+
+  for(const [ name, prompt, cover ] of COVERS) {
+
+    test("reads " + name + " over the control as " + cover + " with a declared agree control matching nothing, as with none", () => {
+
+      for(const agree of [ "[data-testid=\"stub-no-such-control\"]", "[[" ]) {
+
+        const read = withDocument("<a href=\"/mvpd\" id=\"link\">Link TV Provider</a><div role=\"dialog\" id=\"prompt\">" + prompt + "</div>", () => {
+
+          layOut("#prompt p");
+
+          return { reading: readTvEverywhereLoginPage({ ...options(), agree }),
+            tagged: document.querySelector("[data-prismcast-tv-everywhere-login=\"agree\"]")?.textContent ?? null };
+        });
+
+        assert.deepEqual([ read.reading.control, read.tagged ], [ cover, (cover === "agree") ? "Agree" : null ], agree);
+      }
+    });
+  }
+
+  /**
+   * Reads which element a tile read tags for Hulu among buttons drawn as live picker tiles, each a link-role button labelled "<name>, <n> of <count>" holding an
+   * image whose alt is the name alone, so the image's label equals the name and wins the pick.
+   * @param painted - The selector of the element painted at every point.
+   * @returns The tagged element's tag name and id, or null when the read tagged none, and the tile's cover.
+   */
+  function imageTileRead(painted: string): { tagged: Nullable<string>; tile: Nullable<TvEverywhereLoginCover> } {
+
+    const names = [ "Hulu", "Xfinity", "Spectrum" ];
+    const tiles = names.map((name, index) => "<button role=\"link\" id=\"tile-" + name.toLowerCase() + "\" aria-label=\"" + name + ", " + String(index + 1) +
+      " of " + String(names.length) + "\"><img alt=\"" + name + "\"></button>").join("");
+
+    return withDocument("<div id=\"tiles\">" + tiles + "</div><p id=\"outside\">Choose your TV provider</p>", () => {
+
+      layOut(painted);
+
+      const { tile } = readTvEverywhereLoginPage(options(namesOf("hulu")));
+      const tagged = document.querySelector("[data-prismcast-tv-everywhere-login=\"tile\"]");
+
+      return { tagged: tagged ? (tagged.tagName.toLowerCase() + ((tagged.id === "") ? "" : "#" + tagged.id)) : null, tile };
+    });
+  }
+
+  test("tags the button holding a picked image the pointer passes through, where the button paints at the image's center, and keeps the image otherwise", () => {
+
+    assert.deepEqual(imageTileRead("#tile-hulu"), { tagged: "button#tile-hulu", tile: "clear" }, "the button painted, the button tagged and clear");
+    assert.deepEqual(imageTileRead("#tile-hulu img"), { tagged: "img", tile: "clear" }, "the image painted at its own center stays the tile");
+    assert.deepEqual(imageTileRead("#outside"), { tagged: "img", tile: "other" }, "an element outside the button painted, the image tagged and covered");
   });
 
   /**

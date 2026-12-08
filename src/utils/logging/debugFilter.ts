@@ -142,8 +142,8 @@ export const DEBUG_CATEGORIES: readonly DebugCategory[] = [
   { category: "browser:session", description: "Provider session renewal schedule: arms, renewal page opens, renewals, skips, transient failures, re-arms." },
   { category: "browser:signInState", description: "Sign-in state readings of a site's page: each reading's answer, the address it read, its reads and its time." },
   { category: "browser:tabObserver", description: "Tab network observer: root CDP session creation, per-target attach and detach, disposal." },
-  { category: "browser:tvEverywhereLogin", description: "Linking a channel website or Fox One through a TV provider: arms, skips, pages, clicks, the typed " +
-    "name, stops and the provider checks it asks for." },
+  { category: "browser:tvEverywhereLogin", description: "Linking a channel website, or a service with an Automatic TV Everywhere login switch of its own, " +
+    "through a TV provider: arms, skips, pages, clicks, the typed name, stops and the provider checks it asks for." },
   { category: "browser:video", description: "Video context, styling, volume locking, playback." },
   { category: "cdp", description: "Enables the Chrome DevTools Protocol proxy at /cdp. Feature gate, not a log filter - observable via its HTTP/WS surface." },
   { category: "config:general", description: "Service groups, version checking." },
@@ -191,6 +191,7 @@ export const DEBUG_CATEGORIES: readonly DebugCategory[] = [
   { category: "tuning:cache", description: "Cached direct watch URLs: retention decisions when a tune fails." },
   { category: "tuning:cox", description: "Cox Contour TV: channelmap API interception, SPA channel switching, Watch Now modal dismissal." },
   { category: "tuning:directv", description: "DirecTV Stream: interceptor tuning, cache, logo click fallback." },
+  { category: "tuning:discovery", description: "Discovery Networks: hub entry, schedule rails, navigation." },
   { category: "tuning:fios", description: "Fios TV guide: lineup read, row scroll, program card, player mount." },
   { category: "tuning:fox", description: "Fox.com guide grid: console bridge, page errors, request failures, channel-switch diagnostics." },
   { category: "tuning:hbo", description: "HBO Max: hub entry, channel rail, navigation." },

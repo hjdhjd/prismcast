@@ -19,7 +19,7 @@ export type { CategoryResolution, CategoryResolutionConfig, CategoryResolutionFa
   TuneResult } from "./selection.ts";
 export type { DiscoveredChannel } from "./selection.shared.ts";
 export type { AskPage, AuthWallIndicators, AutomaticLoginRoute, ServiceAsk, SessionRenewalConfig, SignIn, SignInReading, SignInSteps, SignInSubject,
-  TvProvider } from "./signIn.ts";
+  TvProvider, TvProviderLink } from "./signIn.ts";
 export type { LoginVerdict } from "./signIn.shared.ts";
 export type { ChannelSortField, Nullable, SortDirection } from "./common.shared.ts";
 export type { CaptureCodec, HealthStatus, MediaContainer, PixelSize, UrlValidationResult, VideoSelectorType, VideoState } from "./streaming.ts";

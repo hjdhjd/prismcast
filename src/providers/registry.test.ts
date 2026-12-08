@@ -2,9 +2,10 @@
  *
  * registry.test.ts: Unit tests for the providers' registry of sign-in records. Each record a provider's folder declares is held to its literal, every field
  * written out as the record's file declares it, and to the identity its tuning module carries: its id the module's slug, its name the label, its start page
- * the login page the guide URL's site row declares, or the guide URL where the row declares none, and its domain the registrable domain of that URL. Each
- * row of the sign-in rows table is held to its literal, every field written out as the table declares it, a route offering its automatic login included, to no
- * module naming it, and to the site row whose service tag is its id sitting on its domain. The registry is held to list the folders'
+ * the login page the guide URL's site row declares, or the guide URL where the row declares none, its domain the registrable domain of that URL, and its id
+ * the service tag of that site row. Each row of the sign-in rows table is held to its literal, every field written out as the table declares it, a route
+ * offering its automatic login included, to no module naming it, and to the site row whose service tag is its id sitting on its domain. The registry is held to
+ * list the folders'
  * records in the coordinator's provider order, each module naming its record by identity, and then the rows in their table's order, each id once, with an id
  * two records declare refused at import; its lookup by id to answer nothing for an id no record holds; and its lookup by domain to answer each record for its
  * own domain and nothing for a host under it, a domain no record holds or the empty domain, each domain held by one record, with a domain two records declare
@@ -71,10 +72,14 @@ const FOLDER_RECORDS: readonly SignIn[] = [
     wall: { selectors: ["#okta-signin-password"] } },
   { domain: "directv.com", id: "directv", name: "DirecTV Stream", route: "askChrome", startPage: "https://stream.directv.com",
     wall: { selectors: ["input[type=\"email\"][autocomplete=\"username\"]"] } },
+  { domain: "discovery.com", id: "discovery", name: "Discovery Networks", startPage: "https://play.discovery.com/auth/providers",
+    steps: { agree: "div[role=\"alertdialog\"][data-testid=\"consent-modal-dialog\"] button[data-testid=\"consent-modal-button-0\"]" },
+    tvProviderLink: { kind: "picker" }, wall: { selectors: ["section[data-testid^=\"schedule-page-multilevel-\"] a[href*=\"/auth/providers\"]"] } },
   { domain: "verizon.com", id: "fios", name: "Fios TV",
     renewal: { holdMs: 75000, leadMs: 330000, readExpiry: readFiosSessionExpiry, url: "https://tv.verizon.com/watch/home/" },
     startPage: "https://tv.verizon.com/watch/home/", wall: { hosts: ["secure.verizon.com"], selectors: ["#signInDiv .signInButton"] } },
-  { domain: "fox.com", id: "foxone", name: "Fox One", startPage: "https://www.fox.com", tvProviderLink: "TV Provider", wall: { selectors: ["#email-input"] } },
+  { domain: "fox.com", id: "foxone", name: "Fox One", startPage: "https://www.fox.com", tvProviderLink: { kind: "control", text: "TV Provider" },
+    wall: { selectors: ["#email-input"] } },
   { domain: "hbomax.com", id: "hbomax", name: "HBO Max", route: "chromeFill", startPage: "https://play.hbomax.com/channels",
     steps: { agree: "#modal-test-id-consent-modal button" }, wall: { selectors: ["a[href^=\"https://auth.hbomax.com/login\"]"] } },
   { domain: "hulu.com", id: "hulu", name: "Hulu", route: "askChrome", startPage: "https://www.hulu.com/hub/home",
@@ -114,6 +119,7 @@ describe("the sign-in records", () => {
       assert.equal(record.startPage, getDomainConfig(provider.guideUrl)?.loginUrl ?? provider.guideUrl,
         "its start page is the login page its guide's site row declares, or the module's guide URL where the row declares none");
       assert.equal(record.domain, extractDomain(provider.guideUrl), "its domain is the registrable domain of the module's guide URL");
+      assert.equal(getDomainConfig(provider.guideUrl)?.serviceTag, record.id, "the site row of its guide carries its id as the service tag");
       assert.equal(provider.signIn, record, "and the module names this record");
     });
   }

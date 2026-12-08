@@ -19,10 +19,12 @@ import assert from "node:assert/strict";
 // The instant every reader row's answer arrives at, so an expiry reads as an offset from it.
 const NOW_MS = 1800000000000;
 
-// The hosts and paths the families answer from, as the recordings show them.
+// The hosts and paths the families answer from, as the recordings show them, the platform's user answer on Food Network's host and on Discovery Networks'.
 const ADOBE_SP = "sp.auth.adobe.com";
 const ADOBE_API = "api.auth.adobe.com";
-const FOOD_HOST = "us1-prod-direct.watch.foodnetwork.com";
+const FOOD_HOST = "default.tve-amer.prd.api.bolt.foodnetwork.com";
+const DISCOVERY_HOST = "default.tve-amer.prd.api.bolt.discovery.com";
+const PLATFORM_HOSTS = [ FOOD_HOST, DISCOVERY_HOST ];
 
 /**
  * Builds an answer arriving at the rows' instant, a successful GET unless the row says otherwise.
@@ -104,23 +106,13 @@ function sessionOf(token: Nullable<string>, userMeta = "case"): string {
 }
 
 /**
- * Builds a Food Network user body.
+ * Builds a body of the platform's user answer.
  * @param attributes - The user's anonymous flag, sign-in methods and packages.
  * @returns The body.
  */
 function userOf(attributes: Record<string, unknown>): unknown {
 
   return { data: { attributes: { bucket: "A", realm: "case", ...attributes }, id: "case-user", type: "user" }, meta: { site: { id: "case", type: "site" } } };
-}
-
-/**
- * Builds a Food Network partners body.
- * @param data - The partner entries.
- * @returns The body.
- */
-function partnersOf(data: unknown[]): unknown {
-
-  return { data, meta: { site: { id: "case", type: "site" } } };
 }
 
 /**
@@ -256,46 +248,29 @@ describe("readLinkAnswer", () => {
     }
   });
 
-  test("reads Food Network's user answer: a TV provider sign-in confirms, an anonymous account reads logged out, and any other account decides nothing",
-    () => {
+  test("reads the platform's user answer on Food Network's host and on Discovery Networks': a TV provider sign-in confirms, an anonymous account reads logged " +
+    "out, and any other account decides nothing", () => {
+
+    for(const host of PLATFORM_HOSTS) {
 
       const rows: readonly ReaderRow[] = [
 
-        [ "an unlinked page's anonymous account on its free package", answerOf(FOOD_HOST, "/users/me", userOf({ anonymous: true, packages: ["Free"] })),
-          "loggedOut" ],
-        [ "a linked page's account signed in through its TV provider", answerOf(FOOD_HOST, "/users/me", userOf({ anonymous: false, authProviders: ["gauth"],
+        [ "an unlinked page's anonymous account on its free package", answerOf(host, "/users/me", userOf({ anonymous: true, packages: ["Free"] })), "loggedOut" ],
+        [ "a linked page's account signed in through its TV provider", answerOf(host, "/users/me", userOf({ anonymous: false, authProviders: ["gauth"],
           packages: [ "Free", "CasePackage" ] })), "confirmed" ],
-        [ "an account signed in with no TV provider sign-in", answerOf(FOOD_HOST, "/users/me", userOf({ anonymous: false, authProviders: [] })), null ],
-        [ "an account signed in another way", answerOf(FOOD_HOST, "/users/me", userOf({ anonymous: false, authProviders: ["casepass"] })), null ],
-        [ "the token refusal a first load answers", answerOf(FOOD_HOST, "/users/me", { errors: [{ code: "invalid.token" }] }, { status: 400 }), null ],
-        [ "the same linked shape from another host of the platform", answerOf("us1-prod-direct.watch.case-network.test", "/users/me",
-          userOf({ anonymous: false, authProviders: ["gauth"] })), null ]
+        [ "an account signed in with no TV provider sign-in", answerOf(host, "/users/me", userOf({ anonymous: false, authProviders: [] })), null ],
+        [ "an account signed in another way", answerOf(host, "/users/me", userOf({ anonymous: false, authProviders: ["casepass"] })), null ],
+        [ "the token refusal a first load answers", answerOf(host, "/users/me", { errors: [{ code: "invalid.token" }] }, { status: 400 }), null ]
       ];
 
       for(const [ name, answer, verdict ] of rows) {
 
-        assert.equal(readLinkAnswer(answer), verdict, name);
+        assert.equal(readLinkAnswer(answer), verdict, name + " on " + host);
       }
-    });
-
-  test("reads Food Network's partners answer: a named partner confirms, an empty list reads logged out, and an entry of another type decides nothing", () => {
-
-    const rows: readonly ReaderRow[] = [
-
-      [ "an unlinked page's empty partners", answerOf(FOOD_HOST, "/users/me/partners", partnersOf([])), "loggedOut" ],
-      [ "a linked page's partner", answerOf(FOOD_HOST, "/users/me/partners", partnersOf([{ attributes: { displayPriority: 20, name: "CaseProvider",
-        productCodes: ["CASE"] }, id: "case-partner", type: "partner" }])), "confirmed" ],
-      [ "an entry of another type", answerOf(FOOD_HOST, "/users/me/partners", partnersOf([{ attributes: { name: "CaseOffer" }, id: "case-offer",
-        type: "promotion" }])), null ],
-      [ "a partner with no name", answerOf(FOOD_HOST, "/users/me/partners", partnersOf([{ attributes: { name: "" }, id: "case-partner", type: "partner" }])),
-        null ],
-      [ "a body with no list", answerOf(FOOD_HOST, "/users/me/partners", { meta: {} }), null ]
-    ];
-
-    for(const [ name, answer, verdict ] of rows) {
-
-      assert.equal(readLinkAnswer(answer), verdict, name);
     }
+
+    assert.equal(readLinkAnswer(answerOf("default.tve-amer.prd.api.bolt.case-network.test", "/users/me", userOf({ anonymous: false, authProviders: ["gauth"] }))),
+      null, "the same linked shape from another host of the platform");
   });
 });
 
@@ -364,7 +339,7 @@ describe("watchLinkAnswers", () => {
   }
 
   /**
-   * Builds a Food Network answer of the platform's host, as a response double.
+   * Builds an answer of the platform's user question on Food Network's host, as a response double.
    * @param path - The answer's path, with any query.
    * @param body - The answer's body.
    * @param status - The answer's status.
@@ -390,7 +365,7 @@ describe("watchLinkAnswers", () => {
       };
 
       await at(0.2, foodAnswer("/users/me", userOf({ anonymous: true, packages: ["Free"] })));
-      await at(0.2, foodAnswer("/users/me/partners", partnersOf([])));
+      await at(0.2, foodAnswer("/users/me", userOf({ anonymous: true })));
       await at(5.3, foodAnswer("/users/me?include=case", userOf({ anonymous: true, packages: ["Free"] })));
 
       const tileClick = start + 6300;
@@ -443,7 +418,7 @@ describe("watchLinkAnswers", () => {
     holdBody(early, async (): Promise<string> => slow.promise);
     fake.emit("response", early);
     clock.advance(500);
-    fake.emit("response", foodAnswer("/users/me/partners", partnersOf([])));
+    fake.emit("response", foodAnswer("/users/me", userOf({ anonymous: true })));
     await flushMicrotasks();
 
     slow.resolve(JSON.stringify(userOf({ anonymous: false, authProviders: ["gauth"] })));
@@ -512,12 +487,24 @@ describe("watchLinkAnswers", () => {
     return makePageResponse({ body: sessionOf("case-token-CaseProvider"), method: "POST", url: "https://" + ADOBE_SP + "/adobe-services/session" });
   }
 
-  test("answers that Adobe's REST profiles answer and its classic session answer each show no use of the link alone, though each reads confirmed", async () => {
+  /**
+   * Builds the platform's user answer on one of its hosts for an account signed in through its TV provider, which confirms, as a response double.
+   * @param host - The host.
+   * @returns The response double.
+   */
+  function platformAnswer(host: string): HTTPResponse {
+
+    return makePageResponse({ body: JSON.stringify(userOf({ anonymous: false, authProviders: ["gauth"] })), url: "https://" + host + "/users/me" });
+  }
+
+  test("answers that Adobe's REST profiles answer, its classic session answer and the platform's user answer on each of its hosts each show no use of the link " +
+    "alone, though each reads confirmed", async () => {
 
     const rows: readonly (readonly [ string, () => HTTPResponse ])[] = [
 
       [ "Adobe's REST profiles answer", profilesAnswer ],
-      [ "Adobe's classic session answer", sessionAnswer ]
+      [ "Adobe's classic session answer", sessionAnswer ],
+      ...PLATFORM_HOSTS.map((host) => [ "the platform's user answer on " + host, (): HTTPResponse => platformAnswer(host) ] as const)
     ];
 
     for(const [ name, answer ] of rows) {
@@ -543,10 +530,6 @@ describe("watchLinkAnswers", () => {
         [ "Adobe's REST authorize answer under a provider", authorizeAnswer(), true ],
         [ "Adobe's classic authorize answer naming a provider", makePageResponse({ body: shortAuthorizeOf("CaseProvider"), method: "POST",
           url: "https://" + ADOBE_SP + "/adobe-services/shortAuthorize" }), true ],
-        [ "Food Network's user answer signed in through a TV provider", foodAnswer("/users/me", userOf({ anonymous: false, authProviders: ["gauth"] })), true ],
-        [ "Food Network's partners answer naming a partner", foodAnswer("/users/me/partners", partnersOf([{ attributes: { name: "CaseProvider" },
-          id: "case-partner", type: "partner" }])), true ],
-        [ "Food Network's user answer for an anonymous account", foodAnswer("/users/me", userOf({ anonymous: true })), false ],
         [ "Adobe's REST authorize answer under a temporary pass", makePageResponse({ body: JSON.stringify(decisionOf("TempPass_CASE")), method: "POST",
           url: "https://" + ADOBE_API + "/api/v2/casemedia/decisions/authorize/TempPass_CASE" }), false ]
       ];

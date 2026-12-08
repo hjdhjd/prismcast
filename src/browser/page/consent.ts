@@ -88,8 +88,8 @@ const warnedInvalidSelectors = new Set<string>();
  *   and modal dismissal stay live, but the gate probe is off.
  * - "staticCapture": a static-page capture whose pixels are the content; a bounded load-window poll with no abort owner.
  * - "tuneSetup": a tune's channel-selection walk and click-to-play, before the video wait; the caller aborts it at the phase boundary.
- * - "tvEverywhereLogin": the page a TV Everywhere login links a channel website, or a sign-in record declaring its TV provider link, Fox One's, on through a
- *   TV provider; cookie rejection alone, since a site's declared dismiss can be the very TV provider prompt that linking acts on, until the page closes.
+ * - "tvEverywhereLogin": the page a TV Everywhere login links a channel website, or a sign-in record declaring its TV provider link, on through a TV
+ *   provider; cookie rejection alone, since a site's declared dismiss can be the very TV provider prompt that linking acts on, until the page closes.
  * - "videoWait": the tune's wait for the player to become ready; the only phase that composes with an embed-gate accept and its paired reload.
  */
 export type OverlayPhase = "discovery" | "postReload" | "staticCapture" | "tuneSetup" | "tvEverywhereLogin" | "videoWait";
@@ -141,7 +141,7 @@ const PHASE_POLICY = {
   // is the terminator a fixed budget could only ever shadow. No embed-gate accept: the walk phase has no reload to pair with one.
   tuneSetup: { cmpReject: true, dismissSelector: true, embedGate: false, window: "untilAborted" },
 
-  // A TV Everywhere login's page, where a channel website, or a sign-in record declaring its TV provider link, Fox One's, is linked through a TV provider on the
+  // A TV Everywhere login's page, where a channel website, or a sign-in record declaring its TV provider link, is linked through a TV provider on the
   // person's behalf. Only a recognized cookie banner is rejected, so a banner over the page's link control clears: a site's declared dismiss is never clicked,
   // because CBS's is its TV provider prompt, and every other click on this page is the login's own, made by the rules tvEverywhereLogin.ts holds. The page's
   // close aborts the poll, so the phase has no clock window. No embed-gate accept: nothing here reloads to follow one.

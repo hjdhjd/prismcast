@@ -10,7 +10,7 @@ import { LOG, extractDomain, formatError, formatProseDuration, getStreamSignal, 
 import { MANIFEST_REFUSAL_GRACE_MS, firstTuneReloadFits, firstTuneSecondPassMs } from "./reloadBudget.ts";
 import { ProfilePickerError, passProfilePicker, watchForProfilePicker } from "../page/profilePicker.ts";
 import { StreamLimitError, watchForStreamLimit } from "../page/streamLimit.ts";
-import { classifyBlockedTune, diagnoseBlockedTune } from "./blockedTune.ts";
+import { classifyBlockedTune, diagnoseBlockedTune, refusePlan } from "./blockedTune.ts";
 import { documentReloadCeilingMs, loadDocument, reloadDocument } from "../page/navigation.ts";
 import { getProfilePicker, resolveSignInSubject } from "../../config/services/services.ts";
 import { getProviderForDomain, getProviderForSignIn, getStrategyNavigator, getStrategyPreparer, invalidateDirectUrl, resolveDirectUrl,
@@ -234,7 +234,8 @@ async function withOverlayGuard<T>(page: Page, profile: ResolvedSiteProfile, pha
  *
  * When channel selection fails because the guide surface itself never rendered, the function reloads the page and retries selection once. That failure class is
  * transient - a rail whose lazy tiles never populated, an SPA shell that did not come up - and a reload is what cures it. A failure on a guide that did render,
- * such as a channel name that is simply not in the lineup, gets no retry: reading the same rendered guide again would fail the same way, more slowly.
+ * such as a channel name that is simply not in the lineup, gets no retry: reading the same rendered guide again would fail the same way, more slowly. A selection
+ * the guide refused as outside the account's plan takes no retry and answers the plan's refusal naming the provider.
  *
  * A requested site that declares a profile selection screen can show it over its guide or route to it in the guide's place, so a failed selection passes the
  * screen before anything else. A pass that answered the screen selects once more in place of that reload, and a screen the pass could not answer ends the tune
@@ -370,6 +371,17 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
         }
 
         if(!channelResult.success) {
+
+          /* A guide that lists the channel as outside the account's plan has already said why it will not play, so the tune answers the plan's refusal naming the
+           * provider whose page it stands on, the lookup the player-page check makes, ahead of any diagnosis. A page no provider owns leaves the failure as it
+           * stands.
+           */
+          const planProvider = (channelResult.outsidePlan === true) ? deps.getProviderForDomain(extractDomain(page.url())) : undefined;
+
+          if(planProvider) {
+
+            throw refusePlan(planProvider.label);
+          }
 
           const selectionError = new TuneFailureError({ kind: "notFound" }, "Channel selection failed: " + (channelResult.reason ?? "Unknown reason."),
             { cause: channelResult.cause });

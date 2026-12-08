@@ -356,6 +356,9 @@ export function generateProfileGroups(profiles: ProfileInfo[]): Markup {
       lines.push(html("<p class=\"category-desc\">Predefined channels already have Channel Selector values set. For custom channels, the value depends on the ",
         "profile's strategy type:</p>"));
       lines.push(html("<dl class=\"profile-list\">"));
+      lines.push(html("<dt>discoveryNetworks (channel name)</dt>"));
+      lines.push(html("<dd>Inspect a channel's tile in the schedule → find the <code>&lt;p aria-hidden=\"true\"&gt;</code> element → use the text ",
+        "content (e.g., Food Network, HGTV, TLC).</dd>"));
       lines.push(html("<dt>disneyPlus, multiChannelThumbnails, multiChannelTiles (element selector)</dt>"));
       lines.push(html("<dd>These profiles use a <code>matchSelector</code> CSS template to find the channel element. The default pattern matches image URLs: ",
         "right-click the channel's image on the site \u2192 Inspect Element \u2192 find the &lt;img&gt; tag \u2192 copy a unique portion ",

@@ -697,7 +697,7 @@ export function isAutomaticLoginInEffect(tag: string): boolean {
 /**
  * Checks whether a service has an automatic login switch to offer, the one rule the Services tab's rows, the switch's route and the login alert's link read: Channel
  * Website, whose switch turns on the TV Everywhere login of every channel website, a sign-in record declaring an automatic login route, and a sign-in record
- * declaring the control that opens its TV provider picker. Every other service, a sign-in record declaring neither among them, has none.
+ * declaring its TV provider link, whatever its kind. Every other service, a sign-in record declaring neither among them, has none.
  * @param tag - The service tag: direct for Channel Website, or a sign-in record's id.
  * @returns True when the service has a switch.
  */
@@ -715,8 +715,8 @@ export function offersAutomaticLogin(tag: string): boolean {
 
 /**
  * Checks which form a service's automatic login switch takes, the one rule the switch's label, its accessible name, its note, the route's log line and the login
- * alert's link read: a switch that signs in through a TV provider, Channel Website's and that of a sign-in record declaring the control that opens its TV provider
- * picker, reads as an Automatic TV Everywhere login, and every other, a sign-in record's declaring an automatic login route, as an Automatic login.
+ * alert's link read: a switch that signs in through a TV provider, Channel Website's and that of a sign-in record declaring its TV provider link, whatever
+ * its kind, reads as an Automatic TV Everywhere login, and every other, a sign-in record's declaring an automatic login route, as an Automatic login.
  * @param tag - The service tag: direct for Channel Website, or a sign-in record's id.
  * @returns True when the service's switch signs in through a TV provider.
  */

@@ -231,7 +231,8 @@ describe("the page's words for the service list and channel sources", () => {
       "the anchor's row follows the switch's");
     assert.ok(api.includes("<td>Turn one service's automatic login on or off. Body: <code>{ \"enabled\": true, \"service\": \"hulu\" }</code>. The service is one " +
       "whose row on the Services tab shows an Automatic login or Automatic TV Everywhere login switch: a service PrismCast can log back in with the password Chrome " +
-      "saved, Channel Website or Fox One. Off by default for every service. Returns the Services panel.</td>"), "the automatic login switch's row says what it does");
+      "saved, Channel Website, Fox One or Discovery Networks. Off by default for every service. Returns the Services panel.</td>"),
+    "the automatic login switch's row says what it does");
 
     // The automatic login switch's row and index link each sit between the anchor's and the channel sources route's.
     for(const [ form, place ] of [ [ (route: string): string => "<code>" + route + "</code></td>", "row" ],

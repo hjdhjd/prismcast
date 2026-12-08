@@ -855,8 +855,8 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
   setAutomaticLoginCheckObserver(noteAutomaticLoginCheck);
 
   /* Wire the TV Everywhere login beside it, on the same terms: its trigger turns the mark of a channel website at its TV provider link, or of a sign-in record
-   * declaring its TV provider link, Fox One's, into an attempt at linking, and each stop it writes, and each walk of its retries that lifts an end, refreshes the
-   * alert and then the Overview's facts. Its check of a provider is a guide read, so no check observer reaches it.
+   * declaring its TV provider link, into an attempt at linking, and each stop it writes, and each walk of its retries that lifts an end, refreshes the alert and
+   * then the Overview's facts. Its check of a provider is a guide read, so no check observer reaches it.
    */
   installTvEverywhereLoginTrigger();
   setTvEverywhereLoginStopObserver((): void => { refreshLoginAlert(); refreshOverviewFacts(); });

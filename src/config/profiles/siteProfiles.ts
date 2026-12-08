@@ -66,7 +66,7 @@ import { ownEntry } from "../../utils/index.ts";
  * - embeddedVolumeLock: Embedded + volume property locking (extends embeddedPlayer)
  *
  * Provider profiles (internal, not user-selectable - in PROVIDER_PROFILES table or registered by provider modules):
- * - coxStream, directvStream, disneyNow, disneyPlus, fiosTV, foxLive, hboMax, huluLive, slingLive, spectrum, xfinityStream, youtubeTV
+ * - coxStream, directvStream, discoveryNetworks, disneyNow, disneyPlus, fiosTV, foxLive, hboMax, huluLive, slingLive, spectrum, xfinityStream, youtubeTV
  *
  * Each profile includes a description field documenting its purpose. This is metadata only - it's stripped during profile resolution and exists purely for
  * documentation.

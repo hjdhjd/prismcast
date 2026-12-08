@@ -149,8 +149,8 @@ const FILL_WAIT_MS = 5000;
 
 /* How long a page has to show a marker, a form or another input, a click has to change the page, and a control has to take a click, each in milliseconds. A
  * page wait counts from the page's last loading moment, read from the page's own requests in flight by isStillLoading, so it lapses only once the page has
- * been quiet for this long, and never sooner than this long after the wait began. A TV Everywhere login waits this long for a site's link control and for a TV provider's
- * tile.
+ * been quiet for this long, and never sooner than this long after the wait began. A TV Everywhere login waits this long for a site's link control, or for its
+ * TV provider picker on a start page that is the picker itself, and for a TV provider's tile.
  */
 export const PAGE_WAIT_MS = 20000;
 

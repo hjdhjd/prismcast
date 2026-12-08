@@ -13,8 +13,9 @@
  * selection was taken as successful, and a tune whose selection ultimately failed never gets there.
  */
 
-import type { ChannelSelectionStrategy, ChannelSelectorResult, ResolvedSiteProfile } from "../../types/index.ts";
-import { EvaluateTimeoutError, LOG, formatProseDuration, registerAbortController, runWithStreamContext, unregisterAbortController } from "../../utils/index.ts";
+import type { ChannelSelectionStrategy, ChannelSelectorResult, ProviderModule, ResolvedSiteProfile } from "../../types/index.ts";
+import { EvaluateTimeoutError, LOG, extractDomain, formatProseDuration, registerAbortController, runWithStreamContext, unregisterAbortController } from
+  "../../utils/index.ts";
 import { TestClock, drainClock, settle, waitUntil } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { isDocumentReadinessRead, makeDocumentResponse, makeFakePage, settleOnMockTimers } from "../../testing.helpers.ts";
@@ -22,6 +23,7 @@ import type { BlockedPageClassification } from "../signIn/blockedPage.ts";
 import { CONFIG } from "../../config/settings/configuration.ts";
 import type { Page } from "puppeteer-core";
 import { ProfilePickerError } from "../page/profilePicker.ts";
+import { TuneFailureError } from "./tuneFailure.ts";
 import type { VideoTuneDeps } from "./playback.ts";
 import assert from "node:assert/strict";
 import { documentReloadCeilingMs } from "../page/navigation.ts";
@@ -332,6 +334,50 @@ describe("initializePlayback - the guide-unavailable retry", () => {
 
     assert.equal(selectCalls, 1, "the coordinator declined to re-run selection");
     assert.deepEqual(pageEvents, [ "mute", "select" ], "nothing was reloaded");
+  });
+
+  test("answers a selection the guide lists as outside the plan with the plan's refusal, reloading nothing and reaching no classifier", async (t) => {
+
+    /* The guide said why the channel will not play: it lists the channel as outside the account's plan. So the tune answers the plan's refusal naming the
+     * provider whose page it stands on, found by the page's domain as the player-page check finds it, rather than reloading a guide that rendered or reading the
+     * page for a wall. The classifier records its call, so a diagnosis that ran would show in the page events.
+     */
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+    const domains: string[] = [];
+    const page = makeStubPage();
+    const planDeps: VideoTuneDeps = {
+
+      ...deps,
+      classifyBlockedPage: async (): Promise<BlockedPageClassification> => {
+
+        pageEvents.push("classify");
+
+        return { kind: "unknown" };
+      },
+      getProviderForDomain: (domain: string): ProviderModule => {
+
+        domains.push(domain);
+
+        return { label: "Case Networks" } as ProviderModule;
+      }
+    };
+
+    selectResults = [{ outsidePlan: true, reason: "Channel ESPN is outside the TV provider plan Case Networks is linked through.", success: false }];
+
+    await assert.rejects(initializePlayback(page, makeGuideProfile(), { requestedUrl: page.url() }, planDeps), (error: unknown) => {
+
+      assert.ok(error instanceof TuneFailureError, "the refusal is typed");
+      assert.equal(error.message, "Tune failed: Case Networks is linked, but your TV provider's plan doesn't include this channel.", "naming the provider");
+      assert.deepEqual(error.reason, { kind: "refused", phrase: "is linked, but your TV provider's plan doesn't include this channel" },
+        "a refusal carrying the plan's phrase");
+
+      return true;
+    }, "the tune fails on the plan's refusal");
+
+    assert.deepEqual(domains, [extractDomain(page.url())], "the provider was looked up once, by the page's domain");
+    assert.deepEqual(pageEvents, [ "mute", "select" ], "nothing was reloaded, selected again or classified");
+    assert.deepEqual(warn.mock.calls.map((call) => call.arguments), [[ "The tune failed because %s %s.", "Case Networks",
+      "is linked, but your TV provider's plan doesn't include this channel" ]], "and it warned once");
   });
 
   test("re-enters through the strategy's own route rather than reloading, for a profile whose provider owns its navigation", async () => {

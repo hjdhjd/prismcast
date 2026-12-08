@@ -18,6 +18,7 @@ import { StreamLimitError } from "../page/streamLimit.ts";
 import type { StreamRegistryEntry } from "../../streaming/registry.ts";
 import { coxProvider } from "../../providers/cox/tuning.ts";
 import { directvProvider } from "../../providers/directv/tuning.ts";
+import { discoveryProvider } from "../../providers/discovery/tuning.ts";
 import { fiosProvider } from "../../providers/fios/tuning.ts";
 import { foxProvider } from "../../providers/foxone/tuning.ts";
 import { getDomainConfig } from "../../config/profiles/profiles.ts";
@@ -77,7 +78,7 @@ import { yttvProvider } from "../../providers/yttv/tuning.ts";
 // Provider module registry. The primary registry for all provider-level operations. Each entry bundles identity metadata, tuning strategy, and channel discovery.
 // Future capabilities become additional methods on ProviderModule - no new registries needed.
 const providerModules: readonly ProviderModule[] = [
-  coxProvider, directvProvider, fiosProvider, foxProvider, hboProvider, huluProvider, slingProvider, spectrumProvider, xfinityProvider, yttvProvider
+  coxProvider, directvProvider, discoveryProvider, fiosProvider, foxProvider, hboProvider, huluProvider, slingProvider, spectrumProvider, xfinityProvider, yttvProvider
 ];
 
 // The provider modules by the id of the sign-in record each names, derived once from the registry, so a record's module is read in one lookup. Each module

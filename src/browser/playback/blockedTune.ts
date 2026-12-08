@@ -14,8 +14,8 @@ import { getServiceDisplayName } from "../../config/services/services.ts";
 import { isDeclaredMarkerRendered } from "../signIn/blockedPage.ts";
 import { recordSignInVerdict } from "../signIn/signInState.ts";
 
-// The phrase that follows a channel website's name when its TV provider refused the tuned channel with its own denial: the site is linked, and the TV provider's
-// plan does not include the channel.
+// The phrase that follows a service's name when the TV provider's plan refuses the tuned channel: the service is linked, and the TV provider's plan does not
+// include the channel. A channel website states it in its TV provider's own denial, and a provider's guide by listing the channel as outside the plan.
 const PLAN_REFUSAL_PHRASE = "is linked, but your TV provider's plan doesn't include this channel";
 
 /**
@@ -30,6 +30,17 @@ function refuseTune(name: string, phrase: string): TuneFailureError {
   LOG.warn("The tune failed because %s %s.", name, phrase);
 
   return new TuneFailureError({ kind: "refused", phrase }, "Tune failed: " + name + " " + phrase + ".");
+}
+
+/**
+ * Answers the TV provider plan's refusal of a tune's channel: one warning, and the error that carries the plan's phrase, each naming the service the phrase
+ * follows.
+ * @param name - The service's name, as the phrase follows it.
+ * @returns The refused tune's error.
+ */
+export function refusePlan(name: string): TuneFailureError {
+
+  return refuseTune(name, PLAN_REFUSAL_PHRASE);
 }
 
 /**
@@ -122,7 +133,7 @@ export async function classifyBlockedTune(page: Page, requestedUrl: string, prov
   // The plan's refusal answers only on a page still open, because a tune whose page closed under it failed for that close, whatever the site answered before it.
   if(providerLinkWall && (subject.kind === "site") && (refusalAfter !== null) && readTuneRefusal(page, refusalAfter) && !page.isClosed()) {
 
-    return refuseTune(getServiceDisplayName(requestedUrl), PLAN_REFUSAL_PHRASE);
+    return refusePlan(getServiceDisplayName(requestedUrl));
   }
 
   /* A linked page can keep its TV provider link control in view, so a tune whose own network reading of the site's answers confirmed the link reads the page for

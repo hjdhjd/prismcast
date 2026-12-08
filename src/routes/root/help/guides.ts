@@ -132,6 +132,8 @@ export function guidePieces(): Readonly<Record<HelpPiecesOf<"guides">, HelpPiece
             "<code>GuideChannelLogo</code>, a short station code.") ],
           [ html("HBO Max"), html("Inspect a channel tile in the HBO rail and take the text of its <code>&lt;p aria-hidden=\"true\"&gt;</code>...HBO Comedy, ",
             "for one.") ],
+          [ html("Discovery Networks"), html("Inspect a channel's tile in the schedule and take the text of its <code>&lt;p aria-hidden=\"true\"&gt;</code>...",
+            "HGTV, for one.") ],
           [ html("Cox Contour TV, DirecTV Stream, Fios TV, Spectrum TV or Xfinity Stream"), html("The channel's name or station code as the guide shows it.") ],
           [ html("Disney+, or a page of tiles or thumbnails (a Multi-Channel profile, or your own with <strong>Tile Click</strong> or <strong>Thumbnail ",
             "Row</strong>)"), html("Inspect the channel's image and copy a part of its <code>src</code> address that only that channel has. The profile's ",
@@ -381,7 +383,7 @@ export function guidePieces(): Readonly<Record<HelpPiecesOf<"guides">, HelpPiece
         "<p>For Disney+, Hulu, DirecTV Stream and Xfinity Stream, the switch may not take effect until Chrome's next restart...PrismCast restarts Chrome once ",
         "nothing has streamed for five minutes.</p>",
         "<p>The switch shows on a service that's on your list. No <strong>Automatic login</strong> switch on a service's row means PrismCast can't log in to it ",
-        "on its own. Channel websites and Fox One have a switch of their own...Automatic TV Everywhere login covers it.</p>"),
+        "on its own. Channel websites, Fox One and Discovery Networks have a switch of their own...Automatic TV Everywhere login covers it.</p>"),
       note: html("For Disney+, Hulu, DirecTV Stream and Xfinity Stream, this switch lets any page of a site whose login Chrome saved ask Chrome for that login ",
         "without a prompt - third-party scripts included. What automatic login exposes has the whole account. Read it before you turn the switch on."),
       related: [ "automatic-login-exposure", "automatic-login-stops", "tv-everywhere-login", "log-in-to-a-service" ],
@@ -390,14 +392,14 @@ export function guidePieces(): Readonly<Record<HelpPiecesOf<"guides">, HelpPiece
 
     "tv-everywhere-login": {
 
-      body: html("<p>A channel website - CNN.com or Food Network, say - asks you to log in with your TV provider, and each site keeps its own link to it. ",
+      body: html("<p>A channel website - CNN.com or History.com, say - asks you to log in with your TV provider, and each site keeps its own link to it. ",
         "Automatic TV Everywhere login has PrismCast make that link for you, through a service you're logged in to. It's off until you turn it on.</p>",
         steps(
           html("Log in to a service that can be your TV provider - YouTube TV, Hulu, Sling TV, DirecTV Stream, Spectrum TV, Fios TV, Cox Contour TV or Xfinity ",
             "Stream - and keep it on your list."),
           html("Open <strong>Channels &rarr; Services</strong>."),
           html("Turn on <strong>Automatic TV Everywhere login</strong> on the <strong>Channel Website</strong> row. One switch covers every channel website."),
-          html("Watch Fox One? Its row has an <strong>Automatic TV Everywhere login</strong> switch of its own.")),
+          html("Watch Fox One or Discovery Networks? Each row has an <strong>Automatic TV Everywhere login</strong> switch of its own.")),
         "<p>From then on, when a site asks, PrismCast links it in the background. It tries the service that linked that site last time first, then the ",
         "services you're logged in to in the order of your list. When a tune is what finds a site asking, that tune doesn't wait for the link...it plays from ",
         "another of the channel's sources, or fails if there's none, and PrismCast tries to link the site for the next tune.</p>",

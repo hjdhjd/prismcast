@@ -673,7 +673,7 @@ describe("requestLoginCheck - a site's login check", () => {
    * account signed in through its TV provider and for an anonymous one, Adobe's REST profiles answer holding no profile, and Adobe's REST authorize answer for
    * a preview's temporary pass, which decides nothing.
    */
-  const FOOD_USER_URL = "https://us1-prod-direct.watch.foodnetwork.com/users/me";
+  const FOOD_USER_URL = "https://default.tve-amer.prd.api.bolt.foodnetwork.com/users/me";
   const linkedAnswer = (): HTTPResponse => makePageResponse({ body: JSON.stringify({ data: { attributes: { anonymous: false, authProviders: ["gauth"] },
     type: "user" } }), url: FOOD_USER_URL });
   const unlinkedAnswer = (): HTTPResponse => makePageResponse({ body: JSON.stringify({ profiles: {} }), url: "https://sp.auth.adobe.com/api/v2/CASE/profiles" });
@@ -838,7 +838,7 @@ describe("requestLoginCheck - a site's login check", () => {
 
     // Food Network's site and the channel listed there, whose own platform answers for its TV provider link.
     const FOOD = "foodnetwork.com";
-    const FOOD_CHANNEL = { name: "Food Network", url: "https://watch.foodnetwork.com/channel/food-network" } as ResolvedChannel;
+    const FOOD_CHANNEL = { name: "Food Network", url: "https://play.foodnetwork.com/channel/watch/case-channel/case-program" } as ResolvedChannel;
     const FOOD_SUBJECT: SignInSubject = { domain: FOOD, kind: "site" };
 
     // A third site the listing holds, after Food Network and the describe's site.

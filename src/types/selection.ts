@@ -50,6 +50,14 @@ export interface ChannelSelectorResult {
    */
   guideUnavailable?: boolean;
 
+  /* True when selection failed because the guide itself lists the channel as outside the account's TV provider plan, which no reload or second read would change.
+   * The tune answers it with the plan's refusal naming the provider, in place of the selection's failure, and runs no page diagnosis for it. A flag rather than
+   * wording, because the refusal's phrase is the tune path's own.
+   *
+   * Meaningless beside success: true; a reader consults it only in the failure branch.
+   */
+  outsidePlan?: boolean;
+
   // Human-readable explanation of why selection failed, present only when success is false.
   reason?: string;
 

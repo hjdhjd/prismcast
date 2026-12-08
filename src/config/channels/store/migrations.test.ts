@@ -362,7 +362,7 @@ describe("collectDuplicateVariants", () => {
    * migration suite at the integration tier drives the same rules through a real file; these rows hold the classifier's own contract.
    */
   const COPY_URL = "https://example.test/copy";
-  const OWN_URL = "https://example.test/own";
+  const SAMPLE_URL = "https://example.test/sample";
 
   test("answers nothing when no variant is stored, so the catalog alone holds no duplicate", () => {
 
@@ -373,15 +373,15 @@ describe("collectDuplicateVariants", () => {
 
     const channels: StoredChannelMap = {
 
-      own: { name: "Own", url: OWN_URL },
-      "own-a": { canonicalKey: "own", url: COPY_URL },
-      "own-b": { canonicalKey: "own", url: COPY_URL },
-      "own-c": { canonicalKey: "own", url: OWN_URL }
+      sample: { name: "Sample", url: SAMPLE_URL },
+      "sample-a": { canonicalKey: "sample", url: COPY_URL },
+      "sample-b": { canonicalKey: "sample", url: COPY_URL },
+      "sample-c": { canonicalKey: "sample", url: SAMPLE_URL }
     };
 
     assert.deepEqual(collectDuplicateVariants(channels), [
-      { canonicalKey: "own", kept: "own-a", removed: "own-b" },
-      { canonicalKey: "own", kept: "own", removed: "own-c" }
+      { canonicalKey: "sample", kept: "sample-a", removed: "sample-b" },
+      { canonicalKey: "sample", kept: "sample", removed: "sample-c" }
     ]);
   });
 
@@ -402,8 +402,8 @@ describe("collectDuplicateVariants", () => {
 
     const channels: StoredChannelMap = {
 
-      own: { name: "Own", url: OWN_URL },
-      "own-a": { canonicalKey: "own", url: OWN_URL }
+      sample: { name: "Sample", url: SAMPLE_URL },
+      "sample-a": { canonicalKey: "sample", url: SAMPLE_URL }
     };
     const before = structuredClone(channels);
 
@@ -416,7 +416,7 @@ describe("collectDuplicateVariants", () => {
 describe("channelsMigrations.4 (apply): duplicate removal", () => {
 
   const COPY_URL = "https://example.test/copy";
-  const OWN_URL = "https://example.test/own";
+  const SAMPLE_URL = "https://example.test/sample";
 
   /**
    * Builds the envelope of a channel with two equal stored variants, the later one selected.
@@ -426,10 +426,10 @@ describe("channelsMigrations.4 (apply): duplicate removal", () => {
 
     return makeChannelsData({
 
-      own: { name: "Own", url: OWN_URL },
-      "own-a": { canonicalKey: "own", url: COPY_URL },
-      "own-b": { canonicalKey: "own", url: COPY_URL }
-    }, { legacySelections: { own: "own-b" }, schemaVersion: 3 });
+      sample: { name: "Sample", url: SAMPLE_URL },
+      "sample-a": { canonicalKey: "sample", url: COPY_URL },
+      "sample-b": { canonicalKey: "sample", url: COPY_URL }
+    }, { legacySelections: { sample: "sample-b" }, schemaVersion: 3 });
   }
 
   test("removes the duplicate, moves the selection to the kept entry and writes one note", () => {
@@ -439,9 +439,9 @@ describe("channelsMigrations.4 (apply): duplicate removal", () => {
 
     channelsMigrations[4]?.apply(data, notes);
 
-    assert.deepEqual(Object.keys(data.channels).toSorted(), [ "own", "own-a" ]);
-    assert.deepEqual(data.legacySelections, { own: "own-a" });
-    assert.deepEqual(notes, [{ level: "info", message: "Removed the duplicate channel variant 'own-b', which tunes exactly as 'own-a'." }]);
+    assert.deepEqual(Object.keys(data.channels).toSorted(), [ "sample", "sample-a" ]);
+    assert.deepEqual(data.legacySelections, { sample: "sample-a" });
+    assert.deepEqual(notes, [{ level: "info", message: "Removed the duplicate channel variant 'sample-b', which tunes exactly as 'sample-a'." }]);
   });
 
   test("applies with no notes list", () => {
@@ -450,16 +450,16 @@ describe("channelsMigrations.4 (apply): duplicate removal", () => {
 
     channelsMigrations[4]?.apply(data);
 
-    assert.equal("own-b" in data.channels, false);
+    assert.equal("sample-b" in data.channels, false);
   });
 
   test("clears a selection whose kept entry is the canonical, because selecting the canonical is stored as no selection", () => {
 
     const data = makeChannelsData({
 
-      own: { name: "Own", url: OWN_URL },
-      "own-a": { canonicalKey: "own", url: OWN_URL }
-    }, { legacySelections: { other: "other-a", own: "own-a" }, schemaVersion: 3 });
+      sample: { name: "Sample", url: SAMPLE_URL },
+      "sample-a": { canonicalKey: "sample", url: SAMPLE_URL }
+    }, { legacySelections: { other: "other-a", sample: "sample-a" }, schemaVersion: 3 });
 
     channelsMigrations[4]?.apply(data);
 
@@ -475,7 +475,7 @@ describe("channelsMigrations.4 (apply): duplicate removal", () => {
     channelsMigrations[4]?.apply(data, notes);
 
     assert.deepEqual(notes, []);
-    assert.deepEqual(data.legacySelections, { own: "own-a" });
+    assert.deepEqual(data.legacySelections, { sample: "sample-a" });
   });
 });
 
@@ -526,7 +526,7 @@ describe("channelsMigrations.5 (apply): the reset of every service selection", (
 describe("channelsMigrations.6 (apply): the current builtin profile names", () => {
 
   const COPY_URL = "https://example.test/copy";
-  const OWN_URL = "https://example.test/own";
+  const SAMPLE_URL = "https://example.test/sample";
 
   /**
    * Builds the envelope of a channel whose stored variants differ only by the former and the current name of one builtin, the later one named by the channel's choice.
@@ -537,10 +537,10 @@ describe("channelsMigrations.6 (apply): the current builtin profile names", () =
 
     return makeChannelsData({
 
-      own: { name: "Own", url: OWN_URL },
-      "own-a": { canonicalKey: "own", profile: "embeddedPlayer", url: COPY_URL },
-      "own-b": { canonicalKey: "own", profile: "keyboardIframe", url: COPY_URL }
-    }, { channelSources: { own: choice }, schemaVersion: 5 });
+      sample: { name: "Sample", url: SAMPLE_URL },
+      "sample-a": { canonicalKey: "sample", profile: "embeddedPlayer", url: COPY_URL },
+      "sample-b": { canonicalKey: "sample", profile: "keyboardIframe", url: COPY_URL }
+    }, { channelSources: { sample: choice }, schemaVersion: 5 });
   }
 
   test("gives every stored profile its current name, on a user channel, a delta over a catalog channel and a variant", () => {
@@ -548,7 +548,7 @@ describe("channelsMigrations.6 (apply): the current builtin profile names", () =
     const data = makeChannelsData({
 
       abc: { profile: "keyboardDynamic" },
-      mine: { name: "Mine", profile: "fullscreenApi", url: OWN_URL },
+      mine: { name: "Mine", profile: "fullscreenApi", url: SAMPLE_URL },
       "mine-a": { canonicalKey: "mine", profile: "apiMultiVideo", url: COPY_URL },
       plain: { name: "Plain", profile: null, url: "https://example.test/plain" },
       saved: { name: "Saved", profile: "my-own", url: "https://example.test/saved" }
@@ -566,7 +566,7 @@ describe("channelsMigrations.6 (apply): the current builtin profile names", () =
 
     // A channel file written under the former names could name such a profile only as a custom one, which the profiles step names <name>-custom, or which
     // already holds that name when the step leaves the custom profile behind the builtin.
-    const data = makeChannelsData({ mine: { name: "Mine", profile: "multiVideo", url: OWN_URL } }, { schemaVersion: 5 });
+    const data = makeChannelsData({ mine: { name: "Mine", profile: "multiVideo", url: SAMPLE_URL } }, { schemaVersion: 5 });
 
     channelsMigrations[6]?.apply(data);
 
@@ -575,58 +575,59 @@ describe("channelsMigrations.6 (apply): the current builtin profile names", () =
 
   test("removes the variant the merge leaves duplicated, moving the choice naming it to the variant that stays, with one note", () => {
 
-    const data = makeMergedPair({ anchors: { "own-b": true }, first: ["own-b"] });
+    const data = makeMergedPair({ anchors: { "sample-b": true }, first: ["sample-b"] });
     const notes: MigrationNote[] = [];
 
     channelsMigrations[6]?.apply(data, notes);
 
-    assert.deepEqual(Object.keys(data.channels).toSorted(), [ "own", "own-a" ], "the later of the equal variants goes");
-    assert.deepEqual(data.channelSources, { own: { anchors: { "own-a": true }, first: ["own-a"] } }, "and its place and anchor pass to the one that stays");
-    assert.deepEqual(notes, [{ level: "info", message: "Removed the duplicate channel variant 'own-b', which tunes exactly as 'own-a'." }]);
+    assert.deepEqual(Object.keys(data.channels).toSorted(), [ "sample", "sample-a" ], "the later of the equal variants goes");
+    assert.deepEqual(data.channelSources, { sample: { anchors: { "sample-a": true }, first: ["sample-a"] } }, "and its place and anchor pass to the one that stays");
+    assert.deepEqual(notes, [{ level: "info", message: "Removed the duplicate channel variant 'sample-b', which tunes exactly as 'sample-a'." }]);
   });
 
   test("takes the removed variant out of a choice that already names the variant that stays", () => {
 
-    const data = makeMergedPair({ anchors: { "own-a": false, "own-b": true }, first: [ "own-b", "own-a" ], off: ["own-b"] });
+    const data = makeMergedPair({ anchors: { "sample-a": false, "sample-b": true }, first: [ "sample-b", "sample-a" ], off: ["sample-b"] });
 
     channelsMigrations[6]?.apply(data);
 
-    assert.deepEqual(data.channelSources, { own: { anchors: { "own-a": false }, first: ["own-a"] } }, "the kept variant keeps its own place and anchor");
+    assert.deepEqual(data.channelSources, { sample: { anchors: { "sample-a": false }, first: ["sample-a"] } }, "the kept variant keeps its own place and anchor");
   });
 
   test("moves the removed variant's place to the variant that stays in a field that does not name it, though another field does", () => {
 
-    const data = makeMergedPair({ anchors: { "own-a": true }, first: ["own-b"] });
+    const data = makeMergedPair({ anchors: { "sample-a": true }, first: ["sample-b"] });
 
     channelsMigrations[6]?.apply(data);
 
-    assert.deepEqual(data.channelSources, { own: { anchors: { "own-a": true }, first: ["own-a"] } }, "the first place passes beside the kept variant's own anchor");
+    assert.deepEqual(data.channelSources, { sample: { anchors: { "sample-a": true }, first: ["sample-a"] } },
+      "the first place passes beside the kept variant's own anchor");
   });
 
   test("keeps the variant that stays first and takes it out of the switched-off sources when the move would name it in each", () => {
 
-    const data = makeMergedPair({ first: ["own-b"], off: ["own-a"] });
+    const data = makeMergedPair({ first: ["sample-b"], off: ["sample-a"] });
 
     channelsMigrations[6]?.apply(data);
 
-    assert.deepEqual(data.channelSources, { own: { first: ["own-a"] } }, "the place the user gave that tuning wins over the switch");
+    assert.deepEqual(data.channelSources, { sample: { first: ["sample-a"] } }, "the place the user gave that tuning wins over the switch");
   });
 
   test("keeps the anchor of the variant that stays when the removed variant holds one too", () => {
 
-    const data = makeMergedPair({ anchors: { "own-a": true, "own-b": false } });
+    const data = makeMergedPair({ anchors: { "sample-a": true, "sample-b": false } });
 
     channelsMigrations[6]?.apply(data);
 
-    assert.deepEqual(data.channelSources, { own: { anchors: { "own-a": true } } }, "the removed variant's anchor leaves");
+    assert.deepEqual(data.channelSources, { sample: { anchors: { "sample-a": true } } }, "the removed variant's anchor leaves");
   });
 
   test("applies with no notes list", () => {
 
-    const data = makeMergedPair({ first: ["own-b"] });
+    const data = makeMergedPair({ first: ["sample-b"] });
 
     channelsMigrations[6]?.apply(data);
 
-    assert.equal("own-b" in data.channels, false);
+    assert.equal("sample-b" in data.channels, false);
   });
 });

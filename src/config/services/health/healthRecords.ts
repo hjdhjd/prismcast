@@ -123,7 +123,8 @@ export interface LoginAttemptEntry {
 }
 
 /**
- * Every stop a TV Everywhere login, the linking of a channel website or Fox One through a TV provider the person is logged in to, can be recorded as ending in, the one
+ * Every stop a TV Everywhere login, the linking of a channel website or a sign-in record declaring its TV provider link through a TV provider the person is
+ * logged in to, can be recorded as ending in, the one
  * definition the TvEverywhereLoginStop type derives from: needsPerson when a page asked for something only a person can complete, noAnswer when the login's time ran
  * out before any reading confirmed the link, noService when no service the person is logged in to could link the subject, and unrecognized when a page showed
  * something it does not recognize. A stop bars the next one as an unfinished end does, until a confirmed reading of the subject, the person's own login of it or

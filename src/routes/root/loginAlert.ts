@@ -254,8 +254,8 @@ function tvEverywhereLoginStopOf(subject: SignInSubject, tag: string): Nullable<
  * walked for that stop as it is for its automatic login's, each record once, while a site holding no state is never named. An entry carrying no ask names the
  * switch its subject could use while that switch is off: a record's own where offersAutomaticLogin answers for it, and Channel Website's for a site whose mark
  * needsLink reads as one a TV Everywhere login answers and whose listed channel is a channel website. A switch that signs in through a TV provider, Channel
- * Website's or a record's such as Fox One's, is named only while a TV provider among the services the running list enables could link the subject, logged in at
- * the moment or not, which the collect reads once.
+ * Website's or that of a record declaring its TV provider link, is named only while a TV provider among the services the running list enables could link the subject,
+ * logged in at the moment or not, which the collect reads once.
  * @returns The services, sorted by name, and empty when no subject needs login and no stop stands on a record holding no state.
  */
 export function collectLoginAlerts(): LoginAlertEntry[] {
@@ -345,8 +345,8 @@ export function collectLoginAlerts(): LoginAlertEntry[] {
     const tooSlow = ((ask === undefined) && (shownStop === null) && isAutomaticLoginInEffect(signIn.id) &&
       isAutomaticLoginTooSlow(signIn)) ? { tooSlow: true } as const : null;
 
-    // The line links to the record's own switch while it is off, a record declaring a route and Fox One's alike, a switch that signs in through a TV provider
-    // only while a TV provider is among the enabled services, as a site's link reads it. A mark carrying an ask arms neither an automatic login nor a TV
+    // The line links to the record's own switch while it is off, a record declaring a route and one declaring its TV provider link alike, a switch that signs in through
+    // a TV provider only while a TV provider is among the enabled services, as a site's link reads it. A mark carrying an ask arms neither an automatic login nor a TV
     // Everywhere login, and a stop shows only while the switch is on, so no such line carries the link.
     const setUp = ((ask === undefined) && offersAutomaticLogin(signIn.id) && !isAutomaticLoginInEffect(signIn.id) &&
       (hasEnabledTvProvider || !linksThroughTvProvider(signIn.id))) ? { setUpTag: signIn.id } : null;

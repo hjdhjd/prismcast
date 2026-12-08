@@ -60,10 +60,11 @@ export interface SignIn {
   // The controls a login page offers beyond its form. Omitted for a sign-in whose login page offers none.
   readonly steps?: SignInSteps;
 
-  // The whole text, read without regard to case, of the control on the start page that opens a TV provider picker, which a TV Everywhere login of the sign-in
-  // clicks where a channel website's is found by the sign-in rule's provider-out words. Its presence is the offer: a sign-in that declares it can be linked
-  // through a TV provider the person is logged in to, and one that omits it never is.
-  readonly tvProviderLink?: string;
+  // How the start page offers its TV provider picker, which a TV Everywhere login of the sign-in walks into: the control kind, a control on the page that opens
+  // the picker, found by its whole text where a channel website's is found by the sign-in rule's provider-out words, or the picker kind, a start page that is the
+  // picker itself. Its presence is the offer: a sign-in that declares it can be linked through a TV provider the person is logged in to, and one that omits it
+  // never is.
+  readonly tvProviderLink?: TvProviderLink;
 
   // What the logged-out page shows, read by the blocked-page classifier, the guide read's login watch, the session renewal and the automatic login. Omitted for a
   // sign-in whose logged-out page shows no login page.
@@ -71,7 +72,7 @@ export interface SignIn {
 }
 
 /**
- * A TV provider a channel website, or a sign-in record declaring its TV provider link, Fox One's, can be linked through: a sign-in record whose login a provider
+ * A TV provider a channel website, or a sign-in record declaring its TV provider link, can be linked through: a sign-in record whose login a provider
  * picker accepts, named as the pickers name it.
  */
 export interface TvProvider {
@@ -85,6 +86,13 @@ export interface TvProvider {
   // The names a provider picker shows the provider under, in the order a pick tries them.
   readonly names: readonly string[];
 }
+
+/**
+ * How a sign-in record's start page offers its TV provider picker, a TV Everywhere login's way in: a control on the page, whose whole text the control kind
+ * carries, read without regard to case, and whose click opens the picker, or the picker itself, drawn with no click, which the picker kind declares. The kind
+ * tells them apart, so a start page with no control to declare never carries a text standing for one.
+ */
+export type TvProviderLink = { readonly kind: "control"; readonly text: string } | { readonly kind: "picker" };
 
 /**
  * Whose sign-in state an address belongs to: a sign-in record, named by its id, or a site no record holds, named by its registrable domain. The kind tells the two
@@ -101,11 +109,14 @@ export function sameSignInSubject(a: SignInSubject, b: SignInSubject): boolean {
 }
 
 /**
- * The controls a login page offers beyond its form, which an automatic login operates.
+ * The controls a login page offers beyond its form, which an automatic login operates, and whose agree control a TV Everywhere login of a sign-in record
+ * declaring its TV provider link clicks as well.
  */
 export interface SignInSteps {
 
-  // The selector of the control a terms prompt over the logged-out page offers for agreeing, which an automatic login clicks before its entry marker.
+  // The selector of the control a terms prompt over the logged-out page offers for agreeing, which an automatic login clicks before its entry marker. A TV
+  // Everywhere login of the record reads a prompt over its link control or a provider's tile holding exactly one shown match as a terms prompt whatever its
+  // words, cookies among them, and clicks that match once per try, so a prompt the generic terms rule refuses is agreed to where the record declares how.
   readonly agree?: string;
 
   // The selector of the control a sign-in page offers for signing in with the password, beside other ways in such as an emailed link, which takes the page on

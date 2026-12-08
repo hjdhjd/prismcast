@@ -1,6 +1,6 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * linkReading.ts: The network reading of a channel website's TV provider link for PrismCast.
+ * linkReading.ts: The network reading of a channel website's or a sign-in record's TV provider link for PrismCast.
  */
 
 import type { HTTPResponse, Page } from "puppeteer-core";
@@ -9,9 +9,11 @@ import { isPlainObject, ownEntry } from "../../utils/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 
 /* A channel website's page cannot always say whether the site is linked to a TV provider: a linked page can keep its link control in view, and an unlinked one can
- * play a preview. The site's own network answers can, for the families of TV Everywhere platform whose recorded answers tell a linked page from an unlinked page
- * and from a preview, and for those whose recorded answers arrive only once a provider's login has completed, so this module reads those answers. Each family's
- * reader is one pure function over one answer's method, status, host, path and body, with the instant it arrived, and answers confirmed, logged out or nothing:
+ * play a preview. A sign-in record's page linked through a TV provider can say even less, since it reads alike linked and unlinked, and a TV Everywhere login
+ * reads the same answers for it as for a site. The site's own network answers can, for the families of TV Everywhere platform whose recorded answers tell a
+ * linked page from an unlinked page and from a preview, and for those whose recorded answers arrive only once a provider's login has completed, so this module
+ * reads those answers. Each family's reader is one pure function over one answer's method, status, host, path and body, with the instant it arrived, and
+ * answers confirmed, logged out or nothing:
  *
  * - Adobe's REST profiles answer: a regular profile that has not yet expired confirms, and a profiles object holding no regular profile reads logged out. A
  *   profile's start is never read, since a fresh profile can arrive a few milliseconds before its own start.
@@ -19,9 +21,8 @@ import type { Clock } from "homebridge-plugin-utils";
  * - Adobe's classic authorize answer: a provider id other than a temporary pass's confirms. A page that makes no such call proves nothing, so the absence of
  *   one reads nothing.
  * - Adobe's classic session answer: a sign-in token in a body that names no temporary pass confirms, and nothing else decides.
- * - Food Network's own platform: its user answer confirms when the account is signed in through a TV provider and reads logged out when it is anonymous, and its
- *   partners answer confirms when it names a TV provider partner and reads logged out when it names none. That platform's other sites answer under hosts no
- *   recording shows, so they read nothing.
+ * - Warner Bros. Discovery's platform: its user answer, on Food Network's host and on Discovery Networks', confirms when the account is signed in through a TV
+ *   provider and reads logged out when it is anonymous. The platform's other sites answer under hosts no recording shows, so they read nothing.
  *
  * Every other answer reads nothing, Adobe's REST sessions answer among them, since it names the provider as soon as a picker's tile is clicked, before any link
  * takes. Adobe's classic session answer is read where that one is not: it arrives once the provider's login has completed, carrying the token that login
@@ -30,8 +31,9 @@ import type { Clock } from "homebridge-plugin-utils";
  * it as an unlinked one does, so the sites it serves read through Adobe's answers instead. Fox One's entitlement answers have no recorded unlinked body to tell
  * a linked one from, so Fox One confirms its link through its guide read.
  *
- * Each family declares what its confirmation says. Adobe's REST profiles answer and its classic session answer say the provider's login took, which comes
- * before the site uses the link, while an authorize answer, the classic authorize answer and Food Network's own answers are the site itself using its link.
+ * Each family declares what its confirmation says. Adobe's REST profiles answer, its classic session answer and the platform's user answer say the provider's
+ * login took, which comes before the site uses the link, the user answer reading linked while the site's own calls after the login go on, while an authorize
+ * answer and the classic authorize answer are the site itself using its link.
  *
  * An authorize answer says one thing more, apart from the link: a decision the TV provider refused with its own denial says the site is linked and the TV
  * provider's plan does not include the channel the page asked for. That refusal is no link verdict, so no family reads it, and it is read by a reading of its own
@@ -116,7 +118,8 @@ export interface LinkWatch extends Disposable {
   readonly stop: () => void;
 
   // Whether an answer, or one that arrived after an instant, shows the site itself using its link: a confirmed reading of a family whose confirmation is that
-  // use. Adobe's REST profiles answer and its classic session answer never do alone, since each says only that the provider's login took.
+  // use. Adobe's REST profiles answer, its classic session answer and the Warner Bros. Discovery platform's user answer never do alone, since each says only
+  // that the provider's login took.
   readonly used: (after?: number) => boolean;
 }
 
@@ -146,8 +149,8 @@ const ADOBE_CLASSIC_HOST = "sp.auth.adobe.com";
 const ADOBE_CLASSIC_PATH = "/adobe-services/shortAuthorize";
 const ADOBE_CLASSIC_SESSION_PATH = "/adobe-services/session";
 
-// The host Food Network's own platform answers from.
-const FOOD_NETWORK_HOST = "us1-prod-direct.watch.foodnetwork.com";
+// The hosts Warner Bros. Discovery's platform answers its user question from, Food Network's and Discovery Networks'.
+const WBD_HOSTS = [ "default.tve-amer.prd.api.bolt.foodnetwork.com", "default.tve-amer.prd.api.bolt.discovery.com" ];
 
 // The word that opens the provider id a temporary pass carries, which a preview is authorized under, written in lower case and holding no markup character.
 const TEMP_PASS_WORD = "temppass";
@@ -155,8 +158,8 @@ const TEMP_PASS_WORD = "temppass";
 // A provider id a temporary pass carries, read from the id's start without regard to case.
 const TEMP_PASS = new RegExp("^" + TEMP_PASS_WORD, "i");
 
-// The sign-in method a Food Network account linked through a TV provider lists.
-const FOOD_NETWORK_PROVIDER_LOGIN = "gauth";
+// The sign-in method an account on Warner Bros. Discovery's platform linked through a TV provider lists.
+const WBD_PROVIDER_LOGIN = "gauth";
 
 /**
  * Parses an answer's body as JSON, reading a body that is no JSON as nothing.
@@ -319,14 +322,14 @@ const ADOBE_CLASSIC_SESSION: LinkFamily = {
 };
 
 /**
- * Food Network's user answer, GET on its platform's host at /users/me, which each page load asks. An account that is not anonymous and lists the TV provider
- * sign-in among its sign-in methods confirms, an anonymous one reads logged out, and an account signed in some other way decides nothing. Its confirmation is
- * the site using its link.
+ * Warner Bros. Discovery's user answer, GET on one of the platform's hosts at /users/me, which each page load asks. An account that is not anonymous and lists
+ * the TV provider sign-in among its sign-in methods confirms, an anonymous one reads logged out, and an account signed in some other way decides nothing. Its
+ * confirmation says the provider's login took: the answer reads linked as the login completes, while the site's own calls go on after it.
  */
-const FOOD_NETWORK_USER: LinkFamily = {
+const WBD_USER: LinkFamily = {
 
-  confirms: "use",
-  names: ({ host, method, path, status }) => (host === FOOD_NETWORK_HOST) && (method === "GET") && (status === 200) && (path === "/users/me"),
+  confirms: "login",
+  names: ({ host, method, path, status }) => WBD_HOSTS.includes(host) && (method === "GET") && (status === 200) && (path === "/users/me"),
   read: ({ body }) => {
 
     const attributes = valueAt(parseBody(body), "data", "attributes");
@@ -338,44 +341,12 @@ const FOOD_NETWORK_USER: LinkFamily = {
       return "loggedOut";
     }
 
-    return ((anonymous === false) && Array.isArray(methods) && methods.includes(FOOD_NETWORK_PROVIDER_LOGIN)) ? "confirmed" : null;
-  }
-};
-
-/**
- * Food Network's partners answer, GET on its platform's host at /users/me/partners. An entry of type partner with a name confirms, an empty list reads logged
- * out, and a list holding no named partner decides nothing. Its confirmation is the site using its link.
- */
-const FOOD_NETWORK_PARTNERS: LinkFamily = {
-
-  confirms: "use",
-  names: ({ host, method, path, status }) => (host === FOOD_NETWORK_HOST) && (method === "GET") && (status === 200) && (path === "/users/me/partners"),
-  read: ({ body }) => {
-
-    const partners = valueAt(parseBody(body), "data");
-    const named = (entry: unknown): boolean => {
-
-      const name = valueAt(entry, "attributes", "name");
-
-      return (valueAt(entry, "type") === "partner") && (typeof name === "string") && (name.trim().length > 0);
-    };
-
-    if(!Array.isArray(partners)) {
-
-      return null;
-    }
-
-    if(partners.length === 0) {
-
-      return "loggedOut";
-    }
-
-    return partners.some(named) ? "confirmed" : null;
+    return ((anonymous === false) && Array.isArray(methods) && methods.includes(WBD_PROVIDER_LOGIN)) ? "confirmed" : null;
   }
 };
 
 // Every family with a reader. The families name disjoint answers, so their order decides nothing.
-const LINK_FAMILIES: readonly LinkFamily[] = [ ADOBE_AUTHORIZE, ADOBE_CLASSIC, ADOBE_CLASSIC_SESSION, ADOBE_PROFILES, FOOD_NETWORK_PARTNERS, FOOD_NETWORK_USER ];
+const LINK_FAMILIES: readonly LinkFamily[] = [ ADOBE_AUTHORIZE, ADOBE_CLASSIC, ADOBE_CLASSIC_SESSION, ADOBE_PROFILES, WBD_USER ];
 
 /**
  * The family that names an answer by its method, status, host and path.

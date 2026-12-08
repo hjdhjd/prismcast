@@ -59,15 +59,15 @@ import type { HealthEvent } from "./healthFile.ts";
  * upgrade, reading a file stamped 8, runs no schema step and reads neither the domains map nor the loginAttempts map that binary wrote.
  *
  * TV provider link entries - one entry per subject a TV Everywhere login has linked or tried to link through a TV provider the person is logged in to, a channel
- * website's site or Fox One's sign-in record: the end of its latest TV Everywhere login with the instant it was written and the PrismCast version that wrote it, the
- * retries made since its retry schedule began, the provider its link last confirmed through, and the providers that refused it or asked for a person. The entries live in
- * maps of their own beside the state maps, so a mark, a dismissal, the prune and the TTL leave them standing, and no verb on them emits a health event. A start is
- * written at once on the store's queue, as an attempt record is, and every other change at the debounce. An end stands until a verified mark of the subject, which lifts
- * it inside its own flush and event, the person's lift, or a retry's lift, which the TV Everywhere login makes once the end's delay has run out, at once where the end's
- * instant stands ahead of the clock, or when the running version differs from the one that wrote it. The verified mark and the person's lift reset the schedule, and a
- * retry's lift counts the retry, or restarts the count for a version's retry, and clears the provider notes so the retry tries every provider again; otherwise a provider
- * note stands until a later note of that provider or a clear takes it. A site's entry stays after the last channel listing its site is gone, so the map is bounded by the
- * sites ever linked through a TV provider rather than by the sites a channel lists.
+ * website's site or a sign-in record declaring its TV provider link: the end of its latest TV Everywhere login with the instant it was written and the PrismCast version
+ * that wrote it, the retries made since its retry schedule began, the provider its link last confirmed through, and the providers that refused it or asked for a person.
+ * The entries live in maps of their own beside the state maps, so a mark, a dismissal, the prune and the TTL leave them standing, and no verb on them emits a health
+ * event. A start is written at once on the store's queue, as an attempt record is, and every other change at the debounce. An end stands until a verified mark of the
+ * subject, which lifts it inside its own flush and event, the person's lift, or a retry's lift, which the TV Everywhere login makes once the end's delay has run out, at
+ * once where the end's instant stands ahead of the clock, or when the running version differs from the one that wrote it. The verified mark and the person's lift reset
+ * the schedule, and a retry's lift counts the retry, or restarts the count for a version's retry, and clears the provider notes so the retry tries every provider again;
+ * otherwise a provider note stands until a later note of that provider or a clear takes it. A site's entry stays after the last channel listing its site is gone, so the
+ * map is bounded by the sites ever linked through a TV provider rather than by the sites a channel lists.
  *
  * Downgrade note: a binary of schema 8 that predates the entry drops it at its next write, so one more TV Everywhere login runs at the next lapse. One that predates the
  * end's instant, version and retries drops those at its next write, so the next upgrade reads each end it kept as another version's and retries it at once.

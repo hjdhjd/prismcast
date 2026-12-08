@@ -50,10 +50,10 @@ const CHANNEL_WEBSITE_NOTE = "When a channel website asks you to sign in with yo
   "prompt, PrismCast agrees to it the way you would, and with YouTube TV it chooses your Google account when Google shows only one and continues past Google's " +
   "request to share it with the site. PrismCast checks about once a day while nothing is playing. On sites it cannot check, it finds out only when a tune " +
   "reaches the site, so that tune uses another source or fails, and PrismCast then tries to sign you in for the next one.";
-const FOX_ONE_NOTE = "When Fox One asks you to sign in with your TV provider, whether for the first time or after its link lapses, PrismCast does it for you " +
-  "through a service you are logged in to. It uses no password, and the only thing it types is your TV provider's name. If Fox One shows a terms prompt, " +
-  "PrismCast agrees to it the way you would, and with YouTube TV it chooses your Google account when Google shows only one and continues past Google's request " +
-  "to share it with Fox One.";
+const tvEverywhereNote = (name: string): string => "When " + name + " asks you to sign in with your TV provider, whether for the first time or after its link " +
+  "lapses, PrismCast does it for you through a service you are logged in to. It uses no password, and the only thing it types is your TV provider's name. If " +
+  name + " shows a terms prompt, PrismCast agrees to it the way you would, and with YouTube TV it chooses your Google account when Google shows only one and " +
+  "continues past Google's request to share it with " + name + ".";
 // The risk line's words, which end with its link to Help's piece on what automatic login exposes.
 const RISK_LINE = "While this is on, any page of a site whose login Chrome saved can ask Chrome for that login without a prompt. It may not start working until " +
   "Chrome's next quiet restart. What automatic login exposes";
@@ -118,8 +118,8 @@ describe("the automatic login switches on the Services tab", () => {
     const switched = tags.filter(({ switched: has }) => has);
 
     assert.ok(tags.some(({ tag }) => tag === "yttv"), "precondition: the list holds a service whose record declares neither a route nor a TV provider link");
-    assert.deepEqual(switched.map(({ tag }) => tag).toSorted(), [ "direct", "foxone", ...ROUTE_RECORDS.map(({ id }) => id) ].toSorted(),
-      "Channel Website, Fox One and every service whose record declares a route carry a switch, and no other");
+    assert.deepEqual(switched.map(({ tag }) => tag).toSorted(), [ "direct", "discovery", "foxone", ...ROUTE_RECORDS.map(({ id }) => id) ].toSorted(),
+      "Channel Website, every service whose record declares its TV provider link and every one whose record declares a route carry a switch, and no other");
     assert.deepEqual(tags.filter(({ tag }) => offersAutomaticLogin(tag)).map(({ tag }) => tag).toSorted(), switched.map(({ tag }) => tag).toSorted(),
       "the rows that carry one are the services offersAutomaticLogin answers for");
     assert.ok(switched.every(({ last, lastButOne }) => last && (lastButOne === "anchor-toggle")), "each switch comes last in its row, after its anchor");
@@ -183,26 +183,27 @@ describe("the automatic login switches on the Services tab", () => {
     assert.deepEqual(huluSwitch(), { checked: true, inOther: false }, "and the list naming Hulu again shows it on in the ranked list");
   });
 
-  test("a route record's switch reads Automatic login, and Channel Website's and Fox One's read Automatic TV Everywhere login, in the label, the name and data-label",
-    () => {
+  test("a route record's switch reads Automatic login, and Channel Website's and those of the records declaring a TV provider link read Automatic TV Everywhere " +
+    "login, in the label, the name and data-label", () => {
 
-      const forms = readSwitches(tabList()).map(({ dataLabel, label, name, tag }) => ({ dataLabel, label, name, tag }));
-      const names = withDocument(tabList(), (window) => new Map(Array.from(window.document.querySelectorAll(".service-row"),
-        (row) => [ row.getAttribute("data-tag") ?? "", row.getAttribute("data-name") ?? "" ])));
+    const forms = readSwitches(tabList()).map(({ dataLabel, label, name, tag }) => ({ dataLabel, label, name, tag }));
+    const names = withDocument(tabList(), (window) => new Map(Array.from(window.document.querySelectorAll(".service-row"),
+      (row) => [ row.getAttribute("data-tag") ?? "", row.getAttribute("data-name") ?? "" ])));
 
-      for(const { dataLabel, label, name, tag } of forms) {
+    for(const { dataLabel, label, name, tag } of forms) {
 
-        const expected = [ "direct", "foxone" ].includes(tag) ? "Automatic TV Everywhere login" : "Automatic login";
+      const expected = [ "direct", "discovery", "foxone" ].includes(tag) ? "Automatic TV Everywhere login" : "Automatic login";
 
-        assert.deepEqual({ dataLabel, label, name }, { dataLabel: expected, label: expected, name: expected + " for " + (names.get(tag) ?? "") },
-          tag + "'s switch reads in its form");
-      }
+      assert.deepEqual({ dataLabel, label, name }, { dataLabel: expected, label: expected, name: expected + " for " + (names.get(tag) ?? "") },
+        tag + "'s switch reads in its form");
+    }
 
-      assert.deepEqual([ "direct", "foxone", "hbomax", "xfinity" ].map((tag) => names.get(tag)), [ "Channel Website", "Fox One", "HBO Max", "Xfinity Stream" ],
-        "precondition: each row names its service as the Services tab does");
-    });
+    assert.deepEqual([ "direct", "discovery", "foxone", "hbomax", "xfinity" ].map((tag) => names.get(tag)),
+      [ "Channel Website", "Discovery Networks", "Fox One", "HBO Max", "Xfinity Stream" ], "precondition: each row names its service as the Services tab does");
+  });
 
-  test("each note reads as ruled: a route record's with the sentence of each step its record declares, Channel Website's and Fox One's their own", () => {
+  test("each note reads as ruled: a route record's with the sentence of each step its record declares, Channel Website's and that of each record declaring a " +
+    "TV provider link their own", () => {
 
     const notes = new Map(readSwitches(tabList()).map(({ note, tag }) => [ tag, note ]));
     const names = new Map(withDocument(tabList(), (window) => Array.from(window.document.querySelectorAll(".service-row"),
@@ -225,10 +226,12 @@ describe("the automatic login switches on the Services tab", () => {
     }
 
     assert.equal(notes.get("direct"), CHANNEL_WEBSITE_NOTE, "Channel Website's note ends in the sentences on the daily check and the tune that finds a site asking");
-    assert.equal(notes.get("foxone"), FOX_ONE_NOTE, "Fox One's note names Fox One and carries no sentence on the check or on tunes");
+    assert.equal(notes.get("foxone"), tvEverywhereNote("Fox One"), "Fox One's note names Fox One and carries no sentence on the check or on tunes");
+    assert.equal(notes.get("discovery"), tvEverywhereNote("Discovery Networks"), "Discovery Networks' note names Discovery Networks, and the same");
   });
 
-  test("each short line reads as ruled: Channel Website's and Fox One's name who asks for a TV provider sign-in, and a route record's is its route's sentence", () => {
+  test("each short line reads as ruled: Channel Website's and that of each record declaring a TV provider link name who asks for a TV provider sign-in, and a " +
+    "route record's is its route's sentence", () => {
 
     const summaries = new Map(readSwitches(tabList()).map(({ summary, tag }) => [ tag, summary ]));
     const names = new Map(withDocument(tabList(), (window) => Array.from(window.document.querySelectorAll(".service-row"),
@@ -237,6 +240,8 @@ describe("the automatic login switches on the Services tab", () => {
     assert.equal(summaries.get("direct"), "When a channel website asks you to sign in with your TV provider, PrismCast does it for you.",
       "Channel Website's names a channel website");
     assert.equal(summaries.get("foxone"), "When Fox One asks you to sign in with your TV provider, PrismCast does it for you.", "Fox One's names Fox One");
+    assert.equal(summaries.get("discovery"), "When Discovery Networks asks you to sign in with your TV provider, PrismCast does it for you.",
+      "Discovery Networks' names Discovery Networks");
     assert.equal(summaries.get("hulu"), routeLine("Hulu"), "Hulu's is the route's sentence");
 
     for(const { id } of ROUTE_RECORDS) {

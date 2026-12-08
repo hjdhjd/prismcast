@@ -23,9 +23,9 @@ The name PrismCast reflects what the project does: like a prism transforming lig
 ## Features
 
 ### Channels and Streaming
-- **10 builtin services** - Hulu, YouTube TV, Sling TV, Fox One, HBO Max, DirecTV Stream, Spectrum TV, Xfinity Stream, Cox Contour TV, and Fios TV with hundreds of preconfigured channels ready to stream. Just log in to your TV provider and you're ready to go.
+- **11 builtin services** - Hulu, YouTube TV, Sling TV, Fox One, HBO Max, Discovery Networks, DirecTV Stream, Spectrum TV, Xfinity Stream, Cox Contour TV, and Fios TV with hundreds of preconfigured channels ready to stream. Just log in to your TV provider and you're ready to go.
 - **Fios TV channels you can play** - Fios TV lists the channels you can play. Some channels carry restrictions, such as ones your subscription doesn't include or ones Verizon makes unavailable to you, and those stay out of the list.
-- **Native HLS streaming** - For TV Everywhere sites that deliver non-DRMed streams, PrismCast automatically bypasses screen capture and consumes the stream directly — delivering full service quality with significantly lower CPU usage. This is especially valuable for Hulu + Live TV subscribers who can use their TVE credentials to stream channels like A&E, Food Network, HGTV, History, Discovery, and many more at native quality through those networks' own sites. Also works with Fox One, Fox Sports, BET, C-SPAN, VH1, and others. DRM-protected services automatically fall back to screen capture.
+- **Native HLS streaming** - For TV Everywhere sites that deliver non-DRMed streams, PrismCast automatically bypasses screen capture and consumes the stream directly — delivering full service quality with significantly lower CPU usage. This is especially valuable for Hulu + Live TV subscribers who can use their TVE credentials to stream channels like A&E, History, and many more at native quality through those networks' own sites. Also works with Fox One, Fox Sports, BET, C-SPAN, VH1, and others. DRM-protected services automatically fall back to screen capture.
 - **User-defined service profiles** - Add support for any streaming site without waiting for a builtin update. A step-by-step builder wizard guides you through profile creation, and shareable service packs let you export and import complete service setups.
 - **Custom channel support** - Easily add your own streaming sources through the web interface, from YouTube live streams to niche international channels. If a site plays video in Chrome, there's a good chance PrismCast can capture it.
 - **Plex integration** - Builtin HDHomeRun emulation lets Plex discover PrismCast as a network tuner. Add it as a DVR source in Plex for live TV and recording.
@@ -240,7 +240,7 @@ on.
 **Good to know.** For Disney+, Hulu, DirecTV Stream and Xfinity Stream, this switch lets any page of a site whose login Chrome saved ask Chrome for that login
 without a prompt - third-party scripts included. Help's **What automatic login exposes** has the whole account. Read it before you turn the switch on.
 
-A channel website - CNN.com or Food Network, say - asks you to log in with your TV provider, and each site keeps its own link to it. Automatic TV Everywhere
+A channel website - CNN.com or History.com, say - asks you to log in with your TV provider, and each site keeps its own link to it. Automatic TV Everywhere
 login has PrismCast make that link for you, through a service you're logged in to. It's off until you turn it on...Help's **Automatic TV Everywhere login**
 shows how. PrismCast sends no password to the site, but it does act for you there - it agrees to a terms prompt the way you would, and with YouTube TV it
 continues past Google's request to share your account with the site.

@@ -6,11 +6,11 @@
  * remember, and remembering is what fails, so the rows below walk the source and read the answer out of it instead.
  *
  * The walk reads three shapes, because a category reaches the filter by three routes. Most emitters name it in the first argument of a .debug() call, on
- * whichever logger they hold - the module logger, a stream-bound one, an injected one. Two modules receive it instead through a property, logCategory or
- * debugCategory, and emit under a name they do not lexically contain: the manifest interceptor hands one to the HLS playlist observer, and the Cox and
- * Xfinity modules hand theirs to the shared Comcast Polymer factory. The rest are feature gates rather than log filters, and name their category in an
- * isCategoryEnabled() call. What makes the walk exact is that a category is always written as a string literal, either at its emitter or at the property
- * that carries it to one.
+ * whichever logger they hold - the module logger, a stream-bound one, an injected one. Some modules receive it instead through a property, logCategory or
+ * debugCategory, and emit under a name they do not lexically contain: the manifest interceptor hands one to the HLS playlist observer, the Cox and Xfinity
+ * modules hand theirs to the shared Comcast Polymer factory, and each module on a Warner Bros. Discovery channel hub hands its own to that platform's shared
+ * hub factory. The rest are feature gates rather than log filters, and name their category in an isCategoryEnabled() call. What makes the walk exact is that a
+ * category is always written as a string literal, either at its emitter or at the property that carries it to one.
  */
 
 import { describe, test } from "node:test";
