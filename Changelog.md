@@ -2,7 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
-## 2.0.0 (unreleased)
+## 2.0.1 (2026-12-08)
+  * Fix: Food Network, HGTV, TLC and the rest of that family of channels tune again from their own site. The family's site moved, and PrismCast now follows it to its new address, Discovery Networks...log in there once more with your TV provider, or turn on its Automatic TV Everywhere login switch on the Services tab and PrismCast links it through a service you're already logged in to.
+  * Fix: screen capture works again on Linux, in Docker and on Windows, where 2.0.0 could fail to start any capture. On Linux, in Docker and on Windows N editions, Chrome can't encode the audio itself, so PrismCast now has FFmpeg encode it...the video is still encoded by Chrome. On other Windows editions, Chrome encodes audio at up to 192kbps, so PrismCast uses the closest rate Chrome accepts when Audio Bitrate is set higher. Nothing changes on macOS.
+  * Housekeeping.
+
+## 2.0.0 (2026-12-07)
   * **Behavior change: if you run PrismCast as a service on macOS or Windows, run `prismcast service install --force` once after upgrading. Your service then runs at normal priority, so captures stay smooth even while your computer is busy with other work. On macOS, reinstalling also restarts the running service, so its new settings take effect right away.**
   * **Behavior change: if you installed PrismCast with Homebrew and run it as a service, run `prismcast service restart` once after upgrading to this release. Later upgrades come back up on their own and keep your service settings.**
   * Behavior change: each channel's own service choice resets at this upgrade. This is by design: a channel can now have several sources (see channel sources below), so you set your order once with all of them in view. Your user channels, custom URLs and channel edits carry over unchanged. The services you had selected become Your Services, and the first time you open the web interface after upgrading, a one-time prompt offers Save My Order and Keep Current Setup. If you never chose a service list, every channel stays and tunes as before, without fallback, until you save one. Downgrading to an earlier PrismCast is not supported. To go back, restore the copies of your files PrismCast saves before upgrading, in its `snapshots` folder with names ending in `.pre-v2.0.0`.
